@@ -1,0 +1,351 @@
+import { Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  File,
+  Folder,
+  RefreshCw,
+  Save,
+} from "lucide-react";
+import { call, errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
+import { previewKind, useFileRequest } from "../lib/file-preview";
+import { WorkspaceCode } from "./WorkspaceCode";
+import { ArtifactPreview } from "./ArtifactPreview";
+import { RevealFileButton } from "./RevealFileButton";
+import "../file-workbench.css";
+import {useToolDock,type ToolTab} from "../lib/tool-dock";
+
+type Entry = { name: string; path: string; directory: boolean };
+type Changed = { path: string; status: string };
+export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;visible?:boolean;tab?:ToolTab;onOpen?:(path:string,diff?:boolean)=>void }) {
+  const activeSession = useHub(s=>s.activeSession);
+  const request = useFileRequest();
+  const [tree, setTree] = useState<Record<string, Entry[]>>({});
+  const [expanded, setExpanded] = useState(new Set<string>());
+  const [changes, setChanges] = useState<Changed[]>([]);
+  const [branch, setBranch] = useState("");
+  const [filter, setFilter] = useState("");
+  const [list, setList] = useState<"files" | "changes">("files");
+  const [selected, setSelected] = useState("");
+  const [content, setContent] = useState("");
+  const [saved, setSaved] = useState("");
+  const [original, setOriginal] = useState("");
+  const [view, setView] = useState<"code" | "diff" | "preview">("code");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dark, setDark] = useState(
+    document.documentElement.dataset.theme === "dark",
+  );
+  const revision = useRef(0);
+  const dirty = content !== saved;
+  const stateRef = useRef({ selected, dirty, content });
+  stateRef.current = { selected, dirty, content };
+  const kind = previewKind(selected);
+  const text = ["code", "markdown", "html"].includes(kind);
+  const previewable = kind !== "code";
+
+  async function directory(path: string) {
+    const entries = await call<Entry[]>("list_workspace_files", { cwd, path });
+    setTree((t) => ({ ...t, [path]: entries }));
+  }
+  const refreshing=useRef(false);
+  async function refresh() {
+    if(refreshing.current||!visible)return;
+    refreshing.current=true;
+    try {
+      const result = await call<{ files: Changed[]; branch: string }>(
+        "git_changes",
+        { cwd },
+      );
+      setChanges(result.files);
+      setBranch(result.branch || "");
+      await Promise.all(["", ...expanded].map(directory));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {refreshing.current=false;}
+  }
+  async function open(path: string, force = false, asDiff = false) {
+    if (
+      !force &&
+      stateRef.current.dirty &&
+      !window.confirm("当前文件有未保存的修改，是否放弃修改并打开另一个文件？")
+    )
+      return;
+    const current = ++revision.current;
+    setError("");
+    setLoading(true);
+    setSelected(path);
+    const nextKind = previewKind(path);
+    const isText = ["code", "markdown", "html"].includes(nextKind);
+    setView(
+      asDiff && isText ? "diff" : nextKind === "code" ? "code" : "preview",
+    );
+    setContent("");
+    setSaved("");
+    setOriginal("");
+    try {
+      if (isText) {
+        const [working, base] = await Promise.allSettled([
+          call<string>("read_workspace_file", { cwd, path }),
+          call<string>("git_file_original", { cwd, path }),
+        ]);
+        if (revision.current !== current) return;
+        if (
+          working.status === "rejected" &&
+          !(base.status === "fulfilled" && base.value)
+        )
+          throw working.reason;
+        const value = working.status === "fulfilled" ? working.value : "";
+        setContent(value);
+        setSaved(value);
+        setOriginal(base.status === "fulfilled" ? base.value : "");
+        if (working.status === "rejected") setView("diff");
+      }
+    } catch (e) {
+      if (revision.current === current) setError(errorText(e));
+    } finally {
+      if (revision.current === current) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    const changed = () => void refresh();
+    window.addEventListener("lumo:files-changed", changed);
+    const theme = () =>
+      setDark(document.documentElement.dataset.theme === "dark");
+    window.addEventListener("lumo:theme-change", theme);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("lumo:files-changed", changed);
+      window.removeEventListener("lumo:theme-change", theme);
+    };
+  }, [cwd, expanded, visible]);
+  useEffect(()=>()=>{revision.current++;},[cwd]);
+  useEffect(()=>{if(tab){useToolDock.getState().patch(tab.id,{dirty});}},[dirty,tab?.id]);
+  useEffect(()=>{if(tab?.path){void open(tab.path,false,tab.diff);if(tab.diff)setList("changes");}},[tab?.revision,cwd]);
+  useEffect(() => {
+    if(tab)return;
+    if (request.path && request.sessionId === activeSession)
+      void open(request.path, false, request.diff);
+    if (request.sessionId === activeSession && request.diff)
+      setList("changes");
+  }, [request.revision, cwd]);
+  const matches = (entry: Entry) =>
+    !filter ||
+    entry.directory ||
+    entry.path.toLowerCase().includes(filter.toLowerCase());
+  const changedPaths=useMemo(()=>new Map(changes.map(c=>[c.path,c])),[changes]);
+  const renderTree = (path: string, depth = 0): React.ReactNode =>
+    (tree[path] || []).filter(matches).map((entry) => (
+      <div key={entry.path}>
+        <UiButton
+          className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
+          style={{ paddingLeft: 8 + depth * 12 }}
+          title={entry.path}
+          aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
+          onClick={() => {
+            if (!entry.directory) {
+              if(onOpen)onOpen(entry.path);else void open(entry.path);
+              return;
+            }
+            if (!expanded.has(entry.path))
+              void directory(entry.path).catch((e) => setError(errorText(e)));
+            setExpanded((previous) => {
+              const next = new Set(previous);
+              next.has(entry.path)
+                ? next.delete(entry.path)
+                : next.add(entry.path);
+              return next;
+            });
+          }}
+        >
+          {entry.directory ? (
+            expanded.has(entry.path) ? (
+              <ChevronDown size={12} />
+            ) : (
+              <ChevronRight size={12} />
+            )
+          ) : (
+            <span className="file-indent" />
+          )}
+          {entry.directory ? <Folder size={14} /> : <File size={14} />}
+          <span>{entry.name}</span>
+          {changedPaths.get(entry.path) && (
+            <b className="file-status">
+              {changedPaths.get(entry.path)!.status}
+            </b>
+          )}
+        </UiButton>
+        {entry.directory &&
+          expanded.has(entry.path) &&
+          renderTree(entry.path, depth + 1)}
+      </div>
+    ));
+  return (
+    <div className="file-workbench">
+      <section className="workspace-viewer" aria-label="文件查看器">
+        <div className="workspace-viewer-header">
+          <span className="workspace-file-title" title={selected}>
+            {selected.split(/[\\/]/).pop() || "文件与变更"}
+            {dirty ? " · 未保存" : ""}
+          </span>
+          {selected && (
+            <div
+              className="workspace-view-modes"
+              role="group"
+              aria-label="文件显示方式"
+            >
+              {text && (
+                <UiButton
+                  aria-pressed={view === "code"}
+                  onClick={() => setView("code")}
+                >
+                  代码
+                </UiButton>
+              )}
+              {text && (
+                <UiButton
+                  aria-pressed={view === "diff"}
+                  onClick={() => setView("diff")}
+                >
+                  差异
+                </UiButton>
+              )}
+              {previewable && (
+                <UiButton
+                  aria-pressed={view === "preview"}
+                  onClick={() => setView("preview")}
+                >
+                  预览
+                </UiButton>
+              )}
+            </div>
+          )}
+          {selected && <RevealFileButton cwd={cwd} path={selected} />}
+          {text && selected && (
+            <UiButton
+              className="icon-button"
+              title="保存文件"
+              disabled={!dirty || saving}
+              onClick={async () => {
+                const path = selected,
+                  value = content;
+                setSaving(true);
+                try {
+                  await call("write_workspace_file", {
+                    cwd,
+                    path,
+                    content: value,
+                  });
+                  if (stateRef.current.selected === path) setSaved(value);
+                  useHub.getState().notify("文件已保存");
+                  void refresh();
+                } catch (e) {
+                  useHub.getState().notify(errorText(e));
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              <Save size={14} />
+            </UiButton>
+          )}
+          <UiButton
+            className="icon-button"
+            title="刷新文件与变更"
+            onClick={() => {
+              void refresh();
+              if (selected) void open(selected);
+            }}
+          >
+            <RefreshCw size={14} />
+          </UiButton>
+        </div>
+        {error ? (
+          <div className="tool-empty" role="alert">
+            {error}
+          </div>
+        ) : loading ? (
+          <div className="tool-empty" role="status">
+            正在打开文件…
+          </div>
+        ) : !selected ? (
+          <div className="tool-empty workspace-file-empty">
+            <Folder size={30} />
+            <strong>选择文件查看</strong>
+            <span>从右侧文件列表打开代码、差异或任务产物</span>
+          </div>
+        ) : view === "preview" ? (
+          <ArtifactPreview
+            key={selected}
+            cwd={cwd}
+            path={selected}
+            content={content}
+          />
+        ) : (
+          <WorkspaceCode
+            path={selected}
+            value={content}
+            original={view === "diff" ? original : undefined}
+            onChange={view === "code" ? setContent : undefined}
+            dark={dark}
+          />
+        )}
+      </section>
+      <aside className="workspace-file-sidebar" aria-label="项目文件列表">
+        <div
+          className="workspace-list-modes"
+          role="group"
+          aria-label="文件列表范围"
+        >
+          <UiButton
+            aria-pressed={list === "files"}
+            onClick={() => setList("files")}
+          >
+            文件
+          </UiButton>
+          <UiButton
+            aria-pressed={list === "changes"}
+            onClick={() => setList("changes")}
+          >
+            变更 {changes.length}
+          </UiButton>
+        </div>
+        <UiInput
+          aria-label="筛选文件"
+          placeholder="筛选文件…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <div className="workspace-file-tree">
+          {list === "files"
+            ? renderTree("")
+            : changes
+                .filter((file) =>
+                  file.path.toLowerCase().includes(filter.toLowerCase()),
+                )
+                .map((file) => (
+                  <UiButton
+                    key={file.path}
+                    className={`workspace-file-row status-${file.status} ${selected === file.path ? "selected" : ""}`}
+                    title={file.path}
+                    onClick={() => onOpen?onOpen(file.path,true):void open(file.path, false, true)}
+                  >
+                    <File size={14} />
+                    <span>{file.path}</span>
+                    <b className="file-status">{file.status}</b>
+                  </UiButton>
+                ))}
+          {list === "changes" && !changes.length && (
+            <p className="workspace-list-empty">没有文件变更</p>
+          )}
+        </div>
+        {branch && <div className="workspace-branch">{branch}</div>}
+      </aside>
+    </div>
+  );
+}

@@ -1,0 +1,128 @@
+import React, { useEffect, useRef, useState } from "react";
+import jsQR from "jsqr";
+import type { ScannerProps } from "./PairingScanner";
+import ScannerGuide from "./ScannerGuide";
+
+export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
+  const video = useRef<HTMLVideoElement>(null);
+  const callback = useRef(onScan);
+  callback.current = onScan;
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let stopped = false;
+    let stream: MediaStream | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const scan = () => {
+      const element = video.current;
+      if (stopped || !element || !context) return;
+      if (element.readyState >= 2 && element.videoWidth) {
+        const scale = Math.min(1, 960 / element.videoWidth);
+        canvas.width = Math.round(element.videoWidth * scale);
+        canvas.height = Math.round(element.videoHeight * scale);
+        context.drawImage(element, 0, 0, canvas.width, canvas.height);
+        const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(frame.data, frame.width, frame.height, {
+          inversionAttempts: "attemptBoth",
+        });
+        if (code) {
+          stopped = true;
+          stream?.getTracks().forEach((track) => track.stop());
+          callback.current(code.data);
+          return;
+        }
+      }
+      timer = setTimeout(scan, 200);
+    };
+    void (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia)
+          throw new Error("unavailable");
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" } },
+        });
+        if (stopped) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        if (video.current) {
+          video.current.srcObject = stream;
+          await video.current.play();
+          scan();
+        }
+      } catch (cause) {
+        if (!stopped)
+          setError(
+            (cause as Error).name === "NotAllowedError"
+              ? "相机权限未开启，请在浏览器设置中允许相机访问后重试。"
+              : "无法启动相机，请确认设备有可用相机并通过 HTTPS 打开。",
+          );
+      }
+    })();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      stream?.getTracks().forEach((track) => track.stop());
+    };
+  }, [attempt]);
+  return (
+    <div
+      style={{
+        position: "relative",
+        height: "100%",
+        background: "#18131d",
+        color: "#fff",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "flex-end",
+      }}
+    >
+      <video
+        ref={video}
+        autoPlay
+        muted
+        playsInline
+        aria-label="扫描连接二维码的相机画面"
+        style={{
+          position: "absolute",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+        }}
+      />
+      <ScannerGuide />
+      <div
+        style={{
+          position: "relative",
+          margin: 24,
+          padding: 24,
+          borderRadius: 20,
+          background: "#18131ddd",
+        }}
+      >
+        <h2>扫描电脑端二维码</h2>
+        <p role={error ? "alert" : undefined}>
+          {error || "打开电脑端 Lumo → 设置 → 移动连接，将二维码放入画面。"}
+        </p>
+        {error && (
+          <button
+            onClick={() => {
+              setError("");
+              setAttempt((value) => value + 1);
+            }}
+            style={{ padding: 14, marginRight: 12 }}
+          >
+            重试相机
+          </button>
+        )}
+        <button onClick={onCancel} style={{ padding: 14 }}>
+          取消扫描
+        </button>
+      </div>
+    </div>
+  );
+}

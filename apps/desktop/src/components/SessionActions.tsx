@@ -1,0 +1,289 @@
+import { Button as UiButton } from "@lumo/ui";
+import { useRef, type ReactNode } from "react";
+import * as Context from "@radix-ui/react-context-menu";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronRight,
+  Code2,
+  FolderOpen,
+  GitFork,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import type { Session, Workspace } from "../lib/types";
+import { useHub } from "../lib/store";
+import { sessionBusy } from "../lib/sessions";
+import { useProjectApps, openProject } from "../lib/project-apps";
+import { useOverlayScope } from "../lib/overlay-scope";
+export type SessionDialog = { kind: "rename" | "delete"; id: string };
+function Actions({
+  session,
+  project,
+  context,
+  action,
+}: {
+  session: Session;
+  project?: Workspace;
+  context?: boolean;
+  action: (fn: () => void) => void;
+}) {
+  const M = context ? Context : Dropdown;
+  const s = useHub(),
+    apps = useProjectApps();
+  return (
+    <>
+      <M.Item
+        className="menu-item session-menu-item"
+        onSelect={() =>
+          action(() =>
+            window.dispatchEvent(
+              new CustomEvent("lumo:session-dialog", {
+                detail: { kind: "rename", id: session.id },
+              }),
+            ),
+          )
+        }
+      >
+        <Pencil size={15} />
+        <span>重命名</span>
+      </M.Item>
+      <M.Item
+        className="menu-item session-menu-item"
+        onSelect={() => action(() => s.pinSession(session.id))}
+      >
+        <PinIcon pinned={!!session.pinnedAt} />
+        <span>{session.pinnedAt ? "取消固定" : "固定会话"}</span>
+      </M.Item>
+      {project && (
+        <M.Sub>
+          <M.SubTrigger className="menu-item session-menu-item">
+            <FolderIcon />
+            <span>打开项目</span>
+            <ChevronRight size={14} />
+          </M.SubTrigger>
+          <M.Portal>
+            <M.SubContent
+              className="menu-content session-menu"
+              sideOffset={5}
+              collisionPadding={10}
+            >
+              {apps.loading && (
+                <div className="project-menu-hint">
+                  <Loader2 size={14} className="spin" />
+                  检测本机应用…
+                </div>
+              )}
+              {apps.apps.map((app) => (
+                <M.Item
+                  className="menu-item session-menu-item"
+                  key={app.id}
+                  onSelect={() =>
+                    action(() => void openProject(project.path, app.id))
+                  }
+                >
+                  {app.kind === "terminal" ? (
+                    <Terminal size={15} />
+                  ) : (
+                    <Code2 size={15} />
+                  )}
+                  <span>{app.name}</span>
+                </M.Item>
+              ))}
+              {!apps.loading && !apps.apps.length && (
+                <div className="project-menu-hint">
+                  {apps.error || "未检测到可用应用"}
+                </div>
+              )}
+            </M.SubContent>
+          </M.Portal>
+        </M.Sub>
+      )}
+      <M.Separator className="menu-separator" />
+      <M.Item
+        className="menu-item session-menu-item"
+        onSelect={() => action(() => s.forkSession(session.id))}
+      >
+        <GitFork size={15} />
+        <span>分叉为新会话</span>
+      </M.Item>
+      <M.Separator className="menu-separator" />
+      <M.Item
+        className="menu-item session-menu-item"
+        onSelect={() =>
+          action(() => s.archiveSession(session.id, !session.archivedAt))
+        }
+      >
+        {session.archivedAt ? (
+          <ArchiveRestore size={15} />
+        ) : (
+          <Archive size={15} />
+        )}
+        <span>{session.archivedAt ? "恢复会话" : "归档会话"}</span>
+      </M.Item>
+      <M.Item
+        className="menu-item session-menu-item danger"
+        disabled={sessionBusy(session)}
+        onSelect={() =>
+          action(() =>
+            window.dispatchEvent(
+              new CustomEvent("lumo:session-dialog", {
+                detail: { kind: "delete", id: session.id },
+              }),
+            ),
+          )
+        }
+      >
+        <Trash2 size={15} />
+        <span>永久删除</span>
+      </M.Item>
+    </>
+  );
+}
+const FolderIcon = () => <FolderOpen size={15} />;
+const PinIcon = ({ pinned }: { pinned: boolean }) =>
+  pinned ? <PinOff size={15} /> : <Pin size={15} />;
+export function SessionContext({
+  session,
+  project,
+  children,
+}: {
+  session: Session;
+  project?: Workspace;
+  children: ReactNode;
+}) {
+  const pending = useRef<(() => void) | null>(null);
+  const pointer = useRef({ x: -1, y: -1 });
+  const scope = useOverlayScope();
+  return (
+    <Context.Root
+      key={scope}
+      onOpenChange={(open) => {
+        if (open && project) void useProjectApps.getState().refresh();
+      }}
+    >
+      <Context.Trigger
+        asChild
+        onPointerDownCapture={(event) => {
+          pointer.current = { x: event.clientX, y: event.clientY };
+        }}
+        onPointerMoveCapture={(event) => {
+          pointer.current = { x: event.clientX, y: event.clientY };
+        }}
+        onContextMenu={(event) => {
+          const trigger = event.currentTarget;
+          const rect = trigger.getBoundingClientRect();
+          const inside = (point: { x: number; y: number }) =>
+            point.x >= rect.left &&
+            point.x <= rect.right &&
+            point.y >= rect.top &&
+            point.y <= rect.bottom;
+          if (inside({ x: event.clientX, y: event.clientY })) return;
+
+          // Some native/keyboard context-menu events have no pointer coordinates.
+          // Give Radix a valid anchor before it opens, preserving its collision
+          // handling and keyboard/dismissal behavior instead of anchoring at 0,0.
+          event.preventDefault();
+          const point = inside(pointer.current)
+            ? pointer.current
+            : {
+                x: rect.left + Math.min(24, rect.width / 2),
+                y: rect.top + rect.height / 2,
+              };
+          trigger.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              clientX: point.x,
+              clientY: point.y,
+            }),
+          );
+        }}
+      >
+        {children}
+      </Context.Trigger>
+      <Context.Portal>
+        <Context.Content
+          className="menu-content session-menu"
+          collisionPadding={10}
+          onCloseAutoFocus={(event) => {
+            if (pending.current) {
+              event.preventDefault();
+              const fn = pending.current;
+              pending.current = null;
+              setTimeout(fn, 0);
+            }
+          }}
+        >
+          <Actions
+            context
+            session={session}
+            project={project}
+            action={(fn) => {
+              pending.current = fn;
+            }}
+          />
+        </Context.Content>
+      </Context.Portal>
+    </Context.Root>
+  );
+}
+export function SessionMore({
+  session,
+  project,
+}: {
+  session: Session;
+  project?: Workspace;
+}) {
+  const pending = useRef<(() => void) | null>(null);
+  const scope = useOverlayScope();
+  return (
+    <Dropdown.Root
+      key={scope}
+      onOpenChange={(open) => {
+        if (open && project) void useProjectApps.getState().refresh();
+      }}
+    >
+      <Dropdown.Trigger asChild>
+        <UiButton
+          className="icon-button session-more"
+          aria-label={`会话操作 ${session.name}`}
+          title="会话操作"
+        >
+          <MoreHorizontal size={16} />
+        </UiButton>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content
+          className="menu-content session-menu"
+          align="end"
+          sideOffset={5}
+          collisionPadding={10}
+          onCloseAutoFocus={(event) => {
+            if (pending.current) {
+              event.preventDefault();
+              const fn = pending.current;
+              pending.current = null;
+              setTimeout(fn, 0);
+            }
+          }}
+        >
+          <Actions
+            session={session}
+            project={project}
+            action={(fn) => {
+              pending.current = fn;
+            }}
+          />
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  );
+}

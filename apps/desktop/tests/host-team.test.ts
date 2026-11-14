@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import { projectTeam } from "../src/lib/host-team";
+import type { Message, Session, TeamRun } from "../src/lib/types";
+const session: Session = {
+  id: "s",
+  name: "群聊",
+  workspaceId: "w",
+  agentId: "codex",
+  profileId: "",
+  mode: "team",
+  roleIds: ["lead"],
+  messages: [],
+  nativeIds: {},
+  status: "idle",
+  created: 1,
+};
+const team: TeamRun = {
+  id: "team",
+  userMessageId: "u",
+  coordinatorId: "lead",
+  status: "active",
+  tasks: [],
+  hostManaged: true,
+};
+const event = (
+  revision = 1,
+  sequence: number | undefined = 1,
+  id = "team",
+) => ({
+  kind: "team.state",
+  sessionId: "s",
+  sequence,
+  data: {
+    id,
+    sessionId: "s",
+    revision,
+    teamRun: { ...team, id },
+    execution: null,
+    status: "thinking",
+  },
+});
+const assistant: Message = {
+  id: "a",
+  runId: "r",
+  role: "assistant",
+  name: "协调者",
+  time: 1,
+  blocks: [],
+  status: "thinking",
+  teamRunId: "team",
+};
+describe("host team projections", () => {
+  it("uses revisions and global sequence to reject stale IPC/snapshots from historical teams", () => {
+    let states = projectTeam([session], event(8, 10));
+    states = projectTeam(states, event(1, 12, "new"));
+    expect(projectTeam(states, event(9, 11))[0].teamRun?.id).toBe("new");
+    expect(projectTeam(states, event(9, undefined))[0].teamRun?.id).toBe("new");
+    expect(projectTeam(states, event(0, 14, "new"))[0].teamRun?.id).toBe("new");
+  });
+  it("does not dispatch during replay and deduplicates assistants and guidance by ID", () => {
+    const e = {
+      kind: "team.turn",
+      sessionId: "s",
+      data: { message: assistant },
+    };
+    let states = projectTeam([session], e);
+    states = projectTeam(states, e);
+    const user = { ...assistant, id: "user", role: "user", runId: undefined };
+    states = projectTeam(states, {
+      ...e,
+      kind: "team.guidance",
+      data: { message: user },
+    });
+    states = projectTeam(states, {
+      ...e,
+      kind: "team.guidance",
+      data: { message: user },
+    });
+    expect(states[0].messages.map((m) => m.id)).toEqual(["a", "user"]);
+  });
+  it("a member finishing cannot stop a newer member or clear its approval", () => {
+    let states = projectTeam(
+      [
+        {
+          ...session,
+          status: "approval",
+          messages: [
+            assistant,
+            {
+              ...assistant,
+              id: "b",
+              runId: "r2",
+              status: "approval",
+              approval: {
+                id: "approval",
+                title: "allow",
+                input: null,
+                question: false,
+              },
+            },
+          ],
+        },
+      ],
+      {
+        kind: "team.finished",
+        sessionId: "s",
+        data: { runId: "r", status: "completed" },
+      },
+    );
+    expect(states[0].status).toBe("approval");
+    expect(states[0].messages[1].approval?.id).toBe("approval");
+    states = projectTeam(states, event());
+    expect(states[0].status).toBe("approval");
+  });
+  it("projects files through the same message segment and clears a completed goal", () => {
+    let states = projectTeam(
+      [
+        {
+          ...session,
+          messages: [assistant],
+          execution: {
+            id: "goal",
+            kind: "goal",
+            objective: "test",
+            status: "active",
+            createdAt: 1,
+            elapsedMs: 0,
+            iterations: 0,
+            hostManaged: true,
+          },
+        },
+      ],
+      {
+        kind: "team.files",
+        sessionId: "s",
+        data: {
+          runId: "r",
+          files: [
+            { path: "src/main.ts", status: "modified", added: 3, removed: 1 },
+          ],
+        },
+      },
+    );
+    expect(states[0].messages[0].fileChanges?.[0].path).toBe("src/main.ts");
+    states = projectTeam(states, {
+      ...event(),
+      data: {
+        ...event().data,
+        teamRun: { ...team, status: "complete" },
+        status: "completed",
+      },
+    });
+    expect(states[0].execution).toBeUndefined();
+    expect(states[0].status).toBe("completed");
+  });
+});

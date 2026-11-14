@@ -1,0 +1,22 @@
+{
+  "content": {
+    "width": 640,
+    "height": 360
+  },
+  "window": {
+    "x": 160,
+    "y": 100,
+    "width": 640,
+    "height": 388
+  },
+  "app": {
+    "x": 166,
+    "y": 172
+  },
+  "applications": {
+    "x": 474,
+    "y": 172
+  },
+  "iconSize": 112,
+  "textSize": 13
+}

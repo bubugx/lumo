@@ -1,0 +1,26 @@
+// Optional download mirrors for constrained build networks. Upstream
+// repositories declared by Expo/React Native remain available as fallbacks.
+def addMirrors = { repositories ->
+    // The root Android build also adds repositories to its subprojects before
+    // their own beforeProject callback. Keep mirrors first in those projects.
+    def upstream = repositories.toList()
+    repositories.clear()
+    repositories.maven {
+        url = uri('https://maven.aliyun.com/repository/google')
+        content {
+            includeGroupByRegex('androidx\\..*')
+            includeGroupByRegex('com\\.android.*')
+            includeGroupByRegex('com\\.google\\.(android|firebase|gms|testing|mlkit|prefab).*')
+        }
+    }
+    repositories.maven { url = uri('https://maven.aliyun.com/repository/public') }
+    repositories.maven { url = uri('https://maven.aliyun.com/repository/gradle-plugin') }
+    upstream.each { repositories.add(it) }
+}
+beforeSettings { settings ->
+    addMirrors(settings.pluginManagement.repositories)
+}
+beforeProject { project ->
+    addMirrors(project.buildscript.repositories)
+    addMirrors(project.repositories)
+}

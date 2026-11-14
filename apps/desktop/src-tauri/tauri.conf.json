@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lumo",
+  "version": "0.1.32",
+  "identifier": "studio.lumo.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lumo",
+        "width": 1440,
+        "height": 940,
+        "minWidth": 1050,
+        "minHeight": 700,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 12,
+          "y": 26
+        },
+        "hiddenTitle": true,
+        "backgroundColor": "#ffffff"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data: https://fonts.gstatic.com; connect-src ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; frame-src http: https: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "../../../docs/third-party/gstack-LICENSE.txt",
+      "../../../docs/third-party/portable-pty-LICENSE.txt",
+      "../../../docs/third-party/tencentdb-agent-memory-LICENSE.txt"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-",
+      "dmg": {
+        "background": "installer/background-retina.tiff",
+        "windowPosition": {
+          "x": 160,
+          "y": 100
+        },
+        "windowSize": {
+          "width": 640,
+          "height": 388
+        },
+        "appPosition": {
+          "x": 166,
+          "y": 172
+        },
+        "applicationFolderPosition": {
+          "x": 474,
+          "y": 172
+        }
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJFMjNGRUNDRDE2MTE1NjQKUldSa0ZXSFJ6UDRqTHN0NSs0eFI2QTJrcS9Db2xXZjloYmszaWtsVXp0R0hLTm9mVVZCcURtM3IK",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      },
+      "dangerousInsecureTransportProtocol": true
+    }
+  }
+}

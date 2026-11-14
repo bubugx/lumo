@@ -1,0 +1,22 @@
+/* Shared desktop / website / onboarding foundation. Native counterpart: palette.ts. */
+:root {
+  --lumo-surface: #ffffff;
+  --lumo-canvas: #f8f8f8;
+  --lumo-rail: #eceef1;
+  --lumo-hover: #f0f0f0;
+  --lumo-border: #e8e8e8;
+  --lumo-text: #272727;
+  --lumo-secondary: #606060;
+  --lumo-muted: #747474;
+  --lumo-strong: #292929;
+  --lumo-brand: #7769b2;
+  --lumo-brand-soft: #f1eef8;
+  --lumo-mint: #527d6d;
+  --lumo-mint-soft: #edf4f0;
+  --lumo-radius: 12px;
+  --lumo-font:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --lumo-glass: rgba(255, 255, 255, 0.78);
+  --lumo-glass-shadow: inset 0 1px 0 #fff, 0 10px 35px #27272708;
+}

@@ -1,0 +1,96 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.figma",
+  "name": "Design",
+  "version": "0.3.3",
+  "description": "在 Lumo 中创建、导入和编辑设计稿，与 Agent 一起编排图层、样式和设计系统。",
+  "permissions": [
+    "figma.read",
+    "composer.write",
+    "storage",
+    "agent.tools",
+    "design.read",
+    "design.write"
+  ],
+  "panel": "panel.html",
+  "entry": "index.js",
+  "icon": "icon.svg",
+  "minimumClientVersion": "0.1.32",
+  "contributes": {
+    "tool": {
+      "id": "figma-design",
+      "label": "Design",
+      "description": "创建与编辑设计稿、导入 Figma / Sketch、管理设计系统"
+    },
+    "agentTools": [
+      {
+        "name": "design_document",
+        "method": "design.document",
+        "description": "读取已授权的本机设计项目、页面和节点，返回最新 revision、图层与设计令牌；大项目可用 nodeId 分段读取。"
+      },
+      {
+        "name": "design_edit",
+        "method": "design.edit",
+        "description": "编辑已获写入授权的设计项目。先读取 revision，再用 expectedRevision、唯一 commandId 和 operations 原子批量修改；支持 create/update/delete/move/component/rename/tokens。"
+      },
+      {
+        "name": "design_nodes",
+        "method": "figma.nodes",
+        "description": "按需读取已关联的设计节点、子图层、样式和原型交互；可传 nodeId 读取选中范围内的子节点"
+      },
+      {
+        "name": "design_preview",
+        "method": "design.preview",
+        "description": "查看当前本机设计页面或节点的真实 PNG 渲染，返回 revision、图像和溢出/文字遮挡等布局检查。设计后必须查看图片、修复问题并再次预览；读取节点 JSON 不能代替视觉验收。也支持旧 Figma 在线引用。"
+      },
+      {
+        "name": "design_annotations",
+        "method": "storage.get",
+        "description": "读取该设计引用的用户交互标注，包括定位、触发方式、目标和说明"
+      },
+      {
+        "name": "design_history",
+        "method": "design.history",
+        "description": "撤销或重做已授权项目的最近一次编辑。需最新 expectedRevision 和唯一 commandId，action 为 undo 或 redo。"
+      },
+      {
+        "name": "design_export",
+        "method": "plugin.command",
+        "command": "export",
+        "readOnly": true,
+        "description": "导出已授权设计项目为真正的 Figma .fig、Sketch、SVG、.design 或设计令牌 JSON。返回 revision 与 base64 文件（上限 5 MB）；大项目请使用界面导出。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "format": {
+              "type": "string",
+              "enum": [
+                "fig",
+                "sketch",
+                "svg",
+                "design",
+                "tokens"
+              ]
+            }
+          },
+          "required": [
+            "format"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "design_guidance",
+        "method": "plugin.command",
+        "command": "guidance",
+        "readOnly": true,
+        "description": "读取内置 lumo-design-delivery 设计交付 Skill：参考 web-design-engineer 的 Design Read、核心页打磨和五维视觉复核，适配真实可编辑 Design 节点。创建或选择项目后先读取，再设计或评审。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

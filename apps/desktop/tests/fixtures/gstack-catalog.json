@@ -1,0 +1,294 @@
+{
+  "repository": "https://github.com/garrytan/gstack",
+  "revision": "6473a17de47998b235bdcc67700695215e29f9f9",
+  "specialistSkills": [
+    "office-hours",
+    "plan-ceo-review",
+    "plan-design-review",
+    "plan-devex-review",
+    "design-consultation",
+    "review",
+    "deslop-shared-libs",
+    "write-skill",
+    "test-audit",
+    "verify",
+    "design-review",
+    "devex-review",
+    "design-shotgun",
+    "design-html",
+    "design-motion",
+    "qa",
+    "qa-only",
+    "pair-agent",
+    "cso",
+    "ship",
+    "land-and-deploy",
+    "modernize",
+    "canary",
+    "benchmark",
+    "ubicloud",
+    "runaway-stopper",
+    "eval-plan",
+    "document-release",
+    "document-generate",
+    "retro",
+    "browse",
+    "scrape",
+    "setup-browser-cookies",
+    "autoplan",
+    "spec",
+    "learn",
+    "make-pdf",
+    "diagram"
+  ],
+  "skills": [
+    {
+      "skill": "autoplan",
+      "blob": "3cadbfe202f77e9a514afbc04d0c575951063949"
+    },
+    {
+      "skill": "benchmark-models",
+      "blob": "0f3444718616f4470ba16bac285220c879951c19"
+    },
+    {
+      "skill": "benchmark",
+      "blob": "ee09bbba430dc2ba70384a53e3aa1824b0f734f3"
+    },
+    {
+      "skill": "browse",
+      "blob": "ca934a60be64ecb8f667ffb20ccefdfcf3ec14e7"
+    },
+    {
+      "skill": "canary",
+      "blob": "0ef61ffd7fda4d0f9371ab46de9408d532a04542"
+    },
+    {
+      "skill": "captain",
+      "blob": "f05b071ac875458962807f915ff2867e9f765737"
+    },
+    {
+      "skill": "careful",
+      "blob": "bf5aaca88c8fd4d49bf30739a8639afbf6e71995"
+    },
+    {
+      "skill": "codex",
+      "blob": "01a54c47840b094680ddb5385278c99a35355c1e"
+    },
+    {
+      "skill": "context-restore",
+      "blob": "ee68c875206a00f2799aa61ee3f424d9a3eae47b"
+    },
+    {
+      "skill": "context-save",
+      "blob": "05c13659a0de6e8086cb11d7a5975522d8eb40d0"
+    },
+    {
+      "skill": "cso",
+      "blob": "ef9ef28f9c34ed3d7931e7338bc3b47dc9bb21e8"
+    },
+    {
+      "skill": "design-consultation",
+      "blob": "71ecbe7df2ff58bc2ad41cf5263e2ba6a3973588"
+    },
+    {
+      "skill": "design-html",
+      "blob": "57ee215e5eac3f88ab3f8a5226822548c55ae96c"
+    },
+    {
+      "skill": "design-motion",
+      "blob": "01d2938cdd167e5a3dc03ef8cc12de06b240704c"
+    },
+    {
+      "skill": "design-review",
+      "blob": "8c6e3537a13d4783623c8798516fd3bb6384b7ea"
+    },
+    {
+      "skill": "design-shotgun",
+      "blob": "803fa51a662afe8aa51e2ab351f20832399be575"
+    },
+    {
+      "skill": "deslop-shared-libs",
+      "blob": "6c65869dec057558f54a8471ab5ee809b2218f35"
+    },
+    {
+      "skill": "devex-review",
+      "blob": "d22a5cea18c92fc63bcdde5a4803b27602d1f42a"
+    },
+    {
+      "skill": "diagram",
+      "blob": "0a050b64761e079b1c32665d50c95de861c150e2"
+    },
+    {
+      "skill": "document-generate",
+      "blob": "1c0dba743046e4a1cdb6be271c6e14625752cc52"
+    },
+    {
+      "skill": "document-release",
+      "blob": "437e8ffe59ba3eac9c820c113147fff14436c4c2"
+    },
+    {
+      "skill": "eval-plan",
+      "blob": "adca9139cf58144ea15ab089559c0522c1d05c88"
+    },
+    {
+      "skill": "freeze",
+      "blob": "39230fbb5777e444efcea8c95bd4d6392aa160b6"
+    },
+    {
+      "skill": "gstack-upgrade",
+      "blob": "2a3efc40d13617479fda5fc712c49d721ee0c632"
+    },
+    {
+      "skill": "guard",
+      "blob": "ef4b7bd7990e736aeb6e9d178f80427a18666766"
+    },
+    {
+      "skill": "health",
+      "blob": "ecde9b5f2aba48ff8e8371d5774ef417f7249e65"
+    },
+    {
+      "skill": "ios-clean",
+      "blob": "099596af391b19e6334a0323c3c23932c6f1fe6f"
+    },
+    {
+      "skill": "ios-design-review",
+      "blob": "6000c79a51a48f82422d3e800f2125c09da4d1db"
+    },
+    {
+      "skill": "ios-fix",
+      "blob": "f51d36ae00289738617c2cbcd0c43d07d2f16822"
+    },
+    {
+      "skill": "ios-qa",
+      "blob": "2fb38d73539215c5d72c44bc505d20277877ef28"
+    },
+    {
+      "skill": "ios-sync",
+      "blob": "0597d91cbd59d4b5c1bf29bf29cda2d412f53367"
+    },
+    {
+      "skill": "land-and-deploy",
+      "blob": "0ad025054da1894beb782f874f235c47fd659a2b"
+    },
+    {
+      "skill": "landing-report",
+      "blob": "449d24b807fa32c92ce15c178ab80052a39becd1"
+    },
+    {
+      "skill": "learn",
+      "blob": "12d5804da2274afc9c74139b84ca92f78737f47a"
+    },
+    {
+      "skill": "make-pdf",
+      "blob": "4c164a68dd5d53acf6134688174575f69e55d707"
+    },
+    {
+      "skill": "modernize",
+      "blob": "7322016ed9676260106326c45c0378a6af6a4ff7"
+    },
+    {
+      "skill": "office-hours",
+      "blob": "571f62648f4aa60a0753b98501b8ffc55e2576fc"
+    },
+    {
+      "skill": "open-gstack-browser",
+      "blob": "26fb660fd41cd43753c81e84fbafd37f70abcff9"
+    },
+    {
+      "skill": "pair-agent",
+      "blob": "59f6a0113bb7f6b7dd8eba3c33f95f488b3448f7"
+    },
+    {
+      "skill": "plan-ceo-review",
+      "blob": "e64c876ece927762722794bf4fad0d8c55b1a292"
+    },
+    {
+      "skill": "plan-design-review",
+      "blob": "9cdad3fa3f0f5fee2ee7136a8a03abb8cde07d70"
+    },
+    {
+      "skill": "plan-devex-review",
+      "blob": "19ca31dafbb2a28f8fa697f97942fe182ab33664"
+    },
+    {
+      "skill": "plan-eng-review",
+      "blob": "4061ac83ba2683e7fa18c9235a9658a719fddd48"
+    },
+    {
+      "skill": "plan-tune",
+      "blob": "d4e77e8186f6301d0a74f4fa8bb87e7b725e18ba"
+    },
+    {
+      "skill": "qa-only",
+      "blob": "34dfe43d6d58a184bd9fe7f0e2a7d679483fc6eb"
+    },
+    {
+      "skill": "qa",
+      "blob": "d9b5dd54def0a16b5549ec2e4f6ed60e406f4080"
+    },
+    {
+      "skill": "retro",
+      "blob": "30af82d85435b186134c92e2bcaebb04db7d5e1d"
+    },
+    {
+      "skill": "review",
+      "blob": "9b560bd6f8349cf5cd355417031d3628237cc4a7"
+    },
+    {
+      "skill": "runaway-stopper",
+      "blob": "3ce6adbce77a31e086f5ed1d2c90d8687a11be6e"
+    },
+    {
+      "skill": "scrape",
+      "blob": "50a2b158c5c4db3dba031dbc22c42438cd4cd097"
+    },
+    {
+      "skill": "setup-browser-cookies",
+      "blob": "c193d6c3fc7affaaaad1427f4c09edbbc672ce14"
+    },
+    {
+      "skill": "setup-deploy",
+      "blob": "1ad580a9fdd6ee8e0e59c0786b2ad8663c3a03eb"
+    },
+    {
+      "skill": "setup-gbrain",
+      "blob": "97b60bed20c7c252f0affc03441e28016edddfc3"
+    },
+    {
+      "skill": "ship",
+      "blob": "c389dd07251c231f43146b71224085b5eb66aba9"
+    },
+    {
+      "skill": "skillify",
+      "blob": "fbf9b99ab411b8ef168ab397406aa185da3a9c28"
+    },
+    {
+      "skill": "spec",
+      "blob": "4307940e1095212d4ef14ea73cbf5764b5a0f320"
+    },
+    {
+      "skill": "sync-gbrain",
+      "blob": "b4d6ebfe46e7dfa1dc309b91869f2b951558d359"
+    },
+    {
+      "skill": "test-audit",
+      "blob": "03c444f6fe901b5af3aaa65581e865f3f39b05ae"
+    },
+    {
+      "skill": "ubicloud",
+      "blob": "53cf66f868226fcbf23510cd2c1b90e7141f2840"
+    },
+    {
+      "skill": "unfreeze",
+      "blob": "ca32654bd899e4f8d97a05934d0111e14b316386"
+    },
+    {
+      "skill": "verify",
+      "blob": "2c13cc1ab52f9675387a30bf1336ecabf96411a2"
+    },
+    {
+      "skill": "write-skill",
+      "blob": "78688ecf5077eec1886efbc8eb4a9ff1b1d8c5e9"
+    }
+  ]
+}

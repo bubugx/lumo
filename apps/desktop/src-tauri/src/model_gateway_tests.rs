@@ -1,0 +1,516 @@
+use super::*;
+
+#[tokio::test]
+#[ignore = "Uses an explicitly supplied LUMO_QA_MODEL_KEY for a small real inference"]
+async fn live_model_probe() {
+    let key = std::env::var("LUMO_QA_MODEL_KEY").expect("supply test key through environment");
+    let started = std::time::Instant::now();
+    let p = profile("https://api.deepseek.com", "openai");
+    let p = Profile {
+        model: "deepseek-v4-pro".into(),
+        ..p
+    };
+    let result = probe(&p, &key).await;
+    println!(
+        "live probe {} ms: {:?}",
+        started.elapsed().as_millis(),
+        result
+    );
+    assert!(result.is_ok(), "real model probe failed");
+}
+use axum::extract::Request;
+
+#[tokio::test]
+async fn completed_streams_release_tools_without_waiting_for_http_eof() {
+    for to in [Api::Chat, Api::Messages, Api::Responses] {
+        for from in [Api::Chat, Api::Messages, Api::Responses] {
+            let server = fixture(to, "hold_after_done").await;
+            let gateway = Gateway::start(&profile(&server.url, to.label()), "upstream-secret")
+                .await
+                .unwrap();
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{}/{}", gateway.base_url, from.path()))
+                .bearer_auth(&gateway.token)
+                .json(&request(from, true))
+                .send()
+                .await
+                .unwrap();
+            let wire = tokio::time::timeout(Duration::from_secs(2), response.text())
+                .await
+                .expect("Agent was held waiting for HTTP EOF after the model's terminal frame")
+                .unwrap();
+            assert!(wire.contains("fetch_doc"), "{from:?} -> {to:?}: {wire}");
+            assert!(wire.contains("call_fixture"));
+            assert!(!wire.contains("model_bridge_error"));
+            assert!(
+                wire.contains("17") && wire.contains("9"),
+                "usage must arrive before completion"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn done_sentinel_does_not_authorize_truncated_tool_calls() {
+    let server = fixture(Api::Chat, "done_without_finish").await;
+    let gateway = Gateway::start(&profile(&server.url, "openai"), "upstream-secret")
+        .await
+        .unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/messages", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&request(Api::Messages, true))
+        .send()
+        .await
+        .unwrap();
+    let wire = tokio::time::timeout(Duration::from_secs(2), response.text())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(wire.contains("完成事件前中断"));
+    assert!(!wire.contains("\"type\":\"tool_use\""));
+}
+
+#[test]
+fn sse_decoder_preserves_fragmented_utf8_crlf_and_multiline_data() {
+    let text = ": heartbeat\r\ndata: {\"text\":\"中文\",\r\ndata: \"ok\":true}\r\n\r\ndata: [DONE]";
+    let mut frames = SseFrames::default();
+    let mut result = vec![];
+    for byte in text.as_bytes() {
+        result.extend(frames.push(&[*byte]).unwrap());
+    }
+    result.extend(frames.finish().unwrap());
+    assert_eq!(result, vec!["{\"text\":\"中文\",\n\"ok\":true}", "[DONE]"]);
+    assert!(terminal_event(&result[1], Api::Chat));
+    assert!(!terminal_event(&result[1], Api::Messages));
+}
+struct Fixture {
+    url: String,
+    requests: Arc<Mutex<Vec<(String, Value, HeaderMap)>>>,
+    task: JoinHandle<()>,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+async fn fixture(api: Api, mode: &str) -> Fixture {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(vec![]));
+    let seen = requests.clone();
+    let mode = mode.to_owned();
+    let app=Router::new().fallback(move |req:Request| {let seen=seen.clone();let mode=mode.clone();async move {
+        let path=req.uri().path().to_owned();let headers=req.headers().clone();let bytes=axum::body::to_bytes(req.into_body(),LIMIT).await.unwrap();let body:Value=serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        seen.lock().await.push((path.clone(),body.clone(),headers));
+        if mode=="auth" {return error(StatusCode::UNAUTHORIZED,"upstream-secret is invalid")}
+        if mode=="html" {return ([("content-type","text/html")],"<html>proxy or login page</html>").into_response()}
+        if mode=="empty" {return (StatusCode::BAD_GATEWAY,"").into_response()}
+        if mode=="empty_answer" {return Json(json!({"choices":[{"message":{"content":""},"finish_reason":"length"}]})).into_response()}
+        if !path.ends_with(api.path()) {return error(StatusCode::NOT_FOUND,"endpoint not found")}
+        if mode=="model_missing" {return (StatusCode::NOT_FOUND,Json(json!({"error":{"code":"model_not_found","message":"model not found"}}))).into_response()}
+        if api==Api::Chat && body["stream"]==false {return Json(json!({"id":"chat-json","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}})).into_response()}
+        let name=match api {Api::Chat=>body["tools"][0]["function"]["name"].as_str(),Api::Responses=>body["tools"][0]["name"].as_str(),Api::Messages=>body["tools"][0]["name"].as_str()}.unwrap_or("fetch_doc");
+        let use_tools=body["tools"].as_array().is_some_and(|t|!t.is_empty());let args="{\"query\":\"中文资料\"}";
+        let mut events=vec![];
+        match api {
+            Api::Chat=>{events.push(json!({"choices":[{"index":0,"delta":{"content":"你好，"},"finish_reason":null}]}));events.push(json!({"choices":[{"index":0,"delta":{"content":"Lumo"},"finish_reason":null}]}));if use_tools {events.push(json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture","function":{"name":name,"arguments":args}}]}}]}))}events.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":if use_tools{"tool_calls"}else{"stop"}}],"usage":{"prompt_tokens":17,"completion_tokens":9}}));},
+            Api::Messages=>{events.push(json!({"type":"message_start","message":{"usage":{"input_tokens":17}}}));events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好，Lumo"}}));events.push(json!({"type":"content_block_stop","index":0}));if use_tools {events.push(json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_fixture","name":name,"input":{}}}));events.push(json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":args}}));events.push(json!({"type":"content_block_stop","index":1}));}events.push(json!({"type":"message_delta","delta":{"stop_reason":if use_tools{"tool_use"}else{"end_turn"}},"usage":{"output_tokens":9}}));events.push(json!({"type":"message_stop"}));},
+            Api::Responses=>{events.push(json!({"type":"response.output_text.delta","delta":"你好，Lumo"}));if use_tools {events.push(json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call_fixture","name":name,"arguments":""}}));events.push(json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":args}));events.push(json!({"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"call_fixture","name":name,"arguments":args}}));}events.push(json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":17,"output_tokens":9}}}));},
+        }
+        if mode=="truncated" || mode=="done_without_finish" {events.pop();}
+        // Frame every byte separately, including multibyte Chinese characters.
+        let mut wire=events.iter().map(|e|format!("data: {e}\r\n\r\n")).collect::<String>();
+        if api==Api::Chat && ["hold_after_done", "done_without_finish"].contains(&mode.as_str()) {wire.push_str("data: [DONE]\r\n\r\n");}
+        let chunks=wire.into_bytes().into_iter().map(|b|Ok::<_,Infallible>(Bytes::from(vec![b]))).collect::<Vec<_>>();
+        let stream=stream::iter(chunks);
+        let body=if ["hold_after_done", "done_without_finish"].contains(&mode.as_str()) {
+            Body::from_stream(futures_util::StreamExt::chain(stream, stream::pending()))
+        } else {Body::from_stream(stream)};
+        ([("content-type","text/event-stream")],body).into_response()
+    }});
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Fixture {
+        url,
+        requests,
+        task,
+    }
+}
+fn profile(url: &str, protocol: &str) -> Profile {
+    Profile {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        protocol: protocol.into(),
+        base_url: url.into(),
+        model: "configured-model".into(),
+        has_key: true,
+    }
+}
+fn request(api: Api, streaming: bool) -> Value {
+    let schema =
+        json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]});
+    match api {
+        Api::Chat => {
+            json!({"model":"ignored-model","messages":[{"role":"system","content":"fixture system"},{"role":"user","content":[{"type":"text","text":"请查资料"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}],"tools":[{"type":"function","function":{"name":"fetch_doc","parameters":schema}}],"stream":streaming})
+        }
+        Api::Responses => {
+            json!({"model":"ignored-model","instructions":"fixture system","input":[{"role":"user","content":[{"type":"input_text","text":"请查资料"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}],"tools":[{"type":"function","name":"fetch_doc","parameters":schema}],"stream":streaming})
+        }
+        Api::Messages => {
+            json!({"model":"ignored-model","system":"fixture system","messages":[{"role":"user","content":[{"type":"text","text":"请查资料"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}],"tools":[{"name":"fetch_doc","input_schema":schema}],"max_tokens":100,"stream":streaming})
+        }
+    }
+}
+#[tokio::test]
+async fn every_cross_api_pair_streams_utf8_preserves_tools_images_and_usage() {
+    for from in [Api::Chat, Api::Responses, Api::Messages] {
+        for to in [Api::Chat, Api::Responses, Api::Messages] {
+            if from == to {
+                continue;
+            }
+            let server = fixture(to, "normal").await;
+            let gateway = Gateway::start(&profile(&server.url, to.label()), "upstream-secret")
+                .await
+                .unwrap();
+            let result = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{}/{}", gateway.base_url, from.path()))
+                .bearer_auth(&gateway.token)
+                .json(&request(from, true))
+                .send()
+                .await
+                .unwrap();
+            assert!(result.status().is_success());
+            let wire = result.text().await.unwrap();
+            assert!(wire.contains("你好"));
+            assert!(wire.contains("Lumo"));
+            assert!(wire.contains("fetch_doc"));
+            assert!(!wire.contains("lumo_tool_"));
+            assert!(wire.contains("call_fixture"));
+            assert!(
+                !wire.contains("response.failed"),
+                "{from:?} -> {to:?}: {wire}"
+            );
+            let records = server.requests.lock().await;
+            let (_, body, headers) = records.last().unwrap();
+            assert_eq!(body["model"], "configured-model");
+            let serialized = body.to_string();
+            assert!(serialized.contains("fixture system"));
+            assert!(serialized.contains("AA=="));
+            assert!(serialized.contains("请查资料"));
+            assert!(serialized.contains("lumo_tool_0"));
+            assert!(!headers
+                .values()
+                .any(|h| h.to_str().unwrap_or("").contains(&gateway.token)));
+            assert_eq!(
+                headers
+                    .get(if to == Api::Messages {
+                        "x-api-key"
+                    } else {
+                        "authorization"
+                    })
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                if to == Api::Messages {
+                    "upstream-secret"
+                } else {
+                    "Bearer upstream-secret"
+                }
+            );
+        }
+    }
+}
+#[tokio::test]
+async fn json_clients_get_complete_converted_reply_and_restored_tool_names() {
+    let server = fixture(Api::Chat, "normal").await;
+    let gateway = Gateway::start(&profile(&server.url, "openai"), "upstream-secret")
+        .await
+        .unwrap();
+    for from in [Api::Responses, Api::Messages] {
+        let result: Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{}/{}", gateway.base_url, from.path()))
+            .bearer_auth(&gateway.token)
+            .json(&request(from, false))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(result.to_string().contains("fetch_doc"), "{result}");
+        assert!(result.to_string().contains("你好，Lumo"));
+        assert_eq!(result["usage"]["input_tokens"], 17);
+        assert_eq!(result["usage"]["output_tokens"], 9);
+    }
+}
+#[tokio::test]
+async fn automatic_detection_caches_success_and_never_retries_auth_or_missing_model() {
+    let server = fixture(Api::Chat, "normal").await;
+    let gateway = Gateway::start(&profile(&server.url, "auto"), "upstream-secret")
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for _ in 0..2 {
+        let r = client
+            .post(format!("{}/responses", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Responses, true))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.text().await.unwrap().contains("response.completed"));
+    }
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 3);
+    assert!(records[0].0.ends_with("responses"));
+    assert!(records[1..]
+        .iter()
+        .all(|r| r.0.ends_with("chat/completions")));
+    drop(records);
+    // A fresh CLI process uses the known API without another failed probe.
+    let fresh = Gateway::start(&profile(&server.url, "auto"), "upstream-secret")
+        .await
+        .unwrap();
+    let r = client
+        .post(format!("{}/messages", fresh.base_url))
+        .bearer_auth(&fresh.token)
+        .json(&request(Api::Messages, true))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.text().await.unwrap().contains("message_stop"));
+    assert_eq!(server.requests.lock().await.len(), 4);
+    assert!(server
+        .requests
+        .lock()
+        .await
+        .last()
+        .unwrap()
+        .0
+        .ends_with("chat/completions"));
+    // Capability hints must never cross credential boundaries.
+    assert!(cached_api(&profile(&server.url, "auto"), "other-key").is_none());
+    for mode in ["auth", "model_missing"] {
+        let s = fixture(Api::Responses, mode).await;
+        let g = Gateway::start(&profile(&s.url, "auto"), "upstream-secret")
+            .await
+            .unwrap();
+        let r = client
+            .post(format!("{}/responses", g.base_url))
+            .bearer_auth(&g.token)
+            .json(&request(Api::Responses, true))
+            .send()
+            .await
+            .unwrap();
+        assert!(!r.status().is_success());
+        let text = r.text().await.unwrap();
+        assert!(!text.contains("upstream-secret"));
+        assert_eq!(s.requests.lock().await.len(), 1);
+    }
+}
+#[tokio::test]
+async fn isolated_tokens_shutdown_and_incomplete_stream_are_enforced() {
+    let server = fixture(Api::Chat, "truncated").await;
+    let gateway = Gateway::start(&profile(&server.url, "openai"), "upstream-secret")
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let r = client
+        .get(format!("{}/models", gateway.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    assert!(server.requests.lock().await.is_empty());
+    let r = client
+        .post(format!("{}/responses", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&request(Api::Responses, true))
+        .send()
+        .await
+        .unwrap();
+    let wire = r.text().await.unwrap();
+    assert!(wire.contains("response.failed"));
+    assert!(!wire.contains("response.completed"));
+    let address = gateway.base_url.clone();
+    drop(gateway);
+    tokio::task::yield_now().await;
+    assert!(client
+        .get(format!("{address}/models"))
+        .send()
+        .await
+        .is_err());
+}
+#[test]
+fn custom_namespaces_history_and_approval_boundaries_survive_conversion() {
+    let input = json!({"model":"x","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"apply_patch","description":"Apply exactly this patch"}]}],"input":[{"type":"custom_tool_call","namespace":"functions","name":"apply_patch","call_id":"previous","input":"*** patch"},{"type":"custom_tool_call_output","call_id":"previous","output":"done"},{"role":"user","content":"continue"}]});
+    let (chat, tools) = model_formats::normalize(&input, Api::Responses).unwrap();
+    assert_eq!(
+        chat["messages"][0]["tool_calls"][0]["function"]["arguments"],
+        "{\"input\":\"*** patch\"}"
+    );
+    assert_eq!(chat["messages"][1]["role"], "tool");
+    let mut reply = Reply::default();
+    reply.calls.insert(
+        0,
+        crate::model_stream::Call {
+            id: "next".into(),
+            name: "lumo_tool_0".into(),
+            args: "{\"input\":\"*** next patch\"}".into(),
+        },
+    );
+    reply.ended = true;
+    let mut emitter = Emitter::new(Api::Responses, "x");
+    let wire = emitter.finish(&reply, &tools).unwrap();
+    assert!(wire.contains("custom_tool_call_input.delta"));
+    assert!(wire.contains("*** next patch"));
+    assert!(wire.contains("functions"));
+    reply.calls.get_mut(&0).unwrap().args = "{broken".into();
+    assert!(emitter.finish(&reply, &tools).is_err());
+    let messages = model_formats::encode(&chat, Api::Messages).unwrap();
+    assert_eq!(messages["messages"][0]["content"][0]["type"], "tool_use");
+    assert_eq!(messages["messages"][1]["content"][0]["type"], "tool_result");
+}
+
+#[tokio::test]
+async fn ending_an_agent_cancels_an_inflight_upstream_request() {
+    use tokio::io::AsyncReadExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (started_tx, started) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 4096];
+        assert!(connection.read(&mut buffer).await.unwrap() > 0);
+        let _ = started_tx.send(());
+        loop {
+            if connection.read(&mut buffer).await.unwrap_or(0) == 0 {
+                break;
+            }
+        }
+    });
+    let gateway = Gateway::start(&profile(&base, "openai"), "upstream-secret")
+        .await
+        .unwrap();
+    let address = gateway.base_url.clone();
+    let token = gateway.token.clone();
+    let request = tokio::spawn(async move {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{address}/responses"))
+            .bearer_auth(token)
+            .json(&request(Api::Responses, true))
+            .send()
+            .await
+    });
+    started.await.unwrap();
+    drop(gateway);
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("upstream socket remained open after task ended")
+        .unwrap();
+    let _ = request.await;
+}
+
+#[tokio::test]
+async fn model_test_performs_a_bounded_inference_for_each_provider_api() {
+    for api in [Api::Chat, Api::Responses, Api::Messages] {
+        let server = fixture(api, "normal").await;
+        let result = probe(&profile(&server.url, api.label()), "upstream-secret")
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["protocol"], api.label());
+        let records = server.requests.lock().await;
+        let body = &records.last().unwrap().1;
+        assert_eq!(body["model"], "configured-model");
+        assert_eq!(
+            body.get("max_tokens")
+                .or(body.get("max_output_tokens"))
+                .unwrap(),
+            256
+        );
+    }
+}
+
+#[tokio::test]
+async fn probe_reports_http_and_format_failures_and_rejects_empty_inference() {
+    for (mode, expected) in [
+        ("html", "正文不是 JSON"),
+        ("empty", "HTTP 502"),
+        ("empty_answer", "测试输出额度用尽"),
+    ] {
+        let server = fixture(Api::Chat, mode).await;
+        let error = probe(&profile(&server.url, "openai"), "upstream-secret")
+            .await
+            .unwrap_err();
+        assert!(error.contains(expected), "{mode}: {error}");
+        assert!(!error.contains("upstream-secret"));
+    }
+}
+
+#[tokio::test]
+async fn native_api_keeps_vendor_fields_and_uses_only_the_host_credential() {
+    let server = fixture(Api::Responses, "normal").await;
+    let gateway = Gateway::start(&profile(&server.url, "responses"), "upstream-secret")
+        .await
+        .unwrap();
+    let mut input = request(Api::Responses, true);
+    input["reasoning"] = json!({"effort":"medium"});
+    input["text"] = json!({"format":{"type":"json_object"}});
+    let result = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/responses", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    let status = result.status();
+    let wire = result.text().await.unwrap();
+    assert!(
+        status.is_success() && wire.contains("response.completed"),
+        "native response {status}: {wire}"
+    );
+    let records = server.requests.lock().await;
+    let body = &records[0].1;
+    assert_eq!(body["tools"], input["tools"]);
+    assert_eq!(body["reasoning"], input["reasoning"]);
+    assert_eq!(body["text"], input["text"]);
+}
+
+#[test]
+fn parallel_calls_are_grouped_and_multiple_json_tool_calls_keep_their_arguments() {
+    let request = json!({"model":"x","tools":[{"type":"function","name":"fetch_doc","parameters":{"type":"object"}}],"input":[{"type":"function_call","call_id":"a","name":"fetch_doc","arguments":"{\"id\":1}"},{"type":"function_call","call_id":"b","name":"fetch_doc","arguments":"{\"id\":2}"},{"type":"function_call_output","call_id":"a","output":"one"},{"type":"function_call_output","call_id":"b","output":"two"}]});
+    let (chat, catalog) = model_formats::normalize(&request, Api::Responses).unwrap();
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        chat["messages"][0]["tool_calls"].as_array().unwrap().len(),
+        2
+    );
+    let mut reply = Reply::default();
+    reply.accept(Api::Chat,&json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"lumo_tool_0","arguments":"{\"id\":1}"}},{"id":"b","function":{"name":"lumo_tool_0","arguments":"{\"id\":2}"}}]},"finish_reason":"tool_calls"}]})).unwrap();
+    let value = Emitter::new(Api::Responses, "x")
+        .json(&reply, &catalog)
+        .unwrap();
+    assert_eq!(value["output"].as_array().unwrap().len(), 2);
+    assert_eq!(value["output"][1]["arguments"], "{\"id\":2}");
+}

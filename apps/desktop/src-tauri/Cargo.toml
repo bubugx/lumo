@@ -1,0 +1,75 @@
+[package]
+name = "lumo"
+version = "0.1.32"
+description = "A cozy home for your agent team"
+authors = ["Lumo"]
+edition = "2021"
+[lib]
+name = "lumo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+flate2 = "1"
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "unstable"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+dirs = "7"
+dunce = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+axum = "0.8"
+futures-util = "0.3"
+portable-pty = "0.9"
+libc = "0.2"
+sha2 = "0.10"
+sha1 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+serde_yaml = "0.9"
+toml = "1.1"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "cache", "backup"] }
+regex = "1"
+scraper = "0.24"
+quick-xml = "0.39"
+pdf-extract = "0.10"
+candle-core = "0.9.1"
+candle-nn = "0.9.1"
+candle-transformers = "0.9.1"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+
+# gemm 0.19 omits the target feature on four ARM FP16 assembly helpers.
+# Keep runtime CPU dispatch; do not require FP16 for the whole Linux binary.
+[patch.crates-io]
+gemm-common = { path = "vendor/gemm-common" }
+portable-pty = { path = "vendor/portable-pty" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSNotification", "NSOperation", "NSString", "block2"] }
+
+[target.'cfg(windows)'.dependencies]
+# libssh2 uses Windows CNG here; building vendored OpenSSL requires Windows Perl.
+ssh2 = "0.9.5"
+windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ssh2 = { version = "0.9.5", features = ["vendored-openssl"] }
+
+# Keep all runtime capabilities while removing build-only symbols and duplicate generic code.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

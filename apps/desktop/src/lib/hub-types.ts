@@ -1,0 +1,79 @@
+import type {
+  Snapshot,
+  Page,
+  Detection,
+  Session,
+  Attachment,
+  SendOptions,
+  Message,
+  Role,
+} from "./types";
+import type { AgentCommand } from "./commands";
+export interface Hub extends Snapshot {
+  archiveWorkspaceId?: string;
+  ready: boolean;
+  libraryRoot: string;
+  page: Page;
+  notice: string;
+  detections: Detection[];
+  detecting: boolean;
+  tool:
+    "changes" | "terminal" | "browser" | "files" | "activity" | null;
+  pluginId: string;
+  pluginSurface: "sidebar" | "tool" | "";
+  reportedCommands: Record<string, AgentCommand[]>;
+  init: () => Promise<void>;
+  update: (data: Partial<Hub>) => void;
+  notify: (text: string) => void;
+  addWorkspace: (
+    kind?: "directory" | "file",
+    associate?: boolean,
+  ) => Promise<void>;
+  newSession: (
+    mode?: "single" | "team",
+    workspaceId?: string,
+    options?: { activate?: boolean },
+  ) => Session | null;
+  detect: () => Promise<void>;
+  scan: () => Promise<void>;
+  send: (
+    text: string,
+    attachments?: Attachment[],
+    options?: SendOptions,
+  ) => Promise<void>;
+  sendQueued: (
+    sessionId: string,
+    messageId: string,
+    immediate?: boolean,
+  ) => Promise<void>;
+  removeQueued: (sessionId: string, messageId: string) => void | Promise<void>;
+  takeQueued: (sessionId:string, messageId:string) => Promise<Message | undefined>;
+  reorderQueued: (sessionId:string, messageIds:string[]) => Promise<void>;
+  editQueued: (
+    sessionId: string,
+    messageId: string,
+    text: string,
+  ) => boolean | Promise<boolean>;
+  setQueueEditing: (
+    sessionId: string,
+    messageId: string,
+    editing: boolean,
+  ) => boolean | Promise<boolean>;
+  stop: (sessionId?: string) => Promise<void>;
+  controlTeam: (sessionId: string, action: "pause" | "resume") => Promise<void>;
+  respondTeam: (sessionId:string,interactionId:string,answer:string,approve?:boolean,role?:Role)=>Promise<void>;
+  controlExecution: (
+    sessionId: string,
+    action: "pause" | "resume" | "clear",
+  ) => Promise<void>;
+  tickExecutions: () => Promise<void>;
+  approve: (message: Message, allow: boolean, answer?: string) => Promise<void>;
+  removeSession: (id: string) => void;
+  pinSession: (id: string) => void;
+  archiveSession: (id: string, archived?: boolean) => void;
+  renameSession: (id: string, name: string) => void;
+  forkSession: (id: string) => Session | null;
+  save: () => Promise<void>;
+  setPetEnabled: (enabled: boolean) => Promise<void>;
+  installPlugin: () => Promise<void>;
+}

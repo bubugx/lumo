@@ -1,0 +1,558 @@
+import { Empty } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import { ManagementSearch, matchesSearch } from "./ManagementSearch";
+import { useState } from "react";
+import {
+  BookOpen,
+  Download,
+  FileText,
+  FolderOpen,
+  Globe2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { call, chooseDirectory, errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
+import type { Resource } from "../lib/types";
+import { Modal } from "./Modal";
+import { Select } from "./Select";
+import { KnowledgeRetrieval } from "./KnowledgeRetrieval";
+export type KnowledgeSource = {
+  kind: "files" | "directory" | "website" | "text";
+  paths?: string[];
+  url?: string;
+  text?: string;
+  maxPages?: number;
+};
+type KnowledgeInfo = {
+  lumoKnowledge: number;
+  name: string;
+  sources: KnowledgeSource[];
+  documents: number;
+  chunks: number;
+  indexedAt: number;
+  warnings: string[];
+};
+type Hit = {
+  id: string;
+  title: string;
+  source: string;
+  position: number;
+  text: string;
+  retrieval: string[];
+};
+type SearchResult = { results: Hit[]; mode: string; notice?: string };
+export const knowledgeExtensions = [
+  "md",
+  "mdx",
+  "txt",
+  "rst",
+  "adoc",
+  "html",
+  "htm",
+  "pdf",
+  "docx",
+  "csv",
+  "json",
+];
+export function knowledgeInfo(resource: Resource): KnowledgeInfo {
+  try {
+    const parsed = JSON.parse(resource.content);
+    if (parsed.lumoKnowledge === 1 && Array.isArray(parsed.sources))
+      return parsed;
+  } catch {
+    /* Legacy Markdown stays editable and is indexed on demand. */
+  }
+  return {
+    lumoKnowledge: 1,
+    name: resource.name,
+    sources: [{ kind: "text", text: resource.content }],
+    documents: 1,
+    chunks: 0,
+    indexedAt: 0,
+    warnings: [],
+  };
+}
+export async function pickKnowledgeFiles() {
+  const value = await open({
+    title: "导入知识文档",
+    multiple: true,
+    filters: [{ name: "知识文档", extensions: knowledgeExtensions }],
+  });
+  return value ? (Array.isArray(value) ? value : [value]) : [];
+}
+export function KnowledgeLibrary() {
+  const s = useHub();
+  const [filter, setFilter] = useState("");
+  const resources = s.resources.filter((r) => r.kind === "knowledge" && matchesSearch(filter, r.name, r.path));
+  const [editing, setEditing] = useState<Resource | null>();
+  const [busy, setBusy] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<Hit[]>();
+  const [retrieval, setRetrieval] = useState("");
+  const [error, setError] = useState("");
+  const rootFor = (resource?: Resource) =>
+    resource
+      ? [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
+          .filter(Boolean)
+          .sort((a, b) => b.length - a.length)
+          .find((p) => resource.path.startsWith(p + "/"))
+      : s.libraryRoot;
+  const persist = async (
+    name: string,
+    sources: KnowledgeSource[],
+    resource?: Resource,
+  ) => {
+    const result = await call<Resource>("save_knowledge", {
+      path: resource?.path || null,
+      name,
+      sources,
+      cwd: rootFor(resource) || null,
+    });
+    const latest = useHub.getState();
+    latest.update({
+      resources: [
+        ...latest.resources.filter((r) => r.id !== result.id),
+        { ...result, enabled: resource?.enabled ?? true },
+      ],
+    });
+    await latest.scan();
+    return result;
+  };
+  const importFiles = async () => {
+    setError("");
+    try {
+      const paths = await pickKnowledgeFiles();
+      if (!paths.length) return;
+      setBusy("import");
+      const name =
+        (paths[0].split("/").pop() || "知识文档").replace(/\.[^.]+$/, "") +
+        (paths.length > 1 ? ` 等 ${paths.length} 份文档` : "");
+      const result = await persist(name, [{ kind: "files", paths }]);
+      s.notify(`已解析 ${knowledgeInfo(result).documents} 份文档`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  const search = async () => {
+    if (!query.trim()) return;
+    setBusy("search");
+    setError("");
+    try {
+      // Previously scanned projects stay in the library. Validate each project's
+      // resources against its own root, rather than the current conversation's.
+      const scopes = new Map<string, string[]>();
+      for (const resource of resources) {
+        const cwd = rootFor(resource);
+        if (!cwd) throw new Error(`知识库 ${resource.name} 的项目不可用`);
+        scopes.set(cwd, [...(scopes.get(cwd) || []), resource.path]);
+      }
+      const results = await Promise.all(
+            [...scopes].map(([cwd, paths]) =>
+              call<SearchResult>("search_knowledge", { paths, query, cwd }),
+            ),
+          );
+      setHits(results.flatMap((result) => result.results));
+      setRetrieval(results.some((result) => result.mode === "hybrid") ? "全文 + 本地语义检索" : "全文检索");
+      const notices = [...new Set(results.map((result) => result.notice).filter(Boolean))];
+      if (notices.length) setRetrieval((label) => `${label} · ${notices.join("；")}`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <>
+      <div className="settings-heading">
+        <div>
+          <h1>知识库</h1>
+          <p>导入文档、目录或网页；Agent 按需检索相关片段，并引用来源。</p>
+        </div>
+        <div className="heading-actions">
+          <UiButton
+            className="secondary"
+            disabled={!!busy}
+            onClick={() => void importFiles()}
+          >
+            <Download size={14} />
+            导入文档
+          </UiButton>
+          <UiButton
+            className="primary"
+            disabled={!!busy}
+            onClick={() => setEditing(null)}
+          >
+            <Plus size={14} />
+            添加
+          </UiButton>
+        </div>
+      </div>
+      <KnowledgeRetrieval resources={resources} />
+      {!!resources.length && (
+        <form
+          className="knowledge-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void search();
+          }}
+        >
+          <Search size={16} />
+          <UiInput
+            aria-label="试搜知识库"
+            placeholder="试搜知识库，检查哪些片段会被检索到…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <UiButton className="secondary" disabled={!!busy || !query.trim()}>
+            {busy === "search" ? (
+              <Loader2 size={14} className="spin" />
+            ) : (
+              "检索"
+            )}
+          </UiButton>
+        </form>
+      )}
+      {error && (
+        <MessageFeedback>{error}</MessageFeedback>
+      )}
+      {hits && (
+        <section className="knowledge-results" aria-label="知识库检索结果">
+          <p className="knowledge-retrieval-note">{retrieval}</p>
+          <div className="knowledge-results-heading">
+            <strong>
+              {hits.length
+                ? `${hits.length} 个相关片段`
+                : "没有匹配的片段，试试其他关键词"}
+            </strong>
+            <UiButton
+              className="icon-button"
+              title="收起检索结果"
+              onClick={() => setHits(undefined)}
+            >
+              <X size={14} />
+            </UiButton>
+          </div>
+          {hits.map((hit) => (
+            <details key={hit.id}>
+              <summary>
+                <FileText size={14} />
+                <span>
+                  {hit.title}
+                  <small>
+                    片段 {hit.position} · {hit.source}
+                  </small>
+                </span>
+              </summary>
+              <p>{hit.text}</p>
+            </details>
+          ))}
+        </section>
+      )}
+      <ManagementSearch value={filter} onChange={setFilter} label="搜索知识库" />
+      {resources.map((resource) => {
+        const info = knowledgeInfo(resource);
+        return (
+          <section className="resource-item" key={resource.id}>
+            <article className="setting-row">
+              <BookOpen size={19} />
+              <div>
+                <strong>{resource.name}</strong>
+                <p>
+                  {info.documents} 份文档
+                  {info.chunks ? ` · ${info.chunks} 个片段` : ""} ·{" "}
+                  {info.indexedAt
+                    ? `更新于 ${new Date(info.indexedAt * 1000).toLocaleString()}`
+                    : "首次使用时建立索引"}
+                </p>
+              </div>
+              <UiButton
+                className={`toggle ${resource.enabled ? "on" : ""}`}
+                aria-label={`${resource.enabled ? "停用" : "启用"} ${resource.name}`}
+                onClick={() =>
+                  s.update({
+                    resources: s.resources.map((r) =>
+                      r.id === resource.id ? { ...r, enabled: !r.enabled } : r,
+                    ),
+                  })
+                }
+              >
+                <span />
+              </UiButton>
+              <UiButton
+                className="secondary"
+                title={`更新 ${resource.name} 索引`}
+                disabled={!!busy}
+                onClick={() => {
+                  setBusy(resource.id);
+                  setError("");
+                  void persist(resource.name, info.sources, resource)
+                    .then(() => s.notify("索引已更新"))
+                    .catch((e) => setError(errorText(e)))
+                    .finally(() => setBusy(""));
+                }}
+              >
+                {busy === resource.id ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+              </UiButton>
+              <UiButton
+                className="secondary"
+                disabled={!!busy}
+                onClick={() => setEditing(resource)}
+              >
+                编辑
+              </UiButton>
+            </article>
+            {!!info.warnings?.length && (
+              <details className="knowledge-warnings">
+                <summary>{info.warnings.length} 项导入提示</summary>
+                {info.warnings.map((warning, i) => (
+                  <p key={i}>{warning}</p>
+                ))}
+              </details>
+            )}
+          </section>
+        );
+      })}
+      {!resources.length && (
+        <Empty title="知识空间，等你来点亮" description="添加文档，随时检索与引用。">
+          <UiButton className="text-button" onClick={() => setEditing(null)}>
+            添加知识库
+          </UiButton>
+        </Empty>
+      )}
+      {editing !== undefined && (
+        <Modal
+          title={editing ? "编辑知识库" : "添加知识库"}
+          onClose={() => setEditing(undefined)}
+        >
+          <KnowledgeForm
+            resource={editing || undefined}
+            onClose={() => setEditing(undefined)}
+            onSave={async (name, sources) => {
+              await persist(name, sources, editing || undefined);
+              setEditing(undefined);
+            }}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
+function KnowledgeForm({
+  resource,
+  onClose,
+  onSave,
+}: {
+  resource?: Resource;
+  onClose: () => void;
+  onSave: (name: string, sources: KnowledgeSource[]) => Promise<void>;
+}) {
+  const info = resource ? knowledgeInfo(resource) : undefined;
+  const [name, setName] = useState(resource?.name || "");
+  const [sources, setSources] = useState<KnowledgeSource[]>(
+    info?.sources || [{ kind: "files", paths: [] }],
+  );
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const patch = (i: number, change: Partial<KnowledgeSource>) =>
+    setSources((all) =>
+      all.map((source, j) => (i === j ? { ...source, ...change } : source)),
+    );
+  const sourceType = (i: number) => (
+    <Select
+      label={`来源 ${i + 1} 类型`}
+      value={sources[i].kind}
+      disabled={busy}
+      options={[
+        { value: "files", label: "文档" },
+        { value: "directory", label: "文档目录" },
+        { value: "website", label: "网页站点" },
+        { value: "text", label: "手动内容" },
+      ]}
+      onValueChange={(kind) => patch(i, { kind: kind as KnowledgeSource["kind"] })}
+    />
+  );
+  const removeSource = (i: number) => (
+    <UiButton type="button" className="icon-button" title={`移除来源 ${i + 1}`} disabled={busy || sources.length === 1} onClick={() => setSources((all) => all.filter((_, j) => j !== i))}>
+      <X size={14} />
+    </UiButton>
+  );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setError("");
+        setBusy(true);
+        void onSave(name, sources)
+          .catch((e) => setError(errorText(e)))
+          .finally(() => setBusy(false));
+      }}
+      className="knowledge-form"
+    >
+      <div className={`knowledge-name-row ${sources.length > 1 ? "has-remove" : ""}`}>
+        <label>
+        名称
+        <UiInput
+          aria-label="知识库名称"
+          autoFocus
+          required
+          maxLength={100}
+          value={name}
+          disabled={busy}
+          placeholder="例如：产品文档"
+          onChange={(e) => setName(e.target.value)}
+        />
+        </label>
+        <label>文档类型{sourceType(0)}</label>
+        {sources.length > 1 && removeSource(0)}
+      </div>
+      <div className="knowledge-sources">
+        {sources.map((source, i) => (
+          <section className="knowledge-source" key={i}>
+            {i > 0 && <div className="knowledge-source-heading">{sourceType(i)}{removeSource(i)}</div>}
+            {source.kind === "files" || source.kind === "directory" ? (
+              <>
+                <UiButton
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void (
+                      source.kind === "files"
+                        ? pickKnowledgeFiles()
+                        : chooseDirectory("选择知识文档目录").then((p) =>
+                            p ? [p] : [],
+                          )
+                    )
+                      .then((paths) => {
+                        if (paths.length) {
+                          patch(i, { paths });
+                          if (!name)
+                            setName(
+                              (paths[0].split("/").pop() || "文档").replace(
+                                /\.[^.]+$/,
+                                "",
+                              ),
+                            );
+                        }
+                      })
+                      .catch((e) => setError(errorText(e)))
+                  }
+                >
+                  {source.kind === "files" ? (
+                    <FileText size={14} />
+                  ) : (
+                    <FolderOpen size={14} />
+                  )}
+                  选择{source.kind === "files" ? "文档（可多选）" : "目录"}
+                </UiButton>
+                <ul className="knowledge-paths">
+                  {source.paths?.map((path) => (
+                    <li key={path} title={path}>
+                      {path}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : source.kind === "website" ? (
+              <div className="knowledge-website">
+                <label>
+                  <span>
+                    <Globe2 size={13} />
+                    文档地址
+                  </span>
+                  <UiInput
+                    aria-label={`来源 ${i + 1} 网页地址`}
+                    required
+                    disabled={busy}
+                    value={source.url || ""}
+                    placeholder="docs.example.com/guide/"
+                    onChange={(e) => patch(i, { url: e.target.value })}
+                  />
+                </label>
+                <label>
+                  最多页数
+                  <UiInput
+                    aria-label={`来源 ${i + 1} 最多页数`}
+                    type="number"
+                    min={1}
+                    max={100}
+                    disabled={busy}
+                    value={source.maxPages || 20}
+                    onChange={(e) =>
+                      patch(i, { maxPages: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <small>
+                  仅抓取同站点、同目录下的文档链接。登录后页面或依赖脚本的内容请导出文档后导入。
+                </small>
+              </div>
+            ) : (
+              <label>
+                内容
+                <UiTextarea
+                  aria-label={`来源 ${i + 1} 内容`}
+                  required
+                  disabled={busy}
+                  className="resource-editor"
+                  value={source.text || ""}
+                  onChange={(e) => patch(i, { text: e.target.value })}
+                  placeholder="粘贴知识内容，保存后按片段检索…"
+                />
+              </label>
+            )}
+          </section>
+        ))}
+      </div>
+      <UiButton
+        type="button"
+        className="text-button"
+        disabled={busy || sources.length >= 30}
+        onClick={() =>
+          setSources((all) => [...all, { kind: "files", paths: [] }])
+        }
+      >
+        <Plus size={14} />
+        添加来源
+      </UiButton>
+      <p className="form-hint">
+        保存时解析并建立本地索引；Agent
+        只读取查询命中的片段。源文档保持原样，内容更新后可手动刷新索引。
+      </p>
+      {error && (
+        <MessageFeedback>{error}</MessageFeedback>
+      )}
+      <div className="modal-actions">
+        <UiButton
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={onClose}
+        >
+          取消
+        </UiButton>
+        <UiButton className="primary" disabled={busy || !name.trim()}>
+          {busy ? (
+            <>
+              <Loader2 size={14} className="spin" />
+              解析中…
+            </>
+          ) : (
+            "保存并解析"
+          )}
+        </UiButton>
+      </div>
+    </form>
+  );
+}

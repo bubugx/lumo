@@ -1,0 +1,45 @@
+{
+  "name": "@lumo/document-editor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./src/index.jsx"
+    },
+    "./style.css": "./src/style.css",
+    "./model": "./src/model.js"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "dependencies": {
+    "@lumo/ui": "workspace:*",
+    "@tiptap/core": "3.32.1",
+    "@tiptap/react": "3.32.1",
+    "@tiptap/starter-kit": "3.32.1",
+    "@tiptap/pm": "3.32.1",
+    "@tiptap/markdown": "3.32.1",
+    "@tiptap/extension-placeholder": "3.32.1",
+    "@tiptap/extension-image": "3.32.1",
+    "@tiptap/extension-table": "3.32.1",
+    "@tiptap/extension-task-list": "3.32.1",
+    "@tiptap/extension-task-item": "3.32.1",
+    "@tiptap/extension-text-align": "3.32.1",
+    "@tiptap/extension-text-style": "3.32.1",
+    "@tiptap/extension-highlight": "3.32.1",
+    "@tiptap/extension-superscript": "3.32.1",
+    "@tiptap/extension-subscript": "3.32.1",
+    "lucide-react": "^0.468.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "types": "./index.d.ts"
+}

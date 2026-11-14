@@ -1,0 +1,142 @@
+import { expect, test } from "vitest";
+import { limitSnapshot, SNAPSHOT_BYTES } from "../src/lib/remoteSnapshot";
+
+test("large Chinese histories fit an encrypted relay frame and keep the selected latest message", () => {
+  const sessions = Array.from({ length: 30 }, (_, i) => ({
+    id: String(i),
+    messages: Array.from({ length: i === 4 ? 35 : 3 }, (_, j) => ({
+      text: "任务进展".repeat(1000) + j,
+    })),
+  }));
+  const latest = sessions[4].messages.at(-1)!.text;
+  const result = limitSnapshot({ sessions }, "4");
+  expect(
+    new TextEncoder().encode(JSON.stringify(result)).length,
+  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  expect(result.sessions.find((s) => s.id === "4")!.messages.at(-1)!.text).toBe(
+    latest,
+  );
+  expect(result.truncated).toBe(true);
+});
+
+test("small snapshots retain history and approval payloads", () => {
+  const value = {
+    sessions: [
+      {
+        id: "current",
+        messages: [
+          {
+            text: "请确认",
+            approval: {
+              question: true,
+              input: {
+                questions: [{ id: "choice", options: ["继续", "暂停"] }],
+              },
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const result = limitSnapshot(structuredClone(value), "current");
+  expect(result).toEqual(value);
+});
+
+test("execution details stay within encrypted frame budget without losing block identities", () => {
+  const value = {
+    sessions: [
+      {
+        id: "current",
+        messages: [
+          {
+            text: "working",
+            blocks: Array.from({ length: 120 }, (_, i) => ({
+              id: `call-${i}`,
+              text: "工具输出".repeat(8000),
+            })),
+          },
+        ],
+      },
+    ],
+  };
+  const result = limitSnapshot(value, "current");
+  expect(
+    new TextEncoder().encode(JSON.stringify(result)).length,
+  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  expect(result.sessions[0].messages[0].blocks.map((b) => b.id)).toEqual(
+    Array.from({ length: 120 }, (_, i) => `call-${i}`),
+  );
+  expect(
+    result.sessions[0].messages[0].blocks.some((b) =>
+      b.text.endsWith("…[内容已截取]"),
+    ),
+  ).toBe(true);
+});
+
+test("queued task previews fit the encrypted snapshot without dropping identity or revision", () => {
+  const value = {
+    sessions: [
+      {
+        id: "current",
+        messages: [{ text: "working" }],
+        queuedMessages: Array.from({ length: 50 }, (_, i) => ({
+          id: `queued-${i}`,
+          revision: i,
+          text: "队列任务".repeat(2000),
+        })),
+      },
+    ],
+  };
+  const result = limitSnapshot(value, "current");
+  expect(
+    new TextEncoder().encode(JSON.stringify(result)).length,
+  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  expect(
+    result.sessions[0].queuedMessages.map((m) => [m.id, m.revision]),
+  ).toEqual(Array.from({ length: 50 }, (_, i) => [`queued-${i}`, i]));
+});
+
+test("byte accounting handles JSON escapes, surrogate boundaries and removed sessions", () => {
+  const text = '😀"\\\n\u0000'.repeat(18000);
+  const approval = {
+    question: true,
+    input: { questions: [{ id: "approval", options: ["继续", "暂停"] }] },
+  };
+  const value = {
+    sessions: [
+      ...Array.from({ length: 40 }, (_, i) => ({
+        id: `other-${i}`,
+        metadata: "x".repeat(10000),
+        messages: [
+          { text: "history" },
+          { text, blocks: [{ id: `block-${i}`, text }] },
+        ],
+      })),
+      {
+        id: "current",
+        messages: [
+          { text: "older" },
+          { text, approval, blocks: [{ id: "selected", text }] },
+        ],
+      },
+    ],
+  };
+  const result = limitSnapshot(value, "current");
+  expect(
+    new TextEncoder().encode(JSON.stringify(result)).length,
+  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  const selected = result.sessions.find((s) => s.id === "current")!;
+  expect(result.sessions.length).toBeLessThan(41);
+  expect(selected.messages).toHaveLength(1);
+  expect(selected.messages[0].approval).toEqual(approval);
+  expect(selected.messages[0].blocks![0].id).toBe("selected");
+  expect(result.truncated).toBe(true);
+});
+
+test('verbose tool output does not collapse the selected conversation to a single message',()=>{
+ const messages=Array.from({length:25},(_,i)=>({text:'Turn '+i,blocks:[{id:'tool-'+i,text:'大段工具结果'.repeat(5000)}]}));
+ const result=limitSnapshot({sessions:[{id:'selected',messages}]},'selected');
+ expect(result.sessions[0].messages).toHaveLength(25);
+ expect(result.sessions[0].messages.map(m=>m.text)).toEqual(Array.from({length:25},(_,i)=>'Turn '+i));
+ expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(SNAPSHOT_BYTES+30);
+});

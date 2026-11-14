@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up Lumo SQLite every day
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=900
+Persistent=true
+[Install]
+WantedBy=timers.target

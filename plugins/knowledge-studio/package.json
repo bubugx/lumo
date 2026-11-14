@@ -1,0 +1,63 @@
+{
+  "name": "@lumo-app/knowledge-studio",
+  "version": "0.2.0",
+  "description": "把文档、网页和想法连接起来。导入知识、混合检索、追溯来源，并整理成可交给 Agent 的笔记。",
+  "license": "MIT",
+  "files": [
+    "lumo.plugin.json",
+    "panel.html",
+    "index.js",
+    "icon.svg",
+    "README.md"
+  ],
+  "lumo": {
+    "publisherId": "sfBTRy3PY3BEaVay6vAk7w",
+    "manifest": {
+      "apiVersion": 1,
+      "id": "lumo.knowledge-studio",
+      "name": "知识空间",
+      "version": "0.2.0",
+      "description": "把文档、网页和想法连接起来。导入知识、混合检索、追溯来源，并整理成可交给 Agent 的笔记。",
+      "permissions": [
+        "knowledge.read",
+        "knowledge.write",
+        "storage",
+        "composer.write",
+        "editor.ai"
+      ],
+      "panel": "panel.html",
+      "entry": "index.js",
+      "contributes": {
+        "sidebar": {
+          "id": "knowledge-space",
+          "label": "知识空间",
+          "description": "文档、检索与研究笔记"
+        }
+      },
+      "icon": "icon.svg",
+      "minimumClientVersion": "0.1.32"
+    }
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "jsdom": "^27.4.0",
+    "@lumo/ui": "workspace:*",
+    "@lumo/document-editor": "workspace:*",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "@lumo/plugin-build": "workspace:*",
+    "dompurify": "^3.4.17",
+    "marked": "^16.4.2"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "pnpm run build",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check src/index.js && node --check src/editor.js"
+  },
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

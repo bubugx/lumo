@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "prefix": [
+    {
+      "id": "old-user",
+      "role": "user",
+      "name": "你",
+      "time": 1,
+      "blocks": [
+        {
+          "id": "old-text",
+          "type": "text",
+          "text": "中文\r\n路径 C:\\目录\\a.ts\n😀  "
+        }
+      ]
+    },
+    {
+      "id": "old-answer",
+      "role": "assistant",
+      "name": "Agent",
+      "runId": "old-run",
+      "time": 2,
+      "status": "completed",
+      "blocks": [
+        {
+          "id": "old-response",
+          "type": "text",
+          "text": "保留历史"
+        },
+        {
+          "id": "old-tool",
+          "type": "tool",
+          "text": "{\"ok\":true}",
+          "title": "可变标题"
+        }
+      ],
+      "attachments": [],
+      "commands": []
+    }
+  ],
+  "user": {
+    "id": "user",
+    "role": "user",
+    "name": "你",
+    "time": 3,
+    "blocks": [
+      {
+        "id": "text",
+        "type": "text",
+        "text": "执行任务\n\t\"quoted\"\u0000"
+      }
+    ],
+    "attachments": [
+      {
+        "id": "image",
+        "name": "界面😀.png",
+        "path": "/项目/界面.png",
+        "mime": "image/png",
+        "size": 15,
+        "preview": "data:ignored"
+      }
+    ],
+    "mentionIds": [
+      "directory:/项目"
+    ],
+    "contextIds": [
+      "rule"
+    ],
+    "commands": [
+      {
+        "id": "command:build",
+        "name": "build",
+        "description": "构建",
+        "prompt": "构建 $ARGUMENTS",
+        "native": false
+      },
+      {
+        "id": "command:compact",
+        "name": "compact",
+        "description": "压缩",
+        "native": true
+      }
+    ]
+  },
+  "assistant": {
+    "id": "answer",
+    "role": "assistant",
+    "name": "Agent",
+    "agentId": "codex",
+    "profileId": "",
+    "runId": "run",
+    "nativeKey": "codex/default/full",
+    "time": 4,
+    "status": "completed",
+    "blocks": [
+      {
+        "id": "output",
+        "type": "text",
+        "text": "结果"
+      }
+    ]
+  },
+  "semantic": [
+    [
+      "old-user",
+      "user",
+      null,
+      "你",
+      [
+        [
+          "old-text",
+          "text",
+          "中文\r\n路径 C:\\目录\\a.ts\n😀  "
+        ]
+      ],
+      [],
+      [],
+      [],
+      []
+    ],
+    [
+      "old-answer",
+      "assistant",
+      "old-run",
+      "Agent",
+      [
+        [
+          "old-response",
+          "text",
+          "保留历史"
+        ],
+        [
+          "old-tool",
+          "tool",
+          "{\"ok\":true}"
+        ]
+      ],
+      [],
+      [],
+      [],
+      []
+    ],
+    [
+      "user",
+      "user",
+      null,
+      "你",
+      [
+        [
+          "text",
+          "text",
+          "执行任务\n\t\"quoted\"\u0000"
+        ]
+      ],
+      [
+        [
+          "image",
+          "界面😀.png",
+          "/项目/界面.png",
+          "image/png",
+          15
+        ]
+      ],
+      [
+        "directory:/项目"
+      ],
+      [
+        "rule"
+      ],
+      [
+        [
+          "command:build",
+          "build",
+          "构建",
+          "构建 $ARGUMENTS",
+          false
+        ],
+        [
+          "command:compact",
+          "compact",
+          "压缩",
+          null,
+          true
+        ]
+      ]
+    ]
+  ],
+  "reference": {
+    "kind": "single",
+    "userMessageId": "user",
+    "assistantMessageId": "answer",
+    "nativeKey": "codex/default/full",
+    "beforeIds": [
+      "old-user",
+      "old-answer"
+    ],
+    "historyDigest": "eb82cf1fe0bbc14580ad565fddb566aee4e77a6f0ad0b7dd8d82cba13c99e181",
+    "userDigest": "b8d3a5000f4187c5410c0c42f301559c4526fcc069ccfcab5a5948c1ec80058c",
+    "version": 1
+  }
+}

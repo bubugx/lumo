@@ -1,0 +1,117 @@
+import type { Pairing } from "./index.js";
+export type MobileAttachment = {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+};
+export type MobileSession = {
+  deviceTask?: { id: string; error?: string };
+  providerInstanceId?: string;
+  pinnedAt?: number;
+  archivedAt?: number;
+  roleIds?: string[];
+  busy?: boolean;
+  queuePaused?: boolean;
+  queueDetail?: string;
+  queueCount?: number;
+  queuedMessages?: {
+    id: string;
+    text: string;
+    revision: number;
+    attachments?: MobileAttachment[];
+  }[];
+  teamRun?: {
+    interaction?: {id:string;kind:string;question:string;options:string[];roleIds:string[];draft?:{name:string;identity:string};requestedBy:string} | null;
+    id: string;
+    hostManaged: boolean;
+    status: string;
+    detail?: string;
+    taskCount: number;
+    completedCount: number;
+    tasks: {
+      id: string;
+      title: string;
+      name: string;
+      status: string;
+      phase?: string;
+      waitingReason?: string;
+    }[];
+    members?: {
+      roleId: string;
+      name: string;
+      state: string;
+      label: string;
+      detail: string;
+      taskId?: string;
+      messageId?: string;
+      completed: number;
+      total: number;
+    }[];
+    review?: { verdict: string; evidence: string[] };
+    reworkRounds?: number;
+    maxReworkRounds?: number;
+  };
+  execution?: { kind: "goal" | "loop"; status: string; objective: string };
+  id: string;
+  name: string;
+  status: string;
+  mode: "single" | "team";
+  modeLocked?: boolean;
+  agentId: string;
+  workspaceId: string;
+  created: number;
+  messageTotal?: number;
+  messages: {
+    id: string;
+    name: string;
+    role: string;
+    text: string;
+    blocks?: import("./activity").ToolBlock[];
+    time: number;
+    status?: string;
+    failed?: boolean;
+    fileChanges?: {
+      path: string;
+      status: string;
+      additions?: number;
+      deletions?: number;
+    }[];
+    fileChangeCount?: number;
+    attachments?: MobileAttachment[];
+    approval?: {
+      type?: string;
+      command?: string;
+      title?: string;
+      description?: string;
+      questions?: unknown[];
+      question?: boolean;
+      input?: { command?: string | string[]; questions?: unknown[] };
+    };
+  }[];
+};
+export type Snapshot = {
+  providerInstances?: { id: string; agentId: string; name: string }[];
+  device?: { id: string; name: string };
+  capabilities?: string[];
+  roles?: { id: string; name: string; agentId: string }[];
+  sessions: MobileSession[];
+  agents: { id: string; name: string }[];
+  workspaces: { id: string; name: string; pinnedAt?: number }[];
+  updated: number;
+};
+export type ConnectionState = {
+  devices?: SavedDevice[];
+  activeDeviceId?: string;
+  status: "offline" | "connecting" | "waiting" | "connected";
+  pairing?: Pairing;
+  snapshot: Snapshot;
+  error: string;
+};
+export type SavedDevice = {
+  id: string;
+  name: string;
+  customName?: boolean;
+  computerId?: string;
+  status: ConnectionState["status"];
+};

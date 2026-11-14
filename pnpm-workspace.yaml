@@ -1,0 +1,12 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'plugins/*'
+  - 'plugins/agentplay/viewer'
+
+# Expo/React Native and the desktop native build share the conventional layout.
+nodeLinker: hoisted
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - unrs-resolver

@@ -1,0 +1,374 @@
+//! Deliberately metadata-only diagnostics: never record invocation arguments, prompts or errors' text.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::State;
+const DAY: u64 = 86_400_000;
+const LIMIT: usize = 512 * 1024;
+pub struct Diagnostics {
+    root: PathBuf,
+    lock: Mutex<()>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub event: String,
+    pub operation: String,
+    pub duration: u32,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Logs {
+    filename: String,
+    pub text: String,
+    pub start: u64,
+    pub end: u64,
+    entries: usize,
+    bytes: usize,
+    pub truncated: bool,
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+impl Diagnostics {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root: root.join("logs"),
+            lock: Mutex::new(()),
+        }
+    }
+    fn append(&self, event: Event) -> Result<(), String> {
+        if !matches!(
+            event.event.as_str(),
+            "app_start" | "native_ok" | "native_error" | "frontend_error" | "unhandled_rejection"
+        ) || event.operation.len() > 64
+            || !event
+                .operation
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            return Err("诊断事件无效".into());
+        }
+        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
+        fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+        }
+        let time = now();
+        let day = time / DAY;
+        for entry in fs::read_dir(&self.root)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            if let Some(old) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.strip_suffix(".jsonl"))
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                if old + 7 <= day {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let path = self.root.join(format!("{day}.jsonl"));
+        if fs::metadata(&path)
+            .map(|m| m.len() >= 2 * 1024 * 1024)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(|e| e.to_string())?;
+        writeln!(file, "{}", json!({"timestamp":time,"event":event.event,"operation":event.operation,"durationMs":event.duration,"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS})).map_err(|e|e.to_string())
+    }
+    fn collect(&self, start: u64, end: u64) -> Result<Logs, String> {
+        if start > end || end > now() + 60000 || end - start > 7 * DAY {
+            return Err("请选择有效的日志时间范围（最多 7 天）".into());
+        }
+        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
+        let mut lines: VecDeque<String> = VecDeque::new();
+        let mut bytes = 0;
+        let mut truncated = start / DAY + 6 < now() / DAY;
+        for day in start / DAY..=end / DAY {
+            let path = self.root.join(format!("{day}.jsonl"));
+            if fs::metadata(&path)
+                .map(|m| m.len() >= 2 * 1024 * 1024)
+                .unwrap_or(false)
+            {
+                truncated = true;
+            }
+            let Ok(file) = fs::File::open(path) else {
+                continue;
+            };
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(t) = v["timestamp"].as_u64() {
+                    if t >= start && t <= end {
+                        // Rebuild from the known schema even if a log file was manually modified.
+                        let Some(event) = v["event"].as_str() else {
+                            continue;
+                        };
+                        if !matches!(
+                            event,
+                            "app_start"
+                                | "native_ok"
+                                | "native_error"
+                                | "frontend_error"
+                                | "unhandled_rejection"
+                        ) {
+                            continue;
+                        }
+                        let operation = v["operation"].as_str().unwrap_or("");
+                        if operation.len() > 64
+                            || !operation
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b == b'_')
+                        {
+                            continue;
+                        }
+                        let safe = json!({"timestamp":t,"event":event,"operation":operation,"durationMs":v["durationMs"].as_u64().unwrap_or(0),"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS});
+                        let line = format!("{safe}\n");
+                        bytes += line.len();
+                        lines.push_back(line);
+                        while bytes > LIMIT {
+                            if let Some(line) = lines.pop_front() {
+                                bytes -= line.len();
+                                truncated = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let entries = lines.len();
+        let text = lines.into_iter().collect::<String>();
+        Ok(Logs {
+            filename: format!("lumo-diagnostics-{start}-{end}.jsonl"),
+            text,
+            start,
+            end,
+            entries,
+            bytes,
+            truncated,
+        })
+    }
+    pub fn startup(&self) {
+        let _ = self.append(Event {
+            event: "app_start".into(),
+            operation: "startup".into(),
+            duration: 0,
+        });
+    }
+}
+#[tauri::command]
+pub fn client_log(state: State<'_, Diagnostics>, event: Event) -> Result<(), String> {
+    state.append(event)
+}
+#[tauri::command]
+pub async fn collect_client_logs(
+    state: State<'_, Diagnostics>,
+    start: u64,
+    end: u64,
+) -> Result<Logs, String> {
+    state.collect(start, end)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Draft {
+    id: String,
+    description: String,
+    start: u64,
+    end: u64,
+    include_logs: bool,
+    images: Vec<Picture>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picture {
+    name: String,
+    mime: String,
+    data: String,
+}
+#[tauri::command]
+pub async fn submit_feedback(
+    state: State<'_, Diagnostics>,
+    server: String,
+    draft: Draft,
+) -> Result<Value, String> {
+    send_feedback(&state, server, draft).await
+}
+async fn send_feedback(state: &Diagnostics, server: String, draft: Draft) -> Result<Value, String> {
+    let url = reqwest::Url::parse(&server).map_err(|_| "服务地址无效")?;
+    if (url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("服务地址需要 HTTPS".into());
+    }
+    if uuid::Uuid::parse_str(&draft.id).is_err()
+        || draft.description.trim().chars().count() < 5
+        || draft.description.chars().count() > 10000
+        || draft.images.len() > 5
+        || draft.images.iter().any(|i| {
+            i.data.len() > 2800000
+                || i.name.len() > 640
+                || !matches!(i.mime.as_str(), "image/png" | "image/jpeg" | "image/webp")
+        })
+    {
+        return Err("反馈内容无效或图片过大".into());
+    }
+    let logs = state.collect(draft.start, draft.end)?;
+    let platform = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    let payload = json!({"id":draft.id,"description":draft.description,"version":env!("CARGO_PKG_VERSION"),"platform":platform,"logs":{"text":if draft.include_logs{logs.text}else{String::new()},"start":draft.start,"end":draft.end,"truncated":draft.include_logs&&logs.truncated},"images":draft.images});
+    let encoded = serde_json::to_vec(&payload).map_err(|_| "反馈编码失败")?;
+    if encoded.len() > 8 * 1024 * 1024 {
+        return Err("反馈附件过大，请减少图片".into());
+    }
+    let mut response = crate::network::builder(&url)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "网络初始化失败")?
+        .post(url.join("/v1/feedback").map_err(|_| "服务地址无效")?)
+        .header("X-Lumo-Client", "desktop")
+        .header("Content-Type", "application/json")
+        .body(encoded)
+        .timeout(std::time::Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(|_| "无法提交反馈，请检查网络后重试（填写内容已保留）")?;
+    let status = response.status();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "读取服务响应失败")? {
+        if bytes.len() + chunk.len() > 65536 {
+            return Err("服务响应过大".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let result: Value = serde_json::from_slice(&bytes).map_err(|_| "服务响应无效")?;
+    if !status.is_success() {
+        return Err(result["error"]
+            .as_str()
+            .unwrap_or("反馈提交失败，请稍后重试")
+            .into());
+    }
+    Ok(result)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn collection_filters_ranges_and_excludes_unknown_fields() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        log.startup();
+        let time = now();
+        let file = log.root.join(format!("{}.jsonl", time / DAY));
+        let mut f = OpenOptions::new().append(true).open(file).unwrap();
+        writeln!(f,"{}",json!({"timestamp":time,"event":"native_error","operation":"save_state","prompt":"secret","durationMs":12})).unwrap();
+        let got = log.collect(time - 1000, time + 100).unwrap();
+        assert_eq!(got.entries, 2);
+        assert!(!got.text.contains("secret"));
+        assert!(!got.text.contains("prompt"));
+        assert_eq!(log.collect(time + 200, time + 300).unwrap().entries, 0);
+        assert!(log.collect(time, time - 1).is_err());
+        assert!(log.collect(0, time).is_err());
+        assert!(log
+            .append(Event {
+                event: "unknown".into(),
+                operation: "api_key".into(),
+                duration: 0
+            })
+            .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn native_submission_posts_selected_metadata_logs_without_private_arguments() {
+        let root = std::env::temp_dir().join(format!("lumo-feedback-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        log.startup();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(2);
+        let app = axum::Router::new().route(
+            "/v1/feedback",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, axum::Json(v): axum::Json<Value>| {
+                    let tx = tx.clone();
+                    async move {
+                        assert_eq!(headers.get("x-lumo-client").unwrap(), "desktop");
+                        let id = v["id"].clone();
+                        tx.send(v).await.unwrap();
+                        axum::Json(json!({"id":id}))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let job = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        for include_logs in [true, false] {
+            let time = now();
+            let draft = Draft {
+                id: uuid::Uuid::new_v4().to_string(),
+                description: "native feedback smoke test".into(),
+                start: time - 60000,
+                end: time,
+                include_logs,
+                images: vec![],
+            };
+            assert!(send_feedback(&log, format!("http://{addr}"), draft)
+                .await
+                .is_ok());
+            let payload = rx.recv().await.unwrap();
+            assert_eq!(
+                payload["logs"]["text"].as_str().unwrap().is_empty(),
+                !include_logs
+            );
+            assert!(payload.get("workspace").is_none());
+        }
+        job.abort();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn collection_is_bounded_and_retains_recent_entries() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        for _ in 0..8000 {
+            log.startup();
+        }
+        let time = now();
+        let got = log.collect(time - 60000, time).unwrap();
+        assert!(got.truncated);
+        assert!(got.bytes <= LIMIT);
+        assert!(got.entries > 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

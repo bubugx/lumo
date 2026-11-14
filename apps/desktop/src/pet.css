@@ -1,0 +1,210 @@
+/* Pet controls stay compact while the character scales independently. */
+.desktop-pet {
+  align-items: flex-start;
+}
+.pet-character {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: calc(var(--pet-size, 220px) * 1.08 + 16px);
+  flex-shrink: 0;
+}
+.pet-drag-area {
+  position: relative;
+  height: var(--pet-size, 220px);
+  width: calc(var(--pet-size, 220px) * 1.08);
+}
+.pet-render-surface {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 345.6px;
+  height: 320px;
+  transform: scale(var(--pet-scale, 0.6875));
+  transform-origin: top left;
+  will-change: transform;
+}
+.pet-hide,
+.pet-resize {
+  position: absolute;
+  right: 10px;
+  width: 23px;
+  height: 23px;
+  z-index: 3;
+  border-radius: 50%;
+  color: #8f9396;
+  background: #ffffffce;
+  opacity: 0;
+  transition: opacity 0.16s;
+}
+.pet-hide {
+  top: 10px;
+}
+.pet-resize {
+  top: auto;
+  bottom: 4px;
+  right: 6px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.is-resizing .pet-resize {
+  opacity: 1;
+}
+.desktop-pet:hover .pet-hide,
+.desktop-pet:hover .pet-resize,
+.desktop-pet:focus-within .pet-hide,
+.desktop-pet:focus-within .pet-resize {
+  opacity: 1;
+}
+.pet-size-controls {
+  position: absolute;
+  bottom: 31px;
+  right: 10px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px;
+  background: #fffffff2;
+  border: 1px solid #e8e8e8;
+  border-radius: 18px;
+  box-shadow: 0 4px 12px #00000009;
+}
+.pet-size-controls button {
+  width: 23px;
+  height: 23px;
+  padding: 0;
+}
+.pet-size-controls input {
+  width: 78px;
+  padding: 0;
+  height: 18px;
+  accent-color: #8c97b5;
+  box-shadow: none;
+}
+.pet-progress-button {
+  position: relative;
+  width: 44px;
+  height: 30px;
+  flex-shrink: 0;
+  margin-top: -14px;
+  padding: 0;
+  outline-offset: 2px;
+}
+.pet-progress-track {
+  display: block;
+  width: 42px;
+  height: 3px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #d8dadba0;
+  transition:
+    opacity 0.16s,
+    transform 0.16s;
+}
+.pet-progress-track i {
+  display: block;
+  height: 100%;
+  background: #a5b7ac;
+  width: 20%;
+  border-radius: inherit;
+}
+.pet-progress-button.thinking .pet-progress-track i {
+  background: #8794b5;
+  width: 38%;
+  animation: task-progress 1.7s ease-in-out infinite alternate;
+}
+.pet-progress-button.approval .pet-progress-track i {
+  background: #dda960;
+  width: 65%;
+  animation: pet-pulse 1.4s ease-in-out infinite;
+}
+.pet-progress-button.completed .pet-progress-track i {
+  background: #86b39b;
+  width: 100%;
+}
+.pet-progress-button.error .pet-progress-track i {
+  background: #ca8b87;
+  width: 100%;
+}
+.pet-task-count {
+  position: absolute;
+  inset: 0 7px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #667374;
+  font-size: 11px;
+  font-weight: 500;
+  background: #ffffffeb;
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 0.16s,
+    transform 0.16s;
+}
+.pet-task-count svg {
+  position: absolute;
+  inset: 0;
+  height: 30px;
+  width: 30px;
+  fill: none;
+  stroke-width: 1.6;
+  transform: rotate(-90deg);
+}
+.count-ring-track {
+  stroke: #e5e8e8;
+}
+.count-ring-value {
+  stroke: #a5b7ac;
+  stroke-dasharray: 82;
+  stroke-dashoffset: 62;
+  stroke-linecap: round;
+}
+.thinking .count-ring-value {
+  stroke: #8794b5;
+  stroke-dashoffset: 40;
+  animation: pet-ring-spin 1.8s linear infinite;
+  transform-origin: 15px 15px;
+}
+.approval .count-ring-value {
+  stroke: #dda960;
+  stroke-dashoffset: 25;
+}
+.completed .count-ring-value {
+  stroke: #86b39b;
+  stroke-dashoffset: 0;
+}
+.error .count-ring-value {
+  stroke: #ca8b87;
+  stroke-dashoffset: 0;
+}
+.desktop-pet:hover .pet-progress-track,
+.desktop-pet:focus-within .pet-progress-track,
+.tasks-expanded .pet-progress-track {
+  opacity: 0;
+  transform: scaleX(0.4);
+}
+.desktop-pet:hover .pet-task-count,
+.desktop-pet:focus-within .pet-task-count,
+.tasks-expanded .pet-task-count {
+  opacity: 1;
+  transform: scale(1);
+}
+.pet-task-list {
+  width: min(286px, calc(100% - 16px));
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+@keyframes pet-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pet-progress-button *,
+  .pet-task-count svg circle {
+    animation: none !important;
+    transition: none;
+  }
+}

@@ -1,0 +1,204 @@
+//! Translate the shared MCP resource format into each CLI's wire format.
+use serde_json::{json, Value};
+
+/// Connect on explicit user request only. No install command or shell is used;
+/// timeout and drop always terminate the bounded inventory process.
+pub async fn inventory(server: Value, path: String) -> Result<Value,String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use std::process::Stdio;
+    let command = server["command"].as_str().ok_or("MCP 缺少启动命令")?;
+    let program = crate::resolve_command(command, &path).ok_or("找不到 MCP 启动程序，请先安装所需运行环境")?;
+    let mut process = tokio::process::Command::new(program);
+    process.env("PATH",path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    if let Some(args) = server["args"].as_array() {
+        for arg in args { process.arg(arg.as_str().ok_or("MCP 启动参数无效")?); }
+    }
+    if let Some(env) = server["env"].as_object() {
+        for (key,value) in env { process.env(key,value.as_str().ok_or("MCP 环境变量无效")?); }
+    }
+    #[cfg(windows)]
+    process.creation_flags(0x08000000);
+    let mut child = process.spawn().map_err(|_|"MCP 启动失败，请检查命令和运行环境")?;
+    let mut stdin = child.stdin.take().ok_or("MCP 输入不可用")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("MCP 输出不可用")?);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(25),async {
+        let mut tools = Vec::new();
+        let mut cursor:Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for page in 0..33u64 {
+            let request = if page==0 {json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"Lumo","version":"0.1.22"}}})} else {json!({"jsonrpc":"2.0","id":page+1,"method":"tools/list","params":cursor.as_ref().map_or(json!({}),|c|json!({"cursor":c}))})};
+            stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(|_|"MCP 输入连接已断开")?;
+            stdin.flush().await.map_err(|_|"MCP 输入连接已断开")?;
+            let mut response = None;
+            for _ in 0..200 {
+                let mut bytes = Vec::new();
+                let n=(&mut stdout).take(1024*1024+1).read_until(b'\n',&mut bytes).await.map_err(|_|"MCP 响应读取失败")?;
+                if n==0 {return Err("MCP 进程已退出，未返回工具列表".to_string());}
+                if n>1024*1024 {return Err("MCP 响应超过 1 MB".to_string());}
+                let Ok(value)=serde_json::from_slice::<Value>(&bytes) else {continue;};
+                if value["id"]==page+1 && value["method"].is_null() {response=Some(value);break;}
+                if value["id"].is_number() && value["method"].is_string() {
+                    let reply=json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"Method not supported"}});
+                    stdin.write_all(format!("{reply}\n").as_bytes()).await.map_err(|_|"MCP 输入连接已断开")?;
+                }
+            }
+            let response=response.ok_or("MCP 未返回对应请求的响应")?;
+            if response.get("error").is_some() {return Err("MCP 返回协议错误，请检查服务配置".into());}
+            if page==0 {
+                stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await.map_err(|_|"MCP 输入连接已断开")?;
+                continue;
+            }
+            let list=response["result"]["tools"].as_array().ok_or("MCP 未返回有效工具列表")?;
+            tools.extend(list.iter().map(|tool|json!({"name":tool["name"],"description":tool["description"]})));
+            if tools.len()>5000 {return Err("MCP 工具数量超过 5000".into());}
+            cursor=response["result"]["nextCursor"].as_str().map(str::to_owned);
+            let Some(next)=&cursor else {return Ok(json!({"tools":tools.len(),"toolList":tools}));};
+            if !seen.insert(next.clone()) {return Err("MCP 工具分页游标重复".into());}
+        }
+        Err("MCP 工具分页超过读取上限".into())
+    }).await.map_err(|_|"MCP 工具读取超时，请检查服务是否能正常启动".to_string());
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    result?
+}
+
+pub fn normalize(
+    servers: &[Value],
+    protocol: &str,
+    capabilities: Option<&Value>,
+) -> Result<Vec<Value>, String> {
+    let mut names = std::collections::HashSet::new();
+    servers
+        .iter()
+        .map(|source| {
+            let name = source["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("MCP 服务需要 name")?;
+            if !names.insert(name.to_string()) {
+                return Err(format!("MCP 服务重名：{name}"));
+            }
+            let kind = source["type"]
+                .as_str()
+                .unwrap_or(if source["command"].is_string() {
+                    "stdio"
+                } else {
+                    "http"
+                });
+            if !["stdio", "http", "sse"].contains(&kind) {
+                return Err(format!("不支持的 MCP 传输：{name}/{kind}"));
+            }
+            let mut result = json!({"name":name});
+            if kind == "stdio" {
+                let command = source["command"]
+                    .as_str()
+                    .filter(|c| !c.is_empty())
+                    .ok_or_else(|| format!("MCP {name} 缺少 command"))?;
+                let args = source.get("args").cloned().unwrap_or(json!([]));
+                if !args
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(Value::is_string))
+                {
+                    return Err(format!("MCP {name} 的 args 必须是字符串数组"));
+                }
+                let env = source.get("env").cloned().unwrap_or(json!({}));
+                let pairs = string_pairs(&env, name)?;
+                result["command"] = json!(command);
+                result["args"] = args;
+                result["env"] = if protocol == "acp" {
+                    Value::Array(pairs)
+                } else {
+                    env
+                };
+                if protocol == "claude" {
+                    result["type"] = json!("stdio");
+                }
+            } else {
+                let url = source["url"]
+                    .as_str()
+                    .ok_or_else(|| format!("MCP {name} 缺少 url"))?;
+                let parsed =
+                    reqwest::Url::parse(url).map_err(|_| format!("MCP {name} URL 无效"))?;
+                if !["http", "https"].contains(&parsed.scheme()) {
+                    return Err(format!("MCP {name} 仅支持 HTTP(S)"));
+                }
+                if protocol == "codex" && kind == "sse" {
+                    return Err(format!(
+                        "Codex 不支持旧版 SSE MCP：{name}，请使用 Streamable HTTP"
+                    ));
+                }
+                if protocol == "acp" && !capabilities.is_some_and(|c| c[kind] == true) {
+                    return Err(format!("该 ACP Agent 未声明支持 {kind} MCP：{name}"));
+                }
+                result["url"] = json!(url);
+                let headers = source
+                    .get("headers")
+                    .or_else(|| source.get("http_headers"))
+                    .cloned()
+                    .unwrap_or(json!({}));
+                let pairs = string_pairs(&headers, name)?;
+                if protocol == "codex" {
+                    result["http_headers"] = headers;
+                } else {
+                    result["type"] = json!(kind);
+                    result["headers"] = if protocol == "acp" {
+                        Value::Array(pairs)
+                    } else {
+                        headers
+                    };
+                }
+            }
+            Ok(result)
+        })
+        .collect()
+}
+fn string_pairs(value: &Value, name: &str) -> Result<Vec<Value>, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("MCP {name} 的 env/headers 必须是对象"))?;
+    object
+        .iter()
+        .map(|(key, value)| {
+            value
+                .as_str()
+                .map(|v| json!({"name":key,"value":v}))
+                .ok_or_else(|| format!("MCP {name} 的 {key} 必须是字符串"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transcodes_stdio_and_http_for_acp_and_codex() {
+        let source = vec![
+            json!({"name":"files","command":"npx","args":["server"],"env":{"ROOT":"/tmp"}}),
+            json!({"name":"remote","url":"https://example.com/mcp","headers":{"Authorization":"Bearer test"}}),
+        ];
+        let acp = normalize(&source, "acp", Some(&json!({"http":true}))).unwrap();
+        assert_eq!(acp[0]["env"][0], json!({"name":"ROOT","value":"/tmp"}));
+        assert_eq!(acp[1]["type"], "http");
+        assert_eq!(
+            normalize(&source, "codex", None).unwrap()[1]["http_headers"]["Authorization"],
+            "Bearer test"
+        );
+        assert!(normalize(&source, "acp", None).is_err());
+        assert!(normalize(
+            &[json!({"name":"bad","command":"x","env":{"N":4}})],
+            "claude",
+            None
+        )
+        .is_err());
+    }
+}
+
+#[cfg(test)] mod inventory_tests {
+ use super::*;
+ #[tokio::test] async fn stdio_handshake_pagination_notifications_and_repeated_cursor() {
+  let path=std::env::var("PATH").unwrap_or_default();
+  let source=json!({"command":"node","args":[format!("{}/../tests/fixtures/mcp-inventory-peer.mjs",env!("CARGO_MANIFEST_DIR"))]});
+  let value=inventory(source.clone(),path.clone()).await.unwrap();assert_eq!(value["tools"],2);assert_eq!(value["toolList"][1]["description"],"第二页工具");
+  let mut invalid=source;invalid["env"]=json!({"LUMO_QA_REPEAT_CURSOR":"1"});assert!(inventory(invalid,path).await.unwrap_err().contains("游标重复"));
+ }
+}

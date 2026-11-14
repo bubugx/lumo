@@ -1,0 +1,559 @@
+import type { ExecutionView } from "./host-execution";
+import type { ScheduledTask, Session } from "./types";
+import { useHub, syncHostProjection } from "./store";
+import { normalizePermissionMode } from "./permission-preferences";
+import { sessionBusy } from "./sessions";
+import { uid, errorText, call, desktop } from "./bridge";
+export function nextOccurrence(
+  task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes">,
+  after = Date.now(),
+): number {
+  if (task.frequency === "once") return new Date(task.time).getTime();
+  if (task.frequency === "interval")
+    return Number.isFinite(task.intervalMinutes) && task.intervalMinutes >= 1
+      ? after + task.intervalMinutes * 60000
+      : NaN;
+  const [hours, minutes] = task.time.split(":").map(Number);
+  if (
+    !Number.isInteger(hours) ||
+    !Number.isInteger(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  )
+    return NaN;
+  const next = new Date(after);
+  next.setHours(hours, minutes, 0, 0);
+  if (next.getTime() <= after) next.setDate(next.getDate() + 1);
+  while (task.frequency === "weekdays" && [0, 6].includes(next.getDay()))
+    next.setDate(next.getDate() + 1);
+  return next.getTime();
+}
+const running = new Set<string>();
+type Run = ScheduledTask["runs"][number];
+const terminal = (status: string) =>
+  ["completed", "error", "cancelled"].includes(status);
+// finishedAt comes from the done event; runId and renderer-side errors alone
+// cannot prove native acceptance or termination after an ambiguous IPC failure.
+function scheduledReply(session?: Session) {
+  // Each occurrence creates an empty Session. Scope evidence to its first turn;
+  // later user turns cannot resolve an ambiguous scheduled dispatch.
+  const messages = session?.messages || [];
+  let users = 0;
+  const first = messages.find((m) => {
+    if (m.role === "user") users++;
+    return users < 2 && m.role === "assistant";
+  });
+  return first?.runId
+    ? messages
+        .filter(
+          (m) =>
+            m.role === "assistant" &&
+            m.runId === first.runId &&
+            !m.segmentClosed,
+        )
+        .at(-1) || first
+    : first;
+}
+function confirmedStatus(session?: Session) {
+  // A completed iteration is not the outcome of the goal/loop itself.
+  const reply = scheduledReply(session);
+  if (session?.execution || reply?.executionId) return undefined;
+  return reply?.finishedAt &&
+    !reply.segmentClosed &&
+    terminal(reply.status || "")
+    ? reply.status
+    : undefined;
+}
+
+export function scheduledRunState(
+  run: Run,
+  session?: Session,
+): Pick<Run, "status" | "dispatchState" | "detail"> {
+  // A later manual conversation turn must not rewrite the scheduled result.
+  if (terminal(run.status) && !run.dispatchState)
+    return { status: run.status, detail: run.detail };
+  if (
+    session &&
+    (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued))
+  )
+    return {
+      status: session.status === "approval" ? "approval" : "thinking",
+      dispatchState: run.dispatchState,
+      detail: run.detail,
+    };
+  const status = confirmedStatus(session);
+  if (status)
+    return { status, detail: run.dispatchState ? undefined : run.detail };
+  return {
+    status: run.status,
+    dispatchState: run.dispatchState,
+    detail: run.detail,
+  };
+}
+export function isScheduledTaskBusy(id: string) {
+  const s = useHub.getState();
+  return (
+    running.has(id) ||
+    s.sessions.some(
+      (t) =>
+        t.scheduleId === id &&
+        (sessionBusy(t) || t.queuedMessages?.some((m) => m.hostQueued)),
+    ) ||
+    !!s.schedules
+      ?.find((t) => t.id === id)
+      ?.runs.some(
+        (r) =>
+          scheduledRunState(
+            r,
+            s.sessions.find((t) => t.id === r.sessionId),
+          ).dispatchState === "unknown",
+      )
+  );
+}
+const fields = [
+  "name",
+  "prompt",
+  "mentionIds",
+  "commands",
+  "agentId",
+  "profileId",
+  "nativeModel",
+  "reasoningEffort",
+  "workspaceId",
+  "permissionMode",
+  "frequency",
+  "time",
+  "intervalMinutes",
+] as const;
+export async function saveScheduledTask(
+  draft: ScheduledTask,
+  original?: ScheduledTask,
+) {
+  const s = useHub.getState();
+  const latest = s.schedules?.find((t) => t.id === draft.id);
+  if (original && !latest) throw new Error("计划已删除，请关闭编辑窗口");
+  if (!original && latest) throw new Error("计划已存在，请重新打开编辑");
+  const value = {
+    ...(latest || draft),
+    permissionMode: normalizePermissionMode((latest || draft).permissionMode),
+  };
+  for (const field of fields) {
+    const same = (a: unknown,b: unknown) => JSON.stringify(a)===JSON.stringify(b);
+    if (original && same(draft[field], original[field])) continue;
+    if (
+      original &&
+      !same(latest![field],original[field]) &&
+      !same(latest![field],draft[field])
+    )
+      throw new Error(`配置 ${field} 已被修改，请重新打开编辑`);
+    Object.assign(value, { [field]: draft[field] });
+  }
+  value.permissionMode = normalizePermissionMode(value.permissionMode);
+  if (!value.name.trim() || !value.prompt.trim() || !value.agentId)
+    throw new Error("请填写任务名称、指令并选择 Agent");
+  if (
+    value.frequency === "interval" &&
+    (!Number.isFinite(value.intervalMinutes) || value.intervalMinutes < 1)
+  )
+    throw new Error("间隔必须是至少 1 分钟的有限数字");
+  const timeChanged =
+    !latest ||
+    value.frequency !== latest.frequency ||
+    (value.frequency === "interval"
+      ? value.intervalMinutes !== latest.intervalMinutes
+      : value.time !== latest.time);
+  if (timeChanged) {
+    const next = nextOccurrence(value);
+    if (!Number.isFinite(new Date(next).getTime()) || next <= Date.now())
+      throw new Error("请选择有效的未来执行时间");
+    value.nextRun = next;
+    value.lastTriggeredAt = undefined;
+  }
+  s.update({
+    schedules: [...(s.schedules || []).filter((t) => t.id !== value.id), value],
+  });
+  await persistPlan();
+}
+async function persistPlan() {
+  try {
+    await useHub.getState().save();
+  } catch (e) {
+    throw new Error(
+      `保存未确认：${errorText(e)}。请重试保存，勿重复运行任务。`,
+    );
+  }
+}
+export async function setScheduledTaskEnabled(id: string, enabled: boolean) {
+  const s = useHub.getState();
+  const task = s.schedules?.find((t) => t.id === id);
+  if (!task) throw new Error("计划不存在");
+  let value = { ...task, enabled };
+  if (enabled && !task.enabled) {
+    const nextRun =
+      task.frequency === "once"
+        ? Math.ceil(
+            Math.max(
+              Number.isFinite(task.nextRun) ? task.nextRun : 0,
+              Date.now() + 60000,
+            ) / 60000,
+          ) * 60000
+        : nextOccurrence(task);
+    if (!Number.isFinite(new Date(nextRun).getTime()))
+      throw new Error("执行时间无效，请先编辑计划");
+    const local = new Date(
+      nextRun - new Date(nextRun).getTimezoneOffset() * 60000,
+    )
+      .toISOString()
+      .slice(0, 16);
+    value = {
+      ...value,
+      nextRun,
+      time: task.frequency === "once" ? local : task.time,
+      lastTriggeredAt: undefined,
+    };
+  }
+  s.update({ schedules: s.schedules!.map((t) => (t.id === id ? value : t)) });
+  await persistPlan();
+}
+export async function deleteScheduledTask(id: string) {
+  const s = useHub.getState();
+  if (isScheduledTaskBusy(id))
+    throw new Error("任务正在执行、排队或待核对，请到原会话停止或核对后删除");
+  s.update({ schedules: (s.schedules || []).filter((t) => t.id !== id) });
+  await persistPlan();
+}
+function updateRun(id: string, runId: string, patch: Partial<Run>) {
+  const s = useHub.getState();
+  s.update({
+    schedules: (s.schedules || []).map((t) =>
+      t.id === id
+        ? {
+            ...t,
+            runs: t.runs.map((r) => (r.id === runId ? { ...r, ...patch } : r)),
+          }
+        : t,
+    ),
+  });
+}
+export async function reconcileScheduledRuns() {
+  // A request ID is generated before IPC. Only a terminal durable receipt can
+  // resolve an ambiguous launch; a missing receipt must remain unknown.
+  let receiptChanged = false;
+  if (desktop) {
+    const snapshot = useHub.getState();
+    for (const task of snapshot.schedules || [])
+      for (const run of task.runs) {
+        if (run.dispatchState !== "unknown" || running.has(task.id)) continue;
+        const session = snapshot.sessions.find((t) => t.id === run.sessionId);
+        const executionId =
+          session?.execution?.id || scheduledReply(session)?.executionId;
+        if (session && executionId) {
+          const views = await call<ExecutionView[]>("host_execution_list");
+          const view = Array.isArray(views)
+            ? views.find(
+                (v) => v.id === executionId && v.sessionId === session.id,
+              )
+            : undefined;
+          const status =
+            (view?.lifecycle || view?.execution?.status) === "complete"
+              ? "completed"
+              : (view?.lifecycle || view?.execution?.status) === "error"
+                ? "error"
+                : ["paused", "cleared"].includes(
+                      view?.lifecycle || view?.execution?.status || "",
+                    )
+                  ? "cancelled"
+                  : (view?.lifecycle || view?.execution?.status) === "blocked"
+                    ? "idle"
+                    : undefined;
+          const latest = useHub
+            .getState()
+            .sessions.find((t) => t.id === run.sessionId);
+          if (
+            status &&
+            latest &&
+            (latest.execution?.id || scheduledReply(latest)?.executionId) ===
+              executionId &&
+            !sessionBusy(latest) &&
+            !latest.queuedMessages?.some((m) => m.hostQueued)
+          ) {
+            updateRun(task.id, run.id, {
+              status,
+              dispatchState: undefined,
+              resolution: {
+                source: "execution",
+                id: executionId,
+                state: view?.lifecycle || view?.execution?.status || "unknown",
+                revision: view?.revision,
+              },
+              detail:
+                status === "completed"
+                  ? undefined
+                  : "持续任务已停止或等待处理，请查看原会话。",
+            });
+            receiptChanged = true;
+          }
+          continue;
+        }
+        const runId = scheduledReply(session)?.runId;
+        if (
+          !runId ||
+          !session ||
+          sessionBusy(session) ||
+          session.queuedMessages?.some((m) => m.hostQueued)
+        )
+          continue;
+        const receipt = await call<{
+          commandId: string;
+          sessionId: string;
+          updatedAt?: number;
+          status: string;
+          result?: { reason?: string };
+        } | null>("host_command_receipt", { commandId: runId });
+        const status =
+          receipt?.status === "succeeded"
+            ? "completed"
+            : receipt?.status === "failed"
+              ? "error"
+              : ["cancelled", "interrupted"].includes(receipt?.status || "")
+                ? "cancelled"
+                : undefined;
+        // Recheck after the native read: do not overwrite a newer live projection.
+        const latest = useHub
+          .getState()
+          .sessions.find((t) => t.id === run.sessionId);
+        if (
+          status &&
+          receipt?.commandId === runId &&
+          receipt?.sessionId === run.sessionId &&
+          latest &&
+          scheduledReply(latest)?.runId === runId &&
+          !sessionBusy(latest) &&
+          !latest.queuedMessages?.some((m) => m.hostQueued)
+        ) {
+          updateRun(task.id, run.id, {
+            status,
+            dispatchState: undefined,
+            detail: receipt?.result?.reason,
+            resolution: {
+              source: "command",
+              id: runId,
+              state: receipt!.status,
+              at: receipt!.updatedAt,
+            },
+          });
+          receiptChanged = true;
+        }
+      }
+  }
+  const s = useHub.getState();
+  let changed = receiptChanged;
+  const schedules = (s.schedules || []).map((t) => ({
+    ...t,
+    runs: t.runs.map((r) => {
+      const state = scheduledRunState(
+        r,
+        s.sessions.find((x) => x.id === r.sessionId),
+      );
+      if (
+        r.status === state.status &&
+        r.dispatchState === state.dispatchState &&
+        r.detail === state.detail
+      )
+        return r;
+      changed = true;
+      return { ...r, ...state, dispatchState: state.dispatchState };
+    }),
+  }));
+  if (changed) {
+    s.update({ schedules });
+    await persistPlan();
+  }
+}
+/** User-requested recovery first consumes the durable event outbox, so a
+ * dropped completion notification cannot leave a stale thinking projection. */
+export async function refreshScheduledRuns() {
+  if (desktop) await syncHostProjection();
+  await reconcileScheduledRuns();
+}
+/** Explicit recovery only: fence a never-accepted session before releasing
+ * exclusion. A read returning no receipt is deliberately insufficient. */
+export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
+  if (!desktop) throw new Error("请在桌面应用中核对宿主派发记录");
+  if (running.has(id)) throw new Error("仍在启动中，请稍后核对");
+  await refreshScheduledRuns();
+  const s = useHub.getState();
+  const run = s.schedules
+    ?.find((t) => t.id === id)
+    ?.runs.find((r) => r.id === runId);
+  if (!run || run.dispatchState !== "unknown") return;
+  const session = s.sessions.find((t) => t.id === run.sessionId);
+  if (
+    session &&
+    (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued))
+  )
+    throw new Error("会话仍在执行或排队，请先到原会话停止并核对");
+  running.add(id);
+  try {
+    const proof = await call<{
+      sessionId: string;
+      status: string;
+      sealedAt: number;
+    }>("host_schedule_seal_unaccepted", { sessionId: run.sessionId });
+    if (
+      proof?.sessionId !== run.sessionId ||
+      proof.status !== "not-started" ||
+      !proof.sealedAt
+    )
+      throw new Error("宿主未返回有效的封存回执，继续保留待核对");
+    updateRun(id, runId, {
+      status: "idle",
+      dispatchState: "not-started",
+      resolution: {
+        source: "dispatch-seal",
+        id: run.sessionId,
+        state: "not-started",
+        at: proof.sealedAt,
+      },
+      detail: `宿主已确认无接纳记录并封存旧会话（${new Date(proof.sealedAt).toLocaleString("zh-CN")}）。本次触发不会补发；可手动运行新一轮或删除计划。`,
+    });
+    await persistPlan();
+  } finally {
+    running.delete(id);
+  }
+}
+export async function runScheduledTask(id: string, manual = false) {
+  const s = useHub.getState();
+  const task = s.schedules?.find((t) => t.id === id);
+  if (
+    !task ||
+    isScheduledTaskBusy(id) ||
+    (!manual &&
+      (!task.enabled ||
+        !Number.isFinite(task.nextRun) ||
+        task.nextRun > Date.now()))
+  )
+    return;
+  running.add(id);
+  const permissionMode = normalizePermissionMode(task.permissionMode);
+  const session: Session = {
+    id: uid(),
+    workspaceId: task.workspaceId,
+    name: task.name,
+    scheduleId: id,
+    agentId: task.agentId,
+    profileId: task.profileId,
+    nativeModel: task.profileId ? undefined : task.nativeModel,
+    reasoningEffort: task.profileId ? undefined : task.reasoningEffort,
+    mode: "single",
+    roleIds: [],
+    permissionMode,
+    nativeIds: {},
+    messages: [],
+    status: "idle",
+    created: Date.now(),
+  };
+  const run: Run = {
+    id: uid(),
+    sessionId: session.id,
+    started: Date.now(),
+    status: "thinking",
+    permissionMode,
+    dispatchState: "unknown",
+    detail: "启动结果待核对；不会自动重发，请查看原会话。",
+  };
+  let claimed = false;
+  let sent = false;
+  try {
+    s.update({
+      sessions: [session, ...s.sessions],
+      schedules: (s.schedules || []).map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              enabled: manual ? t.enabled : t.frequency !== "once",
+              nextRun: manual ? t.nextRun : nextOccurrence(t),
+              lastTriggeredAt: manual ? t.lastTriggeredAt : Date.now(),
+              runs: [run, ...t.runs].slice(0, 50),
+            }
+          : t,
+      ),
+    });
+    await useHub.getState().save();
+    claimed = true;
+    sent = true;
+    await useHub.getState().send(task.prompt, [], { sessionId: session.id, mentionIds:task.mentionIds, commands:task.commands });
+    const current = useHub.getState().sessions.find((t) => t.id === session.id);
+    const status = confirmedStatus(current);
+    if (
+      current &&
+      (sessionBusy(current) ||
+        current.queuedMessages?.some((m) => m.hostQueued))
+    )
+      updateRun(id, run.id, {
+        status: current.status === "approval" ? "approval" : "thinking",
+      });
+    else if (status)
+      updateRun(id, run.id, {
+        status,
+        dispatchState: undefined,
+        detail: undefined,
+      });
+    else if (current && !current.messages.length)
+      updateRun(id, run.id, {
+        status: "idle",
+        dispatchState: "not-started",
+        detail: "未启动，请查看原会话与通知；本次触发不会自动重发。",
+      });
+    else
+      updateRun(id, run.id, {
+        dispatchState: "unknown",
+        detail: "派发结果待核对，请查看原会话；收到明确终态前禁止重发。",
+      });
+  } catch (e) {
+    const current = useHub.getState().sessions.find((t) => t.id === session.id);
+    const status = confirmedStatus(current);
+    updateRun(
+      id,
+      run.id,
+      status
+        ? { status, dispatchState: undefined, detail: undefined }
+        : {
+            status: !claimed ? "idle" : run.status,
+            dispatchState:
+              !sent || !current?.messages.length ? "not-started" : "unknown",
+            detail: `${!claimed ? "触发保存失败，未启动" : "启动结果待核对"}：${errorText(e)}`,
+          },
+    );
+    useHub.getState().notify(`定时任务「${task.name}」：${errorText(e)}`);
+  } finally {
+    // A storage error after execution must not turn a confirmed result into failure.
+    try {
+      await useHub.getState().save();
+    } catch (e) {
+      updateRun(id, run.id, {
+        detail: `结果保存未确认：${errorText(e)}；请勿据此重复运行。`,
+      });
+      useHub.getState().notify(`定时任务记录保存未确认：${errorText(e)}`);
+    }
+    running.delete(id);
+  }
+}
+export async function runDueSchedules() {
+  try {
+    await reconcileScheduledRuns();
+  } catch (e) {
+    useHub.getState().notify(errorText(e));
+    return;
+  }
+  for (const task of useHub.getState().schedules || []) {
+    if (
+      task.enabled &&
+      Number.isFinite(task.nextRun) &&
+      task.nextRun <= Date.now()
+    )
+      void runScheduledTask(task.id);
+  }
+}

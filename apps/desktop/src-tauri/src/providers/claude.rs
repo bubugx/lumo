@@ -1,0 +1,308 @@
+use super::*;
+pub(super) struct Claude;
+impl ProviderAdapter for Claude {
+    fn reusable(&self) -> bool {
+        true
+    }
+    fn models(&self, p: Arc<Process>) -> ModelFuture {
+        Box::pin(async move {
+            let models = {
+                let init = p.initialize_claude().await?;
+                if let Some(models) = init["models"].as_array() {
+                    models.clone()
+                } else {
+                    let (tx, rx) = oneshot::channel();
+                    p.pending.lock().await.insert(u64::MAX, tx);
+                    p.write(json!({"type":"control_request","request_id":"lumo-models","request":{"subtype":"supported_models"}})).await?;
+                    let response = timeout(Duration::from_secs(20), rx)
+                        .await
+                        .map_err(|_| "当前 Claude CLI 未提供模型列表，请更新 CLI")?
+                        .map_err(|_| "Claude 连接已关闭")??;
+                    response["models"]
+                        .as_array()
+                        .or(response.as_array())
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            };
+            Ok(models)
+        })
+    }
+    fn read_quota(&self, p: Arc<Process>) -> QuotaFuture {
+        Box::pin(async move {
+            p.initialize_claude().await?;
+            let (tx, rx) = oneshot::channel();
+            p.pending.lock().await.insert(u64::MAX - 1, tx);
+            p.write(json!({"type":"control_request","request_id":"lumo-usage","request":{"subtype":"get_usage"}})).await?;
+            let response = timeout(Duration::from_secs(15), rx)
+                .await
+                .map_err(|_| "Claude 额度接口未响应；可稍后重试或在供应商页面查看。")?
+                .map_err(|_| "Claude 额度查询连接已关闭")?
+                .map_err(|_| "当前 Claude CLI 未提供可用的订阅额度查询，请检查登录或更新 CLI。")?;
+            Ok(crate::agent_usage::claude_limits(&response))
+        })
+    }
+
+    fn approval_response(
+        &self,
+        record: &Value,
+        allow: bool,
+        answer: Option<String>,
+    ) -> Result<Value, String> {
+        approval::claude_response(record, allow, answer)
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            account_limits: true,
+            custom_models: true,
+            live_steering: false,
+            native_goals: false,
+            context_fork: false,
+        }
+    }
+    fn configure(&self, cmd: &mut Command, req: &RunRequest) -> Result<(), String> {
+        // A desktop launched from an existing Claude session must not act
+        // as its nested child or inherit that session's messaging socket.
+        for variable in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_HOST_SESSION_ID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_SESSION_ATTENDED",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_CODE_EXECPATH",
+            "CLAUDE_CODE_DESKTOP_APP_VERSION",
+            "CLAUDE_EFFORT",
+            "CLAUDE_PID",
+            "CLAUDE_AGENT_SDK_VERSION",
+            "ELECTRON_RUN_AS_NODE",
+        ] {
+            cmd.env_remove(variable);
+        }
+        cmd.args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+        ]);
+        cmd.args(["--permission-mode", req.permission_mode.claude()]);
+        if req.permission_mode == PermissionMode::Full {
+            cmd.arg("--dangerously-skip-permissions");
+        }
+        if !req.mcp_servers.is_empty() {
+            let servers = crate::mcp::normalize(&req.mcp_servers, "claude", None)?;
+            let config: serde_json::Map<String, Value> = servers
+                .into_iter()
+                .map(|mut s| {
+                    let name = s["name"].as_str().unwrap().to_string();
+                    s.as_object_mut().unwrap().remove("name");
+                    (name, s)
+                })
+                .collect();
+            cmd.args(["--mcp-config", &json!({"mcpServers":config}).to_string()]);
+        }
+        if !req.instructions.is_empty() {
+            cmd.args(["--append-system-prompt", &req.instructions]);
+        }
+        if let Some(id) = &req.resume_id {
+            cmd.args(["--resume", id]);
+        }
+        if req.profile.is_none() {
+            if let Some(model) = &req.native_model {
+                cmd.args(["--model", model]);
+            }
+        }
+        Ok(())
+    }
+    fn configure_model(
+        &self,
+        cmd: &mut Command,
+        req: &RunRequest,
+        profile: &Profile,
+        secret: &str,
+    ) -> Result<(), String> {
+        // Claude currently retries provider failures many times by
+        // default. A custom gateway should fail visibly after one
+        // transient retry rather than looking stuck for minutes.
+        // Preserve an explicit user override.
+        if !req.agent.env.contains_key("CLAUDE_CODE_MAX_RETRIES")
+            && std::env::var_os("CLAUDE_CODE_MAX_RETRIES").is_none()
+        {
+            cmd.env("CLAUDE_CODE_MAX_RETRIES", "1");
+        }
+        cmd.env(
+            "ANTHROPIC_BASE_URL",
+            profile.base_url.trim_end_matches("/v1"),
+        )
+        .env("ANTHROPIC_AUTH_TOKEN", &secret)
+        // Router mode uses a bearer token. Explicitly clear an
+        // inherited API key instead of supplying competing auth modes.
+        .env("ANTHROPIC_API_KEY", "")
+        .env("ANTHROPIC_MODEL", &profile.model)
+        .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &profile.model)
+        .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &profile.model)
+        .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &profile.model)
+        .env_remove("CLAUDE_CODE_USE_BEDROCK")
+        .env_remove("CLAUDE_CODE_USE_VERTEX")
+        .env_remove("CLAUDE_CODE_USE_FOUNDRY")
+        .args(["--model", &profile.model]);
+        Ok(())
+    }
+    fn execute(&self, p: Arc<Process>) -> ProviderFuture {
+        Box::pin(async move {
+            let r = &p.request;
+            let prompt = r.prompt.clone();
+            p.initialize_claude().await?;
+            p.authorize_dispatch().await?;
+            // Stream-json allows an inline MCP config at process launch; ACP/Codex receive structured configuration.
+            p.write(json!({"type":"user","session_id":r.resume_id.clone().unwrap_or_default(),"parent_tool_use_id":null,"message":{"role":"user","content":crate::attachments::content("claude", &prompt, &r.attachments, None)?}})).await?;
+            Ok(())
+        })
+    }
+
+    fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
+        Box::pin(async move { p.claude_event(v).await })
+    }
+}
+
+impl Process {
+    async fn claude_event(&self, v: Value) {
+        match v["type"].as_str().unwrap_or("") {
+            "control_response" => {
+                if v["response"]["request_id"] == "lumo-init"
+                    || v["response"]["request_id"] == "lumo-models"
+                    || v["response"]["request_id"] == "lumo-usage"
+                {
+                    let mut pending = self.pending.lock().await;
+                    let request_id = if v["response"]["request_id"] == "lumo-init" {
+                        0
+                    } else if v["response"]["request_id"] == "lumo-usage" {
+                        u64::MAX - 1
+                    } else {
+                        u64::MAX
+                    };
+                    if let Some(tx) = pending.remove(&request_id) {
+                        let _ = tx.send(if v["response"]["subtype"] == "error" {
+                            Err(v["response"]["error"].to_string())
+                        } else {
+                            Ok(v["response"]["response"].clone())
+                        });
+                    }
+                }
+            }
+            "rate_limit_event" => {
+                if let Some(quota) = crate::agent_usage::claude_stream_limit(&v) {
+                    self.emit("quota", quota);
+                }
+            }
+            "control_request" => {
+                if v["request"]["subtype"] == "can_use_tool" {
+                    let id = v["request_id"].as_str().unwrap_or("").to_string();
+                    self.approvals.lock().await.insert(id.clone(), v.clone());
+                    if *self.permission_mode.lock().await == PermissionMode::Full
+                        && v["request"]["tool_name"] != "AskUserQuestion"
+                    {
+                        let _ = self.approve(&id, true, None).await;
+                        return;
+                    }
+                    self.emit("approval",json!({"id":id,"title":v["request"]["tool_name"],"input":v["request"]["input"],"question":v["request"]["tool_name"]=="AskUserQuestion"}));
+                } else {
+                    let _=self.write(json!({"type":"control_response","response":{"subtype":"error","request_id":v["request_id"],"error":"Unsupported request"}})).await;
+                }
+            }
+            "system" => {
+                if v["slash_commands"].is_array() {
+                    self.emit("commands", json!({"commands":v["slash_commands"]}));
+                }
+                if let Some(id) = v["session_id"].as_str() {
+                    if let Err(error) = self.bind_native_thread(id).await {
+                        self.finish(json!({"status":"error","error":error}));
+                        self.connection.close();
+                        return;
+                    }
+                    self.emit("session", json!({"id":id}));
+                }
+            }
+            "stream_event" => {
+                let e = &v["event"];
+                if e["type"] == "message_start" {
+                    *self.claude_message.lock().await = e["message"]["id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!("message-{}", self.next.fetch_add(1, Ordering::Relaxed))
+                        });
+                } else if e["type"] == "content_block_delta" {
+                    let d = &e["delta"];
+                    if d["type"] == "text_delta" {
+                        self.emit("text",json!({"id":format!("claude:{}:{}",self.claude_message.lock().await,e["index"]),"text":d["text"],"delta":true}));
+                    } else if d["type"] == "thinking_delta" {
+                        self.emit("thought", json!({"text":d["thinking"]}));
+                    }
+                } else if e["type"] == "content_block_start"
+                    && e["content_block"]["type"] == "tool_use"
+                {
+                    self.emit("tool", e["content_block"].clone());
+                }
+            }
+            "assistant" => {
+                if let Some(content) = v["message"]["content"].as_array() {
+                    for (index, b) in content.iter().enumerate() {
+                        if b["type"] == "text" {
+                            let id = v["message"]["id"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or(self.claude_message.lock().await.clone());
+                            self.emit("text", json!({"id":format!("claude:{id}:{index}"),"text":b["text"],"delta":false}));
+                        } else if b["type"] == "tool_use" {
+                            self.emit("tool", b.clone());
+                        }
+                    }
+                }
+            }
+            "user" => {
+                if let Some(content) = v["message"]["content"].as_array() {
+                    for b in content {
+                        if b["type"] == "tool_result" {
+                            self.emit("tool", b.clone());
+                        }
+                    }
+                }
+            }
+            "result" => {
+                if let Some(usage) = crate::agent_usage::claude_tokens(&v, &self.request.run_id) {
+                    self.emit("usage", usage);
+                }
+                let failed = v["is_error"] == true;
+                let error = if failed {
+                    v["errors"]
+                        .as_array()
+                        .filter(|errors| !errors.is_empty())
+                        .map(|_| v["errors"].clone())
+                        .or_else(|| {
+                            v["result"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| json!(s))
+                        })
+                        .unwrap_or_else(|| {
+                            json!(format!(
+                                "Claude 执行失败（{}），请检查模型配置、网络或账号额度",
+                                v["subtype"].as_str().unwrap_or("未返回具体原因")
+                            ))
+                        })
+                } else {
+                    Value::Null
+                };
+                self.finish(json!({"status":if failed{"error"}else{"completed"},"error":error,"result":v["result"]}));
+            }
+            _ => {}
+        }
+    }
+}

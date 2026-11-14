@@ -1,0 +1,33 @@
+# Optional, operator-managed HTTPS entry for one Lumo installation. This file
+# is an example; deploy/activate.sh deliberately does not enable it.
+# Replace the server name, certificate paths and loopback tunnel port.
+limit_req_zone $binary_remote_addr zone=lumo_mcp_clients:10m rate=2r/s;
+server {
+    listen 443 ssl;
+    server_name agent.example.com;
+    ssl_certificate /etc/letsencrypt/live/agent.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/agent.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 256k;
+    access_log off;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+
+    # Include the protected resource and authorization metadata at the origin
+    # root. Do not move OAuth endpoints under an arbitrary path prefix.
+    location ~ ^/(mcp|authorize|token|consent/poll|\.well-known/oauth-protected-resource(/mcp)?|\.well-known/oauth-authorization-server)$ {
+        limit_req zone=lumo_mcp_clients burst=30 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:48073;
+        proxy_http_version 1.1;
+        proxy_set_header Host agent.example.com;
+        proxy_set_header Connection "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Proto "";
+        proxy_buffering off;
+        proxy_redirect off;
+        proxy_read_timeout 20s;
+    }
+    location / { return 404; }
+}

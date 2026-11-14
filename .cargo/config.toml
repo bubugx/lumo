@@ -1,0 +1,6 @@
+# Use the Rust ecosystem mirror for local dependency downloads in China.
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "enums": {
+    "PermissionMode": {
+      "values": [
+        "ask",
+        "auto",
+        "full"
+      ],
+      "default": "auto"
+    }
+  },
+  "structs": {
+    "Agent": [
+      {
+        "name": "instance_id",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
+        ]
+      },
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "name",
+        "type": "String"
+      },
+      {
+        "name": "command",
+        "type": "String"
+      },
+      {
+        "name": "args",
+        "type": "Vec<String>"
+      },
+      {
+        "name": "protocol",
+        "type": "String"
+      },
+      {
+        "name": "env",
+        "type": "HashMap<String, String>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      }
+    ],
+    "Profile": [
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "name",
+        "type": "String"
+      },
+      {
+        "name": "protocol",
+        "type": "String"
+      },
+      {
+        "name": "base_url",
+        "type": "String"
+      },
+      {
+        "name": "model",
+        "type": "String"
+      },
+      {
+        "name": "has_key",
+        "type": "bool",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      }
+    ],
+    "RunRequest": [
+      {
+        "name": "run_id",
+        "type": "String"
+      },
+      {
+        "name": "session_id",
+        "type": "String"
+      },
+      {
+        "name": "agent",
+        "type": "Agent"
+      },
+      {
+        "name": "cwd",
+        "type": "String"
+      },
+      {
+        "name": "project_file",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
+        ]
+      },
+      {
+        "name": "prompt",
+        "type": "String"
+      },
+      {
+        "name": "instructions",
+        "type": "String",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "profile",
+        "type": "Option<Profile>"
+      },
+      {
+        "name": "resume_id",
+        "type": "Option<String>"
+      },
+      {
+        "name": "mcp_servers",
+        "type": "Vec<Value>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "attachments",
+        "type": "Vec<Attachment>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "knowledge_paths",
+        "type": "Vec<String>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "permission_mode",
+        "type": "PermissionMode",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "action",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "native_model",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "goal",
+        "type": "Option<Value>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "reasoning_effort",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default)]"
+        ]
+      },
+      {
+        "name": "state_root",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(skip)]"
+        ]
+      },
+      {
+        "name": "logical_turn",
+        "type": "Option<LogicalTurn>",
+        "serde": [
+          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
+        ]
+      }
+    ],
+    "Attachment": [
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "name",
+        "type": "String"
+      },
+      {
+        "name": "path",
+        "type": "String"
+      },
+      {
+        "name": "mime",
+        "type": "String"
+      },
+      {
+        "name": "size",
+        "type": "u64"
+      },
+      {
+        "name": "preview",
+        "type": "Option<String>",
+        "serde": [
+          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
+        ]
+      }
+    ],
+    "AgentEvent": [
+      {
+        "name": "run_id",
+        "type": "String"
+      },
+      {
+        "name": "session_id",
+        "type": "String"
+      },
+      {
+        "name": "kind",
+        "type": "String"
+      },
+      {
+        "name": "data",
+        "type": "Value"
+      }
+    ],
+    "Resource": [
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "name",
+        "type": "String"
+      },
+      {
+        "name": "kind",
+        "type": "String"
+      },
+      {
+        "name": "path",
+        "type": "String"
+      },
+      {
+        "name": "content",
+        "type": "String"
+      },
+      {
+        "name": "enabled",
+        "type": "bool"
+      }
+    ],
+    "LogicalTurn": [
+      {
+        "name": "version",
+        "type": "u64"
+      },
+      {
+        "name": "kind",
+        "type": "String"
+      },
+      {
+        "name": "user_message_id",
+        "type": "String"
+      },
+      {
+        "name": "assistant_message_id",
+        "type": "String"
+      },
+      {
+        "name": "native_key",
+        "type": "String"
+      },
+      {
+        "name": "before_ids",
+        "type": "Vec<String>"
+      },
+      {
+        "name": "history_digest",
+        "type": "String"
+      },
+      {
+        "name": "user_digest",
+        "type": "String"
+      }
+    ],
+    "CheckpointRestoreView": [
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "session_id",
+        "type": "String"
+      },
+      {
+        "name": "run_id",
+        "type": "String"
+      },
+      {
+        "name": "phase",
+        "type": "String"
+      },
+      {
+        "name": "detail",
+        "type": "Option<String>"
+      },
+      {
+        "name": "rescue_saved",
+        "type": "bool"
+      },
+      {
+        "name": "completed",
+        "type": "bool"
+      },
+      {
+        "name": "branch_session_id",
+        "type": "Option<String>"
+      },
+      {
+        "name": "can_publish",
+        "type": "bool"
+      },
+      {
+        "name": "can_compensate",
+        "type": "bool"
+      },
+      {
+        "name": "can_abandon",
+        "type": "bool"
+      }
+    ],
+    "SingleTurnPreparation": [
+      { "name": "configuration", "type": "Value" },
+      { "name": "session", "type": "Value" },
+      { "name": "agent_id", "type": "String" },
+      { "name": "profile_id", "type": "String" },
+      { "name": "cwd", "type": "String" },
+      { "name": "run_id", "type": "String" },
+      { "name": "assistant_id", "type": "String" },
+      { "name": "time", "type": "u64" },
+      { "name": "retry", "type": "bool" },
+      { "name": "queued", "type": "bool" }
+    ],
+    "SingleTurnPlan": [
+      { "name": "request", "type": "RunRequest" },
+      { "name": "assistant", "type": "Value" },
+      { "name": "resume_prompt", "type": "String" },
+      { "name": "context_runs", "type": "Vec<String>" }
+    ],
+    "CheckpointSeedView": [
+      {
+        "name": "id",
+        "type": "String"
+      },
+      {
+        "name": "session_id",
+        "type": "String"
+      },
+      {
+        "name": "run_id",
+        "type": "String"
+      }
+    ]
+  }
+}

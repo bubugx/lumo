@@ -1,0 +1,67 @@
+.provider-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 24px 24px;
+  min-width: 0;
+}
+.provider-accounts .form-hint {
+  margin: 0;
+  line-height: 1.6;
+}
+.provider-account-create {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.provider-account-create input {
+  min-width: 0;
+  flex: 1;
+}
+.provider-account-create button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.provider-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.provider-account-default {
+  margin: 0;
+  padding: 14px;
+  color: var(--text-secondary);
+  background: var(--hover);
+  border-radius: 8px;
+  line-height: 1.6;
+}
+.provider-login-terminal {
+  height: 300px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.provider-login-terminal header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.provider-login-terminal .xterm-host {
+  flex: 1;
+  min-height: 0;
+}
+@media (max-width: 600px) {
+  .provider-accounts {
+    padding: 14px;
+  }
+  .provider-account-create {
+    flex-wrap: wrap;
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@lumo/plugin-build",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {
+    "esbuild": "^0.28.1",
+    "@lumo/protocol": "workspace:*"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

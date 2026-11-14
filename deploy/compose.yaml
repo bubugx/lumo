@@ -1,0 +1,28 @@
+services:
+  api:
+    image: lumo-api:${LUMO_RELEASE:?Set LUMO_RELEASE}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
+    env_file:
+      - /opt/lumo/shared/runtime.env
+    environment:
+      LUMO_TRUSTED_PROXY_IPS: "${LUMO_TRUSTED_PROXY_IPS:-127.0.0.1,::1,172.18.0.1}"
+    ports:
+      - "127.0.0.1:4545:4545"
+    volumes:
+      - /opt/lumo/shared/data:/data
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

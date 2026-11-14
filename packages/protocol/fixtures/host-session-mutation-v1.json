@@ -1,0 +1,86 @@
+{
+  "snapshot": {
+    "version": 1,
+    "hostEventCursor": 3,
+    "hostSessionRevision": 0,
+    "sessions": [
+      {
+        "id": "source",
+        "name": "原会话",
+        "messages": [{ "id": "original", "text": "原始历史" }],
+        "nativeIds": { "codex": "old-native" }
+      },
+      {
+        "id": "unrelated",
+        "name": "其他会话",
+        "messages": [],
+        "nativeIds": { "codex": "another-native" }
+      }
+    ],
+    "workspaces": [],
+    "agents": [],
+    "profiles": [],
+    "roles": [],
+    "resources": [],
+    "plugins": [],
+    "activeSession": "source",
+    "activeWorkspace": "",
+    "activityFloatEnabled": false
+  },
+  "event": {
+    "sequence": 4,
+    "commandId": "publish",
+    "sessionId": "source",
+    "kind": "session.changed",
+    "at": 1,
+    "data": {
+      "revision": 1,
+      "mutation": {
+        "create": [
+          {
+            "id": "restored",
+            "name": "恢复会话",
+            "messages": [],
+            "nativeIds": { "codex": "verified-fork" }
+          }
+        ],
+        "invalidateNative": ["source"]
+      }
+    }
+  },
+  "expected": {
+    "version": 1,
+    "hostEventCursor": 4,
+    "hostSessionRevision": 1,
+    "sessions": [
+      {
+        "id": "source",
+        "name": "原会话",
+        "messages": [{ "id": "original", "text": "原始历史" }],
+        "nativeIds": {},
+        "nativeContextInvalidated": { "commandId": "publish" }
+      },
+      {
+        "id": "unrelated",
+        "name": "其他会话",
+        "messages": [],
+        "nativeIds": { "codex": "another-native" }
+      },
+      {
+        "id": "restored",
+        "name": "恢复会话",
+        "messages": [],
+        "nativeIds": { "codex": "verified-fork" }
+      }
+    ],
+    "workspaces": [],
+    "agents": [],
+    "profiles": [],
+    "roles": [],
+    "resources": [],
+    "plugins": [],
+    "activeSession": "source",
+    "activeWorkspace": "",
+    "activityFloatEnabled": false
+  }
+}

@@ -1,0 +1,440 @@
+import type { Hub } from "../hub-types";
+import type { Resource } from "../types";
+import { preparePluginDraft } from "../plugin-composer";
+import { collaborationSnapshot } from "../plugin-collaboration";
+import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
+import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
+
+export interface PluginDispatcherDependencies {
+  getState: () => Hub;
+  syncState: (state: Hub) => Promise<void>;
+  call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  activeJob: () => ToolJob | null;
+  completeJob: (job: ToolJob) => void;
+  createChannel: () => {
+    onmessage: (payload: Record<string, unknown>) => void;
+  };
+  postEvent: (event: string, detail: unknown) => void;
+  emit: (event: string, detail?: unknown) => void;
+  storage: Pick<Storage, "getItem" | "removeItem">;
+}
+
+const sameScope = (a: object, b: object) =>
+  JSON.stringify(Object.entries(a).sort()) ===
+  JSON.stringify(Object.entries(b).sort());
+/** Per-sandbox application service. UI owns transport and lifetime; this service
+ * owns permission checks, state synchronization and capability routing. */
+export class PluginDispatcher {
+  private disposed = false;
+
+  constructor(
+    private readonly pluginId: string,
+    private readonly runtimeOnly: boolean,
+    private readonly dependencies: PluginDispatcherDependencies,
+  ) {}
+
+  dispose(): void {
+    this.disposed = true;
+  }
+
+  private assertActive(): void {
+    if (this.disposed) throw Error("插件运行时已关闭，请重试");
+  }
+
+  async invoke(
+    method: string,
+    args: Record<string, any> = {},
+  ): Promise<unknown> {
+    this.assertActive();
+    if (typeof method !== "string" || !method || method.length > 100)
+      throw Error("插件方法无效");
+    if (!args || typeof args !== "object" || Array.isArray(args))
+      throw Error("插件参数必须为对象");
+    let result: unknown;
+    let state = this.dependencies.getState();
+    if (!state.plugins.some((p) => p.id === this.pluginId && p.enabled))
+      throw new Error("插件已停用");
+    // Pure renderer projections need no disk I/O. Native APIs still wait
+    // for their authorization snapshot, shared by concurrent startup reads.
+    if (method !== "context.read" && method !== "collaboration.snapshot") {
+      await this.dependencies.syncState(state);
+      this.assertActive();
+      state = this.dependencies.getState();
+    }
+    const current = state.plugins.find((p) => p.id === this.pluginId);
+    if (!current?.enabled) throw new Error("插件已停用");
+    const permissions = current.manifest.permissions;
+    await authorizeRuntimeRequest(
+      method,
+      args,
+      this.runtimeOnly,
+      this.dependencies.activeJob(),
+      (job) =>
+        this.dependencies.call("plugin_tool_runtime", {
+          pluginId: this.pluginId,
+          action: "authorize",
+          args: job,
+        }),
+    );
+    this.assertActive();
+    if (method === "tools.respond") {
+      const job = this.dependencies.activeJob();
+      if (!this.runtimeOnly || !job || args.claim !== job.claim)
+        throw Error("没有匹配的待处理工具调用");
+      result = await this.dependencies.call("plugin_tool_runtime", {
+        pluginId: this.pluginId,
+        action: "respond",
+        args: { ...args, ...job },
+      });
+      this.dependencies.completeJob(job);
+    } else if (method === "artifact.read" || method === "artifact.reveal") {
+      if (this.runtimeOnly) throw Error("交付文件仅供用户打开的交互面板读取");
+      const request = usePluginArtifact.getState();
+      if (request.pluginId !== this.pluginId || request.sessionId !== state.activeSession) return null;
+      if (this.pluginId !== "lumo.figma" || !permissions.includes("design.read") || !isDesignArtifact(request.path))
+        throw Error("此插件没有当前交付文件的读取授权");
+      const session = state.sessions.find(s => s.id === request.sessionId);
+      const cwd = state.workspaces.find(w => w.id === session?.workspaceId)?.path || session?.directory;
+      if (!cwd) throw Error("交付文件所属会话目录不可用");
+      if (method === "artifact.reveal") {
+        await this.dependencies.call("reveal_workspace_file", {cwd, path: request.path});
+        return null;
+      }
+      const file = await this.dependencies.call<{data:string}>("read_workspace_asset", {cwd, path:request.path});
+      this.assertActive();
+      if (usePluginArtifact.getState().revision !== request.revision || this.dependencies.getState().activeSession !== request.sessionId) return null;
+      result = {...request, name:request.path.split(/[\\/]/).pop(), data:file.data};
+    } else if (method === "workspace.read") {
+      if (!permissions.includes("workspace.read"))
+        throw new Error("插件缺少 workspace.read 权限");
+      const workspace = state.workspaces.find(
+        (w) => w.id === state.activeWorkspace,
+      );
+      if (!workspace) throw new Error("没有工作区");
+      result = await this.dependencies.call("plugin_read_file", {
+        pluginId: this.pluginId,
+        cwd: workspace.path,
+        path: String(args.path || ""),
+      });
+    } else if (method === "collaboration.snapshot") {
+      if (!permissions.includes("session.read"))
+        throw Error("插件缺少 session.read 权限");
+      if (this.runtimeOnly) throw Error("协作快照仅供交互面板读取");
+      result = collaborationSnapshot(
+        state.sessions.find((s) => s.id === state.activeSession),
+        state.roles,
+      );
+    } else if (method === "context.read") {
+      if (!permissions.includes("session.read"))
+        throw Error("插件缺少 session.read 权限");
+      const session = state.sessions.find((s) => s.id === state.activeSession);
+      result = {
+        sessionId: session?.id || "",
+        sessionName: session?.name || "",
+        surface: state.page === "plugin" ? "sidebar" : "tool",
+      };
+    } else if (method.startsWith("deploy.")) {
+      const action = method.slice(7);
+      const permission = ["catalog", "context", "job", "history"].includes(
+        action,
+      )
+        ? "deploy.read"
+        : "deploy.manage";
+      if (!permissions.includes(permission))
+        throw Error(`插件缺少 ${permission} 权限`);
+      if (this.runtimeOnly) throw Error("部署工具直接由宿主执行");
+      result = await this.dependencies.call("plugin_deploy", {
+        pluginId: this.pluginId,
+        action,
+        args,
+        sessionId: state.activeSession || "",
+      });
+    } else if (method.startsWith("requirements.")) {
+      const action = method.slice("requirements.".length);
+      const permission = ["list", "get", "bound", "targets", "groups"].includes(
+        action,
+      )
+        ? "requirements.read"
+        : "requirements.write";
+      if (!permissions.includes(permission))
+        throw Error(`插件缺少 ${permission} 权限`);
+      if (action === "targets" && !permissions.includes("session.read"))
+        throw Error("插件缺少 session.read 权限");
+      if (this.runtimeOnly) throw Error("需求工具直接由宿主持久化接口执行");
+      result = await this.dependencies.call("plugin_requirements", {
+        pluginId: this.pluginId,
+        action,
+        args,
+        sessionId: state.activeSession || "",
+      });
+      if (!["list", "get", "bound", "targets", "groups"].includes(action))
+        this.dependencies.emit("lumo:requirements-change");
+    } else if (method.startsWith("editor.")) {
+      const action = method.slice(7);
+      const permission = action === "asset" ? "storage" : "editor.ai";
+      if (!permissions.includes(permission))
+        throw Error(`插件缺少 ${permission} 权限`);
+      if (this.runtimeOnly) throw Error("文档编辑能力只允许用户在编辑器中调用");
+      const onEvent =
+        action === "assist" ? this.dependencies.createChannel() : undefined;
+      if (onEvent)
+        onEvent.onmessage = (payload) =>
+          this.dependencies.postEvent("editor.assist.delta", payload);
+      result = await this.dependencies.call("plugin_editor", {
+        pluginId: this.pluginId,
+        action,
+        args,
+        sessionId: state.activeSession || "",
+        ...(onEvent ? { onEvent } : {}),
+      });
+    } else if (method === "composer.write") {
+      if (!permissions.includes("composer.write"))
+        throw new Error("插件缺少 composer.write 权限");
+      const draft = await preparePluginDraft(
+        {
+          ...args,
+          mentionIds: Array.isArray(args.mentionIds)
+            ? args.mentionIds.filter(
+                (id: unknown) =>
+                  state.roles.some((r) => r.id === id) ||
+                  (typeof id === "string" &&
+                    id.startsWith("requirement:") &&
+                    state.plugins.some(
+                      (p) => p.id === "lumo.requirements" && p.enabled,
+                    )),
+              )
+            : [],
+        },
+        state.activeSession,
+        (name, data) =>
+          this.dependencies.call("import_attachment", { name, data }),
+      );
+      const latest = this.dependencies.getState();
+      if (latest.activeSession !== draft.sessionId)
+        throw new Error("会话已切换，请在目标会话中重新添加设计");
+      if (!latest.plugins.some((p) => p.id === this.pluginId && p.enabled))
+        throw new Error("插件已停用");
+      latest.update({ page: "workbench" });
+      this.dependencies.emit("lumo:compose", draft);
+      result = { ok: true };
+    } else if (method === "agent.attachContext") {
+      if (!permissions.includes("agent.tools"))
+        throw Error("插件缺少 agent.tools 权限");
+      const { fileKey, nodeId, projectId, access, kind, resourceId } =
+        args.scope || {};
+      const generic = kind === "plugin";
+      const localDesign = typeof projectId === "string";
+      if (
+        localDesign &&
+        (!permissions.includes("design.read") ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(projectId))
+      )
+        throw Error("本机设计引用无效或缺少权限");
+      if (
+        localDesign &&
+        access === "write" &&
+        !permissions.includes("design.write")
+      )
+        throw Error("插件缺少 design.write 权限");
+      if (
+        !generic &&
+        (typeof fileKey !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(fileKey) ||
+          typeof nodeId !== "string" ||
+          !/^[a-zA-Z0-9:;_-]{1,256}$/.test(nodeId))
+      )
+        throw Error("设计引用范围无效");
+      const sessionId = state.activeSession;
+      if (!sessionId) throw Error("请先创建或选择目标会话");
+      const label = String(args.label || "设计引用").slice(0, 120);
+      const dataKey = String(args.dataKey || "");
+      if (!dataKey || dataKey.length > 100) throw Error("标注存储键无效");
+      const session = state.sessions.find((s) => s.id === sessionId);
+      const prior = session?.pluginContexts || [];
+      const existing = prior.find(
+        (r) =>
+          r.pluginId === this.pluginId &&
+          (generic
+            ? r.scope.kind === "plugin" &&
+              r.scope.resourceId ===
+                String(resourceId || "default").slice(0, 160)
+            : r.scope.fileKey === fileKey && r.scope.nodeId === nodeId),
+      );
+      if (!existing && prior.length >= 32)
+        throw Error("当前会话最多关联 32 项设计引用");
+      const reference = {
+        id: existing?.id || crypto.randomUUID(),
+        pluginId: this.pluginId,
+        label,
+        scope: {
+          ...(generic
+            ? {
+                kind: "plugin" as const,
+                resourceId: String(resourceId || "default").slice(0, 160),
+                fileKey: "plugin",
+                nodeId: "root",
+                access:
+                  access === "write" ? ("write" as const) : ("read" as const),
+              }
+            : { fileKey, nodeId }),
+          ...(localDesign
+            ? {
+                projectId,
+                access:
+                  access === "write" ? ("write" as const) : ("read" as const),
+              }
+            : {}),
+        },
+        dataKey,
+      };
+      state.update({
+        sessions: state.sessions.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                nativeIds:
+                  existing && sameScope(existing.scope, reference.scope)
+                    ? s.nativeIds
+                    : {},
+                pluginContexts: [
+                  ...prior.filter((r) => r.id !== reference.id),
+                  reference,
+                ],
+              }
+            : s,
+        ),
+      });
+      await this.dependencies.getState().save();
+      result = reference;
+    } else if (method.startsWith("design.")) {
+      const action = method.slice(7);
+      const permission = ["list", "get"].includes(action)
+        ? "design.read"
+        : "design.write";
+      if (!permissions.includes(permission))
+        throw new Error(`插件缺少 ${permission} 权限`);
+      result = await this.dependencies.call("plugin_design", {
+        pluginId: this.pluginId,
+        action,
+        args,
+      });
+    } else if (method.startsWith("figma.")) {
+      if (!permissions.includes("figma.read"))
+        throw new Error("插件缺少 figma.read 权限");
+      result = await this.dependencies.call("plugin_figma", {
+        pluginId: this.pluginId,
+        action: method.slice(6),
+        args,
+      });
+    } else if (method.startsWith("knowledge.")) {
+      const action = method.slice("knowledge.".length);
+      const permission =
+        action === "save" || action === "pickSources"
+          ? "knowledge.write"
+          : "knowledge.read";
+      if (!permissions.includes(permission))
+        throw new Error(`插件缺少 ${permission} 权限`);
+      if (action === "pickSources") {
+        result = await this.dependencies.call("plugin_pick_knowledge", {
+          pluginId: this.pluginId,
+          directory: args.directory === true,
+        });
+      } else if (["list", "save", "search"].includes(action)) {
+        result = await this.dependencies.call("plugin_knowledge", {
+          pluginId: this.pluginId,
+          method: action,
+          args,
+        });
+        if (action === "save") {
+          const resource = result as Resource;
+          const latest = this.dependencies.getState();
+          latest.update({
+            resources: [
+              ...latest.resources.filter((r) => r.id !== resource.id),
+              resource,
+            ],
+          });
+          await this.dependencies.getState().save();
+        }
+      } else throw new Error("不支持的知识库方法");
+    } else if (method.startsWith("execution.")) {
+      result = await this.dependencies.call("plugin_execution", {
+        pluginId: this.pluginId,
+        action: method.slice("execution.".length),
+        args,
+      });
+    } else if (
+      [
+        "storage.list",
+        "storage.delete",
+        "storage.batch",
+        "storage.stats",
+      ].includes(method) ||
+      (method.startsWith("storage.") && args.collection)
+    ) {
+      if (!permissions.includes("storage"))
+        throw new Error("插件缺少 storage 权限");
+      result = await this.dependencies.call("plugin_database", {
+        pluginId: this.pluginId,
+        action: method.slice(8),
+        args,
+      });
+      // A successful explicit write/delete must also retire the legacy
+      // browser value, otherwise a subsequent get(null) could resurrect it.
+      const operations =
+        method === "storage.batch"
+          ? args.operations
+          : [{ ...args, type: method.slice(8) }];
+      if (Array.isArray(operations))
+        for (const op of operations) {
+          if (
+            op &&
+            (!op.collection || op.collection === "default") &&
+            ["set", "delete"].includes(op.type)
+          ) {
+            try {
+              this.dependencies.storage.removeItem(
+                `lumo.plugin.${this.pluginId}.${String(op.key || "")}`,
+              );
+            } catch {
+              /* Database remains authoritative when browser storage is unavailable. */
+            }
+          }
+        }
+    } else if (method === "storage.get" || method === "storage.set") {
+      if (!permissions.includes("storage"))
+        throw new Error("插件缺少 storage 权限");
+      const key = String(args.key || "");
+      result = await this.dependencies.call("plugin_storage", {
+        pluginId: this.pluginId,
+        key,
+        write: method === "storage.set",
+        value: method === "storage.set" ? (args.value ?? null) : null,
+      });
+      const legacyKey = `lumo.plugin.${this.pluginId}.${key}`;
+      if (method === "storage.get" && result === null) {
+        let legacy: string | null = null;
+        try {
+          legacy = this.dependencies.storage.getItem(legacyKey);
+        } catch {
+          /* Browser storage is optional. */
+        }
+        if (legacy) {
+          result = JSON.parse(legacy);
+          await this.dependencies.call("plugin_storage", {
+            pluginId: this.pluginId,
+            key,
+            value: result,
+            write: true,
+          });
+        }
+      }
+      try {
+        this.dependencies.storage.removeItem(legacyKey);
+      } catch {
+        /* A successful database operation must not fail due to browser storage. */
+      }
+    } else throw new Error(`不支持的插件方法：${method}`);
+    return result;
+  }
+}

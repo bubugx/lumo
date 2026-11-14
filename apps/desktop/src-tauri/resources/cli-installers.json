@@ -1,0 +1,873 @@
+{
+  "version": 1,
+  "checkedAt": "2026-11-08",
+  "agents": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "documentation": "https://github.com/openai/codex",
+      "bins": [
+        "codex"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@openai/codex"
+          ],
+          "node": "16"
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://chatgpt.com/codex/install.sh",
+            "linux": "https://chatgpt.com/codex/install.sh",
+            "windows": "https://chatgpt.com/codex/install.ps1"
+          }
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "codex",
+          "cask": true
+        }
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "documentation": "https://code.claude.com/docs/en/setup.md",
+      "bins": [
+        "claude"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@anthropic-ai/claude-code"
+          ],
+          "node": "22"
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://claude.ai/install.sh",
+            "linux": "https://claude.ai/install.sh",
+            "windows": "https://claude.ai/install.ps1"
+          }
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "claude-code",
+          "cask": true
+        },
+        {
+          "id": "winget",
+          "kind": "winget",
+          "label": "WinGet",
+          "systems": [
+            "windows"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packageId": "Anthropic.ClaudeCode"
+        }
+      ],
+      "probeConfig": "claude"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "documentation": "https://cursor.com/docs/cli/installation",
+      "bins": [
+        "cursor-agent",
+        "agent"
+      ],
+      "methods": [
+        {
+          "id": "official-archive",
+          "kind": "vendor-archive",
+          "label": "官方独立压缩包（Lumo 管理）",
+          "systems": [
+            "macos",
+            "linux",
+            "windows"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "archiveSource": "cursor",
+          "urls": {
+            "macos": "https://cursor.com/install",
+            "linux": "https://cursor.com/install",
+            "windows": "https://cursor.com/install?win32=true"
+          }
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://cursor.com/install",
+            "linux": "https://cursor.com/install",
+            "windows": "https://cursor.com/install?win32=true"
+          }
+        }
+      ],
+      "probeConfig": "cursor"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "documentation": "https://opencode.ai/docs",
+      "bins": [
+        "opencode"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@opencode/cli"
+          ],
+          "node": "22",
+          "allowBuild": [
+            "@opencode/cli"
+          ]
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://opencode.ai/v2/install",
+            "linux": "https://opencode.ai/v2/install",
+            "windows": null
+          }
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "anomalyco/tap/opencode-v2",
+          "cask": false
+        }
+      ]
+    },
+    {
+      "id": "codebuddy",
+      "name": "CodeBuddy",
+      "documentation": "https://cnb.cool/codebuddy/codebuddy-code",
+      "bins": [
+        "codebuddy"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@tencent-ai/codebuddy-code"
+          ],
+          "node": "20"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "documentation": "https://geminicli.com/docs/get-started/installation/",
+      "bins": [
+        "gemini"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@google/gemini-cli"
+          ],
+          "node": "20"
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "gemini-cli",
+          "cask": false
+        }
+      ]
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro CLI",
+      "documentation": "https://kiro.dev/docs/getting-started/installation/",
+      "bins": [
+        "kiro-cli"
+      ],
+      "methods": [
+        {
+          "id": "official-archive",
+          "kind": "vendor-archive",
+          "label": "官方独立压缩包（Lumo 管理）",
+          "systems": [
+            "macos",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "archiveSource": "kiro",
+          "urls": {
+            "macos": "https://prod.download.cli.kiro.dev/stable/latest/manifest.json",
+            "linux": "https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
+          }
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://cli.kiro.dev/install",
+            "linux": "https://cli.kiro.dev/install",
+            "windows": "https://cli.kiro.dev/install.ps1"
+          },
+          "posixArgs": [
+            "--force",
+            "--no-modify-path"
+          ],
+          "platformArchitectures": {
+            "windows": [
+              "x86_64"
+            ]
+          },
+          "notice": "Windows 官方脚本当前提供 x64 MSI；ARM64 原生方式尚未提供。"
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "kiro-cli",
+          "cask": true
+        }
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code",
+      "documentation": "https://github.com/QwenLM/qwen-code",
+      "bins": [
+        "qwen"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@qwen-code/qwen-code"
+          ],
+          "node": "22"
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh",
+            "linux": "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh",
+            "windows": "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1"
+          },
+          "vendorInstall": {
+            "binDirectory": "bin",
+            "stablePrefix": true,
+            "environment": {
+              "QWEN_INSTALL_ROOT": "{installDir}",
+              "QWEN_INSTALL_LIB_PARENT": "{installDir}/lib",
+              "QWEN_INSTALL_LIB_DIR": "{installDir}/lib/qwen-code",
+              "QWEN_INSTALL_BIN_DIR": "{installDir}/bin",
+              "QWEN_NO_MODIFY_PATH": "1",
+              "QWEN_INSTALL_METHOD": "standalone"
+            },
+            "systems": [
+              "macos",
+              "linux"
+            ]
+          },
+          "posixArgs": [
+            "--method",
+            "standalone",
+            "--no-modify-path"
+          ],
+          "notice": "macOS/Linux 使用官方独立包和独立目录，不修改 PATH 或回退全局 npm；Windows 使用厂商原有目录和安装流程，卸载请按官方文档处理。"
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "qwen-code",
+          "cask": false
+        }
+      ]
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness",
+      "documentation": "https://github.com/deepseek-ai/deepseek-harness",
+      "bins": [
+        "dsh"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@deepseek-ai/dsh"
+          ],
+          "node": "24.9"
+        }
+      ]
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode",
+      "documentation": "https://github.com/zai-org/ZCode",
+      "bins": [
+        "zcode"
+      ],
+      "methods": [
+        {
+          "id": "official-source",
+          "kind": "source-build",
+          "label": "官方源码构建",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "repository": "https://github.com/zai-org/ZCode.git",
+          "node": "24.14.0",
+          "pnpm": "10.33.2",
+          "entry": "apps/zcode-cli/packages/cli/dist/zcode.cjs",
+          "build": [
+            [
+              "pnpm",
+              "--filter",
+              "@zcode/cli...",
+              "--filter",
+              "zcode-cli",
+              "--filter",
+              "@zcode/zcode-cua...",
+              "install",
+              "--frozen-lockfile"
+            ],
+            [
+              "pnpm",
+              "--filter",
+              "@zcode/cli...",
+              "build"
+            ]
+          ],
+          "notice": "官方当前提供源码构建流程；不将同名社区 npm 包作为官方发行版。"
+        }
+      ]
+    },
+    {
+      "id": "openclaude",
+      "name": "OpenClaude",
+      "documentation": "https://github.com/Twigpine/openclaude",
+      "bins": [
+        "openclaude"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@twigpine/openclaude"
+          ],
+          "node": "24.22.1"
+        }
+      ]
+    },
+    {
+      "id": "pi",
+      "name": "Pi ACP",
+      "documentation": "https://github.com/svkozak/pi-acp",
+      "bins": [
+        "pi-acp"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "pi-acp",
+            "@earendil-works/pi-coding-agent"
+          ],
+          "node": "22.19",
+          "runtimeBins": [
+            "pi"
+          ],
+          "probe": "acp"
+        }
+      ]
+    },
+    {
+      "id": "omp",
+      "name": "oh-my-pi",
+      "documentation": "https://github.com/can1357/oh-my-pi",
+      "bins": [
+        "omp"
+      ],
+      "methods": [
+        {
+          "id": "official-archive",
+          "kind": "vendor-archive",
+          "label": "官方独立程序（Lumo 管理）",
+          "systems": [
+            "windows"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "archiveSource": "omp",
+          "urls": {
+            "windows": "https://build.stencil.so/api/products/omp/latest"
+          }
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://omp.sh/install",
+            "linux": "https://omp.sh/install",
+            "windows": "https://omp.sh/install.ps1"
+          },
+          "posixArgs": [
+            "--binary"
+          ],
+          "notice": "官方独立二进制方式不依赖 Bun；macOS/Linux 在独立目录验证后激活，不修改用户 Shell 配置。",
+          "fallbackUrls": {
+            "macos": [
+              "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh"
+            ],
+            "linux": [
+              "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh"
+            ]
+          },
+          "vendorInstall": {
+            "binDirectory": "bin",
+            "environment": {
+              "PI_INSTALL_DIR": "{installDir}/bin",
+              "PI_BUILD_URL": "https://build.stencil.so"
+            },
+            "systems": [
+              "macos",
+              "linux"
+            ]
+          }
+        },
+        {
+          "id": "bun",
+          "kind": "bun-package",
+          "label": "Bun",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@oh-my-pi/pi-coding-agent"
+          ],
+          "bun": "1.4.4"
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "can1357/tap/omp",
+          "cask": false
+        }
+      ]
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "documentation": "https://hermes-agent.nousresearch.com/docs/getting-started/installation/",
+      "bins": [
+        "hermes"
+      ],
+      "methods": [
+        {
+          "id": "official-source",
+          "kind": "source-build",
+          "label": "官方稳定版（Lumo 管理）",
+          "systems": [
+            "macos",
+            "linux",
+            "windows"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "repository": "https://github.com/NousResearch/hermes-agent.git",
+          "sourceRecipe": "hermes",
+          "entry": "hermes_cli/main.py",
+          "notice": "使用官方 CLI 依赖阶段；不安装独立浏览器、电脑控制驱动或桌面应用，可按需通过 Hermes 官方工具管理补充。账号设置保存在 Lumo 独立配置目录。"
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方安装脚本",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh",
+            "linux": "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh",
+            "windows": "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1"
+          },
+          "posixArgs": [
+            "--non-interactive"
+          ],
+          "windowsArgs": [
+            "-NonInteractive"
+          ],
+          "notice": "官方脚本会安装 uv、Python 等 Hermes 运行依赖。"
+        }
+      ]
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "probeConfig": "cline",
+      "documentation": "https://docs.cline.bot/cline-cli/overview",
+      "bins": [
+        "cline"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "cline"
+          ],
+          "node": "22"
+        }
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "documentation": "https://github.com/MoonshotAI/kimi-code",
+      "bins": [
+        "kimi"
+      ],
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "packages": [
+            "@moonshot-ai/kimi-code"
+          ],
+          "node": "22.19"
+        },
+        {
+          "id": "official-installer",
+          "kind": "vendor-script",
+          "label": "官方独立二进制（隔离安装）",
+          "systems": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "urls": {
+            "macos": "https://code.kimi.com/kimi-code/install.sh",
+            "linux": "https://code.kimi.com/kimi-code/install.sh",
+            "windows": "https://code.kimi.com/kimi-code/install.ps1"
+          },
+          "vendorInstall": {
+            "binDirectory": "bin",
+            "environment": {
+              "KIMI_INSTALL_DIR": "{installDir}",
+              "KIMI_CODE_HOME": "{installDir}",
+              "KIMI_NO_MODIFY_PATH": "1"
+            }
+          },
+          "notice": "使用官方独立目录参数，不修改用户 PATH、既有 Kimi 命令或账号配置。"
+        },
+        {
+          "id": "homebrew",
+          "kind": "homebrew",
+          "label": "Homebrew",
+          "systems": [
+            "macos"
+          ],
+          "architectures": [
+            "aarch64",
+            "x86_64"
+          ],
+          "formula": "kimi-code",
+          "cask": false
+        }
+      ]
+    }
+  ]
+}

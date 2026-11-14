@@ -1,0 +1,210 @@
+.checkpoint-modal {
+  width: min(1020px, calc(100vw - 40px));
+  max-width: none;
+  height: min(720px, calc(100dvh - 72px));
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.checkpoint-modal .modal-header {
+  padding: 16px 20px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+.checkpoint-modal .modal-header > div {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.checkpoint-description {
+  margin: 0;
+  padding: 12px 20px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  flex-shrink: 0;
+}
+.checkpoint-summary {
+  padding: 8px 20px;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  align-items: center;
+  flex-shrink: 0;
+}
+.checkpoint-counts {
+  margin-left: auto;
+}
+.checkpoint-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 8px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.checkpoint-check:hover {
+  background: var(--soft);
+}
+.checkpoint-check:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+.checkpoint-preflight {
+  flex-shrink: 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 9px 20px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.checkpoint-preflight p {
+  margin: 0;
+}
+.checkpoint-preflight ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.checkpoint-preflight li + li {
+  margin-top: 5px;
+}
+.checkpoint-preflight li span {
+  display: block;
+  color: var(--text);
+  font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+.checkpoint-summary span:first-child {
+  color: var(--text);
+  font-weight: 500;
+}
+.checkpoint-workspace {
+  display: grid;
+  grid-template-columns: minmax(180px, 28%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.checkpoint-workspace nav {
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  padding: 8px;
+}
+.checkpoint-workspace nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.checkpoint-workspace nav button:hover,
+.checkpoint-workspace nav button.active {
+  background: var(--soft);
+}
+.checkpoint-workspace nav button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.checkpoint-workspace nav button small {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.checkpoint-workspace nav p {
+  padding: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.checkpoint-code {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.checkpoint-code > .workspace-code-shell {
+  height: 100%;
+}
+.checkpoint-empty {
+  display: flex;
+  gap: 10px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  flex: 1;
+  min-height: 120px;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow: auto;
+}
+.checkpoint-empty p {
+  margin: 0;
+}
+.checkpoint-footer {
+  margin: 0;
+  border-top: 1px solid var(--border);
+  padding: 12px 20px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.checkpoint-restore {flex-shrink:0;padding:10px 20px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);max-height:220px;overflow:auto;line-height:1.6}
+.checkpoint-restore-heading,.checkpoint-restore-actions,.checkpoint-restore-confirm>div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.checkpoint-restore-heading strong {color:var(--text)}
+.checkpoint-restore-heading>button {margin-left:auto}
+.checkpoint-restore p {margin:6px 0;overflow-wrap:anywhere}
+.checkpoint-restore p[role=status] {display:flex;gap:6px;align-items:center}
+.checkpoint-restore-confirm {padding:8px 10px;background:var(--soft);border-radius:7px;margin-top:8px;color:var(--text)}
+.checkpoint-restore-confirm>div {justify-content:flex-end}
+.checkpoint-restore-error {color:var(--danger,#bc3939)}
+.checkpoint-restore-records {list-style:none;margin:8px 0 0;padding:0}
+.checkpoint-restore-records li {padding:8px 0;border-top:1px solid var(--border)}
+.checkpoint-restore-records strong {color:var(--text);font-weight:500}
+.checkpoint-restore-records span {margin-left:8px}
+.checkpoint-recovery-entry {color:var(--warning,#a37024)}
+.checkpoint-recovery-modal {max-height:calc(100dvh - 80px);overflow:auto;width:min(680px,calc(100vw - 32px))}
+.checkpoint-recovery-modal>p {font-size:12px;color:var(--muted);line-height:1.6}
+.checkpoint-recovery-modal h3 {font-size:13px;margin:16px 0 8px}
+.checkpoint-recovery-modal .checkpoint-restore {padding:10px 0;max-height:none}
+@media (max-width: 650px) {
+  .checkpoint-modal {
+    width: calc(100vw - 20px);
+    height: calc(100dvh - 40px);
+  }
+  .checkpoint-workspace {
+    grid-template-columns: minmax(120px, 34%) minmax(0, 1fr);
+  }
+  .checkpoint-summary {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .checkpoint-description {
+    padding: 10px 14px;
+  }
+  .checkpoint-modal .modal-header {
+    padding: 12px 14px;
+  }
+}

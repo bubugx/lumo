@@ -1,0 +1,145 @@
+import type { Session } from "./types";
+import { visibleTeamText } from "./team";
+
+export const sessionBusy = (session: Session) =>
+  ["thinking", "approval"].includes(session.status) ||
+  session.execution?.status === "active" ||
+  session.teamRun?.status === "active";
+
+/** A draft or imported source alone is not an executed conversation. */
+export const executionStarted = (session?: Pick<Session, "messages">) =>
+  !!session?.messages.some(m => m.role === "assistant" && (!!m.runId || !!m.status || m.blocks.length > 0));
+
+export function messageChangesReady(message: Session["messages"][number], session?: Session) {
+  if (!["completed", "error", "cancelled"].includes(message.status || "")) return false;
+  if (message.teamRunId && session?.teamRun?.id === message.teamRunId && session.teamRun.status === "active") return false;
+  if (message.executionId && session?.execution?.id === message.executionId && session.execution.status === "active") return false;
+  return !message.runId || !session?.messages.some(m => m.runId === message.runId && !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""));
+}
+
+export function terminalContextRuns(messages: Session["messages"]): string[] {
+  const active = new Set(
+    messages
+      .filter(
+        (m) =>
+          m.runId &&
+          !m.segmentClosed &&
+          ["thinking", "approval"].includes(m.status || ""),
+      )
+      .map((m) => m.runId),
+  );
+  return [
+    ...new Set(
+      messages
+        .filter(
+          (m) =>
+            m.runId &&
+            !active.has(m.runId) &&
+            ["completed", "error", "cancelled"].includes(m.status || ""),
+        )
+        .map((m) => m.runId!),
+    ),
+  ];
+}
+
+export function forkSessionSnapshot(source: Session): Session {
+  const fork = structuredClone(source);
+  return {
+    ...fork,
+    id: crypto.randomUUID(),
+    name: `${source.name} · 分支`.slice(0, 120),
+    forkedFrom: source.id,
+    checkpointRestore: undefined,
+    created: Date.now(),
+    status: "idle",
+    renamed: true,
+    nativeIds: {},
+    queuedMessages: [],
+    queueVersions: undefined,
+    queueStateSequence: undefined,
+    queuePaused: undefined,
+    queueDetail: undefined,
+    execution: undefined,
+    teamRun: undefined,
+    teamVersions: undefined,
+    teamStateSequence: undefined,
+    scheduleId: undefined,
+    archivedAt: undefined,
+    pinnedAt: undefined,
+    messages: fork.messages.map((message) => ({
+      ...message,
+      blocks: message.blocks.map((block) =>
+        message.teamRunId && block.type === "text"
+          ? { ...block, text: visibleTeamText(block.text) }
+          : block,
+      ),
+      id: crypto.randomUUID(),
+      approval: undefined,
+      runId: undefined,
+      hostQueued: undefined,
+      retryOf: undefined,
+      queueRevision: undefined,
+      queueOrdinal: undefined,
+      nativeKey: undefined,
+      executionId: undefined,
+      teamRunId: undefined,
+      teamTaskId: undefined,
+      teamTaskTitle: undefined,
+      status: ["thinking", "approval"].includes(message.status || "")
+        ? "cancelled"
+        : message.status,
+    })),
+  };
+}
+
+// Associate failures with the user turn up to the next user message.
+export function failedUserMessage(
+  session: Session,
+  messageId: string,
+): boolean {
+  const index = session.messages.findIndex(
+    (m) => m.id === messageId && m.role === "user",
+  );
+  if (index < 0) return false;
+  const next = session.messages.findIndex(
+    (m, i) => i > index && m.role === "user",
+  );
+  const turn = session.messages.slice(index, next < 0 ? undefined : next);
+  return (
+    turn.some((m) => m.status === "error") ||
+    (next < 0 && session.status === "error")
+  );
+}
+
+export function replaceFailedTurn(
+  messages: Session["messages"],
+  user: Session["messages"][number],
+) {
+  const index = messages.findIndex(
+    (m) => m.id === user.id && m.role === "user",
+  );
+  if (index < 0) throw new Error("重试消息不存在");
+  const next = messages.findIndex((m, i) => i > index && m.role === "user");
+  return [
+    ...messages.slice(0, index),
+    user,
+    ...messages.slice(next < 0 ? messages.length : next),
+  ];
+}
+
+export function insertTurnReply(
+  messages: Session["messages"],
+  userId: string | undefined,
+  reply: Session["messages"][number],
+) {
+  const index = userId
+    ? messages.findIndex((m) => m.id === userId && m.role === "user")
+    : -1;
+  const next =
+    index < 0
+      ? -1
+      : messages.findIndex((m, i) => i > index && m.role === "user");
+  return next < 0
+    ? [...messages, reply]
+    : [...messages.slice(0, next), reply, ...messages.slice(next)];
+}

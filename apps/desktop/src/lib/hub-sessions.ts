@@ -1,0 +1,112 @@
+import { CORE_ROLE_IDS } from "./role-catalog";
+import type { Hub } from "./hub-types";
+import type { Session } from "./types";
+import { uid } from "./bridge";
+import { forkSessionSnapshot, sessionBusy } from "./sessions";
+
+type SessionActions = Pick<
+  Hub,
+  | "newSession"
+  | "removeSession"
+  | "pinSession"
+  | "archiveSession"
+  | "renameSession"
+  | "forkSession"
+>;
+export function sessionActions(
+  get: () => Hub,
+  patchSession: (id: string, fn: (session: Session) => Session) => void,
+): SessionActions {
+  return {
+    newSession(mode = "single", workspaceId = "", options = {}) {
+      const s = get();
+      const session: Session = {
+        id: uid(),
+        workspaceId: s.workspaces.some((w) => w.id === workspaceId)
+          ? workspaceId
+          : "",
+        name: mode === "team" ? "新的团队讨论" : "新的任务",
+        agentId: s.detections.find((d) => d.installed)?.id || "codex",
+        profileId: "",
+        mode,
+        roleIds: s.roles
+          .filter((r) =>
+            CORE_ROLE_IDS.includes(r.id) && s.detections.some((d) => d.id === r.agentId && d.installed),
+          )
+          .map((r) => r.id),
+        permissionMode: s.defaultPermissionMode || "auto",
+        contextIds: [],
+        status: "idle",
+        messages: [],
+        nativeIds: {},
+        created: Date.now(),
+      };
+      s.update({
+        sessions: [session, ...s.sessions],
+        ...(options.activate === false ? {} : {
+          activeSession: session.id,
+          activeWorkspace: session.workspaceId,
+          page: "workbench" as const,
+        }),
+      });
+      return session;
+    },
+    removeSession(id) {
+      const session = get().sessions.find((s) => s.id === id);
+      if (session && sessionBusy(session)) {
+        get().notify("请先停止任务再删除会话");
+        return;
+      }
+      get().update({
+        sessions: get().sessions.filter((s) => s.id !== id),
+        activeSession: get().activeSession === id ? "" : get().activeSession,
+        activeWorkspace:
+          get().activeSession === id ? "" : get().activeWorkspace,
+      });
+    },
+    pinSession(id) {
+      patchSession(id, (session) => ({
+        ...session,
+        pinnedAt: session.pinnedAt ? undefined : Date.now(),
+      }));
+    },
+    archiveSession(id, archived = true) {
+      const s = get();
+      s.update({
+        sessions: s.sessions.map((t) =>
+          t.id === id
+            ? { ...t, archivedAt: archived ? Date.now() : undefined }
+            : t,
+        ),
+        ...(archived && s.activeSession === id
+          ? { activeSession: "", activeWorkspace: "" }
+          : {}),
+      });
+    },
+    renameSession(id, name) {
+      const value = name.trim();
+      if (!value || value.length > 120) {
+        get().notify("会话名称需为 1–120 个字符");
+        return;
+      }
+      patchSession(id, (session) => ({
+        ...session,
+        name: value,
+        renamed: true,
+      }));
+    },
+    forkSession(id) {
+      const s = get(),
+        source = s.sessions.find((t) => t.id === id);
+      if (!source) return null;
+      const fork = forkSessionSnapshot(source);
+      s.update({
+        sessions: [fork, ...s.sessions],
+        activeSession: fork.id,
+        activeWorkspace: fork.workspaceId,
+        page: "workbench",
+      });
+      return fork;
+    },
+  };
+}

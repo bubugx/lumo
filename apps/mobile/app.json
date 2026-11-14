@@ -1,0 +1,60 @@
+{
+  "expo": {
+    "name": "Lumo",
+    "slug": "lumo-companion",
+    "version": "0.1.14",
+    "scheme": "lumo",
+    "orientation": "default",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "studio.lumo.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "扫描 Lumo 桌面端生成的配对二维码",
+        "NSLocalNetworkUsageDescription": "连接同一网络内的 Lumo 开发服务"
+      },
+      "buildNumber": "14"
+    },
+    "android": {
+      "package": "studio.lumo.mobile",
+      "permissions": [
+        "CAMERA"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#F7F7F9"
+      },
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
+      "versionCode": 14
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Lumo Companion"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "扫描 Lumo 桌面端生成的配对二维码",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      "./plugins/withLocalRelay.cjs",
+      "./plugins/withAndroidRepositories.cjs"
+    ],
+    "icon": "./assets/icon.png"
+  }
+}

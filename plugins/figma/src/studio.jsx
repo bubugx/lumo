@@ -1,0 +1,2655 @@
+import { Empty } from "@lumo/ui";
+import { MessageNotice } from "@lumo/ui";
+import { MessageFeedback } from "@lumo/ui";
+import { Button as UiButton } from "@lumo/ui";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Button, Input, Select, Textarea, ColorInput } from "./ui.jsx";
+import { marqueeNodes, worldMatrix, localPoint, penPath, pathHandles, movePathHandle } from "./interaction.js";
+import { pathBox, pathString } from "./geometry.js";
+import { textLines } from "./text-layout.js";
+import { previewDesign } from "./preview.js";
+import { importSvg } from "./import-svg.js";
+import { TokenPanel, TokenEditor, ResourcePanel } from "./library.jsx";
+import {
+  MousePointer2,
+  Hand,
+  Frame,
+  Square,
+  Type,
+  Minus,
+  Plus,
+  Undo2,
+  Redo2,
+  Upload,
+  Download,
+  Layers,
+  Palette,
+  Component,
+  ChevronRight,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  Unlock,
+  Trash2,
+  Copy,
+  Group,
+  Ungroup,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  Link2,
+  FolderOpen,
+  Settings2,
+  X,
+  Check,
+  LoaderCircle,
+  PanelLeftClose,
+  PanelRightClose,
+  Maximize2,
+  Move,
+  FilePlus2,
+  ArrowLeft,
+  Diamond,
+  Image as ImageIcon,
+  AlertCircle,
+  Ellipsis,
+  PenTool,
+  Search,
+} from "lucide-react";
+import {
+  newId,
+  canvasFontFamily,
+  baseNode,
+  emptyDocument,
+  starterDocument,
+  absolutePosition,
+  bounds,
+  duplicateOperations,
+  importTokens,
+  exportTokens,
+  bytesBase64,
+  tokenApplyProps,
+} from "./document.js";
+import {
+  importFile,
+  exportFig,
+  exportSketch,
+  exportSvg,
+  rgba,
+} from "./formats.js";
+import { parseDesignLink } from "./design.js";
+const api = (action, args = {}) => lumo.invoke("design." + action, args);
+const figma = (action, args = {}) => lumo.invoke("figma." + action, args);
+const encoder = new TextEncoder();
+function Modal({ title, onClose, children }) {
+  return (
+    <Dialog.Root open onOpenChange={(v) => !v && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="dialog-content" aria-describedby={undefined}>
+          <header>
+            <Dialog.Title>{title}</Dialog.Title>
+            <Dialog.Close asChild>
+              <Button icon={X} label="关闭窗口" />
+            </Dialog.Close>
+          </header>
+          {children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+const kindIcons = {
+  PAGE: Layers,
+  FRAME: Frame,
+  GROUP: Group,
+  TEXT: Type,
+  RECTANGLE: Square,
+  ELLIPSE: Component,
+  COMPONENT: Diamond,
+  INSTANCE: Diamond,
+  IMAGE: ImageIcon,
+  VECTOR: PenTool,
+  LINE: Minus,
+};
+const inputTarget = (e) =>
+  /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable || !!e.target.closest?.('[role="combobox"],[role="listbox"]');
+function Studio() {
+  const [projects, setProjects] = useState([]),
+    [projectQuery, setProjectQuery] = useState(""),
+    [delivery, setDelivery] = useState(null),
+    [collapsedNodes, setCollapsedNodes] = useState(new Set()),
+    [agentEdits, setAgentEdits] = useState(null),
+    [doc, setDoc] = useState(null),
+    [page, setPage] = useState(""),
+    [selection, setSelection] = useState([]),
+    [agentPicking, setAgentPicking] = useState(false),
+    [agentHover, setAgentHover] = useState(null),
+    [agentAttaching, setAgentAttaching] = useState(false),
+    [tool, setTool] = useState("select"),
+    [tab, setTab] = useState("layers"),
+    [zoom, setZoom] = useState(0.45),
+    [pan, setPan] = useState({ x: 64, y: 64 }),
+    [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
+    [busy, setBusy] = useState(false),
+    [modal, setModal] = useState(""),
+    [left, setLeft] = useState(true),
+    [right, setRight] = useState(true),
+    [dirty, setDirty] = useState(false),
+    [gesture, setGesture] = useState(null),
+    [revisionError, setRevisionError] = useState(false),
+    [deleting, setDeleting] = useState(null);
+  const [pen, setPen] = useState([]), [vectorEdit, setVectorEdit] = useState(null),
+    [tokenDraft, setTokenDraft] = useState(null), [tokenTarget, setTokenTarget] = useState("fill"),
+    [svgSource, setSvgSource] = useState("");
+  const docRef = useRef(doc),
+    canvas = useRef(null),
+    fileInput = useRef(null),
+    tokensInput = useRef(null),
+    assetInput = useRef(null),
+    pending = useRef(false),
+    editing = useRef(false),
+    dirtyRef = useRef(false),
+    failed = useRef(null),
+    preview = useRef(null),
+    pointer = useRef(null),
+    clipboard = useRef(null);
+  dirtyRef.current = dirty;
+  const attaching = useRef(false);
+  const penRef = useRef([]);
+  const setPenPoints = (points) => { penRef.current = points; setPen(points); };
+
+  const loadList = async () => {
+    const list = await api("list");
+    setProjects(list || []);
+    return list || [];
+  };
+  const accept = (value, keep = true) => {
+    failed.current = null;
+    preview.current = null;
+    docRef.current = value;
+    setDoc(value);
+    setDirty(false);
+    setRevisionError(false);
+    setSelection((s) => (keep ? s.filter((id) => value.nodes[id]) : []));
+    setPage((p) => (value.pageIds.includes(p) ? p : value.pageIds[0]));
+  };
+  const safe = async (fn) => {
+    setError("");
+    try {
+      return await fn();
+    } catch (e) {
+      setError(e.message || String(e));
+      return null;
+    }
+  };
+  const open = async (id) =>
+    safe(async () => {
+      const value = await api("get", { projectId: id });
+      accept(value, false);
+      await lumo.invoke("storage.set", { key: "studio.active", value: id });
+      return value;
+    });
+  const create = async (document) =>
+    safe(async () => {
+      setBusy(true);
+      try {
+        const value = await api("create", {
+          projectId: newId(),
+          commandId: newId(),
+          document,
+        });
+        accept(value, false);
+        await loadList();
+        setModal("");
+        setPan({ x: 64, y: 64 });
+        setZoom(0.45);
+        await lumo.invoke("storage.set", {
+          key: "studio.active",
+          value: value.id,
+        });
+        return value;
+      } finally {
+        setBusy(false);
+      }
+    });
+  useEffect(() => {
+    safe(loadList);
+  }, []);
+  useEffect(() => {
+    let disposed = false, pendingOpen = false, again = false;
+    let handled = 0;
+    const read = async () => {
+      if (pendingOpen) { again = true; return; }
+      pendingOpen = true;
+      try {
+        const request = await lumo.invoke("artifact.read");
+        if (disposed || !request || request.revision === handled) return;
+        if (pending.current || dirtyRef.current || failed.current || editing.current || pointer.current || penRef.current.length) throw Error("请先完成当前设计的保存，再打开交付稿");
+        const bytes = Uint8Array.from(atob(request.data), c => c.charCodeAt(0));
+        const imported = await importFile(new File([bytes], request.name));
+        if (disposed) return;
+        const list = await api("list");
+        if (disposed) return;
+        if (pending.current || dirtyRef.current || failed.current || editing.current || pointer.current || penRef.current.length) throw Error("请先完成当前设计的保存，再打开交付稿");
+        // Exports retain their native project ID. Reopen that project instead
+        // of importing copies or merging the delivery into an unrelated page.
+        const opened = list.some(project => project.id === imported.id) ? await open(imported.id) : await create(imported);
+        if (!opened) return;
+        setDelivery({...request, projectId:opened.id, data:undefined});
+        handled = request.revision;
+        if (!disposed) setNotice(`已打开 ${request.name}`);
+      } catch (e) {
+        if (!disposed) setError(e.message || String(e));
+      } finally {
+        pendingOpen = false;
+        if (again && !disposed) { again = false; read(); }
+      }
+    };
+    read();
+    const off = lumo.on("artifact.changed", read);
+    const offContext = lumo.on("context.changed", read);
+    return () => { disposed = true; off(); offContext(); };
+  }, []);
+  const home = async () => {
+    if (pending.current || dirty || failed.current) {
+      setError("请先完成当前修改并核对保存结果，再返回项目管理台");
+      return;
+    }
+    setAgentPicking(false);
+    setAgentHover(null);
+    pointer.current=null;
+    preview.current=null;
+    setGesture(null);
+    docRef.current = null;
+    setDoc(null);
+    setSelection([]);
+    setModal("");
+    await safe(loadList);
+  };
+  useEffect(() => {
+    if (!doc) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (
+        pending.current ||
+        pointer.current ||
+        editing.current ||
+        document.hidden
+      )
+        return;
+      try {
+        const fresh = await api("get", { projectId: doc.id });
+        if (
+          !stopped &&
+          docRef.current?.id === fresh.id &&
+          fresh.revision > docRef.current.revision
+        ) {
+          accept(fresh);
+          if (
+            fresh.lastEdit?.source === "agent" &&
+            fresh.lastEdit.revision === fresh.revision
+          ) {
+            setAgentEdits({
+              revision: fresh.revision,
+              ids: (fresh.lastEdit.nodeIds || [])
+                .filter(
+                  (id) => fresh.nodes[id] && fresh.nodes[id].type !== "PAGE",
+                )
+                .slice(0, 12),
+            });
+          }
+          setNotice("已同步 Agent 或另一窗口的设计修改");
+        }
+      } catch (e) {
+        if (!stopped) setError(e.message);
+      }
+    }, 1800);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [doc?.id]);
+  useEffect(() => {
+    if (!agentEdits) return;
+    const timer = setTimeout(() => setAgentEdits(null), 2200);
+    return () => clearTimeout(timer);
+  }, [agentEdits]);
+  const mutate = async (operations, action = "apply", retry = false) => {
+    if (!docRef.current || pending.current) return null;
+    if (failed.current && !retry) {
+      setError("上次修改尚未核对，请重试原请求或读取最新版本");
+      return null;
+    }
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    const current = docRef.current;
+    const request = retry
+      ? failed.current
+      : {
+          action,
+          args: {
+            projectId: current.id,
+            expectedRevision: current.revision,
+            commandId: newId(),
+            ...(action === "apply" ? { operations } : {}),
+          },
+        };
+    try {
+      const result = await Promise.race([
+        api(request.action, request.args),
+        new Promise((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                Error("保存回执超时。可重试原请求，系统会按命令 ID 去重。"),
+              ),
+            18000,
+          ),
+        ),
+      ]);
+      if (docRef.current?.id === result.id) accept(result);
+      return result;
+    } catch (e) {
+      failed.current = request;
+      setError(e.message || String(e));
+      if (String(e.message).includes("版本冲突")) setRevisionError(true);
+      return null;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const update = (id, props) => mutate([{ op: "update", id, props }]);
+  const selected = doc?.nodes[selection[0]],
+    currentPage = doc?.nodes[page];
+  const fit = () => {
+    if (!doc || !canvas.current) return;
+    const b = bounds(doc, page),
+      r = canvas.current.getBoundingClientRect(),
+      z = Math.max(
+        0.05,
+        Math.min(2, (r.width - 120) / b.width, (r.height - 120) / b.height),
+      );
+    setZoom(z);
+    setPan({
+      x: (r.width - b.width * z) / 2 - b.x * z,
+      y: (r.height - b.height * z) / 2 - b.y * z,
+    });
+  };
+  useEffect(() => {
+    if (doc) requestAnimationFrame(fit);
+  }, [doc?.id, page, left, right]);
+  const roots = () =>
+    selection.filter((id) => !selection.includes(doc.nodes[id]?.parentId));
+  const remove = () =>
+    selection.length &&
+    mutate(roots().map((id) => ({ op: "delete", id }))).then(
+      (value) => value && setSelection([]),
+    );
+  const duplicate = async () =>
+    safe(async () => {
+      const d = duplicateOperations(doc, roots());
+      const value = await mutate(d.operations);
+      if (value) setSelection(d.ids);
+    });
+  const group = async () => {
+    const ids = roots();
+    if (!ids.length) return;
+    const parent = doc.nodes[ids[0]].parentId;
+    if (!ids.every((id) => doc.nodes[id].parentId === parent)) {
+      setError("请选择同一个父节点下的图层");
+      return;
+    }
+    const items = ids.map((id) => doc.nodes[id]),
+      x = Math.min(...items.map((n) => n.x)),
+      y = Math.min(...items.map((n) => n.y)),
+      w = Math.max(...items.map((n) => n.x + n.width)) - x,
+      h = Math.max(...items.map((n) => n.y + n.height)) - y,
+      id = newId();
+    const ops = [
+      {
+        op: "create",
+        id,
+        type: "GROUP",
+        parentId: parent,
+        props: { name: "分组", x, y, width: w, height: h, fill: "none" },
+      },
+    ];
+    for (const n of items)
+      ops.push(
+        { op: "move", id: n.id, parentId: id },
+        { op: "update", id: n.id, props: { x: n.x - x, y: n.y - y } },
+      );
+    if (await mutate(ops)) setSelection([id]);
+  };
+  const ungroup = async () => {
+    if (selected?.type !== "GROUP") return;
+    const ops = [];
+    for (const id of selected.children) {
+      const n = doc.nodes[id];
+      ops.push(
+        { op: "move", id, parentId: selected.parentId },
+        {
+          op: "update",
+          id,
+          props: { x: n.x + selected.x, y: n.y + selected.y },
+        },
+      );
+    }
+    ops.push({ op: "delete", id: selected.id });
+    if (await mutate(ops)) setSelection(selected.children);
+  };
+  const align = (axis) => {
+    const items = roots().map((id) => doc.nodes[id]);
+    if (items.length < 2) return;
+    if (!items.every((n) => n.parentId === items[0].parentId)) {
+      setError("请选择同一个父节点下的图层来对齐");
+      return;
+    }
+    const low = Math.min(
+        ...items.map((n) => n[axis.startsWith("x") ? "x" : "y"]),
+      ),
+      high = Math.max(
+        ...items.map(
+          (n) =>
+            n[axis.startsWith("x") ? "x" : "y"] +
+            n[axis.startsWith("x") ? "width" : "height"],
+        ),
+      );
+    mutate(
+      items.map((n) => {
+        const horizontal = axis.startsWith("x"),
+          size = n[horizontal ? "width" : "height"];
+        return {
+          op: "update",
+          id: n.id,
+          props: {
+            [horizontal ? "x" : "y"]: axis.endsWith("start")
+              ? low
+              : axis.endsWith("end")
+                ? high - size
+                : (low + high - size) / 2,
+          },
+        };
+      }),
+    );
+  };
+  const insert = async (type, position) => {
+    const parent =
+      selected && ["FRAME", "GROUP", "COMPONENT"].includes(selected.type)
+        ? selected.id
+        : page;
+    const origin = absolutePosition(doc, parent);
+    const b = baseNode(type, parent, {
+      x: position ? position.x - origin.x : 80,
+      y: position ? position.y - origin.y : 80,
+      ...(type === "FRAME"
+        ? { name: "画框", width: 390, height: 844, fill: "#ffffff", clip: true }
+        : type === "TEXT"
+          ? {
+              name: "文本",
+              text: "输入文字",
+              fontSize: 32,
+              width: 240,
+              height: 48,
+              fill: "#182231",
+            }
+          : type === "LINE"
+            ? {
+                width: 200,
+                height: 0,
+                stroke: "#182231",
+                strokeWidth: 2,
+                fill: "none",
+              }
+            : type === "VECTOR"
+              ? {
+                  name: "路径",
+                  width: 200,
+                  height: 120,
+                  path: "M 0 100 L 100 0 L 200 100 Z",
+                  pathWidth: 200,
+                  pathHeight: 120,
+                  fill: "#bdc6ff",
+                }
+              : {}),
+    });
+    const { id, type: kind, parentId, children, ...props } = b;
+    if (await mutate([{ op: "create", id, type: kind, parentId, props }])) {
+      setSelection([id]);
+      setTool("select");
+    }
+  };
+  const placeImported = async (imported) => {
+    const ids=imported.pageIds.flatMap(id=>imported.nodes[id].children), copied=duplicateOperations(imported,ids,page);
+    // Asset identifiers must not collide with existing project resources.
+    const mapping=Object.fromEntries(Object.keys(imported.assets || {}).map(id=>[id,newId()]));
+    for(const op of copied.operations)if(op.props?.assetId)op.props.assetId=mapping[op.props.assetId];
+    if(Object.keys(mapping).length)copied.operations.unshift({op:"assets",assets:Object.fromEntries(Object.entries(imported.assets).map(([id,a])=>[mapping[id],a]))});
+    const result=await mutate(copied.operations);
+    if(result){setSelection(copied.ids);setTool("select");setTab("layers");}
+    return result;
+  };
+  const insertVector = async (vector) => {
+    const n=baseNode("VECTOR",page,{name:vector.name,x:80,y:80,width:160,height:160,path:vector.path,pathWidth:100,pathHeight:100,fill:"#5267df"});
+    const {id,type,parentId,children,...props}=n;
+    if(await mutate([{op:"create",id,type,parentId,props}])){setSelection([id]);setTab("layers");}
+  };
+  const insertAsset = async (id) => safe(async()=>{
+    const image=new Image();
+    await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error("无法读取图片素材"));image.src=`data:${doc.assets[id].mime};base64,${doc.assets[id].data}`;});
+    const n=baseNode("IMAGE",page,{name:"图片",assetId:id,x:80,y:80,width:image.naturalWidth,height:image.naturalHeight,fill:"none"}),{id:nodeId,type,parentId,children,...rest}=n;
+    if(await mutate([{op:"create",id:n.id,type,parentId,props:rest}]))setSelection([n.id]);
+  });
+  const editToken = (index, fromSelection=false) => {
+    const token=index!==null ? doc.tokens[index] : fromSelection && selected?.type==="TEXT" ? {name:"",type:"typography",value:{fontFamily:selected.fontFamily||"Inter",fontSize:selected.fontSize||16,fontWeight:selected.fontWeight||400,lineHeight:selected.lineHeight||1.2}} : {name:"",type:"color",value:fromSelection && /^#[\da-f]{6}/i.test(selected?.fill) ? selected.fill : "#5267df"};
+    setTokenDraft({index,token});setModal("token");
+  };
+  const finishPen = async (closed=false) => {
+    const points=penRef.current;
+    if(points.length<2){setPenPoints([]);return;}
+    const box=pathBox(penPath(points,closed)),n=baseNode("VECTOR",page,{...box,name:"钢笔路径",pathWidth:box.width,pathHeight:box.height,fill:closed?"#bdc6ff":"none",stroke:"#5267df",strokeWidth:2}),{id,type,parentId,children,...props}=n;
+    setPenPoints([]);
+    if(await mutate([{op:"create",id,type,parentId,props}])){setSelection([id]);setTool("select");setVectorEdit(id);}
+  };
+  useEffect(() => {
+    const key = (e) => {
+      if (agentPicking && !modal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setAgentPicking(false);
+          setAgentHover(null);
+        }
+        return;
+      }
+      if (inputTarget(e) || modal || !docRef.current) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if(e.key==="Enter" && penRef.current.length){e.preventDefault();finishPen();return;}
+      if(e.key==="Escape" && (penRef.current.length || vectorEdit)){e.preventDefault();setPenPoints([]);setVectorEdit(null);setTool("select");return;}
+      if (mod && e.key === "z") {
+        e.preventDefault();
+        mutate([], e.shiftKey ? "redo" : "undo");
+        return;
+      }
+      if (mod && e.key === "d") {
+        e.preventDefault();
+        duplicate();
+        return;
+      }
+      if (mod && e.key === "g") {
+        e.preventDefault();
+        e.shiftKey ? ungroup() : group();
+        return;
+      }
+      if (mod && e.key === "c") {
+        clipboard.current = { doc: structuredClone(doc), ids: roots() };
+        return;
+      }
+      if (["Delete", "Backspace"].includes(e.key)) {
+        e.preventDefault();
+        remove();
+        return;
+      }
+      if (e.key === "Escape") {
+        setSelection([]);
+        setTool("select");
+        return;
+      }
+      if (
+        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) &&
+        selection.length
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        mutate(
+          roots().map((id) => ({
+            op: "update",
+            id,
+            props: {
+              x:
+                doc.nodes[id].x +
+                (e.key === "ArrowLeft"
+                  ? -step
+                  : e.key === "ArrowRight"
+                    ? step
+                    : 0),
+              y:
+                doc.nodes[id].y +
+                (e.key === "ArrowUp"
+                  ? -step
+                  : e.key === "ArrowDown"
+                    ? step
+                    : 0),
+            },
+          })),
+        );
+        return;
+      }
+      const map = {
+        v: "select",
+        h: "hand",
+        f: "FRAME",
+        r: "RECTANGLE",
+        o: "ELLIPSE",
+        t: "TEXT",
+        l: "LINE",
+        p: "VECTOR",
+      };
+      if (!mod && map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
+      if (e.key === "1" && e.shiftKey) {
+        e.preventDefault();
+        fit();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [doc, page, selection, modal, agentPicking]);
+  useEffect(()=>{
+    const copy=e=>{
+      if(inputTarget(e) || modal || !docRef.current || !selection.length)return;
+      const payload={doc:docRef.current,ids:roots()};
+      e.preventDefault();
+      e.clipboardData.setData("application/x-lumo-design",JSON.stringify(payload));
+      e.clipboardData.setData("text/plain","Lumo Design selection");
+      clipboard.current=payload;
+    };
+    const paste=e=>{
+      if(inputTarget(e) || modal || !docRef.current)return;
+      const data=e.clipboardData,raw=data.getData("application/x-lumo-design"),text=data.getData("text/plain"),html=data.getData("text/html");
+      e.preventDefault();
+      safe(async()=>{
+        if(raw || (text==="Lumo Design selection" && clipboard.current)) {
+          if(raw.length>32*1024*1024)throw Error("剪贴板设计数据过大");
+          const payload=raw ? JSON.parse(raw) : clipboard.current,source={...payload.doc,pageIds:["clipboard"],nodes:{...payload.doc.nodes,clipboard:{id:"clipboard",type:"PAGE",children:payload.ids}}};
+          await placeImported(source);return;
+        }
+        if(data.files.length){const imported=await importFile(data.files[0]);await placeImported(imported);setNotice("已粘贴图片或设计文件");return;}
+        const svg=/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text) ? text : html ? new DOMParser().parseFromString(html,"text/html").querySelector("svg")?.outerHTML : null;
+        if(svg){await placeImported(importSvg(svg,"剪贴板 SVG"));setNotice("已粘贴为可编辑 SVG 图层");return;}
+        if(/figmeta|figma|fig-kiwi/i.test(html)){setNotice("Figma 原生剪贴板使用专有数据，此次未导入。可在 Figma 中复制为 SVG 后直接粘贴，或从管理台导入 .fig 文件。");return;}
+        if(text.trim()) {
+          const n=baseNode("TEXT",page,{name:"粘贴文字",text:text.slice(0,50000),fontSize:24,width:360,height:80,x:80,y:80,fill:"#182231"}),{id,type,parentId,children,...props}=n;
+          if(await mutate([{op:"create",id,type,parentId,props}]))setSelection([id]);return;
+        }
+        setNotice("剪贴板中没有可导入的设计。支持 SVG、图片、文字及 Design 图层。");
+      });
+    };
+    window.addEventListener("copy",copy);window.addEventListener("paste",paste);
+    return()=>{window.removeEventListener("copy",copy);window.removeEventListener("paste",paste);};
+  },[doc,page,selection,modal]);
+  useEffect(()=>{if(vectorEdit && !selection.includes(vectorEdit))setVectorEdit(null);},[selection,vectorEdit]);
+  useEffect(()=>{if(tool!=="VECTOR")setPenPoints([]);},[tool]);
+  const importDesign = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    await safe(async () => {
+      const imported = await importFile(file);
+      let created;
+      if (docRef.current) {
+        created=await placeImported(imported);
+        if(created)setModal("");
+      } else created = await create(imported);
+      if (created) setNotice(`已导入 ${file.name}`);
+    });
+    setBusy(false);
+  };
+  const exportDesign = async (format) =>
+    safe(async () => {
+      setBusy(true);
+      try {
+        let bytes,
+          mime = "application/octet-stream",
+          extension = format;
+        const current = docRef.current;
+        if (format === "fig") bytes = await exportFig(current);
+        else if (format === "sketch") bytes = exportSketch(current);
+        else if (format === "svg") {
+          bytes = encoder.encode(exportSvg(current, page));
+          mime = "image/svg+xml";
+        } else if (format === "tokens.json") {
+          bytes = encoder.encode(
+            JSON.stringify(exportTokens(current.tokens), null, 2),
+          );
+          mime = "application/json";
+        } else if (format === "png") {
+          const svg = exportSvg(current, page),
+            b = bounds(current, page);
+          if (b.width * b.height > 32e6)
+            throw Error("图片尺寸过大，请缩小画框或使用 SVG");
+          const image = new Image();
+          await new Promise((resolve, reject) => {
+            image.onload = resolve;
+            image.onerror = () => reject(Error("预览图片生成失败"));
+            image.src =
+              "data:image/svg+xml;base64," + bytesBase64(encoder.encode(svg));
+          });
+          const c = document.createElement("canvas");
+          c.width = b.width;
+          c.height = b.height;
+          c.getContext("2d").drawImage(image, 0, 0);
+          const blob = await new Promise((resolve) =>
+            c.toBlob(resolve, "image/png"),
+          );
+          if (!blob) throw Error("PNG 编码失败");
+          bytes = new Uint8Array(await blob.arrayBuffer());
+          mime = "image/png";
+        } else {
+          extension = "design";
+          bytes = encoder.encode(JSON.stringify(current, null, 2));
+          mime = "application/json";
+        }
+        const result = await api("export", {
+          name: current.name.replace(/[\\/:*?"<>|]/g, "_") + "." + extension,
+          data: bytesBase64(bytes),
+          mime,
+        });
+        if (result?.saved) {
+          setNotice("设计文件已导出");
+          setModal("");
+        }
+      } finally {
+        setBusy(false);
+      }
+    });
+  const startAgentPicker = () => {
+    if (agentPicking) {
+      setAgentPicking(false);
+      setAgentHover(null);
+      return;
+    }
+    if (pending.current || dirty || failed.current || pointer.current || penRef.current.length) {
+      setError("请先完成当前编辑并核对保存结果，再选择内容交给 Agent");
+      return;
+    }
+    setTool("select");
+    setVectorEdit(null);
+    setAgentPicking(true);
+    setAgentHover(null);
+    setTab("layers");
+    canvas.current?.focus();
+  };
+  const attach = async (targetId) => safe(async () => {
+    if (attaching.current) return;
+    if(pending.current || dirty || failed.current)throw Error("请先完成当前修改并核对保存结果，再发送给 Agent");
+    const target=doc.nodes[targetId];
+    if (!target) throw Error("选择的设计内容已变化，请重新选择");
+    attaching.current = true;
+    setAgentAttaching(true);
+    setAgentPicking(false);
+    setAgentHover(null);
+    const label=`${doc.name} · ${target.name}`;
+    try {
+    const reference=await lumo.invoke("agent.attachContext",{
+      label,scope:{fileKey:doc.id,nodeId:target.id,projectId:doc.id,access:"write"},dataKey:"studio:"+doc.id,
+    });
+    await lumo.invoke("composer.write",{mode:"append",text:`\n[Design · ${label}] 引用 ${reference.id}，编辑目标节点：${target.id}，当前版本 v${doc.revision}。请按我的后续要求直接编辑 Design 插件画布。先 tools_search 查询 design，再 tools_load 加载插件的 design_document 和 design_edit；读取最新 revision 后编辑实际节点，每次操作使用唯一 commandId，完成后重新读取验证。不生成网页或 HTML 来替代设计稿。\n`});
+    setSelection(target.type === "PAGE" ? [] : [target.id]);
+    setNotice(`已将「${target.name}」加入当前会话，请在聊天中描述要做的设计修改`);
+    } finally {
+      attaching.current = false;
+      setAgentAttaching(false);
+    }
+  });
+  const point = (e) => {
+    const r = canvas.current.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left - pan.x) / zoom,
+      y: (e.clientY - r.top - pan.y) / zoom,
+    };
+  };
+  const begin = (e, id, resize = false) => {
+    if ((e.button !== 0 && e.button !== 1) || pending.current || agentPicking || attaching.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = point(e);
+    let mode = "move",
+      ids = selection.includes(id) ? selection : [id];
+    if (tool === "hand" || e.button === 1) mode = "pan";
+    else if(tool === "VECTOR") {
+      const points=penRef.current;
+      if(points.length>2 && Math.hypot(p.x-points[0].x,p.y-points[0].y)*zoom<10){finishPen(true);return;}
+      const next=[...points,{x:p.x,y:p.y,hx:0,hy:0}];
+      setPenPoints(next);
+      pointer.current={mode:"pen",p,points:next};
+      canvas.current.setPointerCapture(e.pointerId);return;
+    }
+    else if (tool !== "select") {
+      insert(tool, p);
+      return;
+    } else if (!id || (!resize && !e.shiftKey && !selection.includes(id) && ["FRAME","GROUP","COMPONENT"].includes(doc.nodes[id]?.type))) {
+      mode="marquee";
+      if(!e.shiftKey)setSelection([]);
+    } else {
+      if (e.shiftKey) {
+        ids = selection.includes(id)
+          ? selection.filter((x) => x !== id)
+          : [...selection, id];
+        setSelection(ids);
+        return;
+      }
+      if (doc.nodes[id].locked) return;
+      setSelection(ids);
+    }
+    if (resize) mode = "resize";
+    const start = {
+      mode,
+      p,
+      client: { x: e.clientX, y: e.clientY },
+      pan: { ...pan },
+      doc: docRef.current,
+      ids,
+      zoom,
+      end:p,
+      scope:mode==="marquee" ? id : null,
+      baseSelection:e.shiftKey ? selection : [],
+    };
+    pointer.current = start;
+    setGesture(start);
+    canvas.current.setPointerCapture(e.pointerId);
+  };
+  const move = (e) => {
+    const g = pointer.current;
+    if (!g) return;
+    if(g.mode==="pen") {
+      const p=point(e),next=g.points.map((v,i)=>i===g.points.length-1 ? {...v,hx:p.x-g.p.x,hy:p.y-g.p.y} : v);
+      if(Math.hypot(e.clientX-(g.p.x*zoom+pan.x+canvas.current.getBoundingClientRect().left),e.clientY-(g.p.y*zoom+pan.y+canvas.current.getBoundingClientRect().top))>4)setPenPoints(next);
+      return;
+    }
+    if(g.mode==="marquee") {
+      const end=point(e);
+      g.moved=Math.hypot(e.clientX-g.client.x,e.clientY-g.client.y)>3;
+      setGesture({...g,end});
+      if(Math.hypot(e.clientX-g.client.x,e.clientY-g.client.y)>3)setSelection([...new Set([...g.baseSelection,...marqueeNodes(g.doc,page,g.p,end,g.scope)])]);
+      return;
+    }
+    if(g.mode==="path") {
+      const n=g.doc.nodes[g.id],p=localPoint(g.doc,g.id,point(e)),path=movePathHandle(n.path,g.index,g.offset,{x:p.x*(n.pathWidth||n.width)/n.width,y:p.y*(n.pathHeight||n.height)/n.height});
+      const next={...g.doc,nodes:{...g.doc.nodes,[g.id]:{...n,path}}};
+      preview.current=next;setDoc(next);setDirty(true);return;
+    }
+    const dx = (e.clientX - g.client.x) / g.zoom,
+      dy = (e.clientY - g.client.y) / g.zoom;
+    if (g.mode === "pan") {
+      setPan({
+        x: g.pan.x + e.clientX - g.client.x,
+        y: g.pan.y + e.clientY - g.client.y,
+      });
+      return;
+    }
+    const next = structuredClone(g.doc);
+    for (const id of g.ids) {
+      const n = next.nodes[id];
+      let ancestor = g.mode === "resize" ? n : g.doc.nodes[n.parentId],
+        angle = 0;
+      while (ancestor) {
+        angle += ancestor.rotation || 0;
+        ancestor = g.doc.nodes[ancestor.parentId];
+      }
+      const rad = (angle * Math.PI) / 180,
+        lx = dx * Math.cos(rad) + dy * Math.sin(rad),
+        ly = -dx * Math.sin(rad) + dy * Math.cos(rad);
+      if (g.mode === "resize") {
+        n.width = Math.max(1, g.doc.nodes[id].width + lx);
+        n.height = Math.max(1, g.doc.nodes[id].height + ly);
+      } else {
+        n.x = Math.round(g.doc.nodes[id].x + lx);
+        n.y = Math.round(g.doc.nodes[id].y + ly);
+      }
+    }
+    preview.current = next;
+    setDoc(next);
+    setDirty(true);
+  };
+  const end = async () => {
+    const g = pointer.current;
+    if (!g) return;
+    pointer.current = null;
+    setGesture(null);
+    if(g.mode==="pen") return;
+    if(g.mode==="marquee") {
+      // A click on a frame selects it; dragging its empty area selects children.
+      if(g.scope && !g.moved)setSelection([g.scope]);
+      return;
+    }
+    if (g.mode === "pan") return;
+    const latest = preview.current || g.doc;
+    docRef.current = g.doc;
+    const ops = g.mode==="path" ? [{op:"update",id:g.id,props:{path:latest.nodes[g.id].path}}] : g.ids.map((id) => ({
+      op: "update",
+      id,
+      props:
+        g.mode === "resize"
+          ? { width: latest.nodes[id].width, height: latest.nodes[id].height }
+          : { x: latest.nodes[id].x, y: latest.nodes[id].y },
+    }));
+    if (
+      ops.some((op) =>
+        Object.entries(op.props).some(([k, v]) => g.doc.nodes[op.id][k] !== v),
+      )
+    ) {
+      const result = await mutate(ops);
+      if (!result) {
+        setDoc(g.doc);
+        setDirty(false);
+      }
+    } else {
+      accept(g.doc);
+    }
+  };
+  const layer = (id, depth = 0) => {
+    const n = doc.nodes[id],
+      Icon = kindIcons[n.type] || Square;
+    return (
+      <React.Fragment key={id}>
+        <div
+          className={`layer ${selection.includes(id) ? "selected" : ""} ${agentPicking && agentHover === id ? "agent-pick-layer" : ""}`}
+          style={{ paddingLeft: 12 + depth * 14 }}
+          onPointerEnter={() => agentPicking && setAgentHover(id)}
+          onPointerLeave={() => agentPicking && setAgentHover(null)}
+        >
+          {n.children.length > 0 ? (
+            <UiButton
+              className="layer-disclosure"
+              aria-label={`${collapsedNodes.has(id) ? "展开" : "折叠"} ${n.name}`}
+              aria-expanded={!collapsedNodes.has(id)}
+              onClick={() =>
+                setCollapsedNodes((prev) => {
+                  const next = new Set(prev);
+                  next.has(id) ? next.delete(id) : next.add(id);
+                  return next;
+                })
+              }
+            >
+              {collapsedNodes.has(id) ? (
+                <ChevronRight size={11} />
+              ) : (
+                <ChevronDown size={11} />
+              )}
+            </UiButton>
+          ) : (
+            <span className="layer-disclosure" />
+          )}
+          <UiButton
+            className="layer-name"
+            onClick={(e) => {
+              if (agentPicking) { attach(id); return; }
+              setSelection(
+                e.shiftKey ? [...new Set([...selection, id])] : [id],
+              );
+            }}
+          >
+            <Icon size={13} />
+            <span>{n.name}</span>
+          </UiButton>
+          <Button
+            icon={n.visible === false ? EyeOff : Eye}
+            label={`${n.visible === false ? "显示" : "隐藏"} ${n.name}`}
+            onClick={() => update(id, { visible: n.visible === false })}
+          />
+          <Button
+            icon={n.locked ? LockKeyhole : Unlock}
+            label={`${n.locked ? "解锁" : "锁定"} ${n.name}`}
+            onClick={() => update(id, { locked: !n.locked })}
+          />
+        </div>
+        {!collapsedNodes.has(id) && n.children.map((c) => layer(c, depth + 1))}
+      </React.Fragment>
+    );
+  };
+  const shape = (id) => {
+    const n = doc.nodes[id];
+    if (n.visible === false) return null;
+    const props = {
+      fill: n.fill || "none",
+      stroke: n.stroke || "none",
+      strokeWidth: n.strokeWidth || 0,
+    };
+    let visual;
+    if (n.type === "TEXT")
+      visual = (
+        <text
+          {...props}
+          fontFamily={canvasFontFamily(n.fontFamily)}
+          fontSize={n.fontSize || 16}
+          fontWeight={n.fontWeight || 400}
+        >
+          {textLines(n).map((line, i) => (
+            <tspan
+              key={i}
+              x={
+                n.textAlign === "center"
+                  ? n.width / 2
+                  : n.textAlign === "right"
+                    ? n.width
+                    : 0
+              }
+              textAnchor={
+                n.textAlign === "center"
+                  ? "middle"
+                  : n.textAlign === "right"
+                    ? "end"
+                    : "start"
+              }
+              y={(n.fontSize || 16) * (1 + i * (n.lineHeight || 1.2))}
+            >
+              {line}
+            </tspan>
+          ))}
+        </text>
+      );
+    else if (n.type === "ELLIPSE")
+      visual = (
+        <ellipse
+          {...props}
+          cx={n.width / 2}
+          cy={n.height / 2}
+          rx={n.width / 2}
+          ry={n.height / 2}
+        />
+      );
+    else if (n.type === "LINE")
+      visual = <line {...props} x2={n.width} y2={n.height} />;
+    else if (n.type === "VECTOR" && n.path)
+      visual = (
+        <path
+          {...props}
+          transform={`scale(${n.width / (n.pathWidth || n.width || 1)} ${n.height / (n.pathHeight || n.height || 1)})`}
+          d={n.path}
+        />
+      );
+    else if (n.assetId && doc.assets?.[n.assetId]) {
+      const a = doc.assets[n.assetId];
+      visual = /^image\/(png|jpeg|webp|gif)$/.test(a.mime) ? (
+        <image
+          width={n.width}
+          height={n.height}
+          href={`data:${a.mime};base64,${a.data}`}
+          preserveAspectRatio="xMidYMid slice"
+        />
+      ) : null;
+    } else
+      visual = (
+        <rect {...props} width={n.width} height={n.height} rx={n.radius || 0} />
+      );
+    const selected = selection.includes(id);
+    return (
+      <g
+        key={id}
+        data-node-id={id}
+        aria-label={n.name}
+        transform={`translate(${n.x} ${n.y}) rotate(${n.rotation || 0} ${n.width / 2} ${n.height / 2})`}
+        opacity={n.opacity ?? 1}
+        onPointerDown={(e) => begin(e, id)}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (agentPicking || attaching.current) return;
+          if(n.type==="VECTOR") {setSelection([id]);setVectorEdit(id);return;}
+          if (n.type === "TEXT") {
+            setSelection([id]);
+            setRight(true);
+            document.getElementById("node-text")?.focus();
+          }
+        }}
+      >
+        <rect
+          width={n.width}
+          height={Math.max(1, n.height)}
+          fill="transparent"
+          stroke="none"
+        />
+        {visual}
+        {n.clip && (
+          <defs>
+            <clipPath id={"clip-" + id.replace(/[^\w-]/g, "_")}>
+              <rect width={n.width} height={n.height} rx={n.radius || 0} />
+            </clipPath>
+          </defs>
+        )}
+        <g
+          clipPath={
+            n.clip ? `url(#clip-${id.replace(/[^\w-]/g, "_")})` : undefined
+          }
+        >
+          {n.children.map(shape)}
+        </g>
+        {agentPicking && agentHover === id && <rect data-agent-pick-outline={id} width={n.width} height={Math.max(1,n.height)} fill="var(--design-selection)" fillOpacity="0.08" stroke="var(--design-selection)" strokeWidth={2/zoom} pointerEvents="none" />}
+        {selected && !agentPicking && (
+          <>
+            <rect
+              className="selection-outline"
+              width={n.width}
+              height={Math.max(1, n.height)}
+              fill="none"
+              stroke="var(--design-selection)"
+              strokeWidth={1.5 / zoom}
+              pointerEvents="none"
+            />
+            <rect
+              data-resize-node={id}
+              x={n.width - 4 / zoom}
+              y={n.height - 4 / zoom}
+              width={8 / zoom}
+              height={8 / zoom}
+              fill="white"
+              stroke="var(--design-selection)"
+              strokeWidth={1 / zoom}
+              style={{ cursor: "nwse-resize" }}
+              onPointerDown={(e) => begin(e, id, true)}
+            />
+          </>
+        )}
+        {vectorEdit===id && n.type==="VECTOR" && (()=>{
+          let handles;try{handles=pathHandles(n.path).handles;}catch{return null;}
+          const sx=n.width/(n.pathWidth||n.width||1),sy=n.height/(n.pathHeight||n.height||1);
+          return <g className="vector-handles">{handles.map((h,i)=><g key={i}>
+            {h.kind==="control" && h.anchor && <line x1={h.x*sx} y1={h.y*sy} x2={h.anchor.x*sx} y2={h.anchor.y*sy} stroke="var(--design-selection)" strokeWidth={1/zoom} pointerEvents="none" />}
+            <circle data-path-handle={`${id}-${h.index}-${h.offset}`} aria-label={h.kind==="control" ? "曲线控制点" : "路径锚点"} cx={h.x*sx} cy={h.y*sy} r={(h.kind==="control"?3:4)/zoom} fill={h.kind==="control" ? "var(--design-selection)" : "white"} stroke="var(--design-selection)" strokeWidth={1.5/zoom} style={{cursor:"move"}} onPointerDown={e=>{
+              if(n.locked || pending.current)return;e.preventDefault();e.stopPropagation();
+              pointer.current={mode:"path",doc:docRef.current,id,index:h.index,offset:h.offset};
+              canvas.current.setPointerCapture(e.pointerId);
+            }} />
+          </g>)}</g>;
+        })()}
+      </g>
+    );
+  };
+  const field = (label, key, type = "number") => (
+    <Property
+      key={`${selected.id}-${key}`}
+      label={label}
+      value={
+        selected[key] ??
+        (key.startsWith("padding")
+          ? (selected.padding ?? 0)
+          : type === "number"
+            ? key.startsWith("max")
+              ? 10000000
+              : 0
+            : "")
+      }
+      type={type}
+      onChange={(value) => update(selected.id, { [key]: value })}
+    />
+  );
+  return (
+    <div className="design-studio" data-modal={modal}>
+      <Input
+        ref={fileInput}
+        type="file"
+        accept=".fig,.sketch,.design,.json,.svg,.png,.jpg,.jpeg,.webp"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files[0];
+          e.target.value = "";
+          importDesign(f);
+        }}
+      />
+      <Input
+        ref={assetInput}
+        type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={e=>{const file=e.target.files[0];e.target.value="";if(file)safe(async()=>placeImported(await importFile(file)));}}
+      />
+      <Input
+        ref={tokensInput}
+        type="file"
+        accept=".json"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files[0];
+          e.target.value = "";
+          if (f)
+            safe(async () => {
+              const values = importTokens(JSON.parse(await f.text()));
+              await mutate([{ op: "tokens", tokens: values }]);
+              setNotice(`已导入 ${values.length} 个设计令牌`);
+            });
+        }}
+      />
+      <header className="studio-header">
+        <div className="studio-brand">
+          <span className="brand-mark">
+            <Layers size={17} />
+          </span>
+          <strong>
+            Design<span>设计工作台</span>
+          </strong>
+        </div>
+        <div className="project-title">
+          {doc && <span className="project-name">{doc.name}</span>}
+          {doc && (
+            <span className="save-indicator" role="status">
+              {busy ? (
+                <>
+                  <LoaderCircle size={12} className="spin" />
+                  保存中
+                </>
+              ) : dirty ? (
+                "正在编辑"
+              ) : (
+                <>
+                  <Check size={12} />
+                  已保存 · v{doc.revision}
+                </>
+              )}
+            </span>
+          )}
+        </div>
+        <div className="header-actions">
+          {delivery?.projectId === doc?.id && <Button icon={FolderOpen} label="在文件夹中显示" onClick={()=>safe(()=>lumo.invoke("artifact.reveal"))}/>} 
+          <Button
+            icon={Upload}
+            label="导入设计稿"
+            onClick={() => setModal("import")}
+          />
+          {doc && (
+            <>
+              <Button
+                icon={MousePointer2}
+                label={agentPicking ? "取消选择 · Esc" : "选择页面或节点加入对话"}
+                active={agentPicking}
+                disabled={agentAttaching}
+                onClick={startAgentPicker}
+              />
+              <Button
+                icon={Download}
+                label="导出设计稿"
+                className="primary"
+                onClick={() => setModal("export")}
+              >
+                导出
+              </Button>
+            </>
+          )}
+        </div>
+      </header>
+      <MessageFeedback>{error}</MessageFeedback>
+      <MessageNotice content={notice} onClose={() => setNotice("")} />
+      {doc && (failed.current || revisionError) && <div className="save-recovery" role="status">
+        <span>本次保存尚未核对，请处理后继续编辑。</span>
+        {!revisionError && <Button disabled={busy} onClick={()=>mutate([],"apply",true)}>重试原请求</Button>}
+        <Button disabled={busy} onClick={()=>open(doc.id)}>读取最新版本</Button>
+      </div>}
+      {!doc ? (
+        <main className="studio-home">
+          <div className="home-eyebrow">YOUR NEXT IDEA STARTS HERE</div>
+          <h1>把想法放上画布。</h1>
+          <p>
+            从空白开始，或导入已有作品。
+            <br />在 Lumo 中与 Agent 一起完成设计。
+          </p>
+          <div className="home-create">
+            <UiButton aria-label="新建设计项目" onClick={() => setModal("new")}>
+              <FilePlus2 size={25} />
+              <strong>新建设计项目</strong>
+              <span>自由画布、图层与设计系统</span>
+            </UiButton>
+            <UiButton onClick={() => setModal("import")}>
+              <Upload size={25} />
+              <strong>导入已有设计</strong>
+              <span>Figma · Sketch · SVG · 图片</span>
+            </UiButton>
+          </div>
+          <section className="project-manager" aria-label="所有设计项目">
+            <header>
+              <h2>
+                所有设计稿 <small>{projects.length}</small>
+              </h2>
+              <label className="project-search">
+                <Search size={14} aria-hidden="true" />
+                <Input
+                type="search"
+                aria-label="搜索设计稿"
+                placeholder="搜索设计稿…"
+                value={projectQuery}
+                onChange={(e) => setProjectQuery(e.target.value)}
+                />
+              </label>
+            </header>
+            <div className="project-grid">
+              {projects
+                .filter((p) =>
+                  p.name
+                    .toLocaleLowerCase()
+                    .includes(projectQuery.toLocaleLowerCase()),
+                )
+                .map((p) => (
+                  <article className="project-card" key={p.id}>
+                    <UiButton
+                      className="project-open"
+                      aria-label={"打开设计稿 " + p.name}
+                      onClick={() => open(p.id)}
+                    >
+                      <div className="project-preview">
+                        <Frame size={30} />
+                        <span>{p.pageCount} PAGES</span>
+                      </div>
+                      <strong>{p.name}</strong>
+                      <small>
+                        {p.pageCount} 个页面 · v{p.revision}
+                        {p.updatedAt
+                          ? " · " + new Date(p.updatedAt).toLocaleDateString()
+                          : ""}
+                      </small>
+                    </UiButton>
+                    <Button
+                      icon={Trash2}
+                      className="project-remove"
+                      label={"移除设计稿 " + p.name}
+                      onClick={() => {
+                        setDeleting(p);
+                        setModal("delete");
+                      }}
+                    />
+                  </article>
+                ))}
+            </div>
+            {!projects.length && (
+              <Empty title="从第一份设计开始" description="新建项目，或导入已有设计。" />
+            )}
+            {!!projects.length &&
+              !projects.some((p) =>
+                p.name
+                  .toLocaleLowerCase()
+                  .includes(projectQuery.toLocaleLowerCase()),
+              ) && <Empty title="没有找到匹配的设计稿" size="compact" description="试试其他名称。" />}
+          </section>
+          <small className="home-local">
+            项目保存在本机 · 无需连接 Figma 即可开始
+          </small>
+        </main>
+      ) : (
+        <>
+          <div
+            className={`studio-body ${left ? "with-layers" : ""} ${right ? "with-inspector" : ""}`}
+          >
+            {left && (
+              <aside className="layers-panel">
+                <div className="sidebar-tabs">
+                  {[
+                    ["layers", "图层", Layers],
+                    ["assets", "资源", Component],
+                    ["tokens", "设计系统", Palette],
+                  ].map(([id, label, Icon]) => (
+                    <UiButton
+                      key={id}
+                      aria-pressed={tab === id}
+                      className={tab === id ? "active" : ""}
+                      onClick={() => setTab(id)}
+                    >
+                      <Icon size={13} />
+                      {label}
+                    </UiButton>
+                  ))}
+                </div>
+                {tab === "layers" ? (
+                  <>
+                    <section className="pages-list">
+                      <header>
+                        <strong>页面</strong>
+                        <Button
+                          icon={Plus}
+                          label="添加页面"
+                          onClick={async () => {
+                            const n = baseNode("PAGE", null, {
+                              name: `页面 ${doc.pageIds.length + 1}`,
+                            });
+                            const { id, type, parentId, children, ...props } =
+                              n;
+                            if (
+                              await mutate([{ op: "create", id, type, props }])
+                            )
+                              setPage(id);
+                          }}
+                        />
+                      </header>
+                      {doc.pageIds.map((id) => (
+                        <UiButton
+                          key={id}
+                          className={`page-item ${page === id ? "active" : ""}`}
+                          onClick={() => {
+                            if (agentPicking) { attach(id); return; }
+                            setPage(id);
+                            setSelection([]);
+                          }}
+                          onPointerEnter={() => agentPicking && setAgentHover(id)}
+                          onPointerLeave={() => agentPicking && setAgentHover(null)}
+                        >
+                          <Layers size={13} />
+                          <span>{doc.nodes[id].name}</span>
+                          {page === id && <Check size={13} />}
+                        </UiButton>
+                      ))}
+                    </section>
+                    <section className="layer-tree">
+                      <header>
+                        <strong>图层</strong>
+                        <span>
+                          {Object.keys(doc.nodes).length - doc.pageIds.length}
+                        </span>
+                      </header>
+                      {currentPage?.children.map((id) => layer(id))}
+                              <div
+                        className="studio-toolbar"
+                        role="toolbar"
+                        aria-label="画布工具"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onWheel={(e) => e.stopPropagation()}
+                      >
+                        <div className="tool-group">
+                          <Button
+                            icon={PanelLeftClose}
+                            label="显示或隐藏图层面板"
+                            active={left}
+                            onClick={() => {
+                              setLeft(!left);
+                              if (
+                                !left &&
+                                canvas.current?.parentElement.clientWidth < 740
+                              )
+                                setRight(false);
+                            }}
+                          />
+                          <span className="divider" />
+                          {[
+                            [MousePointer2, "选择 V", "select"],
+                            [Hand, "平移 H", "hand"],
+                            [Frame, "画框 F", "FRAME"],
+                            [Square, "矩形 R", "RECTANGLE"],
+                            [Component, "椭圆 O", "ELLIPSE"],
+                            [Type, "文本 T", "TEXT"],
+                            [Minus, "直线 L", "LINE"],
+                            [PenTool, "矢量路径 P", "VECTOR"],
+                          ].map(([Icon, label, value]) => (
+                            <Button
+                              key={value}
+                              icon={Icon}
+                              label={label}
+                              active={tool === value}
+                              onClick={() => { setAgentPicking(false); setAgentHover(null); setTool(value); }}
+                            />
+                          ))}
+                        </div>
+                        <div className="tool-group">
+                          <Button
+                            icon={Undo2}
+                            label="撤销 ⌘Z"
+                            disabled={busy}
+                            onClick={() => mutate([], "undo")}
+                          />
+                          <Button
+                            icon={Redo2}
+                            label="重做 ⇧⌘Z"
+                            disabled={busy}
+                            onClick={() => mutate([], "redo")}
+                          />
+                          <span className="divider" />
+                          <Button
+                            icon={Minus}
+                            label="缩小画布"
+                            onClick={() =>
+                              setZoom((z) => Math.max(0.05, z / 1.2))
+                            }
+                          />
+                          <UiButton
+                            className="zoom-label"
+                            onClick={fit}
+                            title="适应画布"
+                          >
+                            {Math.round(zoom * 100)}%
+                          </UiButton>
+                          <Button
+                            icon={Plus}
+                            label="放大画布"
+                            onClick={() => setZoom((z) => Math.min(8, z * 1.2))}
+                          />
+                          <Button
+                            icon={Maximize2}
+                            label="适应画布 ⇧1"
+                            onClick={fit}
+                          />
+                          <Button
+                            icon={PanelRightClose}
+                            label="显示或隐藏属性面板"
+                            active={right}
+                            onClick={() => {
+                              setRight(!right);
+                              if (
+                                !right &&
+                                canvas.current?.parentElement.clientWidth < 740
+                              )
+                                setLeft(false);
+                            }}
+                          />
+                        </div>
+                      </div>
+              {!currentPage?.children.length && (
+                        <Empty size="compact" title="暂无图层" description="按 F 添加画框。" />
+                      )}
+                    </section>
+                  </>
+                ) : tab === "tokens" ? (
+                  <TokenPanel doc={doc} selected={selected} selection={selection} target={tokenTarget} setTarget={setTokenTarget}
+                    onImport={() => tokensInput.current.click()} onEdit={editToken}
+                    onRemove={i=>mutate([{op:"tokens",tokens:doc.tokens.filter((_,j)=>j!==i)}])}
+                    onApply={t=>mutate(selection.filter(id=>!doc.nodes[id].locked && (t.type!=="typography" || doc.nodes[id].type==="TEXT")).map(id=>({op:"update",id,props:tokenApplyProps(t,tokenTarget)})))} />
+                ) : (
+                  <ResourcePanel doc={doc} selected={selected} onInsert={insert} onVector={insertVector}
+                    onSvg={()=>setModal("svg")} onImage={()=>assetInput.current.click()} onAsset={insertAsset}
+                    onComponent={()=>mutate([{op:"component",id:selected.id}])} onDuplicate={async n=>{
+                      const copied=duplicateOperations(doc,[n.id],page);
+                      if(await mutate(copied.operations))setSelection(copied.ids);
+                    }} />
+                )}
+                <footer className="panel-footer">
+                  <Button icon={ArrowLeft} label="返回项目管理台" onClick={home}>返回管理台</Button>
+                </footer>
+              </aside>
+            )}
+            <main
+              className={`design-canvas tool-${tool} ${agentPicking ? "agent-picking" : ""}`}
+              ref={canvas}
+              tabIndex={0}
+              aria-label="设计画布"
+              onPointerDownCapture={(e) => {
+                if (!agentPicking || !e.target.closest(".scene-svg")) return;
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onPointerMoveCapture={(e) => {
+                if (agentPicking && e.target.closest(".scene-svg")) setAgentHover(e.target.closest("[data-node-id]")?.dataset.nodeId || page);
+              }}
+              onPointerLeave={() => agentPicking && setAgentHover(null)}
+              onClickCapture={(e) => {
+                if (!agentPicking || !e.target.closest(".scene-svg") || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                attach(e.target.closest("[data-node-id]")?.dataset.nodeId || page);
+              }}
+              onPointerDown={(e) => begin(e, null)}
+              onPointerMove={move}
+              onPointerUp={end}
+              onPointerCancel={() => {
+                const original = pointer.current?.doc;
+                pointer.current = null;
+                setGesture(null);
+                if (original) accept(original);
+              }}
+              onWheel={(e) => {
+                e.preventDefault();
+                if (e.ctrlKey || e.metaKey) {
+                  const z = Math.max(
+                      0.05,
+                      Math.min(8, zoom * Math.exp(-e.deltaY * 0.005)),
+                    ),
+                    r = canvas.current.getBoundingClientRect(),
+                    x = e.clientX - r.left,
+                    y = e.clientY - r.top;
+                  setPan({
+                    x: x - ((x - pan.x) * z) / zoom,
+                    y: y - ((y - pan.y) * z) / zoom,
+                  });
+                  setZoom(z);
+                } else
+                  setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer.files[0])
+                  importDesign(e.dataTransfer.files[0]);
+              }}
+            >
+              {agentPicking && <div className="agent-pick-banner" role="status" onPointerDown={e=>e.stopPropagation()}>
+                <MousePointer2 size={14}/><span>点击页面空白或节点，加入 Agent 对话</span><Button icon={X} label="取消选择 · Esc" onClick={startAgentPicker}/>
+              </div>}
+              {agentPicking && agentHover === page && <div className="agent-pick-page" aria-label={`选择页面 ${currentPage.name}`} />}
+              <svg width="100%" height="100%" className="scene-svg">
+                <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
+                  {currentPage?.children.map(shape)}
+                  {gesture?.mode==="marquee" && <rect className="marquee-selection" aria-label="框选区域" x={Math.min(gesture.p.x,gesture.end.x)} y={Math.min(gesture.p.y,gesture.end.y)} width={Math.abs(gesture.end.x-gesture.p.x)} height={Math.abs(gesture.end.y-gesture.p.y)} fill="var(--design-selection)" fillOpacity="0.1" stroke="var(--design-selection)" strokeWidth={1/zoom} pointerEvents="none" />}
+                  {pen.length>0 && <g className="pen-preview" pointerEvents="none">
+                    <path d={penPath(pen)} fill="none" stroke="var(--design-selection)" strokeWidth={2/zoom}/>
+                    {pen.map((p,i)=><g key={i}>
+                      {(p.hx || p.hy) ? <><line x1={p.x-p.hx} y1={p.y-p.hy} x2={p.x+p.hx} y2={p.y+p.hy} stroke="var(--design-selection)" strokeWidth={1/zoom} /><circle cx={p.x+p.hx} cy={p.y+p.hy} r={3/zoom} fill="var(--design-selection)" /></> : null}
+                      <circle cx={p.x} cy={p.y} r={4/zoom} fill={i===0 ? "var(--design-selection)" : "white"} stroke="var(--design-selection)" strokeWidth={1/zoom}/>
+                    </g>)}
+                  </g>}
+                  {agentEdits && (
+                    <g
+                      key={agentEdits.revision}
+                      className="agent-construction"
+                      pointerEvents="none"
+                      aria-label="Agent 已写入设计修改"
+                    >
+                      {agentEdits.ids.map((id) => {
+                        const n = doc.nodes[id],
+                          p = absolutePosition(doc, id);
+                        let parent = n;
+                        while (parent?.parentId)
+                          parent = doc.nodes[parent.parentId];
+                        if (parent?.id !== page) return null;
+                        return (
+                          <g key={id} transform={`translate(${p.x} ${p.y})`}>
+                            <rect
+                              className="agent-outline"
+                              width={n.width}
+                              height={n.height}
+                              rx={2 / zoom}
+                              fill="none"
+                              stroke="var(--design-selection)"
+                              strokeWidth={2 / zoom}
+                            />
+                          </g>
+                        );
+                      })}
+                      {agentEdits.ids[0] &&
+                        (() => {
+                          const p = absolutePosition(doc, agentEdits.ids[0]);
+                          return (
+                            <g
+                              className="agent-cursor"
+                              transform={`translate(${p.x} ${p.y}) scale(${1 / zoom})`}
+                            >
+                              <path
+                                d="M0 0 L0 19 L5 14 L9 22 L13 20 L9 12 L17 12 Z"
+                                fill="var(--design-selection)"
+                                stroke="white"
+                              />
+                              <rect
+                                x="18"
+                                y="17"
+                                width="46"
+                                height="20"
+                                rx="5"
+                                fill="var(--design-selection)"
+                              />
+                              <text x="25" y="31" fill="white" fontSize="11">
+                                Agent
+                              </text>
+                            </g>
+                          );
+                        })()}
+                    </g>
+                  )}
+                </g>
+              </svg>
+              {!currentPage?.children.length && (
+                <div className="canvas-empty"><Empty title="这里是你的新画布" description="按 F 创建画框，或拖入设计文件。">
+                  <UiButton
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => insert("FRAME")}
+                  >
+                    添加画框
+                  </UiButton>
+                </Empty></div>
+              )}
+              <div
+                className="canvas-bottom"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {pen.length>0 && <div className="canvas-pen-actions" onPointerDown={e=>e.stopPropagation()}><span>{pen.length} 个锚点</span><UiButton disabled={pen.length<2} onClick={()=>finishPen()}>完成路径 ↵</UiButton><UiButton disabled={pen.length<3} onClick={()=>finishPen(true)}>闭合路径</UiButton><UiButton onClick={()=>setPenPoints([])}>取消 Esc</UiButton></div>}
+                <span>
+                  {agentPicking ? agentHover && doc.nodes[agentHover] ? `选择：${doc.nodes[agentHover].name} · 点击加入对话 · Esc 取消` : "悬停预览目标 · 点击加入对话 · Esc 取消" : tool === "select"
+                    ? vectorEdit ? "拖动锚点或曲线手柄 · Esc 结束编辑" : "拖动空白区域框选 · Shift 多选 · 拖动图层移动"
+                    : tool === "hand"
+                      ? "拖动画布以平移"
+                      : tool === "VECTOR" ? "点击添加锚点 · 拖动绘制曲线 · 点击首点闭合 · Enter 完成"
+                      : `点击画布添加${{ FRAME: "画框", RECTANGLE: "矩形", ELLIPSE: "椭圆", TEXT: "文本", VECTOR: "路径", LINE: "直线" }[tool]}`}
+                </span>
+                {selection.length > 0 && (
+                  <span>{selection.length} 个已选中</span>
+                )}
+              </div>
+            </main>
+            {right && (
+              <aside
+                className="inspector"
+                onFocusCapture={(e) => {
+                  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))
+                    editing.current = true;
+                }}
+                onBlurCapture={() => {
+                  editing.current = false;
+                }}
+              >
+                <header>
+                  <strong>设计</strong>
+                  <span>{selected?.type || "DOCUMENT"}</span>
+                </header>
+                {selected ? (
+                  <>
+                    <div className="selected-heading">
+                      <Property
+                        label="图层名称"
+                        value={selected.name}
+                        type="text"
+                        onChange={(v) => update(selected.id, { name: v })}
+                      />
+                      <div className="selection-actions">
+                        <Button
+                          icon={Copy}
+                          label="复制图层 ⌘D"
+                          onClick={duplicate}
+                        />
+                        <Button icon={Group} label="分组 ⌘G" onClick={group} />
+                        <Button
+                          icon={Ungroup}
+                          label="取消分组 ⇧⌘G"
+                          disabled={selected.type !== "GROUP"}
+                          onClick={ungroup}
+                        />
+                        <Button
+                          icon={Trash2}
+                          label="删除图层"
+                          onClick={remove}
+                        />
+                      </div>
+                    </div>
+                    <section>
+                      <h3>布局与位置</h3>
+                      <div className="align-tools">
+                        {[
+                          [AlignLeft, "左对齐", "x-start"],
+                          [AlignCenter, "水平居中", "x-center"],
+                          [AlignRight, "右对齐", "x-end"],
+                          [AlignStartVertical, "顶部对齐", "y-start"],
+                          [AlignCenterVertical, "垂直居中", "y-center"],
+                          [AlignEndVertical, "底部对齐", "y-end"],
+                        ].map(([Icon, label, axis]) => (
+                          <Button
+                            key={axis}
+                            icon={Icon}
+                            label={label}
+                            disabled={selection.length < 2}
+                            onClick={() => align(axis)}
+                          />
+                        ))}
+                      </div>
+                      <div className="property-grid">
+                        {field("X", "x")}
+                        {field("Y", "y")}
+                        {field("W", "width")}
+                        {field("H", "height")}
+                        {field("旋转", "rotation")}
+                        {field("圆角", "radius")}
+                      </div>
+                      <label className="check-property">
+                        <Input
+                          type="checkbox"
+                          checked={!!selected.clip}
+                          onChange={(e) =>
+                            update(selected.id, { clip: e.target.checked })
+                          }
+                        />
+                        裁剪超出内容
+                      </label>
+                      <label className="select-property">
+                        父图层
+                        <Select
+                          aria-label="移动到父图层"
+                          value={selected.parentId || page}
+                          onChange={(e) => {
+                            const from = absolutePosition(doc, selected.id),
+                              to = absolutePosition(doc, e.target.value);
+                            mutate([
+                              {
+                                op: "move",
+                                id: selected.id,
+                                parentId: e.target.value,
+                              },
+                              {
+                                op: "update",
+                                id: selected.id,
+                                props: { x: from.x - to.x, y: from.y - to.y },
+                              },
+                            ]);
+                          }}
+                        >
+                          {Object.values(doc.nodes)
+                            .filter(
+                              (n) =>
+                                n.id !== selected.id &&
+                                [
+                                  "PAGE",
+                                  "FRAME",
+                                  "GROUP",
+                                  "COMPONENT",
+                                ].includes(n.type),
+                            )
+                            .map((n) => (
+                              <option key={n.id} value={n.id}>
+                                {n.name}
+                              </option>
+                            ))}
+                        </Select>
+                      </label>
+                    </section>
+                    <section className="auto-layout-section">
+                      <h3>自动布局</h3>
+                      {["FRAME", "GROUP", "COMPONENT"].includes(
+                        selected.type,
+                      ) && (
+                        <>
+                          <div
+                            className="flow-control"
+                            role="group"
+                            aria-label="自动布局方向"
+                          >
+                            {[
+                              ["none", "自由", "↗"],
+                              ["vertical", "垂直", "↓"],
+                              ["horizontal", "水平", "→"],
+                            ].map(([value, label, glyph]) => (
+                              <UiButton
+                                key={value}
+                                title={label}
+                                aria-label={"布局" + label}
+                                aria-pressed={
+                                  (selected.layout || "none") === value
+                                }
+                                className={
+                                  (selected.layout || "none") === value
+                                    ? "is-active"
+                                    : ""
+                                }
+                                onClick={() =>
+                                  update(selected.id, { layout: value })
+                                }
+                              >
+                                {glyph}
+                                <span>{label}</span>
+                              </UiButton>
+                            ))}
+                            <UiButton
+                              title="自动换行"
+                              aria-label="自动换行"
+                              aria-pressed={!!selected.layoutWrap}
+                              className={selected.layoutWrap ? "is-active" : ""}
+                              disabled={
+                                !selected.layout || selected.layout === "none"
+                              }
+                              onClick={() =>
+                                update(selected.id, {
+                                  layoutWrap: !selected.layoutWrap,
+                                })
+                              }
+                            >
+                              ↵<span>换行</span>
+                            </UiButton>
+                          </div>
+                        </>
+                      )}
+                      <div className="property-grid size-modes">
+                        {[
+                          ["widthSizing", "宽度模式"],
+                          ["heightSizing", "高度模式"],
+                        ].map(([key, label]) => (
+                          <label key={key} className="select-property">
+                            <span>{label}</span>
+                            <Select
+                              aria-label={label}
+                              value={selected[key] || "fixed"}
+                              onChange={(e) =>
+                                update(selected.id, { [key]: e.target.value })
+                              }
+                            >
+                              <option value="fixed">固定 Fixed</option>
+                              <option
+                                value="fill"
+                                disabled={
+                                  !["horizontal", "vertical"].includes(
+                                    doc.nodes[selected.parentId]?.layout,
+                                  )
+                                }
+                              >
+                                填充 Fill
+                              </option>
+                              <option
+                                value="hug"
+                                disabled={!selected.children.length}
+                              >
+                                包裹 Hug
+                              </option>
+                            </Select>
+                          </label>
+                        ))}
+                      </div>
+                      {["horizontal", "vertical"].includes(selected.layout) && (
+                        <>
+                          <div className="layout-alignment">
+                            <div
+                              className="alignment-grid"
+                              role="group"
+                              aria-label="九宫格对齐"
+                            >
+                              {["start", "center", "end"].flatMap((y) =>
+                                ["start", "center", "end"].map((x) => {
+                                  const props =
+                                    selected.layout === "horizontal"
+                                      ? { justify: x, align: y }
+                                      : { justify: y, align: x };
+                                  const active =
+                                    (selected.justify || "start") ===
+                                      props.justify &&
+                                    (selected.align || "start") === props.align;
+                                  return (
+                                    <UiButton
+                                      key={x + y}
+                                      aria-label={`对齐 ${x} ${y}`}
+                                      aria-pressed={active}
+                                      className={active ? "is-active" : ""}
+                                      onClick={() => update(selected.id, props)}
+                                    >
+                                      <i />
+                                    </UiButton>
+                                  );
+                                }),
+                              )}
+                            </div>
+                            <div className="layout-spacing">
+                              {field("间距", "gap")}
+                              {selected.layoutWrap &&
+                                field("行间距", "counterGap")}
+                              <Select
+                                aria-label="主轴分布"
+                                value={selected.justify || "start"}
+                                onChange={(e) =>
+                                  update(selected.id, {
+                                    justify: e.target.value,
+                                  })
+                                }
+                              >
+                                <option value="start">起始</option>
+                                <option value="center">居中</option>
+                                <option value="end">末端</option>
+                                <option value="space-between">两端分布</option>
+                              </Select>
+                            </div>
+                          </div>
+                          <label className="select-property">
+                            交叉轴
+                            <Select
+                              aria-label="交叉轴对齐"
+                              value={selected.align || "start"}
+                              onChange={(e) =>
+                                update(selected.id, { align: e.target.value })
+                              }
+                            >
+                              <option value="start">起始对齐</option>
+                              <option value="center">居中对齐</option>
+                              <option value="end">末端对齐</option>
+                              <option value="stretch">拉伸</option>
+                            </Select>
+                          </label>
+                          <div className="property-grid padding-grid">
+                            {field("左", "paddingLeft")}
+                            {field("上", "paddingTop")}
+                            {field("右", "paddingRight")}
+                            {field("下", "paddingBottom")}
+                          </div>
+                        </>
+                      )}
+                      {["horizontal", "vertical"].includes(
+                        doc.nodes[selected.parentId]?.layout,
+                      ) && (
+                        <label className="check-property">
+                          <Input
+                            type="checkbox"
+                            checked={selected.layoutPositioning === "absolute"}
+                            onChange={(e) =>
+                              update(selected.id, {
+                                layoutPositioning: e.target.checked
+                                  ? "absolute"
+                                  : "auto",
+                              })
+                            }
+                          />
+                          绝对定位（脱离布局）
+                        </label>
+                      )}
+                      <details className="size-constraints">
+                        <summary>尺寸约束</summary>
+                        <div className="property-grid">
+                          {field("最小宽", "minWidth")}
+                          {field("最小高", "minHeight")}
+                          {field("最大宽", "maxWidth")}
+                          {field("最大高", "maxHeight")}
+                        </div>
+                      </details>
+                    </section>
+                    <section>
+                      <h3>外观</h3>
+                      <div className="color-property">
+                        <label>
+                          填充
+                          <ColorInput
+                            key={selected.id + "fill"}
+                            label="填充颜色"
+                            value={selected.fill}
+                            onChange={(v) => update(selected.id, { fill: v })}
+                          />
+                        </label>
+                        {field("色值", "fill", "text")}
+                      </div>
+                      <div className="color-property">
+                        <label>
+                          描边
+                          <ColorInput
+                            key={selected.id + "stroke"}
+                            label="描边颜色"
+                            value={selected.stroke}
+                            onChange={(v) => update(selected.id, { stroke: v })}
+                          />
+                        </label>
+                        {field("粗细", "strokeWidth")}
+                      </div>
+                      {field("不透明度 0–1", "opacity")}
+                    </section>
+                    {selected.type === "TEXT" && (
+                      <section>
+                        <h3>文字</h3>
+                        <Textarea
+                          id="node-text"
+                          aria-label="文本内容"
+                          value={selected.text || ""}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setDoc((d) => ({
+                              ...d,
+                              nodes: {
+                                ...d.nodes,
+                                [selected.id]: {
+                                  ...d.nodes[selected.id],
+                                  text: value,
+                                },
+                              },
+                            }));
+                            setDirty(true);
+                          }}
+                          onBlur={(e) =>
+                            update(selected.id, { text: e.target.value })
+                          }
+                        />
+                        {field("字体", "fontFamily", "text")}
+                        <div className="property-grid">
+                          {field("字号", "fontSize")}
+                          {field("字重", "fontWeight")}
+                          {field("行高倍数", "lineHeight")}
+                        </div>
+                        <Select
+                          aria-label="文本对齐"
+                          value={selected.textAlign || "left"}
+                          onChange={(e) =>
+                            update(selected.id, { textAlign: e.target.value })
+                          }
+                        >
+                          <option value="left">左对齐</option>
+                          <option value="center">居中</option>
+                          <option value="right">右对齐</option>
+                        </Select>
+                      </section>
+                    )}
+                    {selected.type === "VECTOR" && (
+                      <section>
+                        <h3>矢量路径</h3>
+                        <UiButton className="library-add" onClick={()=>setVectorEdit(vectorEdit===selected.id ? null : selected.id)}>{vectorEdit===selected.id ? "完成锚点编辑" : "编辑锚点与曲线"}</UiButton>
+                        <Property
+                          label="SVG 路径数据"
+                          type="text"
+                          value={selected.path || ""}
+                          onChange={(v) => update(selected.id, { path: v })}
+                        />
+                      </section>
+                    )}
+                    <section>
+                      <h3>图层顺序</h3>
+                      <div className="inspector-buttons">
+                        <UiButton
+                          onClick={() =>
+                            mutate([
+                              {
+                                op: "move",
+                                id: selected.id,
+                                parentId: selected.parentId,
+                                index: 0,
+                              },
+                            ])
+                          }
+                        >
+                          移到底层
+                        </UiButton>
+                        <UiButton
+                          onClick={() =>
+                            mutate([
+                              {
+                                op: "move",
+                                id: selected.id,
+                                parentId: selected.parentId,
+                              },
+                            ])
+                          }
+                        >
+                          移到顶层
+                        </UiButton>
+                      </div>
+                    </section>
+                  </>
+                ) : (
+                  <div className="document-inspector">
+                    <div className="inspector-symbol">
+                      <MousePointer2 size={26} />
+                    </div>
+                    <h3>选择一个图层</h3>
+                    <p>
+                      查看位置、样式和布局。
+                      <br />
+                      使用顶部选择工具，将页面或节点加入对话。
+                    </p>
+                    <section>
+                      <h3>项目</h3>
+                      <Property
+                        label="名称"
+                        value={doc.name}
+                        type="text"
+                        onChange={(v) =>
+                          mutate([{ op: "rename", name: v }]).then(loadList)
+                        }
+                      />
+                      <p>
+                        {Object.keys(doc.nodes).length} 个节点 ·{" "}
+                        {doc.pageIds.length} 个页面
+                      </p>
+                    </section>
+                  </div>
+                )}
+                {!!doc.warnings?.length && (
+                  <details className="import-report">
+                    <summary>
+                      <AlertCircle size={13} />
+                      导入兼容报告
+                    </summary>
+                    {doc.warnings.map((w, i) => (
+                      <p key={i}>{w}</p>
+                    ))}
+                  </details>
+                )}
+              </aside>
+            )}
+          </div>
+        </>
+      )}
+      {modal === "delete" && deleting && (
+        <Modal title="移除设计稿" onClose={() => setModal("")}>
+          <p>
+            删除“{deleting.name}
+            ”及其本机撤销记录？请先导出需要保留的设计。此操作无法撤销。
+          </p>
+          <div className="dialog-actions">
+            <UiButton
+              aria-label="返回项目管理台"
+              onClick={home}
+              disabled={busy || dirty}
+            >
+              取消
+            </UiButton>
+            <UiButton
+              className="primary"
+              disabled={busy}
+              onClick={() =>
+                safe(async () => {
+                  setBusy(true);
+                  try {
+                    const fresh = await api("get", { projectId: deleting.id });
+                    await api("delete", {
+                      projectId: fresh.id,
+                      expectedRevision: fresh.revision,
+                      commandId: newId(),
+                    });
+                    if (doc?.id === fresh.id) {
+                      docRef.current = null;
+                      setDoc(null);
+                      setSelection([]);
+                    }
+                    await loadList();
+                    setModal("");
+                  } finally {
+                    setBusy(false);
+                  }
+                })
+              }
+            >
+              确认删除
+            </UiButton>
+          </div>
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+        </Modal>
+      )}
+      {modal === "new" && !doc && (
+        <NewProject
+          busy={busy}
+          onClose={() => setModal("")}
+          onCreate={create}
+        />
+      )}
+      {modal === "import" && (
+        <Modal title="导入到 Design" onClose={() => setModal("")}>
+          <UiButton
+            className="import-dropzone"
+            disabled={busy}
+            onClick={() => fileInput.current.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              importDesign(e.dataTransfer.files[0]);
+            }}
+          >
+            <Upload size={28} />
+            <strong>选择文件，或拖到这里</strong>
+            <span>.fig · .sketch · .design · SVG · 图片</span>
+          </UiButton>
+          <p className="dialog-hint">{doc ? "导入内容会添加到当前页面，一次最多 200 个图层。需要独立项目时，请返回管理台导入。" : "导入为可独立编辑的本机项目。复杂效果与源软件的差异会记录在导入报告中。"}</p>
+          <div className="or-divider">或从在线设计稿开始</div>
+          <UiButton className="wide-button" onClick={() => setModal("figma")}>
+            <Link2 size={17} />
+            导入 Figma 链接
+            <ChevronRight size={16} />
+          </UiButton>
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+        </Modal>
+      )}
+      {modal === "figma" && (
+        <FigmaImport
+          onClose={() => setModal("")}
+          onImport={doc ? placeImported : create}
+          report={setError}
+        />
+      )}
+      {modal === "export" && (
+        <Modal title="导出设计稿" onClose={() => setModal("")}>
+          <p className="dialog-hint">
+            选择可编辑文件用于继续设计，或导出当前页面用于交付。
+          </p>
+          <div className="export-options">
+            {[
+              ["fig", "Figma 文件", ".fig · 可编辑图层"],
+              ["sketch", "Sketch 文件", ".sketch · 基础图层与文本"],
+              ["design", "Design 项目", ".design · 完整本机项目"],
+              ["svg", "SVG 矢量图", "当前页面 · 可导入多数设计软件"],
+              ["png", "PNG 图片", "当前页面 · 视觉交付"],
+              ["tokens.json", "设计系统", "DTCG JSON · 设计令牌"],
+            ].map(([id, name, hint]) => (
+              <UiButton key={id} disabled={busy} onClick={() => exportDesign(id)}>
+                <Download size={17} />
+                <span>
+                  {name}
+                  <small>{hint}</small>
+                </span>
+                {busy && <LoaderCircle className="spin" size={14} />}
+              </UiButton>
+            ))}
+          </div>
+          <p className="dialog-hint">
+            跨软件的复杂组件、字体和效果请在目标软件中复核。Design
+            项目保留本机文档数据。
+          </p>
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+        </Modal>
+      )}
+      {modal === "token" && tokenDraft && (
+        <Modal title={tokenDraft.index===null ? "新增设计样式" : "编辑设计样式"} onClose={()=>setModal("")}>
+          <TokenEditor initial={tokenDraft.token} tokens={doc.tokens} busy={busy} onCancel={()=>setModal("")}
+            onSave={async token=>{
+              const tokens=[...doc.tokens];
+              if(tokenDraft.index===null)tokens.push(token);else tokens[tokenDraft.index]=token;
+              if(await mutate([{op:"tokens",tokens}]))setModal("");
+            }} />
+        </Modal>
+      )}
+      {modal === "svg" && (
+        <Modal title="添加 SVG 图形" onClose={()=>setModal("")}>
+          <p className="dialog-hint">粘贴 SVG 即可重建为可编辑图层。也可以直接在画布按 ⌘V 粘贴 SVG，或使用钢笔工具绘制。</p>
+          <Textarea aria-label="SVG 源码" value={svgSource} placeholder='<svg viewBox="0 0 100 100">…</svg>' onChange={e=>setSvgSource(e.target.value)} />
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+          <div className="dialog-actions"><UiButton onClick={()=>setModal("")}>取消</UiButton><UiButton className="primary" disabled={busy || !svgSource.trim()} onClick={()=>safe(async()=>{if(await placeImported(importSvg(svgSource,"SVG 图形"))){setSvgSource("");setModal("");}})}>添加到画布</UiButton></div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+function Property({ label, value, type, onChange }) {
+  const [draft, setDraft] = useState((typeof value === "number" ? String(Math.round(value * 10000) / 10000) : String(value)));
+  useEffect(() => setDraft((typeof value === "number" ? String(Math.round(value * 10000) / 10000) : String(value))), [value]);
+  const commit = () => {
+    if (draft === (typeof value === "number" ? String(Math.round(value * 10000) / 10000) : String(value))) return;
+    const v = type === "number" ? Number(draft) : draft;
+    if (type === "number" && (!draft.trim() || !Number.isFinite(v))) {
+      setDraft((typeof value === "number" ? String(Math.round(value * 10000) / 10000) : String(value)));
+      return;
+    }
+    onChange(v);
+  };
+  return (
+    <label className="property">
+      <span>{label}</span>
+      <Input
+        type={type}
+        step={type === "number" ? "any" : undefined}
+        aria-label={label}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            setDraft((typeof value === "number" ? String(Math.round(value * 10000) / 10000) : String(value)));
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    </label>
+  );
+}
+function NewProject({ onCreate, onClose, busy }) {
+  const [name, setName] = useState("未命名设计"),
+    [template, setTemplate] = useState("empty");
+  return (
+    <Modal title="新建设计项目" onClose={onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onCreate(
+            template === "starter"
+              ? starterDocument(name)
+              : emptyDocument(name),
+          );
+        }}
+      >
+        <label className="form-label">
+          项目名称
+          <Input
+            autoFocus
+            required
+            maxLength={120}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            aria-label="项目名称"
+          />
+        </label>
+        <div className="template-options">
+          <UiButton
+            type="button"
+            className={template === "empty" ? "chosen" : ""}
+            onClick={() => setTemplate("empty")}
+          >
+            <Plus size={24} />
+            <strong>空白画布</strong>
+            <span>从零开始，自由创作</span>
+          </UiButton>
+          <UiButton
+            type="button"
+            className={template === "starter" ? "chosen" : ""}
+            onClick={() => setTemplate("starter")}
+          >
+            <Frame size={24} />
+            <strong>起步模板</strong>
+            <span>桌面页面与基础设计系统</span>
+          </UiButton>
+        </div>
+        <div className="dialog-actions">
+          <UiButton type="button" onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton className="primary" disabled={busy} type="submit">
+            {busy ? "正在创建…" : "创建项目"}
+          </UiButton>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+function fromFigmaJSON(file) {
+  const d = emptyDocument(file.name || "Figma 设计");
+  d.pageIds = [];
+  d.nodes = {};
+  const color = (c) => {
+    if (!c) return "none";
+    return (
+      "#" +
+      [c.r, c.g, c.b]
+        .map((v) =>
+          Math.round(v * 255)
+            .toString(16)
+            .padStart(2, "0"),
+        )
+        .join("")
+    );
+  };
+  const visit = (s, parent = null, origin = { x: 0, y: 0 }) => {
+    const type =
+      s.type === "CANVAS"
+        ? "PAGE"
+        : [
+              "FRAME",
+              "GROUP",
+              "RECTANGLE",
+              "ELLIPSE",
+              "TEXT",
+              "LINE",
+              "VECTOR",
+              "COMPONENT",
+              "INSTANCE",
+            ].includes(s.type)
+          ? s.type
+          : "GROUP";
+    const b = s.absoluteBoundingBox || {},
+      p = s.fills?.find((f) => f.visible !== false && f.type === "SOLID"),
+      n = baseNode(type, parent, {
+        id: s.id,
+        name: s.name,
+        x: (b.x || 0) - origin.x,
+        y: (b.y || 0) - origin.y,
+        width: b.width || 160,
+        height: b.height || 100,
+        fill: color(p?.color),
+        opacity: s.opacity ?? 1,
+        radius: s.cornerRadius || 0,
+        text: s.characters || "",
+        fontFamily: s.style?.fontFamily || "Inter",
+        fontSize: s.style?.fontSize || 16,
+        fontWeight: s.style?.fontWeight || 400,
+        clip: !!s.clipsContent,
+        layout:
+          s.layoutMode === "HORIZONTAL"
+            ? "horizontal"
+            : s.layoutMode === "VERTICAL"
+              ? "vertical"
+              : "none",
+        padding: s.paddingTop || 0,
+        gap: s.itemSpacing || 0,
+      });
+    d.nodes[n.id] = n;
+    for (const child of s.children || []) {
+      const c = visit(child, n.id, { x: b.x || 0, y: b.y || 0 });
+      n.children.push(c.id);
+    }
+    return n;
+  };
+  for (const p of file.document.children || []) {
+    const n = visit(p);
+    d.pageIds.push(n.id);
+  }
+  d.warnings = [
+    "Figma 链接已创建本机副本，后续编辑不会写回在线文件。复杂图形和图片建议使用 .fig 文件导入以保留更多数据。",
+  ];
+  return d;
+}
+function FigmaImport({ onClose, onImport, report }) {
+  const [url, setUrl] = useState(""),
+    [token, setToken] = useState(""),
+    [connected, setConnected] = useState(false),
+    [saved, setSaved] = useState([]),
+    [working, setWorking] = useState(false),
+    [error, setError] = useState("");
+  useEffect(() => {
+    lumo
+      .invoke("storage.get", { key: "designs" })
+      .then((value) => setSaved(value?.items || []))
+      .catch(() => {});
+    figma("status")
+      .then((s) => setConnected(s.connected))
+      .catch((e) => setError(e.message));
+  }, []);
+  return (
+    <Modal title="导入 Figma 链接" onClose={onClose}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setWorking(true);
+          setError("");
+          try {
+            if (token.trim()) {
+              await figma("connect", { token });
+              setToken("");
+              setConnected(true);
+            }
+            const source = parseDesignLink(url),
+              file = await figma("file", { fileKey: source.fileKey });
+            const pages = [];
+            for (const page of file.document.children || []) {
+              const result = await figma("nodes", {
+                fileKey: source.fileKey,
+                ids: [page.id],
+                version: file.version,
+              });
+              if (result.nodes?.[page.id]?.document)
+                pages.push(result.nodes[page.id].document);
+            }
+            await onImport(
+              fromFigmaJSON({
+                ...file,
+                document: { ...file.document, children: pages },
+              }),
+            );
+          } catch (e) {
+            setError(e.message);
+          } finally {
+            setWorking(false);
+          }
+        }}
+      >
+        {!!saved.length && (
+          <label className="form-label">
+            已有 Figma 设计
+            <Select
+              aria-label="已保存 Figma 设计"
+              value=""
+              onChange={(e) => setUrl(e.target.value)}
+            >
+              <option value="">选择旧版插件中的设计链接…</option>
+              {saved.map((item, i) => (
+                <option
+                  key={i}
+                  value={
+                    item.url || "https://www.figma.com/design/" + item.fileKey
+                  }
+                >
+                  {item.name || item.fileKey}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+        <label className="form-label">
+          Figma 设计链接
+          <Input
+            type="url"
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://www.figma.com/design/…"
+          />
+        </label>
+        <label className="form-label">
+          {connected ? "更新访问令牌（可选）" : "Figma 个人访问令牌"}
+          <Input
+            type="password"
+            required={!connected}
+            value={token}
+            autoComplete="off"
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={
+              connected ? "已使用本机保存的凭据" : "需要账号与文件读取权限"
+            }
+          />
+        </label>
+        <p className="dialog-hint">
+          令牌使用现有本机凭据存储。导入后无需保持在线，编辑不会改动源文件。
+        </p>
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        <div className="dialog-actions">
+          {connected && (
+            <UiButton
+              type="button"
+              onClick={async () => {
+                try {
+                  await figma("disconnect");
+                  setConnected(false);
+                } catch (e) {
+                  setError(e.message);
+                }
+              }}
+            >
+              断开 Figma
+            </UiButton>
+          )}
+          <UiButton type="button" onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton type="submit" className="primary" disabled={working}>
+            {working ? "正在读取设计…" : "导入为本机项目"}
+          </UiButton>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+if (lumo.isRuntime) {
+  lumo.tools.handle("guidance", async () => ({skill:"lumo-design-delivery",content:__DESIGN_QUALITY_SKILL__}));
+  lumo.tools.handle("preview", async ({nodeId}, context) => {
+    const doc=await api("get",{projectId:context.scope.projectId});
+    return previewDesign(doc,nodeId || (doc.nodes[context.scope.nodeId] ? context.scope.nodeId : doc.pageIds[0]));
+  });
+  lumo.tools.handle("export", async ({ format = "design" }, context) => {
+    const doc = await api("get", { projectId: context.scope.projectId });
+    const data =
+      format === "fig"
+        ? await exportFig(doc)
+        : format === "sketch"
+          ? exportSketch(doc)
+          : format === "svg"
+            ? encoder.encode(exportSvg(doc, doc.pageIds[0]))
+            : format === "tokens"
+              ? encoder.encode(
+                  JSON.stringify(exportTokens(doc.tokens), null, 2),
+                )
+              : encoder.encode(JSON.stringify(doc));
+    if (data.length > 5 * 1024 * 1024)
+      throw Error("Agent 工具导出上限 5 MB，请在 Design 界面导出较大项目");
+    return {
+      projectId: doc.id,
+      revision: doc.revision,
+      name: doc.name + "." + ({ tokens: "tokens.json" }[format] || format),
+      encoding: "base64",
+      data: bytesBase64(data),
+    };
+  });
+} else createRoot(document.getElementById("root")).render(<Studio />);

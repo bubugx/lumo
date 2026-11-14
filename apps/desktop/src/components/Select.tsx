@@ -1,0 +1,115 @@
+import { Button as UiButton } from "@lumo/ui";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
+import { MoreHorizontal } from "lucide-react";
+import { useOverlayScope } from "../lib/overlay-scope";
+import {
+  Children,
+  isValidElement,
+  useRef,
+  type ReactNode,
+  type ReactElement,
+} from "react";
+export type { SelectOption } from '@lumo/ui/select';
+import { Select as SharedSelect, type SelectOption, type SelectProps } from '@lumo/ui/select';
+export function Select(props: SelectProps) {
+  const scope = useOverlayScope();
+  return <SharedSelect {...props} scopeKey={scope} />;
+}
+export function SelectField({
+  value,
+  onChange,
+  children,
+  "aria-label": label,
+}: {
+  value: string;
+  onChange: (e: { target: { value: string } }) => void;
+  children: ReactNode;
+  "aria-label"?: string;
+}) {
+  const options: SelectOption[] = [];
+  const flatten = (nodes: ReactNode) =>
+    Children.forEach(nodes, (node) => {
+      if (!isValidElement(node)) return;
+      const p = (
+        node as ReactElement<{
+          value?: string;
+          children?: ReactNode;
+          disabled?: boolean;
+        }>
+      ).props;
+      if (node.type === "option")
+        options.push({
+          value: String(p.value ?? ""),
+          label: Children.toArray(p.children).join(""),
+          disabled: p.disabled,
+        });
+      else if (p.children) flatten(p.children);
+    });
+  flatten(children);
+  return (
+    <Select
+      value={value}
+      label={label || "选择配置"}
+      onValueChange={(v) => onChange({ target: { value: v } })}
+      options={options}
+    />
+  );
+}
+export function Menu({
+  label = "更多操作",
+  trigger,
+  items,
+}: {
+  label?: string;
+  trigger?: ReactNode;
+  items: {
+    label: string;
+    onSelect: () => void;
+    danger?: boolean;
+    disabled?: boolean;
+  }[];
+}) {
+  const pending = useRef<(() => void) | null>(null);
+  const scope = useOverlayScope();
+  return (
+    <Dropdown.Root key={scope}>
+      <Dropdown.Trigger asChild>
+        {isValidElement(trigger) && (trigger.type === "button" || trigger.type === UiButton) ? (
+          trigger
+        ) : (
+          <UiButton className="icon-button" title={label} aria-label={label}>
+            {trigger || <MoreHorizontal size={17} />}
+          </UiButton>
+        )}
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content
+          className="menu-content"
+          align="end"
+          sideOffset={5}
+          onCloseAutoFocus={(event) => {
+            if (!pending.current) return;
+            event.preventDefault();
+            const action = pending.current;
+            pending.current = null;
+            // Open the next popover after the menu releases its focus scope.
+            setTimeout(action, 0);
+          }}
+        >
+          {items.map((x, i) => (
+            <Dropdown.Item
+              className={`menu-item ${x.danger ? "danger" : ""}`}
+              key={i}
+              onSelect={() => {
+                pending.current = x.onSelect;
+              }}
+              disabled={x.disabled}
+            >
+              {x.label}
+            </Dropdown.Item>
+          ))}
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  );
+}

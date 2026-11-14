@@ -1,0 +1,2237 @@
+//! Durable team DAG authority. Provider templates are private; public events
+//! contain display metadata only. A WebView never owns a member's continuation.
+pub mod governance;
+mod review;
+
+use crate::{
+    host_execution::{Execution, TurnResult},
+    host_queue::{database, event, now, valid},
+    host_store::{fingerprint, HostStore, StoredEvent},
+    types::RunRequest,
+};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    #[serde(default)]
+    pub stage: String,
+    pub id: String,
+    pub title: String,
+    pub instruction: String,
+    pub role_id: String,
+    pub depends_on: Vec<String>,
+    /// Host-authored provenance, separate from scheduling dependencies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoff_from: Vec<String>,
+    pub access: String,
+    pub paths: Vec<String>,
+    pub phase: String,
+    pub status: String,
+    #[serde(default)]
+    pub message_id: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Team {
+    pub id: String,
+    pub user_message_id: String,
+    pub coordinator_id: String,
+    pub status: String,
+    pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub directed: bool,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub identity: String,
+    pub request: RunRequest,
+    pub message: Value,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec {
+    #[serde(default)]
+    pub governance: Option<governance::Policy>,
+    pub session_id: String,
+    pub team: Team,
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub legacy_team: Option<Value>,
+    #[serde(default)]
+    pub initial_guidance: Vec<Value>,
+    #[serde(default)]
+    pub execution: Option<Execution>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    #[serde(default)]
+    pub coordination_proposals: Option<usize>,
+    #[serde(default)]
+    pub coordination_snapshot: Option<String>,
+    #[serde(default)]
+    pub identity: String,
+    pub task_id: String,
+    pub run_id: String,
+    pub message_id: String,
+    pub revision: u64,
+    #[serde(default)]
+    pub baseline: Option<Value>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    #[serde(default)]
+    pub identity: String,
+    pub task_id: String,
+    pub role_id: String,
+    pub text: String,
+    pub thread: Option<String>,
+    pub succeeded: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workflow {
+    #[serde(default)]
+    pub governance: Option<governance::State>,
+    pub spec: Spec,
+    pub revision: u64,
+    pub active: Vec<Attempt>,
+    pub outcomes: Vec<Outcome>,
+    pub guidance: Vec<Value>,
+    pub stalled: u64,
+    #[serde(default)]
+    pub rework_rounds: u64,
+    #[serde(default)]
+    pub last_review: Option<review::Receipt>,
+    #[serde(default)]
+    pub requirements: Vec<review::Requirement>,
+    pub cleared: bool,
+}
+impl Workflow {
+    fn waiting_reason(&self, task: &Task) -> Option<String> {
+        if task.status != "pending" {
+            return None;
+        }
+        if self.spec.team.status != "active" {
+            return Some("团队已暂停".into());
+        }
+        let missing: Vec<_> = task
+            .depends_on
+            .iter()
+            .filter_map(|id| {
+                self.spec
+                    .team
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == *id && t.status != "completed")
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Some(format!(
+                "等待前置：{}",
+                missing
+                    .iter()
+                    .take(3)
+                    .map(|t| t.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        if let Some(other) = self
+            .spec
+            .team
+            .tasks
+            .iter()
+            .find(|t| t.status == "running" && conflict(task, t))
+        {
+            return Some(if other.role_id == task.role_id {
+                "等待该成员当前任务结束".into()
+            } else {
+                format!("等待文件范围释放：{}", other.title)
+            });
+        }
+        Some(
+            if self.active.len() >= 3 {
+                "等待并发执行名额"
+            } else {
+                "等待调度"
+            }
+            .into(),
+        )
+    }
+    pub fn view(&self) -> Value {
+        let mut team = serde_json::to_value(&self.spec.team).unwrap();
+        // The renderer needs task labels/status, not full private prompts or
+        // scope lists. Keep frequent state events bounded even for long DAGs.
+        team["tasks"]=json!(self.spec.team.tasks.iter().map(|t|json!({
+            "id":t.id,"title":t.title,"instruction":"","roleId":t.role_id,
+            "dependsOn":t.depends_on.iter().take(20).collect::<Vec<_>>(),"dependencyCount":t.depends_on.len(),
+            "access":t.access,"paths":[],"phase":t.phase,"stage":t.stage,"status":t.status,"messageId":t.message_id,
+            "waitingReason":self.waiting_reason(t), "handoffFrom":t.handoff_from.iter().take(20).collect::<Vec<_>>(), "handoffCount":t.handoff_from.len()
+        })).collect::<Vec<_>>());
+        team["review"] = json!(self.last_review);
+        team["requirements"] = json!(self.requirements);
+        team["reworkRounds"] = json!(self.rework_rounds);
+        team["maxReworkRounds"] = json!(review::MAX_REWORK_ROUNDS);
+        team["governance"] = self.governance.as_ref().map(|g|json!({"kind":g.kind,"reviewerId":g.reviewer_id,"reason":g.reason,"interaction":g.interaction,"artifacts":g.artifacts,"finalArtifacts":g.final_artifacts})).unwrap_or(Value::Null);
+        team["memberIds"] = json!(self.spec.members.iter().map(|m| &m.id).collect::<Vec<_>>());
+        team["hostManaged"] = json!(true);
+        team["hostRevision"] = json!(self.revision);
+        json!({"id":self.spec.team.id,"sessionId":self.spec.session_id,"revision":self.revision,
+            "teamRun":if self.cleared {Value::Null}else{team},
+            "execution":self.spec.execution.as_ref().filter(|e| !self.cleared && e.status!="complete"),
+            "status":if self.spec.team.status=="active" && self.spec.execution.as_ref().and_then(|e|e.next_run).is_none(){"thinking"}else if self.spec.team.status=="error"{"error"}else if self.spec.team.status=="paused"{"cancelled"}else{"completed"}})
+    }
+}
+pub fn schema(store: &HostStore) -> Result<(), String> {
+    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS host_teams(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS host_teams_session ON host_teams(session_id); CREATE TABLE IF NOT EXISTS host_team_imports(id TEXT PRIMARY KEY,migration_version INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL);").map_err(database)
+}
+fn read(tx: &Transaction<'_>, id: &str) -> Result<Workflow, String> {
+    let raw: String = tx
+        .query_row("SELECT document FROM host_teams WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(database)?
+        .ok_or("协作任务不存在")?;
+    serde_json::from_str(&raw).map_err(database)
+}
+pub fn list(store: &HostStore) -> Result<Vec<Workflow>, String> {
+    let db = store.connection()?;
+    let mut q = db
+        .prepare("SELECT document FROM host_teams ORDER BY rowid")
+        .map_err(database)?;
+    let rows = q
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(database)?
+        .map(|v| serde_json::from_str(&v.map_err(database)?).map_err(database))
+        .collect();
+    rows
+}
+pub fn get(store: &HostStore, id: &str) -> Result<Workflow, String> {
+    let mut db = store.connection()?;
+    let tx = db.transaction().map_err(database)?;
+    read(&tx, id)
+}
+fn save(
+    tx: &Transaction<'_>,
+    value: &mut Workflow,
+    turn: Option<(&str, Value)>,
+) -> Result<Vec<StoredEvent>, String> {
+    value.revision += 1;
+    let id = &value.spec.team.id;
+    tx.execute("INSERT INTO host_teams(id,session_id,document) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET document=excluded.document",params![id,value.spec.session_id,serde_json::to_string(value).map_err(database)?]).map_err(database)?;
+    tx.execute(
+        "UPDATE host_commands SET status=?2,updated_at=?3 WHERE command_id=?1",
+        params![
+            id,
+            if value.cleared || value.spec.team.status == "complete" {
+                "succeeded"
+            } else {
+                "running"
+            },
+            now() as i64
+        ],
+    )
+    .map_err(database)?;
+    let mut events = vec![event(
+        tx,
+        id,
+        &value.spec.session_id,
+        "team.state",
+        value.view(),
+        now(),
+    )?];
+    if let Some((kind, data)) = turn {
+        events.push(event(tx, id, &value.spec.session_id, kind, data, now())?);
+    }
+    Ok(events)
+}
+fn command(
+    tx: &Transaction<'_>,
+    id: &str,
+    session: &str,
+    kind: &str,
+    payload: &Value,
+) -> Result<bool, String> {
+    valid(id, "命令标识")?;
+    let hash = fingerprint(&json!({"session":session,"kind":kind,"payload":payload}));
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint FROM host_commands WHERE command_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(database)?;
+    if let Some(old) = existing {
+        return if old == hash {
+            Ok(false)
+        } else {
+            Err("命令标识已用于不同请求".into())
+        };
+    }
+    tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,result,created_at,updated_at) VALUES(?1,?2,?3,?4,'succeeded','null',?5,?5)",params![id,session,kind,hash,now() as i64]).map_err(database)?;
+    Ok(true)
+}
+fn validate_task(task: &Task, members: &[Member]) -> Result<(), String> {
+    valid(&task.id, "协作任务标识")?;
+    if !members.iter().any(|m| m.id == task.role_id)
+        || task.title.trim().is_empty()
+        || task.title.chars().count() > 200
+        || task.instruction.trim().is_empty()
+        || task.instruction.chars().count() > 12000
+        || !["read", "write"].contains(&task.access.as_str())
+        || !["plan", "work", "review", "coordinate", "deliver"].contains(&task.phase.as_str())
+        || !["pending", "completed", "error", "cancelled", "superseded"]
+            .contains(&task.status.as_str())
+        || task.paths.len() > 128
+        || task.depends_on.len() > 512
+    {
+        return Err("协作任务内容、成员或状态无效".into());
+    }
+    for path in &task.paths {
+        if path.len() > 300
+            || path.chars().any(char::is_control)
+            || path.starts_with(['/', '\\', '~'])
+            || path.as_bytes().get(1) == Some(&b':')
+            || path.split(['/', '\\']).any(|p| p == "..")
+        {
+            return Err("协作文件范围必须是项目内相对路径".into());
+        }
+    }
+    Ok(())
+}
+fn validate_graph(tasks: &[Task]) -> Result<(), String> {
+    let all: HashMap<&str, &Task> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    if all.len() != tasks.len() || tasks.len() > 512 {
+        return Err("协作任务编号重复或任务过多".into());
+    }
+    fn visit<'a>(
+        id: &'a str,
+        all: &HashMap<&'a str, &'a Task>,
+        stack: &mut HashSet<&'a str>,
+        done: &mut HashSet<&'a str>,
+    ) -> Result<(), String> {
+        if done.contains(id) {
+            return Ok(());
+        }
+        if !stack.insert(id) {
+            return Err("协作任务之间存在循环依赖".into());
+        }
+        let task = all.get(id).ok_or("协作任务引用了不存在的前置任务")?;
+        for dependency in &task.depends_on {
+            visit(dependency, all, stack, done)?;
+        }
+        stack.remove(id);
+        done.insert(id);
+        Ok(())
+    }
+    let (mut stack, mut done) = (HashSet::new(), HashSet::new());
+    for id in all.keys() {
+        visit(id, &all, &mut stack, &mut done)?;
+    }
+    Ok(())
+}
+pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    valid(&spec.session_id, "会话标识")?;
+    valid(&spec.team.id, "协作标识")?;
+    valid(&spec.team.user_message_id, "用户消息标识")?;
+    if spec.members.is_empty()
+        || spec.members.len() > 32
+        || spec.team.status != "active"
+        || !spec
+            .members
+            .iter()
+            .any(|m| m.id == spec.team.coordinator_id)
+        || spec
+            .members
+            .iter()
+            .map(|m| &m.id)
+            .collect::<HashSet<_>>()
+            .len()
+            != spec.members.len()
+    {
+        return Err("协作成员或协调者配置无效".into());
+    }
+    for m in &spec.members {
+        valid(&m.id, "成员标识")?;
+        crate::engine::validate_request(&m.request)?;
+        if m.request.cwd != spec.members[0].request.cwd
+            || m.request.session_id != spec.session_id
+            || m.request.goal.is_some()
+            || m.message["role"] != "assistant"
+            || m.message["roleId"] != m.id
+            || m.message["nativeKey"].as_str().is_none()
+        {
+            return Err("协作成员执行配置无效".into());
+        }
+    }
+    for t in &spec.team.tasks {
+        validate_task(t, &spec.members)?;
+    }
+    validate_graph(&spec.team.tasks)?;
+    if let Some(e) = &spec.execution {
+        if e.status != "active"
+            || !["goal", "loop"].contains(&e.kind.as_str())
+            || e.kind == "loop" && !(10000..=86400000).contains(&e.interval_ms.unwrap_or(300000))
+        {
+            return Err("团队持续任务配置无效".into());
+        }
+    }
+    let mut guidance_ids = HashSet::new();
+    if spec.initial_guidance.len() > 128
+        || spec.initial_guidance.iter().any(|m| {
+            m["role"] != "user"
+                || m["id"].as_str().is_none_or(|id| {
+                    valid(id, "补充消息标识").is_err() || !guidance_ids.insert(id.to_owned())
+                })
+        })
+    {
+        return Err("协作补充消息无效".into());
+    }
+    let payload = serde_json::to_value(&spec).map_err(database)?;
+    if payload.to_string().len() > 16 * 1024 * 1024 {
+        return Err("协作上下文过大".into());
+    }
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    crate::host_store::ensure_dispatch_open(&tx, &spec.session_id)?;
+    if !command(&tx, &spec.team.id, &spec.session_id, "team.start", &payload)? {
+        return Ok((read(&tx, &spec.team.id)?, vec![]));
+    }
+    let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND (json_array_length(document,'$.active')>0 OR (json_extract(document,'$.spec.team.status')='active' AND json_extract(document,'$.cleared')=0)))",[&spec.session_id],|r|r.get(0)).map_err(database)?;
+    if busy {
+        return Err("当前会话已有正在执行的团队任务".into());
+    }
+    let ordinary:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",[&spec.session_id],|r|r.get(0)).map_err(database)?;
+    if ordinary {
+        return Err("请先停止当前会话正在执行的任务".into());
+    }
+    if let Some(original) = &spec.legacy_team {
+        if original["id"] != spec.team.id || !original["tasks"].is_array() {
+            return Err("旧版团队迁移数据不完整，已保留原记录".into());
+        }
+        tx.execute("INSERT INTO host_team_imports(id,migration_version,document,created_at) VALUES(?1,1,?2,?3)",params![spec.team.id,original.to_string(),now() as i64]).map_err(database)?;
+    }
+    let initial_guidance = spec.initial_guidance.clone();
+    let governance = spec
+        .governance
+        .as_ref()
+        .map(|policy| governance::initialize(policy, &spec))
+        .transpose()?;
+    let mut value = Workflow {
+        governance,
+        spec,
+        revision: 0,
+        active: vec![],
+        outcomes: vec![],
+        guidance: initial_guidance,
+        stalled: 0,
+        rework_rounds: 0,
+        last_review: None,
+        requirements: vec![],
+        cleared: false,
+    };
+    if let Some(e) = &mut value.spec.execution {
+        e.host_managed = true;
+    }
+    let events = save(&tx, &mut value, None)?;
+    tx.commit().map_err(database)?;
+    Ok((value, events))
+}
+pub fn conflict(a: &Task, b: &Task) -> bool {
+    if a.role_id == b.role_id {
+        return true;
+    }
+    // Host-authored management turns consume reports and metadata. They do
+    // not reserve the project filesystem; reviews still require stable files.
+    if [a, b].iter().any(|t| t.access == "read" && ["plan", "coordinate"].contains(&t.phase.as_str())) {
+        return false;
+    }
+    if a.access == "read" && b.access == "read" {
+        return false;
+    }
+    if a.paths.is_empty() || b.paths.is_empty() {
+        return true;
+    }
+    fn root(p: &str) -> String {
+        p.replace('\\', "/")
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect::<Vec<_>>()
+            .join("/")
+            .split(['?', '*', '[', '{'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_lowercase()
+    }
+    a.paths.iter().any(|p| {
+        b.paths.iter().any(|q| {
+            let (x, y) = (root(p), root(q));
+            x.is_empty()
+                || y.is_empty()
+                || x == y
+                || x.starts_with(&(y.clone() + "/"))
+                || y.starts_with(&(x + "/"))
+        })
+    })
+}
+fn coordinator(value: &mut Workflow, phase: &str, instruction: String) {
+    let handoff_from = if phase == "review" {
+        value
+            .spec
+            .team
+            .tasks
+            .iter()
+            .filter(|t| t.phase == "work" && t.status == "completed")
+            .map(|t| t.id.clone())
+            .collect()
+    } else {
+        vec![]
+    };
+    value.spec.team.tasks.push(Task {
+        stage: String::new(),
+        id: format!("lumo-{}", uuid::Uuid::new_v4()),
+        title: match phase {
+            "plan" => "整理需求与分工",
+            "coordinate" => "汇总成员交付与下一步分工",
+            "deliver" => "汇总验收结果并交付产物",
+            _ => "独立复核交付与下一步",
+        }
+        .into(),
+        instruction,
+        role_id: if phase == "review" {
+            value
+                .governance
+                .as_ref()
+                .map(|g| g.reviewer_id.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| value.spec.team.coordinator_id.clone())
+        } else {
+            value.spec.team.coordinator_id.clone()
+        },
+        depends_on: vec![],
+        handoff_from,
+        access: "read".into(),
+        paths: vec![],
+        phase: phase.into(),
+        status: "pending".into(),
+        message_id: None,
+    });
+}
+#[derive(Deserialize)]
+struct Directive {
+    state: String,
+    tasks: Vec<Value>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    review: Option<review::Receipt>,
+    #[serde(default)]
+    requirements: Vec<review::Requirement>,
+}
+/// Providers can emit an abandoned draft and then a corrected final message.
+/// Only the final control block is authoritative; never fall back to an older
+/// valid allocation when the final block is incomplete or invalid.
+fn control_block(text: &str) -> Result<&str, String> {
+    text.rsplit_once("<lumo-team>")
+        .and_then(|(_, rest)| rest.split_once("</lumo-team>"))
+        .map(|(raw, _)| raw)
+        .ok_or_else(|| "成员没有返回完整协作安排".into())
+}
+fn directive(
+    text: &str,
+    value: &Workflow,
+) -> Result<
+    (
+        String,
+        Vec<Task>,
+        Option<String>,
+        Option<review::Receipt>,
+        Vec<review::Requirement>,
+    ),
+    String,
+> {
+    let raw = control_block(text)?;
+    let d: Directive = serde_json::from_str(raw).map_err(|_| "协作安排不是有效 JSON".to_owned())?;
+    if !["continue", "complete", "waiting"].contains(&d.state.as_str()) || d.tasks.len() > 32 {
+        return Err("协作安排状态或任务数量无效".into());
+    }
+    let mut tasks = vec![];
+    for mut raw in d.tasks {
+        let obj = raw.as_object_mut().ok_or("协作任务需要有效对象")?;
+        obj.insert("phase".into(), json!("work"));
+        obj.insert("status".into(), json!("pending"));
+        obj.remove("messageId");
+        obj.remove("handoffFrom");
+        let mut t: Task =
+            serde_json::from_value(raw).map_err(|_| "协作安排任务字段无效".to_owned())?;
+        if t.id.starts_with("lumo-")
+            || !t
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            || t.id.len() > 80
+        {
+            return Err("协作安排任务编号无效".into());
+        }
+        validate_task(&t, &value.spec.members)?;
+        let mut seen = HashSet::new();
+        t.depends_on.retain(|id| seen.insert(id.clone()));
+        seen.clear();
+        t.paths.retain(|p| seen.insert(p.clone()));
+        if let Some(old) = value.spec.team.tasks.iter().find(|old| old.id == t.id) {
+            if old.role_id == t.role_id
+                && old.instruction == t.instruction
+                && old.access == t.access
+                && old.paths == t.paths
+                && old.depends_on == t.depends_on
+            {
+                continue;
+            }
+            return Err("协作任务编号已被使用，请用新编号安排返工".into());
+        }
+        tasks.push(t);
+    }
+    let all: Vec<_> = value
+        .spec
+        .team
+        .tasks
+        .iter()
+        .chain(&tasks)
+        .cloned()
+        .collect();
+    validate_graph(&all)?;
+    if tasks.iter().any(|t| {
+        t.depends_on.iter().any(|id| {
+            all.iter().any(|old| {
+                old.id == *id && ["superseded", "error", "cancelled"].contains(&old.status.as_str())
+            })
+        })
+    }) {
+        return Err("协作任务不能依赖未成功或已废弃的任务".into());
+    }
+    Ok((
+        d.state,
+        tasks,
+        d.reason.map(|s| tail(&s, 2000)),
+        d.review,
+        d.requirements,
+    ))
+}
+pub fn instructions(value: &Workflow, task: &Task) -> String {
+    let roles = value
+        .spec
+        .members
+        .iter()
+        .map(|m| format!("{} · @{}：{}", m.id, m.name, m.identity))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tasks = value
+        .spec
+        .team
+        .tasks
+        .iter()
+        .map(|t| {
+            format!(
+                "{} · {} · {} · {} · 前置:{}",
+                t.id,
+                t.status,
+                t.role_id,
+                t.title,
+                t.depends_on.join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let duty=match task.phase.as_str(){"plan"=>"作为协调者拆分任务。规划只读，不要修改文件。任务必须声明依赖；无需多余讨论。".to_owned(),"review"=>"作为协调者复核实际交付和验证证据。检查成员的假设和错误，发现幻觉或不符合要求的产物，用新任务编号安排具体返工。不要直接假定成员的结论正确。复核只读。".to_owned(),_=>format!("执行任务：{}\n{}\n{}",task.title,task.instruction,if task.access=="read"{"本任务只读，不得修改文件".into()}else{format!("只修改声明的项目内范围：{}；空范围表示独占执行。",task.paths.join("、"))})};
+    let review_prompt = if task.phase == "review" {
+        review::prompt(value)
+    } else {
+        String::new()
+    };
+    if value.spec.team.directed {
+        return format!("用户明确点名由你直接处理本次请求。请自己完整回答并完成相关验证；不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。只有用户明确要求多人协作时才建议另开协作任务。\n职责：{duty}\n本次要求：{}",task.instruction);
+    }
+    if value.governance.is_some() {
+        return governance::instructions(value, task, &roles, &tasks, &duty);
+    }
+    let coverage_prompt = if task.phase == "plan" {
+        "规划必须逐项覆盖用户原始需求及最新补充，不得只安排其中一部分。返回 requirements:[{\"id\":\"req-1\",\"description\":\"可验证的完整诉求\",\"taskIds\":[\"task-id\"]}]，每项至少关联一个实际执行任务；代码任务应安排实现、测试和验收的依赖链。即使是问答也应安排一个只读回答任务。规划结束不代表完成，不能只给建议让用户自行实施。".to_owned()
+    } else {
+        format!("当前必须完成的验收清单：{}。自己的步骤结束只表示本步骤结束，不得将计划、部分实现或未跑测试视为全部交付；发现遗漏时分配补齐任务。",serde_json::to_string(&value.requirements).unwrap())
+    };
+    format!("你在 Lumo 群组中协作，共享项目和任务。用户最新补充优先。\n成员：\n{roles}\n清单：\n{tasks}\n职责：{duty}\n本次要求：{}\n{coverage_prompt}\n先给用户简洁的实际结果、产物和验证证据。末尾必须附控制块：<lumo-team>{{\"state\":\"continue\",\"tasks\":[{{\"id\":\"unique-id\",\"roleId\":\"成员ID\",\"title\":\"任务名\",\"instruction\":\"交付与验收\",\"dependsOn\":[],\"access\":\"read\",\"paths\":[]}}]}}</lumo-team>\nstate 为 continue/complete/waiting。waiting 仅用于无法自行取得的外部条件、必要授权或用户信息，并给出具体 reason；普通阶段完成、需要下一个成员或运行测试必须 continue。没有新工作 tasks=[]。仅协调者复核可确认整体完成；成员 complete 只完成自己的工作。不要重复分配旧编号。文件范围必须是项目内相对路径；未知范围用空数组以串行执行。{review_prompt}",task.instruction)
+}
+fn tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    text.chars().skip(count.saturating_sub(max)).collect()
+}
+fn visible(text: &str) -> &str {
+    text.split("<lumo-team>").next().unwrap_or(text)
+}
+
+fn member_identity(request: &RunRequest) -> String {
+    fingerprint(
+        &json!({"agent":request.agent,"cwd":request.cwd,"profile":request.profile,"permission":request.permission_mode,"model":request.native_model,"reasoning":request.reasoning_effort,"mcp":request.mcp_servers,"knowledge":request.knowledge_paths,"instructions":request.instructions}),
+    )
+}
+pub struct Launch {
+    pub attempt: Attempt,
+    pub request: RunRequest,
+    pub events: Vec<StoredEvent>,
+}
+/// Dispatch reserves a task and publishes its assistant message in the same
+/// transaction. Scope locks are the active task set, not renderer callbacks.
+pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut value = read(&tx, id)?;
+    if value.cleared || value.spec.team.status != "active" || value.active.len() >= 3 {
+        return Ok(None);
+    }
+    if let Some(e) = &value.spec.execution {
+        if e.next_run.is_some_and(|due| due > now()) {
+            return Ok(None);
+        }
+        if e.kind == "loop" && e.next_run.is_some() {
+            value.spec.team.tasks.clear();
+            value.outcomes.clear();
+            value.rework_rounds = 0;
+            value.last_review = None;
+            value.requirements.clear();
+            value.spec.team.status = "active".into();
+            value.spec.execution.as_mut().unwrap().next_run = None;
+        }
+    }
+    if value.spec.team.tasks.len() >= 512 && value.active.is_empty() {
+        value.spec.team.status = "waiting".into();
+        value.spec.team.detail = Some("团队任务数量已达上限，请拆分为新的会话继续".into());
+        sync_execution(&mut value);
+        let events = save(&tx, &mut value, None)?;
+        tx.commit().map_err(database)?;
+        return Ok(Some(Launch {
+            attempt: empty_attempt(),
+            request: value.spec.members[0].request.clone(),
+            events,
+        }));
+    }
+    if value.spec.team.tasks.is_empty() {
+        let instruction = value
+            .spec
+            .execution
+            .as_ref()
+            .map(|e| e.objective.clone())
+            .unwrap_or_default();
+        coordinator(&mut value, "plan", instruction);
+    }
+    // Document-only work gets a host-owned output folder. An unspecified
+    // implementation/test scope remains exclusive; never guess code ownership.
+    for task in &mut value.spec.team.tasks {
+        if task.status == "pending" && task.access == "write" && task.paths.is_empty()
+            && ["requirements", "architecture", "technical_review", "code_review", "documentation"].contains(&task.stage.as_str())
+        {
+            let team_dir = crate::host_store::fingerprint(&json!(value.spec.team.id));
+            let task_dir = crate::host_store::fingerprint(&json!(task.id));
+            let path = format!("artifacts/team/{team_dir}/{task_dir}");
+            task.paths = vec![path.clone()];
+            task.instruction.push_str(&format!("\n宿主为本次文档/评审分配独立交付目录：{path}。本地文档、评审报告和证据只写入此目录；不要修改实现文件或其他成员目录。若确需修改目录外文件，先向管理者报告并另行安排明确写入范围。需求空间/Design 插件记录通过各自版本校验协作，不需要独占项目文件。"));
+        }
+    }
+    if value
+            .governance
+            .as_ref()
+            .is_some_and(|g| !g.proposals.is_empty())
+        && !value
+            .spec
+            .team
+            .tasks
+            .iter()
+            .any(|t| ["pending", "running"].contains(&t.status.as_str()) && t.phase == "coordinate")
+    {
+        coordinator(
+            &mut value,
+            "coordinate",
+            "请先处理成员报告的问题与建议，再继续后续分工".into(),
+        );
+    }
+    let completed: HashSet<_> = value
+        .spec
+        .team
+        .tasks
+        .iter()
+        .filter(|t| t.status == "completed")
+        .map(|t| t.id.clone())
+        .collect();
+    let active: Vec<_> = value
+        .spec
+        .team
+        .tasks
+        .iter()
+        .filter(|t| t.status == "running")
+        .collect();
+    let ready = value
+        .spec
+        .team
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.status == "pending"
+                && t.depends_on.iter().all(|id| completed.contains(id))
+                && active.iter().all(|other| !conflict(t, other))
+        })
+        .min_by_key(|t| {
+            if ["plan", "coordinate", "deliver"].contains(&t.phase.as_str()) {
+                0
+            } else {
+                1
+            }
+        })
+        .cloned();
+    let task = if let Some(t) = ready {
+        t
+    } else if value.active.is_empty() {
+        if value.spec.team.tasks.iter().any(|t| t.status == "pending") {
+            value.spec.team.status = "waiting".into();
+            value.spec.team.detail = Some("前置任务尚未完成，请检查任务清单后继续".into());
+            sync_execution(&mut value);
+            let events = save(&tx, &mut value, None)?;
+            tx.commit().map_err(database)?;
+            return Ok(Some(Launch {
+                attempt: empty_attempt(),
+                request: value.spec.members[0].request.clone(),
+                events,
+            }));
+        }
+        let detail = value.spec.team.detail.clone().unwrap_or_default();
+        let phase = governance::next_phase(&value);
+        coordinator(&mut value, phase, detail);
+        value.spec.team.tasks.last().unwrap().clone()
+    } else {
+        return Ok(None);
+    };
+    let member = value
+        .spec
+        .members
+        .iter()
+        .find(|m| m.id == task.role_id)
+        .ok_or("负责该任务的成员不存在")?;
+    let identity = member_identity(&member.request);
+    let mut request = member.request.clone();
+    request.run_id = uuid::Uuid::new_v4().to_string();
+    request.goal = None;
+    // Always include shared results; each role may retain its own native thread,
+    // but another role's thread is never reused.
+    request.resume_id = value
+        .outcomes
+        .iter()
+        .rev()
+        .find(|o| o.role_id == task.role_id && o.succeeded && o.identity == identity)
+        .and_then(|o| o.thread.clone())
+        .or_else(|| {
+            if value.outcomes.is_empty() {
+                request.resume_id.clone()
+            } else {
+                None
+            }
+        });
+    let shared = value
+        .outcomes
+        .iter()
+        .map(|o| {
+            format!(
+                "{} · {} · {}\n{}",
+                o.task_id,
+                o.role_id,
+                if o.succeeded {
+                    "已完成"
+                } else {
+                    "未完成"
+                },
+                visible(&o.text)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let notes = value
+        .guidance
+        .iter()
+        .flat_map(|m| m["blocks"].as_array().into_iter().flatten())
+        .filter_map(|b| b["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    request.prompt = format!(
+        "{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}",
+        request.prompt,
+        tail(&shared, 48000),
+        tail(&notes, 32000),
+        instructions(&value, &task)
+    );
+    for m in &value.guidance {
+        for a in m["attachments"].as_array().into_iter().flatten() {
+            let a: crate::types::Attachment =
+                serde_json::from_value(a.clone()).map_err(database)?;
+            if !request.attachments.iter().any(|old| old.id == a.id) {
+                request.attachments.push(a);
+            }
+        }
+    }
+    let mut message = member.message.clone();
+    let message_id = uuid::Uuid::new_v4().to_string();
+    message["id"] = json!(message_id);
+    message["runId"] = json!(request.run_id);
+    message["teamRunId"] = json!(id);
+    message["teamTaskId"] = json!(task.id);
+    message["teamTaskTitle"] = json!(task.title);
+    message["blocks"] = json!([]);
+    message["time"] = json!(now());
+    message["status"] = json!("thinking");
+    crate::checkpoints::turns::rebind(&mut request, &message, None)?;
+    let attempt = Attempt {
+        coordination_proposals: (task.phase == "coordinate").then(|| value.governance.as_ref().map_or(0, |g| g.proposals.len())),
+        coordination_snapshot: (task.phase == "coordinate").then(|| governance::work_snapshot(&value)),
+        identity,
+        task_id: task.id.clone(),
+        run_id: request.run_id.clone(),
+        message_id: message_id.clone(),
+        revision: value.spec.team.revision,
+        baseline: None,
+    };
+    let current = value
+        .spec
+        .team
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == task.id)
+        .unwrap();
+    current.status = "running".into();
+    current.message_id = Some(message_id);
+    value.active.push(attempt.clone());
+    let events = save(
+        &tx,
+        &mut value,
+        Some(("team.turn", json!({"message":message}))),
+    )?;
+    tx.commit().map_err(database)?;
+    Ok(Some(Launch {
+        attempt,
+        request,
+        events,
+    }))
+}
+fn empty_attempt() -> Attempt {
+    Attempt {
+        coordination_proposals: None,
+        coordination_snapshot: None,
+        identity: String::new(),
+        task_id: String::new(),
+        run_id: String::new(),
+        message_id: String::new(),
+        revision: 0,
+        baseline: None,
+    }
+}
+fn sync_execution(v: &mut Workflow) {
+    let Some(e) = v.spec.execution.as_mut() else {
+        return;
+    };
+    match v.spec.team.status.as_str() {
+        "complete" => {
+            e.iterations += 1;
+            if e.kind == "loop" {
+                e.next_run = Some(now() + e.interval_ms.unwrap_or(300000));
+                v.spec.team.status = "active".into();
+            } else {
+                e.status = "complete".into();
+                e.resumed_at = None;
+            }
+        }
+        "active" => {
+            if e.status != "active" {
+                e.resumed_at = Some(now());
+            }
+            e.status = "active".into();
+        }
+        other => {
+            e.pause(
+                if other == "waiting" { "blocked" } else { other },
+                v.spec.team.detail.clone(),
+            );
+        }
+    }
+}
+pub fn finish(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    result: TurnResult,
+) -> Result<Vec<StoredEvent>, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut v = read(&tx, id)?;
+    let Some(index) = v.active.iter().position(|a| a.run_id == run) else {
+        return Ok(vec![]);
+    };
+    let attempt = v.active.remove(index);
+    let task = v
+        .spec
+        .team
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == attempt.task_id)
+        .ok_or("协作任务已丢失")?;
+    let task_copy = task.clone();
+    let success = result.status == "succeeded";
+    task.status = if success {
+        "completed"
+    } else if result.status == "failed" {
+        "error"
+    } else {
+        "cancelled"
+    }
+    .into();
+    let active = v.spec.team.status == "active" && !v.cleared;
+    if !success && active {
+        v.spec.team.status = if result.status == "failed" {
+            "error"
+        } else {
+            "paused"
+        }
+        .into();
+        v.spec.team.detail = Some(format!(
+            "{}未完成，已暂停团队；请检查执行错误后继续。",
+            task_copy.title
+        ));
+    }
+    if success && attempt.revision == v.spec.team.revision && !v.cleared && v.spec.team.directed {
+        // A named reply never authorizes another role or a coordinator review.
+        // Ignore unsolicited control blocks emitted from an older native thread.
+        if active
+            && !v
+                .spec
+                .team
+                .tasks
+                .iter()
+                .any(|task| ["pending", "running"].contains(&task.status.as_str()))
+        {
+            v.spec.team.status = "complete".into();
+            v.spec.team.detail = None;
+        }
+    } else if success
+        && attempt.revision == v.spec.team.revision
+        && !v.cleared
+        && v.governance.is_some()
+    {
+        let late_proposals = attempt.coordination_proposals.map(|count| {
+            v.governance.as_ref().unwrap().proposals.iter().skip(count).cloned().collect::<Vec<_>>()
+        });
+        if let Err(error) = governance::finish(&mut v, &task_copy, &result.text, active) {
+            if task_copy.phase == "work" {
+                let g = v.governance.as_mut().unwrap();
+                g.proposals
+                    .push(json!({"from":task_copy.role_id,"taskId":task_copy.id,"issue":error}));
+                v.spec.team.detail = Some("成员交付需要核验，管理者将安排修正后继续".into());
+            } else {
+                v.stalled += 1;
+                v.spec.team.detail = Some(format!("{error}；自动修正团队流程，保留成员产物。"));
+                if active && v.stalled < 3 {
+                    coordinator(&mut v, &task_copy.phase, format!("请修正：{error}"));
+                } else if active {
+                    v.spec.team.status = "waiting".into();
+                }
+            }
+        } else if task_copy.phase == "coordinate" {
+            let g = v.governance.as_mut().unwrap();
+            if let Some(late) = late_proposals { g.proposals.extend(late); }
+            // Work completed during this management turn was not part of its
+            // input. Keep that handoff pending for the next coordination turn.
+            if g.coordinated_through.is_some() && attempt.coordination_snapshot.is_some() {
+                g.coordinated_through = attempt.coordination_snapshot;
+            }
+        }
+    } else if success && attempt.revision == v.spec.team.revision && !v.cleared {
+        let arrangement = directive(&result.text, &v).and_then(
+            |(state, tasks, reason, receipt, requirements)| {
+                if task_copy.phase == "plan" && state != "waiting" {
+                    review::validate_plan(&v, &tasks, &requirements)?;
+                }
+                review::validate(&v, &task_copy, &state, &tasks, receipt.as_ref())?;
+                if state == "waiting" && reason.as_ref().is_none_or(|s| s.trim().is_empty()) {
+                    return Err(
+                        "暂停必须说明无法自行解决的具体外部阻塞；普通后续工作应继续分配".into(),
+                    );
+                }
+                Ok((state, tasks, reason, receipt, requirements))
+            },
+        );
+        match arrangement {
+            Ok((state, mut tasks, reason, receipt, requirements)) => {
+                if task_copy.phase == "plan" && !requirements.is_empty() {
+                    v.requirements = requirements;
+                }
+                let at_rework_limit = task_copy.phase == "review"
+                    && receipt
+                        .as_ref()
+                        .is_some_and(|r| r.verdict == "changes_requested")
+                    && v.rework_rounds >= review::MAX_REWORK_ROUNDS;
+                if active && at_rework_limit {
+                    tasks.clear();
+                    v.spec.team.status = "waiting".into();
+                    v.spec.team.detail = Some(
+                        format!("已达到 {} 轮自动返工上限，仍有问题；已保留未通过的验收项和复核证据，可调整后继续。",review::MAX_REWORK_ROUNDS),
+                    );
+                } else if task_copy.phase == "review"
+                    && receipt
+                        .as_ref()
+                        .is_some_and(|r| r.verdict == "changes_requested")
+                {
+                    v.rework_rounds += 1;
+                }
+                if receipt.is_some() {
+                    v.last_review = receipt;
+                }
+                for task in &mut tasks {
+                    task.handoff_from = vec![task_copy.id.clone()];
+                }
+                let added = !tasks.is_empty();
+                v.spec.team.tasks.extend(tasks);
+                if active && state == "waiting" {
+                    v.spec.team.status = "waiting".into();
+                    v.spec.team.detail =
+                        Some(reason.unwrap_or("团队需要补充信息，请回复后继续".into()));
+                } else if active
+                    && state == "complete"
+                    && !v
+                        .spec
+                        .team
+                        .tasks
+                        .iter()
+                        .any(|t| ["pending", "running"].contains(&t.status.as_str()))
+                    && task_copy.phase == "review"
+                {
+                    v.spec.team.status = "complete".into();
+                    v.spec.team.detail = reason;
+                }
+                if added {
+                    v.stalled = 0;
+                } else if task_copy.phase != "work" && state == "continue" && !at_rework_limit {
+                    v.stalled += 1;
+                    v.spec.team.detail =
+                        Some("请根据实际交付确认完成，或给出可执行的具体下一步".into());
+                }
+            }
+            Err(error) => {
+                v.stalled += 1;
+                v.spec.team.detail = Some(format!("{error}；自动修正协作安排，保留已完成任务。"));
+                if active && v.stalled < 3 && task_copy.phase == "plan" {
+                    let detail = v.spec.team.detail.clone().unwrap();
+                    coordinator(&mut v, "plan", detail);
+                }
+            }
+        }
+        if v.stalled >= 3 && active {
+            v.spec.team.status = "waiting".into();
+            v.spec.team.detail = Some("连续未得到可执行安排，已保留结果，请补充要求后继续".into());
+        }
+    }
+    v.outcomes.push(Outcome {
+        identity: attempt.identity,
+        task_id: attempt.task_id,
+        role_id: task_copy.role_id,
+        text: tail(&result.text, 64000),
+        thread: result.thread,
+        succeeded: success,
+    });
+    sync_execution(&mut v);
+    let data = json!({"runId":run,"messageId":attempt.message_id,"status":if success{"completed"}else if result.status=="failed"{"error"}else{"cancelled"}});
+    let records = save(&tx, &mut v, Some(("team.finished", data)))?;
+    tx.commit().map_err(database)?;
+    Ok(records)
+}
+pub fn baseline(store: &HostStore, id: &str, run: &str, baseline: Value) -> Result<(), String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut v = read(&tx, id)?;
+    if let Some(a) = v.active.iter_mut().find(|a| a.run_id == run) {
+        a.baseline = Some(baseline);
+        tx.execute(
+            "UPDATE host_teams SET document=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&v).map_err(database)?],
+        )
+        .map_err(database)?;
+    }
+    tx.commit().map_err(database)
+}
+fn addressed_members(members: &[Member], message: &Value, text: &str) -> Vec<String> {
+    let ids: Vec<String> = members
+        .iter()
+        .filter(|member| {
+            message["mentionIds"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(member.id.as_str())))
+        })
+        .map(|member| member.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        return ids;
+    }
+    members
+        .iter()
+        .filter(|member| {
+            let token = format!("@{}", member.name);
+            text.match_indices(&token).any(|(at, _)| {
+                let before = text[..at].chars().next_back();
+                let after = text[at + token.len()..].chars().next();
+                let boundary = |c: char| c.is_whitespace() || "，,：:；;。！？!?".contains(c);
+                before.is_none_or(boundary) && after.is_none_or(boundary)
+            })
+        })
+        .map(|member| member.id.clone())
+        .collect()
+}
+pub fn control(
+    store: &HostStore,
+    command_id: &str,
+    id: &str,
+    session: &str,
+    action: &str,
+    user: Option<Value>,
+) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    let payload = json!({"id":id,"action":action,"user":user});
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut v = read(&tx, id)?;
+    if v.spec.session_id != session {
+        return Err("协作任务不属于此会话".into());
+    }
+    if !command(&tx, command_id, session, "team.control", &payload)? {
+        return Ok((v, vec![]));
+    }
+    if v.cleared || v.spec.team.status == "complete" {
+        return Err("协作已结束，不能重新打开".into());
+    }
+    let mut guidance = None;
+    match action {
+        "pause" | "clear" => {
+            v.spec.team.status = "paused".into();
+            v.spec.team.detail = Some("协作已暂停，已完成的工作会保留".into());
+            v.cleared = action == "clear";
+        }
+        "resume" => {
+            if v.governance
+                .as_ref()
+                .is_some_and(|g| g.interaction.is_some())
+            {
+                return Err("请先回答待确认的问题或处理角色加入请求".into());
+            }
+            if !v.active.is_empty() {
+                return Err("成员正在停止，请稍后继续".into());
+            }
+            if v.spec.execution.as_ref().is_some_and(|e| e.kind == "loop")
+                && !v.spec.team.tasks.is_empty()
+                && v.spec
+                    .team
+                    .tasks
+                    .iter()
+                    .all(|t| ["completed", "superseded"].contains(&t.status.as_str()))
+            {
+                v.spec.team.tasks.clear();
+                v.outcomes.clear();
+            }
+            v.spec.team.status = "active".into();
+            v.spec.team.detail = None;
+            v.stalled = 0;
+            v.rework_rounds = 0;
+            for task in &mut v.spec.team.tasks {
+                if ["running", "error", "cancelled"].contains(&task.status.as_str()) {
+                    task.status = "pending".into();
+                    task.message_id = None;
+                }
+            }
+        }
+        "guide" => {
+            let m = user.ok_or("缺少补充消息")?;
+            valid(m["id"].as_str().unwrap_or(""), "补充消息标识")?;
+            if m["role"] != "user" || m.to_string().len() > 1024 * 1024 || v.guidance.len() >= 128 {
+                return Err("补充消息无效或过多".into());
+            }
+            // A message ID is content-bound independently of the IPC command ID.
+            if let Some(old) = v.guidance.iter().find(|old| old["id"] == m["id"]) {
+                if old != &m {
+                    return Err("补充消息标识已用于不同内容".into());
+                }
+                return Ok((v, vec![]));
+            }
+            let instruction = m["blocks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut targets = addressed_members(&v.spec.members, &m, &instruction);
+            if !targets.is_empty() && governance::asks_for_teamwork(&instruction) {
+                v.spec.team.coordinator_id = targets[0].clone();
+                if let Some(g) = &mut v.governance {
+                    if g.reviewer_id == targets[0] {
+                        g.reviewer_id = v
+                            .spec
+                            .members
+                            .iter()
+                            .find(|m| m.id != targets[0])
+                            .map(|m| m.id.clone())
+                            .unwrap_or_default();
+                    }
+                }
+                targets.clear();
+            }
+            v.guidance.push(m.clone());
+            if let Some(governance) = &mut v.governance {
+                governance.interaction = None;
+                governance.coordinated_through = None;
+                governance.proposals.clear();
+            }
+            v.spec.team.directed = !targets.is_empty();
+            v.spec.team.revision += 1;
+            v.stalled = 0;
+            v.rework_rounds = 0;
+            v.last_review = None;
+            v.requirements.clear();
+            for task in &mut v.spec.team.tasks {
+                if task.status == "pending" {
+                    task.status = "superseded".into();
+                }
+            }
+            let dependencies: Vec<String> = v.active.iter().map(|a| a.task_id.clone()).collect();
+            if targets.is_empty() {
+                coordinator(&mut v, "plan", tail(&instruction, 12000));
+                v.spec.team.tasks.last_mut().unwrap().depends_on = dependencies;
+            } else {
+                for role_id in targets {
+                    v.spec.team.tasks.push(Task {
+                        stage: String::new(),
+                        id: format!("addressed-{}", uuid::Uuid::new_v4()),
+                        title: "处理指定成员的补充任务".into(),
+                        instruction: tail(&instruction, 12000),
+                        role_id,
+                        depends_on: dependencies.clone(),
+                        handoff_from: vec![],
+                        access: "write".into(),
+                        paths: vec![],
+                        phase: "work".into(),
+                        status: "pending".into(),
+                        message_id: None,
+                    });
+                }
+            }
+            v.spec.team.detail = Some("已收到补充，当前工作结束后将按最新要求重新安排".into());
+            if v.spec.team.status == "waiting" && v.active.is_empty() {
+                v.spec.team.status = "active".into();
+            }
+            guidance = Some(("team.guidance", json!({"message":m})));
+        }
+        _ => return Err("不支持的协作操作".into()),
+    }
+    sync_execution(&mut v);
+    let events = save(&tx, &mut v, guidance)?;
+    tx.commit().map_err(database)?;
+    Ok((v, events))
+}
+pub fn recover(store: &HostStore) -> Result<(), String> {
+    for value in list(store)? {
+        // Reconcile completed receipts first; never relaunch an unclaimed or
+        // running attempt after a host crash, even if no CLI event was saved.
+        for a in value.active {
+            let result = store.execution_result(&a.run_id)?.unwrap_or(TurnResult {
+                status: "interrupted".into(),
+                text: String::new(),
+                thread: None,
+                goal: None,
+            });
+            finish(store, &value.spec.team.id, &a.run_id, result)?;
+        }
+        let mut db = store.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        let mut v = read(&tx, &value.spec.team.id)?;
+        if v.spec.team.status == "active" && !v.cleared {
+            v.spec.team.status = "paused".into();
+            v.spec.team.detail =
+                Some("宿主已重启，请检查已完成结果后明确继续；中断任务不会自动重跑".into());
+            sync_execution(&mut v);
+            save(&tx, &mut v, None)?;
+            tx.commit().map_err(database)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn fail(store: &HostStore, id: &str) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut v = read(&tx, id)?;
+    v.spec.team.status = "error".into();
+    v.spec.team.detail = Some("团队执行无法推进，请检查本机磁盘、CLI 和模型配置后继续".into());
+    sync_execution(&mut v);
+    let records = save(&tx, &mut v, None)?;
+    tx.commit().map_err(database)?;
+    Ok((v, records))
+}
+pub fn permission(
+    store: &HostStore,
+    session: &str,
+    mode: crate::types::PermissionMode,
+) -> Result<Vec<StoredEvent>, String> {
+    let ids = list(store)?
+        .into_iter()
+        .filter(|v| v.spec.session_id == session && !v.cleared && v.spec.team.status != "complete")
+        .map(|v| v.spec.team.id)
+        .collect::<Vec<_>>();
+    let mut records = vec![];
+    for id in ids {
+        let mut db = store.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        let mut v = read(&tx, &id)?;
+        for m in &mut v.spec.members {
+            m.request.permission_mode = mode;
+            m.request.resume_id = None;
+        }
+        for outcome in &mut v.outcomes {
+            outcome.thread = None;
+        }
+        records.extend(save(&tx, &mut v, None)?);
+        tx.commit().map_err(database)?;
+    }
+    Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    mod governance_cases;
+    use super::*;
+    struct Fixture {
+        root: std::path::PathBuf,
+        store: HostStore,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("lumo-team-{}", uuid::Uuid::new_v4()));
+            let store = HostStore::open(&root).unwrap();
+            schema(&store).unwrap();
+            Self { root, store }
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    fn spec() -> Spec {
+        let members=(0..4).map(|i|json!({"id":format!("role{i}"),"name":format!("成员{i}"),"identity":"fixture","request":{"runId":format!("template{i}"),"sessionId":"session","agent":{"id":"codex","name":"Codex","protocol":"codex","command":"codex","args":[]},"cwd":"/tmp","prompt":"原始用户需求","instructions":"PRIVATE_RULES","mcpServers":[{"name":"test","env":{"TOKEN":"PRIVATE_TOKEN"}}]},"message":{"id":format!("template{i}"),"runId":format!("template{i}"),"role":"assistant","roleId":format!("role{i}"),"nativeKey":format!("codex/default/role{i}"),"blocks":[]}})).collect::<Vec<_>>();
+        serde_json::from_value(json!({"sessionId":"session","team":{"id":"team","userMessageId":"user","coordinatorId":"role0","status":"active","tasks":[]},"members":members})).unwrap()
+    }
+    fn task(id: &str, role: &str, access: &str, paths: &[&str], deps: &[&str]) -> Task {
+        Task {
+            stage: String::new(),
+            id: id.into(),
+            title: id.into(),
+            instruction: format!("execute {id}"),
+            role_id: role.into(),
+            access: access.into(),
+            paths: paths.iter().map(|s| (*s).into()).collect(),
+            depends_on: deps.iter().map(|s| (*s).into()).collect(),
+            handoff_from: vec![],
+            phase: "work".into(),
+            status: "pending".into(),
+            message_id: None,
+        }
+    }
+    fn result(state: &str, tasks: Vec<Task>) -> TurnResult {
+        let requirements=tasks.iter().map(|task|json!({"id":format!("req-{}",task.id),"description":task.instruction,"taskIds":[task.id]})).collect::<Vec<_>>();
+        TurnResult {
+            status: "succeeded".into(),
+            text: format!(
+                "实际交付和验证\n<lumo-team>{}</lumo-team>",
+                json!({"state":state,"tasks":tasks,"requirements":requirements})
+            ),
+            thread: Some("native-thread".into()),
+            goal: None,
+        }
+    }
+    fn launch(f: &Fixture) -> Launch {
+        dispatch(&f.store, "team").unwrap().expect("launch")
+    }
+    fn finish_launch(f: &Fixture, l: &Launch, mut result: TurnResult) {
+        if l.request.prompt.contains("当前复核快照：") && result.status == "succeeded" {
+            let value = get(&f.store, "team").unwrap();
+            let checks=value.requirements.iter().map(|r|json!({"requirementId":r.id,"passed":true,"evidence":"fixture actual artifact check"})).collect::<Vec<_>>();
+            let receipt = json!({"snapshot":review::snapshot(&value),"verdict":"pass","evidence":["fixture actual artifact check"],"checks":checks});
+            result.text = result.text.replace(
+                "\"tasks\":[]",
+                &format!("\"review\":{receipt},\"tasks\":[]"),
+            );
+        }
+        finish(&f.store, "team", &l.attempt.run_id, result).unwrap();
+    }
+    #[test]
+    fn sealed_session_rejects_delayed_team_admission() {
+        let fixture = Fixture::new();
+        fixture.store.seal_unaccepted_session("session").unwrap();
+        assert!(submit(&fixture.store, spec()).is_err());
+        assert!(fixture.store.get("team").unwrap().is_none());
+    }
+    #[test]
+    fn start_is_atomic_content_bound_and_public_view_excludes_secrets() {
+        let f = Fixture::new();
+        let s = spec();
+        submit(&f.store, s.clone()).unwrap();
+        assert!(submit(&f.store, s.clone()).unwrap().1.is_empty());
+        let mut changed = s;
+        changed.members[0].identity = "different".into();
+        assert!(submit(&f.store, changed).is_err());
+        let public = serde_json::to_string(&f.store.replay(0, None, 100).unwrap().events).unwrap();
+        assert!(!public.contains("PRIVATE_TOKEN"));
+        assert!(!public.contains("PRIVATE_RULES"));
+        let f = Fixture::new();
+        f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_team BEFORE INSERT ON host_events WHEN NEW.kind='team.state' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(submit(&f.store, spec()).is_err());
+        assert!(list(&f.store).unwrap().is_empty());
+        assert!(f.store.get("team").unwrap().is_none());
+    }
+    #[test]
+    fn reservation_and_assistant_event_rollback_together() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let before = f.store.head().unwrap();
+        f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_turn BEFORE INSERT ON host_events WHEN NEW.kind='team.turn' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(dispatch(&f.store, "team").is_err());
+        assert!(get(&f.store, "team").unwrap().active.is_empty());
+        assert_eq!(f.store.head().unwrap(), before);
+    }
+    #[test]
+    fn dag_schedules_disjoint_writers_then_dependent_and_requires_review() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let plan = launch(&f);
+        assert!(plan.request.prompt.contains("协调者"));
+        finish_launch(
+            &f,
+            &plan,
+            result(
+                "continue",
+                vec![
+                    task("a", "role1", "write", &["src/a"], &[]),
+                    task("b", "role2", "write", &["src/b"], &[]),
+                    task("c", "role3", "read", &[], &["a", "b"]),
+                ],
+            ),
+        );
+        let a = launch(&f);
+        let b = launch(&f);
+        assert_eq!(a.attempt.task_id, "a");
+        assert_eq!(b.attempt.task_id, "b");
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &a, result("complete", vec![]));
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &b, result("complete", vec![]));
+        let c = launch(&f);
+        assert_eq!(c.attempt.task_id, "c");
+        assert!(c.request.prompt.contains("实际交付和验证"));
+        finish_launch(&f, &c, result("complete", vec![]));
+        assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "active");
+        let review = launch(&f);
+        assert!(review.request.prompt.contains("检查成员的假设和错误"));
+        finish_launch(&f, &review, result("complete", vec![]));
+        assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "complete");
+    }
+
+    fn reviewed_result(f: &Fixture, verdict: &str, state: &str, tasks: Vec<Task>) -> TurnResult {
+        let v = get(&f.store, "team").unwrap();
+        TurnResult {
+            status: "succeeded".into(),
+            text: format!(
+                "<lumo-team>{}</lumo-team>",
+                json!({"state":state,"tasks":tasks,"review":{"snapshot":review::snapshot(&v),"verdict":verdict,"evidence":["已读取 a.md 并验证实际结果"],"checks":v.requirements.iter().map(|r|json!({"requirementId":r.id,"passed":verdict=="pass","evidence":"实际逐项检查结果"})).collect::<Vec<_>>()}})
+            ),
+            thread: Some("review-thread".into()),
+            goal: None,
+        }
+    }
+    #[test]
+    fn review_receipt_is_snapshot_bound_and_missing_or_inconsistent_evidence_cannot_complete() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("a", "role1", "read", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let a = launch(&f);
+        finish_launch(&f, &a, result("complete", vec![]));
+        // A bare complete used to be sufficient. It now schedules a bounded
+        // repair of the protocol rather than declaring the whole task done.
+        for variant in 0..3 {
+            let r = launch(&f);
+            let mut value = reviewed_result(&f, "pass", "complete", vec![]);
+            if variant == 0 {
+                value = result("complete", vec![]);
+            }
+            if variant == 1 {
+                value.text = value.text.replace(
+                    &review::snapshot(&get(&f.store, "team").unwrap()),
+                    "old-snapshot",
+                );
+            }
+            if variant == 2 {
+                value.text = value.text.replace("已读取 a.md 并验证实际结果", "");
+            }
+            finish(&f.store, "team", &r.attempt.run_id, value).unwrap();
+        }
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "waiting");
+        assert!(v.last_review.is_none());
+        assert_eq!(
+            v.spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == "a")
+                .unwrap()
+                .status,
+            "completed"
+        );
+    }
+    #[test]
+    fn reviewer_rework_is_automatic_and_bounded_then_preserves_evidence() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("a", "role1", "write", &["a.md"], &[])];
+        submit(&f.store, s).unwrap();
+        let a = launch(&f);
+        finish_launch(&f, &a, result("complete", vec![]));
+        for round in 0..=review::MAX_REWORK_ROUNDS {
+            let r = launch(&f);
+            assert!(r.request.prompt.contains("当前复核快照："));
+            let view = get(&f.store, "team").unwrap();
+            let reviewer = view
+                .spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == r.attempt.task_id)
+                .unwrap();
+            assert!(reviewer.handoff_from.contains(&"a".to_owned()));
+            let fix = task(&format!("fix-{round}"), "role2", "write", &["a.md"], &[]);
+            let result = reviewed_result(&f, "changes_requested", "continue", vec![fix]);
+            finish(&f.store, "team", &r.attempt.run_id, result).unwrap();
+            if round < review::MAX_REWORK_ROUNDS {
+                let fix = launch(&f);
+                assert_eq!(fix.attempt.task_id, format!("fix-{round}"));
+                let view = get(&f.store, "team").unwrap();
+                let task = view
+                    .spec
+                    .team
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == fix.attempt.task_id)
+                    .unwrap();
+                assert_eq!(task.handoff_from, vec![r.attempt.task_id.clone()]);
+                assert_eq!(
+                    view.view()["teamRun"]["tasks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["id"] == fix.attempt.task_id)
+                        .unwrap()["handoffFrom"],
+                    json!([r.attempt.task_id])
+                );
+                finish_launch(&f, &fix, super::tests::result("complete", vec![]));
+            }
+        }
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.rework_rounds, review::MAX_REWORK_ROUNDS);
+        assert_eq!(v.spec.team.status, "waiting");
+        assert!(v.spec.team.detail.as_deref().unwrap().contains("返工上限"));
+        assert!(!v
+            .spec
+            .team
+            .tasks
+            .iter()
+            .any(|t| t.id == format!("fix-{}", review::MAX_REWORK_ROUNDS)));
+        assert_eq!(v.last_review.unwrap().verdict, "changes_requested");
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+    }
+    #[test]
+    fn actual_rework_then_pass_completes_and_new_guidance_invalidates_old_snapshot() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("a", "role1", "read", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let a = launch(&f);
+        finish_launch(&f, &a, result("complete", vec![]));
+        let review = launch(&f);
+        let fix = task("fix", "role2", "read", &[], &[]);
+        let answer = reviewed_result(&f, "changes_requested", "continue", vec![fix]);
+        finish(&f.store, "team", &review.attempt.run_id, answer).unwrap();
+        let fix = launch(&f);
+        finish_launch(&f, &fix, result("complete", vec![]));
+        let review = launch(&f);
+        let answer = reviewed_result(&f, "pass", "complete", vec![]);
+        finish(&f.store, "team", &review.attempt.run_id, answer).unwrap();
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "complete");
+        assert_eq!(v.view()["teamRun"]["review"]["verdict"], "pass");
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let plan = launch(&f);
+        let old = review::snapshot(&get(&f.store, "team").unwrap());
+        control(
+            &f.store,
+            "guide-snapshot",
+            "team",
+            "session",
+            "guide",
+            Some(
+                json!({"id":"g","role":"user","blocks":[{"type":"text","text":"new requirement"}]}),
+            ),
+        )
+        .unwrap();
+        assert_ne!(old, review::snapshot(&get(&f.store, "team").unwrap()));
+        finish_launch(&f, &plan, result("complete", vec![]));
+        assert_ne!(get(&f.store, "team").unwrap().spec.team.status, "complete");
+    }
+    #[test]
+    fn public_waiting_reasons_explain_dependencies_scope_and_capacity_without_prompts() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("a", "role1", "write", &["src"], &[]),
+            task("b", "role2", "write", &["src/b"], &[]),
+            task("c", "role3", "read", &[], &["a"]),
+        ];
+        submit(&f.store, s).unwrap();
+        let _a = launch(&f);
+        let v = get(&f.store, "team").unwrap();
+        let tasks = v.view()["teamRun"]["tasks"].as_array().unwrap().clone();
+        assert!(tasks[1]["waitingReason"]
+            .as_str()
+            .unwrap()
+            .contains("文件范围"));
+        assert!(tasks[2]["waitingReason"].as_str().unwrap().contains("前置"));
+        assert!(!serde_json::to_string(&tasks).unwrap().contains("execute a"));
+    }
+
+    #[test]
+    fn native_threads_are_per_role_and_unknown_or_overlapping_scopes_are_exclusive() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("one", "role1", "write", &[], &[]),
+            task("two", "role2", "read", &["src"], &[]),
+        ];
+        submit(&f.store, s).unwrap();
+        let first = launch(&f);
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &first, result("complete", vec![]));
+        let second = launch(&f);
+        assert!(second.request.resume_id.is_none());
+        assert!(conflict(
+            &task("a", "a", "write", &["src/A"], &[]),
+            &task("b", "b", "read", &["src/a/file"], &[])
+        ));
+        assert!(conflict(
+            &task("a", "a", "write", &["./src/**"], &[]),
+            &task("b", "b", "write", &["src/file"], &[])
+        ));
+        assert!(!conflict(
+            &task("a", "a", "read", &[], &[]),
+            &task("b", "b", "read", &[], &[])
+        ));
+    }
+    #[test]
+    fn failed_member_pauses_dependency_graph_and_preserves_completed_siblings() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("a", "role1", "read", &[], &[]),
+            task("b", "role2", "read", &[], &[]),
+            task("c", "role3", "read", &[], &["a"]),
+        ];
+        submit(&f.store, s).unwrap();
+        let a = launch(&f);
+        let b = launch(&f);
+        finish_launch(
+            &f,
+            &a,
+            TurnResult {
+                status: "failed".into(),
+                text: "quota exhausted".into(),
+                thread: None,
+                goal: None,
+            },
+        );
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        assert!(control(&f.store, "too-early", "team", "session", "resume", None).is_err());
+        finish_launch(&f, &b, result("complete", vec![]));
+        control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+        let next = launch(&f);
+        assert_eq!(next.attempt.task_id, "a");
+        assert_ne!(next.attempt.run_id, a.attempt.run_id);
+        let value = get(&f.store, "team").unwrap();
+        assert_eq!(
+            value
+                .spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == "b")
+                .unwrap()
+                .status,
+            "completed"
+        );
+    }
+    #[test]
+    fn plan_cannot_finish_without_executable_coverage_and_repairs_same_phase() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let plan = launch(&f);
+        finish(
+            &f.store,
+            "team",
+            &plan.attempt.run_id,
+            result("complete", vec![]),
+        )
+        .unwrap();
+        let next = launch(&f);
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "active");
+        assert_eq!(
+            v.spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == next.attempt.task_id)
+                .unwrap()
+                .phase,
+            "plan"
+        );
+        finish_launch(
+            &f,
+            &next,
+            result(
+                "continue",
+                vec![
+                    task("implement", "role1", "write", &[], &[]),
+                    task("verify", "role2", "read", &[], &["implement"]),
+                ],
+            ),
+        );
+        let work = launch(&f);
+        finish_launch(&f, &work, result("complete", vec![]));
+        let verify = launch(&f);
+        finish_launch(&f, &verify, result("complete", vec![]));
+        let reviewer = launch(&f);
+        let mut incomplete = reviewed_result(&f, "pass", "complete", vec![]);
+        let mut directive: Value = serde_json::from_str(
+            incomplete
+                .text
+                .split_once("<lumo-team>")
+                .unwrap()
+                .1
+                .split_once("</lumo-team>")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        directive["review"]["checks"].as_array_mut().unwrap().pop();
+        incomplete.text = format!("<lumo-team>{directive}</lumo-team>");
+        finish(&f.store, "team", &reviewer.attempt.run_id, incomplete).unwrap();
+        assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "active");
+        let repair = launch(&f);
+        let complete = reviewed_result(&f, "pass", "complete", vec![]);
+        finish(&f.store, "team", &repair.attempt.run_id, complete).unwrap();
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "complete");
+        assert_eq!(v.last_review.unwrap().checks.len(), 2);
+    }
+    #[test]
+    fn named_reply_cannot_delegate_other_roles_even_with_unsolicited_control_block() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.directed = true;
+        s.team.tasks = vec![task("answer", "role1", "read", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let direct = launch(&f);
+        finish_launch(
+            &f,
+            &direct,
+            result(
+                "continue",
+                vec![task("uninvited", "role2", "read", &[], &[])],
+            ),
+        );
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "complete");
+        assert_eq!(v.spec.team.tasks.len(), 1);
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+    }
+    #[test]
+    fn mentioned_guidance_dispatches_directly_to_named_member_after_active_work() {
+        for structured in [true, false] {
+            let f = Fixture::new();
+            let mut s = spec();
+            s.team.tasks = vec![
+                task("active", "role2", "read", &[], &[]),
+                task("old", "role0", "read", &[], &["active"]),
+            ];
+            submit(&f.store, s).unwrap();
+            let active = launch(&f);
+            let mut user = json!({"id":"addressed-guide","role":"user","blocks":[{"type":"text","text":"@成员1 请直接总结结果"}]});
+            if structured {
+                user["mentionIds"] = json!(["role1"]);
+            }
+            control(
+                &f.store,
+                "addressed-command",
+                "team",
+                "session",
+                "guide",
+                Some(user),
+            )
+            .unwrap();
+            assert!(dispatch(&f.store, "team").unwrap().is_none());
+            finish_launch(
+                &f,
+                &active,
+                result(
+                    "complete",
+                    vec![task("obsolete", "role0", "read", &[], &[])],
+                ),
+            );
+            let next = launch(&f);
+            let workflow = get(&f.store, "team").unwrap();
+            let task = workflow
+                .spec
+                .team
+                .tasks
+                .iter()
+                .find(|task| task.id == next.attempt.task_id)
+                .unwrap();
+            assert_eq!(task.role_id, "role1");
+            assert_eq!(task.phase, "work");
+            assert!(workflow.spec.team.directed);
+            assert!(!workflow
+                .spec
+                .team
+                .tasks
+                .iter()
+                .any(|task| task.id == "obsolete"));
+            assert!(!workflow
+                .spec
+                .team
+                .tasks
+                .iter()
+                .any(|task| task.phase == "plan" && task.status == "pending"));
+            finish_launch(&f, &next, result("complete", vec![]));
+            assert!(dispatch(&f.store, "team").unwrap().is_none());
+            assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "complete");
+        }
+    }
+    #[test]
+    fn mentions_use_identity_first_and_do_not_match_name_prefixes() {
+        let members = spec().members;
+        assert!(addressed_members(&members, &json!({}), "@成员10 请处理").is_empty());
+        assert_eq!(
+            addressed_members(&members, &json!({}), "请协助，@成员1：总结"),
+            vec!["role1"]
+        );
+        assert_eq!(
+            addressed_members(&members, &json!({"mentionIds":["role2"]}), "@成员1 请处理"),
+            vec!["role2"]
+        );
+    }
+    #[test]
+    fn guidance_supersedes_pending_and_discards_old_directives_without_losing_results() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("a", "role1", "write", &[], &[]),
+            task("b", "role2", "write", &[], &[]),
+        ];
+        submit(&f.store, s).unwrap();
+        let a = launch(&f);
+        let user = json!({"id":"guide","role":"user","blocks":[{"type":"text","text":"new user guidance"}]});
+        control(
+            &f.store,
+            "guide-command",
+            "team",
+            "session",
+            "guide",
+            Some(user.clone()),
+        )
+        .unwrap();
+        assert!(control(
+            &f.store,
+            "guide-command",
+            "team",
+            "session",
+            "guide",
+            Some(user.clone())
+        )
+        .unwrap()
+        .1
+        .is_empty());
+        finish_launch(
+            &f,
+            &a,
+            result(
+                "complete",
+                vec![task("obsolete", "role2", "read", &[], &[])],
+            ),
+        );
+        let next = launch(&f);
+        let value = get(&f.store, "team").unwrap();
+        assert!(!value.spec.team.tasks.iter().any(|t| t.id == "obsolete"));
+        assert_eq!(
+            value
+                .spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == "b")
+                .unwrap()
+                .status,
+            "superseded"
+        );
+        assert!(next.request.prompt.contains("new user guidance"));
+        assert!(next.request.prompt.contains("实际交付和验证"));
+        assert!(control(&f.store, "wrong-session", "team", "another", "pause", None).is_err());
+        assert!(control(&f.store, "guide-command", "team", "session", "pause", None).is_err());
+    }
+    #[test]
+    fn invalid_directive_graphs_cannot_replace_successful_work_and_stop_after_three() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        for _ in 0..3 {
+            let l = launch(&f);
+            let a = task("a", "role1", "read", &[], &["b"]);
+            let b = task("b", "role2", "read", &[], &["a"]);
+            finish_launch(&f, &l, result("continue", vec![a, b]));
+        }
+        let value = get(&f.store, "team").unwrap();
+        assert_eq!(value.spec.team.status, "waiting");
+        assert_eq!(value.spec.team.tasks.len(), 3);
+        assert!(value
+            .spec
+            .team
+            .tasks
+            .iter()
+            .all(|t| t.status == "completed"));
+    }
+    #[test]
+    fn restart_never_relaunches_unclaimed_intents_and_completed_receipts_are_reconciled() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let first = launch(&f);
+        recover(&f.store).unwrap();
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "paused");
+        assert!(v.active.is_empty());
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+        let second = launch(&f);
+        assert_ne!(first.attempt.run_id, second.attempt.run_id);
+        f.store
+            .claim(&second.attempt.run_id, "session", "agent.run", &json!({}))
+            .unwrap();
+        f.store
+            .transition(&second.attempt.run_id, "running", &Value::Null)
+            .unwrap();
+        f.store
+            .transition(&second.attempt.run_id, "succeeded", &Value::Null)
+            .unwrap();
+        recover(&f.store).unwrap();
+        assert_eq!(
+            get(&f.store, "team").unwrap().spec.team.tasks[0].status,
+            "completed"
+        );
+        let head = f.store.head().unwrap();
+        recover(&f.store).unwrap();
+        assert_eq!(f.store.head().unwrap(), head);
+    }
+    #[test]
+    fn native_loop_clock_and_goal_completion_belong_to_host() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.execution=Some(serde_json::from_value(json!({"id":"execution","kind":"loop","objective":"loop check","status":"active","createdAt":1,"elapsedMs":0,"iterations":0,"intervalMs":10000})).unwrap());
+        submit(&f.store, s).unwrap();
+        let l = launch(&f);
+        finish_launch(
+            &f,
+            &l,
+            result("continue", vec![task("check", "role1", "read", &[], &[])]),
+        );
+        let work = launch(&f);
+        finish_launch(&f, &work, result("complete", vec![]));
+        let review = launch(&f);
+        finish_launch(&f, &review, result("complete", vec![]));
+        let v = get(&f.store, "team").unwrap();
+        assert!(v.spec.execution.unwrap().next_run.unwrap() > now());
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        let f = Fixture::new();
+        let mut s = spec();
+        s.execution=Some(serde_json::from_value(json!({"id":"execution","kind":"goal","objective":"finish","status":"active","createdAt":1,"elapsedMs":0,"iterations":0})).unwrap());
+        submit(&f.store, s).unwrap();
+        let l = launch(&f);
+        finish_launch(
+            &f,
+            &l,
+            result("continue", vec![task("check", "role1", "read", &[], &[])]),
+        );
+        let work = launch(&f);
+        finish_launch(&f, &work, result("complete", vec![]));
+        let review = launch(&f);
+        finish_launch(&f, &review, result("complete", vec![]));
+        assert!(get(&f.store, "team").unwrap().view()["execution"].is_null());
+    }
+    #[test]
+    fn explicit_clear_cannot_be_undone_by_late_completion_or_old_start() {
+        let f = Fixture::new();
+        let s = spec();
+        submit(&f.store, s.clone()).unwrap();
+        let l = launch(&f);
+        control(&f.store, "clear", "team", "session", "clear", None).unwrap();
+        finish_launch(&f, &l, result("complete", vec![]));
+        let v = submit(&f.store, s).unwrap().0;
+        assert!(v.cleared);
+        assert!(v.view()["teamRun"].is_null());
+        assert!(control(&f.store, "resume", "team", "session", "resume", None).is_err());
+    }
+    #[test]
+    fn concurrent_dispatchers_claim_each_task_once_and_keep_role_serial() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("a", "role1", "read", &[], &[]),
+            task("b", "role1", "read", &[], &[]),
+            task("c", "role2", "read", &[], &[]),
+        ];
+        submit(&f.store, s).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
+        let jobs = (0..4)
+            .map(|_| {
+                let store = f.store.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    dispatch(&store, "team").unwrap().map(|l| l.attempt.task_id)
+                })
+            })
+            .collect::<Vec<_>>();
+        barrier.wait();
+        let claimed = jobs
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .collect::<HashSet<_>>();
+        assert_eq!(claimed, HashSet::from(["a".into(), "c".into()]));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    #[test]
+    fn permission_changes_during_a_turn_do_not_reuse_its_old_native_context() {
+        let root =
+            std::env::temp_dir().join(format!("lumo-team-permission-{}", uuid::Uuid::new_v4()));
+        let store = HostStore::open(&root).unwrap();
+        schema(&store).unwrap();
+        let spec:Spec=serde_json::from_value(json!({"sessionId":"s","team":{"id":"team","coordinatorId":"lead","userMessageId":"u","status":"active","tasks":[{"id":"a","title":"a","instruction":"a","roleId":"lead","dependsOn":[],"access":"read","paths":[],"phase":"work","status":"pending"},{"id":"b","title":"b","instruction":"b","roleId":"lead","dependsOn":["a"],"access":"read","paths":[],"phase":"work","status":"pending"}]},"members":[{"id":"lead","name":"协调","identity":"test","request":{"runId":"template","sessionId":"s","cwd":"/tmp","prompt":"original","permissionMode":"auto","agent":{"id":"codex","name":"Codex","command":"codex","args":[],"protocol":"codex"}},"message":{"id":"display","role":"assistant","roleId":"lead","nativeKey":"key"}}]})).unwrap();
+        submit(&store, spec).unwrap();
+        let a = dispatch(&store, "team").unwrap().unwrap();
+        permission(&store, "s", crate::types::PermissionMode::Full).unwrap();
+        finish(
+            &store,
+            "team",
+            &a.attempt.run_id,
+            TurnResult {
+                status: "succeeded".into(),
+                thread: Some("old-permission-thread".into()),
+                goal: None,
+                text: "<lumo-team>{\"state\":\"complete\",\"tasks\":[]}</lumo-team>".into(),
+            },
+        )
+        .unwrap();
+        let b = dispatch(&store, "team").unwrap().unwrap();
+        assert!(b.request.resume_id.is_none());
+        assert!(matches!(
+            b.request.permission_mode,
+            crate::types::PermissionMode::Full
+        ));
+        assert!(b.request.prompt.contains("实际") || b.request.prompt.contains("团队已交付结果"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_import_keeps_immutable_original_in_same_transaction() {
+        let root = std::env::temp_dir().join(format!("lumo-team-import-{}", uuid::Uuid::new_v4()));
+        let store = HostStore::open(&root).unwrap();
+        schema(&store).unwrap();
+        let original = json!({"id":"team","status":"paused","tasks":[{"id":"old","status":"cancelled","instruction":"original task"}]});
+        let spec:Spec=serde_json::from_value(json!({"sessionId":"s","team":{"id":"team","coordinatorId":"lead","userMessageId":"u","status":"active","tasks":[]},"legacyTeam":original,"members":[{"id":"lead","name":"协调","identity":"test","request":{"runId":"template","sessionId":"s","cwd":"/tmp","prompt":"original","agent":{"id":"codex","name":"Codex","command":"codex","args":[],"protocol":"codex"}},"message":{"id":"display","role":"assistant","roleId":"lead","nativeKey":"key"}}]})).unwrap();
+        store.connection().unwrap().execute_batch("CREATE TRIGGER fail_import BEFORE INSERT ON host_events WHEN NEW.kind='team.state' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(submit(&store, spec.clone()).is_err());
+        let db = store.connection().unwrap();
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM host_team_imports", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        db.execute_batch("DROP TRIGGER fail_import").unwrap();
+        drop(db);
+        submit(&store, spec.clone()).unwrap();
+        assert!(submit(&store, spec).unwrap().1.is_empty());
+        let raw: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT document FROM host_team_imports WHERE id='team' AND migration_version=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

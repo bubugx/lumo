@@ -1,0 +1,1151 @@
+.lumo-document-editor {
+  --lde-line: var(--border, #e4e5e7);
+  --lde-surface: var(--surface, #fff);
+  --lde-soft: var(--soft, #f6f7f8);
+  --lde-muted: var(--muted, #73777e);
+  position: relative;
+  color: var(--text, #30343b);
+  background: var(--lde-surface);
+  font:
+    14px/1.6 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+  min-width: 0;
+}
+.lumo-document-editor * {
+  box-sizing: border-box;
+}
+.lumo-document-editor button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.lumo-document-editor button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lumo-document-editor button:focus-visible {
+  outline: 2px solid var(--accent, #536b5c);
+  outline-offset: 2px;
+}
+/* Own text-field rendering before focus, including WebKit's first paint. */
+.lumo-document-editor :is(.lumo-input, .lumo-textarea) {
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none !important;
+  box-shadow: none;
+}
+.lumo-document-editor svg {
+  flex: none;
+}
+/* Reading mode must remain selectable even under the client's native chrome rules. */
+.lumo-document-editor .lde-prose,
+.lumo-document-editor .lde-prose * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.lde-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 9px 12px;
+  border-block: 1px solid var(--lde-line);
+  background: var(--lde-surface);
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  box-shadow: 0 3px 8px #00000003;
+}
+.lde-toolbar i {
+  height: 18px;
+  width: 1px;
+  background: var(--lde-line);
+  margin: 0 5px;
+}
+.lumo-document-editor .lde-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0 !important;
+  min-height: 30px !important;
+  border: 0 !important;
+  border-radius: 5px !important;
+  background: transparent;
+  color: var(--text);
+}
+.lumo-document-editor .lde-tool:hover,
+.lde-tool[aria-pressed="true"] {
+  background: var(--lde-soft) !important;
+}
+.lde-tool[aria-pressed="true"] {
+  color: var(--accent) !important;
+  box-shadow: inset 0 0 0 1px var(--lde-line);
+}
+.lde-toolbar [role="combobox"] {
+  min-height: 30px !important;
+  height: 30px;
+  padding: 3px 7px !important;
+  font-size: 12px;
+  min-width: 0;
+  width: auto;
+  max-width: 116px;
+  border: 0 !important;
+  background: transparent !important;
+}
+.lde-toolbar .lde-insert,
+.lde-toolbar .lde-ai-button {
+  padding: 4px 8px !important;
+  min-height: 30px !important;
+  height: 30px;
+  border: 0 !important;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--lde-soft) !important;
+  border-radius: 5px;
+}
+.lde-ai-button {
+  color: var(--accent) !important;
+}
+.lde-canvas {
+  padding: 22px var(--lde-right-inset, 20px) 64px var(--lde-content-inset, 40px);
+  min-height: 370px;
+}
+.lumo-document-editor .lde-prose,
+.lumo-document-editor .lde-prose:focus,
+.lumo-document-editor .lde-prose:focus-visible {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+.lde-prose {
+  line-height: 1.85;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  min-height: 270px;
+  caret-color: var(--text);
+}
+.lde-prose p {
+  margin: 0.4em 0 0.85em;
+}
+.lde-prose h1 {
+  font-size: 2em;
+}
+.lde-prose h2 {
+  font-size: 1.55em;
+}
+.lde-prose h3 {
+  font-size: 1.25em;
+}
+.lde-prose h4 {
+  font-size: 1.1em;
+}
+.lde-prose h1,
+.lde-prose h2,
+.lde-prose h3,
+.lde-prose h4 {
+  line-height: 1.4;
+  margin: 1.2em 0 0.5em;
+  font-weight: 650;
+}
+.lde-prose > :first-child {
+  margin-top: 0;
+}
+.lde-prose blockquote {
+  margin: 20px 0;
+  padding: 4px 18px;
+  border-left: 3px solid var(--accent, #647c6b);
+  color: var(--lde-muted);
+}
+.lde-prose ul,
+.lde-prose ol {
+  padding-left: 24px;
+}
+.lde-prose pre {
+  padding: 16px;
+  background: var(--lde-soft);
+  border-radius: 8px;
+  overflow: auto;
+  white-space: pre;
+  font:
+    13px/1.7 ui-monospace,
+    monospace;
+}
+.lde-prose code {
+  background: var(--lde-soft);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 0.88em;
+}
+.lde-prose pre code {
+  padding: 0;
+}
+.lde-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.lde-prose hr {
+  border: 0;
+  border-top: 1px solid var(--lde-line);
+  margin: 24px 0;
+}
+.lde-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.lde-prose mark {
+  padding: 2px 0;
+  color: #343226;
+}
+.lde-prose p.is-editor-empty:first-child:before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--lde-muted);
+  pointer-events: none;
+}
+.lde-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: fixed;
+  margin: 18px 0;
+}
+.lde-prose th,
+.lde-prose td {
+  border: 1px solid var(--lde-line);
+  min-width: 60px;
+  padding: 8px 12px;
+  vertical-align: top;
+  position: relative;
+}
+.lde-prose th {
+  background: var(--lde-soft);
+  font-weight: 600;
+}
+.lde-prose td p,
+.lde-prose th p {
+  margin: 0;
+}
+.lde-prose .selectedCell:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+.lde-table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--lde-soft);
+  border-bottom: 1px solid var(--lde-line);
+  font-size: 12px;
+}
+.lde-table-tools button {
+  border: 1px solid var(--lde-line) !important;
+  padding: 3px 7px !important;
+  min-height: 26px !important;
+  font-size: 12px;
+}
+.lde-prose ul[data-type="taskList"] {
+  list-style: none;
+  padding: 0;
+}
+.lde-prose li[data-type="taskItem"] {
+  display: flex;
+  gap: 9px;
+}
+.lde-prose li[data-type="taskItem"] > label {
+  flex: none;
+  padding-top: 6px;
+}
+.lde-prose li[data-type="taskItem"] > div {
+  flex: 1;
+  min-width: 0;
+}
+.lde-prose li[data-type="taskItem"] p {
+  margin-top: 0;
+}
+.lde-prose input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+}
+.lde-callout {
+  padding: 14px 18px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--lde-surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--lde-line));
+  border-radius: 8px;
+  margin: 16px 0;
+}
+.lde-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  margin: 18px 0;
+}
+.lde-columns > [data-column] {
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px dashed var(--lde-line);
+  border-radius: 6px;
+}
+.is-reading .lde-columns > [data-column] {
+  border-color: transparent;
+}
+.lde-toggle {
+  border: 1px solid var(--lde-line);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 16px 0;
+}
+.lde-toggle summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.lde-toggle > div {
+  padding-top: 8px;
+}
+.lde-media {
+  margin: 22px 0;
+  text-align: center;
+}
+.lde-media img,
+.lde-media video {
+  display: block;
+  max-width: 100%;
+  max-height: 560px;
+  height: auto;
+  object-fit: contain;
+  margin: auto;
+  border-radius: 8px;
+  background: var(--lde-soft);
+}
+.lde-media figcaption {
+  color: var(--lde-muted);
+  font-size: 12px;
+  margin-top: 8px;
+}
+.lde-role {
+  display: inline-block;
+  border-radius: 5px;
+  padding: 0 5px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--lde-surface));
+  color: var(--accent);
+  font-size: 0.92em;
+}
+.lde-block-handle {
+  position: absolute;
+  left: var(--lde-rail-left, 0px);
+  display: flex;
+  align-items: center;
+  z-index: 6;
+  gap: 0;
+}
+.lde-block-handle > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0 !important;
+  background: var(--lde-surface) !important;
+  width: 24px !important;
+  height: 27px !important;
+  min-height: 27px !important;
+  padding: 0 !important;
+  border-radius: 4px !important;
+  color: var(--lde-muted);
+}
+.lde-block-handle > button:hover {
+  background: var(--lde-soft) !important;
+}
+.lde-block-handle > button {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.lde-drag-preview {
+  position: fixed;
+  z-index: 2147483646;
+  pointer-events: none;
+  max-height: 240px;
+  overflow: hidden;
+  padding: 8px 12px;
+  border: 1px solid var(--lde-line);
+  border-radius: 8px;
+  opacity: 0.92;
+}
+.lde-drag-preview .lde-prose {
+  padding: 0;
+  min-height: 0;
+}
+.lde-drag-preview .lde-prose > * {
+  margin-block: 0;
+}
+.lde-block-drop-line {
+  position: fixed;
+  height: 2px;
+  background: var(--accent, #536b5c);
+  z-index: 2147483645;
+  pointer-events: none;
+}
+.lde-block-menu,
+.lde-command-menu {
+  box-shadow: 0 12px 35px #00000018;
+  border: 1px solid var(--lde-line);
+  border-radius: 10px;
+  background: var(--lde-surface);
+  padding: 6px;
+  z-index: 20;
+}
+.lde-block-menu {
+  position: absolute;
+  top: 32px;
+  left: 8px;
+  width: 142px;
+  display: grid;
+  gap: 3px;
+}
+.lde-block-menu button,
+.lde-command-menu [role="option"] {
+  justify-content: flex-start !important;
+  text-align: left !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px !important;
+  min-height: 32px !important;
+}
+.lde-block-menu button:hover,
+.lde-command-menu [role="option"]:hover,
+.lde-command-menu [aria-selected="true"] {
+  background: var(--lde-soft) !important;
+}
+.lde-command-menu {
+  position: absolute;
+  top: 100px;
+  left: 36px;
+  width: min(310px, calc(100% - 50px));
+  max-height: 420px;
+  display: flex;
+  flex-direction: column;
+}
+.lde-command-menu header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 2px 8px;
+  border-bottom: 1px solid var(--lde-line);
+}
+.lde-command-menu input {
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  padding: 7px !important;
+}
+.lde-command-menu [role="listbox"] {
+  overflow: auto;
+  padding-top: 5px;
+}
+.lde-command-menu [role="option"] {
+  width: 100%;
+}
+.lde-command-menu p {
+  padding: 10px;
+  color: var(--lde-muted);
+}
+.lde-selection-tools {
+  position: absolute;
+  margin: 0;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 5px 9px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: var(--lde-surface);
+  border: 1px solid var(--lde-line);
+  border-radius: 9px;
+  box-shadow: 0 6px 22px #00000015;
+  z-index: 7;
+  font-size: 12px;
+}
+.lde-selection-tools > span {
+  color: var(--lde-muted);
+  padding-inline: 5px;
+}
+.lde-selection-tools button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 4px 7px !important;
+  min-height: 28px !important;
+  font-size: 12px;
+}
+.lde-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  background: #0004;
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.lde-sheet {
+  background: var(--lde-surface);
+  color: var(--text);
+  border-radius: 14px;
+  border: 1px solid var(--lde-line);
+  box-shadow: 0 22px 80px #0002;
+  width: min(580px, 100%);
+  max-height: calc(100dvh - 36px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lde-sheet > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--lde-line);
+  flex: none;
+}
+.lde-sheet > form {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 20px;
+  min-height: 0;
+}
+.lde-sheet label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.lde-sheet input,
+.lde-sheet textarea {
+  color: var(--text) !important;
+  background: var(--lde-surface) !important;
+  border: 1px solid var(--lde-line) !important;
+  border-radius: 7px;
+  padding: 9px 11px !important;
+  width: 100%;
+  font: 14px/1.6 inherit;
+}
+.lde-sheet textarea {
+  min-height: 105px !important;
+}
+.lde-sheet p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--lde-muted);
+}
+.lde-sheet footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  position: sticky;
+  bottom: -20px;
+  background: var(--lde-surface);
+  padding: 14px 0 0;
+  margin-top: 3px;
+  border-top: 1px solid var(--lde-line);
+}
+.lde-sheet footer button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 6px 10px !important;
+  border: 1px solid var(--lde-line) !important;
+  background: var(--lde-surface) !important;
+  color: var(--text) !important;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.lde-sheet footer .primary {
+  background: var(--accent) !important;
+  color: var(--on-accent, #fff) !important;
+  border-color: var(--accent) !important;
+}
+.lde-ai-selectors {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  min-width: 0;
+}
+.lde-ai-selectors [role="combobox"] {
+  max-width: 100%;
+  min-width: 0;
+}
+.lde-ai-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lde-ai-presets button {
+  border: 1px solid var(--lde-line) !important;
+  padding: 4px 8px !important;
+  font-size: 12px;
+  min-height: 28px !important;
+  background: var(--lde-soft) !important;
+  color: var(--text) !important;
+  border-radius: 5px;
+}
+.lde-ai-result {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 15px;
+  border: 1px solid var(--lde-line);
+  border-radius: 8px;
+  background: var(--lde-soft);
+  max-height: 260px;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.lde-spin {
+  animation: lde-spin 1s linear infinite;
+}
+@keyframes lde-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.lde-role-input {
+  position: relative;
+}
+.lde-role-input textarea {
+  width: 100%;
+}
+.lde-role-options {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px #0002;
+  border-radius: 8px;
+  z-index: 20;
+}
+.lde-role-options button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  justify-content: flex-start;
+  border: 0 !important;
+  background: transparent !important;
+}
+.lde-role-options button:hover {
+  background: var(--soft) !important;
+}
+@media (max-width: 600px) {
+  .lde-toolbar {
+    gap: 2px;
+    padding: 7px;
+  }
+  .lde-toolbar i {
+    margin: 0 2px;
+  }
+  .lde-canvas {
+    padding: 20px var(--lde-right-inset, 20px) 60px
+      var(--lde-content-inset, 40px);
+  }
+  .lde-prose {
+    font-size: 16px;
+  }
+  .lde-toolbar [role="combobox"] {
+    max-width: 90px;
+  }
+  .lde-toolbar .lde-tool {
+    width: 28px;
+  }
+  .lde-columns {
+    grid-template-columns: 1fr;
+  }
+  .lde-sheet > form {
+    padding: 15px;
+  }
+  .lde-sheet footer {
+    bottom: -15px;
+  }
+  .lde-backdrop {
+    padding: 10px;
+  }
+  .lde-sheet {
+    max-height: calc(100dvh - 20px);
+  }
+  .lde-ai-selectors {
+    grid-template-columns: 1fr;
+  }
+  .lde-selection-tools > span {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lde-spin {
+    animation: none;
+  }
+  .lumo-document-editor * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+
+/* Dialog actions remain visible; only the content area scrolls. */
+.lde-sheet > form {
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+}
+.lde-sheet-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  overscroll-behavior: contain;
+}
+.lde-sheet footer {
+  position: static;
+  flex: none;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 14px 20px;
+  border-top: 1px solid var(--lde-line);
+}
+.lde-media button {
+  border: 1px solid var(--lde-line);
+  border-radius: 7px;
+  background: var(--lde-soft);
+  padding: 9px 12px;
+}
+@media (max-width: 600px) {
+  .lde-sheet > form {
+    padding: 0;
+  }
+  .lde-sheet-body {
+    padding: 15px;
+  }
+  .lde-sheet footer {
+    padding: 12px 15px;
+  }
+}
+
+.lde-role-prose {
+  min-height: 78px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border, #e4e5e7);
+  border-radius: 9px;
+  padding: 11px 12px;
+  background: var(--surface, #fff);
+  font: 13px/1.8 inherit;
+  outline: none;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.lde-role-prose p {
+  margin: 0;
+}
+.lde-role-prose p:only-child:empty:before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+}
+.lde-role-options [aria-selected="true"] {
+  background: var(--soft) !important;
+}
+
+/* Selection tools and AI stay beside their target without a modal scrim. */
+.lde-ai-popover {
+  position: absolute;
+  z-index: 30;
+  width: 460px;
+  border-radius: 10px;
+  outline: none;
+  box-shadow: 0 8px 32px #0002;
+}
+.lde-ai-popover > header {
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.lde-ai-popover > form {
+  padding: 12px;
+  gap: 10px;
+  overscroll-behavior: contain;
+}
+.lde-ai-popover textarea {
+  min-height: 72px !important;
+  max-height: 150px;
+  resize: vertical;
+}
+.lde-ai-popover footer {
+  flex-wrap: wrap;
+  bottom: -12px;
+  padding: 10px 0 0;
+}
+.lde-ai-popover footer button {
+  font-size: 12px;
+  min-height: 30px;
+}
+.lde-ai-popover .lde-ai-presets {
+  gap: 5px;
+}
+.lde-ai-popover .lde-ai-presets button {
+  font-size: 11px;
+  padding: 4px 7px !important;
+}
+.lde-ai-popover .lde-ai-result {
+  max-height: 190px;
+  overflow: auto;
+}
+
+.lde-main {
+  min-width: 0;
+}
+.has-ai-chat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  align-items: start;
+}
+.lde-ai-chat {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  height: min(760px, calc(100dvh - 150px));
+  max-height: calc(100dvh - 24px);
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+  box-shadow: none;
+  align-self: start;
+}
+.lde-ai-chat > header {
+  padding: 14px;
+}
+.lde-ai-chat > header strong {
+  font-size: 14px;
+}
+.lde-ai-chat > header p {
+  font-size: 11px;
+  margin-top: 4px;
+}
+.lde-ai-chat > form {
+  padding: 12px;
+  gap: 10px;
+  flex: 1;
+  overflow: hidden;
+}
+.lde-ai-chat .lde-ai-selectors {
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.lde-ai-chat [role="combobox"] {
+  font-size: 11px;
+  min-height: 30px;
+  padding: 4px 7px;
+}
+.lde-ai-messages {
+  flex: 1;
+  overflow: auto;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overscroll-behavior: contain;
+  padding: 6px 2px;
+}
+.lde-ai-welcome {
+  margin: auto;
+  text-align: center;
+  padding: 24px 12px;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  color: var(--lde-muted);
+}
+.lde-ai-message {
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lde-ai-message > small {
+  display: block;
+  font-size: 10px;
+  color: var(--lde-muted);
+  margin-bottom: 4px;
+}
+.lde-ai-message.user > div {
+  padding: 10px 12px;
+  background: var(--lde-soft);
+  border-radius: 8px;
+}
+.lde-ai-chat textarea {
+  min-height: 72px !important;
+  max-height: 140px;
+  resize: vertical;
+}
+.lde-ai-chat label {
+  flex: none;
+  font-size: 12px;
+}
+.lde-ai-chat footer {
+  position: static;
+  flex-wrap: wrap;
+  flex: none;
+  padding: 10px 0 0;
+}
+.lde-ai-chat footer button {
+  font-size: 11px;
+  padding: 5px 8px !important;
+}
+.lde-ai-error {
+  color: var(--red, #b34040) !important;
+}
+@media (max-width: 850px) {
+  .has-ai-chat {
+    display: block;
+  }
+  .lde-ai-chat {
+    position: fixed;
+    z-index: 40;
+    inset: 8px 8px 8px auto;
+    width: min(360px, calc(100vw - 16px));
+    height: auto;
+    max-height: none;
+    border: 1px solid var(--lde-line);
+    border-radius: 10px;
+    box-shadow: 0 8px 32px #0002;
+  }
+}
+
+.lde-ai-markdown .tiptap {
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.8;
+  min-height: 0;
+}
+.lde-ai-markdown .tiptap p {
+  margin: 0 0 10px;
+}
+.lde-ai-markdown .tiptap h1,
+.lde-ai-markdown .tiptap h2,
+.lde-ai-markdown .tiptap h3 {
+  font-size: 15px;
+  line-height: 1.5;
+  margin: 10px 0;
+}
+.lde-ai-markdown .tiptap ul,
+.lde-ai-markdown .tiptap ol {
+  padding-left: 22px;
+}
+.lde-ai-markdown .tiptap pre {
+  white-space: pre-wrap;
+}
+.lde-ai-markdown .tiptap > :first-child {
+  margin-top: 0;
+}
+.lde-ai-markdown .tiptap > :last-child {
+  margin-bottom: 0;
+}
+
+/* The document workspace owns the dock; footers/comments remain in its left column. */
+.lde-assistant-open {
+  position: relative;
+  box-sizing: border-box;
+  padding-right: 360px !important;
+  overflow: hidden;
+}
+.lumo-document-editor.has-ai-chat {
+  display: block;
+}
+.lde-ai-dock.lumo-document-editor {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 360px;
+  min-height: 0;
+  border: 0;
+  border-left: 1px solid var(--lde-line);
+  border-radius: 0;
+  z-index: 25;
+  background: var(--lde-surface);
+}
+.lde-ai-dock .lde-ai-chat {
+  position: static;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.lde-ai-dock .lde-ai-chat > header {
+  box-sizing: border-box;
+  height: var(--lde-assistant-header-height, 58px);
+  min-height: 58px;
+  flex: none;
+  padding: 10px 14px;
+}
+.lde-ai-dock .lde-ai-chat > form {
+  padding: 14px;
+}
+.lde-ai-composer {
+  position: relative;
+  flex: none;
+  border: 1px solid var(--lde-line);
+  border-radius: 10px;
+  background: var(--lde-surface);
+}
+.lde-ai-composer label {
+  display: block;
+}
+.lde-ai-chat .lde-ai-composer textarea {
+  display: block;
+  width: 100%;
+  border: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+  min-height: 108px !important;
+  max-height: 200px;
+  padding: 11px 12px 44px !important;
+  resize: none;
+  border-radius: 10px;
+}
+.lumo-document-editor .lde-ai-send {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 !important;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+}
+.lde-ai-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.lde-ai-reply-actions button {
+  font-size: 11px;
+  padding: 4px 8px !important;
+  min-height: 28px;
+  border: 1px solid var(--lde-line) !important;
+  background: var(--lde-surface) !important;
+  border-radius: 5px;
+}
+.lde-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.lde-block-handle > button {
+  height: 32px !important;
+  min-height: 32px !important;
+}
+.detail.lde-assistant-open .detail-layout {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.detail.lde-assistant-open .document-scroll {
+  overflow: visible;
+  flex: none;
+}
+.detail.lde-assistant-open .discussion-resizer {
+  display: none;
+}
+.detail.lde-assistant-open .discussion-panel {
+  flex: none;
+  min-height: 360px;
+  border-top: 1px solid var(--lde-line);
+}
+.detail.lde-assistant-open .discussion-scroll {
+  max-height: 360px;
+}
+.main.lde-assistant-open > .top {
+  flex: none;
+}
+.main.lde-assistant-open > .content {
+  overflow: auto;
+  min-height: 0;
+}
+.lde-assistant-open[data-assistant-compact="true"] {
+  padding-right: 0 !important;
+}
+.lde-assistant-open[data-assistant-compact="true"] > .lde-ai-dock {
+  width: min(360px, 100%);
+  box-shadow: -8px 0 30px #0002;
+}
+
+.lde-ai-popover .lde-quick-content {
+  min-height: 156px !important;
+  max-height: 300px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.7;
+  border: 1px solid var(--lde-line) !important;
+  border-radius: 8px !important;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none !important;
+  box-shadow: none;
+}
+.lde-ai-popover .lde-quick-content:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.lde-selection-tools {
+  z-index: 24;
+}
+/* Match host controls from the first focused frame, including WebKit. */
+.lde-role-options button {justify-content:flex-start !important;text-align:left !important;}
+.lde-role-prose:focus,.lde-role-prose:focus-visible {outline:none !important;box-shadow:none;}
+.lde-ai-popover {box-shadow:none !important;}
+.lde-ai-popover footer {justify-content:flex-end !important;gap:8px;}
+.lde-ai-popover footer button {flex:0 1 auto !important;margin-left:0 !important;}
+.lde-ai-stream-status {display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:6px 16px;font-size:11px;color:var(--lde-muted);}
+.lde-ai-stream-status button {min-height:30px;padding:5px 9px;border:1px solid var(--lde-line);border-radius:7px;background:var(--lde-surface);}

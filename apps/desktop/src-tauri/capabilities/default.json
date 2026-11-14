@@ -1,0 +1,33 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Lumo workspace and companion windows",
+  "windows": [
+    "main",
+    "pet"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:webview:allow-create-webview-window",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://lumo.org.cn/connect?platform=*"
+        },
+        {
+          "url": "https://www.lumo.org.cn/connect?platform=*"
+        },
+        {
+          "url": "http://127.0.0.1:4545/connect?platform=*"
+        }
+      ]
+    }
+  ]
+}

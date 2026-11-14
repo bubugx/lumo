@@ -1,0 +1,1730 @@
+//! Ordinary queued turns run independently of WebView callbacks. A committed
+//! launch intent is reconciled after restart, never blindly launched twice.
+use crate::{
+    host_execution::{self, TurnResult},
+    host_queue::{database, entry_query, event, now, valid, QueueEntry},
+    host_store::{fingerprint, HostStore, StoredEvent},
+    types::RunRequest,
+};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::{Mutex, Notify};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedTurn {
+    pub request: RunRequest,
+    pub assistant: Value,
+    /// Prompt containing only this user's command, used after native resume.
+    pub resume_prompt: String,
+    #[serde(default)]
+    pub context_runs: Vec<String>,
+    #[serde(default)]
+    pub predecessor: Option<String>,
+    #[serde(default)]
+    pub allow_failure: bool,
+    /// Imported renderer-owned queues never run without explicit confirmation.
+    #[serde(default)]
+    pub require_confirmation: bool,
+    #[serde(default)]
+    pub replay: bool,
+}
+impl PreparedTurn {
+    pub(crate) fn validate(&self, session: &str) -> Result<(), String> {
+        crate::engine::validate_request(&self.request)?;
+        valid(&self.request.run_id, "运行标识")?;
+        let id = self.assistant["id"]
+            .as_str()
+            .ok_or("队列缺少助手消息标识")?;
+        valid(id, "助手消息标识")?;
+        if self.request.session_id != session
+            || self.request.goal.is_some()
+            || self.assistant["role"] != "assistant"
+            || self.assistant["runId"] != self.request.run_id
+            || self.assistant["nativeKey"].as_str().is_none()
+            || self.predecessor.as_deref() == Some(&self.request.run_id)
+            || serde_json::to_vec(self).map_err(database)?.len() > 4 * 1024 * 1024
+        {
+            return Err("队列执行配置无效".into());
+        }
+        if let Some(reference) = &self.request.logical_turn {
+            if reference.assistant_message_id != id
+                || self.assistant["nativeKey"] != reference.native_key
+                || !["queue", "single"].contains(&reference.kind.as_str())
+            {
+                return Err("队列的会话消息边界与执行配置不一致".into());
+            }
+        }
+        if let Some(id) = &self.predecessor {
+            valid(id, "前序运行标识")?;
+        }
+        Ok(())
+    }
+    fn identity(&self) -> String {
+        let r = &self.request;
+        fingerprint(
+            &json!({"agent":r.agent,"profile":r.profile,"cwd":r.cwd,"permission":r.permission_mode,"model":r.native_model,"effort":r.reasoning_effort,"mcp":r.mcp_servers,"knowledge":r.knowledge_paths,"instructions":r.instructions,"nativeKey":self.assistant["nativeKey"]}),
+        )
+    }
+}
+#[derive(Clone)]
+struct Job {
+    entry: QueueEntry,
+    spec: PreparedTurn,
+    run: Option<String>,
+    baseline: Option<Value>,
+}
+fn job(tx: &Transaction<'_>, id: &str) -> Result<Job, String> {
+    let entry = entry_query(tx, id)?.ok_or("队列消息不存在")?;
+    let (raw, run, baseline): (String, Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT document,run_id,baseline FROM host_queue_jobs WHERE message_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(database)?;
+    Ok(Job {
+        entry,
+        spec: serde_json::from_str(&raw).map_err(database)?,
+        run,
+        baseline: baseline
+            .map(|v| serde_json::from_str(&v).map_err(database))
+            .transpose()?,
+    })
+}
+fn receipt(
+    tx: &Transaction<'_>,
+    session: &str,
+    kind: &str,
+    data: Value,
+) -> Result<Vec<StoredEvent>, String> {
+    let id = format!("queue:{}", uuid::Uuid::new_v4());
+    let time = now();
+    tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,result,created_at,updated_at) VALUES(?1,?2,?3,?4,'succeeded',?5,?6,?6)",params![id,session,kind,fingerprint(&data),data.to_string(),time as i64]).map_err(database)?;
+    Ok(vec![event(tx, &id, session, kind, data, time)?])
+}
+fn paused(tx: &Transaction<'_>, session: &str) -> Result<bool, String> {
+    tx.query_row(
+        "SELECT paused FROM host_queue_sessions WHERE session_id=?1",
+        [session],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|v| v.unwrap_or(false))
+    .map_err(database)
+}
+fn pause(tx: &Transaction<'_>, session: &str, reason: &str) -> Result<(), String> {
+    tx.execute("INSERT INTO host_queue_sessions(session_id,paused,reason) VALUES(?1,1,?2) ON CONFLICT(session_id) DO UPDATE SET paused=1,reason=excluded.reason",params![session,reason]).map_err(database)?;
+    Ok(())
+}
+/// Read only after the CLI receipt is terminal. It is written with the done
+/// event, so a completed result cannot race an unpublished last text delta.
+fn result(store: &HostStore, run: &str) -> Result<Option<TurnResult>, String> {
+    store.execution_result(run)
+}
+enum Step {
+    Idle,
+    Wait,
+    Paused(Vec<StoredEvent>),
+    Launch(Job, Vec<StoredEvent>),
+}
+fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    if paused(&tx, session)? {
+        let own_active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND j.state='running')",[session],|r|r.get(0)).map_err(database)?;
+        return Ok(if own_active {
+            Step::Wait
+        } else {
+            Step::Paused(vec![])
+        });
+    }
+    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND j.state='running') OR EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",[session],|r|r.get(0)).map_err(database)?;
+    if active {
+        return Ok(Step::Wait);
+    }
+    let id:Option<String>=tx.query_row("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending' ORDER BY j.priority DESC,q.position LIMIT 1",[session],|r|r.get(0)).optional().map_err(database)?;
+    let Some(id) = id else { return Ok(Step::Idle) };
+    let lease: i64 = tx
+        .query_row(
+            "SELECT lease_until FROM host_queue_jobs WHERE message_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .map_err(database)?;
+    if lease > now() as i64 {
+        return Ok(Step::Wait);
+    }
+    let mut next = job(&tx, &id)?;
+    let team_table: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_teams')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(database)?;
+    if team_table {
+        let owns:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND (json_array_length(document,'$.active')>0 OR (json_extract(document,'$.spec.team.status')='active' AND json_extract(document,'$.cleared')=0)))",[session],|r|r.get(0)).map_err(database)?;
+        if owns {
+            return Ok(Step::Wait);
+        }
+    }
+    // Goals/loops own their continuation; normal queued work waits behind it.
+    let execution_table:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_executions')",[],|r|r.get(0)).map_err(database)?;
+    if execution_table {
+        let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_executions WHERE session_id=?1 AND json_extract(document,'$.spec.execution.status')='active' AND COALESCE(json_extract(document,'$.cleared'),0)=0)",[session],|r|r.get(0)).map_err(database)?;
+        if active {
+            return Ok(Step::Wait);
+        }
+    }
+    // Outcomes already included in the prepared transcript must never replace
+    // a newer native thread/context. Compare unseen queue dispatches with the
+    // external predecessor's terminal event before selecting a continuation.
+    let mut latest = None;
+    let mut predecessor_sequence = 0;
+    // Ordinary work may finish after admission (for example while a queue is
+    // paused). Discover it from host receipts rather than only the stale
+    // renderer-supplied predecessor. Queue outcomes are compared below.
+    let external_runs = if next.spec.replay {
+        vec![]
+    } else {
+        let mut query = tx.prepare("SELECT c.command_id,COALESCE(MAX(e.sequence),0) FROM host_commands c JOIN host_events e ON e.command_id=c.command_id WHERE c.session_id=?1 AND c.kind='agent.run' AND c.status NOT IN ('accepted','running') AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j WHERE j.run_id=c.command_id) GROUP BY c.command_id ORDER BY MAX(e.sequence)").map_err(database)?;
+        let rows = query
+            .query_map([session], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(database)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(database)?
+            .into_iter()
+            .filter(|(id, _)| !next.spec.context_runs.contains(id))
+            .collect::<Vec<_>>()
+    };
+    if let Some(run) =
+        next.spec.predecessor.as_deref().filter(|id| {
+            !next.spec.replay && !next.spec.context_runs.iter().any(|known| known == id)
+        })
+    {
+        let predecessor = store.get(run)?;
+        if predecessor
+            .as_ref()
+            .is_some_and(|r| r.session_id != session || r.kind != "agent.run")
+        {
+            return Err("前序运行不属于当前会话任务，未继续执行".into());
+        }
+        if predecessor.is_none() {
+            if now().saturating_sub(next.entry.created_at) >= 30_000 {
+                let reason = "前序任务未登记，队列已暂停；请检查会话后点击继续";
+                pause(&tx, session, reason)?;
+                let records = receipt(&tx, session, "queue.paused", json!({"reason":reason}))?;
+                tx.commit().map_err(database)?;
+                return Ok(Step::Paused(records));
+            }
+            return Ok(Step::Wait);
+        }
+        let Some(outcome) = result(store, run)? else {
+            return Ok(Step::Wait);
+        };
+        predecessor_sequence = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0) FROM host_events WHERE command_id=?1",
+                [run],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(database)?;
+        latest = Some((false, outcome));
+    }
+    if let Some((run, sequence)) = external_runs
+        .last()
+        .filter(|(_, sequence)| *sequence > predecessor_sequence)
+    {
+        if let Some(outcome) = result(store, run)? {
+            predecessor_sequence = *sequence;
+            latest = Some((false, outcome));
+        }
+    }
+    let prior = if next.spec.replay {
+        None
+    } else {
+        let mut q=tx.prepare("SELECT j.document,j.outcome,j.run_id,j.dispatch_sequence FROM host_queue_jobs j JOIN host_queue q ON q.message_id=j.message_id WHERE q.session_id=?1 AND j.outcome IS NOT NULL AND j.dispatch_sequence>0 ORDER BY j.dispatch_sequence DESC").map_err(database)?;
+        let rows = q
+            .query_map([session], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(database)?;
+        let mut prior = None;
+        for row in rows {
+            let (raw, outcome, run, sequence) = row.map_err(database)?;
+            if sequence <= predecessor_sequence {
+                break;
+            }
+            if run
+                .as_ref()
+                .is_some_and(|id| next.spec.context_runs.contains(id))
+            {
+                continue;
+            }
+            prior = Some((raw, outcome));
+            break;
+        }
+        prior
+    };
+    if let Some((raw, outcome)) = prior {
+        let spec: PreparedTurn = serde_json::from_str(&raw).map_err(database)?;
+        latest = Some((
+            spec.identity() == next.spec.identity(),
+            serde_json::from_str::<TurnResult>(&outcome).map_err(database)?,
+        ));
+    }
+    if let Some((same_identity, outcome)) = latest {
+        if outcome.status != "succeeded" && !next.spec.allow_failure {
+            pause(&tx, session, "前序任务未成功，待执行任务已保留，请手动继续")?;
+            let records = receipt(
+                &tx,
+                session,
+                "queue.paused",
+                json!({"reason":"前序任务未成功，待执行任务已保留，请手动继续"}),
+            )?;
+            tx.commit().map_err(database)?;
+            // The durable pause event is picked up by replay even if no view exists.
+            return Ok(Step::Paused(records));
+        }
+        if same_identity && outcome.thread.is_some() {
+            next.spec.request.resume_id = outcome.thread;
+            next.spec.request.prompt = next.spec.resume_prompt.clone();
+        } else {
+            next.spec.request.resume_id = None;
+            let summaries = {
+                let mut q=tx.prepare("SELECT j.run_id,j.outcome,q.message,j.document FROM host_queue_jobs j JOIN host_queue q ON q.message_id=j.message_id WHERE q.session_id=?1 AND j.outcome IS NOT NULL ORDER BY j.dispatch_sequence").map_err(database)?;
+                let values = q
+                    .query_map([session], |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })
+                    .map_err(database)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(database)?;
+                let mut texts = vec![];
+                let mut included = HashSet::new();
+                for (run, raw, message, document) in values {
+                    if run
+                        .as_ref()
+                        .is_some_and(|id| next.spec.context_runs.contains(id))
+                    {
+                        continue;
+                    }
+                    let result: TurnResult = serde_json::from_str(&raw).map_err(database)?;
+                    let prior: PreparedTurn = serde_json::from_str(&document).map_err(database)?;
+                    let message: Value = serde_json::from_str(&message).map_err(database)?;
+                    let prompt = if prior.resume_prompt.is_empty() {
+                        message["blocks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|b| b["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    } else {
+                        prior.resume_prompt
+                    };
+                    texts.push(format!(
+                        "用户要求：\n{prompt}\n\n执行结果（{}）：\n{}",
+                        result.status, result.text
+                    ));
+                    if let Some(run) = run {
+                        included.insert(run);
+                    }
+                }
+                let mut ordinary: Vec<&str> =
+                    external_runs.iter().map(|(run, _)| run.as_str()).collect();
+                if let Some(run) = next.spec.predecessor.as_deref() {
+                    ordinary.push(run);
+                }
+                for run in ordinary {
+                    if !included.insert(run.to_owned())
+                        || next.spec.context_runs.iter().any(|known| known == run)
+                    {
+                        continue;
+                    }
+                    if let Some(outcome) = result(store, run)? {
+                        if let Some(prompt) =
+                            crate::checkpoints::context::continuation_prompt(&tx, run, session)?
+                        {
+                            texts.push(format!("前序任务实际输入（可能包含已有历史）：\n{prompt}\n\n执行结果（{}）：\n{}",outcome.status,outcome.text));
+                        } else if !outcome.text.is_empty() {
+                            texts.push(format!(
+                                "前序任务执行结果（旧任务未保存输入）：\n{}",
+                                outcome.text
+                            ));
+                        }
+                    }
+                }
+                texts.join("\n\n")
+            };
+            next.spec.request.prompt = format!(
+                "前序任务最新结果（历史背景）：\n{}\n\n当前待执行请求（以此为准）：\n{}",
+                tail(&summaries, 32000),
+                next.spec.request.prompt
+            );
+        }
+    }
+    next.entry.status = "running".into();
+    next.entry.revision += 1;
+    next.entry.updated_at = now();
+    next.run = Some(next.spec.request.run_id.clone());
+    next.spec.assistant["time"] = json!(now());
+    crate::checkpoints::turns::rebind(
+        &mut next.spec.request,
+        &next.spec.assistant,
+        Some(&next.entry.message),
+    )?;
+    if next.spec.replay {
+        next.spec.assistant["retryOf"] = json!(next.entry.message_id);
+    }
+    tx.execute(
+        "UPDATE host_queue SET status='running',revision=?2,updated_at=?3 WHERE message_id=?1",
+        params![id, next.entry.revision as i64, next.entry.updated_at as i64],
+    )
+    .map_err(database)?;
+    let records = receipt(
+        &tx,
+        session,
+        "queue.turn",
+        json!({"entry":next.entry,"message":next.spec.assistant}),
+    )?;
+    tx.execute("UPDATE host_queue_jobs SET state='running',run_id=?2,document=?3,dispatch_sequence=?4,lease_until=0,lease_owner=NULL WHERE message_id=?1",params![id,next.run,serde_json::to_string(&next.spec).map_err(database)?,records[0].sequence as i64]).map_err(database)?;
+    tx.commit().map_err(database)?;
+    Ok(Step::Launch(next, records))
+}
+fn finish(store: &HostStore, id: &str, outcome: TurnResult) -> Result<Vec<StoredEvent>, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let Some(entry) = entry_query(&tx, id)? else {
+        return Ok(vec![]);
+    };
+    if entry.status != "running" {
+        return Ok(vec![]);
+    }
+    let mut value = job(&tx, id)?;
+    value.entry.revision += 1;
+    value.entry.updated_at = now();
+    value.entry.status = match outcome.status.as_str() {
+        "succeeded" => "completed",
+        "cancelled" => "cancelled",
+        "interrupted" => "interrupted",
+        _ => "error",
+    }
+    .into();
+    tx.execute(
+        "UPDATE host_queue SET status=?2,revision=?3,updated_at=?4 WHERE message_id=?1",
+        params![
+            id,
+            value.entry.status,
+            value.entry.revision as i64,
+            value.entry.updated_at as i64
+        ],
+    )
+    .map_err(database)?;
+    tx.execute(
+        "UPDATE host_queue_jobs SET state=?2,outcome=?3 WHERE message_id=?1",
+        params![
+            id,
+            value.entry.status,
+            serde_json::to_string(&outcome).map_err(database)?
+        ],
+    )
+    .map_err(database)?;
+    let mut records = receipt(
+        &tx,
+        &value.entry.session_id,
+        "queue.finished",
+        json!({"entry":value.entry,"runId":value.run,"status":value.entry.status}),
+    )?;
+    let urgent:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[&value.entry.session_id],|r|r.get(0)).map_err(database)?;
+    if outcome.status != "succeeded" && !urgent {
+        let reason = "任务未完成，后续队列已暂停；可以检查结果后继续";
+        pause(&tx, &value.entry.session_id, reason)?;
+        records.extend(receipt(
+            &tx,
+            &value.entry.session_id,
+            "queue.paused",
+            json!({"reason":reason}),
+        )?);
+    }
+    tx.commit().map_err(database)?;
+    Ok(records)
+}
+fn running(store: &HostStore, session: Option<&str>) -> Result<Vec<Job>, String> {
+    let mut db = store.connection()?;
+    let tx = db.transaction().map_err(database)?;
+    let ids = {
+        let mut q=tx.prepare("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE j.state='running' AND (?1 IS NULL OR q.session_id=?1)").map_err(database)?;
+        let rows = q
+            .query_map([session], |r| r.get::<_, String>(0))
+            .map_err(database)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(database)?;
+        rows
+    };
+    ids.into_iter().map(|id| job(&tx, &id)).collect()
+}
+pub fn recover(store: &HostStore) -> Result<(), String> {
+    for value in running(store, None)? {
+        let outcome = match value.run.as_deref() {
+            Some(run) => result(store, run)?,
+            None => None,
+        }
+        .unwrap_or(TurnResult {
+            status: "interrupted".into(),
+            thread: None,
+            goal: None,
+            text: String::new(),
+        });
+        finish(store, &value.entry.message_id, outcome)?;
+    }
+    // Editing leases are transient UI ownership; a process restart releases them.
+    store
+        .connection()?
+        .execute(
+            "UPDATE host_queue_jobs SET lease_until=0,lease_owner=NULL",
+            [],
+        )
+        .map_err(database)?;
+    Ok(())
+}
+fn sessions(store: &HostStore) -> Result<Vec<String>, String> {
+    let db = store.connection()?;
+    let mut q=db.prepare("SELECT DISTINCT q.session_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.status IN ('queued','running')").map_err(database)?;
+    let values = q
+        .query_map([], |r| r.get(0))
+        .map_err(database)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database);
+    values
+}
+fn needs_worker(store: &HostStore, session: &str) -> Result<bool, String> {
+    store.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0)=0 AND EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON q.message_id=j.message_id WHERE q.session_id=?1 AND q.status IN ('queued','running'))",[session],|r|r.get(0)).map_err(database)
+}
+fn tail(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .rev()
+        .take(max)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
+}
+#[derive(Default)]
+pub struct Runtime {
+    workers: Mutex<HashSet<String>>,
+    pub changed: Notify,
+}
+fn fail_worker(store: &HostStore, session: &str) -> Result<Vec<StoredEvent>, String> {
+    let mut records = vec![];
+    for value in running(store, Some(session))? {
+        records.extend(finish(
+            store,
+            &value.entry.message_id,
+            TurnResult {
+                status: "interrupted".into(),
+                text: String::new(),
+                thread: None,
+                goal: None,
+            },
+        )?);
+    }
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let reason = "队列调度异常，任务已暂停并保留；请检查执行结果后手动继续";
+    pause(&tx, session, reason)?;
+    records.extend(receipt(
+        &tx,
+        session,
+        "queue.paused",
+        json!({"reason":reason}),
+    )?);
+    tx.commit().map_err(database)?;
+    Ok(records)
+}
+pub fn start(app: AppHandle, session: String) {
+    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        if !runtime.workers.lock().await.insert(session.clone()) {
+            runtime.changed.notify_waiters();
+            return;
+        }
+        let ended = drive(&app, &session).await;
+        if ended.is_err() {
+            let runs = app
+                .state::<crate::Hub>()
+                .runs
+                .lock()
+                .await
+                .values()
+                .filter(|p| p.request.session_id == session)
+                .map(|p| p.request.run_id.clone())
+                .collect::<Vec<_>>();
+            for run in runs {
+                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            }
+            let db = app.state::<crate::Hub>().host.clone();
+            let key = session.clone();
+            match tauri::async_runtime::spawn_blocking(move || fail_worker(&db, &key)).await {
+                Ok(Ok(records)) => host_execution::publish(&app, records),
+                _ => eprintln!("队列持久化失败，已停止当前会话执行；重启后将按中断任务恢复"),
+            }
+        }
+        runtime.workers.lock().await.remove(&session);
+        if ended.is_ok() {
+            // Close the registration/worker-exit race without polling idle chats.
+            let store = app.state::<crate::Hub>().host.clone();
+            let key = session.clone();
+            let pending =
+                tauri::async_runtime::spawn_blocking(move || needs_worker(&store, &key)).await;
+            if matches!(pending, Ok(Ok(true))) {
+                start(app, session);
+            }
+        }
+    });
+}
+pub fn start_all(app: AppHandle) {
+    let store = app.state::<crate::Hub>().host.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(Ok(values)) = tauri::async_runtime::spawn_blocking(move || sessions(&store)).await
+        {
+            for id in values {
+                start(app.clone(), id);
+            }
+        }
+    });
+}
+async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+    let mut file_samples: HashMap<String, (Instant, Option<String>)> = HashMap::new();
+    loop {
+        let changed = runtime.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let db = store.clone();
+        let key = session.to_owned();
+        let interrupt=tauri::async_runtime::spawn_blocking(move||{
+            db.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0) OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[key],|r|r.get::<_,bool>(0)).map_err(database)
+        }).await.map_err(database)??;
+        if interrupt {
+            // Also covers stop arriving while run_agent is still registering
+            // its child: repeat until the actual process becomes stoppable.
+            let runs = app
+                .state::<crate::Hub>()
+                .runs
+                .lock()
+                .await
+                .values()
+                .filter(|p| p.request.session_id == session)
+                .map(|p| p.request.run_id.clone())
+                .collect::<Vec<_>>();
+            for run in runs {
+                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            }
+        }
+        if !interrupt {
+            let db = store.clone();
+            let key = session.to_owned();
+            let cancelled = tauri::async_runtime::spawn_blocking(move || {
+                crate::host_authority::cancelled_runs(&db.connection()?, &key)
+            })
+            .await
+            .map_err(database)??;
+            for run in cancelled {
+                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            }
+        }
+        let db = store.clone();
+        let key = session.to_owned();
+        let active = tauri::async_runtime::spawn_blocking(move || running(&db, Some(&key)))
+            .await
+            .map_err(database)??;
+        for value in active {
+            let db = store.clone();
+            let run = value.run.clone().ok_or("队列运行意图缺少标识")?;
+            let outcome = tauri::async_runtime::spawn_blocking(move || result(&db, &run))
+                .await
+                .map_err(database)??;
+            if let Some(outcome) = outcome {
+                capture_files(
+                    app,
+                    &store,
+                    &value,
+                    file_samples
+                        .get(&value.entry.message_id)
+                        .and_then(|v| v.1.as_deref()),
+                )
+                .await;
+                file_samples.remove(&value.entry.message_id);
+                let db = store.clone();
+                let id = value.entry.message_id;
+                let records =
+                    tauri::async_runtime::spawn_blocking(move || finish(&db, &id, outcome))
+                        .await
+                        .map_err(database)??;
+                host_execution::publish(app, records);
+            } else if value.baseline.is_some()
+                && file_samples
+                    .get(&value.entry.message_id)
+                    .is_none_or(|v| v.0.elapsed() >= Duration::from_millis(1200))
+            {
+                let digest = capture_files(
+                    app,
+                    &store,
+                    &value,
+                    file_samples
+                        .get(&value.entry.message_id)
+                        .and_then(|v| v.1.as_deref()),
+                )
+                .await;
+                file_samples.insert(value.entry.message_id.clone(), (Instant::now(), digest));
+            }
+        }
+        let db = store.clone();
+        let key = session.to_owned();
+        let next = tauri::async_runtime::spawn_blocking(move || claim_next(&db, &key))
+            .await
+            .map_err(database)??;
+        match next {
+            Step::Idle => return Ok(true),
+            Step::Paused(records) => {
+                host_execution::publish(app, records);
+                return Ok(false);
+            }
+            Step::Wait => {}
+            Step::Launch(mut value, records) => {
+                host_execution::publish(app, records);
+                value.baseline = crate::git_change_baseline(value.spec.request.cwd.clone())
+                    .await
+                    .ok();
+                file_samples.insert(value.entry.message_id.clone(), (Instant::now(), None));
+                let db = store.clone();
+                let id = value.entry.message_id.clone();
+                let baseline = value.baseline.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    db.connection()?
+                        .execute(
+                            "UPDATE host_queue_jobs SET baseline=?2 WHERE message_id=?1",
+                            params![id, baseline.map(|v| v.to_string())],
+                        )
+                        .map_err(database)
+                })
+                .await
+                .map_err(database)??;
+                let run = value.spec.request.run_id.clone();
+                if crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request)
+                    .await
+                    .is_err()
+                {
+                    // run_agent records a failed receipt; the next iteration
+                    // projects it without copying possible secrets into errors.
+                }
+                let db = store.clone();
+                let key = session.to_owned();
+                let stopped = tauri::async_runtime::spawn_blocking(move || {
+                    let mut db = db.connection()?;
+                    let tx = db.transaction().map_err(database)?;
+                    paused(&tx, &key)
+                })
+                .await
+                .map_err(database)??;
+                if stopped {
+                    let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+                }
+                continue;
+            }
+        }
+        tokio::select! {_=changed=>{},_=tokio::time::sleep(Duration::from_millis(300))=>{}}
+    }
+}
+async fn capture_files(
+    app: &AppHandle,
+    store: &HostStore,
+    value: &Job,
+    previous: Option<&str>,
+) -> Option<String> {
+    let before = value.baseline.as_ref()?;
+    let after = crate::git_changes(value.spec.request.cwd.clone())
+        .await
+        .ok()?;
+    let files = host_execution::file_delta(before, &after);
+    let db = store.clone();
+    let session = value.entry.session_id.clone();
+    let data = json!({"runId":value.run,"files":files});
+    let digest = fingerprint(&data);
+    if previous == Some(digest.as_str()) {
+        return Some(digest);
+    }
+    if let Ok(Ok(records)) = tauri::async_runtime::spawn_blocking(move || {
+        let mut db = db.connection()?;
+        let tx = db.transaction().map_err(database)?;
+        let records = receipt(&tx, &session, "queue.files", data)?;
+        tx.commit().map_err(database)?;
+        Ok::<_, String>(records)
+    })
+    .await
+    {
+        host_execution::publish(app, records);
+        return Some(digest);
+    }
+    None
+}
+
+fn control(
+    store: &HostStore,
+    command: &str,
+    session: &str,
+    action: &str,
+    message_id: Option<&str>,
+    revision: Option<u64>,
+) -> Result<(Value, Vec<StoredEvent>), String> {
+    control_prepared(store, command, session, action, message_id, revision, None)
+}
+fn control_prepared(
+    store: &HostStore,
+    command: &str,
+    session: &str,
+    action: &str,
+    message_id: Option<&str>,
+    revision: Option<u64>,
+    prepared: Option<PreparedTurn>,
+) -> Result<(Value, Vec<StoredEvent>), String> {
+    valid(command, "队列命令标识")?;
+    valid(session, "会话标识")?;
+    if !["pause", "resume", "send", "retry"].contains(&action)
+        || (action == "retry") != prepared.is_some()
+    {
+        return Err("队列操作无效".into());
+    }
+    if let Some(spec) = prepared.as_ref() {
+        spec.validate(session)?;
+    }
+    let payload =
+        json!({"action":action,"messageId":message_id,"revision":revision,"prepared":prepared});
+    let hash = fingerprint(&payload);
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let old: Option<(String, String, String, String)> = tx
+        .query_row(
+            "SELECT session_id,kind,fingerprint,result FROM host_commands WHERE command_id=?1",
+            [command],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(database)?;
+    if let Some((owner, kind, prior, result)) = old {
+        if owner != session || kind != "queue.control" || prior != hash {
+            return Err("该命令 ID 已用于不同操作".into());
+        }
+        return Ok((serde_json::from_str(&result).map_err(database)?, vec![]));
+    }
+    let mut changed = None;
+    if action == "pause" {
+        pause(&tx, session, "队列已暂停")?;
+    } else {
+        let id = message_id.ok_or("请选择要执行的队列任务")?;
+        let mut value = job(&tx, id)?;
+        if value.entry.session_id != session {
+            return Err("队列消息不属于当前会话".into());
+        }
+        if Some(value.entry.revision) != revision {
+            return Err("队列消息已经更新，请刷新后操作".into());
+        }
+        if !["queued", "interrupted", "error", "cancelled"].contains(&value.entry.status.as_str()) {
+            return Err("此队列任务无法重新执行".into());
+        }
+        if prepared.is_some() && value.entry.status == "queued" {
+            return Err("待执行任务请使用编辑操作".into());
+        }
+        let lease: i64 = tx
+            .query_row(
+                "SELECT lease_until FROM host_queue_jobs WHERE message_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(database)?;
+        if lease > now() as i64 {
+            return Err("任务正在编辑，请先保存或取消编辑".into());
+        }
+        if let Some(spec) = prepared {
+            let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1) OR EXISTS(SELECT 1 FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1)",[&spec.request.run_id],|r|r.get(0)).map_err(database)?;
+            if used {
+                return Err("此运行标识已存在，请重新准备任务".into());
+            }
+            value.spec = spec;
+            value.spec.replay = true;
+        } else if value.entry.status != "queued" {
+            value.spec.request.run_id = uuid::Uuid::new_v4().to_string();
+            value.spec.assistant["id"] = json!(uuid::Uuid::new_v4().to_string());
+            value.spec.assistant["runId"] = json!(value.spec.request.run_id);
+        }
+        value.spec.predecessor = None;
+        crate::checkpoints::turns::rebind(
+            &mut value.spec.request,
+            &value.spec.assistant,
+            Some(&value.entry.message),
+        )?;
+        value.spec.allow_failure = true;
+        value.entry.status = "queued".into();
+        value.entry.revision += 1;
+        value.entry.updated_at = now();
+        tx.execute(
+            "UPDATE host_queue SET status='queued',revision=?2,updated_at=?3 WHERE message_id=?1",
+            params![
+                id,
+                value.entry.revision as i64,
+                value.entry.updated_at as i64
+            ],
+        )
+        .map_err(database)?;
+        tx.execute("UPDATE host_queue_jobs SET state='pending',run_id=NULL,document=?2,priority=1,baseline=NULL,outcome=NULL,dispatch_sequence=0 WHERE message_id=?1",params![id,serde_json::to_string(&value.spec).map_err(database)?]).map_err(database)?;
+        tx.execute("INSERT INTO host_queue_sessions(session_id,paused) VALUES(?1,0) ON CONFLICT(session_id) DO UPDATE SET paused=0,reason=NULL",[session]).map_err(database)?;
+        changed = Some(value.entry);
+    }
+    let data = json!({"entry":changed,"paused":action=="pause","reason":if action=="pause"{Some("队列已暂停")}else{None}});
+    tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,result,created_at,updated_at) VALUES(?1,?2,'queue.control',?3,'succeeded',?4,?5,?5)",params![command,session,hash,data.to_string(),now() as i64]).map_err(database)?;
+    let mut records = vec![event(
+        &tx,
+        command,
+        session,
+        if action == "pause" {
+            "queue.paused"
+        } else {
+            "queue.resumed"
+        },
+        data.clone(),
+        now(),
+    )?];
+    if let Some(entry) = changed {
+        records.push(event(
+            &tx,
+            command,
+            session,
+            "queue.updated",
+            json!({"entry":entry}),
+            now(),
+        )?);
+    }
+    tx.commit().map_err(database)?;
+    Ok((data, records))
+}
+#[tauri::command]
+pub async fn host_queue_control(
+    app: AppHandle,
+    state: State<'_, crate::Hub>,
+    command_id: String,
+    session_id: String,
+    action: String,
+    message_id: Option<String>,
+    revision: Option<u64>,
+) -> Result<Value, String> {
+    let store = state.host.clone();
+    let key = session_id.clone();
+    let operation = action.clone();
+    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+        control(
+            &store,
+            &command_id,
+            &key,
+            &operation,
+            message_id.as_deref(),
+            revision,
+        )
+    })
+    .await
+    .map_err(database)??;
+    let fresh = !events.is_empty();
+    host_execution::publish(&app, events);
+    if fresh && ["pause", "send"].contains(&action.as_str()) {
+        let runs = state
+            .runs
+            .lock()
+            .await
+            .values()
+            .filter(|p| p.request.session_id == session_id)
+            .map(|p| p.request.run_id.clone())
+            .collect::<Vec<_>>();
+        for run in runs {
+            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+        }
+    }
+    start(app, session_id);
+    Ok(value)
+}
+#[tauri::command]
+pub async fn host_queue_retry(
+    app: AppHandle,
+    state: State<'_, crate::Hub>,
+    command_id: String,
+    session_id: String,
+    message_id: String,
+    revision: u64,
+    spec: PreparedTurn,
+) -> Result<Value, String> {
+    let store = state.host.clone();
+    let key = session_id.clone();
+    let (value, records) = tauri::async_runtime::spawn_blocking(move || {
+        control_prepared(
+            &store,
+            &command_id,
+            &key,
+            "retry",
+            Some(&message_id),
+            Some(revision),
+            Some(spec),
+        )
+    })
+    .await
+    .map_err(database)??;
+    host_execution::publish(&app, records);
+    start(app, session_id);
+    Ok(value)
+}
+fn lease(
+    store: &HostStore,
+    session: &str,
+    id: &str,
+    owner: &str,
+    editing: bool,
+) -> Result<(), String> {
+    valid(owner, "编辑租约标识")?;
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let value = job(&tx, id)?;
+    if value.entry.session_id != session || value.entry.status != "queued" {
+        return Err("任务已经执行或不属于当前会话".into());
+    }
+    let (previous, expiry): (Option<String>, i64) = tx
+        .query_row(
+            "SELECT lease_owner,lease_until FROM host_queue_jobs WHERE message_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(database)?;
+    if previous.as_deref() != Some(owner) && expiry > now() as i64 {
+        return Err("其他窗口正在编辑此任务".into());
+    }
+    tx.execute(
+        "UPDATE host_queue_jobs SET lease_owner=?2,lease_until=?3 WHERE message_id=?1",
+        params![
+            id,
+            if editing { Some(owner) } else { None },
+            if editing { now() + 120_000 } else { 0 } as i64
+        ],
+    )
+    .map_err(database)?;
+    tx.commit().map_err(database)
+}
+#[tauri::command]
+pub async fn host_queue_lease(
+    app: AppHandle,
+    state: State<'_, crate::Hub>,
+    session_id: String,
+    message_id: String,
+    owner: String,
+    editing: bool,
+) -> Result<(), String> {
+    let store = state.host.clone();
+    let key = session_id.clone();
+    tauri::async_runtime::spawn_blocking(move || lease(&store, &key, &message_id, &owner, editing))
+        .await
+        .map_err(database)??;
+    start(app, session_id);
+    Ok(())
+}
+#[tauri::command]
+pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, String> {
+    let store = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let mut db=store.connection()?;let tx=db.transaction().map_err(database)?;
+        let mut q=tx.prepare("SELECT message_id FROM host_queue ORDER BY position").map_err(database)?;
+        let ids=q.query_map([],|r|r.get::<_,String>(0)).map_err(database)?.collect::<Result<Vec<_>,_>>().map_err(database)?;
+        drop(q);let entries=ids.into_iter().map(|id|entry_query(&tx,&id)).collect::<Result<Vec<_>,_>>()?.into_iter().flatten().collect::<Vec<_>>();
+        let mut q=tx.prepare("SELECT session_id,paused,reason FROM host_queue_sessions").map_err(database)?;
+        let flags=q.query_map([],|r|Ok(json!({"sessionId":r.get::<_,String>(0)?,"paused":r.get::<_,bool>(1)?,"reason":r.get::<_,Option<String>>(2)?}))).map_err(database)?.collect::<Result<Vec<_>,_>>().map_err(database)?;
+        let cursor:i64=tx.query_row("SELECT MAX(COALESCE((SELECT MAX(sequence) FROM host_events),0),(SELECT value FROM host_meta WHERE key='retained_after'))",[],|r|r.get(0)).map_err(database)?;
+        Ok(json!({"entries":entries,"sessions":flags,"cursor":cursor}))
+    }).await.map_err(database)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_queue::{list, mutate, schema, Mutation};
+    struct Fixture {
+        root: std::path::PathBuf,
+        store: HostStore,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("lumo-queue-runtime-{}", uuid::Uuid::new_v4()));
+            let store = HostStore::open(&root).unwrap();
+            schema(&store).unwrap();
+            Self { root, store }
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    fn spec(id: &str) -> PreparedTurn {
+        serde_json::from_value(json!({"request":{"runId":format!("run-{id}"),"sessionId":"s","agent":{"id":"codex","name":"Codex","protocol":"codex","command":"codex","args":[]},"cwd":"/tmp","prompt":format!("history and {id}"),"mcpServers":[{"name":"fixture","env":{"TOKEN":"PRIVATE_MCP_SECRET"}}]},"assistant":{"id":format!("assistant-{id}"),"role":"assistant","runId":format!("run-{id}"),"nativeKey":"codex/default","blocks":[],"status":"thinking"},"resumePrompt":id})).unwrap()
+    }
+    fn add(s: &HostStore, id: &str, spec: PreparedTurn) -> QueueEntry {
+        mutate(s,&format!("schedule-{id}"),"s",Mutation::Schedule{message:json!({"id":id,"role":"user","blocks":[{"id":"b","type":"text","text":id}]}),spec}).unwrap().0
+    }
+    fn claimed(store: &HostStore) -> Job {
+        match claim_next(store, "s").unwrap() {
+            Step::Launch(job, _) => job,
+            _ => panic!("expected launch"),
+        }
+    }
+    fn outcome(status: &str, text: &str) -> TurnResult {
+        TurnResult {
+            status: status.into(),
+            text: text.into(),
+            thread: Some("new-thread".into()),
+            goal: None,
+        }
+    }
+    #[test]
+    fn claim_commits_turn_and_intent_together_and_hides_request_credentials() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let value = claimed(&f.store);
+        assert_eq!(value.entry.status, "running");
+        assert_eq!(value.entry.revision, 1);
+        assert_eq!(running(&f.store, None).unwrap().len(), 1);
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        let events = f.store.replay(0, None, 100).unwrap().events;
+        assert_eq!(events.last().unwrap().kind, "queue.turn");
+        assert!(!serde_json::to_string(&events)
+            .unwrap()
+            .contains("PRIVATE_MCP_SECRET"));
+        assert_eq!(events.last().unwrap().data["message"]["runId"], "run-one");
+    }
+    #[test]
+    fn dispatch_failure_rolls_back_intent_and_claim_event() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let before = f.store.head().unwrap();
+        f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_claim BEFORE INSERT ON host_events WHEN NEW.kind='queue.turn' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(claim_next(&f.store, "s").is_err());
+        assert_eq!(list(&f.store, None).unwrap()[0].revision, 0);
+        assert!(running(&f.store, None).unwrap().is_empty());
+        assert_eq!(f.store.head().unwrap(), before);
+    }
+    #[test]
+    fn concurrent_claimers_can_reserve_only_one_turn() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        let b = Arc::new(std::sync::Barrier::new(3));
+        let jobs = (0..2)
+            .map(|_| {
+                let s = f.store.clone();
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    matches!(claim_next(&s, "s").unwrap(), Step::Launch(..))
+                })
+            })
+            .collect::<Vec<_>>();
+        b.wait();
+        assert_eq!(
+            jobs.into_iter()
+                .map(|t| t.join().unwrap() as usize)
+                .sum::<usize>(),
+            1
+        );
+        assert_eq!(running(&f.store, None).unwrap().len(), 1);
+    }
+    #[test]
+    fn completion_is_idempotent_and_native_resume_uses_latest_queue_result() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        claimed(&f.store);
+        assert!(
+            !finish(&f.store, "one", outcome("succeeded", "first result"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(finish(&f.store, "one", outcome("failed", "late callback"))
+            .unwrap()
+            .is_empty());
+        let second = claimed(&f.store);
+        assert_eq!(second.spec.request.resume_id.as_deref(), Some("new-thread"));
+        assert_eq!(second.spec.request.prompt, "two");
+    }
+    #[test]
+    fn changed_identity_uses_complete_results_instead_of_another_providers_thread() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let mut next = spec("two");
+        next.request.agent.instance_id = Some(uuid::Uuid::new_v4().to_string());
+        add(&f.store, "two", next);
+        claimed(&f.store);
+        finish(
+            &f.store,
+            "one",
+            outcome("succeeded", "actual complete first output"),
+        )
+        .unwrap();
+        let second = claimed(&f.store);
+        assert!(second.spec.request.resume_id.is_none());
+        assert!(second
+            .spec
+            .request
+            .prompt
+            .contains("actual complete first output"));
+        assert!(second.spec.request.prompt.ends_with("history and two"));
+        assert!(second.spec.request.prompt.contains("用户要求：\none"));
+    }
+    fn ordinary_completed(store: &HostStore, id: &str, prompt: &str, output: &str) {
+        crate::checkpoints::schema(store).unwrap();
+        let mut request = spec(id).request;
+        request.run_id = id.into();
+        request.prompt = prompt.into();
+        store.claim(id, "s", "agent.run", &json!({})).unwrap();
+        crate::checkpoints::context::record(store, &request).unwrap();
+        store
+            .append(
+                id,
+                "agent.text",
+                &json!({"id":"reply","text":output,"delta":false}),
+            )
+            .unwrap();
+        store.transition(id, "running", &Value::Null).unwrap();
+        store.transition(id, "succeeded", &json!({})).unwrap();
+    }
+    #[test]
+    fn ordinary_work_completed_after_queue_admission_keeps_its_real_input_and_result() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("succeeded", "older queue answer")).unwrap();
+        let mut next = spec("two");
+        next.request.resume_id = Some("stale-queue-thread".into());
+        add(&f.store, "two", next);
+        ordinary_completed(
+            &f.store,
+            "later",
+            "new requirement added after admission",
+            "actual ordinary answer",
+        );
+        let launched = claimed(&f.store);
+        assert!(launched.spec.request.resume_id.is_none());
+        assert!(launched
+            .spec
+            .request
+            .prompt
+            .contains("new requirement added after admission"));
+        assert!(launched
+            .spec
+            .request
+            .prompt
+            .contains("actual ordinary answer"));
+        assert!(launched.spec.request.prompt.contains("older queue answer"));
+        assert!(launched.spec.request.prompt.ends_with("history and two"));
+    }
+    #[test]
+    fn consumed_ordinary_context_is_not_reinserted_and_corrupt_context_stops_dispatch() {
+        let f = Fixture::new();
+        ordinary_completed(
+            &f.store,
+            "seen",
+            "already seen requirement",
+            "already seen result",
+        );
+        let mut next = spec("one");
+        next.context_runs.push("seen".into());
+        next.request.resume_id = Some("current-thread".into());
+        add(&f.store, "one", next);
+        let launched = claimed(&f.store);
+        assert_eq!(launched.spec.request.prompt, "history and one");
+        assert_eq!(
+            launched.spec.request.resume_id.as_deref(),
+            Some("current-thread")
+        );
+        finish(&f.store, "one", outcome("succeeded", "queue output")).unwrap();
+        add(&f.store, "two", spec("two"));
+        ordinary_completed(&f.store, "bad", "must remain intact", "answer");
+        f.store.connection().unwrap().execute("UPDATE task_checkpoint_context SET document=json_set(document,'$.request.prompt','tampered') WHERE run_id='bad'",[]).unwrap();
+        assert!(claim_next(&f.store, "s").err().unwrap().contains("完整性"));
+        assert_eq!(list(&f.store, None).unwrap().len(), 1);
+    }
+    #[test]
+    fn predecessor_cannot_belong_to_another_session_or_command_kind() {
+        for (session, kind) in [("other", "agent.run"), ("s", "queue.control")] {
+            let f = Fixture::new();
+            f.store.claim("foreign", session, kind, &json!({})).unwrap();
+            f.store
+                .transition("foreign", "running", &Value::Null)
+                .unwrap();
+            f.store
+                .transition("foreign", "succeeded", &json!({}))
+                .unwrap();
+            let mut next = spec("one");
+            next.predecessor = Some("foreign".into());
+            add(&f.store, "one", next);
+            assert!(claim_next(&f.store, "s").err().unwrap().contains("不属于"));
+        }
+    }
+    #[test]
+    fn predecessor_registration_completion_and_errors_are_observed_from_receipts() {
+        let f = Fixture::new();
+        let mut first = spec("one");
+        first.predecessor = Some("before".into());
+        add(&f.store, "one", first);
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        f.store
+            .claim("before", "s", "agent.run", &json!({}))
+            .unwrap();
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        f.store
+            .transition("before", "failed", &Value::Null)
+            .unwrap();
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        assert_eq!(list(&f.store, None).unwrap().len(), 1);
+        control(&f.store, "resume", "s", "resume", Some("one"), Some(0)).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+    }
+    #[test]
+    fn worker_exit_rechecks_a_concurrent_resume_without_spinning_paused_queues() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        assert!(needs_worker(&f.store, "s").unwrap());
+        control(&f.store, "pause-exit", "s", "pause", None, None).unwrap();
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        assert!(!needs_worker(&f.store, "s").unwrap());
+        control(&f.store, "resume-exit", "s", "resume", Some("one"), Some(0)).unwrap();
+        assert!(needs_worker(&f.store, "s").unwrap());
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("succeeded", "done")).unwrap();
+        assert!(!needs_worker(&f.store, "s").unwrap());
+    }
+    #[test]
+    fn edit_lease_blocks_the_head_and_expires_without_skipping_fifo() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        lease(&f.store, "s", "one", "editor", true).unwrap();
+        assert!(lease(&f.store, "s", "one", "other", true).is_err());
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        f.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE host_queue_jobs SET lease_until=1 WHERE message_id='one'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+        assert!(lease(&f.store, "s", "one", "editor", false).is_err());
+    }
+    #[test]
+    fn queue_error_pauses_remaining_work_until_explicit_send() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("failed", "quota unavailable")).unwrap();
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        assert!(control(&f.store, "bad", "other", "send", Some("two"), Some(0)).is_err());
+        control(&f.store, "send", "s", "send", Some("two"), Some(0)).unwrap();
+        let repeat = control(&f.store, "send", "s", "send", Some("two"), Some(0)).unwrap();
+        assert!(repeat.1.is_empty());
+        assert_eq!(claimed(&f.store).entry.message_id, "two");
+    }
+    #[test]
+    fn restart_of_a_reserved_but_unlaunched_turn_requires_explicit_resume_and_new_run_id() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        recover(&f.store).unwrap();
+        assert!(running(&f.store, None).unwrap().is_empty());
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        control(&f.store, "resume", "s", "resume", Some("one"), Some(2)).unwrap();
+        let resumed = claimed(&f.store);
+        assert_ne!(resumed.spec.request.run_id, "run-one");
+        assert_eq!(resumed.entry.message_id, "one");
+    }
+    #[test]
+    fn restart_reconciles_a_committed_completion_without_relaunching_it() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        f.store
+            .claim("run-one", "s", "agent.run", &json!({}))
+            .unwrap();
+        f.store
+            .transition("run-one", "running", &Value::Null)
+            .unwrap();
+        f.store
+            .transition("run-one", "succeeded", &Value::Null)
+            .unwrap();
+        recover(&f.store).unwrap();
+        assert!(running(&f.store, None).unwrap().is_empty());
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Idle));
+        let head = f.store.head().unwrap();
+        recover(&f.store).unwrap();
+        assert_eq!(f.store.head().unwrap(), head);
+    }
+    #[test]
+    fn scheduled_edit_requires_updated_execution_config_and_retains_revision_cas() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        assert!(mutate(
+            &f.store,
+            "missing",
+            "s",
+            Mutation::Edit {
+                message_id: "one".into(),
+                revision: 0,
+                text: "changed".into(),
+                spec: None
+            }
+        )
+        .is_err());
+        let mut changed = spec("one");
+        changed.resume_prompt = "changed".into();
+        changed.request.prompt = "changed".into();
+        mutate(
+            &f.store,
+            "edit",
+            "s",
+            Mutation::Edit {
+                message_id: "one".into(),
+                revision: 0,
+                text: "changed".into(),
+                spec: Some(changed),
+            },
+        )
+        .unwrap();
+        assert_eq!(claimed(&f.store).spec.request.prompt, "changed");
+    }
+
+    #[test]
+    fn queue_boundaries_follow_actual_edited_user_and_host_generated_retry_id() {
+        let f = Fixture::new();
+        let mut original = spec("one");
+        original.request.logical_turn=Some(serde_json::from_value(json!({
+            "version":1,"kind":"queue","userMessageId":"one","assistantMessageId":"assistant-one",
+            "nativeKey":"codex/default","beforeIds":[],
+            "historyDigest":fingerprint(&json!([])),"userDigest":"a".repeat(64)
+        })).unwrap());
+        add(&f.store, "one", original.clone());
+        let mut changed = original.clone();
+        changed.request.prompt = "edited".into();
+        mutate(
+            &f.store,
+            "edit-boundary",
+            "s",
+            Mutation::Edit {
+                message_id: "one".into(),
+                revision: 0,
+                text: "edited".into(),
+                spec: Some(changed),
+            },
+        )
+        .unwrap();
+        let first = claimed(&f.store);
+        let boundary = first.spec.request.logical_turn.as_ref().unwrap();
+        assert_eq!(
+            boundary.user_digest,
+            fingerprint(&crate::checkpoints::turns::semantic(&first.entry.message).unwrap())
+        );
+        assert_eq!(boundary.history_digest, fingerprint(&json!([])));
+        finish(&f.store, "one", outcome("interrupted", "")).unwrap();
+        let entry = {
+            let mut db = f.store.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            entry_query(&tx, "one").unwrap().unwrap()
+        };
+        control(
+            &f.store,
+            "resume-boundary",
+            "s",
+            "resume",
+            Some("one"),
+            Some(entry.revision),
+        )
+        .unwrap();
+        let second = claimed(&f.store);
+        assert_ne!(second.spec.request.run_id, first.spec.request.run_id);
+        assert_ne!(second.spec.assistant["id"], first.spec.assistant["id"]);
+        assert_eq!(
+            second
+                .spec
+                .request
+                .logical_turn
+                .as_ref()
+                .unwrap()
+                .assistant_message_id,
+            second.spec.assistant["id"].as_str().unwrap()
+        );
+        let mut foreign = original;
+        foreign
+            .request
+            .logical_turn
+            .as_mut()
+            .unwrap()
+            .user_message_id = "foreign".into();
+        assert!(mutate(
+            &f.store,
+            "foreign-boundary",
+            "s",
+            Mutation::Schedule {
+                message: json!({"id":"two","role":"user","blocks":[]}),
+                spec: foreign
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn prepared_history_is_not_replaced_with_an_older_queued_thread() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        finish(
+            &f.store,
+            "one",
+            outcome("succeeded", "already visible output"),
+        )
+        .unwrap();
+        let mut next = spec("two");
+        next.context_runs = vec!["run-one".into()];
+        next.request.resume_id = Some("fresh-thread".into());
+        add(&f.store, "two", next);
+        let second = claimed(&f.store);
+        assert_eq!(
+            second.spec.request.resume_id.as_deref(),
+            Some("fresh-thread")
+        );
+        assert_eq!(second.spec.request.prompt, "history and two");
+    }
+
+    #[test]
+    fn newer_external_predecessor_wins_over_old_unseen_queue_outcome() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("succeeded", "old queued result")).unwrap();
+        f.store
+            .claim("external", "s", "agent.run", &json!({}))
+            .unwrap();
+        f.store
+            .transition("external", "failed", &json!({}))
+            .unwrap();
+        let mut next = spec("two");
+        next.predecessor = Some("external".into());
+        add(&f.store, "two", next);
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+    }
+
+    #[test]
+    fn missing_predecessor_eventually_pauses_and_requires_explicit_continue() {
+        let f = Fixture::new();
+        let mut next = spec("one");
+        next.predecessor = Some("missing".into());
+        add(&f.store, "one", next);
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        f.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE host_queue SET created_at=0 WHERE message_id='one'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        control(&f.store, "continue", "s", "resume", Some("one"), Some(0)).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+    }
+
+    #[test]
+    fn editing_cannot_reuse_a_run_owned_by_another_job_or_command() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        let mut changed = spec("two");
+        assert!(mutate(
+            &f.store,
+            "collision",
+            "s",
+            Mutation::Edit {
+                message_id: "one".into(),
+                revision: 0,
+                text: "new".into(),
+                spec: Some(changed.clone())
+            }
+        )
+        .is_err());
+        changed.request.run_id = "ordinary-run".into();
+        changed.assistant["runId"] = json!("ordinary-run");
+        f.store
+            .claim("ordinary-run", "s", "agent.run", &json!({}))
+            .unwrap();
+        assert!(mutate(
+            &f.store,
+            "command-collision",
+            "s",
+            Mutation::Edit {
+                message_id: "one".into(),
+                revision: 0,
+                text: "new".into(),
+                spec: Some(changed)
+            }
+        )
+        .is_err());
+        assert_eq!(list(&f.store, None).unwrap()[0].revision, 0);
+        assert_eq!(
+            list(&f.store, None).unwrap()[0].message["blocks"][0]["text"],
+            "one"
+        );
+    }
+
+    #[test]
+    fn worker_failure_is_visible_and_does_not_relaunch_reserved_work() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        add(&f.store, "two", spec("two"));
+        let records = fail_worker(&f.store, "s").unwrap();
+        assert_eq!(records.last().unwrap().kind, "queue.paused");
+        assert!(running(&f.store, Some("s")).unwrap().is_empty());
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        let mut db = f.store.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            entry_query(&tx, "one").unwrap().unwrap().status,
+            "interrupted"
+        );
+    }
+
+    #[test]
+    fn import_and_new_enqueues_cannot_silently_resume_a_paused_queue() {
+        let f = Fixture::new();
+        let mut imported = spec("one");
+        imported.require_confirmation = true;
+        add(&f.store, "one", imported);
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        add(&f.store, "two", spec("two"));
+        assert!(matches!(
+            claim_next(&f.store, "s").unwrap(),
+            Step::Paused(_)
+        ));
+        let raw:String=f.store.connection().unwrap().query_row("SELECT message FROM host_queue_imports WHERE message_id='one' AND migration_version=1",[],|r|r.get(0)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap()["blocks"][0]["text"],
+            "one"
+        );
+        control(&f.store, "confirm", "s", "resume", Some("one"), Some(0)).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+    }
+
+    #[test]
+    fn historical_retry_uses_fresh_prepared_context_and_never_later_queue_threads() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("failed", "failed first turn")).unwrap();
+        add(&f.store, "two", spec("two"));
+        control(&f.store, "continue-two", "s", "send", Some("two"), Some(0)).unwrap();
+        claimed(&f.store);
+        finish(
+            &f.store,
+            "two",
+            outcome("succeeded", "later output must not leak"),
+        )
+        .unwrap();
+        let mut retry = spec("retry");
+        retry.request.prompt = "only original context".into();
+        control_prepared(
+            &f.store,
+            "retry-one",
+            "s",
+            "retry",
+            Some("one"),
+            Some(2),
+            Some(retry.clone()),
+        )
+        .unwrap();
+        let repeated = control_prepared(
+            &f.store,
+            "retry-one",
+            "s",
+            "retry",
+            Some("one"),
+            Some(2),
+            Some(retry),
+        )
+        .unwrap();
+        assert!(repeated.1.is_empty());
+        let next = claimed(&f.store);
+        assert!(next.spec.replay);
+        assert_eq!(next.entry.message_id, "one");
+        assert!(next.spec.request.resume_id.is_none());
+        assert_eq!(next.spec.request.prompt, "only original context");
+    }
+}

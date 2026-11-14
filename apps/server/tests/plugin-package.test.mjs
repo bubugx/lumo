@@ -1,0 +1,74 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { c as tarCreate } from "tar";
+import { verifyPluginArchive } from "../src/plugin-package.mjs";
+
+async function archive(
+  t,
+  {
+    panel = "<h1>Plugin</h1>",
+    duplicate = false,
+    permissions = ["storage"],
+  } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), "lumo-archive-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "package"));
+  const manifest = {
+    apiVersion: 1,
+    id: "test.plugin",
+    name: "Plugin",
+    version: "1.0.0",
+    permissions,
+    panel: "panel.html",
+  };
+  await writeFile(
+    join(dir, "package/lumo.plugin.json"),
+    JSON.stringify(manifest),
+  );
+  await writeFile(join(dir, "package/panel.html"), panel);
+  const chunks = [];
+  for await (const chunk of tarCreate(
+    { cwd: dir, gzip: true },
+    duplicate ? ["package", "package/panel.html"] : ["package"],
+  ))
+    chunks.push(chunk);
+  return { bytes: Buffer.concat(chunks), manifest };
+}
+
+test("duplicate tar entries cannot override a validated plugin asset", async (t) => {
+  const { bytes, manifest } = await archive(t, { duplicate: true });
+  await assert.rejects(verifyPluginArchive(bytes, manifest), /重复条目/);
+});
+
+test("market validation rejects assets that the native host cannot load", async (t) => {
+  const { bytes, manifest } = await archive(t, {
+    panel: "x".repeat(2 * 1024 * 1024 + 1),
+  });
+  await assert.rejects(verifyPluginArchive(bytes, manifest), /大小限制/);
+});
+
+test("shared permission validation rejects unknown capabilities", async (t) => {
+  const { bytes, manifest } = await archive(t, {
+    permissions: ["shell.unrestricted"],
+  });
+  await assert.rejects(
+    verifyPluginArchive(bytes, manifest),
+    /不支持的插件权限/,
+  );
+});
+
+test("archive manifests must match reviewed metadata semantically", async (t) => {
+  const { bytes, manifest } = await archive(t);
+  await assert.rejects(
+    verifyPluginArchive(bytes, { ...manifest, permissions: [] }),
+    /必须完全一致/,
+  );
+  await verifyPluginArchive(
+    bytes,
+    Object.fromEntries(Object.entries(manifest).reverse()),
+  );
+});

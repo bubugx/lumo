@@ -1,0 +1,13 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.office",
+  "name": "协作办公室",
+  "version": "0.3.1",
+  "description": "在温暖的立体办公室中观察 Agent 工作、交接与交流，回放执行过程并查看每位成员的任务详情。",
+  "permissions": ["session.read"],
+  "panel": "panel.html",
+  "entry": "index.js",
+  "icon": "icon.svg",
+  "contributes": {"tool": {"id": "office", "label": "协作办公室", "description": "Agent 的实时工作空间与执行回放"}},
+  "minimumClientVersion": "0.1.29"
+}

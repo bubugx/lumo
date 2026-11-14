@@ -1,0 +1,266 @@
+import {MessageArtifacts} from "./MessageArtifacts";
+import {RequirementDelivery} from "./RequirementDelivery";
+import { Button as UiButton } from "@lumo/ui";
+import { failedUserMessage, sessionBusy, messageChangesReady } from "../lib/sessions";
+import { Pencil, RotateCcw } from "lucide-react";
+import { artifactUrlTransform } from "../lib/file-preview";
+import { ArtifactLink } from "./ArtifactPreview";
+import { ApprovalCard } from "./ApprovalCard";
+import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { useHub } from "../lib/store";
+import { formatTime, errorText } from "../lib/bridge";
+import type { Message } from "../lib/types";
+import { AgentMark } from "./AgentMark";
+import { Avatar } from "./Avatar";
+import { activityLabel } from "../lib/activity";
+import { ExecutionTrace } from "./ExecutionTrace";
+import { visibleTeamText } from "../lib/team";
+import { messageText } from "../lib/message-text";
+import { openArtifact } from "../lib/file-preview";
+import {memo,useState} from "react";
+import { TaskCheckpoints } from "./TaskCheckpoints";
+const MessageText = memo(function MessageText({text,assistant}:{text:string;assistant:boolean}) {
+  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={artifactUrlTransform} components={{ a: ArtifactLink }}>{(assistant?messageText(text):text).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}</ReactMarkdown></div>;
+});
+export const MessageView = memo(function MessageView({ message, sessionId }: { message: Message;sessionId?:string }) {
+  const m = message.teamRunId
+    ? {
+        ...message,
+        blocks: message.blocks
+          .map((b) =>
+            b.type === "text" ? { ...b, text: visibleTeamText(b.text) } : b,
+          )
+          .filter((b) => b.type !== "text" || b.text),
+      }
+    : message;
+  const [allChanges,setAllChanges]=useState(false);
+  const getSession=(state:ReturnType<typeof useHub.getState>)=>sessionId?state.sessions.find(t=>t.id===sessionId):state.sessions.find(t=>t.messages.some(item=>item.id===m.id));
+  const changesReady=useHub(state=>messageChangesReady(m,getSession(state)));
+  const ownerId=useHub(state=>getSession(state)?.id);
+  const failed=useHub(state=>{const t=getSession(state);return !!t&&m.role==='user'&&failedUserMessage(t,m.id);});
+  const disabled=useHub(state=>{const t=getSession(state);return !t||!!t.archivedAt||sessionBusy(t);});
+  const agent=useHub(state=>state.agents.find(a=>a.id===m.agentId));
+  const role=useHub(state=>state.roles.find(r=>r.id===m.roleId));
+  const s=useHub.getState();
+  const session=getSession(s);
+  const copy = () =>
+    void navigator.clipboard
+      .writeText(
+        m.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("\n"),
+      )
+      .then(() => s.notify("消息已复制"))
+      .catch((e) => s.notify(errorText(e)));
+  // Text stays in the timeline when later tool calls arrive. Only contiguous
+  // process blocks are grouped; a response is never moved into a collapsed trace.
+  const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
+  for (const block of m.blocks) {
+    if (m.role === "user" && block.type === "text" && !block.text.trim()) continue;
+    const text = block.type === "text";
+    const last = timeline.at(-1);
+    if (!text && last && !last.text) last.blocks.push(block);
+    else timeline.push({ text, blocks: [block] });
+  }
+
+  return (
+    <article
+      id={`message-${m.id}`}
+      className={`message ${m.role} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
+    >
+      <div className="message-avatar">
+        {m.role === "user" ? (
+          <span className="user-avatar">你</span>
+        ) : m.role === "system" ? (
+          <ShieldCheck size={17} />
+        ) : m.roleId ? (
+          <Avatar avatar={role?.avatar || m.avatar} name={m.name} size={29} />
+        ) : (
+          <AgentMark agent={agent} size={29} />
+        )}
+      </div>
+      <div className="message-main">
+        <div className="message-heading">
+          <strong>{m.name}</strong>
+          {role && <span className="message-agent-label">{agent?.name}</span>}
+          {m.teamTaskTitle && (
+            <span className="message-task-title">{m.teamTaskTitle}</span>
+          )}
+          <time>{formatTime(m.time)}</time>
+          {m.status === "thinking" && (
+            <span className="thinking-label">
+              <Loader2 size={11} className="spin" />
+              正在工作
+            </span>
+          )}
+          {m.status === "completed" && (
+            <Check size={12} className="text-sage" />
+          )}
+          {m.status === "cancelled" && <span className="muted">已停止</span>}
+        </div>
+        {!!m.attachments?.length && (
+          <div className="message-attachments">
+            {m.attachments.map((a) => (
+              <div className="attachment-card" key={a.id} title={a.path}>
+                {a.preview ? (
+                  <a href={a.preview} target="_blank" rel="noreferrer">
+                    <img src={a.preview} alt={a.name} />
+                  </a>
+                ) : (
+                  <FileText size={23} />
+                )}
+                <span>
+                  {a.name}
+                  <small>
+                    {a.size < 1024 * 1024
+                      ? `${Math.ceil(a.size / 1024)} KB`
+                      : `${(a.size / 1024 / 1024).toFixed(1)} MB`}
+                  </small>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {timeline.map((entry,index) =>
+          entry.text ? (
+            entry.blocks.map((b) => (
+              <MessageText key={b.id} text={b.text} assistant={m.role==='assistant'} />
+            ))
+          ) : (
+            <ExecutionTrace
+              key={entry.blocks[0].id}
+              blocks={entry.blocks}
+              message={m}
+              active={index===timeline.length-1}
+              sessionId={ownerId||""}
+            />
+          ),
+        )}
+        {m.status === "completed" &&
+          !m.blocks.some((b) => b.type === "text") &&
+          m.blocks.some((b) => activityLabel(b).kind === "compact") && (
+            <div className="markdown">
+              <p>上下文已压缩。可以继续当前会话。</p>
+            </div>
+          )}
+        {m.status === "thinking" && !m.blocks.length && m.teamTaskTitle && <p className="team-live-status">{m.name} 正在{m.teamTaskTitle}，等待 Agent 返回内容；执行输出会实时显示在这里。</p>}
+        {m.status === "thinking" && !m.blocks.length && (
+          <div className="thinking-dots" role="status" aria-label={m.teamTaskTitle ? `正在${m.teamTaskTitle}` : '正在等待 Agent 输出'}>
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
+        {m.role === "assistant" && <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />}
+        {m.role === "assistant" && <RequirementDelivery message={m} sessionId={ownerId || sessionId || ""} />}
+        {changesReady && !!m.fileChanges?.length && (
+          <section className="message-changes" aria-label="本次文件变更">
+            <header>
+              <strong>已修改 {m.fileChanges.length} 个文件</strong>
+              <UiButton
+                onClick={() => openArtifact(m.fileChanges![0].path, true)}
+              >
+                查看变更
+              </UiButton>
+            </header>
+            {(allChanges?m.fileChanges:m.fileChanges.slice(0,10)).map((f) => (
+              <UiButton
+                key={f.path}
+                title={f.path}
+                onClick={() => openArtifact(f.path, true)}
+              >
+                <span>{f.path}</span>
+                {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
+                {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
+              </UiButton>
+            ))}
+            {m.fileChanges.length>10&&<UiButton className="changes-expand" onClick={()=>setAllChanges(v=>!v)}>{allChanges?'收起变更':`展开其余 ${m.fileChanges.length-10} 个文件`}</UiButton>}
+          </section>
+        )}
+        {m.approval && <ApprovalCard key={m.approval.id} message={m} />}
+        {m.status === "error" && (
+          <div className="message-error">
+            执行遇到问题，请检查上方信息后重试。
+          </div>
+        )}
+        {m.role === "user" && (
+          <div className="user-message-actions">
+            <time
+              dateTime={new Date(m.time).toISOString()}
+              title={new Date(m.time).toLocaleString()}
+            >
+              {formatTime(m.time)}
+            </time>
+            <UiButton aria-label="复制消息" title="复制消息" onClick={copy}>
+              <Copy size={13} />
+            </UiButton>
+            {failed && (
+              <>
+                <UiButton
+                  disabled={disabled}
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent("lumo:edit-message", {
+                        detail: { sessionId: session!.id, messageId: m.id },
+                      }),
+                    )
+                  }
+                >
+                  <Pencil size={13} />
+                  编辑
+                </UiButton>
+                <UiButton
+                  disabled={disabled}
+                  onClick={() =>
+                    void s.send(
+                      m.blocks
+                        .filter((b) => b.type === "text")
+                        .map((b) => b.text)
+                        .join("\n"),
+                      m.attachments,
+                      {
+                        sessionId: session!.id,
+                        retryMessageId: m.id,
+                        mentionIds: m.mentionIds,
+                        contextIds: m.contextIds,
+                        commands: m.commands,
+                      },
+                    )
+                  }
+                >
+                  <RotateCcw size={13} />
+                  重试
+                </UiButton>
+              </>
+            )}
+          </div>
+        )}
+        {m.role === "assistant" && ["completed", "error", "cancelled"].includes(m.status || "") && <div className="assistant-message-actions" aria-label="回复操作">
+        {m.runId && ownerId && <TaskCheckpoints sessionId={ownerId} runId={m.runId} />}
+        {m.role === "assistant" && m.status === "completed" && (
+          <UiButton
+            className="copy-response"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(
+                  m.blocks
+                    .filter((b) => b.type === "text")
+                    .map((b) => b.text)
+                    .join("\n"),
+                )
+                .then(() => s.notify("回复已复制"))
+                .catch((e) => s.notify(errorText(e)))
+            }
+          >
+            <Copy size={11} />
+            复制回复
+          </UiButton>
+        )}
+        </div>}
+      </div>
+    </article>
+  );
+});

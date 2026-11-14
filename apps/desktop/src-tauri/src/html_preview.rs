@@ -1,0 +1,333 @@
+//! Isolated, read-only web previews. Each viewer owns a loopback listener and an
+//! unguessable URL; closing the viewer revokes the listener and its workspace grant.
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+pub struct Previews(Mutex<HashMap<String, tokio::task::JoinHandle<()>>>);
+impl Drop for Previews {
+    fn drop(&mut self) {
+        for (_, task) in self.0.get_mut().unwrap().drain() {
+            task.abort();
+        }
+    }
+}
+#[derive(Clone)]
+struct Site {
+    root: PathBuf,
+    file: PathBuf,
+    content: String,
+    token: String,
+    origin: String,
+}
+impl Previews {
+    pub async fn open(&self, cwd: &str, path: &str, content: String) -> Result<Value, String> {
+        if content.len() > 4 * 1024 * 1024 {
+            return Err("HTML 文件超过 4 MB，无法预览".into());
+        }
+        let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
+        let file = crate::storage::within(cwd, path)?;
+        if !matches!(
+            file.extension().and_then(|s| s.to_str()),
+            Some("html" | "htm")
+        ) {
+            return Err("请选择 HTML 文件".into());
+        }
+        let relative = file
+            .strip_prefix(&root)
+            .map_err(|_| "文件不在工作区内")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let origin = format!(
+            "http://{}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut url = reqwest::Url::parse(&origin).map_err(|e| e.to_string())?;
+        url.set_path(&format!("/{token}/{relative}"));
+        let site = Site {
+            root,
+            file,
+            content,
+            token: token.clone(),
+            origin,
+        };
+        let router = Router::new()
+            .route("/{token}/{*path}", get(serve))
+            .with_state(Arc::new(site));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let mut entries = self.0.lock().unwrap();
+        // A viewer normally revokes its lease on unmount; bound abandoned leases too.
+        if entries.len() >= 16 {
+            if let Some(id) = entries.keys().next().cloned() {
+                if let Some(old) = entries.remove(&id) {
+                    old.abort();
+                }
+            }
+        }
+        entries.insert(token.clone(), task);
+        Ok(json!({"id":token,"url":url.as_str()}))
+    }
+    pub fn close(&self, id: &str) {
+        if let Some(task) = self.0.lock().unwrap().remove(id) {
+            task.abort();
+        }
+    }
+}
+fn mime(path: &std::path::Path) -> Option<&'static str> {
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "html" | "htm" => "text/html; charset=utf-8",
+            "css" => "text/css; charset=utf-8",
+            "js" | "mjs" => "text/javascript; charset=utf-8",
+            "json" => "application/json",
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "ico" => "image/x-icon",
+            "woff" => "font/woff",
+            "woff2" => "font/woff2",
+            "ttf" => "font/ttf",
+            "otf" => "font/otf",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            _ => return None,
+        },
+    )
+}
+async fn serve(
+    State(site): State<Arc<Site>>,
+    Path((token, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let host = site.origin.trim_start_matches("http://");
+    if token != site.token || headers.get("host").and_then(|v| v.to_str().ok()) != Some(host) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if path
+        .split(['/', '\\'])
+        .any(|p| p.starts_with('.') || p.contains(':'))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let root = site.root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let file = crate::storage::within(root.to_str().ok_or("目录无效")?, &path)?;
+        let mime = mime(&file).ok_or("此文件不是网页资源")?;
+        if !file.is_file()
+            || std::fs::metadata(&file).map_err(|e| e.to_string())?.len() > 50 * 1024 * 1024
+        {
+            return Err("资源不可读或过大".into());
+        }
+        Ok::<_, String>((file, mime))
+    })
+    .await;
+    let Ok(Ok((file, mime))) = result else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let data = if file == site.file {
+        site.content.as_bytes().to_vec()
+    } else {
+        match tokio::fs::read(file).await {
+            Ok(v) => v,
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        }
+    };
+    // Preserve normal document-relative resolution, and scope root-relative
+    // literals in HTML/CSS/modules to this preview's capability URL as well.
+    let data = if mime.starts_with("text/") {
+        match String::from_utf8(data) {
+            Ok(text) => {
+                rooted_resources(&text, &format!("{}/{}", site.origin, site.token)).into_bytes()
+            }
+            Err(_) => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        }
+    } else {
+        data
+    };
+    let csp=format!("default-src 'none'; script-src {} https: 'unsafe-inline' 'unsafe-eval' blob:; style-src {} https: 'unsafe-inline'; img-src {} https: data: blob:; font-src {} https: data:; media-src {} https: data: blob:; connect-src {} https:; base-uri {}; object-src 'none'; frame-src 'none'; form-action 'none'",site.origin,site.origin,site.origin,site.origin,site.origin,site.origin,site.origin);
+    (
+        [
+            ("content-type", mime),
+            ("content-security-policy", csp.as_str()),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+            ("access-control-allow-origin", "null"),
+        ],
+        data,
+    )
+        .into_response()
+}
+
+fn rooted_resources(text: &str, base: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, ch) in text.char_indices() {
+        out.push(ch);
+        if matches!(ch, '\'' | '"' | '`' | '(')
+            && text.as_bytes().get(i + 1) == Some(&b'/')
+            && text.as_bytes().get(i + 2) != Some(&b'/')
+        {
+            // Parentheses occur in CSS url(); other quoted literals include
+            // HTML attributes, CSS imports and ES module/fetch resource paths.
+            let prefix = text[..i].trim_end();
+            let resource = if ch == '(' {
+                prefix.ends_with("url")
+            } else {
+                let attribute = prefix.strip_suffix('=').is_some_and(|before| {
+                    matches!(
+                        before
+                            .trim_end()
+                            .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "src" | "href" | "poster" | "data"
+                    )
+                });
+                attribute
+                    || ["url(", "@import", "from", "import(", "fetch(", "URL("]
+                        .iter()
+                        .any(|end| prefix.ends_with(end))
+            };
+            if resource {
+                out.push_str(base);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn root_paths_keep_relative_and_external_resources_intact() {
+        let src = r#"<link href="/assets/site.css"><script src="./app.js"></script><img src="https://example.com/a"><img src="//example.com/b"><style>x{background:url(/images/a.svg)} y{background:url('../b.png')}</style><script>import('/app.js');fetch('/data.json')</script>"#;
+        let result = rooted_resources(src, "http://127.0.0.1:123/cap");
+        assert!(result.contains("href=\"http://127.0.0.1:123/cap/assets/site.css\""));
+        assert!(result.contains("src=\"./app.js\""));
+        assert!(result.contains("url(http://127.0.0.1:123/cap/images/a.svg)"));
+        assert!(result.contains("url('../b.png')"));
+        assert!(result.contains("src=\"//example.com/b\""));
+        assert!(result.contains("fetch('http://127.0.0.1:123/cap/data.json')"));
+        assert_eq!(
+            rooted_resources(
+                "const separator='/'; parts.join('/'); const route='/home';",
+                "http://local/cap"
+            ),
+            "const separator='/'; parts.join('/'); const route='/home';"
+        );
+    }
+    #[tokio::test]
+    async fn preview_loads_resources_limits_workspace_and_revokes_on_close() {
+        let root = std::env::temp_dir().join(format!("lumo-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("index.html"), "disk content").unwrap();
+        std::fs::write(root.join("assets/site.css"), "body{color:rgb(12,34,56)}").unwrap();
+        std::fs::write(root.join(".env"), "private").unwrap();
+        std::fs::write(root.join("private.txt"), "private").unwrap();
+        let previews = Previews::default();
+        let lease = previews
+            .open(
+                root.to_str().unwrap(),
+                "index.html",
+                "<link rel=\"stylesheet\" href=\"/assets/site.css\"><h1>unsaved</h1>".into(),
+            )
+            .await
+            .unwrap();
+        let url = lease["url"].as_str().unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let html = client.get(url).send().await.unwrap();
+        assert_eq!(html.status(), 200, "preview document: {url}");
+        assert!(html.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("https:"));
+        let text = html.text().await.unwrap();
+        assert!(text.contains("unsaved"));
+        let base = url.trim_end_matches("index.html");
+        assert!(text.contains(&format!("{base}assets/site.css")));
+        let css = client
+            .get(format!("{base}assets/site.css"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(css.status(), 200);
+        assert!(css.text().await.unwrap().contains("rgb(12,34,56)"));
+        for path in [".env", "private.txt", "%2e%2e/Cargo.toml", "%2fetc/passwd"] {
+            assert_eq!(
+                client
+                    .get(format!("{base}{path}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+        }
+        let parsed = reqwest::Url::parse(url).unwrap();
+        assert_eq!(
+            client
+                .get(format!(
+                    "{}://{}/assets/site.css",
+                    parsed.scheme(),
+                    parsed.authority()
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(url)
+                .header("Host", "attacker.example")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", root.join("assets/escape.css")).unwrap();
+            assert_eq!(
+                client
+                    .get(format!("{base}assets/escape.css"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+        }
+        previews.close(lease["id"].as_str().unwrap());
+        tokio::task::yield_now().await;
+        assert!(client.get(url).send().await.is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

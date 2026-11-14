@@ -1,0 +1,63 @@
+import { useEffect, useState } from "react";
+import { Platform } from "react-native";
+import Constants from "expo-constants";
+import * as Linking from "expo-linking";
+import { mobileService as service } from "./service";
+export function useAndroidUpdate() {
+  const current = Constants.expoConfig?.version || "0.1.5";
+  const [update, setUpdate] = useState<{ version: string; url: string }>();
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const check = async (manual = true) => {
+    if (Platform.OS !== "android") return;
+    setChecking(true);
+    setMessage("");
+    try {
+      const response = await fetch(service + "/downloads/latest.json", {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error();
+      const manifest = await response.json();
+      const artifact = manifest.artifacts?.find(
+        (a: any) => a.platform === "android",
+      );
+      const newer = (a: string, b: string) => {
+        const left = a.split(".").map(Number),
+          right = b.split(".").map(Number);
+        for (let i = 0; i < 3; i++) {
+          if (left[i] !== right[i]) return left[i] > right[i];
+        }
+        return false;
+      };
+      if (
+        artifact &&
+        /^\d+\.\d+\.\d+$/.test(artifact.version) &&
+        /^\/downloads\/[\w.-]+\.apk$/.test(artifact.url) &&
+        newer(artifact.version, current)
+      ) {
+        setUpdate({
+          version: artifact.version,
+          url: new URL(artifact.url, service).href,
+        });
+      } else {
+        setUpdate(undefined);
+        if (manual) setMessage("已是最新版本");
+      }
+    } catch {
+      if (manual) setMessage("暂时无法检查更新，请稍后重试");
+    } finally {
+      setChecking(false);
+    }
+  };
+  useEffect(() => {
+    void check(false);
+  }, []);
+  return {
+    current,
+    update,
+    checking,
+    message,
+    check,
+    download: () => update && Linking.openURL(update.url),
+  };
+}

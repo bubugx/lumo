@@ -1,0 +1,1216 @@
+//! Durable single-agent goals and loops. The WebView is a projection, never
+//! the clock or continuation owner. A process restart requires explicit resume.
+use crate::{
+    host_store::{fingerprint, HostStore, StoredEvent},
+    types::RunRequest,
+};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{Mutex, Notify};
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn database(e: impl std::fmt::Display) -> String {
+    format!("持续任务存储失败：{e}")
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Execution {
+    pub id: String,
+    pub kind: String,
+    pub objective: String,
+    pub status: String,
+    pub created_at: u64,
+    pub elapsed_ms: u64,
+    pub iterations: u64,
+    #[serde(default)]
+    pub resumed_at: Option<u64>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+    #[serde(default)]
+    pub next_run: Option<u64>,
+    #[serde(default)]
+    pub token_budget: Option<u64>,
+    #[serde(default)]
+    pub tokens_used: Option<u64>,
+    #[serde(default)]
+    pub native: bool,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub host_managed: bool,
+}
+impl Execution {
+    pub(crate) fn pause(&mut self, status: &str, detail: Option<String>) {
+        if self.status == "active" {
+            self.elapsed_ms += now().saturating_sub(self.resumed_at.unwrap_or_else(now));
+        }
+        self.status = status.into();
+        self.resumed_at = None;
+        self.next_run = None;
+        self.detail = detail;
+    }
+    fn instructions(&self) -> String {
+        if self.kind == "loop" {
+            return format!("这是循环任务的第 {} 次执行。每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。任务：{}",self.iterations+1,self.objective);
+        }
+        format!("当前处于持续目标模式，目标：{}\n持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。",self.objective)
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec {
+    pub execution: Execution,
+    pub request: RunRequest,
+    /// Assistant display metadata only; the request and MCP credentials stay
+    /// in the local restricted database and are never sent in projection events.
+    pub message: Value,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workflow {
+    pub revision: u64,
+    pub spec: Spec,
+    pub run_id: Option<String>,
+    pub resume_id: Option<String>,
+    #[serde(default)]
+    pub prior_text: String,
+    #[serde(default)]
+    pub cleared: bool,
+    #[serde(default)]
+    pub started: u64,
+    #[serde(default)]
+    pub guidance: Vec<Value>,
+    #[serde(default)]
+    pub restart_requested: bool,
+    #[serde(default)]
+    pub baseline: Option<Value>,
+}
+impl Workflow {
+    pub fn view(&self) -> Value {
+        json!({"id":self.spec.execution.id,"sessionId":self.spec.request.session_id,"revision":self.revision,
+            "lifecycle":if self.cleared {"cleared"}else{self.spec.execution.status.as_str()},
+
+            "execution":if self.cleared || self.spec.execution.status=="complete" {Value::Null}else{serde_json::to_value(&self.spec.execution).unwrap()},
+            "status":if self.spec.execution.status=="active" && self.run_id.is_some(){"thinking"}else if self.spec.execution.status=="error"{"error"}else if self.spec.execution.status=="paused"{"cancelled"}else{"completed"}})
+    }
+}
+
+/// State, idempotent receipt and outbox are committed together. Revision CAS
+/// prevents an old completion from undoing pause/clear/resume.
+impl HostStore {
+    pub fn execution_schema(&self) -> Result<(), String> {
+        self.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS host_executions(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS host_executions_session ON host_executions(session_id);").map_err(database)
+    }
+    pub fn execution_get(&self, id: &str) -> Result<Option<Workflow>, String> {
+        let raw: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT document FROM host_executions WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(database)?;
+        raw.map(|v| serde_json::from_str(&v).map_err(database))
+            .transpose()
+    }
+    pub fn execution_list(&self) -> Result<Vec<Workflow>, String> {
+        let db = self.connection()?;
+        let mut query = db
+            .prepare("SELECT document FROM host_executions ORDER BY rowid")
+            .map_err(database)?;
+        let rows = query
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(database)?;
+        rows.map(|raw| serde_json::from_str(&raw.map_err(database)?).map_err(database))
+            .collect()
+    }
+    pub fn execution_submit(&self, mut spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+        crate::engine::validate_request(&spec.request)?;
+        let task = &mut spec.execution;
+        if task.id.is_empty()
+            || task.id.len() > 200
+            || task.id.chars().any(char::is_control)
+            || !["goal", "loop"].contains(&task.kind.as_str())
+            || task.objective.trim().is_empty()
+            || task.objective.chars().count() > 100000
+            || task.status != "active"
+            || task.iterations != 0
+            || spec.message["runId"] != spec.request.run_id
+            || spec.message["role"] != "assistant"
+            || spec.message["executionId"] != task.id
+        {
+            return Err("持续任务参数无效".into());
+        }
+        if task.kind == "loop" && !(10000..=86400000).contains(&task.interval_ms.unwrap_or(300000))
+        {
+            return Err("循环间隔需在 10 秒至 24 小时之间".into());
+        }
+        task.host_managed = true;
+        let payload = serde_json::to_value(&spec).map_err(database)?;
+        if payload.to_string().len() > 4 * 1024 * 1024 {
+            return Err("持续任务上下文过大".into());
+        }
+        let id = task_id(&spec).to_owned();
+        let session = spec.request.session_id.clone();
+        let hash = fingerprint(&payload);
+        let mut db = self.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        crate::host_store::ensure_dispatch_open(&tx, &session)?;
+        if let Some((old_hash, kind)) = tx
+            .query_row(
+                "SELECT fingerprint,kind FROM host_commands WHERE command_id=?1",
+                [&id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(database)?
+        {
+            if old_hash != hash || kind != "execution.start" {
+                return Err("该命令 ID 已用于不同内容".into());
+            }
+            let raw: String = tx
+                .query_row(
+                    "SELECT document FROM host_executions WHERE id=?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .map_err(database)?;
+            return Ok((serde_json::from_str(&raw).map_err(database)?, vec![]));
+        }
+        let rows: Vec<String> = {
+            let mut q = tx
+                .prepare("SELECT document FROM host_executions WHERE session_id=?1")
+                .map_err(database)?;
+            let result = q
+                .query_map([&session], |r| r.get(0))
+                .map_err(database)?
+                .collect::<Result<_, _>>()
+                .map_err(database)?;
+            result
+        };
+        for raw in rows {
+            let prior: Workflow = serde_json::from_str(&raw).map_err(database)?;
+            if !prior.cleared && prior.spec.execution.status != "complete" {
+                return Err("当前会话已有持续任务，请先结束后再创建".into());
+            }
+        }
+        let time = now();
+        tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'execution.start',?3,'running',?4,?4)",params![id,session,hash,time as i64]).map_err(database)?;
+        let workflow = Workflow {
+            revision: 1,
+            resume_id: spec.request.resume_id.clone(),
+            run_id: None,
+            prior_text: String::new(),
+            spec,
+            cleared: false,
+            started: 0,
+            guidance: vec![],
+            restart_requested: false,
+            baseline: None,
+        };
+        let events = write(&tx, &workflow, None)?;
+        tx.commit().map_err(database)?;
+        Ok((workflow, events))
+    }
+    pub fn execution_update(
+        &self,
+        expected: u64,
+        mut next: Workflow,
+        turn: Option<Value>,
+    ) -> Result<Vec<StoredEvent>, String> {
+        let mut db = self.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT document FROM host_executions WHERE id=?1",
+                [task_id(&next.spec)],
+                |r| r.get(0),
+            )
+            .map_err(database)?;
+        let old: Workflow = serde_json::from_str(&raw).map_err(database)?;
+        if old.revision != expected {
+            return Ok(vec![]);
+        }
+        next.revision = expected + 1;
+        let events = write(&tx, &next, turn)?;
+        tx.commit().map_err(database)?;
+        Ok(events)
+    }
+    pub fn execution_control(
+        &self,
+        command: &str,
+        id: &str,
+        session: &str,
+        action: &str,
+    ) -> Result<(Workflow, Vec<StoredEvent>), String> {
+        if command.is_empty()
+            || command.len() > 200
+            || !["pause", "resume", "clear"].contains(&action)
+        {
+            return Err("持续任务操作无效".into());
+        }
+        let hash = fingerprint(&json!({"id":id,"sessionId":session,"action":action}));
+        let mut db = self.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT document FROM host_executions WHERE id=?1 AND session_id=?2",
+                params![id, session],
+                |r| r.get(0),
+            )
+            .map_err(database)?;
+        let mut value: Workflow = serde_json::from_str(&raw).map_err(database)?;
+        if let Some((old_hash, kind)) = tx
+            .query_row(
+                "SELECT fingerprint,kind FROM host_commands WHERE command_id=?1",
+                [command],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(database)?
+        {
+            if old_hash != hash || kind != "execution.control" {
+                return Err("该命令 ID 已用于不同内容".into());
+            }
+            return Ok((value, vec![]));
+        }
+        if value.cleared || value.spec.execution.status == "complete" {
+            return Err("持续任务已经结束".into());
+        }
+        let time = now();
+        tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'execution.control',?3,'succeeded',?4,?4)",params![command,session,hash,time as i64]).map_err(database)?;
+        if action == "resume" {
+            if value.spec.execution.status == "active" {
+                return Err("任务已在执行中".into());
+            }
+            value.spec.execution.status = "active".into();
+            value.spec.execution.resumed_at = Some(time);
+            value.spec.execution.next_run = None;
+            value.spec.execution.detail = None;
+            value.spec.execution.origin = Some("user".into());
+            if let Some(run) = &value.run_id {
+                let status: Option<String> = tx
+                    .query_row(
+                        "SELECT status FROM host_commands WHERE command_id=?1",
+                        [run],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(database)?;
+                if status.as_deref() != Some("succeeded") {
+                    if status
+                        .as_deref()
+                        .is_some_and(|s| ["accepted", "running"].contains(&s))
+                    {
+                        return Err("上一轮仍在停止中，请稍后继续。".into());
+                    }
+                    let thread:Option<String>=tx.query_row("SELECT json_extract(data,'$.id') FROM host_events WHERE command_id=?1 AND kind='agent.session' ORDER BY sequence DESC LIMIT 1",[run],|r|r.get(0)).optional().map_err(database)?;
+                    if let Some(thread) = thread {
+                        value.resume_id = Some(thread);
+                    }
+                    value.run_id = None;
+                }
+            }
+        } else {
+            value.spec.execution.pause("paused", None);
+            value.cleared = action == "clear";
+        }
+        value.revision += 1;
+        let events = write(&tx, &value, None)?;
+        tx.commit().map_err(database)?;
+        Ok((value, events))
+    }
+    pub fn execution_recover(&self) -> Result<usize, String> {
+        let mut count = 0;
+        for mut value in self.execution_list()? {
+            if value.spec.execution.status == "active" {
+                let revision = value.revision;
+                value.spec.execution.pause(
+                    "paused",
+                    Some("宿主重新启动，任务已中断；确认后继续，不会自动重跑。".into()),
+                );
+                // Keep the old run ID until its receipt/result has been reconciled
+                // on resume. A completed but unapplied turn must not run twice.
+                self.execution_update(revision, value, None)?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+    fn execution_guide(
+        &self,
+        id: &str,
+        session: &str,
+        user: Value,
+        restart: bool,
+    ) -> Result<(Workflow, Vec<StoredEvent>), String> {
+        if user["role"] != "user"
+            || user["id"]
+                .as_str()
+                .is_none_or(|v| v.is_empty() || v.len() > 200)
+            || user.to_string().len() > 1024 * 1024
+        {
+            return Err("引导消息无效".into());
+        }
+        let mut db = self.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(database)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT document FROM host_executions WHERE id=?1 AND session_id=?2",
+                params![id, session],
+                |r| r.get(0),
+            )
+            .map_err(database)?;
+        let mut value: Workflow = serde_json::from_str(&raw).map_err(database)?;
+        if let Some(old) = value.guidance.iter().find(|v| v["id"] == user["id"]) {
+            if old != &user {
+                return Err("引导消息标识已用于不同内容".into());
+            }
+            return Ok((value, vec![]));
+        }
+        if value.cleared || value.spec.execution.status != "active" {
+            return Err("持续任务当前没有执行，请先恢复任务。".into());
+        }
+        if value.guidance.len() >= 100 {
+            return Err("本次目标的补充消息已达上限，请结束目标后新建。".into());
+        }
+        value.guidance.push(user.clone());
+        value.restart_requested |= restart && value.run_id.is_some();
+        value.revision += 1;
+        if value.run_id.is_none() {
+            value.spec.execution.next_run = None;
+        }
+        let mut events = write(&tx, &value, None)?;
+        let time = now();
+        let data = json!({"message":user});
+        tx.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'execution.guidance',?3,?4)",params![id,session,data.to_string(),time as i64]).map_err(database)?;
+        events.push(StoredEvent {
+            sequence: tx.last_insert_rowid() as u64,
+            command_id: id.into(),
+            session_id: session.into(),
+            kind: "execution.guidance".into(),
+            data,
+            at: time,
+        });
+        tx.commit().map_err(database)?;
+        Ok((value, events))
+    }
+    pub fn execution_permission(
+        &self,
+        session: &str,
+        mode: crate::types::PermissionMode,
+    ) -> Result<Vec<StoredEvent>, String> {
+        // A short database transaction per workflow; retry CAS on concurrent
+        // completions, never allow an older UI snapshot to revert authority.
+        let mut events = vec![];
+        for value in self.execution_list()?.into_iter().filter(|v| {
+            v.spec.request.session_id == session
+                && !v.cleared
+                && v.spec.execution.status != "complete"
+        }) {
+            let id = value.spec.execution.id;
+            loop {
+                let Some(mut next) = self.execution_get(&id)? else {
+                    break;
+                };
+                if next.cleared || next.spec.execution.status == "complete" {
+                    break;
+                }
+                let revision = next.revision;
+                next.spec.request.permission_mode = mode;
+                let records = self.execution_update(revision, next, None)?;
+                if !records.is_empty() {
+                    events.extend(records);
+                    break;
+                }
+            }
+        }
+        Ok(events)
+    }
+    pub(crate) fn execution_result(&self, run: &str) -> Result<Option<TurnResult>, String> {
+        let Some(receipt) = self.get(run)? else {
+            return Ok(None);
+        };
+        if ["accepted", "running"].contains(&receipt.status.as_str()) {
+            return Ok(None);
+        }
+        let db = self.connection()?;
+        let mut query=db.prepare("SELECT kind,data FROM host_events WHERE command_id=?1 AND kind IN ('agent.text','agent.session','agent.goal','agent.done') ORDER BY sequence").map_err(database)?;
+        let rows = query
+            .query_map([run], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(database)?;
+        let mut output: Vec<(String, String)> = vec![];
+        let mut result = TurnResult {
+            status: receipt.status,
+            thread: None,
+            goal: None,
+            text: String::new(),
+        };
+        for row in rows {
+            let (kind, raw) = row.map_err(database)?;
+            let data: Value = serde_json::from_str(&raw).map_err(database)?;
+            match kind.as_str() {
+                "agent.session" => result.thread = data["id"].as_str().map(str::to_owned),
+                "agent.goal" => result.goal = data["status"].as_str().map(str::to_owned),
+                "agent.text" => {
+                    let id = data["id"].as_str().unwrap_or("response");
+                    let text = data["text"].as_str().unwrap_or("");
+                    if let Some((_, old)) = output.iter_mut().find(|(key, _)| key == id) {
+                        if data["delta"] == true {
+                            old.push_str(text)
+                        } else {
+                            *old = text.into()
+                        }
+                    } else {
+                        output.push((id.into(), text.into()))
+                    }
+                }
+                "agent.done" => {
+                    if output.is_empty() {
+                        result.text = data["result"].as_str().unwrap_or("").into()
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !output.is_empty() {
+            result.text = output
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        Ok(Some(result))
+    }
+}
+fn task_id(spec: &Spec) -> &str {
+    &spec.execution.id
+}
+fn write(
+    tx: &rusqlite::Transaction<'_>,
+    value: &Workflow,
+    turn: Option<Value>,
+) -> Result<Vec<StoredEvent>, String> {
+    let time = now();
+    let id = task_id(&value.spec);
+    let session = &value.spec.request.session_id;
+    tx.execute("INSERT INTO host_executions(id,session_id,document) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET document=excluded.document",params![id,session,serde_json::to_string(value).map_err(database)?]).map_err(database)?;
+    let status = if value.cleared {
+        "cancelled"
+    } else if value.spec.execution.status == "complete" {
+        "succeeded"
+    } else {
+        "running"
+    };
+    tx.execute(
+        "UPDATE host_commands SET status=?2,updated_at=?3 WHERE command_id=?1",
+        params![id, status, time as i64],
+    )
+    .map_err(database)?;
+    let mut events = vec![];
+    for (kind, data) in std::iter::once(("execution.state", value.view()))
+        .chain(turn.map(|v| ("execution.turn", v)))
+    {
+        tx.execute(
+            "INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,?3,?4,?5)",
+            params![id, session, kind, data.to_string(), time as i64],
+        )
+        .map_err(database)?;
+        events.push(StoredEvent {
+            sequence: tx.last_insert_rowid() as u64,
+            command_id: id.into(),
+            session_id: session.clone(),
+            kind: kind.into(),
+            data,
+            at: time,
+        });
+    }
+    Ok(events)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct TurnResult {
+    pub status: String,
+    pub thread: Option<String>,
+    pub goal: Option<String>,
+    pub text: String,
+}
+fn outcome(text: &str) -> Option<&'static str> {
+    let last = text.trim().lines().last()?.trim();
+    match last {
+        "<lumo-goal>complete</lumo-goal>" => Some("complete"),
+        "<lumo-goal>blocked</lumo-goal>" => Some("blocked"),
+        "<lumo-goal>continue</lumo-goal>" => Some("continue"),
+        _ => None,
+    }
+}
+fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
+    if let Some(thread) = result.thread {
+        value.resume_id = Some(thread)
+    }
+    value.run_id = None;
+    value.spec.execution.iterations += 1;
+    if value.restart_requested {
+        value.restart_requested = false;
+        value.spec.execution.next_run = None;
+        return value;
+    }
+    if result.status != "succeeded" {
+        value.spec.execution.pause(
+            if result.status == "failed" {
+                "error"
+            } else {
+                "paused"
+            },
+            Some("任务中断，请检查执行过程后继续。".into()),
+        );
+        return value;
+    }
+    let task = &mut value.spec.execution;
+    value.prior_text = tail(&result.text, 32000);
+    if task.kind == "loop" {
+        task.next_run = Some(now() + task.interval_ms.unwrap_or(300000));
+        return value;
+    }
+    let state = match result.goal.as_deref() {
+        Some("complete") => Some("complete"),
+        Some("paused") => Some("paused"),
+        Some("blocked" | "budgetLimited" | "usageLimited") => Some("blocked"),
+        _ => outcome(&result.text),
+    };
+    match state {
+        Some("complete") => task.pause("complete", None),
+        Some("blocked" | "paused") => task.pause(
+            state.unwrap(),
+            Some("需要补充信息或外部条件，处理后继续。".into()),
+        ),
+        _ => {
+            task.origin = Some("automatic".into());
+            task.next_run = Some(now() + 250)
+        }
+    }
+    value
+}
+fn tail(text: &str, max: usize) -> String {
+    text.chars()
+        .rev()
+        .take(max)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
+}
+
+#[derive(Default)]
+pub struct Runtime {
+    workers: Mutex<HashSet<String>>,
+    pub changed: Notify,
+}
+pub fn publish(app: &AppHandle, events: Vec<StoredEvent>) {
+    for record in events {
+        let _ = app.emit("host-record", record);
+    }
+    app.state::<Arc<Runtime>>().changed.notify_waiters();
+}
+pub fn start(app: AppHandle, id: String) {
+    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        if !runtime.workers.lock().await.insert(id.clone()) {
+            runtime.changed.notify_waiters();
+            return;
+        }
+        if drive(&app, &id).await.is_err() {
+            // Do not put raw provider startup errors or MCP environment values
+            // in the outbox. The detailed process error remains on its run.
+            let store = app.state::<crate::Hub>().host.clone();
+            let key = id.clone();
+            let events = tauri::async_runtime::spawn_blocking(move || {
+                let Some(mut value) = store.execution_get(&key)? else {
+                    return Ok(vec![]);
+                };
+                let rev = value.revision;
+                value.spec.execution.pause(
+                    "error",
+                    Some("持续任务无法推进，请检查 CLI、模型配置和本机磁盘后继续。".into()),
+                );
+                store.execution_update(rev, value, None)
+            })
+            .await;
+            if let Ok(Ok(events)) = events {
+                publish(&app, events);
+            }
+        }
+        runtime.workers.lock().await.remove(&id);
+        // Resume can race with an exiting paused actor. Recheck after removal;
+        // start() still admits exactly one owner for each workflow.
+        let store = app.state::<crate::Hub>().host.clone();
+        let key = id.clone();
+        let active = tauri::async_runtime::spawn_blocking(move || store.execution_get(&key))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some_and(|v| v.spec.execution.status == "active" && !v.cleared);
+        if active {
+            start(app, id);
+        }
+    });
+}
+async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
+    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+    let store = app.state::<crate::Hub>().host.clone();
+    let mut files_at = tokio::time::Instant::now();
+    loop {
+        let wake = runtime.changed.notified();
+        let db = store.clone();
+        let key = id.to_owned();
+        let Some(mut value) = tauri::async_runtime::spawn_blocking(move || db.execution_get(&key))
+            .await
+            .map_err(database)??
+        else {
+            return Ok(());
+        };
+        if value.cleared || value.spec.execution.status != "active" {
+            return Ok(());
+        }
+        if let Some(run) = value.run_id.clone() {
+            let db = store.clone();
+            let next = tauri::async_runtime::spawn_blocking(move || db.execution_result(&run))
+                .await
+                .map_err(database)??;
+            if next.is_some() || files_at.elapsed() >= std::time::Duration::from_secs(4) {
+                capture_files(app, &store, &value).await;
+                files_at = tokio::time::Instant::now();
+            }
+            if let Some(result) = next {
+                let revision = value.revision;
+                let next = advance(value, result);
+                let db = store.clone();
+                let records = tauri::async_runtime::spawn_blocking(move || {
+                    db.execution_update(revision, next, None)
+                })
+                .await
+                .map_err(database)??;
+                publish(app, records);
+                continue;
+            }
+            tokio::select! {_ = wake=>{},_ = tokio::time::sleep(std::time::Duration::from_millis(500))=>{}};
+            continue;
+        }
+        if let Some(due) = value.spec.execution.next_run.filter(|due| *due > now()) {
+            tokio::select! {_ = wake=>{},_ = tokio::time::sleep(std::time::Duration::from_millis(due.saturating_sub(now()).min(1000)))=>{}};
+            continue;
+        }
+        let mut request = value.spec.request.clone();
+        if value.started > 0 {
+            request.run_id = uuid::Uuid::new_v4().to_string();
+            request.resume_id = value.resume_id.clone();
+            request.attachments.clear();
+            request.prompt = format!(
+                "{}\n继续以上一轮实际结果为基础推进。{}",
+                value.spec.execution.instructions(),
+                if request.resume_id.is_none() {
+                    format!(
+                        "\n初始上下文：{}\n上一轮结果：{}",
+                        value.spec.request.prompt, value.prior_text
+                    )
+                } else {
+                    String::new()
+                }
+            );
+        }
+        request.instructions = format!(
+            "{}\n\n{}",
+            request.instructions,
+            value.spec.execution.instructions()
+        );
+        if !value.guidance.is_empty() {
+            let notes = value
+                .guidance
+                .iter()
+                .map(|m| {
+                    m["blocks"]
+                        .as_array()
+                        .map(|b| {
+                            b.iter()
+                                .filter(|v| v["type"] == "text")
+                                .filter_map(|v| v["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            request.prompt.push_str(&format!(
+                "\n用户补充（以最新要求为准）：\n{}",
+                tail(&notes, 32000)
+            ));
+            for message in &value.guidance {
+                if let Some(attachments) = message["attachments"].as_array() {
+                    for raw in attachments {
+                        let attachment: crate::types::Attachment =
+                            serde_json::from_value(raw.clone()).map_err(database)?;
+                        if !request
+                            .attachments
+                            .iter()
+                            .any(|old| old.id == attachment.id)
+                        {
+                            request.attachments.push(attachment)
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(goal) = request.goal.as_mut() {
+            goal["origin"] = json!(value
+                .spec
+                .execution
+                .origin
+                .as_deref()
+                .unwrap_or("automatic"));
+        }
+        let mut message = value.spec.message.clone();
+        message["id"] = json!(if value.started == 0 {
+            message["id"].as_str().unwrap_or("").to_owned()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        });
+        message["runId"] = json!(request.run_id);
+        message["time"] = json!(now());
+        message["blocks"] = json!([]);
+        message["status"] = json!("thinking");
+        crate::checkpoints::turns::rebind(&mut request, &message, None)?;
+        value.run_id = Some(request.run_id.clone());
+        value.spec.execution.next_run = None;
+        value.baseline = crate::git_change_baseline(request.cwd.clone()).await.ok();
+        value.started += 1;
+        let revision = value.revision;
+        let db = store.clone();
+        let events = tauri::async_runtime::spawn_blocking(move || {
+            db.execution_update(revision, value, Some(json!({"message":message})))
+        })
+        .await
+        .map_err(database)??;
+        if events.is_empty() {
+            continue;
+        }
+        publish(app, events);
+        let run = request.run_id.clone();
+        let result = crate::run_agent(app.clone(), app.state::<crate::Hub>(), request).await;
+        // A pause can arrive during launch registration. Recheck the durable
+        // authority after registration so cancellation cannot be lost.
+        let db = store.clone();
+        let key = id.to_owned();
+        let current = tauri::async_runtime::spawn_blocking(move || db.execution_get(&key))
+            .await
+            .map_err(database)??;
+        if current
+            .as_ref()
+            .is_none_or(|v| v.cleared || v.spec.execution.status != "active" || v.restart_requested)
+        {
+            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+        }
+        result?;
+    }
+}
+pub(crate) fn file_delta(before: &Value, after: &Value) -> Vec<Value> {
+    let Some(before) = before["files"].as_array() else {
+        return vec![];
+    };
+    let mut files = vec![];
+    for file in after["files"].as_array().into_iter().flatten() {
+        let prior = before.iter().find(|v| v["path"] == file["path"]);
+        let stamp = |v: &Value| {
+            v.get("stamp")
+                .or_else(|| v.get("fingerprint"))
+                .cloned()
+                .unwrap_or_else(|| v.clone())
+        };
+        if prior.is_some_and(|old| stamp(old) == stamp(file)) {
+            continue;
+        }
+        let mut file = file.clone();
+        if let Some(v) = file.as_object_mut() {
+            v.remove("stamp");
+            v.remove("fingerprint");
+        }
+        files.push(file);
+    }
+    files
+}
+
+async fn capture_files(app: &AppHandle, store: &HostStore, value: &Workflow) {
+    let Some(before) = value.baseline.as_ref() else {
+        return;
+    };
+    let Ok(after) = crate::git_changes(value.spec.request.cwd.clone()).await else {
+        return;
+    };
+    let files = file_delta(before, &after);
+    let data = json!({"runId":value.run_id,"files":files});
+    let db = store.clone();
+    let id = value.spec.execution.id.clone();
+    let session = value.spec.request.session_id.clone();
+    if let Ok(Ok(record)) = tauri::async_runtime::spawn_blocking(move || {
+        let sequence = db.append(&id, "execution.files", &data)?;
+        Ok::<_, String>(StoredEvent {
+            sequence,
+            command_id: id,
+            session_id: session,
+            kind: "execution.files".into(),
+            data,
+            at: now(),
+        })
+    })
+    .await
+    {
+        publish(app, vec![record]);
+    }
+}
+
+#[tauri::command]
+pub async fn host_execution_start(
+    app: AppHandle,
+    state: tauri::State<'_, crate::Hub>,
+    spec: Spec,
+) -> Result<Value, String> {
+    let store = state.host.clone();
+    let (value, events) =
+        tauri::async_runtime::spawn_blocking(move || store.execution_submit(spec))
+            .await
+            .map_err(database)??;
+    let id = value.spec.execution.id.clone();
+    publish(&app, events);
+    start(app, id);
+    Ok(value.view())
+}
+#[tauri::command]
+pub async fn host_execution_list(
+    state: tauri::State<'_, crate::Hub>,
+) -> Result<Vec<Value>, String> {
+    let store = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(store.execution_list()?.iter().map(Workflow::view).collect())
+    })
+    .await
+    .map_err(database)?
+}
+#[tauri::command]
+pub async fn host_execution_control(
+    app: AppHandle,
+    state: tauri::State<'_, crate::Hub>,
+    command_id: String,
+    id: String,
+    session_id: String,
+    action: String,
+) -> Result<Value, String> {
+    let store = state.host.clone();
+    let resume = action == "resume";
+    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+        store.execution_control(&command_id, &id, &session_id, &action)
+    })
+    .await
+    .map_err(database)??;
+    publish(&app, events);
+    if !resume {
+        if let Some(run) = value.run_id.clone() {
+            crate::stop_agent(app.state::<crate::Hub>(), run).await?;
+        }
+    }
+    start(app, value.spec.execution.id.clone());
+    Ok(value.view())
+}
+#[tauri::command]
+pub async fn host_execution_guide(
+    app: AppHandle,
+    state: tauri::State<'_, crate::Hub>,
+    id: String,
+    session_id: String,
+    user: Value,
+) -> Result<(), String> {
+    let store = state.host.clone();
+    let key = id.clone();
+    let session = session_id.clone();
+    let message = user.clone();
+    // Persist before steering. A lost IPC response can safely retry the same
+    // message ID without delivering it to the CLI twice.
+    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+        store.execution_guide(&key, &session, message, true)
+    })
+    .await
+    .map_err(database)??;
+    if events.is_empty() {
+        return Ok(());
+    }
+    publish(&app, events);
+    if let Some(run) = value.run_id {
+        crate::stop_agent(app.state::<crate::Hub>(), run).await?;
+    }
+    start(app, id);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn store() -> (std::path::PathBuf, HostStore) {
+        let root = std::env::temp_dir().join(format!("lumo-execution-{}", uuid::Uuid::new_v4()));
+        let store = HostStore::open(&root).unwrap();
+        store.execution_schema().unwrap();
+        (root, store)
+    }
+    fn spec() -> Spec {
+        serde_json::from_value(json!({"execution":{"id":"goal","kind":"goal","objective":"实现并验证","status":"active","createdAt":1,"elapsedMs":0,"iterations":0},"request":{"runId":"first","sessionId":"s","agent":{"id":"codex","name":"Codex","protocol":"codex","command":"codex","args":[]},"cwd":"/tmp","prompt":"request","profile":null,"resumeId":null,"mcpServers":[{"name":"secret","env":{"TOKEN":"LOCAL_SECRET"}}]},"message":{"id":"reply","role":"assistant","runId":"first","executionId":"goal","blocks":[]}})).unwrap()
+    }
+    fn result(status: &str, text: &str) -> TurnResult {
+        TurnResult {
+            status: status.into(),
+            text: text.into(),
+            thread: Some("thread".into()),
+            goal: None,
+        }
+    }
+    #[test]
+    fn sealed_session_cannot_start_a_delayed_workflow() {
+        let (root, store) = store();
+        store.seal_unaccepted_session("s").unwrap();
+        assert!(store.execution_submit(spec()).is_err());
+        assert!(store.execution_get("goal").unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn completed_and_cleared_workflows_have_distinct_durable_evidence() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let finished = advance(value, result("succeeded", "<lumo-goal>complete</lumo-goal>"));
+        store.execution_update(1, finished, None).unwrap();
+        let complete = store.execution_get("goal").unwrap().unwrap().view();
+        assert!(complete["execution"].is_null());
+        assert_eq!(complete["lifecycle"], "complete");
+        let mut next = spec(); next.execution.id = "loop".into(); next.execution.kind = "loop".into(); next.execution.interval_ms = Some(60000); next.message["executionId"] = json!("loop");
+        store.execution_submit(next).unwrap();
+        let (cleared, _) = store.execution_control("clear", "loop", "s", "clear").unwrap();
+        assert_eq!(cleared.view()["lifecycle"], "cleared");
+        assert!(cleared.view()["execution"].is_null());
+        assert_eq!(store.get("loop").unwrap().unwrap().status, "cancelled");
+        let reopened = HostStore::open(&root).unwrap();
+        assert_eq!(reopened.execution_get("loop").unwrap().unwrap().view()["lifecycle"], "cleared");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn submit_is_atomic_idempotent_and_does_not_expose_request_credentials() {
+        let (root, store) = store();
+        let (value, events) = store.execution_submit(spec()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(value.spec.execution.host_managed);
+        assert!(store.execution_submit(spec()).unwrap().1.is_empty());
+        let mut changed = spec();
+        changed.request.prompt = "different".into();
+        assert!(store.execution_submit(changed).is_err());
+        let mut another = spec();
+        another.execution.id = "other".into();
+        another.message["executionId"] = json!("other");
+        assert!(store.execution_submit(another).is_err());
+        assert!(!serde_json::to_string(&store.replay(0, None, 100).unwrap())
+            .unwrap()
+            .contains("LOCAL_SECRET"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn outbox_failure_rolls_back_state_and_receipt() {
+        let (root, store) = store();
+        store.connection().unwrap().execute_batch("CREATE TRIGGER fail BEFORE INSERT ON host_events BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(store.execution_submit(spec()).is_err());
+        assert!(store.execution_get("goal").unwrap().is_none());
+        assert!(store.get("goal").unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn pause_wins_against_stale_completion_and_clear_cannot_be_reopened() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let (paused, _) = store
+            .execution_control("pause", "goal", "s", "pause")
+            .unwrap();
+        assert_eq!(paused.spec.execution.status, "paused");
+        assert!(store
+            .execution_update(
+                value.revision,
+                advance(
+                    value,
+                    result("succeeded", "<lumo-goal>complete</lumo-goal>")
+                ),
+                None
+            )
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .execution_control("pause", "goal", "s", "pause")
+            .unwrap()
+            .1
+            .is_empty());
+        assert!(store
+            .execution_control("pause", "goal", "s", "resume")
+            .is_err());
+        assert!(store
+            .execution_control("wrong", "goal", "elsewhere", "clear")
+            .is_err());
+        store
+            .execution_control("clear", "goal", "s", "clear")
+            .unwrap();
+        assert!(store
+            .execution_control("resume", "goal", "s", "resume")
+            .is_err());
+        assert!(store.execution_get("goal").unwrap().unwrap().cleared);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn restart_requires_explicit_resume_and_reconciles_completed_turn_once() {
+        let (root, store) = store();
+        let (mut value, _) = store.execution_submit(spec()).unwrap();
+        value.run_id = Some("first".into());
+        value.started = 1;
+        store.execution_update(value.revision, value, None).unwrap();
+        store.claim("first", "s", "agent.run", &json!({})).unwrap();
+        store
+            .record_agent_events(&[
+                crate::types::AgentEvent {
+                    run_id: "first".into(),
+                    session_id: "s".into(),
+                    kind: "text".into(),
+                    data: json!({"id":"m","text":"done\n<lumo-goal>complete</lumo-goal>"}),
+                },
+                crate::types::AgentEvent {
+                    run_id: "first".into(),
+                    session_id: "s".into(),
+                    kind: "done".into(),
+                    data: json!({"status":"completed"}),
+                },
+            ])
+            .unwrap();
+        let reopened = HostStore::open(&root).unwrap();
+        reopened.recover_interrupted().unwrap();
+        assert_eq!(reopened.execution_recover().unwrap(), 1);
+        assert_eq!(reopened.execution_recover().unwrap(), 0);
+        let (paused, _) = reopened
+            .execution_control("resume", "goal", "s", "resume")
+            .unwrap();
+        assert_eq!(paused.run_id.as_deref(), Some("first"));
+        let finished = advance(paused, reopened.execution_result("first").unwrap().unwrap());
+        assert_eq!(finished.spec.execution.status, "complete");
+        assert_eq!(finished.spec.execution.iterations, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unclaimed_or_interrupted_turn_uses_a_new_run_after_resume() {
+        for claimed in [false, true] {
+            let (root, store) = store();
+            let (mut value, _) = store.execution_submit(spec()).unwrap();
+            value.run_id = Some("first".into());
+            value.started = 1;
+            store.execution_update(value.revision, value, None).unwrap();
+            if claimed {
+                store.claim("first", "s", "agent.run", &json!({})).unwrap();
+            }
+            store.recover_interrupted().unwrap();
+            store.execution_recover().unwrap();
+            let (value, _) = store
+                .execution_control("resume", "goal", "s", "resume")
+                .unwrap();
+            assert!(value.run_id.is_none());
+            assert_eq!(value.started, 1);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn goal_control_only_accepts_final_markers_and_loops_wait_for_host_time() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let continued = advance(
+            value.clone(),
+            result(
+                "succeeded",
+                "<lumo-goal>complete</lumo-goal>\nactually more work",
+            ),
+        );
+        assert_eq!(continued.spec.execution.status, "active");
+        assert_eq!(continued.resume_id.as_deref(), Some("thread"));
+        let blocked = advance(
+            value.clone(),
+            result("succeeded", "explanation\n<lumo-goal>blocked</lumo-goal>"),
+        );
+        assert_eq!(blocked.spec.execution.status, "blocked");
+        let mut looped = value;
+        looped.spec.execution.kind = "loop".into();
+        looped.spec.execution.interval_ms = Some(10000);
+        let looped = advance(
+            looped,
+            result("succeeded", "<lumo-goal>complete</lumo-goal>"),
+        );
+        assert_eq!(looped.spec.execution.status, "active");
+        assert!(looped.spec.execution.next_run.unwrap() >= now() + 9900);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn guidance_and_future_permissions_are_durable_and_do_not_restart_twice() {
+        let (root, store) = store();
+        let (mut value, _) = store.execution_submit(spec()).unwrap();
+        value.run_id = Some("first".into());
+        store.execution_update(value.revision, value, None).unwrap();
+        let user = json!({"id":"u","role":"user","blocks":[{"type":"text","text":"最新要求"}]});
+        let (value, events) = store
+            .execution_guide("goal", "s", user.clone(), true)
+            .unwrap();
+        assert_eq!(events.last().unwrap().kind, "execution.guidance");
+        assert!(value.restart_requested);
+        assert!(store
+            .execution_guide("goal", "s", user, true)
+            .unwrap()
+            .1
+            .is_empty());
+        store
+            .execution_permission("s", crate::types::PermissionMode::Ask)
+            .unwrap();
+        assert_eq!(
+            store
+                .execution_get("goal")
+                .unwrap()
+                .unwrap()
+                .spec
+                .request
+                .permission_mode,
+            crate::types::PermissionMode::Ask
+        );
+        let next = advance(value, result("cancelled", ""));
+        assert_eq!(next.spec.execution.status, "active");
+        assert!(!next.restart_requested);
+        assert!(next.run_id.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

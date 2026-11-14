@@ -1,0 +1,1661 @@
+import { teamTargets } from "./team-targets";
+import {asksForTeamwork} from './team-governance';
+import { migrateRoleCatalog } from "./role-catalog";
+import { projectTeam, type TeamView } from "./host-team";
+import { createHubRuntime } from "./hub-runtime";
+import { AGENTS, initial } from "./hub-defaults";
+import { permissionPreference } from "./permission-preferences";
+import { validInstances } from "./provider-instances";
+import {
+  createHostStream,
+  type HostCheckpoint,
+  type HostDelivery,
+  type HostReplay,
+  type StoredHostEvent,
+} from "./host-stream";
+import { projectExecution, type ExecutionView } from "./host-execution";
+import {
+  projectQueue,
+  hydrateQueue,
+  nativeQueueAvailable,
+  type QueueEntry,
+  type QueueSnapshot,
+} from "./host-queue";
+import { migrateLegacyQueue } from "./queue-migration";
+import { validateHostSnapshot } from "./host-recovery";
+import { projectHostSessions } from "./host-sessions";
+import {
+  failedUserMessage,
+  sessionBusy,
+  replaceFailedTurn,
+  insertTurnReply,
+} from "./sessions";
+import type { Hub } from "./hub-types";
+import { sessionActions } from "./hub-sessions";
+import { parseExecutionCommand, pausedExecution } from "./execution";
+import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
+import {
+  call,
+  chooseDirectory,
+  chooseFile,
+  uid,
+  desktop,
+  errorText,
+} from "./bridge";
+import type {
+  Workspace,
+  AgentEvent,
+  Detection,
+  Message,
+  Plugin,
+  Resource,
+  Snapshot,
+} from "./types";
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let saveJob: Promise<void> | undefined;
+let saveAgain = false;
+let stopHostStream: (() => void) | undefined;
+let syncHostStream: (() => Promise<void>) | undefined;
+/** Structural host mutations require a fully consumed and persisted projection.
+ * The native commit checks the actual head again, so a racing event is retried
+ * without ever repeating its preceding filesystem operation. */
+export async function syncHostProjection(): Promise<void> {
+  if (!syncHostStream) throw new Error("本机执行记录尚未连接，请稍后重试");
+  await syncHostStream();
+  await useHub.getState().save();
+}
+const sendJobs = new Set<string>();
+const immediateRestarts = new Set<string>();
+const pendingDeliveries = new Set<string>();
+const queueEdits = new Map<string, string>();
+const queueLeases = new Map<
+  string,
+  { owner: string; timer: ReturnType<typeof setInterval> }
+>();
+const queueMigrations = new Map<string, Promise<void>>();
+const runtime = createHubRuntime(() => useHub.getState());
+async function ensureQueueMigration(sessionId: string): Promise<void> {
+  if (!nativeQueueAvailable()) return;
+  const running = queueMigrations.get(sessionId);
+  if (running) return running;
+  const job: Promise<void> = migrateLegacyQueue({
+    session: () => useHub.getState().sessions.find((s) => s.id === sessionId),
+    refresh: () => call<QueueSnapshot>("host_queue_snapshot"),
+    hydrate: (snapshot) =>
+      useHub.getState().update({
+        sessions: hydrateQueue(useHub.getState().sessions, snapshot),
+      }),
+    prepare: async (user) => {
+      const session = useHub
+        .getState()
+        .sessions.find((s) => s.id === sessionId)!;
+      const prepared = await runtime.prepareMember(
+        sessionId,
+        session.agentId,
+        session.profileId,
+        undefined,
+        undefined,
+        false,
+        user,
+      );
+      return {
+        request: prepared.request,
+        assistant: prepared.message,
+        resumePrompt: prepared.resumePrompt,
+        contextRuns: prepared.contextRuns,
+      };
+    },
+    schedule: (message, spec) =>
+      call<QueueEntry>("host_queue_schedule", {
+        commandId: `queue-import-v1:${sessionId}:${message.id}`,
+        sessionId,
+        message,
+        spec,
+      }),
+    apply: (entry) =>
+      useHub.getState().update({
+        sessions: projectQueue(useHub.getState().sessions, {
+          kind: "queue.enqueued",
+          sessionId,
+          data: { entry },
+        }),
+      }),
+  }).finally(() => queueMigrations.delete(sessionId));
+  queueMigrations.set(sessionId, job);
+  return job;
+}
+export const {
+  patchSession,
+  transcript,
+  handleEvent,
+  publishPet,
+  currentDirectory,
+  setSessionPermission,
+} = runtime;
+const {
+  patchMessages,
+  startTeam,
+  resumeTeam,
+  runMember,
+  runExecution,
+  cancelTeamMembers,
+  cancellations,
+  executionJobs,
+  teamJobs,
+  retryTurns,
+} = runtime;
+function snapshot(s: Hub): Snapshot {
+  return Object.fromEntries(
+    Object.keys(initial).map((k) => [k, s[k as keyof Snapshot]]),
+  ) as unknown as Snapshot;
+}
+export function restoreHostSnapshot(recovered: Snapshot) {
+  validateHostSnapshot(recovered);
+  recovered = migrateRoleCatalog(recovered);
+  const current = useHub.getState();
+  const activeSession = recovered.sessions.find(
+    (session) => session.id === current.activeSession,
+  );
+  // Restoring a canonical projection is not a configuration edit. update()
+  // deliberately invalidates native IDs on agent/profile edits, which would
+  // discard the recovered CLI thread identity here.
+  useHub.setState({
+    ...snapshot({ ...current, ...recovered }),
+    providerInstances: validInstances(recovered),
+    activeSession: activeSession?.id || recovered.activeSession,
+    activeWorkspace: activeSession?.workspaceId || recovered.activeWorkspace,
+    defaultPermissionMode: permissionPreference(recovered),
+  });
+  useHub.getState().update({ hostEventCursor: recovered.hostEventCursor });
+  runtime.reconcileWaiters();
+  current.notify(
+    "会话已从宿主快照恢复，恢复前的数据已保留；不会重新执行任务。",
+  );
+}
+export const useHub = create<Hub>((set, get) => ({
+  respondTeam: runtime.respondTeam,
+  ...initial,
+  ...sessionActions(get, patchSession),
+  ready: false,
+  libraryRoot: "",
+  page: "workbench",
+  notice: "",
+  detections: [],
+  detecting: false,
+  tool: null,
+  pluginId: "",
+  pluginSurface: "",
+  reportedCommands: {},
+  update(data) {
+    if (data.profiles) {
+      const exists = (id: string) => data.profiles!.some((p) => p.id === id);
+      data = {
+        ...data,
+        sessions: (data.sessions || get().sessions).map((t) => ({
+          ...t,
+          profileId: exists(t.profileId) ? t.profileId : "",
+        })),
+        roles: (data.roles || get().roles).map((r) => ({
+          ...r,
+          profileId: exists(r.profileId) ? r.profileId : "",
+        })),
+      };
+    }
+    if (data.agents || data.profiles || data.roles)
+      data = {
+        ...data,
+        sessions: (data.sessions || get().sessions).map((t) => ({
+          ...t,
+          nativeIds: {},
+        })),
+      };
+    set(data);
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(
+      () =>
+        void get()
+          .save()
+          .catch((e) => get().notify(errorText(e))),
+      400,
+    );
+  },
+  notify(text) {
+    set({ notice: text });
+  },
+  async save() {
+    clearTimeout(saveTimer);
+    saveAgain = true;
+    if (!saveJob) {
+      saveJob = (async () => {
+        do {
+          saveAgain = false;
+          await call("save_state", { snapshot: snapshot(get()) });
+        } while (saveAgain);
+      })().finally(() => {
+        saveJob = undefined;
+      });
+    }
+    await saveJob;
+  },
+  async setPetEnabled(enabled) {
+    try {
+      await call(enabled ? "show_pet" : "hide_pet");
+      set({ petEnabled: enabled });
+      await get().save();
+    } catch (error) {
+      get().notify(errorText(error));
+    }
+  },
+  async init() {
+    try {
+      let saved = await call<Snapshot | null>("load_state");
+      if (saved?.version === 1) saved = migrateRoleCatalog(saved);
+      // Versions before durable projection had no cursor. Keep their existing
+      // transcript and usage intact instead of replaying already-applied deltas.
+      if (desktop && saved && saved.hostEventCursor === undefined)
+        saved.hostEventCursor = await call<number>("host_event_head");
+      if (saved?.version === 1)
+        set({
+          ...initial,
+          ...saved,
+          providerInstances: validInstances(saved),
+          defaultPermissionMode: permissionPreference(saved),
+          agentStateVersion: 1,
+          resources: saved.resources.map((r) =>
+            r.kind === "map" ? { ...r, kind: "rule" as const } : r,
+          ),
+          agents: [
+            ...saved.agents,
+            ...AGENTS.filter((a) => !saved.agents.some((x) => x.id === a.id)),
+          ],
+          roles: saved.roles.map((r) => ({
+            ...r,
+            profileId: saved.profiles.some((p) => p.id === r.profileId)
+              ? r.profileId
+              : "",
+          })),
+          sessions: saved.sessions.map((s) => ({
+            ...s,
+            deviceTask: s.deviceTask && !s.messages.length ? { ...s.deviceTask, error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。" } : s.deviceTask,
+            nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
+            teamRun:
+              s.teamRun?.status === "active" && !s.teamRun.hostManaged
+                ? {
+                    ...s.teamRun,
+                    status: "paused",
+                    detail: "应用重新启动，点击继续恢复协作。",
+                    tasks: s.teamRun.tasks.map((task) =>
+                      task.status === "running"
+                        ? { ...task, status: "cancelled" }
+                        : task,
+                    ),
+                  }
+                : s.teamRun,
+            execution:
+              s.execution?.status === "active"
+                ? {
+                    ...pausedExecution(s.execution),
+                    detail: "应用重新启动，点击继续恢复任务",
+                  }
+                : s.execution,
+            profileId: saved.profiles.some((p) => p.id === s.profileId)
+              ? s.profileId
+              : "",
+            // The host receipt, rather than a WebView restart, determines
+            // whether an in-flight run/approval is still valid.
+            messages: s.messages,
+          })),
+        });
+      if (saved?.recoveryNotice) get().notify(saved.recoveryNotice);
+    } catch (e) {
+      get().notify(errorText(e));
+    }
+    if (desktop) {
+      stopHostStream?.();
+      const stream = createHostStream({
+        cursor: () => get().hostEventCursor || 0,
+        replay: (cursor) =>
+          call<HostReplay>("host_event_replay", { cursor, limit: 100 }),
+        snapshot: () =>
+          call<HostCheckpoint>("host_event_snapshot", {
+            localSnapshot: snapshot(get()),
+          }),
+        restore: restoreHostSnapshot,
+        apply: (event) => {
+          if (event.kind === "session.changed") {
+            get().update(projectHostSessions(get(), event));
+            return;
+          }
+          if (event.kind.startsWith("queue."))
+            get().update({ sessions: projectQueue(get().sessions, event) });
+          else if (event.kind.startsWith("team."))
+            get().update({ sessions: projectTeam(get().sessions, event) });
+          else if (event.kind.startsWith("execution."))
+            get().update({ sessions: projectExecution(get().sessions, event) });
+          else if (event.kind.startsWith("agent."))
+            handleEvent({
+              runId: event.commandId,
+              sessionId: event.sessionId,
+              kind: event.kind.slice(6),
+              at: event.at,
+              data: event.data,
+            });
+          else if (
+            [
+              "command.interrupted",
+              "command.failed",
+              "command.cancelled",
+            ].includes(event.kind)
+          )
+            handleEvent({
+              runId: event.commandId,
+              sessionId: event.sessionId,
+              kind: "done",
+              data: {
+                status: event.kind === "command.failed" ? "error" : "cancelled",
+                error: event.data.reason,
+              },
+            });
+          // Both the updated transcript and this cursor are in one snapshot.
+          get().update({ hostEventCursor: event.sequence });
+        },
+        error: (error) => get().notify(errorText(error)),
+      });
+      const unlisten = await listen<HostDelivery>("host-event", (event) =>
+        stream.receive(event.payload),
+      );
+      const unlistenRecord = await listen<StoredHostEvent>(
+        "host-record",
+        (event) => stream.receiveRecord(event.payload),
+      );
+      const unlistenFailure = await listen<AgentEvent>(
+        "host-stream-failure",
+        (event) => handleEvent(event.payload),
+      );
+      stopHostStream = () => {
+        syncHostStream = undefined;
+        stream.stop();
+        unlisten();
+        unlistenRecord();
+        unlistenFailure();
+      };
+      syncHostStream = stream.sync;
+      await stream.sync();
+      const queueSnapshot = await call<QueueSnapshot>("host_queue_snapshot");
+      await stream.sync();
+      if (queueSnapshot)
+        get().update({ sessions: hydrateQueue(get().sessions, queueSnapshot) });
+      const hostTeams = await call<TeamView[]>("host_team_list");
+      // Replay after the snapshot read before applying unsequenced views.
+      await stream.sync();
+      for (const view of hostTeams || [])
+        get().update({
+          sessions: projectTeam(get().sessions, {
+            kind: "team.state",
+            sessionId: view.sessionId,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+      const hostExecutions = await call<ExecutionView[]>(
+        "host_execution_list",
+      ).catch(() => []);
+      for (const view of Array.isArray(hostExecutions) ? hostExecutions : [])
+        get().update({
+          sessions: projectExecution(get().sessions, {
+            kind: "execution.state",
+            sessionId: view.sessionId,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+      const runs = [
+        ...new Set(
+          get().sessions.flatMap((s) =>
+            s.messages
+              .filter(
+                (m) =>
+                  m.runId && ["thinking", "approval"].includes(m.status || ""),
+              )
+              .map((m) => m.runId!),
+          ),
+        ),
+      ];
+      await Promise.all(
+        runs.map(async (runId) => {
+          const receipt = await call<{
+            status: string;
+            result?: { reason?: string };
+          } | null>("host_command_receipt", { commandId: runId });
+          if (receipt && ["accepted", "running"].includes(receipt.status))
+            return;
+          const session = get().sessions.find((s) =>
+            s.messages.some((m) => m.runId === runId),
+          );
+          if (session)
+            handleEvent({
+              runId,
+              sessionId: session.id,
+              kind: "done",
+              data: {
+                status:
+                  receipt?.status === "succeeded"
+                    ? "completed"
+                    : receipt?.status === "failed"
+                      ? "error"
+                      : "cancelled",
+                error: receipt?.result?.reason,
+              },
+            });
+        }),
+      );
+      stream.startPolling();
+      await listen("pet-ready", () => publishPet());
+      await listen<boolean>("pet-visibility-changed", (event) => {
+        get().update({ petEnabled: event.payload });
+      });
+      await listen<string>("pet-open-session", (e) => {
+        const t = get().sessions.find((t) => t.id === e.payload);
+        if (t?.archivedAt) get().archiveSession(t.id, false);
+        if (t)
+          get().update({
+            activeSession: t.id,
+            activeWorkspace: t.workspaceId,
+            page: "workbench",
+          });
+      });
+    }
+    set({ ready: true });
+    void get().detect();
+    void get().scan();
+    if (get().petEnabled && desktop)
+      void call("show_pet").catch((e) => get().notify(errorText(e)));
+  },
+  async detect() {
+    set({ detecting: true });
+    try {
+      set({
+        detections: await call<Detection[]>("detect_agents", {
+          agents: get().agents,
+        }),
+      });
+      if (nativeQueueAvailable())
+        for (const session of get().sessions) {
+          if (
+            session.mode !== "single" ||
+            !session.queuedMessages?.some((m) => !m.hostQueued)
+          )
+            continue;
+          try {
+            await ensureQueueMigration(session.id);
+          } catch (error) {
+            patchSession(session.id, (s) => ({
+              ...s,
+              queuePaused: true,
+              queueDetail: "旧队列尚未迁移：" + errorText(error),
+            }));
+          }
+        }
+    } catch (e) {
+      get().notify(errorText(e));
+    } finally {
+      set({ detecting: false });
+    }
+  },
+  async addWorkspace(kind = "directory", associate = false) {
+    const sourceSession = get().activeSession;
+    try {
+      const path =
+        kind === "file" ? await chooseFile() : await chooseDirectory();
+      if (!path) return;
+      const target: Omit<Workspace, "id"> =
+        kind === "file"
+          ? await call("workspace_target", { path })
+          : { path, name: path.split(/[\\/]/).pop() || path };
+      let workspace = get().workspaces.find(
+        (w) => w.path === target.path && w.filePath === target.filePath,
+      );
+      if (!workspace) {
+        workspace = { ...target, id: uid() };
+        get().update({ workspaces: [...get().workspaces, workspace] });
+      }
+      if (workspace.hidden) get().update({workspaces:get().workspaces.map(item=>item.id===workspace!.id?{...item,hidden:false}:item)});
+      // Sidebar registration must never move the currently open conversation.
+      if (!associate) return;
+      if (get().activeSession !== sourceSession) return;
+      const current =
+        get().sessions.find((t) => t.id === get().activeSession) ||
+        get().newSession();
+      if (current && ["thinking", "approval"].includes(current.status))
+        throw Error("请先停止当前任务再更换项目");
+      if (current?.messages.length) {
+        get().newSession(current.mode, workspace.id);
+        await get().scan();
+        return;
+      }
+      get().update({
+        activeWorkspace: workspace.id,
+        sessions: get().sessions.map((t) =>
+          t.id === current?.id
+            ? {
+                ...t,
+                workspaceId: workspace!.id,
+                directory: undefined,
+                nativeIds: {},
+              }
+            : t,
+        ),
+      });
+      await get().scan();
+    } catch (e) {
+      get().notify(errorText(e));
+    }
+  },
+  async scan() {
+    const s = get();
+    const workspace = s.workspaces.find((w) => w.id === s.activeWorkspace);
+    try {
+      const libraryRoot =
+        s.libraryRoot || (await call<string>("library_directory"));
+      if (!libraryRoot) return;
+      set({ libraryRoot });
+      const roots = [libraryRoot, ...(workspace ? [workspace.path] : [])];
+      const found = (
+        await Promise.all(
+          roots.map((cwd) => call<Resource[]>("scan_resources", { cwd })),
+        )
+      ).flat();
+      const existing = new Map(s.resources.map((r) => [r.id, r]));
+      s.update({
+        resources: [
+          ...s.resources.filter(
+            (r) => !roots.some((root) => r.path.startsWith(root + "/")),
+          ),
+          ...found.map((r) => ({
+            ...r,
+            kind: r.kind === "map" ? ("rule" as const) : r.kind,
+            enabled: existing.get(r.id)?.enabled ?? true,
+          })),
+        ],
+      });
+    } catch (e) {
+      s.notify(errorText(e));
+    }
+  },
+  async send(text, attachments = [], options = {}) {
+    const s = get();
+    text = text.replace(/\[@ [^\]]+\]/g, (token) => {
+      const id = token.match(/\bid="([^"]+)"/)?.[1];
+      return `@${s.roles.find((r) => r.id === id)?.name || token.match(/\blabel="([^"]*)"/)?.[1] || id || ""}`;
+    });
+    if (!text.trim() && !attachments.length) return;
+    let session = s.sessions.find(
+      (t) => t.id === (options.sessionId || s.activeSession),
+    );
+    if (options.sessionId && !session) throw new Error("会话不存在");
+    if (!session)
+      session =
+        s.newSession(s.page === "team" ? "team" : "single") || undefined;
+    if (!session) return;
+    if (session.archivedAt) {
+      s.notify("请先恢复归档会话再发送消息");
+      return;
+    }
+    const question=session.teamRun?.governance?.interaction;
+    if(question?.kind==='question' && !options.retryMessageId && !attachments.length) {
+      await get().respondTeam(session.id,question.id,text,true);
+      return;
+    }
+    const retry = options.retryMessageId
+      ? session.messages.find(
+          (m) => m.id === options.retryMessageId && m.role === "user",
+        )
+      : undefined;
+    if (options.retryMessageId) {
+      if (!retry || !failedUserMessage(session, retry.id))
+        throw new Error("此消息没有可重试的失败任务");
+      if (sendJobs.has(session.id) || sessionBusy(session))
+        throw new Error("请等待当前任务结束再重试");
+      text = retry.blocks
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("\n");
+      attachments = retry.attachments || [];
+      options = {
+        ...options,
+        mentionIds: retry.mentionIds,
+        contextIds: retry.contextIds,
+        commands: retry.commands,
+      };
+    }
+    let executionCommand;
+    try {
+      executionCommand = retry ? undefined : parseExecutionCommand(text);
+    } catch (e) {
+      s.notify(errorText(e));
+      return;
+    }
+    if (executionCommand && !executionCommand.objective) {
+      s.notify(
+        executionCommand.kind === "goal"
+          ? "请输入 /goal 目标内容"
+          : "请输入 /loop 5m 任务内容",
+      );
+      return;
+    }
+    if (
+      executionCommand &&
+      session.execution &&
+      ["active", "paused", "blocked"].includes(session.execution.status)
+    ) {
+      s.notify("当前会话已有持续任务，请先结束后再创建新的目标或循环");
+      return;
+    }
+    const steering =
+      session.mode === "team" &&
+      !!session.teamRun &&
+      (session.teamRun.status === "active" ||
+        (session.teamRun.hostManaged &&
+          session.teamRun.status === "waiting")) &&
+      !executionCommand;
+    const busy =
+      sendJobs.has(session.id) ||
+      ["thinking", "approval"].includes(session.status) ||
+      (!retry && !!session.queuedMessages?.some((m) => m.hostQueued));
+    if (busy && executionCommand) {
+      s.notify("请等待当前任务结束再创建持续任务");
+      return;
+    }
+    const mentionIds = [...new Set(options.mentionIds || [])];
+    if (
+      mentionIds.some(
+        (id) =>
+          !id.startsWith("directory:") &&
+          !(id.startsWith("requirement:") && s.plugins.some(p=>p.id==="lumo.requirements"&&p.enabled)) &&
+          !(
+            id.startsWith("resource:") &&
+            s.resources.some((r) => r.id === id.slice(9))
+          ) &&
+          (session!.mode !== "team" ||
+            !session!.roleIds.includes(id) ||
+            !s.roles.some((r) => r.id === id)),
+      )
+    ) {
+      s.notify("被指派的成员已不在当前群聊，请重新选择 @ 成员");
+      return;
+    }
+    const id = session.id;
+    const user: Message = {
+      id: retry?.id || options.queuedMessageId || uid(),
+      role: "user",
+      name: "你",
+      blocks: [{ id: uid(), type: "text", text }],
+      time: retry?.time || Date.now(),
+      attachments,
+      mentionIds,
+      contextIds: options.contextIds || session.contextIds || [],
+      commands: options.commands,
+    };
+    if (retry?.hostQueued && nativeQueueAvailable()) {
+      sendJobs.add(id);
+      retryTurns.set(id, retry.id);
+      try {
+        const prepared = await runtime.prepareMember(
+          id,
+          session.agentId,
+          session.profileId,
+        );
+        await call("host_queue_retry", {
+          commandId: uid(),
+          sessionId: id,
+          messageId: retry.id,
+          revision: retry.queueRevision,
+          spec: {
+            request: prepared.request,
+            assistant: prepared.message,
+            resumePrompt: prepared.resumePrompt,
+            contextRuns: prepared.contextRuns,
+          },
+        });
+      } catch (error) {
+        get().notify(errorText(error));
+      } finally {
+        retryTurns.delete(id);
+        sendJobs.delete(id);
+      }
+      return;
+    }
+    if (
+      session.mode === "single" &&
+      session.execution?.hostManaged &&
+      session.execution.status === "active"
+    ) {
+      patchSession(id, (t) => ({
+        ...t,
+        messages: [...t.messages, user],
+        queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
+      }));
+      try {
+        await call("host_execution_guide", {
+          id: session.execution.id,
+          sessionId: id,
+          user,
+        });
+        await get().save();
+      } catch (error) {
+        patchSession(id, (t) => ({
+          ...t,
+          messages: t.messages.map((m) =>
+            m.id === user.id ? { ...m, status: "error" as const } : m,
+          ),
+        }));
+        get().notify(errorText(error));
+      }
+      return;
+    }
+    if (
+      busy &&
+      !steering &&
+      !retry &&
+      !executionCommand &&
+      session.mode === "single" &&
+      nativeQueueAvailable()
+    ) {
+      try {
+        const prepared = await runtime.prepareMember(
+          id,
+          session.agentId,
+          session.profileId,
+          undefined,
+          undefined,
+          false,
+          user,
+        );
+        const predecessor = [...session.messages]
+          .reverse()
+          .find(
+            (m) =>
+              m.runId &&
+              !m.segmentClosed &&
+              ["thinking", "approval"].includes(m.status || ""),
+          )?.runId;
+        const entry = await call<QueueEntry>("host_queue_schedule", {
+          commandId: uid(),
+          sessionId: id,
+          message: user,
+          spec: {
+            request: prepared.request,
+            assistant: prepared.message,
+            resumePrompt: prepared.resumePrompt,
+            contextRuns: prepared.contextRuns,
+            predecessor,
+          },
+        });
+        get().update({
+          sessions: projectQueue(get().sessions, {
+            kind: "queue.enqueued",
+            sessionId: id,
+            data: { entry },
+          }),
+        });
+        if (options.immediate) await get().sendQueued(id, user.id, true);
+        await get().save();
+      } catch (error) {
+        get().notify(errorText(error));
+      }
+      return;
+    }
+    if (busy && !steering) {
+      const immediate =
+        options.immediate ||
+        (session.execution?.kind === "goal" &&
+          session.execution.status === "active");
+      const active = [...session.messages]
+        .reverse()
+        .find(
+          (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
+        );
+      if (
+        immediate &&
+        active &&
+        s.agents.find((a) => a.id === session.agentId)?.protocol === "codex"
+      ) {
+        // Reserve the user turn before IPC: an adapter may stream its response
+        // before the turn/steer promise resolves.
+        const continuationId = uid();
+        const before = session.messages;
+        patchSession(id, (t) => ({
+          ...t,
+          messages: [
+            ...t.messages.map((m) =>
+              m.runId === active.runId && !m.segmentClosed
+                ? {
+                    ...m,
+                    status: "completed" as const,
+                    segmentClosed: true,
+                    finishedAt: Date.now(),
+                    approval: undefined,
+                  }
+                : m,
+            ),
+            user,
+            {
+              ...active,
+              id: continuationId,
+              blocks: [],
+              status: "thinking",
+              segmentClosed: false,
+              finishedAt: undefined,
+              approval: undefined,
+              fileChanges: undefined,
+              time: Date.now(),
+            },
+          ],
+        }));
+        try {
+          await call("steer_agent", { runId: active.runId, text, attachments });
+          patchSession(id, (t) => ({
+            ...t,
+            queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
+          }));
+          await get()
+            .save()
+            .catch((e) => get().notify(errorText(e)));
+          return;
+        } catch {
+          patchSession(id, (t) => ({
+            ...t,
+            messages: t.messages
+              .filter(
+                (m) =>
+                  m.id !== user.id &&
+                  (m.id !== continuationId || m.blocks.length > 0),
+              )
+              .map((m) => before.find((old) => old.id === m.id) || m),
+          }));
+          /* An unavailable live turn falls back to interrupt + resume. */
+        }
+      }
+      patchSession(id, (t) => {
+        const queued = (t.queuedMessages || []).filter((m) => m.id !== user.id);
+        return {
+          ...t,
+          queuedMessages: immediate ? [user, ...queued] : [...queued, user],
+        };
+      });
+      const latest = get().sessions.find((t) => t.id === id);
+      if (
+        !sendJobs.has(id) &&
+        latest &&
+        !["thinking", "approval"].includes(latest.status)
+      ) {
+        await get().send(text, attachments, {
+          ...options,
+          sessionId: id,
+          queuedMessageId: user.id,
+          immediate: false,
+        });
+        return;
+      }
+      if (immediate) {
+        immediateRestarts.add(id);
+        cancellations.add(id);
+        const runs = session.messages.filter(
+          (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
+        );
+        const stops = await Promise.allSettled(
+          runs.map((m) => call("stop_agent", { runId: m.runId })),
+        );
+        for (const result of stops)
+          if (result.status === "rejected")
+            get().notify(errorText(result.reason));
+        get().notify("已收到引导，正在中断当前执行并接续最新要求");
+      }
+      await get().save();
+      return;
+    }
+    cancellations.delete(id);
+    if (retry) retryTurns.set(id, retry.id);
+    if (!steering) sendJobs.add(id);
+    patchSession(id, (t) => ({
+      ...t,
+      name:
+        t.messages.length || t.scheduleId || t.renamed
+          ? t.name
+          : text
+              .trim()
+              .replace(/\\([_*`])/g, "$1")
+              .replace(/[*`]/g, "")
+              .slice(0, 26) ||
+            attachments[0]?.name ||
+            "新会话",
+      messages: retry
+        ? replaceFailedTurn(t.messages, user)
+        : [...t.messages, user],
+      queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
+      status: "thinking",
+      execution: executionCommand
+        ? {
+            id: uid(),
+            kind: executionCommand.kind,
+            objective: executionCommand.objective,
+            intervalMs: executionCommand.intervalMs,
+            status: "active",
+            createdAt: Date.now(),
+            elapsedMs: 0,
+            resumedAt: Date.now(),
+            iterations: 0,
+            origin: "user",
+            native:
+              executionCommand.kind === "goal" &&
+              session!.mode === "single" &&
+              s.agents.find((a) => a.id === session!.agentId)?.protocol ===
+                "codex",
+          }
+        : t.execution,
+    }));
+    if (steering && session.teamRun?.hostManaged) {
+      try {
+        const view = await call<TeamView>("host_team_control", {
+          commandId: "team-guide:" + user.id,
+          id: session.teamRun.id,
+          sessionId: id,
+          action: "guide",
+          user,
+        });
+        get().update({
+          sessions: projectTeam(get().sessions, {
+            kind: "team.state",
+            sessionId: id,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+        await get().save();
+      } catch (error) {
+        get().notify(errorText(error));
+      }
+      publishPet();
+      return;
+    }
+    if (steering) {
+      const named = teamTargets(s.roles.filter(role=>session.roleIds.includes(role.id)), mentionIds, text);
+      const targets=asksForTeamwork(text)?[]:named;
+      patchSession(id, (t) => ({
+        ...t,
+        teamRun: t.teamRun && {
+          ...t.teamRun,
+          coordinatorId:asksForTeamwork(text)&&named.length?named[0]:t.teamRun.coordinatorId,
+          directed: targets.length > 0,
+          revision: (t.teamRun.revision || 0) + 1,
+          detail: "已收到新的补充，当前工作结束后重新安排下一步。",
+          tasks: [
+            ...t.teamRun.tasks.map((task) =>
+              task.status === "pending"
+                ? { ...task, status: "superseded" as const }
+                : task,
+            ),
+            ...(targets.length ? targets : [t.teamRun.coordinatorId]).map(roleId => ({
+              id: `lumo-${uid()}`,
+              title: targets.length ? "处理指定成员的补充任务" : "根据最新补充调整分工",
+              instruction: text,
+              roleId,
+              phase: targets.length ? "work" as const : "plan" as const,
+              access: "read" as const,
+              paths: [],
+              dependsOn: t.teamRun!.tasks
+                .filter((task) => task.status === "running")
+                .map((task) => task.id),
+              status: "pending" as const,
+            })),
+          ],
+        },
+      }));
+      publishPet();
+      return;
+    }
+    publishPet();
+    try {
+      if (
+        get().sessions.find((t) => t.id === id)?.execution?.status === "active"
+      ) {
+        await runExecution(id);
+        return;
+      }
+      if (session.mode === "team") {
+        await startTeam(id, user.id, mentionIds);
+        return;
+      } else {
+        const status = await runMember(id, session.agentId, session.profileId);
+        if (status !== "completed") {
+          patchSession(id, (t) => ({ ...t, status }));
+          return;
+        }
+      }
+      patchSession(id, (t) => ({
+        ...t,
+        status: t.messages.some(
+          (m) =>
+            !m.segmentClosed &&
+            ["thinking", "approval"].includes(m.status || ""),
+        )
+          ? t.status
+          : "completed",
+      }));
+    } catch (e) {
+      patchSession(id, (t) => ({
+        ...t,
+        status: "error",
+        execution:
+          t.execution?.status === "active"
+            ? { ...pausedExecution(t.execution, "error"), detail: errorText(e) }
+            : t.execution,
+        messages: insertTurnReply(t.messages, retry?.id, {
+          id: uid(),
+          role: "system",
+          name: "Lumo",
+          time: Date.now(),
+          blocks: [{ id: uid(), type: "text", text: errorText(e) }],
+        }),
+      }));
+    } finally {
+      // Replaying an earlier turn creates a fresh native thread without the
+      // later turns. Rebuild from visible history on the next regular send.
+      if (
+        retry &&
+        get()
+          .sessions.find((t) => t.id === id)
+          ?.messages.some(
+            (m, i, messages) =>
+              m.role === "user" &&
+              i > messages.findIndex((previous) => previous.id === retry.id),
+          )
+      )
+        patchSession(id, (t) => ({ ...t, nativeIds: {} }));
+      // Keep launch/transport failures attached to this turn after later sends.
+      if (get().sessions.find((t) => t.id === id)?.status === "error")
+        patchSession(id, (t) => ({
+          ...t,
+          messages: t.messages.map((m) =>
+            m.id === user.id ? { ...m, status: "error" as const } : m,
+          ),
+        }));
+      await get()
+        .save()
+        .catch((e) => get().notify(errorText(e)));
+      sendJobs.delete(id);
+      retryTurns.delete(id);
+      publishPet();
+      const restart = immediateRestarts.delete(id);
+      const current = get().sessions.find((t) => t.id === id);
+      if (
+        restart &&
+        current?.execution &&
+        current.execution.status !== "complete"
+      )
+        patchSession(id, (t) => ({
+          ...t,
+          execution: {
+            ...t.execution!,
+            status: "active",
+            resumedAt: Date.now(),
+          },
+        }));
+      if (restart) patchSession(id, (t) => ({ ...t, status: "cancelled" }));
+      if (
+        (restart ||
+          (current?.status === "completed" && !cancellations.has(id))) &&
+        current?.queuedMessages?.length &&
+        !current.queuedMessages[0].hostQueued &&
+        !(nativeQueueAvailable() && current.mode === "single")
+      )
+        void get().sendQueued(id, current.queuedMessages[0].id);
+    }
+  },
+  async sendQueued(sessionId, messageId, immediate = false) {
+    if (queueEdits.get(sessionId) === messageId) return;
+    const key = `${sessionId}/${messageId}`;
+    if (pendingDeliveries.has(key)) return;
+    const message = get()
+      .sessions.find((t) => t.id === sessionId)
+      ?.queuedMessages?.find((m) => m.id === messageId);
+    if (!message) return;
+    if (
+      !message.hostQueued &&
+      nativeQueueAvailable() &&
+      get().sessions.find((s) => s.id === sessionId)?.mode === "single"
+    ) {
+      try {
+        await ensureQueueMigration(sessionId);
+        if (
+          get()
+            .sessions.find((s) => s.id === sessionId)
+            ?.queuedMessages?.find((m) => m.id === messageId)?.hostQueued
+        )
+          await get().sendQueued(sessionId, messageId, immediate);
+      } catch (error) {
+        get().notify("旧队列尚未迁移：" + errorText(error));
+      }
+      return;
+    }
+    if (message.hostQueued && nativeQueueAvailable()) {
+      try {
+        await call("host_queue_control", {
+          commandId: uid(),
+          sessionId,
+          action: immediate ? "send" : "resume",
+          messageId,
+          revision: message.queueRevision,
+        });
+      } catch (error) {
+        get().notify(errorText(error));
+      }
+      return;
+    }
+    pendingDeliveries.add(key);
+    try {
+      await get().send(
+        message.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("\n"),
+        message.attachments,
+        {
+          sessionId,
+          mentionIds: message.mentionIds,
+          contextIds: message.contextIds,
+          commands: message.commands,
+          queuedMessageId: message.id,
+          immediate,
+        },
+      );
+    } finally {
+      pendingDeliveries.delete(key);
+    }
+  },
+  removeQueued(sessionId, messageId): void | Promise<void> {
+    const message = get()
+      .sessions.find((t) => t.id === sessionId)
+      ?.queuedMessages?.find((m) => m.id === messageId);
+    if (
+      message &&
+      !message.hostQueued &&
+      nativeQueueAvailable() &&
+      get().sessions.find((s) => s.id === sessionId)?.mode === "single"
+    )
+      return ensureQueueMigration(sessionId)
+        .then(() => get().removeQueued(sessionId, messageId))
+        .catch((error) => get().notify(errorText(error)));
+    if (message?.hostQueued && nativeQueueAvailable())
+      return call<QueueEntry>("host_queue_remove", {
+        commandId: uid(),
+        sessionId,
+        messageId,
+        revision: message.queueRevision,
+      })
+        .then((entry) =>
+          get().update({
+            sessions: projectQueue(get().sessions, {
+              kind: "queue.removed",
+              sessionId,
+              data: { entry },
+            }),
+          }),
+        )
+        .catch((error) => get().notify(errorText(error)));
+    patchSession(sessionId, (t) => ({
+      ...t,
+      queuedMessages: t.queuedMessages?.filter((m) => m.id !== messageId),
+    }));
+    void get()
+      .save()
+      .catch((e) => get().notify(errorText(e)));
+  },
+  async takeQueued(sessionId, messageId) {
+    if (!(await get().setQueueEditing(sessionId,messageId,true))) return;
+    try {
+      const message = get().sessions.find(s=>s.id===sessionId)?.queuedMessages?.find(m=>m.id===messageId);
+      if (!message) throw Error("消息已开始执行或已移除");
+      if (message.hostQueued && nativeQueueAvailable()) {
+        const entry = await call<QueueEntry>("host_queue_remove",{commandId:uid(),sessionId,messageId,revision:message.queueRevision});
+        get().update({sessions:projectQueue(get().sessions,{kind:"queue.removed",sessionId,data:{entry}})});
+      } else {
+        const previous = get().sessions.find(s=>s.id===sessionId)?.queuedMessages;
+        patchSession(sessionId,t=>({...t,queuedMessages:t.queuedMessages?.filter(m=>m.id!==messageId)}));
+        try { await get().save(); }
+        catch(error) {
+          patchSession(sessionId,t=>({...t,queuedMessages:previous}));
+          throw error;
+        }
+      }
+      return message;
+    } catch(error) { get().notify(errorText(error)); }
+    finally { await get().setQueueEditing(sessionId,messageId,false); }
+  },
+  async reorderQueued(sessionId, messageIds) {
+    try {
+      let session = get().sessions.find(s=>s.id===sessionId);
+      if (nativeQueueAvailable() && session?.mode === "single" && session.queuedMessages?.some(m=>!m.hostQueued)) {
+        await ensureQueueMigration(sessionId);
+        session = get().sessions.find(s=>s.id===sessionId);
+      }
+      const queued = session?.queuedMessages || [];
+      if (messageIds.length !== queued.length || new Set(messageIds).size !== queued.length || messageIds.some(id=>!queued.some(m=>m.id===id))) throw Error("队列已变化，请重新排序");
+      if (queued.some(m=>m.hostQueued) && nativeQueueAvailable()) {
+        const entries = await call<QueueEntry[]>("host_queue_reorder",{commandId:uid(),sessionId,order:messageIds.map(messageId=>({messageId,revision:queued.find(m=>m.id===messageId)!.queueRevision}))});
+        let sessions = get().sessions;
+        for (const entry of entries) sessions=projectQueue(sessions,{kind:"queue.updated",sessionId,data:{entry}});
+        get().update({sessions});
+      } else {
+        patchSession(sessionId,t=>({...t,queuedMessages:messageIds.map(id=>t.queuedMessages!.find(m=>m.id===id)!)}));
+        await get().save();
+      }
+    } catch(error) { get().notify(errorText(error)); }
+  },
+  editQueued(sessionId, messageId, text): boolean | Promise<boolean> {
+    const session = get().sessions.find((t) => t.id === sessionId);
+    const message = session?.queuedMessages?.find((m) => m.id === messageId);
+    if (!message) {
+      get().notify("消息已开始执行或已移除，无法修改");
+      return false;
+    }
+    if (!text.trim() && !message.attachments?.length) return false;
+    if (
+      !message.hostQueued &&
+      nativeQueueAvailable() &&
+      session?.mode === "single"
+    )
+      return ensureQueueMigration(sessionId)
+        .then(() => get().editQueued(sessionId, messageId, text))
+        .catch((error) => {
+          get().notify(errorText(error));
+          return false;
+        });
+    if (message.hostQueued && nativeQueueAvailable())
+      return (async () => {
+        try {
+          const user = {
+            ...message,
+            blocks: [{ id: uid(), type: "text" as const, text }],
+          };
+          const prepared = await runtime.prepareMember(
+            sessionId,
+            session!.agentId,
+            session!.profileId,
+            undefined,
+            undefined,
+            false,
+            user,
+          );
+          const predecessor = [
+            ...get().sessions.find((t) => t.id === sessionId)!.messages,
+          ]
+            .reverse()
+            .find(
+              (m) =>
+                m.runId &&
+                !m.segmentClosed &&
+                ["thinking", "approval"].includes(m.status || ""),
+            )?.runId;
+          const entry = await call<QueueEntry>("host_queue_edit", {
+            commandId: uid(),
+            sessionId,
+            messageId,
+            revision: message.queueRevision,
+            text,
+            spec: {
+              request: prepared.request,
+              assistant: prepared.message,
+              resumePrompt: prepared.resumePrompt,
+              contextRuns: prepared.contextRuns,
+              predecessor,
+            },
+          });
+          get().update({
+            sessions: projectQueue(get().sessions, {
+              kind: "queue.updated",
+              sessionId,
+              data: { entry },
+            }),
+          });
+          return true;
+        } catch (error) {
+          get().notify(errorText(error));
+          return false;
+        }
+      })();
+    patchSession(sessionId, (t) => ({
+      ...t,
+      queuedMessages: t.queuedMessages?.map((m) =>
+        m.id === messageId
+          ? { ...m, blocks: [{ id: uid(), type: "text" as const, text }] }
+          : m,
+      ),
+    }));
+    void get()
+      .save()
+      .catch((e) => get().notify(errorText(e)));
+    return true;
+  },
+  setQueueEditing(sessionId, messageId, editing): boolean | Promise<boolean> {
+    const message = get()
+      .sessions.find((t) => t.id === sessionId)
+      ?.queuedMessages?.find((m) => m.id === messageId);
+    if (
+      editing &&
+      message &&
+      !message.hostQueued &&
+      nativeQueueAvailable() &&
+      get().sessions.find((s) => s.id === sessionId)?.mode === "single"
+    )
+      return ensureQueueMigration(sessionId)
+        .then(() => get().setQueueEditing(sessionId, messageId, true))
+        .catch((error) => {
+          get().notify(errorText(error));
+          return false;
+        });
+    if (
+      (message?.hostQueued || queueLeases.has(sessionId + "/" + messageId)) &&
+      nativeQueueAvailable()
+    )
+      return (async () => {
+        const key = sessionId + "/" + messageId,
+          previous = queueLeases.get(key);
+        if (!editing) {
+          if (previous) {
+            clearInterval(previous.timer);
+            queueLeases.delete(key);
+            queueEdits.delete(sessionId);
+            await call("host_queue_lease", {
+              sessionId,
+              messageId,
+              owner: previous.owner,
+              editing: false,
+            }).catch(() => {});
+          }
+          return true;
+        }
+        const owner = previous?.owner || uid();
+        try {
+          await call("host_queue_lease", {
+            sessionId,
+            messageId,
+            owner,
+            editing: true,
+          });
+          queueEdits.set(sessionId, messageId);
+          if (!previous)
+            queueLeases.set(key, {
+              owner,
+              timer: setInterval(() => {
+                void call("host_queue_lease", {
+                  sessionId,
+                  messageId,
+                  owner,
+                  editing: true,
+                }).catch((error) => {
+                  const current = queueLeases.get(key);
+                  if (current?.owner === owner) {
+                    clearInterval(current.timer);
+                    queueLeases.delete(key);
+                    if (queueEdits.get(sessionId) === messageId)
+                      queueEdits.delete(sessionId);
+                  }
+                  get().notify(errorText(error));
+                });
+              }, 30000),
+            });
+          return true;
+        } catch (error) {
+          get().notify(errorText(error));
+          return false;
+        }
+      })();
+    if (editing) {
+      queueEdits.set(sessionId, messageId);
+      return true;
+    }
+    if (queueEdits.get(sessionId) !== messageId) return true;
+    queueEdits.delete(sessionId);
+    const session = get().sessions.find((t) => t.id === sessionId);
+    if (
+      session?.status === "completed" &&
+      !sendJobs.has(sessionId) &&
+      !cancellations.has(sessionId) &&
+      session.queuedMessages?.length &&
+      !session.queuedMessages[0].hostQueued &&
+      !(nativeQueueAvailable() && session.mode === "single")
+    )
+      void get().sendQueued(sessionId, session.queuedMessages[0].id);
+    return true;
+  },
+  async stop(sessionId) {
+    const s = get();
+    const session = s.sessions.find(
+      (t) => t.id === (sessionId || s.activeSession),
+    );
+    if (!session) return;
+    if (session.execution?.status === "active") {
+      await get().controlExecution(session.id, "pause");
+      return;
+    }
+    if (session.teamRun?.status === "active") {
+      await get().controlTeam(session.id, "pause");
+      return;
+    }
+    cancellations.add(session.id);
+    if (
+      nativeQueueAvailable() &&
+      (session.queuedMessages?.some((m) => m.hostQueued) ||
+        session.messages.some((m) => m.hostQueued))
+    )
+      await call("host_queue_control", {
+        commandId: uid(),
+        sessionId: session.id,
+        action: "pause",
+      }).catch((error) => s.notify(errorText(error)));
+    for (const m of session.messages.filter(
+      (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
+    )) {
+      try {
+        await call("stop_agent", { runId: m.runId });
+      } catch (e) {
+        s.notify(errorText(e));
+      }
+    }
+    patchSession(session.id, (t) => ({ ...t, status: "cancelled" }));
+  },
+  async controlTeam(sessionId, action) {
+    const session = get().sessions.find((t) => t.id === sessionId);
+    if (!session?.teamRun) return;
+    if (session.teamRun.hostManaged) {
+      try {
+        const view = await call<TeamView>("host_team_control", {
+          commandId: uid(),
+          id: session.teamRun.id,
+          sessionId,
+          action,
+        });
+        get().update({
+          sessions: projectTeam(get().sessions, {
+            kind: "team.state",
+            sessionId,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+        await get().save();
+      } catch (error) {
+        get().notify(errorText(error));
+      }
+      publishPet();
+      return;
+    }
+    if (session.execution && session.execution.status !== "complete") {
+      await get().controlExecution(sessionId, action);
+      return;
+    }
+    if (action === "pause") {
+      cancellations.add(sessionId);
+      patchSession(sessionId, (t) => ({
+        ...t,
+        status: "cancelled",
+        teamRun: t.teamRun && {
+          ...t.teamRun,
+          status: "paused",
+          detail: "协作已暂停，已完成的工作会保留。",
+        },
+      }));
+      await cancelTeamMembers(sessionId, session.teamRun.id);
+      await teamJobs.get(sessionId);
+    } else {
+      await resumeTeam(sessionId);
+    }
+    await get().save();
+    publishPet();
+  },
+  async controlExecution(sessionId, action) {
+    const session = get().sessions.find((t) => t.id === sessionId);
+    if (!session?.execution) return;
+    if (session.teamRun?.hostManaged) {
+      const view = await call<TeamView>("host_team_control", {
+        commandId: uid(),
+        id: session.teamRun.id,
+        sessionId,
+        action,
+      });
+      get().update({
+        sessions: projectTeam(get().sessions, {
+          kind: "team.state",
+          sessionId,
+          data: view as unknown as Record<string, unknown>,
+        }),
+      });
+      await get().save();
+      publishPet();
+      return;
+    }
+    if (session.execution.hostManaged) {
+      try {
+        const view = await call<ExecutionView>("host_execution_control", {
+          commandId: uid(),
+          id: session.execution.id,
+          sessionId,
+          action,
+        });
+        get().update({
+          sessions: projectExecution(get().sessions, {
+            kind: "execution.state",
+            sessionId,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+        await get().save();
+        publishPet();
+      } catch (error) {
+        get().notify(errorText(error));
+      }
+      return;
+    }
+    if (action === "resume") {
+      cancellations.delete(sessionId);
+      patchSession(sessionId, (t) => ({
+        ...t,
+        execution: {
+          ...t.execution!,
+          id: uid(),
+          origin: "user",
+          status: "active",
+          resumedAt: Date.now(),
+          nextRun: undefined,
+          detail: undefined,
+        },
+      }));
+      await get().tickExecutions();
+      return;
+    }
+    cancellations.add(sessionId);
+    patchSession(sessionId, (t) => ({
+      ...t,
+      execution: action === "clear" ? undefined : pausedExecution(t.execution!),
+      nativeIds: action === "clear" && t.execution?.native ? {} : t.nativeIds,
+    }));
+    if (session.teamRun?.status === "active") {
+      patchSession(sessionId, (t) => ({
+        ...t,
+        teamRun: t.teamRun && { ...t.teamRun, status: "paused" },
+      }));
+      await cancelTeamMembers(sessionId, session.teamRun.id);
+      await teamJobs.get(sessionId);
+    }
+    for (const message of session.messages.filter(
+      (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
+    )) {
+      if (session.execution.native)
+        await call("control_agent_goal", {
+          runId: message.runId,
+          action,
+        }).catch((e) => get().notify(errorText(e)));
+      await call("stop_agent", { runId: message.runId }).catch((e) =>
+        get().notify(errorText(e)),
+      );
+    }
+    patchSession(sessionId, (t) => ({ ...t, status: "cancelled" }));
+    await get().save();
+    publishPet();
+  },
+  async tickExecutions() {
+    for (const session of get().sessions) {
+      const task = session.execution;
+      if (
+        !task ||
+        task.hostManaged ||
+        task.status !== "active" ||
+        ["thinking", "approval"].includes(session.status) ||
+        executionJobs.has(session.id) ||
+        (task.nextRun && task.nextRun > Date.now())
+      )
+        continue;
+      void runExecution(session.id).catch((e) => {
+        patchSession(session.id, (t) => ({
+          ...t,
+          status: "error",
+          execution: t.execution
+            ? { ...pausedExecution(t.execution, "error"), detail: errorText(e) }
+            : undefined,
+        }));
+        get().notify(errorText(e));
+      });
+    }
+  },
+  async approve(message, allow, answer) {
+    if (!message.approval || !message.runId) return;
+    try {
+      await call("respond_approval", {
+        runId: message.runId,
+        id: message.approval.id,
+        allow,
+        answer,
+      });
+      patchMessages(message.runId, (m) => ({
+        ...m,
+        approval: undefined,
+        status: "thinking",
+      }));
+    } catch (e) {
+      get().notify(errorText(e));
+    }
+  },
+  async installPlugin() {
+    try {
+      const directory = await chooseDirectory(
+        "选择插件目录（含 lumo.plugin.json）",
+      );
+      if (!directory) return;
+      const plugin = await call<Plugin>("install_plugin", { directory });
+      get().update({
+        plugins: [...get().plugins.filter((p) => p.id !== plugin.id), plugin],
+      });
+      get().notify("插件已导入。检查权限后启用，即可加载界面和逻辑。");
+    } catch (e) {
+      get().notify(errorText(e));
+    }
+  },
+}));

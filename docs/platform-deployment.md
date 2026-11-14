@@ -1,0 +1,102 @@
+# 平台运行与部署
+
+免费平台选择、当前统计数据库位置与保留策略见[免费部署方案与数据存储说明](free-hosting.md)（2026-10-31 核查）。
+
+## 本地开发
+
+服务端使用 Node.js 22.13 以上、Fastify 5 和 Node 内置 SQLite，源码为 `apps/server/src/*.mjs`，无需安装 Python。开发其他端时，另需桌面对应的 Tauri 2 / Rust 工具链。在仓库根目录执行：
+
+```sh
+pnpm install --frozen-lockfile
+cp .env.example .env
+pnpm run dev:server
+pnpm run dev:web
+pnpm run dev:admin
+pnpm run dev:mobile
+```
+
+四个终端分别运行；也可用 `pnpm run dev:all` 同时运行。桌面原生应用单独用 `pnpm run desktop`。官网默认 1430，后台 1431，服务 4545，Expo Web 8081。首次本地服务没有插件属于正常状态；市场只展示发布并审核通过的真实 npm 版本。
+
+`.env` 不应加入版本库。常用变量：
+
+| 变量 | 用途 |
+| --- | --- |
+| `LUMO_SERVER_HOST` | 开发默认 `127.0.0.1`，反向代理容器按实际网络设置 |
+| `PORT` | 服务端口，默认 4545 |
+| `LUMO_SERVER_DB` | SQLite 路径；相对路径以进程工作目录为基准，通过 workspace 脚本启动时为 `apps/server`；生产建议绝对路径 |
+| `LUMO_SERVER_SECRET` | 用于统计散列的随机服务密钥；未设置时首次生成并保存到 DB |
+| `LUMO_WEB_ORIGINS` | 允许官网与后台跨域的完整来源，用逗号分隔 |
+| `LUMO_ADMIN_EMAIL` | 首次管理员账户邮箱 |
+| `LUMO_ADMIN_PASSWORD` | 首次管理员密码，至少 12 字符，无内置默认值 |
+| `VITE_LUMO_API` | 桌面、官网和后台统一使用的构建时服务地址；根目录 `.env` 配置 |
+| `NODE_ENV` | 生产设置 `production`，启用 Secure Cookie |
+
+管理员环境变量只在该邮箱尚不存在时创建账户，不重置已有密码。请在首次部署完成后从运行环境移除初始密码。服务端不提供在线找回流程，必须妥善管理自己的运维凭据。
+
+## 构建
+
+```sh
+pnpm run check
+pnpm test
+pnpm run build
+pnpm run desktop:build --bundles app
+CI=1 EXPO_OFFLINE=1 pnpm --filter @lumo/mobile exec expo export --platform all --output-dir ../../work/mobile-export
+pnpm run plugin:pack
+# 已安装 JDK 17 / Android SDK 时：
+pnpm run mobile:android
+```
+
+官网输出 `apps/web/dist`，后台 `apps/admin/dist`；移动端 Web 默认输出 `apps/mobile/dist`，上面的全平台导出放在 `work/mobile-export`。桌面 macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/Lumo.app`。导出 Hermes 包不是生成 IPA / APK，原生编译和签名见 [移动端](mobile.md)。
+
+## 部署方式
+
+### 官网客户端下载
+
+桌面自动检查、签名更新与后台发布流程见[客户端应用更新](client-updates.md)。它使用更新专用签名包，与官网首次安装的 ZIP 下载分开管理。
+
+官网 `/download` 是独立下载页，首页「开始使用 Lumo」、顶部「下载 Lumo」均指向这里；旧 `/#download` 自动替换为新路由。浏览器只识别平台，不保证可以取得真实 CPU 和操作系统版本。页面提供手动平台 / 架构选择；无法确认处理器时会提示用户核对，不会把 Apple Silicon 浏览器中的 `Intel Mac` 字样当成 Intel 机器。
+
+构建官网前，将实际客户端安装包加入发布目录。例如已有 macOS Apple 芯片开发预览 ZIP：
+
+```sh
+pnpm run web:release --file /absolute/path/Lumo-macOS.zip --platform mac-arm64 --version 0.1.0 --preview
+pnpm --filter @lumo/web run build
+```
+
+脚本计算 SHA-256 / 大小，将文件复制到被 Git 忽略的 `apps/web/public/downloads/`，原子更新 `latest.json`。Vite 开发服务直接提供下载，生产构建复制到 `apps/web/dist/downloads/`。部署时必须一并上传这些文件；建议安装包长缓存、`latest.json` 使用 `Cache-Control: no-cache`。下载不要求登录，不依赖插件服务。不要把 SPA 回退页面返回给不存在的 `/downloads/*` 文件，缺失文件应返回 404。
+
+同平台的新版本替换清单条目，其他平台条目保留；带内容摘要的安装包 URL 避免旧缓存覆盖。只登记实际构建并验证的产物，未登记的平台显示「正在准备中」。清单不存在或请求失败时显示错误，不提供虚假的下载按钮。当前提供 macOS ARM64 / x64、Windows x64、Android 开发预览安装包；macOS 尚未完成 Apple 公证。iOS 提供可直接打开及扫码访问的移动 Web，不依赖安装包清单。Linux 和 Windows ARM64 不显示下载选项。正式公证签名并验证后，发布时去掉 `--preview`。
+
+初期使用已有服务器的一个 Node 进程、一个 SQLite 文件和现有反向代理即可。官网与后台静态文件可以放在同一服务器或静态托管免费额度中；静态站点需将未知路径回退到 `index.html`。官网、后台与 API 建议部署在同一主域的子域，避免跨站 Cookie 限制。
+
+API 前必须有可信 HTTPS 反向代理，转发 `/v1/relay` 的 WebSocket Upgrade，保持适当的长连接超时。构建前将根目录 `.env` 的 `VITE_LUMO_API` 设置为正式 HTTPS API 域名；桌面移动配对、插件市场和匿名统计自动接入这个服务，用户无需填写地址，旧版 `lumo.service` 本地覆盖值不再使用。移动端从配对二维码自动取得服务地址；更换服务后需重新配对，不会将旧服务的令牌发给新服务。`LUMO_WEB_ORIGINS` 精确列出官网与后台域名。默认直接启动不信任转发头。生产 Docker API 仅绑定主机回环端口，Nginx 覆盖 `X-Forwarded-For`，服务通过 `LUMO_TRUSTED_PROXY_IPS` 仅信任直接代理的精确 IP；当前容器网关为 `172.18.0.1`。若更换 Docker 网络，应先确认网关并同步该部署参数，禁止将任意来源设为可信代理。
+
+SQLite 所在目录使用持久化磁盘，仅服务账户可读写。备份请使用 SQLite 在线备份接口或先干净停止服务后复制数据库，不能运行中只复制主文件而忽略 WAL。安装包在 npm，知识库与会话在用户电脑，服务不存储或缓存这些内容（包括密文历史）。服务自动请求日志默认关闭；部署反向代理时也不要记录移动中继消息、请求正文、鉴权头或配对链接。手机连接后从在线桌面读取，桌面不在线时没有服务端历史可读取。
+
+中继房间的在线 socket 保存在进程内，当前部署一个实例；重启会断开两端，用户重新连接后再次确认。不支持无状态横向多实例负载均衡。公网服务应另行设置连接数、网关请求量和监控预算，防止滥用免费资源。
+
+## API 概览
+
+| 路径 | 权限与用途 |
+| --- | --- |
+| `GET /health` | 存活与版本 |
+| `GET /v1/plugins`、`GET /v1/plugins/:id` | 匿名目录、公开版本 |
+| `POST /v1/plugins/updates` | 匿名检查已安装版本更新 |
+| `/v1/auth/register`、`login`、`admin/login`、`logout`、`me` | 发布者账户与 Cookie 会话 |
+| `GET/POST /v1/publisher/plugins` | 登录后查看与提交自己的 npm 版本 |
+| `/v1/admin/plugins`、`/:id/review`、`/:id/official` | 管理员审核、下架、官方标记 |
+| `GET /v1/admin/analytics`、`/audit` | 管理员聚合统计与操作记录 |
+| `POST /v1/pairings`、`DELETE /v1/pairings/:id` | 匿名创建配对、桌面角色令牌撤销 |
+| `GET /v1/relay` | WebSocket，首帧认证角色令牌，后续仅转发密文 |
+| `POST /v1/telemetry` | 可关闭的数值白名单聚合（新安装默认开启，保留已有关闭选择） |
+
+账户写接口还要求允许的 Origin 与 `X-Lumo-Client: web`。版本号必须是具体 semver，不能使用 `latest`。插件发布、审核和权限约定见同仓的 [插件文档](plugin-api.md)。
+
+生产入口和 SSH 目标由私密部署配置管理，源码仅保存通用模板；服务支持可信 IP / 域名 TLS 证书。知识空间已真实发布为 `@lumo-app/knowledge-studio@0.1.3`，市场记录指向 npm，桌面端直接从 npm 下载。移动端支持扫描电脑二维码自动连接，并保留电脑确认步骤。客户端下载包含 Windows x64、macOS ARM64 / x64、Android ARM64 预览包；Android 使用开发预览签名。iOS 按当前方案使用移动 Web，可在 Safari 中添加到主屏幕。当前状态及维护操作见 [服务器运维](server-operations.md)。
+
+
+插件发布控制台、管理员后台、账户行为及统计口径见 [插件发布与管理中心](publisher-and-admin.md)。官网真实图片来源见 [产品截图](product-screenshots.md)。
+
+## 用户主动问题反馈
+
+反馈弹窗、日志位置、管理中心入口与存储限额见[问题反馈](feedback.md)。这是用户主动提交诊断日志、问题描述及截图的功能，与匿名计数上报、移动中继分开保存。服务使用现有 SQLite，反馈和图片保留 90 天；不会因此同步会话历史或知识库。反向代理需允许 8 MiB 请求体。

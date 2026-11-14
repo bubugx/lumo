@@ -1,0 +1,24 @@
+import type {Message} from './types';
+export interface MessageArtifact {path:string;name:string;extension:string}
+const deliverable = /\.(md|mdx|markdown|pdf|pptx?|docx?|xlsx?|csv|ods|odt|odp|html?|svg|png|jpe?g|webp|gif|avif|fig|sketch|design|mp4|webm|mov|mp3|wav|m4a|zip)$/i;
+/** Use actual changed files and explicitly linked deliverables, never arbitrary prose paths. */
+export function messageArtifacts(message:Message):MessageArtifact[] {
+  if(message.role!=='assistant')return [];
+  const files=new Map<string,MessageArtifact>();
+  const add=(raw:string)=>{
+    let path=raw.trim();
+    if(/^(https?:|data:|javascript:|mailto:|#)/i.test(path))return;
+    try{if(path.startsWith('file:'))path=new URL(path).pathname;path=decodeURIComponent(path);}catch{return;}
+    path=path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/,'').replaceAll('\\','/');
+    if(!deliverable.test(path)||/(^|\/)(node_modules|\.git|\.cache|__pycache__)(\/|$)/.test(path))return;
+    if(path.split('/').includes('..')||/^[a-z]+:/i.test(path)&&!/^[a-z]:\//i.test(path))return;
+    const normalized=path.replace(/^\.\//,'');
+    files.set(normalized,{path:normalized,name:normalized.split('/').pop()!,extension:normalized.split('.').pop()!.toUpperCase()});
+  };
+  for(const file of message.fileChanges||[])if(!['D','deleted','removed'].includes(file.status))add(file.path);
+  for(const block of message.blocks){
+    if(block.type!=='text')continue;
+    for(const link of block.text.matchAll(/(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g))add(link[1]||link[2]);
+  }
+  return [...files.values()];
+}

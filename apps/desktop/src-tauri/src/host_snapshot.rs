@@ -1,0 +1,237 @@
+//! Workspace projection recovery. Every entry point holds Hub.save_lock.
+//! The JSON file serves routine saves; SQLite stores a checkpoint only when
+//! compacting, so large transcripts are not duplicated on every UI update.
+use crate::host_store::{projection_cursor, Checkpoint, HostStore};
+use serde_json::{json, Value};
+use std::path::Path;
+
+const KEEP_EVENTS: u64 = 20_000;
+pub fn valid_workspace(snapshot: &Value) -> Result<(), String> {
+    if snapshot["version"] != 1
+        || [
+            "sessions",
+            "workspaces",
+            "agents",
+            "profiles",
+            "roles",
+            "resources",
+            "plugins",
+        ]
+        .iter()
+        .any(|field| !snapshot[*field].is_array())
+        || snapshot["sessions"].as_array().is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|session| !session["id"].is_string() || !session["messages"].is_array())
+        })
+    {
+        return Err("本地会话快照格式无效，原数据未被覆盖".into());
+    }
+    projection_cursor(snapshot)?;
+    crate::host_store::session_revision(snapshot)?;
+    Ok(())
+}
+fn read(file: &Path) -> Result<Option<Value>, String> {
+    match std::fs::read(file) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|_| "本地会话快照无法读取，原数据已保留".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取本地会话快照：{error}")),
+    }
+}
+fn valid(store: &HostStore, snapshot: &Value) -> Result<(), String> {
+    valid_workspace(snapshot)?;
+    store.validate_projection(snapshot)
+}
+pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
+    let current = read(file);
+    let failure = match &current {
+        Ok(Some(snapshot)) => match crate::host_sessions::rebase(store, snapshot) {
+            Ok(projected) => {
+                if projected != *snapshot {
+                    crate::storage::save(file, &projected)?;
+                }
+                return Ok(projected);
+            }
+            Err(error) => error.clone(),
+        },
+        Ok(None) if store.checkpoint()?.is_none() => return Ok(Value::Null),
+        Ok(None) => "本地会话快照缺失".into(),
+        Err(error) => error.clone(),
+    };
+    let checkpoint = store.checkpoint()?.ok_or(failure)?;
+    if projection_cursor(&checkpoint.snapshot)? != Some(checkpoint.cursor) {
+        return Err("宿主恢复快照与游标不一致，原数据未被覆盖".into());
+    }
+    // Validate the complete recovery source before producing any backup. A
+    // broken checkpoint/delta must not create another private copy per read.
+    let mut snapshot = crate::host_sessions::rebase(store, &checkpoint.snapshot)?;
+    // Keep the exact original bytes before replacing any stale/corrupt file.
+    // Backups may contain conversations, so copy into a private new file.
+    let backup = if file.exists() {
+        use std::io::Write;
+        let path = file.with_extension(format!("recovery-{}.json", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut target = options.open(&path).map_err(|e| e.to_string())?;
+        target
+            .write_all(&std::fs::read(file).map_err(|e| e.to_string())?)
+            .and_then(|_| target.sync_all())
+            .map_err(|e| e.to_string())?;
+        Some(path)
+    } else {
+        None
+    };
+    crate::storage::save(file, &snapshot)?;
+    snapshot["recoveryNotice"] = json!(if backup.is_some() {
+        "已从宿主快照恢复会话，原数据已另存为恢复备份；任务不会重复执行。"
+    } else {
+        "已从宿主快照恢复会话；任务不会重复执行。"
+    });
+    Ok(snapshot)
+}
+pub fn save(file: &Path, store: &HostStore, snapshot: &Value) -> Result<(), String> {
+    valid(store, snapshot)?;
+    // An obsolete WebView must not roll back an already saved projection,
+    // even before it reaches the compaction horizon.
+    if let Some(previous) = read(file)? {
+        valid_workspace(&previous)?;
+        if let Some(cursor) = projection_cursor(&previous)? {
+            if projection_cursor(snapshot)?.is_none_or(|next| next < cursor) {
+                return Err("当前执行投影落后于已保存会话，正在恢复；原数据未被覆盖".into());
+            }
+        }
+    }
+    crate::storage::save(file, snapshot)
+}
+pub fn recovery(file: &Path, store: &HostStore) -> Result<Checkpoint, String> {
+    let snapshot = load(file, store)?;
+    let cursor = projection_cursor(&snapshot)?.ok_or("尚无带游标的宿主恢复快照")?;
+    Ok(Checkpoint {
+        cursor,
+        snapshot,
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+    })
+}
+pub fn compact(file: &Path, store: &HostStore, keep_events: u64) -> Result<u64, String> {
+    let snapshot = load(file, store)?;
+    if snapshot.is_null() {
+        return store.retained_after();
+    }
+    store.compact(&snapshot, keep_events)
+}
+pub fn maintain(file: &Path, store: &HostStore) -> Result<(), String> {
+    let Some(snapshot) = read(file)? else {
+        return Ok(());
+    };
+    let Some(cursor) = projection_cursor(&snapshot)? else {
+        return Ok(());
+    };
+    if cursor.saturating_sub(store.retained_after()?) > KEEP_EVENTS + 5_000 {
+        valid(store, &snapshot)?;
+        store.compact(&snapshot, KEEP_EVENTS)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn setup() -> (std::path::PathBuf, HostStore, Value) {
+        let root = std::env::temp_dir().join(format!("lumo-snapshot-{}", uuid::Uuid::new_v4()));
+        let store = HostStore::open(&root.join("host")).unwrap();
+        store.claim("a", "s", "agent.run", &json!({})).unwrap();
+        store.transition("a", "running", &Value::Null).unwrap();
+        store.transition("a", "succeeded", &Value::Null).unwrap();
+        let snapshot = json!({"version":1,"sessions":[{"id":"s","messages":[{"text":"kept"}]}],"workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[],"hostEventCursor":3});
+        (root, store, snapshot)
+    }
+    #[test]
+    fn missing_stale_and_corrupt_files_recover_without_losing_original_bytes() {
+        for original in [
+            None,
+            Some("{broken".to_string()),
+            Some(json!({"version":1,"sessions":[],"hostEventCursor":0}).to_string()),
+        ] {
+            let (root, store, snapshot) = setup();
+            let file = root.join("workspace.json");
+            store.compact(&snapshot, 0).unwrap();
+            if let Some(raw) = &original {
+                std::fs::write(&file, raw).unwrap();
+            }
+            let recovered = load(&file, &store).unwrap();
+            assert_eq!(recovered["sessions"], snapshot["sessions"]);
+            assert_eq!(recovered["hostEventCursor"], 3);
+            assert!(recovered["recoveryNotice"]
+                .as_str()
+                .unwrap()
+                .contains("不会重复执行"));
+            let backups: Vec<_> = std::fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains("recovery-"))
+                .collect();
+            assert_eq!(backups.len(), usize::from(original.is_some()));
+            if let Some(raw) = original {
+                assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), raw);
+            }
+            assert_eq!(load(&file, &store).unwrap(), snapshot);
+            assert_eq!(store.get("a").unwrap().unwrap().status, "succeeded");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn routine_save_does_not_create_checkpoint_and_rejects_stale_or_future_state() {
+        let (root, store, snapshot) = setup();
+        let file = root.join("workspace.json");
+        save(&file, &store, &snapshot).unwrap();
+        assert!(store.checkpoint().unwrap().is_none());
+        for cursor in [0, 2, 4] {
+            let mut stale = snapshot.clone();
+            stale["hostEventCursor"] = json!(cursor);
+            assert!(save(&file, &store, &stale).is_err());
+            assert_eq!(load(&file, &store).unwrap(), snapshot);
+        }
+        let mut legacy = snapshot.clone();
+        legacy.as_object_mut().unwrap().remove("hostEventCursor");
+        assert!(save(&file, &store, &legacy).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn fresh_file_takes_precedence_over_checkpoint_including_updated_preferences() {
+        let (root, store, snapshot) = setup();
+        let file = root.join("workspace.json");
+        store.compact(&snapshot, 0).unwrap();
+        store.claim("b", "s", "agent.run", &json!({})).unwrap();
+        let mut fresh = snapshot;
+        fresh["hostEventCursor"] = json!(4);
+        fresh["activityFloatEnabled"] = json!(false);
+        save(&file, &store, &fresh).unwrap();
+        let recovery = recovery(&file, &store).unwrap();
+        assert_eq!(recovery.cursor, 4);
+        assert_eq!(recovery.snapshot, fresh);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn corrupt_file_without_checkpoint_is_preserved_and_cannot_be_saved_over() {
+        let (root, store, snapshot) = setup();
+        let file = root.join("workspace.json");
+        std::fs::write(&file, "original broken bytes").unwrap();
+        assert!(load(&file, &store).is_err());
+        assert!(save(&file, &store, &snapshot).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "original broken bytes"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -1,0 +1,133 @@
+import { useEffect, useRef } from "react";
+import { EditorView, basicSetup } from "codemirror";
+import { EditorState } from "@codemirror/state";
+import { LanguageDescription, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { languages } from "@codemirror/language-data";
+import { unifiedMergeView } from "@codemirror/merge";
+import "../workspace-code.css";
+
+export function WorkspaceCode({
+  path,
+  value,
+  original,
+  onChange,
+  dark,
+}: {
+  path: string;
+  value: string;
+  original?: string;
+  onChange?: (value: string) => void;
+  dark: boolean;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | undefined>(undefined);
+  const latestValue = useRef(value);
+  latestValue.current = value;
+  const change = useRef(onChange);
+  change.current = onChange;
+  useEffect(() => {
+    let alive = true;
+    let editor: EditorView | undefined;
+    void (async () => {
+      const language = LanguageDescription.matchFilename(languages, path);
+      const support = await language?.load();
+      if (!alive || !host.current) return;
+      editor = new EditorView({
+        parent: host.current,
+        doc: latestValue.current,
+        extensions: [
+          // Tauri adds a nonce to style-src. CodeMirror's generated base and
+          // highlight styles must use that same nonce in packaged applications.
+          EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="lumo-plugin-style-nonce"]')?.content || ""),
+          basicSetup,
+          EditorView.lineWrapping,
+          ...(support ? [support] : []),
+          syntaxHighlighting(HighlightStyle.define([
+            { tag: tags.keyword, color: dark ? "#569cd6" : "#0000ff" },
+            { tag: [tags.string, tags.regexp], color: dark ? "#ce9178" : "#a31515" },
+            { tag: [tags.number, tags.bool, tags.null], color: dark ? "#b5cea8" : "#098658" },
+            { tag: [tags.typeName, tags.className], color: dark ? "#4ec9b0" : "#267f99" },
+            { tag: tags.function(tags.variableName), color: dark ? "#dcdcaa" : "#795e26" },
+            { tag: [tags.comment, tags.meta], color: dark ? "#6a9955" : "#008000" },
+            { tag: tags.propertyName, color: dark ? "#9cdcfe" : "#001080" },
+          ])),
+          EditorState.readOnly.of(!onChange),
+          EditorView.editable.of(!!onChange),
+          EditorView.contentAttributes.of({
+            "aria-label": original !== undefined ? "文件差异" : "文件代码",
+          }),
+          ...(original !== undefined
+            ? [
+                unifiedMergeView({
+                  original,
+                  mergeControls: false,
+                  gutter: true,
+                  highlightChanges: true,
+                }),
+              ]
+            : []),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged)
+              change.current?.(update.state.doc.toString());
+          }),
+          EditorView.theme(
+            {
+              "&": {
+                height: "100%",
+                backgroundColor: dark ? "#1e1e1e" : "#ffffff",
+                color: dark ? "#d4d4d4" : "#1f1f1f",
+                fontSize: "13px",
+              },
+              ".cm-scroller": {
+                overflow: "auto",
+                fontFamily: "Menlo, Monaco, Consolas, 'Courier New', monospace",
+                scrollbarColor: dark ? "#79797966 transparent" : "#79797944 transparent",
+              },
+              ".cm-gutters": {
+                backgroundColor: dark ? "#1e1e1e" : "#ffffff",
+                color: dark ? "#858585" : "#8b8b8b",
+                border: "none",
+              },
+              ".cm-activeLine,.cm-activeLineGutter": {
+                backgroundColor: dark ? "#ffffff05" : "#00000003",
+              },
+              ".cm-content": {padding:"14px 0",lineHeight:"1.65"},
+              ".cm-line": {padding:"0 14px"},
+              ".cm-gutterElement": {padding:"0 10px 0 12px"},
+              ".cm-changedLine": {backgroundColor:dark?"#173c2b66":"#e8f5e9"},
+              ".cm-deletedChunk": {backgroundColor:dark?"#542c3066":"#fcebec"},
+              ".cm-insertedLine": {backgroundColor:dark?"#173c2b66":"#e8f5e9"},
+              ".cm-deletedLine": {backgroundColor:dark?"#542c3066":"#fcebec"},
+              ".cm-cursor": { borderLeftColor: "var(--text)" },
+              "&.cm-focused": { outline: "none" },
+              ".cm-selectionBackground,&.cm-focused .cm-selectionBackground": {
+                backgroundColor: "var(--selection) !important",
+              },
+            },
+            { dark },
+          ),
+        ],
+      });
+      view.current = editor;
+    })();
+    return () => {
+      alive = false;
+      editor?.destroy();
+      view.current = undefined;
+    };
+  }, [path, original, dark, !!onChange]);
+  useEffect(() => {
+    const editor = view.current;
+    if (editor && editor.state.doc.toString() !== value)
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: value },
+      });
+  }, [value]);
+  const language = LanguageDescription.matchFilename(languages, path)?.name || "纯文本";
+  return <div className="workspace-code-shell" data-color-mode={dark ? "dark" : "light"}>
+    <div className="workspace-code-breadcrumb" title={path}>{path.split(/[\\/]/).join("  ›  ")}</div>
+    <div ref={host} className="workspace-code" />
+    <div className="workspace-code-status"><span>{original !== undefined ? "差异 · 只读" : onChange ? "可编辑" : "只读"}</span><span>{value.split("\n").length} 行</span><span>UTF-8</span><span>{language}</span></div>
+  </div>;
+}

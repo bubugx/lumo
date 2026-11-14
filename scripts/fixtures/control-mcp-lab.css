@@ -1,0 +1,195 @@
+.control-mcp-settings {
+  max-width: 860px;
+  min-width: 0;
+}
+.control-mcp-settings .settings-heading,
+.control-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.control-mcp-settings .setting-row {
+  gap: 16px;
+}
+.control-mcp-settings .setting-row > div {
+  min-width: 0;
+}
+.control-mcp-settings p {
+  margin: 6px 0;
+}
+.control-mcp-settings small,
+.control-dialog small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.control-port {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+.control-port input {
+  width: 100px;
+}
+.control-public-origin {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 14px;
+  font-size: 12px;
+}
+.control-public-origin input {
+  width: 100%;
+}
+.control-proxy-status {
+  margin-top: 10px;
+}
+.control-empty {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.control-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--danger, #be4444);
+  font-size: 12px;
+}
+.control-address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--soft);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.control-address code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.control-id {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  margin: 5px 0;
+  color: var(--muted);
+  user-select: text;
+}
+.control-grant-state {
+  margin-left: 10px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.control-row-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.control-audit {
+  max-height: 240px;
+  overflow: auto;
+  padding-top: 10px;
+}
+.control-audit > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 11px;
+}
+.control-audit time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.control-dialog {
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.control-dialog > label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+.control-dialog input:not([type="checkbox"]),
+.control-dialog textarea {
+  width: 100%;
+}
+.control-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.control-dialog dl {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 8px 12px;
+  font-size: 11px;
+  margin: 0;
+}
+.control-dialog dt {
+  color: var(--muted);
+}
+.control-dialog dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.control-dialog fieldset {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-height: 200px;
+  overflow: auto;
+}
+.control-dialog legend {
+  font-size: 12px;
+  padding: 0 5px;
+}
+.control-checkbox {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-size: 12px;
+  cursor: pointer;
+}
+.control-checkbox input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.control-checkbox span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.control-consent-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .control-mcp-settings .setting-row {
+    align-items: flex-start;
+  }
+  .control-dialog {
+    padding: 14px;
+  }
+  .control-audit > div {
+    flex-direction: column;
+    gap: 3px;
+  }
+}

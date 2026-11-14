@@ -1,0 +1,378 @@
+use super::*;
+pub(super) struct Codex;
+impl ProviderAdapter for Codex {
+    fn reusable(&self) -> bool {
+        true
+    }
+    fn models(&self, p: Arc<Process>) -> ModelFuture {
+        Box::pin(async move {
+            let models = {
+                p.initialize_codex().await?;
+                let mut models = codex_model_catalog(&p).await?;
+                let (config, account) = codex_model_context(&p).await;
+                let (default, source) = codex_default_model(&models, &config, &account);
+                if let Some(id) = default.as_ref().filter(|id| {
+                    !models
+                        .iter()
+                        .any(|m| m["model"].as_str() == Some(id.as_str()))
+                }) {
+                    models.push(json!({"model":id,"displayName":id}));
+                }
+                for model in &mut models {
+                    model["isDefault"] = json!(model["model"].as_str() == default.as_deref());
+                    model["defaultSource"] = json!(source);
+                }
+                models
+            };
+            Ok(models)
+        })
+    }
+    fn read_quota(&self, p: Arc<Process>) -> QuotaFuture {
+        Box::pin(async move {
+            p.initialize_codex().await?;
+            let limits=p.rpc_wait("account/rateLimits/read",json!({}),Some(15)).await.map_err(|e| {
+            let lower=e.to_lowercase();
+            if lower.contains("chatgpt") && lower.contains("rate limit") {
+                "当前 Codex 登录方式不提供账号额度，请在对应服务商控制台查看；本地 token 用量仍可记录。".to_string()
+            } else {format!("额度读取失败，请确认 CLI 已登录且支持额度查询：{e}")}
+        })?;
+            Ok(crate::agent_usage::codex_limits(&limits))
+        })
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            account_limits: true,
+            custom_models: true,
+            live_steering: true,
+            native_goals: true,
+            context_fork: true,
+        }
+    }
+    fn configure(&self, cmd: &mut Command, req: &RunRequest) -> Result<(), String> {
+        if !req.agent.args.iter().any(|s| s == "app-server") {
+            cmd.arg("app-server");
+        }
+        Ok(())
+    }
+    fn fork_context(
+        &self,
+        p: Arc<Process>,
+        boundary: super::super::context::NativeBoundary,
+    ) -> ContextForkFuture {
+        Box::pin(super::codex_fork::prepare(p, boundary))
+    }
+    fn configure_model(
+        &self,
+        cmd: &mut Command,
+        _req: &RunRequest,
+        profile: &Profile,
+        secret: &str,
+    ) -> Result<(), String> {
+        cmd.env("LUMO_MODEL_KEY", secret);
+        // Recent Codex validates the process provider against thread
+        // overrides. Configure both at launch rather than only in RPC.
+        let provider = json!({"name":profile.name,"base_url":profile.base_url,"env_key":"LUMO_MODEL_KEY","wire_api":"responses","supports_websockets":false});
+        cmd.args([
+            "-c",
+            "model_provider=\"lumo\"",
+            "-c",
+            &format!("model_providers.lumo={}", json_to_toml_provider(&provider)?),
+        ]);
+        Ok(())
+    }
+    fn execute(&self, p: Arc<Process>) -> ProviderFuture {
+        Box::pin(async move {
+            let r = &p.request;
+            let prompt = r.prompt.clone();
+            if let Some(effort) = &r.reasoning_effort {
+                if ![
+                    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+                ]
+                .contains(&effort.as_str())
+                {
+                    return Err("不支持的思考深度".into());
+                }
+            }
+            p.initialize_codex().await?;
+            let (approval_policy, sandbox) = r.permission_mode.codex();
+            let mut params = json!({"cwd":r.cwd,"approvalPolicy":approval_policy,"sandbox":sandbox,"developerInstructions":r.instructions});
+            if r.native_model.is_none() && r.profile.is_none() {
+                let (config, account) = codex_model_context(&p).await;
+                if account["account"]["planType"] == "free" {
+                    let models = codex_model_catalog(&p).await.unwrap_or_default();
+                    let (model, source) = codex_default_model(&models, &config, &account);
+                    if source == "免费账号适配" {
+                        params["model"] = json!(model);
+                    }
+                }
+            }
+            if let Some(model) = &r.native_model {
+                params["model"] = json!(model);
+            }
+            if let Some(profile) = &r.profile {
+                params["model"] = json!(profile.model);
+                params["config"] = json!({"model_provider":"lumo","model_providers":{"lumo":{"name":profile.name,"base_url":profile.base_url,"env_key":"LUMO_MODEL_KEY","wire_api":"responses","supports_websockets":false}}});
+            }
+            if !r.mcp_servers.is_empty() {
+                let mut config = params["config"].as_object().cloned().unwrap_or_default();
+                let mut mcp = serde_json::Map::new();
+                for server in crate::mcp::normalize(&r.mcp_servers, "codex", None)? {
+                    let mut s = server.clone();
+                    let name = s["name"].as_str().unwrap_or("resource").to_string();
+                    s.as_object_mut().map(|o| {
+                        o.remove("name");
+                        o.remove("type");
+                    });
+                    mcp.insert(name, s);
+                }
+                config.insert("mcp_servers".into(), Value::Object(mcp));
+                params["config"] = Value::Object(config);
+            }
+            let method = if let Some(id) = &r.resume_id {
+                params["threadId"] = json!(id);
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            let result = if let Some(thread) = &p.reused_thread {
+                json!({"thread":{"id":thread}})
+            } else {
+                p.rpc(method, params).await?
+            };
+            let id = result["thread"]["id"]
+                .as_str()
+                .ok_or("Codex 未返回 thread.id")?
+                .to_string();
+            p.bind_native_thread(&id).await?;
+            let mut input = if r.action.is_none() {
+                crate::attachments::content("codex", &prompt, &r.attachments, None)?
+            } else {
+                vec![]
+            };
+            if let Some(guard) = p.input_guard.get().cloned() {
+                if r.action.is_some() {
+                    return Err("恢复历史尚未确认，请先发送任务消息再执行原生控制操作。".into());
+                }
+                if *p.done.borrow() || *p.cancel.borrow() {
+                    return Err("任务已停止，未补入历史。".into());
+                }
+                let head = super::codex_head::read(&p, &id).await?;
+                let thread = id.clone();
+                input = tokio::task::spawn_blocking(move || guard.prepare(&thread, head, input))
+                    .await
+                    .map_err(|_| "恢复历史准备任务中断")??;
+            }
+            if *p.done.borrow() || *p.cancel.borrow() {
+                return Err("任务已停止，未继续发送原生请求。".into());
+            }
+            p.emit("session", json!({"id":id}));
+            p.authorize_dispatch().await?;
+            if let Some(goal) = &r.goal {
+                let result = p.rpc("thread/goal/set", json!({"threadId":id,"objective":goal["objective"],"status":"active","origin":goal["origin"],"tokenBudget":goal["tokenBudget"]})).await.map_err(|e| format!("当前 Codex 不支持目标模式，请更新 CLI：{e}"))?;
+                p.emit("goal", result["goal"].clone());
+            }
+            if r.action.as_deref() == Some("compact") {
+                p.rpc("thread/compact/start", json!({"threadId":id}))
+                    .await?;
+                return Ok(());
+            }
+            if r.action.as_deref() == Some("review") {
+                let turn = p.rpc("review/start", json!({"threadId":id,"target":{"type":"uncommittedChanges"},"delivery":"inline"})).await?;
+                *p.turn.lock().await = turn["turn"]["id"].as_str().unwrap_or("").into();
+                return Ok(());
+            }
+            let turn = p
+                .rpc(
+                    "turn/start",
+                    json!({"threadId":id,"input":input,"effort":r.reasoning_effort}),
+                )
+                .await?;
+            *p.turn.lock().await = turn["turn"]["id"].as_str().unwrap_or("").into();
+            Ok(())
+        })
+    }
+
+    fn configure_storage(
+        &self,
+        cmd: &mut Command,
+        directory: &std::path::Path,
+    ) -> Result<(), String> {
+        cmd.env("CODEX_SQLITE_HOME", directory);
+        for (name, value) in [
+            ("sqlite_home", directory.to_path_buf()),
+            ("log_dir", directory.join("log")),
+        ] {
+            let value =
+                serde_json::to_string(&value.to_string_lossy()).map_err(|e| e.to_string())?;
+            cmd.args(["-c", &format!("{name}={value}")]);
+        }
+        Ok(())
+    }
+    fn steer(&self, p: Arc<Process>, text: String, attachments: Vec<Attachment>) -> ProviderFuture {
+        Box::pin(async move {
+            let thread = p.thread.lock().await.clone();
+            let turn = p.turn.lock().await.clone();
+            if thread.is_empty() || turn.is_empty() || *p.done.borrow() {
+                return Err("当前轮次尚未就绪或已结束".into());
+            }
+            p.rpc("turn/steer",json!({"threadId":thread,"expectedTurnId":turn,"input":crate::attachments::content("codex",&text,&attachments,None)?})).await?;
+            Ok(())
+        })
+    }
+    fn control_goal(&self, p: Arc<Process>, action: String) -> ProviderFuture {
+        Box::pin(async move {
+            let thread = p.thread.lock().await.clone();
+            if thread.is_empty() {
+                return Ok(());
+            }
+            match action.as_str() {
+                "pause" => {
+                    p.rpc(
+                        "thread/goal/set",
+                        json!({"threadId":thread,"status":"paused","origin":"user"}),
+                    )
+                    .await?;
+                }
+                "clear" => {
+                    p.rpc(
+                        "thread/goal/clear",
+                        json!({"threadId":thread,"origin":"user"}),
+                    )
+                    .await?;
+                }
+                _ => return Err("未知目标操作".into()),
+            }
+            Ok(())
+        })
+    }
+
+    fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
+        Box::pin(async move {
+            // Notifications from an old turn must not finish or append to the
+            // next turn when a completed connection is borrowed.
+            let expected = p.turn.lock().await.clone();
+            let event_turn = v["params"]["turnId"]
+                .as_str()
+                .or_else(|| v["params"]["turn"]["id"].as_str());
+            if v["method"] != "turn/started"
+                && event_turn.is_some_and(|turn| !expected.is_empty() && turn != expected)
+            {
+                return;
+            }
+            if p.reused_thread.is_some() && expected.is_empty() && v["method"] == "turn/completed" {
+                return;
+            }
+            if handle_client_request(&p, &v).await {
+                return;
+            }
+            let method = v["method"].as_str().unwrap_or("");
+            let data = &v["params"];
+            match method {
+                "item/agentMessage/delta" => p.emit(
+                    "text",
+                    json!({"id":data["itemId"],"text":data["delta"],"delta":true}),
+                ),
+                "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                    p.emit("thought", json!({"id":data["itemId"],"text":data["delta"]}))
+                }
+                "item/started" | "item/completed" => {
+                    let item = &data["item"];
+                    if item["type"] == "agentMessage" {
+                        if method == "item/completed" {
+                            p.emit(
+                                "text",
+                                json!({"id":item["id"],"text":item["text"],"delta":false}),
+                            );
+                        }
+                    } else if item["type"] != "userMessage" {
+                        p.emit("tool", item.clone());
+                    }
+                }
+                "turn/started" => {
+                    *p.turn.lock().await = data["turn"]["id"].as_str().unwrap_or("").into();
+                    p.emit("status", json!({"status":"thinking"}));
+                }
+                "thread/compacted" if p.request.action.as_deref() == Some("compact") => {
+                    p.emit(
+                    "text",
+                    json!({"id":"compact","text":"上下文已压缩。可以继续当前会话。","delta":false}),
+                );
+                    p.finish(json!({"status":"completed"}));
+                }
+                "turn/completed" => {
+                    let turn = &data["turn"];
+                    let status = turn["status"].as_str().unwrap_or("failed");
+                    if status == "completed" && p.request.action.as_deref() == Some("compact") {
+                        p.emit("text", json!({"id":"compact","text":"上下文已压缩。可以继续当前会话。","delta":false}));
+                    }
+                    let thread = p.thread.lock().await.clone();
+                    let turn_id = turn["id"].as_str().unwrap_or("");
+                    let event_thread = data["threadId"].as_str();
+                    if event_thread.is_some_and(|id| !thread.is_empty() && id != thread) {
+                        return;
+                    }
+                    let mut outcome = json!({"status":if status=="completed"{"completed"}else if status=="interrupted"{"cancelled"}else{"error"},"error":turn["error"]});
+                    if !thread.is_empty() && !turn_id.is_empty() {
+                        // The durable done receipt retains the exact native
+                        // boundary even after event-prefix compaction.
+                        outcome["nativeBoundary"] =
+                            json!({"protocol":"codex","threadId":thread,"turnId":turn_id});
+                    }
+                    p.finish(outcome);
+                }
+                "thread/tokenUsage/updated" => {
+                    if let Some(usage) = crate::agent_usage::codex_tokens(data) {
+                        p.emit("usage", usage);
+                    }
+                }
+                "account/rateLimits/updated" => {
+                    p.emit("quota", crate::agent_usage::codex_limits(data))
+                }
+                "turn/diff/updated" => p.emit("diff", json!({"diff":data["diff"]})),
+                "turn/plan/updated" => p.emit("plan", data.clone()),
+                "thread/goal/updated" => p.emit("goal", data["goal"].clone()),
+                "thread/goal/cleared" => p.emit("goal-cleared", json!({})),
+                "error" => p.emit("notice", data.clone()),
+
+                _ => {}
+            }
+        })
+    }
+}
+
+async fn codex_model_catalog(p: &Process) -> Result<Vec<Value>, String> {
+    let mut models = vec![];
+    let mut cursor = Value::Null;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let response = p
+            .rpc(
+                "model/list",
+                json!({"limit":100,"includeHidden":false,"cursor":cursor}),
+            )
+            .await?;
+        if let Some(data) = response["data"].as_array() {
+            models.extend(data.iter().cloned());
+        }
+        cursor = response["nextCursor"].clone();
+        if cursor.is_null() || !seen.insert(cursor.to_string()) {
+            break;
+        }
+    }
+    Ok(models)
+}
+async fn codex_model_context(p: &Process) -> (Value, Value) {
+    let (config, account) = tokio::join!(
+        p.rpc_wait(
+            "config/read",
+            json!({"includeLayers":false,"cwd":p.request.cwd}),
+            Some(8)
+        ),
+        p.rpc_wait("account/read", json!({"refreshToken":false}), Some(8))
+    );
+    (
+        config.unwrap_or(Value::Null),
+        account.unwrap_or(Value::Null),
+    )
+}

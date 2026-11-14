@@ -1,0 +1,5 @@
+[Unit]
+Description=Renew Lumo domain and IP TLS certificates
+[Service]
+Type=oneshot
+ExecStart=/opt/lumo/certbot/bin/certbot renew --quiet --deploy-hook "systemctl reload nginx"

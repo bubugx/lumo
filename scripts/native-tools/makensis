@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+: "${LUMO_NSIS_ROOT:?Set LUMO_NSIS_ROOT to the local NSIS installation}"
+export NSISDIR="$LUMO_NSIS_ROOT/share/nsis"
+exec "$LUMO_NSIS_ROOT/bin/makensis" "$@"

@@ -1,0 +1,559 @@
+//! Read existing CLI resources without changing the source installation.
+use crate::{
+    skills, storage,
+    types::{Agent, Resource},
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    id: String,
+    name: String,
+    kind: String,
+    source: String,
+    description: String,
+    enabled: bool,
+    already_imported: bool,
+    #[serde(skip)]
+    content: String,
+    #[serde(skip)]
+    package: Option<PathBuf>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    directory: String,
+    items: Vec<Item>,
+    warnings: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct ImportResult {
+    imported: Vec<Resource>,
+    skipped: usize,
+    errors: Vec<String>,
+}
+fn registry_path(library: &Path) -> PathBuf {
+    crate::data_home::resource_path(library, "agent-imports.json")
+}
+fn registry(library: &Path) -> BTreeMap<String, String> {
+    fs::read_to_string(registry_path(library))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+fn key(path: &Path, suffix: &str) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{suffix}", canonical.display()))
+    )
+}
+fn source_directory(agent: &Agent, home: &Path) -> PathBuf {
+    let variable = match agent.protocol.as_str() {
+        "codex" => "CODEX_HOME",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        _ => "",
+    };
+    if let Some(path) = agent
+        .env
+        .get(variable)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os(variable).map(PathBuf::from))
+    {
+        return path;
+    }
+    home.join(match agent.id.as_str() {
+        "cursor" => ".cursor",
+        "opencode" => ".config/opencode",
+        "gemini" => ".gemini",
+        "qwen" => ".qwen",
+        "codebuddy" => ".codebuddy",
+        "cline" => ".cline",
+        "kimi" => ".kimi",
+        "kiro" => ".kiro",
+        _ if agent.protocol == "codex" => ".codex",
+        _ if agent.protocol == "claude" => ".claude",
+        _ => {
+            return home.join(format!(
+                ".{}",
+                agent
+                    .id
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .collect::<String>()
+            ))
+        }
+    })
+}
+pub fn preview(agent: &Agent, directory: Option<&str>, library: &Path) -> Result<Preview, String> {
+    let home = crate::user_home::directory()?;
+    let root = directory
+        .map(PathBuf::from)
+        .unwrap_or_else(|| source_directory(agent, &home));
+    let mut result = scan(&root, library)?;
+    // These two locations are shared by the official CLIs, outside their config roots.
+    if directory.is_none() {
+        if agent.protocol == "codex" {
+            scan_skills(&home.join(".agents/skills"), &mut result);
+        }
+        if agent.protocol == "claude" {
+            scan_config(&home.join(".claude.json"), &mut result);
+        }
+    }
+    finish_preview(&mut result, library);
+    Ok(result)
+}
+fn finish_preview(result: &mut Preview, library: &Path) {
+    let registry = registry(library);
+    let mut seen = HashSet::new();
+    result.items.retain(|i| seen.insert(i.id.clone()));
+    result
+        .items
+        .sort_by(|a, b| a.kind.cmp(&b.kind).then(a.name.cmp(&b.name)));
+    for item in &mut result.items {
+        item.already_imported = registry
+            .get(&item.id)
+            .is_some_and(|p| library.join(p).is_file());
+    }
+}
+fn scan(root: &Path, library: &Path) -> Result<Preview, String> {
+    let mut result = Preview {
+        directory: root.to_string_lossy().into(),
+        items: vec![],
+        warnings: vec![],
+    };
+    if !root.is_dir() {
+        result
+            .warnings
+            .push("未找到此 Agent 的配置目录，可以手动选择目录。".into());
+        return Ok(result);
+    }
+    for scope in [
+        "",
+        ".agents",
+        ".codex",
+        ".claude",
+        ".cursor",
+        ".gemini",
+        ".kiro",
+        ".qwen",
+        ".opencode",
+    ] {
+        let scope = root.join(scope);
+        for file in [
+            "config.toml",
+            "settings.json",
+            "mcp.json",
+            ".mcp.json",
+            "opencode.json",
+            "config.json",
+        ] {
+            scan_config(&scope.join(file), &mut result);
+        }
+        for file in [
+            "AGENTS.md",
+            "AGENT.md",
+            "AGENTS.override.md",
+            "CLAUDE.md",
+            "GEMINI.md",
+            "QWEN.md",
+            ".cursorrules",
+        ] {
+            scan_rule(&scope.join(file), &mut result);
+        }
+        scan_skills(&scope.join("skills"), &mut result);
+        for dir in ["rules", "instructions"] {
+            scan_rules(&scope.join(dir), 0, &mut result);
+        }
+    }
+    finish_preview(&mut result, library);
+    Ok(result)
+}
+fn scan_config(path: &Path, result: &mut Preview) {
+    if !path.is_file() {
+        return;
+    }
+    let parsed = storage::read_text(path).and_then(|s| {
+        if path.extension().is_some_and(|e| e == "toml") {
+            toml::from_str::<toml::Value>(&s)
+                .ok()
+                .and_then(|v| serde_json::to_value(v).ok())
+                .ok_or_else(|| "TOML 格式无效".into())
+        } else {
+            serde_json::from_str::<Value>(&s).map_err(|_| "JSON 格式无效".into())
+        }
+    });
+    let value = match parsed {
+        Ok(v) => v,
+        Err(_) => {
+            result.warnings.push(format!(
+                "{} 解析失败，请检查文件格式。",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            return;
+        }
+    };
+    let servers = value
+        .get("mcpServers")
+        .or_else(|| value.get("mcp_servers"))
+        .or_else(|| value.get("mcp"));
+    if let Some(servers) = servers.and_then(Value::as_object) {
+        for (name, source) in servers {
+            if !source.is_object() {
+                continue;
+            }
+            let mut server = source.clone();
+            // OpenCode calls its two transports local/remote and command is an argv array.
+            if let Some(args) = source["command"].as_array() {
+                if let Some(command) = args.first().and_then(Value::as_str) {
+                    server["command"] = json!(command);
+                    server["args"] = json!(&args[1..]);
+                }
+            }
+            if matches!(server["type"].as_str(), Some("local" | "remote")) {
+                server.as_object_mut().unwrap().remove("type");
+            }
+            if let Some(env) = source.get("environment") {
+                server["env"] = env.clone();
+            }
+            if !server["command"].is_string() && !server["url"].is_string() {
+                result
+                    .warnings
+                    .push(format!("MCP {name} 缺少命令或地址，已略过。"));
+                continue;
+            }
+            if let Some(command) = server["command"].as_str() {
+                if command.starts_with("./") || command.starts_with("../") {
+                    server["command"] = json!(path.parent().unwrap().join(command));
+                }
+            }
+            let enabled = source["enabled"] != false && source["disabled"] != true;
+            result.items.push(Item {
+                id: key(path, name),
+                name: name.clone(),
+                kind: "mcp".into(),
+                source: path.to_string_lossy().into(),
+                description: if server["command"].is_string() {
+                    "本地 MCP 服务"
+                } else {
+                    "远程 MCP 服务"
+                }
+                .into(),
+                enabled,
+                already_imported: false,
+                content: json!({"mcpServers":{name:server}}).to_string(),
+                package: None,
+            });
+        }
+    }
+    if let Some(configs) = value["skills"]["config"].as_array() {
+        for item in configs {
+            if let Some(location) = item["path"].as_str() {
+                let skill = if let Some(rest) = location.strip_prefix("~/") {
+                    let Ok(home) = crate::user_home::directory() else {
+                        continue;
+                    };
+                    home.join(rest)
+                } else {
+                    path.parent().unwrap_or(Path::new(".")).join(location)
+                };
+                let package = if skill.is_file() {
+                    skill.parent().unwrap_or(&skill)
+                } else {
+                    &skill
+                };
+                scan_skill(package, item["enabled"] != false, result);
+            }
+        }
+    }
+}
+fn scan_rule(path: &Path, result: &mut Preview) {
+    if !path.is_file() {
+        return;
+    }
+    match storage::read_text(path) {
+        Ok(content) => result.items.push(Item {
+            id: key(path, "rule"),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into(),
+            kind: "rule".into(),
+            source: path.to_string_lossy().into(),
+            description: "工作指引与规则".into(),
+            enabled: true,
+            already_imported: false,
+            content,
+            package: None,
+        }),
+        Err(_) => result.warnings.push(format!(
+            "{} 无法读取或超过 2 MiB。",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )),
+    }
+}
+fn scan_rules(root: &Path, depth: usize, result: &mut Preview) {
+    if depth > 4 || result.items.len() >= 500 {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten().take(500) {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            if path.is_dir() {
+                scan_rules(&path, depth + 1, result);
+            } else if path
+                .extension()
+                .is_some_and(|e| e == "md" || e == "mdc" || e == "txt")
+            {
+                scan_rule(&path, result);
+            }
+        }
+    }
+}
+fn scan_skills(root: &Path, result: &mut Preview) {
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten().take(500) {
+            if entry.file_name() == ".system" {
+                scan_skills(&entry.path(), result);
+                continue;
+            }
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            scan_skill(&entry.path(), true, result);
+        }
+    }
+}
+fn scan_skill(directory: &Path, enabled: bool, result: &mut Preview) {
+    let path = directory.join("SKILL.md");
+    if let Ok(content) = storage::read_text(&path) {
+        let (name, description) = skills::metadata(&content).unwrap_or_default();
+        result.items.push(Item {
+            id: key(&path, "skill"),
+            name: name.unwrap_or_else(|| {
+                directory
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into()
+            }),
+            kind: "skill".into(),
+            source: path.to_string_lossy().into(),
+            description: description.unwrap_or_else(|| "包含脚本与参考文件的 Skill 包".into()),
+            enabled,
+            already_imported: false,
+            content,
+            package: Some(directory.into()),
+        });
+    }
+}
+pub fn import(
+    agent: &Agent,
+    directory: Option<&str>,
+    ids: &[String],
+    library: &Path,
+) -> Result<ImportResult, String> {
+    let preview = preview(agent, directory, library)?;
+    apply(preview, ids, library)
+}
+fn apply(preview: Preview, ids: &[String], library: &Path) -> Result<ImportResult, String> {
+    let mut registry = registry(library);
+    let mut result = ImportResult {
+        imported: vec![],
+        skipped: 0,
+        errors: vec![],
+    };
+    for item in preview.items.into_iter().filter(|i| ids.contains(&i.id)) {
+        if item.already_imported {
+            result.skipped += 1;
+            continue;
+        }
+        let imported = (|| {
+            if let Some(package) = &item.package {
+                return skills::import(&library.to_string_lossy(), package);
+            }
+            let dir = crate::data_home::resource_path(
+                library,
+                if item.kind == "mcp" { "mcp" } else { "rules" },
+            );
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let safe: String = item
+                .name
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(60)
+                .collect();
+            let path = dir.join(format!(
+                "import-{}-{}.{}",
+                safe,
+                &item.id[..10],
+                if item.kind == "mcp" { "json" } else { "md" }
+            ));
+            use std::io::Write;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(&path)
+                .map_err(|e| e.to_string())?
+                .write_all(item.content.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(Resource {
+                id: path.to_string_lossy().into(),
+                name: item.name.clone(),
+                kind: item.kind.clone(),
+                path: path.to_string_lossy().into(),
+                content: item.content.clone(),
+                enabled: item.enabled,
+            })
+        })();
+        match imported {
+            Ok(mut resource) => {
+                resource.enabled = item.enabled;
+                registry.insert(
+                    item.id,
+                    Path::new(&resource.path)
+                        .strip_prefix(library)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .into(),
+                );
+                // Save provenance after every successful item, so retrying partial imports is safe.
+                storage::save(&registry_path(library), &json!(registry))?;
+                result.imported.push(resource);
+            }
+            Err(error) => result.errors.push(format!("{}：{error}", item.name)),
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imports_codex_toml_rules_and_complete_skill_packages_without_modifying_source() {
+        let root = std::env::temp_dir().join(format!("lumo-import-{}", uuid::Uuid::new_v4()));
+        let source = root.join("codex");
+        let library = root.join("library");
+        fs::create_dir_all(source.join("skills/sample/references")).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        let config="[mcp_servers.files]\ncommand = 'npx'\nargs = ['-y', 'example']\n[mcp_servers.files.env]\nTOKEN = 'fixture-private-value'\n[mcp_servers.off]\nurl='https://example.com/mcp'\nenabled=false\n";
+        fs::write(source.join("config.toml"), config).unwrap();
+        fs::write(source.join("AGENTS.md"), "Keep tests meaningful").unwrap();
+        fs::write(
+            source.join("skills/sample/SKILL.md"),
+            "---\nname: sample\ndescription: Fixture\n---\n# Use sample",
+        )
+        .unwrap();
+        fs::write(
+            source.join("skills/sample/references/guide.md"),
+            "full package",
+        )
+        .unwrap();
+        let preview = scan(&source, &library).unwrap();
+        assert_eq!(preview.items.len(), 4);
+        let json = serde_json::to_string(&preview).unwrap();
+        assert!(!json.contains("fixture-private-value"));
+        let ids = preview
+            .items
+            .iter()
+            .map(|i| i.id.clone())
+            .collect::<Vec<_>>();
+        let result = apply(preview, &ids, &library).unwrap();
+        assert_eq!(result.imported.len(), 4);
+        assert!(result.errors.is_empty());
+        assert!(
+            !result
+                .imported
+                .iter()
+                .find(|r| r.name == "off")
+                .unwrap()
+                .enabled
+        );
+        let skill = result.imported.iter().find(|r| r.kind == "skill").unwrap();
+        assert_eq!(
+            fs::read_to_string(
+                Path::new(&skill.path)
+                    .parent()
+                    .unwrap()
+                    .join("references/guide.md")
+            )
+            .unwrap(),
+            "full package"
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("config.toml")).unwrap(),
+            config
+        );
+        let scanned = storage::scan(library.to_str().unwrap());
+        assert!(scanned.iter().any(|r| r.name == "files"));
+        assert!(scanned.iter().any(|r| r.name == "AGENTS.md"));
+        let again = apply(scan(&source, &library).unwrap(), &ids, &library).unwrap();
+        assert_eq!(again.skipped, 4);
+        assert!(again.imported.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn reads_claude_json_and_nested_rules_and_does_not_read_history() {
+        let root = std::env::temp_dir().join(format!("lumo-import-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("rules/sub")).unwrap();
+        fs::write(root.join("settings.json"),r#"{"mcpServers":{"remote":{"type":"http","url":"https://example.com/mcp","headers":{"X-Test":"fixture"}}}}"#).unwrap();
+        fs::write(root.join("CLAUDE.md"), "Work carefully").unwrap();
+        fs::write(root.join("rules/sub/style.md"), "Prefer clear names").unwrap();
+        fs::write(root.join("history.jsonl"), "not a resource").unwrap();
+        let preview = scan(&root, &root.join("library")).unwrap();
+        assert_eq!(preview.items.len(), 3);
+        assert!(!serde_json::to_string(&preview)
+            .unwrap()
+            .contains("history.jsonl"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn discovers_system_skills_relative_config_paths_and_project_agent_directories() {
+        let root = std::env::temp_dir().join(format!("lumo-import-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".codex/skills/.system/builtin")).unwrap();
+        fs::create_dir_all(root.join(".claude/rules/team")).unwrap();
+        fs::write(
+            root.join(".codex/skills/.system/builtin/SKILL.md"),
+            "---\nname: builtin\n---\nUse this",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".codex/config.toml"),
+            "[[skills.config]]\npath='skills/.system/builtin/SKILL.md'\nenabled=false",
+        )
+        .unwrap();
+        fs::write(root.join(".codex/AGENTS.md"), "project work guidance").unwrap();
+        fs::write(root.join(".claude/rules/team/style.md"), "project style").unwrap();
+        let preview = scan(&root, &root.join("library")).unwrap();
+        assert_eq!(preview.items.len(), 3);
+        assert!(
+            !preview
+                .items
+                .iter()
+                .find(|i| i.kind == "skill")
+                .unwrap()
+                .enabled
+        );
+        assert!(preview.items.iter().any(|i| i.name == "AGENTS.md"));
+        assert!(preview.items.iter().any(|i| i.name == "style.md"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -1,0 +1,230 @@
+//! Host-owned conversation changes. The caller holds Hub.save_lock and an
+//! IMMEDIATE transaction, so its own journal transition can share this commit.
+//! Only rare structural changes copy a full projection into SQLite. Ordinary
+//! transcript/preferences saves continue to use the JSON projection.
+use crate::host_store::{self, fingerprint, projection_cursor, session_revision, StoredEvent};
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+mod creations;
+pub(crate) use creations::rebase;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Mutation {
+    pub create: Vec<Value>,
+    pub invalidate_native: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Publication {
+    pub sequence: u64,
+    pub revision: u64,
+}
+#[derive(Debug)]
+pub(crate) struct Committed {
+    pub publication: Publication,
+    /// Only a new commit needs live delivery. Replays use the outbox; a
+    /// duplicate command must not emit an old conversation payload again.
+    pub event: Option<StoredEvent>,
+}
+
+fn failure(e: impl std::fmt::Display) -> String {
+    format!("本机会话发布失败：{e}")
+}
+
+fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value, String> {
+    crate::host_snapshot::valid_workspace(snapshot)?;
+    let mut result = snapshot.clone();
+    let sessions = result["sessions"].as_array_mut().ok_or("会话列表无效")?;
+    let mut ids = BTreeSet::new();
+    for session in sessions.iter() {
+        let id = session["id"].as_str().ok_or("会话标识无效")?;
+        host_store::valid_id(id)?;
+        if !ids.insert(id.to_string()) {
+            return Err("会话列表存在重复标识，未发布新会话".into());
+        }
+    }
+    let mut invalidated = BTreeSet::new();
+    for id in &mutation.invalidate_native {
+        host_store::valid_id(id)?;
+        if !invalidated.insert(id.clone()) || !ids.contains(id) {
+            return Err("需要失效的原生会话不存在或重复，未发布新会话".into());
+        }
+    }
+    for session in &mutation.create {
+        let id = session["id"].as_str().ok_or("新会话标识无效")?;
+        host_store::valid_id(id)?;
+        if !session.is_object() || !session["messages"].is_array() || !ids.insert(id.to_string()) {
+            return Err("新会话格式无效或标识已存在，未覆盖原会话".into());
+        }
+    }
+    if mutation.create.is_empty() && mutation.invalidate_native.is_empty() {
+        return Err("会话变更为空".into());
+    }
+    for session in sessions.iter_mut() {
+        if invalidated.contains(session["id"].as_str().unwrap()) {
+            session["nativeIds"] = json!({});
+            session["nativeContextInvalidated"] = json!({"commandId": command});
+        }
+    }
+    sessions.extend(mutation.create.iter().cloned());
+    Ok(result)
+}
+
+/// Idempotence survives outbox compaction: the terminal receipt retains only
+/// the committed version/sequence, without another transcript copy. The
+/// command fingerprint binds its content. A duplicate never recreates a deleted
+/// conversation or overwrites a renamed/continued one.
+#[allow(dead_code)]
+pub(crate) fn commit(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    kind: &str,
+    snapshot: &Value,
+    mutation: &Mutation,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, kind, snapshot, mutation, true)
+}
+
+/// Pure creation can coexist with unread Agent events. It persists only the
+/// structural delta; it must never advance the transcript checkpoint/cursor.
+pub(crate) fn commit_creation(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    kind: &str,
+    snapshot: &Value,
+    mutation: &Mutation,
+) -> Result<Committed, String> {
+    if mutation.create.is_empty() || !mutation.invalidate_native.is_empty() {
+        return Err("增量发布只允许创建会话，不能使已有会话失效".into());
+    }
+    commit_inner(tx, command, session, kind, snapshot, mutation, false)
+}
+
+fn commit_inner(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    kind: &str,
+    snapshot: &Value,
+    mutation: &Mutation,
+    checkpoint: bool,
+) -> Result<Committed, String> {
+    for id in [command, session, kind] {
+        host_store::valid_id(id)?;
+    }
+    let hash = fingerprint(&json!({"kind":kind,"session":session,"mutation":mutation}));
+    let existing: Option<(String, String, String, String, String)> = tx.query_row(
+        "SELECT session_id,kind,fingerprint,status,result FROM host_commands WHERE command_id=?1",
+        [command], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+    ).optional().map_err(failure)?;
+    if let Some((owner, previous_kind, previous_hash, status, raw)) = existing {
+        if owner != session
+            || previous_kind != kind
+            || previous_hash != hash
+            || status != "succeeded"
+        {
+            return Err("该命令标识已用于不同内容或尚未完成，未重复发布会话".into());
+        }
+        let publication: Publication = serde_json::from_str(&raw).map_err(failure)?;
+        if publication.revision == 0
+            || publication.revision > 9_007_199_254_740_991
+            || publication.sequence == 0
+            || publication.sequence > 9_007_199_254_740_991
+        {
+            return Err("已发布会话的回执校验失败，未重复执行".into());
+        }
+        return Ok(Committed {
+            publication,
+            event: None,
+        });
+    }
+    host_store::validate_projection_on(tx, snapshot)?;
+    if !checkpoint && projection_cursor(snapshot)?.is_none() {
+        return Err("会话尚未迁移执行游标，请在客户端打开工作台后重试创建".into());
+    }
+    let head: u64 = tx.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(sequence) FROM host_events),0),(SELECT value FROM host_meta WHERE key='retained_after'))",
+        [], |r| r.get::<_,i64>(0).map(|n|n as u64),
+    ).map_err(failure)?;
+    // Never advance a checkpoint past Agent output it has not actually
+    // consumed. The coordinator syncs the projection and retries publication.
+    if checkpoint && projection_cursor(snapshot)? != Some(head) {
+        return Err("会话仍有未同步的执行记录，请同步后继续发布；文件不会重复恢复".into());
+    }
+    let revision = session_revision(snapshot)?
+        .checked_add(1)
+        .filter(|r| *r <= 9_007_199_254_740_991)
+        .ok_or("会话变更版本已超出范围")?;
+    let mut projected = project(snapshot, mutation, command)?;
+    let at = host_store::now();
+    tx.execute(
+        "INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,?3,?4,'succeeded',?5,?5)",
+        params![command,session,kind,hash,at as i64],
+    ).map_err(failure)?;
+    let data = json!({"revision":revision,"mutation":mutation});
+    tx.execute(
+        "INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'session.changed',?3,?4)",
+        params![command,session,data.to_string(),at as i64],
+    ).map_err(failure)?;
+    let event = StoredEvent {
+        sequence: tx.last_insert_rowid() as u64,
+        command_id: command.into(),
+        session_id: session.into(),
+        kind: "session.changed".into(),
+        data,
+        at,
+    };
+    let publication = Publication {
+        sequence: event.sequence,
+        revision,
+    };
+    tx.execute(
+        "UPDATE host_commands SET result=?2 WHERE command_id=?1",
+        params![
+            command,
+            serde_json::to_string(&publication).map_err(failure)?
+        ],
+    )
+    .map_err(failure)?;
+    tx.execute(
+        "UPDATE host_meta SET value=?1 WHERE key='session_revision'",
+        [revision as i64],
+    )
+    .map_err(failure)?;
+    if checkpoint {
+        projected["hostEventCursor"] = json!(event.sequence);
+        projected["hostSessionRevision"] = json!(revision);
+        tx.execute(
+            "INSERT INTO host_checkpoint(id,cursor,snapshot,created_at) VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,snapshot=excluded.snapshot,created_at=excluded.created_at",
+            params![event.sequence as i64,projected.to_string(),at as i64],
+        ).map_err(failure)?;
+        tx.execute(
+            "DELETE FROM host_session_creations WHERE revision<=?1",
+            [revision as i64],
+        )
+        .map_err(failure)?;
+    } else {
+        tx.execute(
+            "INSERT INTO host_session_creations(revision,command_id,mutation) VALUES(?1,?2,?3)",
+            params![
+                revision as i64,
+                command,
+                serde_json::to_string(mutation).map_err(failure)?
+            ],
+        )
+        .map_err(failure)?;
+    }
+    Ok(Committed {
+        publication,
+        event: Some(event),
+    })
+}
+
+#[cfg(test)]
+mod tests;

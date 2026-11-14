@@ -1,0 +1,24 @@
+import React,{useMemo,useEffect} from 'react';
+import {CanvasTexture,RepeatWrapping,SRGBColorSpace} from 'three';
+import {Box,Ball,Cylinder,Sign,Plant,Desk} from './objects';
+import {workstation,officeLayout} from './layout.mjs';
+import {Decor,DeskDetails} from './Decor';
+import {colors,roleState} from './model.mjs';
+function Sofa({position,rotation=0,color='#a5b8a4'}){return <group position={position} rotation-y={rotation}><Box position={[0,.37,0]} size={[2.8,.5,.95]} color={color} radius={.2}/><Box position={[0,.82,-.4]} size={[2.8,.9,.25]} color={color} radius={.16}/>{[-1.35,1.35].map(x=><Box key={x} position={[x,.66,0]} size={[.24,.65,1]} color={color}/>)}{[-.85,.85].map((x,i)=><Box key={x} position={[x,.68,-.17]} size={[.5,.4,.18]} color={['#efcfaa','#f7e9ce','#c6d5c1'][i]} rotation-z={i*.15}/>)}</group>}
+function Shelf({position}){return <group position={position}><Box size={[2.3,2.3,.5]} position={[0,1.2,0]} color='#c7a582'/>{[.5,1.2,1.9].map((y,j)=><group key={y}><Box size={[2.1,.55,.48]} position={[0,y, .04]} color='#e9d7bc'/>{Array.from({length:7},(_,i)=><Box key={i} position={[-.88+i*.27,y,.17]} size={[.16,.28+(i%3)*.06,.3]} color={colors[(i+j)%colors.length]} rotation-z={i===5?.16:0}/>)}</group>)}</group>}
+function Floor(){const texture=useMemo(()=>{const c=document.createElement('canvas');c.width=256;c.height=256;const x=c.getContext('2d');x.fillStyle='#f2e6d4';x.fillRect(0,0,256,256);x.strokeStyle='#e0ceb4';x.lineWidth=1;for(let i=0;i<=4;i++){x.beginPath();x.moveTo(i*64,0);x.lineTo(i*64,256);x.stroke()}x.beginPath();x.moveTo(0,128);x.lineTo(64,128);x.moveTo(128,64);x.lineTo(192,64);x.stroke();const t=new CanvasTexture(c);t.wrapS=t.wrapT=RepeatWrapping;t.repeat.set(45,45);t.colorSpace=SRGBColorSpace;return t},[]);useEffect(()=>()=>texture.dispose(),[texture]);return <mesh receiveShadow rotation-x={-Math.PI/2} position={[0,.02,0]}><planeGeometry args={[180,180]}/><meshStandardMaterial map={texture} roughness={.95}/></mesh>}
+export function Room({view}){const {width:w,depth:d}=officeLayout(view.roles.length);return <group>
+ <Floor/><Decor depth={d}/>
+ {view.roles.map((r,i)=><group key={r.id} position={workstation(i,view.roles.length)}><Desk color={colors[i%colors.length]} working={roleState(view,r.id).working}/><DeskDetails color={colors[i%colors.length]}/></group>)}
+ {/* A lounge, open meeting area and pantry leave a continuous circulation aisle. */}
+ <Box position={[-4,.065,3.45]} size={[4.3,.04,3.3]} color='#d1d9c6' radius={.3}/><Sofa position={[-4,0,4.5]} rotation={Math.PI}/><Sofa position={[-5.4,0,3]} rotation={Math.PI/2} color='#d9b3a0'/>
+ <Cylinder radius={.75} height={.14} position={[-3.8,.55,2.9]} color='#f8e7cd'/>{[-4.1,-3.5].map(x=><Box key={x} size={[.1,.5,.1]} position={[x,.25,2.9]} color='#b59a7d'/>)}<Box size={[.38,.04,.32]} position={[-3.9,.65,2.9]} color='#a3b2bc'/><Cylinder radius={.09} height={.16} position={[-3.5,.7,3]} color='#d6ab7f'/>
+ <Box position={[2,.065,3]} size={[4.3,.035,3.7]} color='#ead9c2' radius={.4}/><Cylinder position={[2,.85,3.2]} radius={1.15} height={.15} color='#e0bc91'/><Cylinder position={[2,.42,3.2]} radius={.3} height={.8} color='#c6a17c'/>
+ {[0,1,2,3].map(i=><group key={i} position={[2+Math.sin(i*Math.PI/2)*1.65,0,3.2+Math.cos(i*Math.PI/2)*1.65]} rotation-y={i*Math.PI/2}><Box position={[0,.45,0]} size={[.57,.13,.57]} color='#b9c8bd'/><Box position={[0,.8,.24]} size={[.57,.6,.12]} color='#b9c8bd'/><Cylinder position={[0,.2,0]} radius={.06} height={.4} color='#bdab94'/></group>)}
+ {[0,1,2].map(i=><Box key={i} position={[1.5+i*.4,.96,3]} size={[.27,.035,.36]} color={colors[i]} rotation-y={i*.3}/>)}
+ <group position={[4.7,0,4.8]} rotation-y={-.3}><Box size={[2.1,1.3,.12]} position={[0,1.6,0]} color='#fcf7e9'/>{[-.8,.8].map(x=><Box key={x} size={[.06,1.8,.06]} position={[x,.9,0]} color='#b1a38f'/>)}{[0,1,2,3].map(i=><Box key={i} size={[.32,.28,.02]} position={[-.65+(i%2)*.65,1.8-Math.floor(i/2)*.45,.08]} color={colors[i]} rotation-z={i*.07}/>)}</group>
+ <group position={[-5.8,0,-d/2+.5]}><Shelf position={[0,0,0]}/></group>
+ <group position={[5.3,0,-d/2+.6]}><Box position={[0,.55,0]} size={[2.6,1.1,.8]} color='#a6b5aa'/><Box position={[0,1.13,0]} size={[2.75,.12,.95]} color='#f8eedd'/><Box position={[-.65,1.5,0]} size={[.65,.65,.55]} color='#716a5e'/><Box position={[-.65,1.55,.29]} size={[.45,.3,.03]} color='#babdaf'/><Cylinder radius={.085} height={.18} position={[-.65,1.3,.32]} color='#fff0d3'/>{[.2,.5,.8].map(x=><Cylinder key={x} radius={.09} height={.2} position={[x,1.29,.13]} color='#ddba91'/>)}</group>
+ <Plant position={[-6.65,0,.4]} scale={1.3}/><Plant position={[6.5,0,5.1]} scale={1.4}/><Plant position={[.1,0,5.3]} scale={.9}/><Plant position={[6.5,0,-d/2+.7]} scale={1.2}/>
+ <group position={[0,0,5.6]}><Box size={[2.1,.08,.55]} position={[0,.09,0]} color='#beac8c'/><Sign text="WELCOME HOME" small position={[0,.3,0]}/></group>
+ </group>}

@@ -1,0 +1,859 @@
+use crate::types::*;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+};
+use tauri::{AppHandle, Emitter};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, Command},
+    sync::{oneshot, watch, Mutex},
+    time::{timeout, Duration},
+};
+
+#[path = "provider_context.rs"]
+pub(crate) mod context;
+#[path = "providers/mod.rs"]
+mod providers;
+type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
+type Pending = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
+pub(crate) struct Connection {
+    pub id: String,
+    pub agent_id: String,
+    pub instance_id: Option<String>,
+    pub account_generation: u64,
+    pub(crate) native_stamp: Option<context::WorkspaceStamp>,
+    writer: Arc<Mutex<ChildStdin>>,
+    next: Arc<AtomicU64>,
+    current: std::sync::Mutex<std::sync::Weak<Process>>,
+    alive: AtomicBool,
+    stop: watch::Sender<bool>,
+    exited: watch::Sender<bool>,
+    initialized: Mutex<Option<Value>>,
+    effective_profile: Option<Profile>,
+    effective_mcp: Vec<Value>,
+    secrets: Vec<String>,
+    bridge: Option<crate::browser_tools::Lease>,
+    pid: Option<u32>,
+}
+impl Connection {
+    pub(crate) fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && !*self.stop.borrow()
+    }
+    pub(crate) fn close(&self) {
+        self.alive.store(false, Ordering::Release);
+        let _ = self.stop.send(true);
+    }
+    fn active(&self) -> Option<Arc<Process>> {
+        self.current.lock().unwrap().upgrade()
+    }
+}
+pub struct Process {
+    adapter: &'static dyn providers::ProviderAdapter,
+    pub(crate) input_guard: std::sync::OnceLock<Arc<dyn context::InputGuard>>,
+    pub(crate) dispatch_guard: std::sync::OnceLock<Arc<dyn context::DispatchGuard>>,
+    native_context: Option<Arc<dyn context::NativeContext>>,
+    journal: Option<crate::execution_trace::Journal>,
+    writer: Arc<Mutex<ChildStdin>>,
+    pending: Mutex<Pending>,
+    next: Arc<AtomicU64>,
+    connection: Arc<Connection>,
+    reused_thread: Option<String>,
+    successful: AtomicBool,
+    outcome_claimed: AtomicBool,
+    pub cancel: watch::Sender<bool>,
+    _cancel_guard: watch::Receiver<bool>,
+    pub request: RunRequest,
+    pub permission_mode: Mutex<PermissionMode>,
+    sink: EventSink,
+    secrets: Vec<String>,
+    finishing: AtomicBool,
+    finalizer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    driver_started: AtomicBool,
+    acp_prompt_started: AtomicBool,
+    driver_done: watch::Sender<bool>,
+    previous: Mutex<std::collections::HashSet<String>>,
+    event_ids: Mutex<std::collections::HashSet<String>>,
+    claude_message: Mutex<String>,
+    pub done: watch::Sender<bool>,
+    pub approvals: Mutex<HashMap<String, Value>>,
+    host_approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    pub thread: Mutex<String>,
+    pub turn: Mutex<String>,
+}
+impl Process {
+    async fn stop_probe(&self) {
+        let mut exited = self.connection.exited.subscribe();
+        let _ = self.cancel.send(true);
+        self.connection.close();
+        let _ = exited.wait_for(|exited| *exited).await;
+    }
+    async fn authorize_dispatch(&self) -> Result<(), String> {
+        if *self.done.borrow() || *self.cancel.borrow() {
+            return Err("任务已停止，未发送任务内容".into());
+        }
+        if let Some(guard) = self.dispatch_guard.get() {
+            guard.authorize(self.request.clone()).await?;
+        }
+        if *self.done.borrow() || *self.cancel.borrow() {
+            return Err("任务已停止，未发送任务内容".into());
+        }
+        Ok(())
+    }
+    async fn bind_native_thread(&self, thread: &str) -> Result<(), String> {
+        if let Some(fence) = self.native_context.clone() {
+            let id = thread.to_string();
+            tokio::task::spawn_blocking(move || fence.bind(&id))
+                .await
+                .map_err(|_| "原生上下文登记任务中断")??;
+        }
+        *self.thread.lock().await = thread.to_string();
+        Ok(())
+    }
+    /// EOF is not a protocol outcome. A final response can already be in a
+    /// caller's oneshot while its continuation is waiting for an executor slot.
+    async fn settle_protocol_completion(&self) {
+        for (_, sender) in self.pending.lock().await.drain() {
+            let _ = sender.send(Err("Agent 进程已结束".into()));
+        }
+        if self.driver_started.load(Ordering::Acquire) {
+            let mut settled = self.driver_done.subscribe();
+            let _ = timeout(Duration::from_secs(2), settled.wait_for(|done| *done)).await;
+        }
+        let finalizer = self.finalizer.lock().await.take();
+        if let Some(mut task) = finalizer {
+            if timeout(Duration::from_secs(2), &mut task).await.is_err() {
+                task.abort();
+            }
+        }
+    }
+    pub fn emit(&self, kind: &str, data: Value) {
+        if kind != "done" && *self.done.borrow() {
+            return;
+        }
+        let mut data = data;
+        for secret in &self.secrets {
+            redact(&mut data, secret);
+        }
+        let event = AgentEvent {
+            run_id: self.request.run_id.clone(),
+            session_id: self.request.session_id.clone(),
+            kind: kind.into(),
+            data,
+        };
+        if let Some(journal) = &self.journal {
+            journal.record(kind, &event.data);
+        }
+        (self.sink)(event);
+    }
+    pub fn finish(&self, data: Value) {
+        if self.outcome_claimed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.successful
+            .store(data["status"] == "completed", Ordering::Release);
+        if self.done.send_if_modified(|done| {
+            if *done {
+                false
+            } else {
+                *done = true;
+                true
+            }
+        }) {
+            self.emit("done", data);
+        }
+    }
+    pub async fn write(&self, mut value: Value) -> Result<(), String> {
+        self.adapter.wire_message(&mut value);
+        let mut w = self.writer.lock().await;
+        // These are valid JSON string characters, but some CLI line readers
+        // split on Unicode line/paragraph separators as well as ASCII LF.
+        // Escape only on the wire; the provider receives identical text.
+        let mut line = value.to_string();
+        if line.contains('\u{2028}') || line.contains('\u{2029}') {
+            line = line
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+        }
+        line.push('\n');
+        w.write_all(line.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        w.flush().await.map_err(|e| e.to_string())
+    }
+    pub async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.rpc_wait(method, params, Some(40)).await
+    }
+    async fn rpc_wait(
+        &self,
+        method: &str,
+        params: Value,
+        seconds: Option<u64>,
+    ) -> Result<Value, String> {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        if let Err(error) = self
+            .write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await
+        {
+            self.pending.lock().await.remove(&id);
+            return Err(error);
+        }
+        let receive = async { rx.await.map_err(|_| "Agent 连接已关闭".to_string())? };
+        let result = if let Some(s) = seconds {
+            timeout(Duration::from_secs(s), receive)
+                .await
+                .unwrap_or_else(|_| Err(format!("Agent 协议请求超时：{method}")))
+        } else {
+            receive.await
+        };
+        self.pending.lock().await.remove(&id);
+        #[cfg(test)]
+        eprintln!("AGENT_RPC {method} {}ms", started.elapsed().as_millis());
+        result
+    }
+    pub async fn reply(&self, id: Value, result: Value) -> Result<(), String> {
+        self.write(json!({"jsonrpc":"2.0","id":id,"result":result}))
+            .await
+    }
+    pub async fn set_permission(&self, mode: PermissionMode) -> Result<(), String> {
+        *self.permission_mode.lock().await = mode;
+        if mode == PermissionMode::Full {
+            let pending: Vec<_> = self
+                .approvals
+                .lock()
+                .await
+                .iter()
+                .filter(|(_, record)| {
+                    !matches!(
+                        record["method"].as_str(),
+                        Some("item/tool/requestUserInput" | "interaction/requestUserInput")
+                    ) && record["request"]["tool_name"] != "AskUserQuestion"
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in pending {
+                self.approve(&id, true, None).await?;
+            }
+        }
+        Ok(())
+    }
+    pub async fn authorize_host_operation(&self, title: &str, input: Value) -> Result<(), String> {
+        if *self.done.borrow() || *self.cancel.borrow() {
+            return Err("任务已停止".into());
+        }
+        if *self.permission_mode.lock().await == PermissionMode::Full {
+            return Ok(());
+        }
+        let id = format!("host-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        self.host_approvals.lock().await.insert(id.clone(), tx);
+        self.approvals
+            .lock()
+            .await
+            .insert(id.clone(), json!({"method":"lumo/terminal","params":input}));
+        self.emit(
+            "approval",
+            json!({"id":id,"title":title,"input":input,"question":false}),
+        );
+        let mut cancel = self.cancel.subscribe();
+        let mut done = self.done.subscribe();
+        let allow = tokio::select! {result=rx=>result.unwrap_or(false), _=cancel.wait_for(|v|*v)=>false, _=done.wait_for(|v|*v)=>false};
+        self.host_approvals.lock().await.remove(&id);
+        self.approvals.lock().await.remove(&id);
+        if allow && !*self.done.borrow() && !*self.cancel.borrow() {
+            Ok(())
+        } else {
+            Err("工具操作未获授权或任务已结束".into())
+        }
+    }
+    pub async fn approve(
+        &self,
+        id: &str,
+        allow: bool,
+        answer: Option<String>,
+    ) -> Result<(), String> {
+        let host_sender = self.host_approvals.lock().await.remove(id);
+        if let Some(sender) = host_sender {
+            self.approvals.lock().await.remove(id);
+            let _ = sender.send(allow);
+            self.emit("approval_resolved", json!({"id":id}));
+            self.emit("status", json!({"status":"thinking"}));
+            return Ok(());
+        }
+        let record = self
+            .approvals
+            .lock()
+            .await
+            .remove(id)
+            .ok_or("授权请求已失效")?;
+        let response = self.adapter.approval_response(&record, allow, answer)?;
+        self.write(response).await?;
+        self.emit("approval_resolved", json!({"id":id}));
+        self.emit("status", json!({"status":"thinking"}));
+        Ok(())
+    }
+    async fn incoming(self: &Arc<Self>, v: Value) {
+        if let Some(id) = v["id"].as_u64() {
+            if v.get("method").is_none() {
+                if let Some(tx) = self.pending.lock().await.remove(&id) {
+                    let _ = tx.send(if v.get("error").is_some() {
+                        Err(v["error"].to_string())
+                    } else {
+                        Ok(v["result"].clone())
+                    });
+                }
+                return;
+            }
+        }
+        if *self.done.borrow() {
+            return;
+        }
+        self.adapter.incoming(self.clone(), v).await;
+    }
+    async fn initialize_codex(&self) -> Result<Value, String> {
+        let mut initialized = self.connection.initialized.lock().await;
+        if let Some(value) = initialized.as_ref() {
+            return Ok(value.clone());
+        }
+        let value=self.rpc("initialize",json!({"clientInfo":{"name":"lumo","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
+        self.write(json!({"method":"initialized","params":{}}))
+            .await?;
+        *initialized = Some(value.clone());
+        Ok(value)
+    }
+    async fn initialize_claude(&self) -> Result<Value, String> {
+        let mut initialized = self.connection.initialized.lock().await;
+        if let Some(value) = initialized.as_ref() {
+            return Ok(value.clone());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(0, tx);
+        self.write(json!({"type":"control_request","request_id":"lumo-init","request":{"subtype":"initialize","hooks":{}}})).await?;
+        let value = timeout(Duration::from_secs(40), rx)
+            .await
+            .map_err(|_| "Claude 初始化超时")?
+            .map_err(|_| "Claude 已断开")??;
+        *initialized = Some(value.clone());
+        Ok(value)
+    }
+}
+pub async fn discover_models(
+    agent: Agent,
+    cwd: String,
+    path: String,
+    state_root: Option<String>,
+) -> Result<Vec<Value>, String> {
+    crate::agent_storage::validate_instance(&agent)?;
+    if let Some(catalog) = providers::adapter(&agent.protocol)?.direct_models(&agent, &cwd, &path) {
+        return catalog.await;
+    }
+    let mut req: RunRequest = serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"model-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null})).map_err(|e| e.to_string())?;
+    req.state_root = state_root;
+    let p = launch_with_sink(req, None, path, Arc::new(|_| {})).await?;
+    let result: Result<Vec<Value>, String> = timeout(Duration::from_secs(15), async {
+        let models=p.adapter.models(p.clone()).await?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(models.iter().filter_map(|m| {
+            let id = m["model"].as_str().or(m["modelId"].as_str()).or(m["value"].as_str()).or(m["id"].as_str()).or(m.as_str())?;
+            if !seen.insert(id.to_string()) { return None; }
+            Some(json!({"id":id,"name":m["displayName"].as_str().or(m["name"].as_str()).or(m["label"].as_str()).unwrap_or(id),"description":m["description"].as_str().unwrap_or(""),"isDefault":m["isDefault"].as_bool().unwrap_or(false),"defaultSource":m["defaultSource"],"supportedReasoningEfforts":m["supportedReasoningEfforts"].as_array().cloned().unwrap_or_default(),"defaultReasoningEffort":m["defaultReasoningEffort"]}))
+        }).collect())
+    }).await.unwrap_or_else(|_|Err("模型列表读取超时，可继续使用 CLI 默认模型或手动刷新".into()));
+    p.stop_probe().await;
+    result
+}
+/// Read account limits without creating a thread or consuming a model turn.
+pub async fn read_quota(
+    agent: Agent,
+    cwd: String,
+    path: String,
+    state_root: Option<String>,
+) -> Result<Value, String> {
+    if !providers::adapter(&agent.protocol)?
+        .capabilities()
+        .account_limits
+    {
+        return Err(
+            "此 CLI 暂未提供可读取的账号剩余额度；可查看任务返回的用量，或到供应商账号页面查询。"
+                .into(),
+        );
+    }
+    let mut req:RunRequest=serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"usage-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null})).map_err(|e|e.to_string())?;
+    req.state_root = state_root;
+    let p = launch_with_sink(req, None, path, Arc::new(|_| {})).await?;
+    let result = p.adapter.read_quota(p.clone()).await;
+    p.stop_probe().await;
+    result
+}
+pub async fn launch(
+    app: AppHandle,
+    req: RunRequest,
+    key: Option<String>,
+    path: String,
+    store: crate::host_store::HostStore,
+    native_context: Option<Arc<dyn context::NativeContext>>,
+) -> Result<Arc<Process>, String> {
+    let (publisher, mut failed) = crate::host_events::for_app(app.clone(), store);
+    let process = launch_context(
+        req,
+        key,
+        path,
+        Arc::new(move |event| {
+            publisher.submit(event);
+        }),
+        Some(app.clone()),
+        true,
+        native_context,
+    )
+    .await?;
+    let running = process.clone();
+    tokio::spawn(async move {
+        if *failed.borrow() == 0 {
+            let _ = failed.changed().await;
+        }
+        if *failed.borrow() == 1 {
+            // Continuing without durable output would make recovery lie about
+            // which work ran. Stop the process and expose the storage failure.
+            let _ = running.cancel.send(true);
+            // This exceptional notification cannot use the failed durable
+            // stream itself. It never advances a replay cursor.
+            let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"done".into(),data:json!({"status":"error","error":"本机执行记录无法写入或处理队列已满，任务已停止。请检查可用磁盘空间后再恢复。"})});
+        }
+    });
+    Ok(process)
+}
+async fn launch_with_sink(
+    req: RunRequest,
+    key: Option<String>,
+    path: String,
+    sink: EventSink,
+) -> Result<Arc<Process>, String> {
+    launch_context(req, key, path, sink, None, false, None).await
+}
+async fn launch_context(
+    mut req: RunRequest,
+    key: Option<String>,
+    path: String,
+    sink: EventSink,
+    app: Option<AppHandle>,
+    allow_pool: bool,
+    native_context: Option<Arc<dyn context::NativeContext>>,
+) -> Result<Arc<Process>, String> {
+    if !std::path::Path::new(&req.cwd).is_dir() {
+        return Err("工作目录不存在".into());
+    }
+    validate_request(&req)?;
+    if req.state_root.is_some() && !req.session_id.is_empty() {
+        let output = crate::data_paths::run_artifacts(std::path::Path::new(&req.cwd), &req.session_id, &req.run_id)?;
+        let scratch = crate::data_paths::scratch(&req.session_id)?;
+        if !req.instructions.contains("[Lumo 文件归属]") {
+            // The output directory changes each run; keep it in this turn's input
+            // so a completed connection can retain stable system instructions.
+            req.prompt = format!("{}\n\n{}", req.prompt, crate::data_paths::instructions(&output, &scratch));
+        }
+    }
+    if req.agent.instance_id.is_some() && req.state_root.is_none() {
+        return Err("账号实例缺少宿主配置目录".into());
+    }
+    let adapter = providers::adapter(&req.agent.protocol)?;
+    let prepared = req
+        .state_root
+        .as_ref()
+        .map(|root| crate::agent_storage::prepare_agent(std::path::Path::new(root), &req.agent))
+        .transpose()?
+        .flatten();
+    let pool_key = if allow_pool && adapter.reusable() {
+        let configuration = crate::agent_storage::connection_stamp(&req.agent, &prepared)?;
+        let native_stamp = native_context.as_ref().map(|fence| fence.stamp());
+        if let Some(stamp) = &native_stamp {
+            crate::provider_connections::invalidate_worktree(stamp);
+        }
+        let stamp = crate::host_store::fingerprint(&json!([configuration, native_stamp]));
+        Some((
+            crate::provider_connections::identity(&req, &path, key.as_deref(), &stamp),
+            crate::provider_connections::slot(&req),
+        ))
+    } else {
+        None
+    };
+    if let Some((identity, slot)) = &pool_key {
+        if let Some((connection, thread)) =
+            crate::provider_connections::take(identity, slot, req.resume_id.as_deref())
+        {
+            req.profile = connection.effective_profile.clone();
+            req.mcp_servers = connection.effective_mcp.clone();
+            if let Some(bridge) = &connection.bridge {
+                bridge.bind(Some(req.run_id.clone())).await;
+            }
+            let process =
+                make_process(req, sink, connection, Some(thread), adapter, native_context);
+            supervise_turn(process.clone(), pool_key);
+            return Ok(process);
+        }
+    }
+    let bridge = if let Some(app) = app {
+        Some(crate::browser_tools::attach(app, req.run_id.clone(), &mut req.mcp_servers).await?)
+    } else {
+        None
+    };
+    crate::tool_catalog::inject(&mut req.mcp_servers)?;
+    let gateway = if let Some(profile) = &req.profile {
+        Some(crate::model_gateway::Gateway::start(profile, key.as_deref().unwrap_or("")).await?)
+    } else {
+        None
+    };
+    let process_key = if let Some(gateway) = &gateway {
+        if let Some(profile) = &mut req.profile {
+            profile.base_url = gateway.base_url.clone();
+        }
+        Some(gateway.token.clone())
+    } else {
+        key.clone()
+    };
+    let mut cmd = Command::new(&req.agent.command);
+    adapter.configure_prefix(&mut cmd, &req)?;
+    cmd.args(&req.agent.args)
+        .current_dir(&req.cwd)
+        .env("PATH", path)
+        .envs(&req.agent.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if req.state_root.is_some() && !req.session_id.is_empty() {
+        let scratch = crate::data_paths::scratch(&req.session_id)?;
+        cmd.env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch);
+    }
+    if req.state_root.is_some() {
+        crate::agent_storage::configure(&mut cmd, &prepared, &req.agent);
+        if let Some((_, directory)) = &prepared {
+            adapter.configure_storage(&mut cmd, &directory)?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
+    adapter.configure(&mut cmd, &req)?;
+    if let Some(profile) = &req.profile {
+        let secret = process_key.clone().unwrap_or_default();
+        let excluded = req
+            .agent
+            .env
+            .get("NO_PROXY")
+            .or(req.agent.env.get("no_proxy"))
+            .cloned()
+            .or_else(|| std::env::var("NO_PROXY").ok())
+            .or_else(|| std::env::var("no_proxy").ok())
+            .unwrap_or_default();
+        let excluded = format!("{excluded},127.0.0.1,localhost");
+        cmd.env("NO_PROXY", &excluded).env("no_proxy", excluded);
+        adapter.configure_model(&mut cmd, &req, profile, &secret)?;
+    }
+    let generation = crate::cli_install::generations::use_program(&req.agent.command)?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动 {}：{e}", req.agent.name))?;
+    let pid = child.id();
+    if let Some(lease) = &generation {
+        lease.bind_child(pid);
+    }
+    let stdin = child.stdin.take().ok_or("Agent stdin 不可用")?;
+    let stdout = child.stdout.take().ok_or("Agent stdout 不可用")?;
+    let stderr = child.stderr.take().ok_or("Agent stderr 不可用")?;
+    let (stop, mut stopped) = watch::channel(false);
+    let mut secrets = key
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(token) = process_key {
+        if !secrets.contains(&token) {
+            secrets.push(token)
+        }
+    }
+    for server in &req.mcp_servers {
+        for field in ["headers", "http_headers", "env"] {
+            if let Some(map) = server[field].as_object() {
+                for (k, v) in map {
+                    if k.eq_ignore_ascii_case("authorization")
+                        || k.to_lowercase().contains("token")
+                        || k.to_lowercase().contains("key")
+                        || k.to_lowercase().contains("secret")
+                    {
+                        if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
+                            secrets.push(s.to_string());
+                            if let Some(t) = s.strip_prefix("Bearer ") {
+                                secrets.push(t.to_string())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let connection = Arc::new(Connection {
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_id: req.agent.id.clone(),
+        instance_id: req.agent.instance_id.clone(),
+        account_generation: crate::provider_connections::generation(
+            &req.agent.id,
+            req.agent.instance_id.as_deref(),
+        ),
+        native_stamp: native_context.as_ref().map(|fence| fence.stamp()),
+        writer: Arc::new(Mutex::new(stdin)),
+        next: Arc::new(AtomicU64::new(1)),
+        current: Default::default(),
+        alive: AtomicBool::new(true),
+        stop,
+        exited: watch::channel(false).0,
+        initialized: Mutex::new(None),
+        effective_profile: req.profile.clone(),
+        effective_mcp: req.mcp_servers.clone(),
+        secrets,
+        bridge,
+        pid,
+    });
+    let proc = make_process(req, sink, connection.clone(), None, adapter, native_context);
+    let link = connection.clone();
+    let mut reader = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.len() > 8 * 1024 * 1024 {
+                if let Some(p) = link.active() {
+                    p.emit("notice", json!({"message":"忽略过大的协议事件"}));
+                }
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str(&line) {
+                if let Some(p) = link.active() {
+                    p.incoming(v).await;
+                }
+            }
+        }
+        link.close();
+    });
+    let link = connection.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let safe = line;
+            if let Some(p) = link.active() {
+                p.emit(
+                    "log",
+                    json!({"text":safe.chars().take(4000).collect::<String>()}),
+                );
+            }
+        }
+    });
+    let link = connection.clone();
+    tokio::spawn(async move {
+        // The local listener and in-flight requests end with the child process.
+        let _gateway = gateway;
+        let exit = tokio::select! {
+            exit=child.wait()=>Some(exit),
+            _=stopped.changed()=>None
+        };
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        drop(generation);
+        link.exited.send_replace(true);
+        // The reader also closes the connection at EOF. Both select branches
+        // must drain stdout and join protocol continuations before failing.
+        if timeout(Duration::from_secs(2), &mut reader).await.is_err() {
+            reader.abort();
+        }
+        link.alive.store(false, Ordering::Release);
+        if let Some(p) = link.active() {
+            p.settle_protocol_completion().await;
+            if !*p.done.borrow() {
+                p.finish(json!({"status":"error","error":exit.map(|status|format!("Agent 进程在完成前退出：{status:?}")).unwrap_or_else(||"Agent 连接已关闭".into())}));
+            }
+            p.approvals.lock().await.clear();
+        }
+    });
+    supervise_turn(proc.clone(), pool_key);
+    Ok(proc)
+}
+fn make_process(
+    req: RunRequest,
+    sink: EventSink,
+    connection: Arc<Connection>,
+    reused_thread: Option<String>,
+    adapter: &'static dyn providers::ProviderAdapter,
+    native_context: Option<Arc<dyn context::NativeContext>>,
+) -> Arc<Process> {
+    let (cancel, cancel_guard) = watch::channel(false);
+    let (done, _) = watch::channel(false);
+    let proc = Arc::new(Process {
+        adapter,
+        input_guard: std::sync::OnceLock::new(),
+        dispatch_guard: std::sync::OnceLock::new(),
+        native_context,
+        journal: crate::execution_trace::Journal::new(&req),
+        writer: connection.writer.clone(),
+        next: connection.next.clone(),
+        pending: Mutex::new(HashMap::new()),
+        cancel,
+        _cancel_guard: cancel_guard,
+        done,
+        permission_mode: Mutex::new(req.permission_mode),
+        request: req,
+        sink,
+        secrets: connection.secrets.clone(),
+        connection: connection.clone(),
+        reused_thread,
+        successful: AtomicBool::new(false),
+        outcome_claimed: AtomicBool::new(false),
+        finishing: AtomicBool::new(false),
+        finalizer: Mutex::new(None),
+        driver_started: AtomicBool::new(false),
+        acp_prompt_started: AtomicBool::new(false),
+        driver_done: watch::channel(false).0,
+        previous: Mutex::new(Default::default()),
+        event_ids: Mutex::new(Default::default()),
+        claude_message: Mutex::new(String::new()),
+        approvals: Mutex::new(HashMap::new()),
+        host_approvals: Mutex::new(HashMap::new()),
+        thread: Mutex::new(String::new()),
+        turn: Mutex::new(String::new()),
+    });
+    *connection.current.lock().unwrap() = Arc::downgrade(&proc);
+    proc.emit("connection",json!({"reused":proc.reused_thread.is_some(),"pid":connection.pid,"connectionId":connection.id}));
+    proc
+}
+fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
+    tokio::spawn(async move {
+        let mut done = p.done.subscribe();
+        let mut cancel = p.cancel.subscribe();
+        if !*done.borrow() && !*cancel.borrow() {
+            tokio::select! {_=done.changed()=>{},_=cancel.changed()=>{}}
+        }
+        if !*p.done.borrow() {
+            p.finish(json!({"status":"cancelled"}));
+        }
+        let reusable = pool_key.is_some()
+            && p.successful.load(Ordering::Acquire)
+            && !*p.cancel.borrow()
+            && p.pending.lock().await.is_empty()
+            && p.approvals.lock().await.is_empty()
+            && p.connection.initialized.lock().await.is_some();
+        if let Some(bridge) = &p.connection.bridge {
+            bridge.bind(None).await;
+        }
+        for (_, tx) in p.pending.lock().await.drain() {
+            let _ = tx.send(Err("当前轮次已结束".into()));
+        }
+        p.approvals.lock().await.clear();
+        p.host_approvals.lock().await.clear();
+        if reusable {
+            let thread = p.thread.lock().await.clone();
+            let (identity, slot) = pool_key.unwrap();
+            crate::provider_connections::release(p.connection.clone(), identity, slot, thread);
+        } else {
+            p.connection.close();
+        }
+    });
+}
+fn json_to_toml_provider(provider: &Value) -> Result<String, String> {
+    // JSON quoted strings are also valid TOML basic strings for these fields.
+    Ok(format!("{{name={},base_url={},env_key=\"LUMO_MODEL_KEY\",wire_api=\"responses\",supports_websockets=false}}",serde_json::to_string(&provider["name"]).map_err(|e|e.to_string())?,serde_json::to_string(&provider["base_url"]).map_err(|e|e.to_string())?))
+}
+pub fn validate_profile(_agent: &str, p: &Profile) -> Result<(), String> {
+    let u = reqwest::Url::parse(&p.base_url).map_err(|_| "模型地址无效")?;
+    if !["http", "https"].contains(&u.scheme())
+        || u.host_str().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err("模型地址必须是无凭据和查询参数的 HTTP(S) URL".into());
+    }
+    if p.model.trim().is_empty() {
+        return Err("请填写模型 ID".into());
+    }
+    if !["auto", "responses", "anthropic", "openai"].contains(&p.protocol.as_str()) {
+        return Err("未知的模型接口适配方式".into());
+    }
+    Ok(())
+}
+pub async fn execute(p: Arc<Process>) -> Result<(), String> {
+    p.driver_started.store(true, Ordering::Release);
+    let result = match providers::adapter(&p.request.agent.protocol) {
+        Ok(adapter) => adapter.execute(p.clone()).await,
+        Err(error) => Err(error),
+    };
+    p.driver_done.send_replace(true);
+    result
+}
+pub(crate) fn provider_capabilities(protocol: &str) -> Result<providers::Capabilities, String> {
+    Ok(providers::adapter(protocol)?.capabilities())
+}
+pub(crate) fn validate_request(req: &RunRequest) -> Result<(), String> {
+    crate::agent_storage::validate_instance(&req.agent)?;
+    if req
+        .project_file
+        .as_ref()
+        .is_some_and(|file| !std::path::Path::new(file).is_absolute())
+    {
+        return Err("项目文件路径无效，请重新选择文件。".into());
+    }
+    if let Some(reference) = &req.logical_turn {
+        crate::checkpoints::turns::validate(reference)?;
+    }
+    let capabilities = provider_capabilities(&req.agent.protocol)?;
+    if req.profile.is_some() && !capabilities.custom_models {
+        return Err(format!("{} 当前的 ACP 接口不提供自定义模型供应商配置；设置 OPENAI_BASE_URL 不能改变它的账号模型。请使用该 CLI 自身模型，或切换到 Codex / Claude Code 使用已配置的 OpenAI 兼容模型。",req.agent.name));
+    }
+    if req.goal.is_some() && !capabilities.native_goals {
+        return Err("当前 Agent 不支持原生目标控制".into());
+    }
+    if let Some(profile) = &req.profile {
+        validate_profile(&req.agent.protocol, profile)?;
+    }
+    Ok(())
+}
+pub(crate) async fn steer(
+    p: Arc<Process>,
+    text: String,
+    attachments: Vec<Attachment>,
+) -> Result<(), String> {
+    providers::adapter(&p.request.agent.protocol)?
+        .steer(p, text, attachments)
+        .await
+}
+pub(crate) async fn control_goal(p: Arc<Process>, action: String) -> Result<(), String> {
+    providers::adapter(&p.request.agent.protocol)?
+        .control_goal(p, action)
+        .await
+}
+
+fn redact(value: &mut Value, secret: &str) {
+    match value {
+        Value::String(s) => *s = s.replace(secret, "[redacted]"),
+        Value::Array(items) => items.iter_mut().for_each(|v| redact(v, secret)),
+        Value::Object(map) => map.values_mut().for_each(|v| redact(v, secret)),
+        _ => {}
+    }
+}
+#[cfg(test)]
+#[path = "engine_context_tests.rs"]
+mod context_tests;
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

@@ -1,0 +1,343 @@
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, State};
+use tokio::{
+    sync::{mpsc, Mutex},
+    task::JoinHandle,
+};
+#[derive(Default)]
+pub struct Relay(
+    pub Mutex<std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>>,
+);
+fn remote_channel(channel: Option<String>) -> Result<String, String> {
+    let channel = channel.unwrap_or_else(|| "desktop".into());
+    if !matches!(channel.as_str(), "desktop" | "mobile") {
+        return Err("连接类型无效".into());
+    }
+    Ok(channel)
+}
+/// Controller pairings are private application credentials, never part of the
+/// workspace projection or a remotely-readable snapshot.
+#[tauri::command]
+pub fn device_controller_storage(
+    state: State<'_, crate::Hub>,
+    key: String,
+    action: String,
+    value: Option<String>,
+) -> Result<Option<String>, String> {
+    let coordination_part = key
+        .strip_prefix("coordination-part.")
+        .and_then(|value| value.rsplit_once('.'))
+        .is_some_and(|(id, part)| {
+            uuid::Uuid::parse_str(id).is_ok() && part.parse::<u8>().is_ok_and(|index| index < 40)
+        });
+    if !matches!(key.as_str(), "registry" | "coordination")
+        && !coordination_part
+        && !key
+            .strip_prefix("link.")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return Err("设备存储标识无效".into());
+    }
+    let root = state.file.parent().ok_or("应用目录不可用")?;
+    let id = format!("device-controller:{key}");
+    match action.as_str() {
+        "read" => crate::credentials::read(root, &id),
+        "write" => {
+            crate::credentials::write(root, &id, Some(value.as_deref().ok_or("设备数据为空")?))?;
+            Ok(None)
+        }
+        "remove" => {
+            crate::credentials::write(root, &id, None)?;
+            Ok(None)
+        }
+        _ => Err("设备存储操作无效".into()),
+    }
+}
+fn base(server: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(server).map_err(|e| e.to_string())?;
+    if url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+    {
+        return Err("服务地址需要 HTTPS".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("服务地址无效".into());
+    }
+    Ok(url)
+}
+#[tauri::command]
+pub async fn remote_pair(server: String) -> Result<Value, String> {
+    let url = base(&server)?
+        .join("/v1/pairings")
+        .map_err(|e| e.to_string())?;
+    crate::network::client(&url)?
+        .post(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn remote_connect(
+    app: AppHandle,
+    relay: State<'_, Relay>,
+    server: String,
+    room: String,
+    token: String,
+    connection_id: String,
+    channel: Option<String>,
+) -> Result<(), String> {
+    let channel = remote_channel(channel)?;
+    let mut url = base(&server)?
+        .join("/v1/relay")
+        .map_err(|e| e.to_string())?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme).map_err(|_| "服务地址无效")?;
+    let (socket, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio_tungstenite::connect_async(url.as_str()),
+    )
+    .await
+    .map_err(|_| "连接中继超时")?
+    .map_err(|e| e.to_string())?;
+    let (mut write, mut read) = socket.split();
+    write
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"type":"auth","role":"desktop","room":room,"token":token})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (tx, mut rx) = mpsc::channel::<String>(32);
+    let job = tokio::spawn(async move {
+        let mut reason = String::new();
+        loop {
+            tokio::select! {packet=read.next()=>{match packet{Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))=>{if let Ok(mut value)=serde_json::from_str::<Value>(&text){value["connectionId"]=json!(connection_id);let _=app.emit_to("main","remote-relay",value);}},Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(p)))=>{let _=write.send(tokio_tungstenite::tungstenite::Message::Pong(p)).await;},Some(Ok(tokio_tungstenite::tungstenite::Message::Close(frame)))=>{reason=frame.map(|f|f.reason.to_string()).unwrap_or_default();break},Some(Ok(_))=>{},_=>break}},out=rx.recv()=>{if let Some(out)=out{if write.send(tokio_tungstenite::tungstenite::Message::Text(out.into())).await.is_err(){break;}}else{break;}}}
+        }
+        let _ = app.emit_to(
+            "main",
+            "remote-relay",
+            json!({"type":"disconnected","connectionId":connection_id,"reason":reason}),
+        );
+    });
+    let mut current = relay.0.lock().await;
+    if let Some((_, old)) = current.remove(&channel) {
+        old.abort();
+    }
+    current.insert(channel, (tx, job));
+    Ok(())
+}
+#[tauri::command]
+pub async fn remote_send(
+    relay: State<'_, Relay>,
+    packet: Value,
+    channel: Option<String>,
+) -> Result<(), String> {
+    let channel = remote_channel(channel)?;
+    let current = relay.0.lock().await;
+    let (tx, _) = current.get(&channel).ok_or("远程连接已断开")?;
+    let text = json!({"type":"packet","payload":packet}).to_string();
+    if text.len() > 1024 * 1024 {
+        return Err("远程消息过大".into());
+    }
+    tx.send(text).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn remote_disconnect(
+    relay: State<'_, Relay>,
+    channel: Option<String>,
+) -> Result<(), String> {
+    let channel = remote_channel(channel)?;
+    if let Some((_, job)) = relay.0.lock().await.remove(&channel) {
+        job.abort();
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn remote_revoke(server: String, room: String, token: String) -> Result<(), String> {
+    let url = base(&server)?
+        .join(&format!("/v1/pairings/{room}"))
+        .map_err(|e| e.to_string())?;
+    crate::network::client(&url)?
+        .delete(url)
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsageMetrics {
+    launch: u8,
+    task_completed: u16,
+    task_failed: u16,
+}
+
+fn usage_payload(
+    installation_id: &str,
+    platform: &str,
+    metrics: &UsageMetrics,
+) -> Result<Value, String> {
+    if !(20..=80).contains(&installation_id.len())
+        || !installation_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        || !matches!(platform, "macos" | "windows" | "linux")
+        || metrics.launch > 1
+        || metrics.task_completed > 100
+        || metrics.task_failed > 100
+    {
+        return Err("匿名统计参数无效".into());
+    }
+    Ok(json!({"installationId": installation_id, "platform": platform, "metrics": metrics}))
+}
+
+#[tauri::command]
+pub async fn report_metrics(
+    server: String,
+    installation_id: String,
+    platform: String,
+    metrics: UsageMetrics,
+    batch_id: Option<String>,
+) -> Result<(), String> {
+    let mut payload = usage_payload(&installation_id, &platform, &metrics)?;
+    if let Some(id) = batch_id {
+        if !(20..=80).contains(&id.len())
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            return Err("统计批次无效".into());
+        }
+        payload["batchId"] = json!(id);
+    }
+    let url = base(&server)?
+        .join("/v1/telemetry")
+        .map_err(|e| e.to_string())?;
+    crate::network::client(&url)?
+        .post(url)
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+pub async fn remote_credentials(
+    state: State<'_, crate::Hub>,
+    value: Option<Value>,
+    clear: bool,
+    channel: Option<String>,
+) -> Result<Value, String> {
+    let channel = remote_channel(channel)?;
+    let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = if channel == "mobile" {
+            "remote:pairing:mobile"
+        } else {
+            "remote:pairing"
+        };
+        if clear {
+            crate::credentials::write(&root, id, None)?;
+            return Ok(Value::Null);
+        }
+        if let Some(value) = value {
+            crate::credentials::write(&root, id, Some(&value.to_string()))?;
+            return Ok(json!({"ok":true}));
+        }
+        match crate::credentials::read(&root, id)? {
+            Some(value) => {
+                serde_json::from_str(&value).map_err(|_| "配对信息无效，请重新配对".into())
+            }
+            None => Ok(Value::Null),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_bounded_anonymous_counters() {
+        let id = "synthetic-installation-2026";
+        assert!(usage_payload(
+            id,
+            "macos",
+            &UsageMetrics {
+                launch: 1,
+                task_completed: 4,
+                task_failed: 2
+            }
+        )
+        .is_ok());
+        assert!(usage_payload("/Users/private/path", "macos", &UsageMetrics::default()).is_err());
+        assert!(usage_payload(id, "private-model", &UsageMetrics::default()).is_err());
+        assert!(usage_payload(
+            id,
+            "macos",
+            &UsageMetrics {
+                task_completed: 101,
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(serde_json::from_value::<UsageMetrics>(json!({"prompt":"private"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn native_report_transmits_only_aggregate_metrics() {
+        let (tx, mut rx) = mpsc::channel::<Value>(1);
+        let app = axum::Router::new().route(
+            "/v1/telemetry",
+            axum::routing::post(move |axum::Json(value): axum::Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(value).await;
+                    axum::http::StatusCode::ACCEPTED
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let job = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let result = report_metrics(
+            format!("http://{address}"),
+            "synthetic-installation-2026".into(),
+            "macos".into(),
+            UsageMetrics {
+                launch: 0,
+                task_completed: 3,
+                task_failed: 1,
+            },
+            None,
+        )
+        .await;
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        job.abort();
+        result.unwrap();
+        assert_eq!(
+            payload.unwrap().unwrap(),
+            json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1}})
+        );
+    }
+}

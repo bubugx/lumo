@@ -1,0 +1,30 @@
+// Runs in the existing trusted server image, with only incoming/downloads mounted.
+import {createHash} from 'node:crypto';
+import {createReadStream} from 'node:fs';
+import {readFile,lstat,rename,copyFile,chmod,readdir,rm} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+const source=resolve(process.argv[2]||'/incoming'),target=resolve(process.argv[3]||'/downloads');
+const read=async name=>JSON.parse(await readFile(join(source,name),'utf8'));
+const digest=async file=>{const hash=createHash('sha256');for await(const chunk of createReadStream(file))hash.update(chunk);return hash.digest('hex');};
+const incoming=(await read('latest.json')).artifacts;
+let updates;try{updates=await read('updates.json');}catch(error){if(error.code!=='ENOENT')throw error;}
+if(!Array.isArray(incoming)||!incoming.length)throw Error('Empty download manifest');
+for(const item of [...incoming,...(updates?.artifacts||[])]){
+ if(!/^\/downloads\/[A-Za-z0-9.-]+$/.test(item.url))throw Error('Invalid artifact URL');
+ const file=join(source,item.url.slice('/downloads/'.length)),stat=await lstat(file);
+ if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==item.bytes||await digest(file)!==item.sha256)throw Error('Artifact size/checksum mismatch');
+}
+for(const filename of await readdir(source)){
+ if(['latest.json','updates.json'].includes(filename)||!/^[A-Za-z0-9.-]+$/.test(filename))continue;
+ const file=join(source,filename),destination=join(target,filename),stat=await lstat(file);
+ if(!stat.isFile()||stat.isSymbolicLink())throw Error('Unexpected artifact');
+ try{const existing=await lstat(destination);if(!existing.isFile()||existing.isSymbolicLink()||await digest(destination)!==await digest(file))throw Error('Immutable download conflict');}
+ catch(error){if(error.code!=='ENOENT')throw error;const pending=destination+'.part';await copyFile(file,pending);await chmod(pending,0o644);await rename(pending,destination);}
+}
+const atomic=async(name,value)=>{const path=join(target,name+'.part');const {writeFile}=await import('node:fs/promises');await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o644});await chmod(path,0o644);await rename(path,join(target,name));};
+if(updates)await atomic('updates.json',updates);
+let old=[];try{old=JSON.parse(await readFile(join(target,'latest.json'),'utf8')).artifacts;}catch(error){if(error.code!=='ENOENT')throw error;}
+const platforms=new Set(incoming.map(item=>item.platform)),merged=[...old.filter(item=>!platforms.has(item.platform)),...incoming];
+await atomic('latest.json',{artifacts:merged});
+console.log(JSON.stringify({published:merged.map(({platform,url,bytes})=>({platform,url,bytes}))}));
+for(const name of await readdir(source))await rm(join(source,name),{recursive:true,force:true});

@@ -1,0 +1,471 @@
+.memory-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.memory-settings .settings-heading {
+  margin-bottom: 0;
+}
+.memory-settings h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.memory-settings h3,
+.memory-settings h4,
+.memory-settings p {
+  margin: 0;
+}
+.memory-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.memory-actions .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.memory-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.memory-metrics > div {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.memory-metrics span,
+.memory-metrics small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.memory-metrics strong {
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.memory-metrics strong small {
+  font-size: 14px;
+}
+.memory-toolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.memory-toolbar .management-search {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
+}
+.memory-toolbar .select-trigger {
+  min-width: 110px;
+  max-width: 180px;
+}
+.memory-viewbar,
+.memory-footer,
+.memory-detail header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.memory-viewbar > div {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--hover);
+  border-radius: 9px;
+}
+.memory-viewbar > div button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 7px 12px;
+  border-radius: 7px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.memory-viewbar > div button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 4px #00000012;
+}
+.memory-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  min-height: 440px;
+  background: var(--surface);
+}
+.memory-workspace.with-detail {
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+}
+.memory-graph {
+  max-height: 560px;
+  overflow: auto;
+  position: relative;
+  background: radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.memory-graph svg {
+  display: block;
+  user-select: none;
+}
+.memory-graph path {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.3;
+}
+.memory-graph path.highlight {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.memory-node {
+  cursor: pointer;
+  outline: none;
+}
+.memory-node rect {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.2;
+  transition: stroke 0.15s;
+}
+.memory-node.profile rect {
+  fill: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+.memory-node.project rect {
+  fill: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.memory-node.candidate rect {
+  stroke-dasharray: 4 3;
+}
+.memory-node.disabled {
+  opacity: 0.6;
+}
+.memory-node.selected rect,
+.memory-node:hover rect,
+.memory-node:focus-visible rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.memory-node text {
+  fill: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+}
+.memory-node text.subtitle {
+  font-size: 10px;
+  fill: var(--muted);
+}
+.memory-legend {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  padding: 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.memory-detail {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  border-left: 1px solid var(--border);
+  max-height: 560px;
+  overflow: auto;
+}
+.memory-detail h3 {
+  font-size: 15px;
+}
+.memory-detail h4 {
+  font-size: 12px;
+  font-weight: 600;
+}
+.memory-detail p {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.memory-detail-content,
+.memory-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.memory-summary {
+  max-height: 220px;
+  overflow: auto;
+}
+.memory-detail-tags,
+.memory-tool-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.memory-detail-tags span,
+.memory-tool-tags span {
+  font-size: 11px;
+  background: var(--hover);
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+.memory-detail dl {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 10px;
+  font-size: 12px;
+  margin: 0;
+}
+.memory-detail dt {
+  color: var(--muted);
+}
+.memory-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.memory-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.memory-evidence blockquote {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--hover);
+  border-left: 2px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.memory-evidence small,
+.memory-detail > small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.memory-footer {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.memory-footer > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.memory-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 360px;
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  color: var(--muted);
+  padding: 32px;
+  text-align: center;
+}
+.memory-empty h3 {
+  color: var(--text);
+  font-size: 17px;
+}
+.memory-empty p {
+  max-width: 430px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+.memory-config {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.memory-config label:not(.memory-toggle) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.memory-config input[type="number"] {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+.memory-config p,
+.memory-config small,
+.memory-mode,
+.memory-footnote {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.memory-config .memory-actions {
+  justify-content: flex-end;
+}
+.memory-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.memory-toggle span {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.memory-toggle strong {
+  font-size: 13px;
+}
+.memory-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.memory-alert,
+.memory-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.6;
+  border-radius: 8px;
+  background: var(--hover);
+  overflow-wrap: anywhere;
+}
+.memory-alert {
+  color: var(--danger, #b94343);
+  border: 1px solid color-mix(in srgb, var(--danger, #b94343) 30%, transparent);
+}
+.memory-list {
+  max-height: 560px;
+  overflow: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.memory-list > button {
+  min-width: 0;
+  width: 100%;
+  flex: none;
+  white-space: normal;
+  overflow: hidden;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+  color: var(--text);
+}
+.memory-list > button:hover,
+.memory-list > button.active {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.memory-list strong {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.7;
+  font-weight: 500;
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.memory-list small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  color: var(--muted);
+}
+.memory-status {
+  font-size: 10px;
+  color: var(--muted);
+}
+.memory-status.candidate {
+  color: var(--accent);
+}
+.memory-footnote {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.memory-footnote svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+@media (max-width: 1200px) {
+  .memory-workspace.with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memory-detail {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    max-height: 450px;
+  }
+  .memory-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memory-node rect {
+    transition: none;
+  }
+}
+
+.memory-config label.memory-toggle {
+  flex-direction: row;
+  justify-content: space-between;
+  text-align: left;
+  align-items: center;
+  width: 100%;
+}
+.memory-config label {
+  text-align: left;
+  align-items: stretch;
+  margin-bottom: 0;
+}
+.memory-config .memory-toggle > span {
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+}
+.memory-config .memory-toggle input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}

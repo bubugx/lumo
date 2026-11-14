@@ -1,0 +1,269 @@
+//! Idle CLI leases. Only a completed turn in the same logical conversation can
+//! be borrowed. Active connections are never entries in this pool.
+use crate::{engine::Connection, types::RunRequest};
+use serde_json::json;
+use std::collections::HashMap;
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+pub(crate) const IDLE_TTL: Duration = Duration::from_secs(120);
+const MAX_IDLE: usize = 4;
+struct Idle {
+    release_id: String,
+    connection: Arc<Connection>,
+    identity: String,
+    slot: String,
+    thread: String,
+    released: Instant,
+}
+fn entries() -> &'static Mutex<Vec<Idle>> {
+    static ENTRIES: OnceLock<Mutex<Vec<Idle>>> = OnceLock::new();
+    ENTRIES.get_or_init(Default::default)
+}
+fn generations() -> &'static Mutex<HashMap<String, u64>> {
+    static GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    GENERATIONS.get_or_init(Default::default)
+}
+fn worktree_epochs() -> &'static Mutex<HashMap<String, i64>> {
+    static EPOCHS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    EPOCHS.get_or_init(Default::default)
+}
+pub(crate) fn invalidate_worktree(stamp: &crate::engine::context::WorkspaceStamp) {
+    let mut entries = entries().lock().unwrap();
+    let mut epochs = worktree_epochs().lock().unwrap();
+    let known = epochs.entry(stamp.scope.clone()).or_default();
+    *known = (*known).max(stamp.epoch);
+    let current = *known;
+    drop(epochs);
+    entries.retain(|entry| {
+        let keep = entry
+            .connection
+            .native_stamp
+            .as_ref()
+            .is_none_or(|saved| saved.scope != stamp.scope || saved.epoch >= current);
+        if !keep {
+            entry.connection.close();
+        }
+        keep
+    });
+}
+fn account_key(agent_id: &str, instance_id: Option<&str>) -> String {
+    crate::host_store::fingerprint(&json!([agent_id, instance_id]))
+}
+fn agent_key(agent_id: &str) -> String {
+    crate::host_store::fingerprint(&json!(["cli-installation", agent_id]))
+}
+pub(crate) fn generation(agent_id: &str, instance_id: Option<&str>) -> u64 {
+    let generations = generations().lock().unwrap();
+    generations
+        .get(&account_key(agent_id, instance_id))
+        .copied()
+        .unwrap_or(0)
+        .wrapping_add(generations.get(&agent_key(agent_id)).copied().unwrap_or(0))
+}
+pub(crate) fn identity(request: &RunRequest, path: &str, key: Option<&str>, stamp: &str) -> String {
+    // No raw credential, prompt or account path is logged or persisted here.
+    // Excluding a field requires an explicit decision, rather than accidentally
+    // sharing an evolving RunRequest's new configuration with another process.
+    let mut value = serde_json::to_value(request).expect("serializable run request");
+    for field in [
+        "runId",
+        "prompt",
+        "attachments",
+        "resumeId",
+        "action",
+        "goal",
+        "logicalTurn",
+    ] {
+        value.as_object_mut().unwrap().remove(field);
+    }
+    crate::host_store::fingerprint(
+        &json!({"request":value,"path":path,"key":key,"stateRoot":request.state_root,"configuration":stamp,"generation":generation(&request.agent.id,request.agent.instance_id.as_deref())}),
+    )
+}
+pub(crate) fn slot(request: &RunRequest) -> String {
+    crate::host_store::fingerprint(
+        &json!({"session":request.session_id,"agent":request.agent.id,"account":request.agent.instance_id,"instructions":request.instructions}),
+    )
+}
+pub(crate) fn take(
+    identity: &str,
+    slot: &str,
+    resume: Option<&str>,
+) -> Option<(Arc<Connection>, String)> {
+    let mut entries = entries().lock().unwrap();
+    entries.retain(|entry| {
+        let keep = entry.connection.alive()
+            && entry.released.elapsed() < IDLE_TTL
+            && (entry.slot != slot || entry.identity == identity);
+        if !keep {
+            entry.connection.close();
+        }
+        keep
+    });
+    let index = entries
+        .iter()
+        .position(|entry| entry.identity == identity && resume == Some(entry.thread.as_str()))?;
+    let entry = entries.remove(index);
+    Some((entry.connection, entry.thread))
+}
+pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: String, thread: String) {
+    if !connection.alive() || thread.is_empty() {
+        connection.close();
+        return;
+    }
+    let release_id = uuid::Uuid::new_v4().to_string();
+    {
+        let mut entries = entries().lock().unwrap();
+        if generation(&connection.agent_id, connection.instance_id.as_deref())
+            != connection.account_generation
+            || connection.native_stamp.as_ref().is_some_and(|saved| {
+                worktree_epochs()
+                    .lock()
+                    .unwrap()
+                    .get(&saved.scope)
+                    .is_some_and(|epoch| saved.epoch < *epoch)
+            })
+        {
+            connection.close();
+            return;
+        }
+        // Keep at most one idle generation per logical session/provider/role.
+        entries.retain(|entry| {
+            if entry.slot == slot {
+                entry.connection.close();
+                false
+            } else {
+                true
+            }
+        });
+        while entries.len() >= MAX_IDLE {
+            entries.remove(0).connection.close();
+        }
+        entries.push(Idle {
+            release_id: release_id.clone(),
+            connection,
+            identity,
+            slot,
+            thread,
+            released: Instant::now(),
+        });
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(IDLE_TTL).await;
+        let mut entries = entries().lock().unwrap();
+        entries.retain(|entry| {
+            if entry.release_id == release_id {
+                entry.connection.close();
+                false
+            } else {
+                true
+            }
+        });
+    });
+}
+pub(crate) fn invalidate_account(agent: &crate::types::Agent) {
+    let mut entries = entries().lock().unwrap();
+    let mut generations = generations().lock().unwrap();
+    let epoch = generations
+        .entry(account_key(&agent.id, agent.instance_id.as_deref()))
+        .or_default();
+    *epoch = epoch.wrapping_add(1);
+    drop(generations);
+    entries.retain(|entry| {
+        let keep = entry.connection.agent_id != agent.id
+            || entry.connection.instance_id != agent.instance_id;
+        if !keep {
+            entry.connection.close();
+        }
+        keep
+    });
+}
+/// A CLI update applies to all accounts, including an active connection which
+/// may be offered back to the pool after the installation has completed.
+pub(crate) fn invalidate_agent(agent_id: &str) {
+    let mut entries = entries().lock().unwrap();
+    let mut generations = generations().lock().unwrap();
+    let epoch = generations.entry(agent_key(agent_id)).or_default();
+    *epoch = epoch.wrapping_add(1);
+    drop(generations);
+    entries.retain(|entry| {
+        let keep = entry.connection.agent_id != agent_id;
+        if !keep {
+            entry.connection.close();
+        }
+        keep
+    });
+}
+pub(crate) fn close_all() {
+    for entry in entries().lock().unwrap().drain(..) {
+        entry.connection.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cli_update_invalidates_all_accounts_without_invalidating_another_agent() {
+        let id = format!("installation-{}", uuid::Uuid::new_v4());
+        let other = format!("unrelated-{}", uuid::Uuid::new_v4());
+        let account = uuid::Uuid::new_v4().to_string();
+        let before = generation(&id, None);
+        let named = generation(&id, Some(&account));
+        let unrelated = generation(&other, None);
+        invalidate_agent(&id);
+        assert_ne!(generation(&id, None), before);
+        assert_ne!(generation(&id, Some(&account)), named);
+        assert_eq!(generation(&other, None), unrelated);
+    }
+    #[test]
+    fn identity_excludes_turn_input_but_includes_every_connection_setting() {
+        let request: RunRequest = serde_json::from_value(json!({"runId":"one","sessionId":"session","cwd":"/tmp","prompt":"first","agent":{"id":"identity-fixture","name":"Codex","command":"codex","args":[],"protocol":"codex","env":{}}})).unwrap();
+        let key = |request: &RunRequest| identity(request, "path", Some("key"), "stamp");
+        let original = key(&request);
+        let mut turn = request.clone();
+        turn.run_id = "two".into();
+        turn.prompt = "second".into();
+        turn.resume_id = Some("thread".into());
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../packages/protocol/fixtures/logical-turn-v1.json"
+        )))
+        .unwrap();
+        turn.logical_turn = Some(serde_json::from_value(fixture["reference"].clone()).unwrap());
+        assert_eq!(original, key(&turn));
+        for field in [
+            "sessionId",
+            "cwd",
+            "projectFile",
+            "instructions",
+            "permissionMode",
+            "nativeModel",
+            "reasoningEffort",
+            "mcpServers",
+        ] {
+            let mut value = serde_json::to_value(&request).unwrap();
+            value[field] = match field {
+                "permissionMode" => json!("full"),
+                "mcpServers" => json!([{"name":"new"}]),
+                _ => json!("different"),
+            };
+            let changed: RunRequest = serde_json::from_value(value).unwrap();
+            assert_ne!(original, key(&changed), "{field}");
+        }
+        let mut account = request.clone();
+        account.agent.instance_id = Some(uuid::Uuid::new_v4().to_string());
+        assert_ne!(original, key(&account));
+        assert_ne!(
+            original,
+            identity(&request, "path", Some("changed-key"), "stamp")
+        );
+        assert_ne!(
+            original,
+            identity(&request, "path", Some("key"), "new-login")
+        );
+    }
+}

@@ -1,0 +1,66 @@
+import type { TaskExecution } from "./types";
+export type ExecutionCommand = {
+  kind: "goal" | "loop";
+  objective: string;
+  intervalMs?: number;
+};
+export function parseExecutionCommand(text: string): ExecutionCommand | null {
+  const match = text.trim().match(/^\/(goal|loop)(?:\s+([\s\S]*))?$/i);
+  if (!match) return null;
+  const kind = match[1].toLowerCase() as "goal" | "loop";
+  let objective = match[2]?.trim() || "";
+  let intervalMs: number | undefined;
+  if (kind === "loop") {
+    const interval = objective.match(
+      /^(\d+(?:\.\d+)?)(s|m|h|秒|分钟|小时)\s+([\s\S]+)$/i,
+    );
+    if (interval) {
+      intervalMs =
+        Number(interval[1]) *
+        (/^(h|小时)$/i.test(interval[2])
+          ? 3600000
+          : /^(m|分钟)$/i.test(interval[2])
+            ? 60000
+            : 1000);
+      objective = interval[3].trim();
+      if (intervalMs < 10000 || intervalMs > 86400000)
+        throw Error("循环间隔需在 10 秒至 24 小时之间");
+    } else intervalMs = 300000;
+  }
+  if ([...objective].length > 100000) throw Error("目标内容不能超过 100000 字符");
+  return { kind, objective, intervalMs };
+}
+export function executionElapsed(task: TaskExecution, now = Date.now()) {
+  return (
+    task.elapsedMs +
+    (task.status === "active" && task.resumedAt
+      ? Math.max(0, now - task.resumedAt)
+      : 0)
+  );
+}
+export function pausedExecution(
+  task: TaskExecution,
+  status: TaskExecution["status"] = "paused",
+): TaskExecution {
+  return {
+    ...task,
+    status,
+    elapsedMs: executionElapsed(task),
+    resumedAt: undefined,
+    nextRun: undefined,
+  };
+}
+export function executionInstructions(task: TaskExecution) {
+  if (task.kind === "loop")
+    return `这是循环任务的第 ${task.iterations + 1} 次执行。每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。任务：${task.objective}`;
+  return `当前处于持续目标模式，目标：${task.objective}\n持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。`;
+}
+export function goalOutcome(
+  text: string,
+): "complete" | "blocked" | "continue" | null {
+  return (
+    (text.match(
+      /(?:^|\n)\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
+    )?.[1] as "complete" | "blocked" | "continue" | undefined) || null
+  );
+}

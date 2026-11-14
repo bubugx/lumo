@@ -1,0 +1,97 @@
+// Browsers often mask CPU / OS versions (notably Apple Silicon Safari).
+// Only use high-entropy hints to identify desktop architecture reliably.
+export function detectPlatform(nav, hints = {}) {
+  const ua = nav.userAgent || "";
+  const platform =
+    hints.platform || nav.userAgentData?.platform || nav.platform || "";
+  const ios =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (/Mac/i.test(platform) && nav.maxTouchPoints > 1);
+  const os = ios
+    ? "ios"
+    : /Android/i.test(ua + platform)
+      ? "android"
+      : /Mac/i.test(platform + ua)
+        ? "mac"
+        : /Win/i.test(platform + ua)
+          ? "windows"
+          : /Linux/i.test(platform + ua)
+            ? "linux"
+            : "unknown";
+  const arch = /arm/i.test(hints.architecture || "")
+    ? "arm64"
+    : /x86/i.test(hints.architecture || "") && hints.bitness === "64"
+      ? "x64"
+      : null;
+  const windowsVersion =
+    os === "windows" && hints.platformVersion
+      ? Number(hints.platformVersion.split(".")[0]) >= 13
+        ? " 11"
+        : Number(hints.platformVersion.split(".")[0]) >= 1
+          ? " 10"
+          : ""
+      : "";
+  return {
+    os,
+    arch,
+    label: {
+      mac: "macOS",
+      windows: `Windows${windowsVersion}`,
+      linux: "Linux",
+      ios: "iOS / iPadOS",
+      android: "Android",
+      unknown: "未识别的系统",
+    }[os],
+  };
+}
+
+export const platforms = [
+  {
+    id: "mac",
+    name: "macOS",
+    variants: [
+      {
+        id: "mac-arm64",
+        label: "Apple 芯片",
+        requirement: "macOS 12 或更高版本 · M 系列芯片",
+      },
+      { id: "mac-x64", label: "Intel 芯片", requirement: "macOS 12 或更高版本 · Intel 芯片" },
+    ],
+  },
+  {
+    id: "windows",
+    name: "Windows",
+    variants: [
+      {
+        id: "windows-x64",
+        label: "x64",
+        requirement: "Windows 10 或更高版本 · x64 处理器",
+      },
+    ],
+  },
+  {
+    id: "ios",
+    name: "iOS",
+    variants: [
+      { id: "ios", label: "iPhone / iPad", requirement: "适用于 iPhone / iPad，使用 Safari 打开网页版" },
+    ],
+  },
+  {
+    id: "android",
+    name: "Android",
+    variants: [
+      {
+        id: "android",
+        label: "Android",
+        requirement: "Android 7 或更高版本 · ARM64 处理器",
+      },
+    ],
+  },
+];
+
+export function suggestedVariant(detected) {
+  if (detected.os === "mac")
+    return detected.arch === "x64" ? "mac-x64" : "mac-arm64";
+  if (detected.os === "windows") return "windows-x64";
+  return ["ios", "android"].includes(detected.os) ? detected.os : "mac-arm64";
+}

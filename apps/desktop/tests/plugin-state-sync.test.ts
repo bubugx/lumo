@@ -1,0 +1,39 @@
+import { expect, test, vi } from "vitest";
+import { syncPluginState } from "../src/lib/plugin-state-sync";
+
+test("parallel and subsequent plugin reads share a successful state flush", async () => {
+  let release!: () => void;
+  const save = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const state = { save };
+  const requests = [
+    syncPluginState(state),
+    syncPluginState(state),
+    syncPluginState(state),
+  ];
+  await Promise.resolve();
+  expect(save).toHaveBeenCalledTimes(1);
+  release();
+  await Promise.all(requests);
+  await syncPluginState(state);
+  expect(save).toHaveBeenCalledTimes(1);
+  const next = { ...state, save: vi.fn(async () => {}) };
+  await syncPluginState(next);
+  expect(next.save).toHaveBeenCalledTimes(1);
+});
+
+test("a failed save blocks native reads but can be retried", async () => {
+  const state = {
+    save: vi
+      .fn()
+      .mockRejectedValueOnce(Error("disk unavailable"))
+      .mockResolvedValue(undefined),
+  };
+  await expect(syncPluginState(state)).rejects.toThrow("disk unavailable");
+  await syncPluginState(state);
+  expect(state.save).toHaveBeenCalledTimes(2);
+});

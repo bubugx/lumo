@@ -1,0 +1,452 @@
+import { useShallow } from "zustand/react/shallow";
+import { MessageFeedback } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  RefreshCw,
+  Loader2,
+} from "lucide-react";
+import { Popover } from "./Popover";
+import { Select } from "./Select";
+import "../model-picker.css";
+import { desktop, errorText } from "../lib/bridge";
+import {
+  cachedModels,
+  discoverModels,
+  modelCacheKey,
+  restoreModels,
+} from "../lib/agent-models";
+import { useHub } from "../lib/store";
+import { instanceAgent } from "../lib/provider-instances";
+import type { Agent, AgentModel, Session } from "../lib/types";
+export function ModelPicker({
+  agent,
+  session,
+  disabled,
+  patch,
+  variant = "compact",
+}: {
+  agent?: Agent;
+  session?: Pick<Session, "profileId" | "nativeModel" | "reasoningEffort"> & {
+    workspaceId?: string;
+  };
+  disabled: boolean;
+  patch: (data: Partial<Session>) => void;
+  variant?: "compact" | "form";
+}) {
+  const s = useHub(
+    useShallow((state) => ({
+      agents: state.agents,
+      detections: state.detections,
+      profiles: state.profiles,
+      providerInstances: state.providerInstances,
+      workspaces: state.workspaces,
+    })),
+  );
+  const [models, setModels] = useState<AgentModel[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [choosingModel, setChoosingModel] = useState(false);
+  const refreshSeen = useRef(0);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+  const cwd = s.workspaces.find((w) => w.id === session?.workspaceId)?.path;
+  let accountError = "";
+  if (agent?.instanceId) {
+    try {
+      instanceAgent(agent, s.providerInstances, agent.instanceId);
+    } catch (error) {
+      accountError = errorText(error);
+    }
+  }
+  const key = agent ? modelCacheKey(agent, cwd) : "";
+  const installedKey = JSON.stringify(
+    s.agents.filter((a) =>
+      s.detections.some((d) => d.id === a.id && d.installed),
+    ),
+  );
+  useEffect(() => {
+    if (!desktop) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      // Warm installed adapters without starting model turns. Limit concurrency
+      // to one background discovery so switching Agents doesn't launch a storm.
+      for (const candidate of JSON.parse(installedKey) as Agent[]) {
+        if (cancelled) break;
+        await discoverModels(candidate, cwd).catch(() => {});
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [installedKey, cwd]);
+  useEffect(() => {
+    let alive = true;
+    setModels(cachedModels(key) || []);
+    setError("");
+    if (accountError) {
+      setModels([]);
+      setError(accountError);
+      setLoading(false);
+      return;
+    }
+    if (!agent || !desktop) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    void restoreModels(key).then((items) => {
+      if (alive && items) setModels(items);
+    });
+    const force = refreshSeen.current !== refresh;
+    refreshSeen.current = refresh;
+    void discoverModels(agent, cwd, force)
+      .then((items) => {
+        if (alive) setModels(items);
+      })
+      .catch((e) => {
+        if (alive) setError(errorText(e));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [key, refresh, accountError]);
+  const value = session?.profileId
+    ? `custom:${session.profileId}`
+    : session?.nativeModel
+      ? `native:${session.nativeModel}`
+      : "";
+  const defaultModel = models.find((m) => m.isDefault);
+  const selectedModel = session?.nativeModel
+    ? models.find((m) => m.id === session.nativeModel)
+    : defaultModel;
+  const efforts = selectedModel?.supportedReasoningEfforts || [];
+  const effortLabels: Record<string, string> = {
+    none: "不使用",
+    minimal: "最低",
+    low: "低",
+    medium: "中",
+    high: "高",
+    xhigh: "极高",
+    max: "最高",
+    ultra: "超高",
+  };
+  // CLI descriptions may be English; keep presentation local while sending
+  // the original advertised identifiers back to the CLI.
+  const effortLabel = (id: string) => effortLabels[id] || "自定义";
+  const hasEffort =
+    agent?.protocol === "codex" && !session?.profileId && efforts.length > 0;
+  const compactEffort = variant === "compact" && hasEffort;
+  const currentEffort =
+    session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
+  const effortIndex = Math.max(
+    0,
+    efforts.findIndex((e) => e.reasoningEffort === currentEffort),
+  );
+  const depthName = session?.reasoningEffort
+    ? effortLabel(session.reasoningEffort)
+    : "自动";
+  const modelName = session?.profileId
+    ? s.profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
+    : selectedModel?.name || session?.nativeModel || "跟随 CLI 默认";
+  const options = [
+    {
+      value: "",
+      label: defaultModel
+        ? `自动 · ${defaultModel.name}`
+        : "自动（跟随 Agent 默认）",
+      group: agent?.name || "Agent 模型",
+    },
+    ...models.map((model) => ({
+      value: `native:${model.id}`,
+      label: model.name,
+      group: agent?.name || "Agent 模型",
+    })),
+    ...(session?.nativeModel &&
+    !models.some((model) => model.id === session.nativeModel)
+      ? [
+          {
+            value: `native:${session.nativeModel}`,
+            label: session.nativeModel,
+            group: agent?.name || "Agent 模型",
+          },
+        ]
+      : []),
+    ...s.profiles.map((profile) => ({
+      value: `custom:${profile.id}`,
+      label: profile.name,
+      group: "自定义模型",
+    })),
+  ];
+  const visibleOptions = options.filter((option) =>
+    option.label.toLowerCase().includes(query.toLowerCase()),
+  );
+  const selectModel = (value: string) => {
+    patch({
+      profileId: value.startsWith("custom:") ? value.slice(7) : "",
+      nativeModel: value.startsWith("native:") ? value.slice(7) : undefined,
+      nativeIds: {},
+      reasoningEffort: undefined,
+    });
+    setOpen(false);
+    setQuery("");
+  };
+  return (
+    <div
+      className={`model-picker model-picker--${variant}`}
+      role="group"
+      aria-label="模型配置"
+    >
+      <div className="model-control">
+        {variant === "form" && (
+          <span className="model-control-label">模型</span>
+        )}
+        <Popover
+          label={compactEffort ? "思考深度与模型" : "选择模型"}
+          className="model-settings-popover"
+          align={variant === "form" ? "start" : "end"}
+          side={variant === "form" ? "bottom" : "top"}
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (next) {
+              setQuery("");
+              setChoosingModel(false);
+            }
+          }}
+          trigger={
+            <UiButton
+              type="button"
+              className="model-settings-trigger"
+              disabled={disabled}
+              aria-label={compactEffort ? "选择思考深度" : "选择模型"}
+              title={
+                session?.nativeModel || session?.profileId
+                  ? modelName
+                  : `自动 · ${modelName}`
+              }
+            >
+              <span>
+                {compactEffort
+                  ? `思考 · ${depthName}`
+                  : session?.nativeModel || session?.profileId
+                    ? modelName
+                    : `自动 · ${modelName}`}
+              </span>
+              {loading && !models.length && !session?.profileId ? (
+                <Loader2 size={13} className="spin" aria-label="正在读取模型" />
+              ) : (
+                <ChevronDown size={13} />
+              )}
+            </UiButton>
+          }
+        >
+          {compactEffort && !choosingModel ? (
+            <div className="model-effort-panel">
+              <UiButton
+                type="button"
+                className="model-effort-reset"
+                aria-label="恢复默认思考深度"
+                title="恢复模型默认深度"
+                disabled={disabled}
+                onClick={() => patch({ reasoningEffort: undefined })}
+              >
+                <RotateCcw size={16} />
+              </UiButton>
+              <strong className="model-effort-value">{depthName}</strong>
+              <UiButton
+                type="button"
+                className="model-effort-model"
+                disabled={disabled}
+                onClick={() => setChoosingModel(true)}
+                aria-label="切换模型"
+              >
+                <span>{modelName}</span>
+                <ChevronRight size={13} />
+              </UiButton>
+              <div
+                className="model-effort-steps"
+                style={
+                  {
+                    "--effort-position": `${efforts.length > 1 ? (effortIndex / (efforts.length - 1)) * 100 : 0}%`,
+                  } as CSSProperties
+                }
+              >
+                <div className="model-effort-rail" aria-hidden="true">
+                  <div className="model-effort-fill" />
+                  {efforts.map((effort, index) => (
+                    <span
+                      key={effort.reasoningEffort}
+                      className={`model-effort-dot${index <= effortIndex ? " is-selected" : ""}`}
+                      style={{
+                        left: `${efforts.length > 1 ? (index / (efforts.length - 1)) * 100 : 0}%`,
+                      }}
+                    />
+                  ))}
+                  <span className="model-effort-thumb" />
+                </div>
+                <input
+                  type="range"
+                  className="model-effort-slider"
+                  aria-label="思考深度"
+                  aria-valuetext={
+                    session?.reasoningEffort
+                      ? effortLabel(session.reasoningEffort)
+                      : `自动（${currentEffort ? effortLabel(currentEffort) : "模型默认"}）`
+                  }
+                  min={0}
+                  max={Math.max(0, efforts.length - 1)}
+                  step={1}
+                  value={effortIndex}
+                  disabled={disabled || efforts.length < 2}
+                  onChange={(event) =>
+                    patch({
+                      reasoningEffort:
+                        efforts[Number(event.target.value)].reasoningEffort,
+                    })
+                  }
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="model-selection-panel">
+              <div className="model-selection-header">
+                {compactEffort && (
+                  <UiButton
+                    type="button"
+                    className="icon-button"
+                    aria-label="返回思考深度"
+                    onClick={() => setChoosingModel(false)}
+                  >
+                    <ChevronLeft size={16} />
+                  </UiButton>
+                )}
+                <strong>选择模型</strong>
+                {desktop && (
+                  <UiButton
+                    type="button"
+                    className="icon-button"
+                    aria-label="重新读取模型列表"
+                    title="重新读取账号与模型配置"
+                    disabled={disabled || loading}
+                    onClick={() => setRefresh((n) => n + 1)}
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={loading ? "model-refresh-spinning" : ""}
+                    />
+                  </UiButton>
+                )}
+              </div>
+              <UiInput
+                autoFocus
+                className="model-search"
+                aria-label="搜索模型"
+                placeholder="搜索模型"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {error && <MessageFeedback>{errorText(error)}</MessageFeedback>}
+              <div
+                className="model-options"
+                role="listbox"
+                aria-label="模型列表"
+              >
+                {visibleOptions.map((option, index) => (
+                  <div key={option.value}>
+                    {option.group !== visibleOptions[index - 1]?.group && (
+                      <div className="model-option-group">{option.group}</div>
+                    )}
+                    <UiButton
+                      type="button"
+                      role="option"
+                      aria-selected={value === option.value}
+                      disabled={
+                        disabled ||
+                        (option.value.startsWith("custom:") &&
+                          agent?.protocol === "acp")
+                      }
+                      title={
+                        option.value.startsWith("custom:") &&
+                        agent?.protocol === "acp"
+                          ? "当前 ACP 接口仅支持 Agent 账号内的模型；自定义接口请使用 Codex 或 Claude Code"
+                          : undefined
+                      }
+                      onClick={() => selectModel(option.value)}
+                    >
+                      <span>{option.label}</span>
+                      {value === option.value && <Check size={14} />}
+                    </UiButton>
+                  </div>
+                ))}
+                {agent?.protocol === "acp" && s.profiles.length > 0 && (
+                  <p className="model-empty">
+                    当前 Agent 的 ACP
+                    接口仅支持其账号内的模型。自定义模型接口可通过 Codex 或
+                    Claude Code 使用。
+                  </p>
+                )}
+                {!visibleOptions.length && (
+                  <p className="model-empty">未找到模型</p>
+                )}
+              </div>
+            </div>
+          )}
+        </Popover>
+      </div>
+      {hasEffort && variant === "form" && (
+        <div className="model-control">
+          {variant === "form" && (
+            <span className="model-control-label">思考深度</span>
+          )}
+          <Select
+            label="选择思考深度"
+            disabled={disabled}
+            value={session?.reasoningEffort || ""}
+            className="model-settings-trigger model-effort-trigger"
+            options={[
+              {
+                value: "",
+                label: variant === "form" ? "自动（模型默认）" : "思考 · 自动",
+              },
+              ...efforts.map((e) => ({
+                value: e.reasoningEffort,
+                label:
+                  variant === "form"
+                    ? effortLabel(e.reasoningEffort)
+                    : `思考 · ${effortLabel(e.reasoningEffort)}`,
+              })),
+              ...(session?.reasoningEffort &&
+              !efforts.some(
+                (e) => e.reasoningEffort === session.reasoningEffort,
+              )
+                ? [
+                    {
+                      value: session.reasoningEffort,
+                      label: `自定义 · ${session.reasoningEffort}`,
+                    },
+                  ]
+                : []),
+            ]}
+            onValueChange={(reasoningEffort) =>
+              patch({ reasoningEffort: reasoningEffort || undefined })
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+}

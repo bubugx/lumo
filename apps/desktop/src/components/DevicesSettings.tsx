@@ -1,0 +1,620 @@
+import { Empty } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Copy,
+  Link2,
+  Loader2,
+  Monitor,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  deviceTaskStatus,
+  type DeviceAssignment,
+  type DeviceTask,
+} from "@lumo/protocol/coordination";
+import type { MobileSession, SavedDevice } from "@lumo/protocol/remote-types";
+import { devices, deviceCoordinator } from "../lib/devices";
+import { errorText } from "../lib/bridge";
+import { Modal } from "./Modal";
+import { Select } from "./Select";
+import { RemoteSettings } from "./RemoteSettings";
+import "../devices.css";
+const statuses = {
+  connected: "已连接",
+  connecting: "连接中",
+  waiting: "等待电脑上线或确认",
+  offline: "离线",
+};
+const getDevices = () => devices.state;
+const getRuns = () => deviceCoordinator.runs;
+
+export function DevicesSettings() {
+  const [tab,setTab] = useState<"mobile"|"desktop">("mobile");
+  const state = useSyncExternalStore(devices.subscribe, getDevices);
+  const runs = useSyncExternalStore(deviceCoordinator.subscribe, getRuns);
+  const [add, setAdd] = useState(false),
+    [link, setLink] = useState("");
+  const [rename, setRename] = useState<SavedDevice>(),
+    [name, setName] = useState("");
+  const [remove, setRemove] = useState<SavedDevice>();
+  const [viewer, setViewer] = useState<DeviceTask>();
+  const [selected, setSelected] = useState<
+    Record<string, Partial<DeviceAssignment>>
+  >({});
+  const [title, setTitle] = useState(""),
+    [aggregate, setAggregate] = useState(true);
+  const [busy, setBusy] = useState(""),
+    [error, setError] = useState("");
+  const working = useRef(false);
+  const perform = async (label: string, work: () => Promise<unknown>) => {
+    if (working.current) return;
+    working.current = true;
+    setBusy(label);
+    setError("");
+    try {
+      await work();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      working.current = false;
+      setBusy("");
+    }
+  };
+  useEffect(() => {
+    void perform("restore", async () => {
+      await devices.restore();
+      await deviceCoordinator.restore();
+    });
+  }, []);
+  const connected = (state.devices || []).filter(
+    (device) => device.status === "connected",
+  ).length;
+  const patch = (id: string, value: Partial<DeviceAssignment>) =>
+    setSelected((previous) => ({
+      ...previous,
+      [id]: { ...previous[id], ...value },
+    }));
+  return (
+    <section className="devices-settings">
+      <div className="settings-heading">
+        <div>
+          <h2>设备与协作</h2>
+          <p>连接自己的电脑，分配任务并汇总结果。</p>
+        </div>
+        {tab==="desktop" && <UiButton className="secondary" onClick={() => setAdd(true)}>
+          <Plus size={15} />
+          添加电脑
+        </UiButton>}
+      </div>
+      <div className="device-connection-tabs" role="tablist" aria-label="设备连接方式"><UiButton role="tab" aria-selected={tab==="mobile"} onClick={()=>setTab("mobile")}>移动端连接</UiButton><UiButton role="tab" aria-selected={tab==="desktop"} onClick={()=>setTab("desktop")}>多电脑协作</UiButton></div>
+      {tab==="mobile" ? <RemoteSettings kind="mobile"/> : <>
+      <details className="device-local-pairing">
+        <summary>
+          <Link2 size={15} />
+          让其他设备连接这台电脑
+        </summary>
+        <RemoteSettings />
+      </details>
+      <div className="device-section-heading">
+        <h3>
+          我的电脑 <span>{connected} 台在线</span>
+        </h3>
+      </div>
+      {!state.devices?.length && (
+        <Empty title="还没有添加电脑" description="在另一台电脑生成配对串，粘贴到这里建立连接。" />
+      )}
+      <div className="device-cards">
+        {state.devices?.map((device) => (
+          <article key={device.id} className="device-card">
+            <div className="device-card-heading">
+              <Monitor size={19} />
+              <div>
+                <strong>{device.name}</strong>
+                <span className={`device-status ${device.status}`}>
+                  <i />
+                  {statuses[device.status]}
+                </span>
+              </div>
+              <UiButton
+                className="icon-button"
+                aria-label={`重命名 ${device.name}`}
+                onClick={() => {
+                  setRename(device);
+                  setName(device.name);
+                }}
+              >
+                <Pencil size={14} />
+              </UiButton>
+              <UiButton
+                className="icon-button"
+                aria-label={`移除 ${device.name}`}
+                onClick={() => setRemove(device)}
+              >
+                <Trash2 size={14} />
+              </UiButton>
+            </div>
+            <label className="device-task-checkbox">
+              <UiInput
+                type="checkbox"
+                checked={!!selected[device.id]}
+                onChange={(event) =>
+                  setSelected((previous) => {
+                    const next = { ...previous };
+                    if (event.target.checked) {
+                      const snap = devices.snapshotFor(device.id)?.snapshot;
+                      next[device.id] = {
+                        workspaceId: snap?.workspaces[0]?.id || "",
+                        agentId: snap?.agents[0]?.id || "",
+                        instruction: "",
+                      };
+                    } else delete next[device.id];
+                    return next;
+                  })
+                }
+              />
+              分配协作任务
+            </label>
+            {selected[device.id] && (
+              <div className="device-assignment">
+                <Select
+                  label={`${device.name} 的项目`}
+                  value={selected[device.id].workspaceId || ""}
+                  placeholder="选择电脑上的项目"
+                  options={(
+                    devices.snapshotFor(device.id)?.snapshot.workspaces || []
+                  ).map((w) => ({ value: w.id, label: w.name }))}
+                  onValueChange={(workspaceId) =>
+                    patch(device.id, { workspaceId })
+                  }
+                />
+                <Select
+                  label={`${device.name} 的执行器`}
+                  value={selected[device.id].agentId || ""}
+                  placeholder="选择已安装的执行器"
+                  options={(
+                    devices.snapshotFor(device.id)?.snapshot.agents || []
+                  ).map((a) => ({ value: a.id, label: a.name }))}
+                  onValueChange={(agentId) => patch(device.id, { agentId })}
+                />
+                <UiTextarea
+                  aria-label={`${device.name} 的任务`}
+                  rows={3}
+                  maxLength={20000}
+                  placeholder="让这台电脑做什么？"
+                  value={selected[device.id].instruction || ""}
+                  onChange={(event) =>
+                    patch(device.id, { instruction: event.target.value })
+                  }
+                />
+                {!devices.snapshotFor(device.id)?.snapshot.workspaces
+                  .length && <small>请先在这台电脑的 Lumo 中添加项目。</small>}
+              </div>
+            )}
+            {device.status !== "connected" && (
+              <UiButton
+                className="text-button"
+                disabled={!!busy}
+                onClick={() =>
+                  void perform(device.id, async () => {
+                    await devices.switchDevice(device.id);
+                    await devices.connect();
+                  })
+                }
+              >
+                重新连接
+              </UiButton>
+            )}
+          </article>
+        ))}
+      </div>
+      {!!Object.keys(selected).length && (
+        <form
+          className="device-dispatch"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void perform("dispatch", async () => {
+              await deviceCoordinator.start(
+                title,
+                (state.devices || [])
+                  .filter((d) => selected[d.id])
+                  .map((d) => ({
+                    deviceId: d.id,
+                    deviceName: d.name,
+                    workspaceId: selected[d.id].workspaceId || "",
+                    agentId: selected[d.id].agentId || "",
+                    instruction: selected[d.id].instruction || "",
+                  })),
+                aggregate,
+              );
+              setSelected({});
+              setTitle("");
+            });
+          }}
+        >
+          <UiInput
+            aria-label="协作任务名称"
+            placeholder="给这次协作起个名字"
+            maxLength={200}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+          <label className="device-task-checkbox">
+            <UiInput
+              type="checkbox"
+              checked={aggregate}
+              onChange={(event) => setAggregate(event.target.checked)}
+            />
+            全部结束后自动汇总结果
+          </label>
+          <UiButton className="primary" disabled={!!busy || !title.trim()}>
+            {busy === "dispatch" ? (
+              <Loader2 className="spin" size={15} />
+            ) : (
+              <Plus size={15} />
+            )}
+            开始协作
+          </UiButton>
+          <small>
+            各电脑独立执行，文件保留在对应电脑；审批仍在各自会话中处理。
+          </small>
+        </form>
+      )}
+      <div className="device-section-heading">
+        <h3>协作记录</h3>
+      </div>
+      {!runs.length && (
+        <p className="device-muted">选中电脑并填写任务，即可同时分派。</p>
+      )}
+      {runs.map((run) => (
+        <article key={run.id} className="device-run">
+          <header>
+            <div>
+              <h3>{run.title}</h3>
+              <span>{new Date(run.created).toLocaleString("zh-CN")}</span>
+            </div>
+            <UiButton
+              className="text-button"
+              onClick={() =>
+                void perform("copy", () =>
+                  navigator.clipboard.writeText(deviceCoordinator.report(run)),
+                )
+              }
+            >
+              <Copy size={14} />
+              复制结果
+            </UiButton>
+          </header>
+          {[...run.tasks, ...(run.summary ? [run.summary] : [])].map((task) => (
+            <div className="device-run-task" key={task.id}>
+              <div className="device-run-task-title">
+                <strong>
+                  {run.summary?.id === task.id
+                    ? `结果汇总 · ${task.deviceName}`
+                    : task.deviceName}
+                </strong>
+                <span role="status">
+                  {deviceTaskStatus(task, devices.snapshotFor(task.deviceId))}
+                </span>
+              </div>
+              <p>
+                {task.instruction === run.summary?.instruction
+                  ? "综合各设备的结果、差异与待确认事项"
+                  : task.instruction}
+              </p>
+              {task.error && <MessageFeedback>{task.error}</MessageFeedback>}
+              {task.result && (
+                <details>
+                  <summary>
+                    查看{run.summary?.id === task.id ? "汇总" : "结果"}
+                  </summary>
+                  <pre>{task.result}</pre>
+                  {task.resultTruncated && (
+                    <small>结果已截取，请在原会话中查看完整内容。</small>
+                  )}
+                </details>
+              )}
+              <div className="row-actions">
+                {task.sessionId && (
+                  <UiButton className="secondary" onClick={() => setViewer(task)}>
+                    查看会话{task.status === "approval" ? "与审批" : ""}
+                  </UiButton>
+                )}
+                {task.status === "uncertain" && (
+                  <UiButton
+                    className="secondary"
+                    disabled={!!busy}
+                    onClick={() =>
+                      void perform(task.id, () =>
+                        deviceCoordinator.reconcile(task.id),
+                      )
+                    }
+                  >
+                    核对派发结果
+                  </UiButton>
+                )}
+                {task.sessionId &&
+                  ["running", "approval"].includes(task.status) && (
+                    <UiButton
+                      className="text-button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void perform(task.id, () =>
+                          deviceCoordinator.stop(task.id),
+                        )
+                      }
+                    >
+                      停止任务
+                    </UiButton>
+                  )}
+              </div>
+            </div>
+          ))}
+        </article>
+      ))}
+      {(error || state.error || deviceCoordinator.error) && (
+        <MessageFeedback>{error || state.error || deviceCoordinator.error}</MessageFeedback>
+      )}
+      </>}
+      {add && (
+        <Modal
+          title="添加电脑"
+          onClose={() => {
+            setAdd(false);
+            setLink("");
+          }}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void perform("connect", async () => {
+                await devices.connect(link.trim());
+                setAdd(false);
+                setLink("");
+              });
+            }}
+          >
+            <label>
+              电脑配对串
+              <UiTextarea
+                aria-label="电脑配对串"
+                value={link}
+                onChange={(event) => setLink(event.target.value)}
+                placeholder="粘贴被连接电脑生成的 LUMO1.… 配对串"
+              />
+            </label>
+            <p className="device-muted">添加后，请在目标电脑上确认连接。</p>
+            {error && (
+              <MessageFeedback>{error}</MessageFeedback>
+            )}
+            <UiButton className="primary" disabled={!!busy || !link.trim()}>
+              {busy === "connect" && <Loader2 size={14} className="spin" />}
+              连接电脑
+            </UiButton>
+          </form>
+        </Modal>
+      )}
+      {rename && (
+        <Modal title="重命名电脑" onClose={() => setRename(undefined)}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void perform("rename", async () => {
+                await devices.renameDevice(rename.id, name);
+                setRename(undefined);
+              });
+            }}
+          >
+            <label>
+              设备名称
+              <UiInput
+                aria-label="设备名称"
+                value={name}
+                maxLength={60}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </label>
+            {error && <MessageFeedback>{error}</MessageFeedback>}
+            <UiButton className="primary" disabled={!!busy || !name.trim()}>
+              保存名称
+            </UiButton>
+          </form>
+        </Modal>
+      )}
+      {remove && (
+        <Modal title="移除电脑" onClose={() => setRemove(undefined)}>
+          <p>
+            从此控制端移除「{remove.name}
+            」？电脑上已经启动的任务会继续执行，协作记录仍会保留。
+          </p>
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+          <UiButton
+            className="primary"
+            disabled={!!busy}
+            onClick={() =>
+              void perform("remove", async () => {
+                await devices.removeDevice(remove.id);
+                setSelected((previous) => {
+                  const next = { ...previous };
+                  delete next[remove.id];
+                  return next;
+                });
+                setRemove(undefined);
+              })
+            }
+          >
+            确认移除
+          </UiButton>
+        </Modal>
+      )}
+      {viewer && (
+        <RemoteDeviceSession
+          task={viewer}
+          onClose={() => setViewer(undefined)}
+        />
+      )}
+    </section>
+  );
+}
+function RemoteDeviceSession({
+  task,
+  onClose,
+}: {
+  task: DeviceTask;
+  onClose: () => void;
+}) {
+  useSyncExternalStore(devices.subscribe, getDevices);
+  const session = devices
+    .snapshotFor(task.deviceId)
+    ?.snapshot.sessions.find((item) => item.id === task.sessionId);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void devices
+      .viewSession(task.deviceId, task.sessionId!)
+      .catch((e) => setError(errorText(e)));
+  }, [task.deviceId, task.sessionId]);
+  return (
+    <Modal title={`${task.deviceName} · 协作会话`} onClose={onClose}>
+      <div className="device-remote-session">
+        {!session && <p>等待电脑同步会话…</p>}
+        {session?.messages.map((message) => (
+          <article key={message.id}>
+            <strong>
+              {message.role === "user" ? "任务" : message.name || "执行器"}
+            </strong>
+            <pre>{message.text}</pre>
+            {message.approval && (
+              <DeviceApproval
+                deviceId={task.deviceId}
+                sessionId={session.id}
+                message={message}
+              />
+            )}
+          </article>
+        ))}
+        <p className="device-muted">
+          这里显示最近的会话内容，任务结果在协作记录中汇总。
+        </p>
+        {error && (
+          <MessageFeedback>{error}</MessageFeedback>
+        )}
+      </div>
+    </Modal>
+  );
+}
+function DeviceApproval({
+  deviceId,
+  sessionId,
+  message,
+}: {
+  deviceId: string;
+  sessionId: string;
+  message: MobileSession["messages"][number];
+}) {
+  const approval = message.approval!,
+    raw = approval.input?.questions;
+  const questions =
+    Array.isArray(raw) && raw.length
+      ? raw.map((q: any, i) => ({
+          id: String(q.id || q.question || q.header || i),
+          title: String(q.question || q.header || "补充信息"),
+          options: Array.isArray(q.options)
+            ? q.options.map((item: any) =>
+                typeof item === "string" ? item : String(item.label || ""),
+              )
+            : [],
+        }))
+      : [
+          {
+            id: "answer",
+            title: approval.title || "补充信息",
+            options: [] as string[],
+          },
+        ];
+  const [answers, setAnswers] = useState<Record<string, string>>({}),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const respond = async (allow: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      await devices.requestToDevice(deviceId, "respond_approval", {
+        sessionId,
+        messageId: message.id,
+        allow,
+        answer: approval.question ? JSON.stringify(answers) : undefined,
+      });
+      await devices.viewSession(deviceId, sessionId);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="device-approval">
+      <strong>{approval.title || "需要审批"}</strong>
+      <p>
+        {approval.description ||
+          (Array.isArray(approval.input?.command)
+            ? approval.input.command.join(" ")
+            : approval.input?.command) ||
+          approval.command}
+      </p>
+      {approval.question &&
+        questions.map((q) => (
+          <label key={q.id}>
+            {q.title}
+            {!!q.options.length && (
+              <Select
+                label={q.title}
+                value={answers[q.id] || ""}
+                options={q.options.map((value: string) => ({
+                  value,
+                  label: value,
+                }))}
+                onValueChange={(value) =>
+                  setAnswers((previous) => ({ ...previous, [q.id]: value }))
+                }
+              />
+            )}
+            <UiInput
+              aria-label={`回答：${q.title}`}
+              value={answers[q.id] || ""}
+              onChange={(event) =>
+                setAnswers((previous) => ({
+                  ...previous,
+                  [q.id]: event.target.value,
+                }))
+              }
+            />
+          </label>
+        ))}
+      <div className="row-actions">
+        <UiButton
+          className="secondary"
+          disabled={busy}
+          onClick={() => void respond(false)}
+        >
+          拒绝
+        </UiButton>
+        <UiButton
+          className="primary"
+          disabled={
+            busy ||
+            (!!approval.question &&
+              questions.some((q) => !answers[q.id]?.trim()))
+          }
+          onClick={() => void respond(true)}
+        >
+          {approval.question ? "提交回答" : "允许"}
+        </UiButton>
+      </div>
+      {error && (
+        <MessageFeedback>{error}</MessageFeedback>
+      )}
+    </div>
+  );
+}

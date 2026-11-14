@@ -1,0 +1,142 @@
+import { Empty } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { File, Image, Search } from "lucide-react";
+import { useHub } from "../lib/store";
+import { call, errorText } from "../lib/bridge";
+import { executionOverview } from "../lib/execution-overview";
+import { previewKind } from "../lib/file-preview";
+import type { ToolTab } from "../lib/tool-dock";
+import { useToolDock } from "../lib/tool-dock";
+import { ArtifactPreview } from "./ArtifactPreview";
+import { WorkspaceCode } from "./WorkspaceCode";
+import { RevealFileButton } from "./RevealFileButton";
+
+export function SourceWorkbench({ tab }: { tab: ToolTab }) {
+  const session = useHub((s) => s.sessions.find((t) => t.id === tab.sessionId));
+  const sources = useMemo(
+    () => executionOverview(session).sources,
+    [session?.messages],
+  );
+  const [search, setSearch] = useState("");
+  const selected = sources.find((s) => s.id === tab.attachmentId) || sources[0];
+  const [text, setText] = useState(""),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(false);
+  const [dark, setDark] = useState(
+    document.documentElement.dataset.theme === "dark",
+  );
+  const kind = previewKind(selected?.name || "");
+  const readAsset = useCallback(async () => {
+    if (!selected || !session) throw Error("来源不存在");
+    await useHub.getState().save();
+    return call<{ data: string }>("read_chat_attachment", {
+      sessionId: session.id,
+      attachmentId: selected.id,
+    });
+  }, [selected?.id, session?.id]);
+  useEffect(() => {
+    const update = () =>
+      setDark(document.documentElement.dataset.theme === "dark");
+    window.addEventListener("lumo:theme-change", update);
+    return () => window.removeEventListener("lumo:theme-change", update);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    setText("");
+    setError("");
+    setLoading(false);
+    if (!selected || !["code", "markdown", "html"].includes(kind)) return;
+    setLoading(true);
+    void readAsset()
+      .then((value) => {
+        if (alive)
+          setText(
+            new TextDecoder("utf-8", { fatal: true }).decode(
+              Uint8Array.from(atob(value.data), (c) => c.charCodeAt(0)),
+            ),
+          );
+      })
+      .catch((e) => alive && setError(errorText(e)))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [readAsset, kind]);
+  return (
+    <div className="source-workbench">
+      <section className="source-viewer" aria-label="来源预览">
+        {selected ? (
+          <>
+            <header>
+              <div className="source-viewer-title"><strong title={selected.name}>{selected.name}</strong>
+              <RevealFileButton sessionId={session?.id} attachmentId={selected.id}/></div>
+              <small>
+                {(selected.size / 1024).toFixed(1)} KB · {selected.mime}
+              </small>
+            </header>
+            {error ? (
+              <p className="tool-empty" role="alert">
+                {error}
+              </p>
+            ) : loading ? (
+              <p className="tool-empty" role="status">
+                正在读取来源…
+              </p>
+            ) : kind === "code" ? (
+              <WorkspaceCode path={selected.name} value={text} dark={dark} />
+            ) : (
+              <ArtifactPreview
+                key={selected.id}
+                cwd=""
+                path={selected.name}
+                content={text}
+                readAsset={readAsset}
+              />
+            )}
+          </>
+        ) : (
+          <Empty size="compact" title="暂无图片或文件" description="本会话使用的资料会显示在这里。" />
+        )}
+      </section>
+      <aside aria-label="来源列表">
+        <label className="source-search">
+          <Search size={14} />
+          <UiInput
+            aria-label="搜索来源"
+            placeholder="搜索来源"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <div className="source-list">
+          {sources
+            .filter((s) =>
+              s.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+            )
+            .map((source) => (
+              <UiButton
+                key={source.id}
+                aria-pressed={selected?.id === source.id}
+                onClick={() =>
+                  useToolDock
+                    .getState()
+                    .patch(tab.id, { attachmentId: source.id })
+                }
+                title={source.name}
+              >
+                {source.preview ? (
+                  <img src={source.preview} alt="" />
+                ) : source.mime.startsWith("image/") ? (
+                  <Image size={18} />
+                ) : (
+                  <File size={18} />
+                )}
+                <span>{source.name}</span>
+              </UiButton>
+            ))}
+        </div>
+      </aside>
+    </div>
+  );
+}

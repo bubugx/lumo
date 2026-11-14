@@ -1,0 +1,711 @@
+import {
+  pluginContributions,
+  resolvePluginSurface,
+} from "./lib/plugin-surfaces";
+import { lazyView } from "./components/lazy-view";
+import { MessageNotice, Button as UiButton, Input as UiInput } from "@lumo/ui";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronLeft,
+  Clock3,
+  FolderOpen,
+  Home,
+  ListTree,
+  MessageCircleQuestion,
+  MessageSquare,
+  PanelLeft,
+  PanelRight,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  SquarePen,
+  Users,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ActivityFloat } from "./components/ActivityFloat";
+import { CheckpointRecovery } from "./components/CheckpointRecovery";
+import {
+  ClientUpdateDialog,
+  ClientUpdateEntry,
+} from "./components/ClientUpdates";
+import { Conversation } from "./components/Conversation";
+const Feedback = lazyView(() =>
+  import("./components/Feedback").then((m) => ({ default: m.Feedback })),
+);
+import { Modal } from "./components/Modal";
+const Onboarding = lazyView(() =>
+  import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
+);
+const Pet = lazyView(() =>
+  import("./components/Pet").then((m) => ({ default: m.Pet })),
+);
+const PluginHost = lazyView(() =>
+  import("./components/PluginHost").then((m) => ({ default: m.PluginHost })),
+);
+import { PluginIcon } from "./components/PluginIcon";
+import { RemoteConsent } from "./components/RemoteSettings";
+import { ResizeHandle } from "./components/ResizeHandle";
+const SchedulesPage = lazyView(() =>
+  import("./components/Schedules").then((m) => ({ default: m.SchedulesPage })),
+);
+import { SessionDialogs } from "./components/SessionDialogs";
+import { SessionList } from "./components/SessionList";
+import { ToolPanel } from "./components/Tools";
+import { UsageViewer } from "./components/UsageViewer";
+import { desktop } from "./lib/bridge";
+import { openWorkspaceBrowser } from "./lib/browser-navigation";
+import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
+import { deviceCoordinator, devices } from "./lib/devices";
+import {
+  executionFloatVisible,
+  useExecutionFloat,
+} from "./lib/execution-float-state";
+import { openArtifact } from "./lib/file-preview";
+import { initRemote } from "./lib/remote";
+import { runDueSchedules } from "./lib/schedules";
+import { executionStarted } from "./lib/sessions";
+import { useHub } from "./lib/store";
+import { initUsageMetrics } from "./lib/usage";
+const SettingsPage = lazyView(() =>
+  import("./components/Management").then((m) => ({ default: m.SettingsPage })),
+);
+export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
+  const [feedback, setFeedback] = useState(false);
+  const s = useHub();
+  const floatState = useExecutionFloat();
+  const floatVisible =
+    executionStarted(s.sessions.find((t) => t.id === s.activeSession)) &&
+    executionFloatVisible(floatState, s.activityFloatEnabled !== false);
+  const [search, setSearch] = useState(false),
+    [query, setQuery] = useState("");
+  const [onboarding, setOnboarding] = useState(initialOnboarding);
+  const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
+  if (s.tool) lastTool.current = s.tool;
+  useEffect(() => {
+    const plugin = s.plugins.find((p) => p.id === s.pluginId);
+    if (!plugin) return;
+    const requested = s.page === "plugin" ? "sidebar" : s.pluginSurface;
+    if (!requested) return;
+    const surface = resolvePluginSurface(plugin, requested);
+    if (surface === "sidebar" && requested === "tool")
+      s.update({ page: "plugin", pluginSurface: "sidebar", tool: null });
+    else if (surface === "tool" && requested === "sidebar")
+      s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
+  }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
+  const chatPage = s.page === "workbench";
+  const [chatHistory, setChatHistory] = useState<{
+    ids: string[];
+    index: number;
+  }>({ ids: [], index: -1 });
+  const historyTarget = useRef("");
+  useEffect(() => {
+    if (!chatPage || !s.activeSession) return;
+    if (historyTarget.current === s.activeSession) {
+      historyTarget.current = "";
+      return;
+    }
+    setChatHistory((previous) =>
+      previous.ids[previous.index] === s.activeSession
+        ? previous
+        : {
+            ids: [
+              ...previous.ids.slice(0, previous.index + 1),
+              s.activeSession,
+            ],
+            index: previous.index + 1,
+          },
+    );
+  }, [chatPage, s.activeSession]);
+  const navigateChat = (direction: number) => {
+    const index = chatHistory.index + direction,
+      id = chatHistory.ids[index];
+    const session = s.sessions.find((t) => t.id === id);
+    if (!session) return;
+    historyTarget.current = id;
+    setChatHistory({ ...chatHistory, index });
+    s.update({
+      page: "workbench",
+      activeSession: id,
+      activeWorkspace: session.workspaceId,
+    });
+  };
+  const sidebarPlugins = s.plugins.filter(
+    (p) => p.enabled && pluginContributions(p)?.sidebar && p.manifest.panel,
+  );
+  const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const resize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  // Reserve the navigation rail and native window controls. Conversation stays mounted.
+  const navigationWidth = 84;
+  const maxToolWidth = Math.max(240, viewportWidth - navigationWidth);
+  const toolWidth = Math.min(s.toolWidth || 480, maxToolWidth);
+  const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const sidebarVisible = chatPage && !s.sidebarCollapsed;
+  const nativeMac = desktop && /Mac/.test(navigator.platform);
+  const isPet = new URLSearchParams(location.search).has("pet");
+  useEffect(() => {
+    if (!desktop || isPet) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<{ url: string; sessionId: string; tabId?: string }>(
+          "browser-agent-open",
+          ({ payload }) => {
+            if (!disposed)
+              openWorkspaceBrowser(
+                payload.url,
+                payload.tabId,
+                payload.sessionId,
+              );
+          },
+          { target: "main" },
+        ),
+      )
+      .then((stop) => {
+        if (disposed) stop();
+        else off = stop;
+      });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [isPet]);
+  useEffect(() => {
+    if (!desktop || isPet) return;
+    let disposed = false,
+      off: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<{ path: string; sessionId: string }>(
+          "artifact-agent-open",
+          ({ payload }) => {
+            if (!disposed) openArtifact(payload.path, false, payload.sessionId);
+          },
+          { target: "main" },
+        ),
+      )
+      .then((stop) => {
+        if (disposed) stop();
+        else off = stop;
+      });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [isPet]);
+  useEffect(() => {
+    if (!isPet && s.ready && !onboarding) void initClientUpdates();
+  }, [isPet, s.ready, onboarding]);
+  useEffect(() => {
+    if (!isPet)
+      void useHub
+        .getState()
+        .init()
+        .then(() => {
+          initUsageMetrics();
+          if (desktop)
+            void devices
+              .restore()
+              .then(() => deviceCoordinator.restore())
+              .catch(() => {});
+          return initRemote();
+        });
+  }, [isPet]);
+  useEffect(() => {
+    const reopen = () => setOnboarding(true);
+    window.addEventListener("lumo:onboarding", reopen);
+    return () => window.removeEventListener("lumo:onboarding", reopen);
+  }, []);
+  useEffect(() => {
+    if (!desktop || isPet) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>(
+          "app-menu",
+          ({ payload }) => {
+            const hub = useHub.getState();
+            if (payload === "new") hub.newSession();
+            if (payload === "project") void hub.addWorkspace();
+            if (payload === "search") setSearch(true);
+            if (payload === "settings") hub.update({ page: "settings" });
+            if (payload === "updates")
+              void useClientUpdates.getState().check(true);
+            if (payload === "sidebar")
+              hub.update({
+                page: "workbench",
+                sidebarCollapsed: !hub.sidebarCollapsed,
+              });
+            if (payload === "tools")
+              hub.update({
+                page: "workbench",
+                tool: hub.tool ? null : "browser",
+                pluginId: "",
+                pluginSurface: "",
+              });
+            if (payload === "shortcuts")
+              hub.notify(
+                "⌘N 新建会话 · ⌘K 搜索会话 · ⌘O 添加项目 · ⌘B 会话列表 · ⌘⇧B 工具面板 · ⌘, 设置",
+              );
+            if (payload === "help")
+              hub.notify(
+                "选择 Agent 后发送任务；@ 引用成员或文件，/ 使用命令。工具配置管理 MCP、Skill 和资源，设置管理模型、角色与外观。",
+              );
+          },
+          { target: "main" },
+        ),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else off = fn;
+      });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [isPet]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "n") {
+        e.preventDefault();
+        useHub.getState().newSession();
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+        e.preventDefault();
+        setSearch((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  useEffect(() => {
+    if (!s.notice) return;
+    const timer = setTimeout(() => s.notify(""), 7000);
+    return () => clearTimeout(timer);
+  }, [s.notice]);
+  useEffect(() => {
+    if (isPet || !s.ready || s.detecting) return;
+    void runDueSchedules();
+    const taskTimer = window.setInterval(
+      () => void useHub.getState().tickExecutions(),
+      1000,
+    );
+    if (!desktop) return () => clearInterval(taskTimer);
+    let off: (() => void) | undefined;
+    let disposed = false;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("scheduler-tick", () => void runDueSchedules(), {
+          target: "main",
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else off = fn;
+      });
+    return () => {
+      disposed = true;
+      clearInterval(taskTimer);
+      off?.();
+    };
+  }, [isPet, s.ready, s.detecting]);
+  if (isPet) return <Pet />;
+  if (onboarding) return <Onboarding onClose={() => setOnboarding(false)} />;
+  if (!s.ready) return <main aria-label="正在启动 Lumo" />;
+  const selectChat = (id: string) => {
+    const t = s.sessions.find((t) => t.id === id);
+    if (!t) return;
+    if (t.archivedAt) s.archiveSession(id, false);
+    s.update({
+      activeSession: id,
+      activeWorkspace: t?.workspaceId || "",
+      page: "workbench",
+    });
+    void s.scan();
+  };
+  return (
+    <div
+      className={`app-shell ${nativeMac ? "native-mac" : ""}${toolsExpanded ? " tools-expanded" : ""}`}
+    >
+      <div className="app-primary">
+        <header className="desktop-titlebar" data-tauri-drag-region>
+          <div
+            className="titlebar-navigation"
+            style={{
+              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : undefined,
+            }}
+            data-tauri-drag-region
+          >
+            {chatPage && (
+              <>
+                <UiButton
+                  className="icon-button"
+                  aria-label="返回上个会话"
+                  title="返回上个会话"
+                  disabled={
+                    !s.sessions.some(
+                      (t) => t.id === chatHistory.ids[chatHistory.index - 1],
+                    )
+                  }
+                  onClick={() => navigateChat(-1)}
+                >
+                  <ArrowLeft size={17} />
+                </UiButton>
+                <UiButton
+                  className="icon-button"
+                  aria-label="前往下个会话"
+                  title="前往下个会话"
+                  disabled={
+                    !s.sessions.some(
+                      (t) => t.id === chatHistory.ids[chatHistory.index + 1],
+                    )
+                  }
+                  onClick={() => navigateChat(1)}
+                >
+                  <ArrowRight size={17} />
+                </UiButton>
+              </>
+            )}
+            {chatPage && (
+              <UiButton
+                className="icon-button"
+                title={s.sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+                aria-expanded={!s.sidebarCollapsed}
+                onClick={() =>
+                  s.update({ sidebarCollapsed: !s.sidebarCollapsed })
+                }
+              >
+                <PanelLeft size={17} />
+              </UiButton>
+            )}
+            {chatPage && s.sidebarCollapsed && (
+              <UiButton
+                className="icon-button"
+                title="新建会话"
+                onClick={() => s.newSession()}
+              >
+                <SquarePen size={17} />
+              </UiButton>
+            )}
+          </div>
+          <div
+            className="header-title"
+            data-tauri-drag-region
+            onMouseDown={(event) => {
+              if (event.detail > 1) event.preventDefault();
+            }}
+            onDoubleClick={(event) => event.preventDefault()}
+          >
+            {chatPage ? (
+              <>
+                <FolderOpen size={17} />
+                <span>
+                  {s.sessions.find((t) => t.id === s.activeSession)?.name ||
+                    "新会话"}
+                </span>
+              </>
+            ) : null}
+          </div>
+          <div className="header-tools">
+            <UsageViewer />
+            {chatPage && (
+              <UiButton
+                className={`icon-button ${floatVisible ? "selected" : ""}`}
+                title={floatVisible ? "收起执行概览" : "展开执行概览"}
+                aria-label="执行概览浮窗"
+                aria-pressed={floatVisible}
+                onClick={() => {
+                  if (floatState.compact) {
+                    useExecutionFloat.setState({
+                      manualOpen: !floatState.manualOpen,
+                    });
+                  } else {
+                    s.update({
+                      activityFloatEnabled: s.activityFloatEnabled === false,
+                    });
+                  }
+                }}
+              >
+                <ListTree size={16} />
+              </UiButton>
+            )}
+            {chatPage && (
+              <UiButton
+                className={`icon-button ${s.tool && chatPage ? "selected" : ""}`}
+                title={s.tool && chatPage ? "收起工具面板" : "展开工具面板"}
+                aria-expanded={!!s.tool && chatPage}
+                aria-controls="workbench-tools"
+                onClick={() =>
+                  s.update({
+                    page: "workbench",
+                    tool: s.tool && chatPage ? null : "browser",
+                    pluginId: "",
+                    pluginSurface: "",
+                  })
+                }
+              >
+                <PanelRight size={18} />
+              </UiButton>
+            )}
+          </div>
+        </header>
+        <div className="app-body">
+          <nav className="navigation-rail" aria-label="主导航">
+            {[
+              { page: "workbench" as const, label: "会话", icon: Home },
+              { page: "schedules" as const, label: "定时任务", icon: Clock3 },
+              {
+                page: "tools" as const,
+                label: "工具配置",
+                icon: SlidersHorizontal,
+              },
+            ].map((item) => (
+              <UiButton
+                key={item.page}
+                className={s.page === item.page ? "active" : ""}
+                title={item.label}
+                aria-label={item.label}
+                aria-current={s.page === item.page ? "page" : undefined}
+                onClick={() => s.update({ page: item.page })}
+              >
+                <item.icon size={20} />
+              </UiButton>
+            ))}
+            {sidebarPlugins.map((p) => (
+              <UiButton
+                key={`plugin-${p.id}`}
+                className={
+                  s.page === "plugin" &&
+                  s.pluginSurface === "sidebar" &&
+                  s.pluginId === p.id
+                    ? "active"
+                    : ""
+                }
+                title={p.manifest.contributes!.sidebar!.label}
+                aria-label={p.manifest.contributes!.sidebar!.label}
+                aria-current={
+                  s.page === "plugin" &&
+                  s.pluginSurface === "sidebar" &&
+                  s.pluginId === p.id
+                    ? "page"
+                    : undefined
+                }
+                onClick={() =>
+                  s.update({
+                    page: "plugin",
+                    pluginId: p.id,
+                    pluginSurface: "sidebar",
+                    tool: null,
+                  })
+                }
+              >
+                <PluginIcon plugin={p} size={20} />
+              </UiButton>
+            ))}
+            <span className="rail-spacer" />
+            <ClientUpdateEntry />
+            <CheckpointRecovery />
+            <UiButton
+              title="问题反馈"
+              aria-label="问题反馈"
+              onClick={() => setFeedback(true)}
+            >
+              <MessageCircleQuestion size={19} />
+            </UiButton>
+            <UiButton
+              title="设置"
+              aria-label="设置"
+              aria-current={s.page === "settings" ? "page" : undefined}
+              className={s.page === "settings" ? "active" : ""}
+              onClick={() => s.update({ page: "settings" })}
+            >
+              <Settings size={19} />
+            </UiButton>
+          </nav>
+          {sidebarVisible && (
+            <>
+              <aside
+                className="sidebar"
+                style={{ width: s.sidebarWidth || 260 }}
+              >
+                <div className="sidebar-top" data-tauri-drag-region>
+                  <span className="wordmark">Lumo</span>
+                  <UiButton
+                    className="icon-button"
+                    title="搜索会话"
+                    onClick={() => setSearch(true)}
+                  >
+                    <Search size={16} />
+                  </UiButton>
+                </div>
+                <div className="sidebar-actions">
+                  <UiButton onClick={() => s.newSession()}>
+                    <SquarePen size={16} />
+                    <span>新聊天</span>
+                  </UiButton>
+                </div>
+                <SessionList
+                  sessions={s.sessions}
+                  workspaces={s.workspaces}
+                  activeId={s.activeSession}
+                  onSelect={selectChat}
+                  onAddProject={() => void s.addWorkspace()}
+                />
+              </aside>
+              <ResizeHandle
+                label="调整会话侧栏宽度"
+                min={200}
+                max={400}
+                value={s.sidebarWidth || 260}
+                onChange={(sidebarWidth) => s.update({ sidebarWidth })}
+                onCollapse={() => s.update({ sidebarCollapsed: true })}
+              />
+            </>
+          )}
+          <div
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool ? " beside-tools" : ""}`}
+          >
+            {(s.page === "settings" || s.page === "tools") && (
+              <>
+                <div className="settings-back">
+                  <UiButton
+                    className="plain"
+                    onClick={() => s.update({ page: "workbench" })}
+                  >
+                    <ChevronLeft size={16} />
+                    返回聊天
+                  </UiButton>
+                </div>
+                <SettingsPage key={s.page} toolsOnly={s.page === "tools"} />
+              </>
+            )}
+            {s.page === "schedules" && <SchedulesPage />}
+            {s.page === "plugin" && (
+              <PluginPage
+                plugin={s.plugins.find((p) => p.id === s.pluginId && p.enabled)}
+              />
+            )}
+            <div className="workbench" hidden={s.page !== "workbench"}>
+              <Conversation />
+              <ActivityFloat />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div
+        className={`app-tools ${!s.tool ? "is-floating" : ""}`}
+        hidden={!chatPage}
+      >
+        <div className="tool-resize-slot">
+          <ResizeHandle
+            label="调整工具面板宽度"
+            value={toolWidth}
+            min={Math.min(320, maxToolWidth)}
+            max={maxToolWidth}
+            reverse
+            onChange={(toolWidth) => s.update({ toolWidth })}
+            onCollapse={() => s.update({ tool: null })}
+          />
+        </div>
+        <div
+          id="workbench-tools"
+          className="tool-slot"
+          style={{ width: toolWidth }}
+        >
+          {(s.tool || lastTool.current) && (
+            <ToolPanel
+              activeTab={s.tool || lastTool.current}
+              floating={!s.tool}
+            />
+          )}
+        </div>
+      </div>
+      <MessageNotice content={s.notice} onClose={() => s.notify("")} />
+      <SessionDialogs />
+      <ClientUpdateDialog />
+      {feedback && <Feedback onClose={() => setFeedback(false)} />}
+      {search && (
+        <Modal title="搜索会话" onClose={() => setSearch(false)}>
+          <UiInput
+            autoFocus
+            placeholder="搜索标题和对话内容"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="search-results">
+            {s.sessions
+              .filter((t) => !t.archivedAt)
+              .filter((t) =>
+                `${t.name} ${t.messages.flatMap((m) => m.blocks.map((b) => b.text)).join(" ")}`
+                  .toLowerCase()
+                  .includes(query.toLowerCase()),
+              )
+              .map((t) => (
+                <UiButton
+                  key={t.id}
+                  onClick={() => {
+                    selectChat(t.id);
+                    setSearch(false);
+                  }}
+                >
+                  {t.mode === "team" ? (
+                    <Users size={16} />
+                  ) : (
+                    <MessageSquare size={16} />
+                  )}
+                  <span>{t.name}</span>
+                </UiButton>
+              ))}
+          </div>
+        </Modal>
+      )}
+      <RemoteConsent />
+      <RemoteConsent kind="mobile" />
+      {s.plugins
+        .filter(
+          (p) =>
+            p.enabled &&
+            p.manifest.contributes?.agentTools?.some(
+              (t) => t.method === "plugin.command",
+            ),
+        )
+        .map((p) => (
+          <PluginHost key={"tools:" + p.id} plugin={p} hidden runtimeOnly />
+        ))}
+      {s.plugins
+        .filter(
+          (p) =>
+            p.enabled &&
+            !p.manifest.contributes?.sidebar &&
+            !p.manifest.contributes?.tool,
+        )
+        .map((p) => (
+          <PluginHost key={p.id} plugin={p} hidden />
+        ))}
+    </div>
+  );
+}
+function PluginPage({ plugin }: { plugin?: import("./lib/types").Plugin }) {
+  useEffect(() => {
+    if (!plugin)
+      useHub
+        .getState()
+        .update({ page: "workbench", pluginId: "", pluginSurface: "" });
+  }, [plugin]);
+  if (!plugin) {
+    return null;
+  }
+  return (
+    <section className="plugin-page">
+      <div className="plugin-page-content">
+        <PluginHost plugin={plugin} />
+      </div>
+    </section>
+  );
+}

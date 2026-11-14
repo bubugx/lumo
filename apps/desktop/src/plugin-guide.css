@@ -1,0 +1,21 @@
+.plugin-guide-back { margin-bottom:24px; color:var(--muted); }
+.plugin-guide-layout { display:grid; grid-template-columns:170px minmax(0,1fr); gap:30px; align-items:start; }
+.plugin-guide-toc { position:sticky; top:0; display:flex; flex-direction:column; gap:3px; }
+.plugin-guide-toc > span { color:var(--muted); font-size:11px; margin:0 8px 12px; }
+.plugin-guide-toc button { background:transparent; border:0; color:var(--text-secondary); font-size:11px; line-height:1.7; text-align:left; padding:6px 8px; border-radius:6px; }
+.plugin-guide-toc button:hover { background:var(--hover); color:var(--text); }
+.plugin-guide-content { min-width:0; font-size:13px; line-height:1.9; color:var(--text-secondary); overflow-wrap:anywhere; }
+.plugin-guide-content h1 { color:var(--text); font-size:25px; line-height:1.4; margin:0 0 16px; }
+.plugin-guide-content h2 { color:var(--text); font-size:18px; margin:36px 0 15px; scroll-margin-top:20px; }
+.plugin-guide-content p { margin:12px 0; }
+.plugin-guide-content ul,.plugin-guide-content ol { padding-left:22px; }
+.plugin-guide-content li { margin:6px 0; }
+.plugin-guide-content table { width:100%; border-collapse:collapse; font-size:11px; margin:18px 0; }
+.plugin-guide-content th,.plugin-guide-content td { text-align:left; border-bottom:1px solid var(--border); padding:9px 8px; vertical-align:top; }
+.plugin-guide-content th { color:var(--text); background:var(--soft); font-weight:500; }
+.plugin-guide-content code { font:11px/1.8 ui-monospace,SFMono-Regular,monospace; background:var(--soft); padding:2px 4px; border-radius:4px; }
+.plugin-guide-code { position:relative; border:1px solid var(--border); border-radius:9px; background:var(--soft); margin:16px 0; }
+.plugin-guide-code > button { position:absolute; top:6px; right:6px; background:var(--soft); }
+.plugin-guide-code pre { overflow:auto; margin:0; padding:18px 40px 18px 16px; }
+.plugin-guide-code code { background:transparent; padding:0; white-space:pre; overflow-wrap:normal; }
+@media(max-width:1200px) { .plugin-guide-layout { grid-template-columns:140px minmax(0,1fr); gap:18px; } }

@@ -1,0 +1,152 @@
+acp_session_id='acp1'
+#!/usr/bin/env python3
+"""Deterministic protocol peer for exercising real pipes, permissions and shutdown."""
+import sys, json, time, os
+# JSON-RPC pipes are UTF-8 on every platform, independent of the Windows
+# console code page. This is a QA peer, never shipped in the application.
+for stream in (sys.stdin, sys.stdout, sys.stderr):
+    stream.reconfigure(encoding='utf-8')
+protocol,mode=sys.argv[1:3]
+authenticated=False
+if mode=='isolation':
+    from pathlib import Path
+    variable='CODEX_HOME' if protocol=='codex' else 'CLAUDE_CONFIG_DIR'
+    directory=Path(os.environ[variable])
+    assert directory.name==protocol and directory.parent.name=='agent-state'
+    if protocol=='codex':
+        assert os.environ['CODEX_SQLITE_HOME']==str(directory)
+        overrides=[sys.argv[i+1] for i,a in enumerate(sys.argv[:-1]) if a=='-c']
+        assert 'sqlite_home='+json.dumps(str(directory),ensure_ascii=False) in overrides
+        assert 'log_dir='+json.dumps(str(directory/'log'),ensure_ascii=False) in overrides
+    (directory/'fixture-session.json').write_text(json.dumps({'prompt':'LUMO_PRIVATE_SESSION'}))
+def send(value):print(json.dumps(value),flush=True)
+def notify(method,params):send({'jsonrpc':'2.0','method':method,'params':params})
+def reply(v,result):send({'jsonrpc':'2.0','id':v['id'],'result':result})
+def output():
+    text='allowed' if mode!='deny' else 'denied'
+    if protocol=='codex':
+        notify('item/agentMessage/delta',{'itemId':'answer','delta':text})
+        notify('item/completed',{'item':{'id':'answer','type':'agentMessage','text':text}})
+        if mode=='goal': notify('thread/goal/updated',{'goal':{'status':'complete','tokensUsed':123},'threadId':'codex1'})
+        if mode=='usage':notify('thread/tokenUsage/updated',{'threadId':'codex1','tokenUsage':{'total':{'inputTokens':100,'outputTokens':20,'totalTokens':120,'cachedInputTokens':80}}})
+        notify('turn/completed',{'turn':{'id':'turn1','status':'completed'}})
+    elif protocol=='zcode':
+        notify('session/event',{'sessionId':'zcode1','type':'model.streaming','payload':{'kind':'text_delta','assistantMessageId':'answer','delta':text}})
+        notify('state.updated',{'sessionId':'zcode1','reason':'prompt_completed'})
+    elif protocol=='claude':
+        send({'type':'stream_event','event':{'type':'message_start','message':{'id':'msg2'}}})
+        send({'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':text}}})
+        send({'type':'assistant','message':{'id':'msg2','content':[{'type':'text','text':text}]}})
+        send({'type':'result','is_error':False,'result':text,'errors':[],**({'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':20},'total_cost_usd':0.02} if mode=='usage' else {})})
+    else:
+        notify('session/update',{'sessionId':acp_session_id,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}})
+        if mode=='usage':notify('session/update',{'sessionId':acp_session_id,'update':{'sessionUpdate':'usage_update','used':200,'size':1000}})
+        send({'jsonrpc':'2.0','id':prompt_id,'result':{'stopReason':'end_turn'}})
+for line in sys.stdin:
+    v=json.loads(line);method=v.get('method');kind=v.get('type')
+    if mode.startswith('quota-'):assert method not in ('thread/start','thread/resume','turn/start','session/prompt')
+    if mode=='attachments' and (method in ('turn/start','session/prompt','session/send') or kind=='user'):
+        assert 'PIPE_ATTACHMENT_OK' in json.dumps(v)
+        blocks=v.get('params',{}).get('input',[]) if protocol=='codex' else v.get('params',{}).get('prompt',[]) if protocol=='acp' else v.get('params',{}).get('attachments',[]) if protocol=='zcode' else v['message']['content']
+        if protocol=='codex': assert any(b.get('type')=='localImage' and os.path.isfile(b['path']) for b in blocks)
+        elif protocol=='claude': assert any(b.get('type')=='image' and b['source']['media_type']=='image/png' for b in blocks)
+        elif protocol=='acp': assert any(b.get('type')=='image' and b['mimeType']=='image/png' for b in blocks)
+        else: assert any(b.get('kind')=='image' and b['dataBase64'] for b in blocks)
+    if method=='initialize':reply(v,{'protocolVersion':1,'authMethods':[{'id':'cursor_login','name':'Cursor Login'}] if mode in ('cursor-auth','cursor-auth-ready') else [],'agentCapabilities':{'loadSession':True,'mcpCapabilities':{'http':True},'promptCapabilities':{'image':True}}})
+    elif method=='authenticate':
+        assert mode!='cursor-auth-ready', 'Advertised authentication is not a requirement when already logged in'
+        assert v['params']['methodId']=='cursor_login';authenticated=True;reply(v,{})
+    elif method=='config/read':reply(v,{'config':{'model':'gpt-6.1-sol'} if mode=='free-default' else {}})
+    elif method=='account/read':reply(v,{'account':{'type':'chatgpt','planType':'free'} if mode=='free-default' else {'type':'apiKey'}})
+    elif method=='account/rateLimits/read':
+        if mode=='quota-unavailable':send({'id':v['id'],'error':{'code':-32600,'message':'Rate limits are only available for ChatGPT users'}})
+        else:reply(v,{'accountId':'private-id','rateLimits':{'limitId':'codex','primary':{'usedPercent':80,'windowDurationMins':300,'resetsAt':2000000000}}})
+    elif method=='model/list':
+        if mode=='free-default':
+            reply(v,{'data':[{'model':'gpt-6.1-sol','isDefault':True},{'model':'gpt-6-luna'}],'nextCursor':None});continue
+        assert mode=='discovery'
+        second=v['params'].get('cursor')=='page2'
+        reply(v,{'data':[{'model':'fixture-second' if second else 'fixture-model','displayName':'Fixture Second' if second else 'Fixture Model','isDefault':not second,'supportedReasoningEfforts':[{'reasoningEffort':'low'},{'reasoningEffort':'high'}],'defaultReasoningEffort':'high'}], 'nextCursor':None if second else 'page2'})
+    elif method=='thread/goal/set':
+        assert v['params']['objective']=='fixture objective' and v['params']['origin']=='user'
+        reply(v,{'goal':{'status':'active','tokensUsed':0}})
+        notify('thread/goal/updated',{'goal':{'status':'active','tokensUsed':0},'threadId':'codex1'})
+    elif method in ('thread/start','thread/resume'):
+        if mode=='free-default': assert v['params']['model']=='gpt-6-luna'
+        if mode=='goal': assert v['params']['model']=='fixture-native-model'
+        if mode.startswith('permission-'):
+            expected={'permission-ask':('untrusted','workspace-write'),'permission-auto':('on-request','workspace-write'),'permission-full':('never','danger-full-access')}[mode]
+            assert (v['params']['approvalPolicy'],v['params']['sandbox']) == expected
+        if mode=='profile':
+            assert v['params']['config']['model_provider']=='lumo'
+            assert os.environ.get('LUMO_MODEL_KEY','').startswith('lumo-')
+            assert os.environ.get('LUMO_MODEL_KEY')!='fixture-secret'
+            assert v['params']['config']['model_providers']['lumo']['base_url'].startswith('http://127.0.0.1:')
+        reply(v,{'thread':{'id':v['params'].get('threadId','codex1')}})
+    elif method=='thread/compact/start':
+        reply(v,{})
+        notify('turn/completed',{'turn':{'id':'compact-turn','status':'completed'}})
+        sys.exit(0)
+    elif method in ('session/create','session/resume'):reply(v,{'protocol':{'name':'ZCode Protocol','version':1},'session':{'sessionId':'zcode1'},'messages':[]})
+    elif method=='session/subscribe':reply(v,{})
+    elif method=='session/read':
+        reply(v,{'messages':[{'info':{'messageId':'answer','role':'assistant'},'parts':[{'type':'text','text':'allowed' if mode!='deny' else 'denied'}]}]});sys.exit(0)
+    elif method in ('session/new','session/load'):
+        acp_session_id=v['params'].get('sessionId','acp1')
+        if mode=='cursor-auth' and not authenticated:
+            send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32000,'message':'Authentication required'}});continue
+        reply(v,{'sessionId':v['params'].get('sessionId','acp1'),'models':{'availableModels':[{'modelId':'fixture-model','name':'Fixture Model'}]}})
+    elif method=='session/set_model':reply(v,{})
+    elif method in ('turn/start','session/prompt','session/send'):
+        assert mode!='discovery'
+        if method=='turn/start':
+            if mode=='goal': assert v['params']['effort']=='high'
+            reply(v,{'turn':{'id':'turn1'}})
+        elif method=='session/send':reply(v,{})
+        else:prompt_id=v['id']
+        if mode=='crash':sys.exit(9)
+        if mode=='cancel':continue
+        if mode=='questions':
+            questions=[{'id':'first','question':'first','header':'first','options':[{'label':'方案 A'}]},{'id':'second','question':'second','header':'second','options':[{'label':'明天'}]}]
+            send({'jsonrpc':'2.0','id':'questions','method':'item/tool/requestUserInput' if protocol=='codex' else 'interaction/requestUserInput','params':{'questions':questions}})
+        elif mode in ('allow','deny') or mode.startswith('permission-'):
+            if protocol=='codex':notify_method='item/commandExecution/requestApproval';params={'reason':'fixture command','command':['echo','fixture']}
+            elif protocol=='zcode':notify_method='interaction/requestPermission';params={'toolName':'fixture','input':{}}
+            else:notify_method='session/request_permission';params={'options':[{'kind':'allow_once','optionId':'yes'},{'kind':'reject_once','optionId':'no'}],'toolCall':{'title':'fixture tool'}}
+            send({'jsonrpc':'2.0','id':'permission','method':notify_method,'params':params})
+        else:
+            output()
+            if protocol!='zcode':sys.exit(0)
+    elif v.get('id')=='questions':
+        if protocol=='codex': assert v['result']['answers']=={'first':{'answers':['方案 A']},'second':{'answers':['明天']}}
+        else: assert v['result']['content']['answers']=={'first':'方案 A','second':'明天'}
+        output()
+        if protocol!='zcode':sys.exit(0)
+    elif v.get('id')=='permission':
+        expected=mode!='deny'
+        if protocol=='zcode':
+            assert v['result']['decision']==('allow' if expected else 'deny');output();continue
+        assert v['result'].get('decision')==('accept' if expected else 'decline') if protocol=='codex' else v['result']['outcome']['optionId']==('yes' if expected else 'no')
+        output();sys.exit(0)
+    elif kind=='control_request':send({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{'models':[{'value':'fixture-model','displayName':'Fixture Model'}]} if v['request']['subtype']=='supported_models' else {}}})
+    elif kind=='user':
+        assert mode!='discovery'
+        if mode.startswith('permission-'):
+            flag={'permission-ask':'default','permission-auto':'acceptEdits','permission-full':'bypassPermissions'}[mode]
+            assert sys.argv[sys.argv.index('--permission-mode')+1]==flag
+            assert ('--dangerously-skip-permissions' in sys.argv)==(mode=='permission-full')
+        send({'type':'system','session_id':'claude1'})
+        if mode=='crash':sys.exit(9)
+        if mode=='cancel':continue
+        # Two assistant messages reuse the same block index, as real tool loops do.
+        send({'type':'stream_event','event':{'type':'message_start','message':{'id':'msg1'}}})
+        send({'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'before tool'}}})
+        send({'type':'assistant','message':{'id':'msg1','content':[{'type':'text','text':'before tool'}]}})
+        if mode=='questions':
+            send({'type':'control_request','request_id':'questions','request':{'subtype':'can_use_tool','tool_name':'AskUserQuestion','input':{'questions':[{'question':'first','options':[]},{'question':'second','options':[]}]}}})
+        elif mode in ('allow','deny') or mode.startswith('permission-'):send({'type':'control_request','request_id':'permission','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'echo fixture'}}})
+        else:output();sys.exit(0)
+    elif kind=='control_response':
+        assert v['response']['response']['behavior']==('deny' if mode=='deny' else 'allow')
+        if mode=='questions':assert v['response']['response']['updatedInput']['answers']=={'first':'方案 A','second':'明天'}
+        output();sys.exit(0)

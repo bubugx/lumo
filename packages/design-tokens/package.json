@@ -1,0 +1,10 @@
+{
+  "name": "@lumo/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "main": "palette.ts",
+  "exports": {
+    ".": "./palette.ts",
+    "./tokens.css": "./tokens.css"
+  }
+}

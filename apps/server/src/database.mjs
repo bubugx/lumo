@@ -1,0 +1,23 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+export function database(path) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(path);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'publisher',created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS plugins(id TEXT PRIMARY KEY,package_name TEXT UNIQUE NOT NULL,owner TEXT NOT NULL REFERENCES users(id),official INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS releases(plugin_id TEXT NOT NULL REFERENCES plugins(id),version TEXT NOT NULL,manifest TEXT NOT NULL,tarball TEXT NOT NULL,integrity TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',notes TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,PRIMARY KEY(plugin_id,version));
+    CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,desktop_hash TEXT NOT NULL,mobile_hash TEXT NOT NULL,expires INTEGER NOT NULL,paired INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS daily_sketches(day TEXT NOT NULL,platform TEXT NOT NULL,registers BLOB NOT NULL,PRIMARY KEY(day,platform));
+    CREATE TABLE IF NOT EXISTS daily_stats(day TEXT NOT NULL,metric TEXT NOT NULL,platform TEXT NOT NULL,value INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(day,metric,platform));
+    CREATE TABLE IF NOT EXISTS telemetry_receipts(hash TEXT PRIMARY KEY,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
+  // Preserve release notes while adding a separate moderation decision to old databases.
+  const releaseColumns = new Set(db.prepare('PRAGMA table_info(releases)').all().map(column => column.name));
+  if (!releaseColumns.has('review_notes')) db.exec("ALTER TABLE releases ADD COLUMN review_notes TEXT NOT NULL DEFAULT ''");
+  if (!releaseColumns.has('reviewed_at')) db.exec('ALTER TABLE releases ADD COLUMN reviewed_at INTEGER');
+  return db;
+}

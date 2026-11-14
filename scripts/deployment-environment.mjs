@@ -1,0 +1,32 @@
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { parseEnv } from "node:util";
+
+/** Operator configuration stays local; explicit environment settings win. */
+export function deploymentEnvironment(environment = process.env) {
+  const file = environment.LUMO_DEPLOY_CONFIG || resolve(import.meta.dirname, "../deploy/.env.local");
+  let local = {};
+  try { local = parseEnv(readFileSync(file, "utf8")); }
+  catch (error) { if (error.code !== "ENOENT" || environment.LUMO_DEPLOY_CONFIG) throw error; }
+  return { ...local, ...environment };
+}
+
+export function deploymentHost(environment) {
+  const host = environment.LUMO_DEPLOY_HOST;
+  if (!host || host.startsWith("-") || /[\s\x00-\x1f]/.test(host))
+    throw Error("请在 deploy/.env.local 或环境变量中设置 LUMO_DEPLOY_HOST（例如 deploy@203.0.113.10）");
+  return host;
+}
+
+export function deploymentAdmin(environment) {
+  const admin = environment.LUMO_ADMIN_EMAIL || environment.LUMO_DEPLOY_ADMIN;
+  if (!admin) throw Error("Set LUMO_DEPLOY_ADMIN or LUMO_ADMIN_EMAIL in the deployment environment");
+  return admin;
+}
+
+/** Never include operator configuration or keys in a release payload. */
+export function deploymentAsset(source) {
+  const name = basename(source);
+  return !((/^\.env(?:\.|$)/.test(name) && !name.endsWith(".example")) ||
+    ["runtime.env", "deploy.env", ".ssh"].includes(name) || /\.(pem|key|p12|pfx)$/.test(name));
+}

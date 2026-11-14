@@ -1,0 +1,303 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.deploy",
+  "name": "部署空间",
+  "version": "0.1.0",
+  "description": "连接服务器、管理部署环境与集群，让部署工程师执行部署和服务运维。",
+  "permissions": [
+    "deploy.read",
+    "deploy.manage",
+    "session.read",
+    "composer.write",
+    "agent.tools"
+  ],
+  "panel": "panel.html",
+  "entry": "index.js",
+  "icon": "icon.svg",
+  "minimumClientVersion": "0.1.30",
+  "contributes": {
+    "sidebar": {
+      "id": "deploy",
+      "label": "部署空间",
+      "description": "服务器、环境、集群与远端部署"
+    },
+    "tool": {
+      "id": "deploy",
+      "label": "部署环境"
+    },
+    "agentTools": [
+      {
+        "name": "deploy_catalog",
+        "method": "deploy.catalog",
+        "description": "列出全局服务器与环境的非敏感配置。凭据不会返回；服务器操作必须在用户为当前会话选择的环境内。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "readOnly": true
+      },
+      {
+        "name": "deploy_context",
+        "method": "deploy.context",
+        "description": "读取当前会话已选择的部署环境和集群节点。未选择时请用户在部署空间选择，不得自行授权。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "readOnly": true
+      },
+      {
+        "name": "deploy_inspect",
+        "method": "deploy.inspect",
+        "description": "异步检查当前环境内服务器的系统、CPU、内存、磁盘、运行时和服务；返回 job ID，使用 deploy_job 轮询到终态。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "serverId": {
+              "type": "string"
+            },
+            "commandId": {
+              "type": "string",
+              "description": "本次操作唯一 ID；重试查询使用同一 ID 和参数，重新执行使用新 ID。"
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            }
+          },
+          "required": [
+            "serverId",
+            "commandId"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      },
+      {
+        "name": "deploy_exec",
+        "method": "deploy.exec",
+        "description": "在当前环境的服务器执行 Shell / Windows PowerShell 脚本，可部署应用、安装运行时、构建集群及运维。账号权限生效。异步返回 job，必须轮询并检查退出码与健康状态，不能以已启动等同完成。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "serverId": {
+              "type": "string"
+            },
+            "commandId": {
+              "type": "string",
+              "description": "本次操作唯一 ID；重试查询使用同一 ID 和参数，重新执行使用新 ID。"
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            },
+            "script": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "serverId",
+            "commandId",
+            "script"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      },
+      {
+        "name": "deploy_service",
+        "method": "deploy.service",
+        "description": "在当前环境管理服务：systemd、Docker、Windows 服务或 macOS launchd。返回异步 job；服务名仅允许标识符，复杂部署请用 exec。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "serverId": {
+              "type": "string"
+            },
+            "commandId": {
+              "type": "string",
+              "description": "本次操作唯一 ID；重试查询使用同一 ID 和参数，重新执行使用新 ID。"
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            },
+            "manager": {
+              "type": "string",
+              "enum": [
+                "systemd",
+                "docker",
+                "windows",
+                "launchd"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "list",
+                "status",
+                "start",
+                "stop",
+                "restart",
+                "logs"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "serverId",
+            "commandId",
+            "manager",
+            "operation"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      },
+      {
+        "name": "deploy_transfer",
+        "method": "deploy.transfer",
+        "description": "SFTP 上传当前项目文件或将远端文件下载到当前会话产物。远端需绝对路径，单文件最多128MiB。返回异步 job；下载结果包含实际产物链接。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "serverId": {
+              "type": "string"
+            },
+            "commandId": {
+              "type": "string",
+              "description": "本次操作唯一 ID；重试查询使用同一 ID 和参数，重新执行使用新 ID。"
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "upload",
+                "download"
+              ]
+            },
+            "remotePath": {
+              "type": "string"
+            },
+            "localPath": {
+              "type": "string",
+              "description": "上传：项目内相对路径或绝对路径"
+            },
+            "filename": {
+              "type": "string",
+              "description": "下载：不含目录的文件名"
+            }
+          },
+          "required": [
+            "serverId",
+            "commandId",
+            "direction",
+            "remotePath"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      },
+      {
+        "name": "deploy_job",
+        "method": "deploy.job",
+        "description": "读取当前会话任务的状态、输出、退出码。queued/running/cancelling 非终态；succeeded/failed/cancelled/timed_out/interrupted 为终态。中断或取消不代表远端已停止，阅读 detail 核对。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": true
+      },
+      {
+        "name": "deploy_history",
+        "method": "deploy.history",
+        "description": "读取当前会话的最近部署记录。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "readOnly": true
+      },
+      {
+        "name": "deploy_cancel",
+        "method": "deploy.cancel",
+        "description": "取消当前会话的远端任务。尽力终止远端进程；必须再次查询 job 的 detail 确认状态，无法确认远端停止时不得宣称已经停止。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      },
+      {
+        "name": "deploy_cluster",
+        "method": "deploy.cluster",
+        "description": "配置当前环境的集群节点职责（control-plane/worker 等）。必须包含当前环境全部服务器，不可添加未授权服务器；仅保存拓扑，安装/编排使用 exec 并核对实际集群状态。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "members": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "serverId": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "serverId",
+                  "role"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "members"
+          ],
+          "additionalProperties": false
+        },
+        "readOnly": false
+      }
+    ]
+  }
+}

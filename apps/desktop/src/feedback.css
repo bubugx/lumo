@@ -1,0 +1,173 @@
+.feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.feedback-log-card {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.feedback-log-top {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.feedback-log-top > svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.feedback-log-top > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.feedback-log-top .select-trigger {
+  width: auto;
+  min-width: 120px;
+}
+.feedback-form small,
+.feedback-filename {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.feedback-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feedback-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.feedback-log-actions > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 12px;
+}
+.feedback-log-actions input {
+  width: auto;
+}
+.feedback-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.feedback-dates label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  min-width: 0;
+}
+.feedback-description {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.feedback-description textarea {
+  resize: vertical;
+  min-height: 115px;
+  width: 100%;
+  font-weight: 400;
+  line-height: 1.7;
+}
+.feedback-image-list {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.feedback-image,
+.feedback-image-add {
+  width: 76px;
+  height: 76px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  position: relative;
+}
+.feedback-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 9px;
+}
+.feedback-image > button {
+  position: absolute;
+  right: -5px;
+  top: -5px;
+  border-radius: 50%;
+  background: var(--surface);
+  padding: 3px;
+  display: flex;
+  border: 1px solid var(--border);
+}
+.feedback-image-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  border-style: dashed;
+}
+.feedback-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.feedback-footer button,
+.feedback-success > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: 8px;
+}
+.feedback-privacy {
+  font-size: 11px;
+}
+.feedback-success {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 15px;
+  padding: 30px 5px;
+}
+.feedback-success > svg {
+  color: var(--accent);
+}
+.feedback-success code {
+  font-size: 11px;
+  word-break: break-all;
+}
+.feedback-success p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.feedback-log-actions > label {
+  flex-direction: row;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.feedback-log-actions label input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  flex: 0 0 14px;
+}

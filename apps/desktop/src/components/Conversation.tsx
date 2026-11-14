@@ -1,0 +1,830 @@
+import { lazyView } from "./lazy-view";
+import { sessionModeLocked } from "@lumo/protocol";
+import { Button as UiButton } from "@lumo/ui";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowDown,
+  ArrowUp,
+  FileText,
+  Loader2,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
+import { memo, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { call, desktop, errorText, uid } from "../lib/bridge";
+import { builtinCommands, type AgentCommand } from "../lib/commands";
+import { patchSession, setSessionPermission, useHub } from "../lib/store";
+import type { Attachment, Role } from "../lib/types";
+import { useConversationScroll } from "../lib/use-conversation-scroll";
+import { ChangesSummary } from "./ActivityFloat";
+import { Companion } from "./Companion";
+import {
+  ContextPicker,
+  MemberPicker,
+  PermissionPicker,
+  type ContextKind,
+} from "./ComposerControls";
+import { DeploymentPicker } from "./DeploymentPicker";
+import { ExecutionForm } from "./ExecutionBar";
+import { MessageView } from "./Message";
+import { ModelPicker } from "./ModelPicker";
+import { ProjectGitInfo } from "./ProjectGitInfo";
+import { ProjectOpenMenu } from "./ProjectOpenMenu";
+import { ProviderInstancePicker } from "./ProviderAccounts";
+import { QuickStarts } from "./QuickStarts";
+import {
+  RichEditor,
+  type MentionCandidate,
+  type RichEditorHandle,
+} from "./RichEditor";
+import { Menu, Select } from "./Select";
+import { TaskTray } from "./TaskTray";
+import { TeamInteraction } from "./TeamInteraction";
+import { TeamPreparation, TeamProgress } from "./TeamProgress";
+const RoleForm = lazyView(() =>
+  import("./Management").then((m) => ({ default: m.RoleForm })),
+);
+export const Conversation = memo(function Conversation() {
+  const s = useHub(
+    useShallow((state) => ({
+      activeSession: state.activeSession,
+      activeWorkspace: state.activeWorkspace,
+      addWorkspace: state.addWorkspace,
+      agents: state.agents,
+      defaultPermissionMode: state.defaultPermissionMode,
+      detections: state.detections,
+      libraryRoot: state.libraryRoot,
+      newSession: state.newSession,
+      notify: state.notify,
+      page: state.page,
+      plugins: state.plugins,
+      profiles: state.profiles,
+      reportedCommands: state.reportedCommands,
+      resources: state.resources,
+      roles: state.roles,
+      scan: state.scan,
+      stop: state.stop,
+      update: state.update,
+      workspaces: state.workspaces,
+    })),
+  );
+  const session = useHub((state) =>
+    state.sessions.find((t) => t.id === state.activeSession),
+  );
+  const busy = !!session && ["thinking", "approval"].includes(session.status);
+  const canSteer =
+    session?.mode === "team" && session.teamRun?.status === "active";
+  const [text, setText] = useState(""),
+    [editing, setEditing] = useState<Role | null>(null);
+  const [mentionIds, setMentionIds] = useState<string[]>([]);
+  const [commands, setCommands] = useState<AgentCommand[]>([]);
+  const [executionForm, setExecutionForm] = useState<"goal" | "loop" | null>(
+    null,
+  );
+  const [contextKind, setContextKind] = useState<ContextKind | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [importing, setImporting] = useState(false);
+  const editorRef = useRef<RichEditorHandle>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const importQueue = useRef(Promise.resolve());
+  const draftRef = useRef({ text, attachments });
+  draftRef.current = { text, attachments };
+  useEffect(() => {
+    setEditing(null);
+    setExecutionForm(null);
+    setContextKind(null);
+  }, [s.page, session?.id]);
+  const addAttachments = (inputs: (File | string)[]) => {
+    importQueue.current = importQueue.current.then(async () => {
+      setImporting(true);
+      try {
+        const loaded: Attachment[] = [];
+        for (const input of inputs) {
+          if (typeof input === "string") {
+            loaded.push(
+              await call<Attachment>("import_attachment_path", {
+                path: input,
+                sessionId: session?.id,
+              }),
+            );
+          } else {
+            if (input.size > 20 * 1024 * 1024)
+              throw new Error("单个附件不能超过 20 MB");
+            const data = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () =>
+                resolve(String(reader.result).split(",")[1]);
+              reader.onerror = () => reject(new Error("无法读取文件"));
+              reader.readAsDataURL(input);
+            });
+            loaded.push(
+              await call<Attachment>("import_attachment", {
+                name: input.name,
+                data,
+                sessionId: session?.id,
+              }),
+            );
+          }
+        }
+        setAttachments((prev) => {
+          const merged = [...prev, ...loaded];
+          if (
+            merged.length > 12 ||
+            merged.reduce((n, a) => n + a.size, 0) > 50 * 1024 * 1024
+          ) {
+            s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
+            return prev;
+          }
+          return merged;
+        });
+      } catch (e) {
+        s.notify(errorText(e));
+      } finally {
+        setImporting(false);
+      }
+    });
+  };
+  const attachmentsHandler = useRef(addAttachments);
+  attachmentsHandler.current = addAttachments;
+  useEffect(() => {
+    const select = (event: Event) => {
+      const data = (event as CustomEvent<import("./Browser").BrowserReference>)
+        .detail;
+      const content = `网页节点引用${data.annotation ? `\n标注：${data.annotation}` : ""}\n页面：${data.title}\nURL：${data.url}\n选择器：${data.selector}\n\n文本：\n${data.text}\n\nHTML：\n${data.html}`;
+      attachmentsHandler.current([
+        new File([content], `网页节点-${data.tag}.txt`, { type: "text/plain" }),
+      ]);
+      editorRef.current?.focus();
+    };
+    window.addEventListener("lumo:browser-reference", select);
+    return () => window.removeEventListener("lumo:browser-reference", select);
+  }, []);
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false,
+      unlisten: (() => void) | undefined;
+    void getCurrentWindow()
+      .onDragDropEvent((e) => {
+        if (e.payload.type !== "drop") return;
+        const r = composerRef.current?.getBoundingClientRect();
+        const p = e.payload.position;
+        const d = window.devicePixelRatio;
+        if (
+          r &&
+          p.x / d >= r.left &&
+          p.x / d <= r.right &&
+          p.y / d >= r.top &&
+          p.y / d <= r.bottom
+        )
+          attachmentsHandler.current(e.payload.paths);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+  const pickFiles = async () => {
+    try {
+      const paths = await open({
+        title: "添加文件或图片",
+        multiple: true,
+        directory: false,
+      });
+      if (paths) addAttachments(Array.isArray(paths) ? paths : [paths]);
+    } catch (e) {
+      s.notify(errorText(e));
+    }
+  };
+  const pickFilesRef = useRef(pickFiles);
+  pickFilesRef.current = pickFiles;
+  useEffect(() => {
+    const add = () => void pickFilesRef.current();
+    window.addEventListener("lumo:add-source", add);
+    return () => window.removeEventListener("lumo:add-source", add);
+  }, []);
+  const { scroll, atBottom, bottom } = useConversationScroll(
+    session?.id,
+    session?.messages,
+  );
+  const installed = s.agents.filter((a) =>
+    s.detections.some((d) => d.id === a.id && d.installed),
+  );
+  const agent =
+    installed.find((a) => a.id === session?.agentId) || installed[0];
+  const project = s.workspaces.find(
+    (w) => w.id === (session?.workspaceId || s.activeWorkspace),
+  );
+  useEffect(() => {
+    let disposed = false;
+    const base = builtinCommands(agent?.protocol);
+    setCommands(base);
+    if (desktop && project)
+      void call<AgentCommand[]>("agent_commands", {
+        cwd: project.path,
+        protocol: agent?.protocol || "",
+      })
+        .then((items) => {
+          if (!disposed)
+            setCommands([
+              ...base,
+              ...items.filter(
+                (item) => !base.some((b) => b.name === item.name),
+              ),
+            ]);
+        })
+        .catch((e) => s.notify(errorText(e)));
+    return () => {
+      disposed = true;
+    };
+  }, [agent?.id, project?.id]);
+  const findFiles = async (query: string): Promise<MentionCandidate[]> => {
+    const requirements = s.plugins.find(
+      (p) =>
+        p.id === "lumo.requirements" &&
+        p.enabled &&
+        p.manifest.permissions.includes("requirements.read"),
+    );
+    const [files, docs] = await Promise.all([
+      project && desktop
+        ? call<MentionCandidate[]>("search_project_files", {
+            cwd: project.path,
+            query,
+          }).catch(() => [])
+        : Promise.resolve([]),
+      requirements && desktop
+        ? call<{ items: { id: string; number: string; title: string }[] }>(
+            "plugin_requirements",
+            {
+              pluginId: requirements.id,
+              action: "list",
+              args: { query, limit: 20 },
+              sessionId: session?.id || "",
+            },
+          )
+            .then((r) =>
+              r.items.map((d) => ({
+                id: "requirement:" + d.id,
+                name: d.number + " " + d.title,
+                kind: "requirement",
+                description: "按需引用需求正文、讨论与执行活动",
+              })),
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    return [...docs, ...(files || [])];
+  };
+  useEffect(() => {
+    const compose = (e: Event) => {
+      const draft = (
+        e as CustomEvent<string | import("../lib/plugin-composer").PluginDraft>
+      ).detail;
+      if (typeof draft === "string") {
+        setText(draft);
+        return;
+      }
+      if (!draft || draft.sessionId !== useHub.getState().activeSession) return;
+      setText((previous) =>
+        draft.mode === "append" && previous.trim()
+          ? `${previous}\n\n${draft.text}`
+          : draft.text,
+      );
+      setAttachments((previous) => [...previous, ...draft.attachments]);
+      if (draft.mentionIds?.length)
+        setMentionIds((previous) => [
+          ...new Set([...previous, ...draft.mentionIds!]),
+        ]);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    };
+    const edit = (e: Event) => {
+      const { sessionId, messageId } = (
+        e as CustomEvent<{ sessionId: string; messageId: string }>
+      ).detail;
+      const hub = useHub.getState();
+      const target = hub.sessions.find((t) => t.id === sessionId);
+      if (
+        !target ||
+        target.archivedAt ||
+        ["thinking", "approval"].includes(target.status) ||
+        target.teamRun?.status === "active" ||
+        target.execution?.status === "active"
+      )
+        return;
+      const message = target.messages.find(
+        (m) => m.id === messageId && m.role === "user",
+      );
+      if (!message) return;
+      if (
+        (draftRef.current.text.trim() || draftRef.current.attachments.length) &&
+        !window.confirm("用这条消息替换当前草稿？")
+      )
+        return;
+      hub.update({ activeSession: sessionId });
+      setText(
+        message.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("\n"),
+      );
+      setAttachments(message.attachments || []);
+      setMentionIds(message.mentionIds || []);
+      editorRef.current?.focus();
+    };
+    window.addEventListener("lumo:edit-message", edit);
+    window.addEventListener("lumo:compose", compose);
+    return () => {
+      window.removeEventListener("lumo:compose", compose);
+      window.removeEventListener("lumo:edit-message", edit);
+    };
+  }, []);
+  const patch = (data: Partial<NonNullable<typeof session>>) => {
+    if (
+      busy &&
+      Object.keys(data).some(
+        (key) =>
+          ![
+            "agentId",
+            "providerInstanceId",
+            "profileId",
+            "nativeModel",
+            "reasoningEffort",
+            "nativeIds",
+          ].includes(key),
+      )
+    )
+      return;
+    let t = session;
+    if (!t) {
+      const projectId = s.activeWorkspace;
+      t = s.newSession(data.mode || "single") || undefined;
+      if (t) {
+        patchSession(t.id, (x) => ({ ...x, workspaceId: projectId }));
+        s.update({ activeWorkspace: projectId });
+        t = useHub.getState().sessions.find((x) => x.id === t!.id);
+      }
+    }
+    if (t) patchSession(t.id, (x) => ({ ...x, ...data }));
+  };
+  const submit = async (override?: string) => {
+    const input = override ?? text;
+    if ((!input.trim() && !attachments.length) || importing) return;
+    const command = input.trim().split(/\s/)[0];
+    if (/^\/(goal|loop)$/.test(input.trim())) {
+      setExecutionForm(command === "/goal" ? "goal" : "loop");
+      return;
+    }
+    if (command === "/new") {
+      setText("");
+      setMentionIds([]);
+      s.newSession(session?.mode);
+      return;
+    }
+    if (command === "/status") {
+      s.notify(
+        `${agent?.name || "未选择 Agent"} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : "原生模型"} · ${session?.status || "idle"}`,
+      );
+      setText("");
+      return;
+    }
+    if (!agent) {
+      s.notify("未检测到可用 Agent，请到设置中配置 CLI");
+      return;
+    }
+    if (!session) {
+      const projectId = s.activeWorkspace;
+      const t = s.newSession();
+      if (t) {
+        patchSession(t.id, (x) => ({
+          ...x,
+          agentId: agent.id,
+          workspaceId: projectId,
+        }));
+        s.update({ activeWorkspace: projectId });
+      }
+    }
+    if (session && session.agentId !== agent.id)
+      patchSession(session.id, (t) => ({
+        ...t,
+        agentId: agent.id,
+        profileId: "",
+      }));
+    let loaded = attachments;
+    const fileIds = mentionIds.filter((id) => id.startsWith("file:"));
+    if (fileIds.length) {
+      setImporting(true);
+      try {
+        loaded = [
+          ...attachments,
+          ...(await Promise.all(
+            fileIds.map((id) =>
+              call<Attachment>("import_attachment_path", {
+                path: id.slice(5),
+                sessionId: session?.id,
+              }),
+            ),
+          )),
+        ];
+      } catch (e) {
+        s.notify(errorText(e));
+        return;
+      } finally {
+        setImporting(false);
+      }
+    }
+    const value = input;
+    setText("");
+    setAttachments([]);
+    setMentionIds([]);
+    void useHub.getState().send(value, loaded, {
+      mentionIds: mentionIds.filter((id) => !id.startsWith("file:")),
+      commands,
+    });
+  };
+  return (
+    <section
+      className={`conversation ${!session?.messages.length ? "is-empty" : ""}`}
+    >
+      <div className="conversation-scroll" ref={scroll}>
+        {session?.messages.length ? (
+          <div className="messages">
+            {session.messages.map((m) => (
+              <MessageView key={m.id} message={m} sessionId={session?.id} />
+            ))}
+            <TeamPreparation session={session} />
+          </div>
+        ) : (
+          <div className="welcome">
+            <div className="welcome-mascot">
+              <Companion interactive />
+            </div>
+            <h1>
+              {session?.mode === "team" ? "和团队一起想一想" : "想做些什么？"}
+            </h1>
+            <QuickStarts
+              onChoose={(prompt) => {
+                setText((draft) =>
+                  draft.trim() ? `${draft}\n\n${prompt}` : prompt,
+                );
+                requestAnimationFrame(() => editorRef.current?.focus());
+              }}
+            />
+          </div>
+        )}
+      </div>
+      <div className="composer-area">
+        {!atBottom && (
+          <UiButton
+            className={`conversation-bottom ${busy ? "working" : ""}`}
+            title="滚动到最新消息"
+            aria-label="滚动到最新消息"
+            onClick={bottom}
+          >
+            {busy && (
+              <span className="scroll-working" aria-label="正在执行">
+                <i />
+                <i />
+                <i />
+              </span>
+            )}
+            <ArrowDown size={17} className="scroll-arrow" />
+          </UiButton>
+        )}
+        <div className="composer-wrap" ref={composerRef}>
+          <ChangesSummary sessionId={session?.id} />
+          <TaskTray session={session} />
+          <TeamProgress session={session} />
+          <TeamInteraction session={session} />
+          <div className="context-bar">
+            <Select
+              className="conversation-mode"
+              label="会话模式"
+              value={session?.mode || "single"}
+              disabled={busy || sessionModeLocked(session)}
+              options={[
+                { value: "single", label: "Agent" },
+                { value: "team", label: "群聊协作" },
+              ]}
+              onValueChange={(v) => patch({ mode: v as "single" | "team" })}
+            />
+
+            {project ? (
+              <ProjectOpenMenu
+                project={project}
+                onChange={() =>
+                  void s.addWorkspace(
+                    project.filePath ? "file" : "directory",
+                    true,
+                  )
+                }
+                disabled={busy}
+              />
+            ) : (
+              <UiButton
+                className="project-button"
+                disabled={busy}
+                onClick={() => void s.addWorkspace("file", true)}
+              >
+                选择文件
+              </UiButton>
+            )}
+            <ProjectGitInfo cwd={project?.path} />
+            {project && (
+              <UiButton
+                className="icon-button"
+                disabled={busy}
+                title="移除项目关联"
+                onClick={() => {
+                  patch({
+                    workspaceId: "",
+                    directory: undefined,
+                    nativeIds: {},
+                  });
+                  s.update({ activeWorkspace: "" });
+                  void s.scan();
+                }}
+              >
+                <X size={13} />
+              </UiButton>
+            )}
+          </div>
+          <div className="composer">
+            {!!session?.contextIds?.length && (
+              <div className="composer-contexts">
+                {session.contextIds.map((id) => {
+                  const r = s.resources.find((r) => r.id === id);
+                  return (
+                    <span className="context-chip" key={id} title={r?.path}>
+                      {r?.name || "资源已移除"}
+                      <UiButton
+                        title={`移除引用 ${r?.name || id}`}
+                        onClick={() =>
+                          patch({
+                            contextIds: session.contextIds!.filter(
+                              (x) => x !== id,
+                            ),
+                            nativeIds: {},
+                          })
+                        }
+                      >
+                        <X size={12} />
+                      </UiButton>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            {(attachments.length > 0 || importing) && (
+              <div className="composer-attachments">
+                {attachments.map((a) => (
+                  <div
+                    key={a.id}
+                    className={`attachment-card ${a.preview ? "attachment-image" : ""}`}
+                    title={a.name}
+                  >
+                    {a.preview ? (
+                      <img src={a.preview} alt={a.name} />
+                    ) : (
+                      <FileText size={23} />
+                    )}
+                    {!a.preview && (
+                      <span>
+                        {a.name}
+                        <small>
+                          {a.mime.startsWith("image/")
+                            ? "图片"
+                            : `${Math.ceil(a.size / 1024)} KB`}
+                        </small>
+                      </span>
+                    )}
+                    <UiButton
+                      className="icon-button"
+                      aria-label={`移除附件 ${a.name}`}
+                      title={`移除附件 ${a.name}`}
+                      onClick={() =>
+                        setAttachments((prev) =>
+                          prev.filter((x) => x.id !== a.id),
+                        )
+                      }
+                    >
+                      <X size={12} />
+                    </UiButton>
+                  </div>
+                ))}
+                {importing && (
+                  <span className="attachment-loading">
+                    <Loader2 className="spin" size={15} />
+                    正在添加…
+                  </span>
+                )}
+              </div>
+            )}
+            <RichEditor
+              key={session?.id || "new"}
+              ref={editorRef}
+              value={text}
+              onChange={(v, ids) => {
+                setText(v);
+                setMentionIds(ids);
+              }}
+              resources={s.resources
+                .filter(
+                  (r) =>
+                    (r.kind === "skill" || r.kind === "rule") &&
+                    ((project && r.path.startsWith(project.path + "/")) ||
+                      (s.libraryRoot &&
+                        r.path.startsWith(s.libraryRoot + "/"))),
+                )
+                .map((r) => ({
+                  id: "resource:" + r.id,
+                  name: r.name,
+                  kind: r.kind,
+                  description: r.kind === "skill" ? "引用技能" : "引用任务规则",
+                }))}
+              findFiles={findFiles}
+              onAdd={(kind) =>
+                kind === "file" ? void pickFiles() : setContextKind(kind)
+              }
+              commands={[
+                ...commands,
+                ...(s.reportedCommands[agent?.id || ""] || []).filter(
+                  (c) => !commands.some((x) => x.name === c.name),
+                ),
+              ]}
+              members={
+                session?.mode === "team"
+                  ? s.roles.filter((r) => session.roleIds.includes(r.id))
+                  : []
+              }
+              onSubmit={submit}
+              onFiles={addAttachments}
+              placeholder={
+                session?.mode === "team"
+                  ? canSteer
+                    ? "补充要求，团队会自动调整下一步…"
+                    : "和团队聊聊你的想法…"
+                  : "随心输入，开始一个任务…"
+              }
+            />
+            <div className="composer-bottom">
+              <div className="composer-add">
+                <Menu
+                  label="添加内容"
+                  trigger={<Plus size={19} />}
+                  items={[
+                    {
+                      label: "添加文件或图片",
+                      onSelect: () => void pickFiles(),
+                    },
+                    {
+                      label: "添加 Skill",
+                      onSelect: () => setContextKind("skill"),
+                    },
+                    {
+                      label: "添加文件引导",
+                      onSelect: () => setContextKind("rule"),
+                    },
+                    {
+                      label: "添加知识库",
+                      onSelect: () => setContextKind("knowledge"),
+                    },
+                  ]}
+                />
+                {contextKind && (
+                  <ContextPicker
+                    kind={contextKind}
+                    selected={session?.contextIds || []}
+                    onChange={(contextIds) =>
+                      patch({ contextIds, nativeIds: {} })
+                    }
+                    onClose={() => setContextKind(null)}
+                  />
+                )}
+              </div>
+              {session && (
+                <DeploymentPicker
+                  sessionId={session.id}
+                  disabled={session.status === "thinking"}
+                />
+              )}
+              <PermissionPicker
+                value={
+                  session?.permissionMode || s.defaultPermissionMode || "auto"
+                }
+                onChange={(permissionMode) => {
+                  void setSessionPermission(
+                    session?.id || "",
+                    permissionMode,
+                  ).catch((e) => s.notify(errorText(e)));
+                }}
+              />
+              <span className="composer-spacer" />
+              {session?.mode === "team" ? (
+                <MemberPicker
+                  session={session}
+                  patch={patch}
+                  disabled={busy}
+                  onEdit={(r) =>
+                    setEditing(
+                      r || {
+                        id: uid(),
+                        name: "",
+                        agentId: agent?.id || "",
+                        profileId: "",
+                        identity: "",
+                        color: "#7b7b7b",
+                      },
+                    )
+                  }
+                />
+              ) : (
+                <Select
+                  label="选择 Agent"
+                  value={agent?.id || ""}
+                  options={installed.map((a) => ({
+                    value: a.id,
+                    label: a.name,
+                  }))}
+                  placeholder="无可用 Agent"
+                  onValueChange={(v) =>
+                    patch({
+                      agentId: v,
+                      providerInstanceId: undefined,
+                      profileId: "",
+                      nativeModel: undefined,
+                      reasoningEffort: undefined,
+                      nativeIds: {},
+                    })
+                  }
+                />
+              )}
+              {session?.mode !== "team" && (
+                <ProviderInstancePicker
+                  agent={agent}
+                  value={session?.providerInstanceId}
+                  disabled={false}
+                  onChange={(providerInstanceId) =>
+                    patch({
+                      providerInstanceId,
+                      nativeModel: undefined,
+                      reasoningEffort: undefined,
+                    })
+                  }
+                />
+              )}
+              {session?.mode !== "team" && (
+                <ModelPicker
+                  agent={
+                    agent
+                      ? { ...agent, instanceId: session?.providerInstanceId }
+                      : undefined
+                  }
+                  session={session}
+                  disabled={false}
+                  patch={patch}
+                />
+              )}
+              <UiButton
+                className="send-button"
+                title={busy ? "停止任务" : "发送任务"}
+                aria-label={busy ? "停止任务" : "发送任务"}
+                disabled={
+                  !busy && ((!text.trim() && !attachments.length) || importing)
+                }
+                onClick={() => (busy ? void s.stop() : void submit())}
+              >
+                {busy ? (
+                  <Square size={15} fill="currentColor" />
+                ) : (
+                  <ArrowUp size={19} />
+                )}
+              </UiButton>
+            </div>
+          </div>
+        </div>
+        {!desktop && (
+          <span className="preview-note">
+            浏览器预览 · 本机功能请在桌面应用中使用
+          </span>
+        )}
+      </div>
+      {executionForm && (
+        <ExecutionForm
+          kind={executionForm}
+          onClose={() => setExecutionForm(null)}
+          onStart={(command) => {
+            setExecutionForm(null);
+            void submit(command);
+          }}
+        />
+      )}
+      {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
+    </section>
+  );
+});

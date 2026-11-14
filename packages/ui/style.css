@@ -1,0 +1,62 @@
+/* Semantic variables are inherited from the application or the plugin theme. */
+:where(body){--ui-radius:8px;--ui-focus:var(--accent,#596b80);-webkit-user-select:none;user-select:none}
+:where(button,[role=button],[role=tab],label,nav,header,footer){-webkit-user-select:none;user-select:none}
+:where(input,textarea,[contenteditable=true],[data-selectable=true],.md-preview,.markdown,.cm-content){-webkit-user-select:text;user-select:text}
+:where(button,input,textarea,select){font:inherit;box-sizing:border-box;color:var(--text,#34383e);-webkit-tap-highlight-color:transparent}
+:where(button){border:0;background:none;border-radius:var(--ui-radius);cursor:pointer}
+:where(button svg){flex-shrink:0;pointer-events:none}
+:where(input,textarea,select){border:1px solid var(--input-border,var(--border,#dce0e5));border-radius:var(--ui-radius);background:var(--surface,#fff);padding:10px 12px;outline:none;caret-color:var(--text,#34383e)}
+:where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]),textarea){appearance:none;-webkit-appearance:none}
+:where(input,textarea,select):focus{box-shadow:none}
+:where(button,[role=button]):focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+:where(button):disabled{opacity:.45;cursor:default}
+.lumo-button.primary{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:var(--accent,#4d5968);color:var(--on-accent,#fff);border:0;border-radius:var(--ui-radius);padding:9px 14px}
+.lumo-button.secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:var(--soft,#f5f6f7);color:var(--text,#34383e);border:1px solid var(--border,#dce0e5);border-radius:var(--ui-radius);padding:9px 14px}
+.lumo-messages{position:fixed;top:24px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:10px;z-index:2147483647;width:min(560px,calc(100vw - 32px));pointer-events:none}
+.lumo-message{display:flex;align-items:center;gap:10px;max-width:100%;padding:11px 12px 11px 16px;border:1px solid var(--border,#dce0e5);border-radius:10px;background:var(--surface,#fff);color:var(--text,#34383e);box-shadow:0 6px 24px #00000018;font:13px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:auto;overflow-wrap:anywhere}
+.lumo-message>span:nth-child(2){min-width:0;white-space:pre-wrap;user-select:text}
+.lumo-message-symbol{flex-shrink:0;display:grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--soft,#f5f6f7);color:var(--accent,#596b80);font-weight:700}
+.lumo-message-error .lumo-message-symbol{background:#bd544c18;color:#bd544c}.lumo-message-success .lumo-message-symbol{background:#39856618;color:#398566}.lumo-message-warning .lumo-message-symbol{color:#a66a16}
+.lumo-message .lumo-message-close{display:grid;place-items:center;flex-shrink:0;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted,#757b84);font-size:19px;cursor:pointer}
+.lumo-message-close:hover{background:var(--soft,#f5f6f7)}
+.lumo-confirm{width:min(420px,calc(100vw - 32px));padding:24px;border:1px solid var(--border,#dce0e5);border-radius:14px;background:var(--surface,#fff);color:var(--text,#34383e);box-shadow:0 20px 80px #0003}
+.lumo-confirm::backdrop{background:#0005}.lumo-confirm h2{font-size:17px;margin:0 0 12px}.lumo-confirm p{font-size:13px;line-height:1.7;color:var(--muted,#757b84)}.lumo-confirm footer{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.lumo-confirm .danger{background:#b44942}
+.lumo-select-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px;border:1px solid var(--border,#ddd);border-radius:var(--ui-radius);background:var(--surface,#fff);padding:8px 12px;color:var(--text,#34383e)}
+.lumo-select-trigger > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.lumo-select-trigger > .lumo-select-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;line-height:0}
+.lumo-select-icon > svg{display:block}
+
+.lumo-select-menu{z-index:10000;min-width:var(--radix-select-trigger-width);max-width:calc(100vw - 24px);box-sizing:border-box;padding:5px;border:1px solid var(--border,#ddd);border-radius:var(--ui-radius);background:var(--surface,#fff);color:var(--text,#34383e);box-shadow:0 6px 24px #0002;max-height:var(--radix-select-content-available-height);overflow:auto}
+.lumo-select-option{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:7px 10px;border-radius:5px;cursor:pointer;outline:none;user-select:none}
+.lumo-select-option[data-highlighted]{background:var(--soft,#f5f6f7)}.lumo-select-option[data-disabled]{opacity:.4;pointer-events:none}
+
+/* Explicit checkbox styling avoids platform-dependent blue native controls. */
+input.lumo-checkbox{appearance:none;-webkit-appearance:none;display:inline-block;vertical-align:middle;flex-shrink:0;box-sizing:border-box;width:16px;height:16px;min-height:0;margin:0;padding:0;border:1px solid var(--input-border,var(--border,#b8bdc5));border-radius:4px;background-color:var(--surface,#fff);cursor:pointer}
+input.lumo-checkbox:checked{border-color:var(--accent,#596b80);background-color:var(--accent,#596b80);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8 3 3 6-6' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-size:100% 100%}
+input.lumo-checkbox:disabled{opacity:.45;cursor:default}
+
+/* Lumo Empty: quiet, first-party illustration with optional next action. */
+.lumo-empty{--empty-title:var(--text,#34383e);--empty-description:var(--muted,#747b85);--empty-art-surface:color-mix(in srgb,var(--accent,#8e9bc0) 7%,transparent);box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;width:100%;min-width:0;min-height:280px;padding:32px 20px;text-align:center;color:var(--empty-title);font-family:inherit}
+.lumo-empty-art{position:relative;display:grid;place-items:center;isolation:isolate;width:180px;height:160px;flex-shrink:0;margin-bottom:6px;pointer-events:none;user-select:none}
+.lumo-empty-art::before{content:"";position:absolute;z-index:-1;inset:20px 0 0;border-radius:50%;background:radial-gradient(ellipse at center,var(--empty-art-surface),transparent 72%)}
+.lumo-empty-art img{display:block;width:160px;height:160px;max-width:100%;object-fit:contain;filter:drop-shadow(0 6px 8px #27334b0b)}
+.lumo-empty-title{max-width:480px;font-size:14px;line-height:1.6;font-weight:550;overflow-wrap:anywhere}
+.lumo-empty-description{max-width:360px;font-size:12px;line-height:1.7;color:var(--empty-description);overflow-wrap:anywhere}
+.lumo-empty-actions{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;max-width:100%;margin-top:9px}
+.lumo-empty--compact{min-height:150px;padding:20px 12px;gap:6px}
+.lumo-empty--compact .lumo-empty-art{width:94px;height:80px;margin-bottom:3px}
+.lumo-empty--compact .lumo-empty-art img{width:80px;height:80px}
+.lumo-empty--compact .lumo-empty-title{font-size:12px}
+.lumo-empty--compact .lumo-empty-description{font-size:11px;max-width:280px}
+@media(max-width:480px){.lumo-empty{min-height:240px;padding:24px 16px}.lumo-empty--compact{min-height:150px;padding:16px 10px}}
+
+input.lumo-slider{appearance:none;-webkit-appearance:none;display:block;width:100%;height:5px;min-height:0;padding:0;border:0;border-radius:99px;background:var(--border,#dce0e5);cursor:pointer;accent-color:var(--accent,#596b80)}
+input.lumo-slider::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:14px;height:14px;border:2px solid var(--surface,#fff);border-radius:50%;background:var(--accent,#596b80);box-shadow:0 1px 4px #0002}
+input.lumo-slider::-moz-range-thumb{width:11px;height:11px;border:2px solid var(--surface,#fff);border-radius:50%;background:var(--accent,#596b80);box-shadow:0 1px 4px #0002}
+input.lumo-slider:disabled{opacity:.45;cursor:default}
+
+.lumo-confirm .lumo-button.secondary {color:var(--text,#34383e);background:var(--soft,#f5f6f7);border:1px solid var(--border,#dce0e5);}
+.lumo-confirm .lumo-button:focus-visible {outline:2px solid var(--ui-focus,#596b80);outline-offset:2px;}
+/* Form controls keep their resting border and surface for pointer and keyboard focus.
+   Composite selectors are buttons; exclude their browser/button focus ring too. */
+:is(input,textarea,select,[contenteditable=true],[role=combobox],[role=checkbox],[role=radio],[role=switch],[role=slider],.lumo-select-trigger,.lumo-field-trigger):is(:focus,:focus-visible){outline:none !important;box-shadow:none !important}

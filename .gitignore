@@ -1,0 +1,60 @@
+# Dependencies and reproducible build output (keep pnpm-lock.yaml / Cargo.lock).
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+.cargo-ok
+/apps/desktop/src-tauri/gen/schemas/
+/apps/mobile/android/
+/apps/mobile/ios/
+
+# Generated plugin distributions. Source panels live in src/panel.html where needed.
+/plugins/*/index.js
+/plugins/*/panel.html
+/plugins/agentplay/VIEWER_LICENSES.txt
+*.tgz
+/apps/web/public/downloads/
+
+# Local environments, credentials and application state.
+# Includes deploy/.env.local; keep deploy/.env.local.example as a template.
+.env*
+!.env.example
+!.env.*.example
+/deploy/*.env
+/deploy/private/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+.data/
+/.lumo/
+
+# Toolchains, QA artifacts, transfer indexes and caches.
+work/
+/.tools/
+/TRANSFER-MANIFEST.json
+.expo/
+.cache/
+.vite/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.editor-test-*/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+*.log
+*.log.*
+*.tmp
+*.temp
+*.bak
+
+# OS and editor scratch files.
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+*.blend1

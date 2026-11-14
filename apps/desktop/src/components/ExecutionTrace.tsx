@@ -1,0 +1,196 @@
+import { Button as UiButton } from "@lumo/ui";
+import { memo, useState } from "react";
+import {
+  BookOpen,
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Images,
+  ListChecks,
+  Loader2,
+  Minimize2,
+  PencilLine,
+  Search,
+  Sparkles,
+  Terminal,
+  Zap,
+} from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Message, ToolBlock } from "../lib/types";
+import {ToolImage,toolImagePath} from "./ToolImage";
+import {
+  activityDetails,
+  activityFailed,
+  activityLabel,
+  activityRunning,
+  isToolActivity,
+} from "../lib/activity";
+
+export const ExecutionTrace = memo(function ExecutionTrace({
+  blocks,
+  message,
+  active = true,
+  sessionId,
+}: {
+  blocks: ToolBlock[];
+  message: Message;
+  active?: boolean;
+  sessionId: string;
+}) {
+  const working = active && ["thinking", "approval"].includes(message.status || "");
+  const [open, setOpen] = useState(false);
+  const visible = blocks.filter(
+    (b) =>
+      b.type === "text" ||
+      activityLabel(b).kind !== "thought" ||
+      activityDetails(b).length > 0,
+  );
+  const calls = visible.filter(isToolActivity).length;
+  const duration = Math.max(
+    1,
+    Math.round(((message.finishedAt || Date.now()) - message.time) / 1000),
+  );
+  const failed = message.status === "error" || visible.some(activityFailed);
+  const current = visible.filter((b) => b.type !== "text").at(-1);
+  const currentLabel = current ? activityLabel(current) : undefined;
+  const label = working
+    ? message.status === "approval"
+      ? "等待你的确认"
+      : "正在工作"
+    : message.status === "cancelled"
+      ? "已停止"
+      : failed
+        ? "执行记录"
+        : "已完成";
+  if (!visible.length) return null;
+  return (
+    <div className={`execution-summary ${working ? "working" : ""}`}>
+      <UiButton
+        type="button"
+        className="process-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {working ? (
+          <Loader2 size={13} className="spin" />
+        ) : failed ? (
+          <CircleAlert size={13} />
+        ) : (
+          <Check size={13} />
+        )}
+        <span>
+          {label}
+          {calls > 0 && ` · ${calls} 项操作`}
+          {!working && message.finishedAt && ` · ${duration} 秒`}
+        </span>
+        <ChevronRight size={12} className={open ? "rotated" : ""} />
+      </UiButton>
+      {working && !open && currentLabel && (
+        <span className="execution-current">
+          {currentLabel.kind === "log"
+            ? message.agentReadyAt
+              ? "等待模型响应…"
+              : "正在连接 Agent…"
+            : [currentLabel.label, currentLabel.detail]
+                .filter(Boolean)
+                .join(" ")}
+        </span>
+      )}
+      {open && (
+        <div className="execution-details" aria-label="执行过程">
+          {visible.map((b) =>
+            b.type === "text" ? (
+              <div className="markdown process-comment" key={b.id}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {b.text}
+                </ReactMarkdown>
+              </div>
+            ) : (
+              <ExecutionItem
+                key={b.id}
+                block={b}
+                sessionId={sessionId}
+                running={working && activityRunning(b)}
+              />
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  );
+},(before,after)=>before.active===after.active&&before.sessionId===after.sessionId&&before.message.status===after.message.status&&before.message.agentReadyAt===after.message.agentReadyAt&&before.message.time===after.message.time&&before.message.finishedAt===after.message.finishedAt&&before.blocks.length===after.blocks.length&&before.blocks.every((b,i)=>b===after.blocks[i]));
+
+function ExecutionItem({
+  block,
+  running,
+  sessionId,
+}: {
+  block: ToolBlock;
+  running: boolean;
+  sessionId: string;
+}) {
+  const [open,setOpen]=useState(false);
+  const imagePath = toolImagePath(block);
+  const { label, detail, kind } = activityLabel(block);
+  const sections = activityDetails(block),
+    failed = activityFailed(block);
+  if (imagePath) return <div className="execution-item image"><div className="execution-line"><Images size={14}/><span>已查看 1 张图像</span></div><ToolImage path={imagePath} sessionId={sessionId}/></div>;
+  const Icon = {
+    thought: Sparkles,
+    log: Terminal,
+    compact: Minimize2,
+    command: Terminal,
+    read: BookOpen,
+    search: Search,
+    edit: PencilLine,
+    tool: Zap,
+    plan: ListChecks,
+  }[kind];
+  const summary = (
+    <>
+      {running ? (
+        <Loader2 size={14} className="spin" />
+      ) : failed ? (
+        <CircleAlert size={14} />
+      ) : (
+        <Icon size={14} />
+      )}
+      <span className="execution-item-label">{label}</span>
+      {detail && <span className="execution-item-detail">{detail}</span>}
+      {failed && <span className="execution-item-state">失败</span>}
+      {!!sections.length && (
+        <ChevronRight size={11} className="execution-chevron" />
+      )}
+    </>
+  );
+  if (!sections.length)
+    return (
+      <div className={`execution-item ${kind} ${failed ? "failed" : ""}`}>
+        <div className="execution-line">{summary}</div>
+      </div>
+    );
+  return (
+    <details onToggle={e=>setOpen(e.currentTarget.open)} className={`execution-item ${kind} ${failed ? "failed" : ""}`}>
+      <summary title={[label, detail].filter(Boolean).join(" ")}>
+        {summary}
+      </summary>
+      {open&&<div className="execution-output">
+        {sections.map((s, i) => (
+          <section key={i}>
+            <div className="execution-output-label">{s.label}</div>
+            {kind === "thought" ? (
+              <div className="markdown">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {s.text}
+                </ReactMarkdown>
+              </div>
+            ) : (
+              <pre>{s.text}</pre>
+            )}
+          </section>
+        ))}
+      </div>}
+    </details>
+  );
+}

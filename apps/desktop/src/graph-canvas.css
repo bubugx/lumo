@@ -1,0 +1,54 @@
+.graph-canvas-shell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 320px;
+  min-width: 0;
+  overflow: hidden;
+  background: radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.graph-canvas-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  outline-offset: -3px;
+}
+.graph-canvas-viewport:active {
+  cursor: grabbing;
+}
+.graph-canvas-content {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.graph-canvas-controls {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 2px 10px #0000000a;
+}
+.graph-canvas-controls span {
+  font-size: 11px;
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.memory-graph > .graph-canvas-shell {
+  height: 500px;
+}
+.memory-graph {
+  overflow: hidden;
+}

@@ -1,0 +1,295 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  TextInput,
+  Pressable,
+  Modal,
+  ActivityIndicator,
+  ScrollView,
+} from "react-native";
+import * as Crypto from "expo-crypto";
+import { connection, type MobileSession } from "./connection";
+import { Glass, Action } from "./MobileControls";
+import { colors, warn } from "./mobile-theme";
+import { styles } from "./mobile-styles";
+import Ionicons from "./MobileIcon";
+type Item = NonNullable<MobileSession["queuedMessages"]>[number];
+type Editor = { item: Item; owner: string; text: string };
+export function TaskQueue({
+  session,
+  connected,
+}: {
+  session?: MobileSession;
+  connected: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(true),
+    activeSession = useRef(session?.id);
+  activeSession.current = session?.id;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setEditor(null);
+    setExpanded(false);
+  }, [session?.id]);
+  const items = session?.queuedMessages || [];
+  useEffect(() => {
+    if (editor && !items.some((m) => m.id === editor.item.id)) setEditor(null);
+  }, [items, editor?.item.id]);
+  const request = (action: string, item: Item, extra = {}) =>
+    connection.request<{ ok: boolean; text?: string }>("manage_queue", {
+      sessionId: session!.id,
+      action,
+      messageId: item.id,
+      revision: item.revision,
+      ...extra,
+    });
+  useEffect(() => {
+    if (!editor || !session) return;
+    const sessionId = session.id,
+      messageId = editor.item.id,
+      owner = editor.owner;
+    const timer = setInterval(() => {
+      void connection
+        .request("manage_queue", {
+          sessionId,
+          messageId,
+          action: "lease",
+          revision: editor.item.revision,
+          owner,
+          editing: true,
+        })
+        .catch((error) => {
+          setEditor(null);
+          warn((error as Error).message);
+        });
+    }, 30000);
+    return () => {
+      clearInterval(timer);
+      void connection
+        .request("manage_queue", {
+          sessionId,
+          messageId,
+          action: "lease",
+          owner,
+          editing: false,
+        })
+        .catch(() => {});
+    };
+  }, [editor?.item.id, editor?.owner, session?.id]);
+  const begin = async (item: Item) => {
+    if (!connected || !session || busy) return;
+    const owner = "mobile:" + Crypto.randomUUID(),
+      sessionId = session.id;
+    setBusy(true);
+    try {
+      await request("lease", item, { owner, editing: true });
+      const data = await request("read", item);
+      if (!mounted.current || activeSession.current !== sessionId) {
+        await connection.request("manage_queue", {
+          sessionId,
+          messageId: item.id,
+          action: "lease",
+          owner,
+          editing: false,
+        });
+        return;
+      }
+      setEditor({ item, owner, text: data.text || "" });
+    } catch (error) {
+      void connection
+        .request("manage_queue", {
+          sessionId,
+          messageId: item.id,
+          action: "lease",
+          owner,
+          editing: false,
+        })
+        .catch(() => {});
+      warn((error as Error).message);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const act = async (action: string, item: Item) => {
+    setBusy(true);
+    try {
+      await request(
+        action,
+        item,
+        action === "edit" ? { text: editor?.text } : {},
+      );
+      if (action === "edit") setEditor(null);
+    } catch (error) {
+      warn((error as Error).message);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  if (!session || !items.length) return null;
+  return (
+    <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+      <Glass style={{ padding: 10 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="待执行任务队列"
+          accessibilityState={{ expanded }}
+          aria-expanded={expanded}
+          onPress={() => setExpanded((v) => !v)}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            minHeight: 36,
+          }}
+        >
+          <Ionicons name="list-outline" size={18} color={colors.accent} />
+          <Text style={[styles.contextText, { flex: 1 }]}>
+            待执行任务 · {session.queueCount || items.length}
+          </Text>
+          {busy && <ActivityIndicator size="small" color={colors.accent} />}
+          <Ionicons
+            name={expanded ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={colors.muted}
+          />
+        </Pressable>
+        {session.queuePaused && (
+          <Text accessibilityRole="text" style={styles.smallMuted}>
+            {session.queueDetail || "队列已暂停，点击任务旁的发送按钮继续"}
+          </Text>
+        )}
+        {expanded && (
+          <ScrollView
+            style={{ maxHeight: 180 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {items.map((item, index) => (
+              <View
+                key={item.id}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingVertical: 4,
+                }}
+              >
+                <Text style={styles.smallMuted}>{index + 1}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    "编辑待执行任务：" + item.text.slice(0, 60)
+                  }
+                  disabled={busy || !connected}
+                  onPress={() => void begin(item)}
+                  style={{ flex: 1, paddingHorizontal: 6, paddingVertical: 8 }}
+                >
+                  <Text numberOfLines={2} style={styles.contextText}>
+                    {item.text ||
+                      item.attachments?.map((a) => a.name).join("、") ||
+                      "附件任务"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="立即发送此任务作为引导"
+                  disabled={busy || !connected}
+                  onPress={() => void act("send", item)}
+                  style={styles.iconButton}
+                >
+                  <Ionicons name="arrow-up" size={18} color={colors.accent} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="移除待执行任务"
+                  disabled={busy || !connected}
+                  onPress={() => void act("remove", item)}
+                  style={styles.iconButton}
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={18}
+                    color={colors.muted}
+                  />
+                </Pressable>
+              </View>
+            ))}
+            {(session.queueCount || 0) > items.length && (
+              <Text style={styles.smallMuted}>
+                还有 {(session.queueCount || 0) - items.length}{" "}
+                个任务，可在客户端查看
+              </Text>
+            )}
+          </ScrollView>
+        )}
+      </Glass>
+      <Modal
+        visible={!!editor}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!busy) setEditor(null);
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.35)",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+          }}
+        >
+          <Glass style={{ width: "100%", maxWidth: 520, padding: 20 }}>
+            <Text style={styles.approvalTitle}>编辑待执行任务</Text>
+            <TextInput
+              multiline
+              value={editor?.text || ""}
+              maxLength={100000}
+              onChangeText={(text) =>
+                setEditor((e) => (e ? { ...e, text } : e))
+              }
+              accessibilityLabel="待执行任务内容"
+              style={[
+                styles.composerInput,
+                { minHeight: 140, maxHeight: 280, textAlignVertical: "top" },
+              ]}
+            />
+            {!!editor?.item.attachments?.length && (
+              <Text style={styles.smallMuted}>
+                保留附件：
+                {editor.item.attachments.map((a) => a.name).join("、")}
+              </Text>
+            )}
+            <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
+              <Action
+                secondary
+                title="取消"
+                disabled={busy}
+                onPress={() => setEditor(null)}
+              />
+              <Action
+                title="保存任务"
+                disabled={
+                  busy ||
+                  !connected ||
+                  (!editor?.text.trim() && !editor?.item.attachments?.length)
+                }
+                onPress={() => {
+                  if (editor) void act("edit", editor.item);
+                }}
+              />
+            </View>
+          </Glass>
+        </View>
+      </Modal>
+    </View>
+  );
+}

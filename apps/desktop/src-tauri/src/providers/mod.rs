@@ -1,0 +1,146 @@
+//! Stateless protocol adapters. The engine owns processes, cancellation,
+//! durable publication and credential redaction; adapters own wire details.
+use super::{json_to_toml_provider, Process};
+use crate::{model_selection::codex_default_model, types::*};
+use serde_json::{json, Value};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{atomic::Ordering, Arc},
+};
+use tokio::{
+    process::Command,
+    sync::oneshot,
+    time::{timeout, Duration},
+};
+mod acp;
+mod approval;
+mod claude;
+mod codex;
+mod codex_fork;
+mod codex_head;
+mod zcode;
+mod zcode_protocol;
+pub(super) type ModelFuture = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
+pub(super) type QuotaFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+pub(super) type EventFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(super) type ProviderFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+pub(super) type ContextForkFuture =
+    Pin<Box<dyn Future<Output = Result<super::context::PreparedFork, String>> + Send>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Capabilities {
+    pub account_limits: bool,
+    pub custom_models: bool,
+    pub live_steering: bool,
+    pub native_goals: bool,
+    pub context_fork: bool,
+}
+pub(super) trait ProviderAdapter: Send + Sync {
+    /// Opt in only for protocols with a tested multi-turn streaming lifetime.
+    fn reusable(&self) -> bool {
+        false
+    }
+    fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture;
+    fn capabilities(&self) -> Capabilities;
+    /// Some CLIs expose a fast catalog without opening a protocol session.
+    fn direct_models(&self, _agent: &Agent, _cwd: &str, _path: &str) -> Option<ModelFuture> {
+        None
+    }
+    fn models(&self, _p: Arc<Process>) -> ModelFuture {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn read_quota(&self, _p: Arc<Process>) -> QuotaFuture {
+        Box::pin(async {
+            Err("此 CLI 暂未提供可读取的账号剩余额度；可查看任务返回的用量，或到供应商账号页面查询。".into())
+        })
+    }
+    fn wire_message(&self, _value: &mut Value) {}
+    fn approval_response(
+        &self,
+        record: &Value,
+        allow: bool,
+        answer: Option<String>,
+    ) -> Result<Value, String> {
+        approval::rpc_response(record, allow, answer)
+    }
+    fn configure_prefix(&self, _cmd: &mut Command, _req: &RunRequest) -> Result<(), String> {
+        Ok(())
+    }
+    fn configure_storage(
+        &self,
+        _cmd: &mut Command,
+        _directory: &std::path::Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn configure(&self, cmd: &mut Command, req: &RunRequest) -> Result<(), String>;
+    fn configure_model(
+        &self,
+        cmd: &mut Command,
+        req: &RunRequest,
+        profile: &Profile,
+        secret: &str,
+    ) -> Result<(), String>;
+    fn execute(&self, p: Arc<Process>) -> ProviderFuture;
+    /// A protocol capability is only a candidate: implementations must verify
+    /// the resulting history, including CLIs which silently ignore parameters.
+    fn fork_context(
+        &self,
+        _p: Arc<Process>,
+        _boundary: super::context::NativeBoundary,
+    ) -> ContextForkFuture {
+        Box::pin(async {
+            Err("当前 Agent 尚未提供经过验证的精确会话分支，不能联合恢复文件与会话。".into())
+        })
+    }
+    fn steer(
+        &self,
+        _p: Arc<Process>,
+        _text: String,
+        _attachments: Vec<Attachment>,
+    ) -> ProviderFuture {
+        Box::pin(async { Err("当前协议需要中断后接续任务".into()) })
+    }
+    fn control_goal(&self, _p: Arc<Process>, _action: String) -> ProviderFuture {
+        Box::pin(async { Err("当前 Agent 不支持原生目标控制".into()) })
+    }
+}
+pub(super) fn adapter(protocol: &str) -> Result<&'static dyn ProviderAdapter, String> {
+    match protocol {
+        "codex" => Ok(&codex::Codex),
+        "claude" => Ok(&claude::Claude),
+        "acp" => Ok(&acp::Acp),
+        "zcode" => Ok(&zcode::Zcode),
+        _ => Err("不支持的 Agent 协议".into()),
+    }
+}
+
+async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
+    let method = v["method"].as_str().unwrap_or("");
+    let params = &v["params"];
+    if v.get("id").is_some() {
+        if matches!(
+            method,
+            "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+                | "item/tool/requestUserInput"
+                | "session/request_permission"
+        ) {
+            let id = v["id"].to_string();
+            p.approvals.lock().await.insert(id.clone(), v.clone());
+            if *p.permission_mode.lock().await == PermissionMode::Full
+                && method != "item/tool/requestUserInput"
+            {
+                let _ = p.approve(&id, true, None).await;
+                return true;
+            }
+            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).unwrap_or(method),"input":params,"question":method=="item/tool/requestUserInput"}));
+        } else {
+            let _=p.write(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Lumo does not implement this client capability"}})).await;
+        }
+        return true;
+    }
+    false
+}

@@ -1,0 +1,505 @@
+use crate::types::Resource;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+pub fn get_key(root: &Path, id: &str) -> Result<String, String> {
+    crate::credentials::read(root, &format!("model:{id}"))?.ok_or("没有保存 API Key".into())
+}
+pub fn set_key(root: &Path, id: &str, key: &str) -> Result<(), String> {
+    crate::credentials::write(
+        root,
+        &format!("model:{id}"),
+        if key.is_empty() { None } else { Some(key) },
+    )
+}
+pub fn save(path: &Path, value: &Value) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            fs::File::open(parent)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+pub fn within(root: &str, relative: &str) -> Result<PathBuf, String> {
+    let base = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let path = base.join(relative);
+    let resolved = fs::canonicalize(&path)
+        .or_else(|_| {
+            path.parent()
+                .map(fs::canonicalize)
+                .unwrap_or_else(|| Err(std::io::Error::other("无效路径")))
+                .map(|p| p.join(path.file_name().unwrap_or_default()))
+        })
+        .map_err(|e| e.to_string())?;
+    if !resolved.starts_with(&base) {
+        return Err("路径超出了已选择的工作区".into());
+    }
+    Ok(resolved)
+}
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > crate::plugin_contract::contract().limits.asset_bytes as u64 {
+        return Err("文件超过 2 MiB，请在编辑器中打开".into());
+    }
+    fs::read_to_string(path).map_err(|e| e.to_string())
+}
+fn resource_label(path: &Path, kind: &str, content: &str) -> String {
+    if kind == "knowledge" {
+        if let Some(name) = crate::knowledge::label(content) {
+            return name;
+        }
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let imported = stem.strip_prefix("import-").and_then(|s| {
+        s.rsplit_once('-')
+            .filter(|(_, hash)| hash.len() == 10 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+    });
+    if let Some((name, _)) = imported {
+        if kind == "mcp" {
+            if let Ok(value) = serde_json::from_str::<Value>(content) {
+                if let Some(servers) = value["mcpServers"].as_object() {
+                    if servers.len() == 1 {
+                        return servers.keys().next().unwrap().clone();
+                    }
+                }
+            }
+        }
+        return name.into();
+    }
+    stem.into()
+}
+pub fn scan(cwd: &str) -> Vec<Resource> {
+    let mut result = Vec::new();
+    let managed = Path::new(cwd).join(crate::data_home::MARKER).is_file();
+    for file in [
+        "AGENTS.md",
+        "AGENT.md",
+        "CLAUDE.md",
+        ".mcp.json",
+        ".lumo/mcp.json",
+        ".lumo/map.json",
+        ".bearhub/mcp.json",
+        ".bearhub/map.json",
+    ] {
+        if let Ok(path) = within(cwd, file) {
+            if let Ok(content) = read_text(&path) {
+                result.push(Resource {
+                    id: path.to_string_lossy().into(),
+                    name: file.into(),
+                    kind: if file.ends_with(".md") {
+                        "rule"
+                    } else if file.contains("map.json") {
+                        "map"
+                    } else {
+                        "mcp"
+                    }
+                    .into(),
+                    path: path.to_string_lossy().into(),
+                    content,
+                    enabled: true,
+                });
+            }
+        }
+    }
+    for (directory, kind) in [
+        (".lumo/rules", "rule"),
+        (".lumo/knowledge", "knowledge"),
+        (".lumo/mcp", "mcp"),
+        (".lumo/maps", "map"),
+        (".bearhub/rules", "rule"),
+        (".bearhub/mcp", "mcp"),
+        (".bearhub/maps", "map"),
+    ] {
+        let directory = if managed {
+            directory.strip_prefix(".lumo/").unwrap_or(directory)
+        } else {
+            directory
+        };
+        if let Ok(dir) = within(cwd, directory) {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten().take(100) {
+                    let path = entry.path();
+                    let expected = if kind == "rule" || kind == "knowledge" {
+                        "md"
+                    } else {
+                        "json"
+                    };
+                    if path.extension().and_then(|e| e.to_str()) != Some(expected)
+                        && !(kind == "knowledge"
+                            && path.extension().and_then(|e| e.to_str()) == Some("json"))
+                    {
+                        continue;
+                    }
+                    if let Ok(path) = within(cwd, &path.to_string_lossy()) {
+                        if let Ok(content) = read_text(&path) {
+                            result.push(Resource {
+                                id: path.to_string_lossy().into(),
+                                name: resource_label(&path, kind, &content),
+                                kind: kind.into(),
+                                path: path.to_string_lossy().into(),
+                                content,
+                                enabled: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for dir in [
+        ".lumo/skills",
+        ".bearhub/skills",
+        ".agents/skills",
+        ".claude/skills",
+        ".codex/skills",
+    ] {
+        let dir = if managed {
+            dir.strip_prefix(".lumo/").unwrap_or(dir)
+        } else {
+            dir
+        };
+        if let Ok(path) = within(cwd, dir) {
+            if let Ok(entries) = fs::read_dir(path) {
+                for e in entries.flatten().take(100) {
+                    let candidate = e.path().join("SKILL.md");
+                    if let Ok(p) = within(cwd, &candidate.to_string_lossy()) {
+                        if let Ok(content) = read_text(&p) {
+                            result.push(Resource {
+                                id: p.to_string_lossy().into(),
+                                name: crate::skills::metadata(&content)
+                                    .ok()
+                                    .and_then(|m| m.0)
+                                    .unwrap_or_else(|| e.file_name().to_string_lossy().into()),
+                                kind: "skill".into(),
+                                path: p.to_string_lossy().into(),
+                                content,
+                                enabled: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+fn plugin_icon_extension(path: &str) -> Result<&str, String> {
+    if path.is_empty()
+        || !Path::new(path)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("插件图标必须使用包内相对路径".into());
+    }
+    match path.rsplit('.').next().unwrap_or("") {
+        "svg" => Ok("svg"),
+        "png" => Ok("png"),
+        "jpg" | "jpeg" => Ok("jpeg"),
+        "webp" => Ok("webp"),
+        _ => Err("插件图标支持 SVG、PNG、JPEG 和 WebP".into()),
+    }
+}
+fn plugin_icon_data(directory: &str, manifest: &Value) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let Some(icon) = manifest.get("icon") else {
+        return Ok(None);
+    };
+    let path = icon.as_str().ok_or("插件 icon 必须是文件路径")?;
+    let ext = plugin_icon_extension(path)?;
+    let file = within(directory, path)?;
+    if fs::metadata(&file).map_err(|e| e.to_string())?.len() > crate::plugin_contract::contract().limits.icon_bytes as u64 {
+        return Err("插件图标不能超过 128 KiB".into());
+    }
+    let bytes = fs::read(file).map_err(|e| e.to_string())?;
+    if ext == "svg" {
+        let svg = std::str::from_utf8(&bytes).map_err(|_| "SVG 图标必须是 UTF-8")?;
+        if !svg.contains("<svg") {
+            return Err("SVG 图标格式无效".into());
+        }
+    } else if image::guess_format(&bytes).is_err() {
+        return Err("插件图标格式无效".into());
+    }
+    Ok(Some(format!(
+        "data:image/{};base64,{}",
+        if ext == "svg" { "svg+xml" } else { ext },
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )))
+}
+/// Write immutable assets first, then atomically switch the small manifest.
+/// An interrupted update cannot mix the old script with the new panel. User
+/// data stays at the stable plugins/<id>/data path throughout the update.
+pub fn persist_plugin(root: &Path, plugin: &mut Value) -> Result<(), String> {
+    use std::io::Write;
+    let id = plugin["id"].as_str().ok_or("插件需要 id")?;
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        || id == "."
+        || id == ".."
+    {
+        return Err("插件 ID 无效".into());
+    }
+    if !plugin["manifest"]["runtime"].is_null() {
+        return Err("此版本已移除外部插件运行环境，请安装 JavaScript 版本插件".into());
+    }
+    let dir = root.join("plugins").join(id);
+    let generation = uuid::Uuid::new_v4().to_string();
+    let relative = format!("releases/{generation}");
+    let releases = dir.join("releases");
+    fs::create_dir_all(&releases).map_err(|e| e.to_string())?;
+    let stage = releases.join(format!(".stage-{generation}"));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let write_synced = |path: &Path, bytes: &[u8]| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())
+    };
+    let result = (|| {
+        let mut manifest = plugin["manifest"].clone();
+        for (key, name, body) in [
+            ("panel", "panel.html", "panelHtml"),
+            ("entry", "index.js", "script"),
+        ] {
+            if manifest[key].is_string() {
+                write_synced(
+                    &stage.join(name),
+                    plugin[body].as_str().unwrap_or("").as_bytes(),
+                )?;
+                manifest[key] = json!(format!("{relative}/{name}"));
+            }
+        }
+        if let Some(icon) = manifest["icon"].as_str() {
+            use base64::Engine;
+            let ext = plugin_icon_extension(icon)?;
+            let data = plugin["iconData"].as_str().ok_or("缺少插件图标内容")?;
+            let encoded = data.split_once(',').ok_or("插件图标数据无效")?.1;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| "插件图标数据无效")?;
+            if bytes.len() > crate::plugin_contract::contract().limits.icon_bytes {
+                return Err("插件图标不能超过 128 KiB".into());
+            }
+            let name = format!("icon.{ext}");
+            write_synced(&stage.join(&name), &bytes)?;
+            manifest["icon"] = json!(format!("{relative}/{name}"));
+        }
+        // The only visible switch is this manifest rename; older assets remain
+        // available for readers that loaded the previous manifest.
+        #[cfg(unix)]
+        fs::File::open(&stage)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        fs::rename(&stage, releases.join(&generation)).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        fs::File::open(&releases)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        let manifest_temp = dir.join(format!(".manifest-{generation}.json"));
+        write_synced(
+            &manifest_temp,
+            &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+        )?;
+        fs::rename(&manifest_temp, dir.join("lumo.plugin.json")).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        fs::File::open(&dir)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        plugin["manifest"] = manifest;
+        plugin["path"] = json!(dir);
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+pub fn load_plugin(directory: &str) -> Result<Value, String> {
+    let manifest_path = within(directory, "lumo.plugin.json")?;
+    let manifest: Value =
+        serde_json::from_str(&read_text(&manifest_path)?).map_err(|e| e.to_string())?;
+    let id = manifest["id"].as_str().ok_or("插件需要 id")?;
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return Err("插件 ID 无效".into());
+    }
+    if manifest["apiVersion"] != crate::plugin_contract::contract().api_version {
+        return Err("插件需要 apiVersion: 1".into());
+    }
+    if let Some(contributes) = manifest.get("contributes") {
+        let object = contributes
+            .as_object()
+            .ok_or("插件 contributes 必须是对象")?;
+        for surface in ["sidebar", "tool"] {
+            if let Some(value) = object.get(surface) {
+                let contribution = value
+                    .as_object()
+                    .ok_or(format!("插件 contributes.{surface} 必须是对象"))?;
+                let contribution_id = contribution["id"]
+                    .as_str()
+                    .ok_or(format!("插件 contributes.{surface} 需要 id"))?;
+                if contribution_id.is_empty()
+                    || contribution_id.len() > 80
+                    || !contribution_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+                {
+                    return Err(format!("插件 contributes.{surface} 的 id 无效"));
+                }
+                let label = contribution["label"]
+                    .as_str()
+                    .ok_or(format!("插件 contributes.{surface} 需要 label"))?;
+                if label.trim().is_empty() || label.len() > 80 {
+                    return Err(format!("插件 contributes.{surface} 的 label 无效"));
+                }
+            }
+        }
+        if (object.contains_key("sidebar") || object.contains_key("tool"))
+            && !manifest["panel"].is_string()
+        {
+            return Err("插件界面扩展需要 panel 文件".into());
+        }
+    }
+    let known = &crate::plugin_contract::contract().permissions;
+    let permissions = manifest["permissions"].as_array().ok_or("插件需要 permissions 数组")?;
+    for permission in permissions {
+        if !permission.as_str().is_some_and(|p| known.iter().any(|known| known == p)) {
+            return Err(format!("不支持的插件权限：{permission}"));
+        }
+    }
+    crate::plugin_tools::validate(&manifest)?;
+    if !manifest["panel"].is_string() && !manifest["entry"].is_string() {
+        return Err("插件需要 panel 或 entry 文件".into());
+    }
+    let icon_data = plugin_icon_data(directory, &manifest)?;
+    let panel = manifest["panel"]
+        .as_str()
+        .map(|s| within(directory, s).and_then(|p| read_text(&p)))
+        .transpose()?
+        .unwrap_or_default();
+    let entry = manifest["entry"]
+        .as_str()
+        .map(|s| within(directory, s).and_then(|p| read_text(&p)))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(
+        json!({"id":id,"path":fs::canonicalize(directory).map_err(|e|e.to_string())?,"manifest":manifest,"iconData":icon_data,"panelHtml":panel,"script":entry,"enabled":false}),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_traversal_and_symlinks() {
+        let root = std::env::temp_dir().join(format!("lumo-path-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("ok.md"), "safe").unwrap();
+        assert!(within(root.to_str().unwrap(), "ok.md").is_ok());
+        assert!(within(root.to_str().unwrap(), "../outside").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", root.join("escape")).unwrap();
+            assert!(within(root.to_str().unwrap(), "escape/hosts").is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn plugin_icon_persists_and_logic_needs_no_panel() {
+        let root = std::env::temp_dir().join(format!("lumo-plugin-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let dest = root.join("app");
+        fs::create_dir_all(&source).unwrap();
+        let mut manifest = json!({"apiVersion":1,"id":"test.logic","name":"Logic","entry":"index.js","permissions":[],"icon":"logo.svg"});
+        fs::write(source.join("index.js"), "console.log('ready')").unwrap();
+        fs::write(source.join("logo.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M1 1h20v20H1z"/></svg>"#).unwrap();
+        save(&source.join("lumo.plugin.json"), &manifest).unwrap();
+        let mut plugin = load_plugin(source.to_str().unwrap()).unwrap();
+        assert!(plugin["iconData"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,"));
+        persist_plugin(&dest, &mut plugin).unwrap();
+        let reloaded = load_plugin(dest.join("plugins/test.logic").to_str().unwrap()).unwrap();
+        assert_eq!(reloaded["iconData"], plugin["iconData"]);
+        for invalid in [
+            "../logo.svg",
+            "https://host/icon.png",
+            "/tmp/icon.svg",
+            "bad.txt",
+        ] {
+            manifest["icon"] = json!(invalid);
+            save(&source.join("lumo.plugin.json"), &manifest).unwrap();
+            assert!(load_plugin(source.to_str().unwrap()).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn plugin_update_commits_complete_generation_and_preserves_user_data() {
+        let root =
+            std::env::temp_dir().join(format!("lumo-plugin-atomic-{}", uuid::Uuid::new_v4()));
+        let mut plugin = json!({"id":"test.atomic","manifest":{"id":"test.atomic","name":"测试","apiVersion":1,"version":"1.0.0","panel":"panel.html","entry":"index.js","permissions":[]},"panelHtml":"old panel","script":"old script"});
+        persist_plugin(&root, &mut plugin).unwrap();
+        let dir = root.join("plugins/test.atomic");
+        let old = load_plugin(dir.to_str().unwrap()).unwrap();
+        fs::create_dir_all(dir.join("data")).unwrap();
+        fs::write(dir.join("data/notes.json"), "user notes").unwrap();
+        let old_script = dir.join(old["manifest"]["entry"].as_str().unwrap());
+        let mut broken = plugin.clone();
+        broken["script"] = json!("partial script");
+        broken["manifest"]["icon"] = json!("icon.svg");
+        broken["iconData"] = json!("data:base64,invalid!");
+        assert!(persist_plugin(&root, &mut broken).is_err());
+        assert_eq!(
+            load_plugin(dir.to_str().unwrap()).unwrap()["script"],
+            "old script"
+        );
+        plugin["manifest"]["version"] = json!("2.0.0");
+        plugin["script"] = json!("new script");
+        plugin["panelHtml"] = json!("new panel");
+        persist_plugin(&root, &mut plugin).unwrap();
+        let new = load_plugin(dir.to_str().unwrap()).unwrap();
+        assert_eq!(new["script"], "new script");
+        assert_eq!(new["panelHtml"], "new panel");
+        assert_eq!(new["manifest"]["version"], "2.0.0");
+        assert_ne!(old["manifest"]["entry"], new["manifest"]["entry"]);
+        assert_eq!(fs::read_to_string(old_script).unwrap(), "old script");
+        assert_eq!(
+            fs::read_to_string(dir.join("data/notes.json")).unwrap(),
+            "user notes"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

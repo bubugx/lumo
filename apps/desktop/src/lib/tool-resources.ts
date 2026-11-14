@@ -1,0 +1,127 @@
+import { create } from "zustand";
+import { call, desktop, errorText } from "./bridge";
+import { useHub } from "./store";
+import { useToolDock, type ToolTab } from "./tool-dock";
+import { listen } from "@tauri-apps/api/event";
+
+export interface TerminalResource {
+  id: string;
+  cwd: string;
+  title: string;
+  sessionId: string;
+  running: boolean;
+  startedAt: number;
+  runId?: string;
+}
+export const useTerminals = create<{
+  items: TerminalResource[];
+  error: string;
+}>(() => ({ items: [], error: "" }));
+let references = 0,
+  dispose: (() => void) | undefined;
+export function watchTerminals() {
+  references++;
+  if (references === 1 && desktop) {
+    let active = true,
+      inFlight = false;
+    const refresh = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const items = await call<TerminalResource[]>("terminal_list");
+        if (active) {
+          useTerminals.setState({ items, error: "" });
+          const dock = useToolDock.getState(),
+            previous = dock.activeId;
+          for (const item of items.filter((t) => t.runId && t.running)) {
+            if (
+              !useToolDock
+                .getState()
+                .tabs.some((t) => (t.terminalId || t.id) === item.id)
+            )
+              dock.open("terminal", {
+                terminalId: item.id,
+                sessionId: item.sessionId,
+                cwd: item.cwd,
+                title: item.title,
+                shell: true,
+              });
+          }
+          if (previous) dock.select(previous);
+        }
+      } catch (error) {
+        if (active) useTerminals.setState({ error: errorText(error) });
+      } finally {
+        inFlight = false;
+      }
+    };
+    const off = listen("terminal-state", () => void refresh());
+    void refresh();
+    const timer = setInterval(() => void refresh(), 3000);
+    dispose = () => {
+      active = false;
+      clearInterval(timer);
+      void off.then((fn) => fn());
+    };
+  }
+  return () => {
+    if (--references === 0) {
+      dispose?.();
+      dispose = undefined;
+    }
+  };
+}
+export function restoreToolTab(tab: ToolTab) {
+  useToolDock.getState().select(tab.id);
+  useHub.getState().update({
+    tool: ["plugin", "sources", "forge"].includes(tab.kind)
+      ? "files"
+      : (tab.kind as "browser" | "files" | "terminal" | "activity"),
+    pluginId: tab.pluginId || "",
+    pluginSurface: tab.kind === "plugin" ? "tool" : "",
+    page: "workbench",
+  });
+}
+export function openLiveTerminal(terminal: TerminalResource) {
+  const dock = useToolDock.getState();
+  const existing = dock.tabs.find(
+    (tab) =>
+      tab.kind === "terminal" && (tab.terminalId || tab.id) === terminal.id,
+  );
+  const tab =
+    existing ||
+    dock.open("terminal", {
+      terminalId: terminal.id,
+      cwd: terminal.cwd,
+      sessionId: terminal.sessionId,
+      title: terminal.title,
+      shell: true,
+    });
+  restoreToolTab(tab);
+}
+export function openSources(sessionId: string, attachmentId?: string) {
+  const dock = useToolDock.getState();
+  const tab = dock.open(
+    "sources",
+    { sessionId, attachmentId },
+    dock.tabs.find((t) => t.kind === "sources" && t.sessionId === sessionId)
+      ?.id,
+  );
+  restoreToolTab(tab);
+}
+export function mirrorTabs(
+  tabs: ToolTab[],
+  sessionId: string,
+  activeId: string,
+  terminals: TerminalResource[] = useTerminals.getState().items,
+) {
+  const eligible = tabs.filter(
+    (tab) =>
+      (tab.sessionId === sessionId) &&
+      ((tab.kind === "browser" && !!tab.url) ||
+        (tab.kind === "terminal" && tab.shell && terminals.some(t=>t.id === (tab.terminalId || tab.id) && t.running)) ||
+        tab.kind === "plugin"),
+  );
+  // Keep the current tool first; bound the number of native surfaces on small displays.
+  return eligible.filter((t) => t.id === activeId);
+}

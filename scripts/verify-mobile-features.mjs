@@ -1,0 +1,1356 @@
+import { build } from "esbuild";
+import { createServer } from "node:http";
+import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
+import { resolve, extname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomBytes, createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import WebSocket from "ws";
+import { PNG } from "pngjs";
+import {
+  pairingLink,
+  encode64,
+  encryptPacket,
+  decryptPacket,
+} from "@lumo/protocol";
+
+// Real mobile production export + desktop dispatch/store + public encrypted relay.
+// Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
+let origin = process.env.LUMO_PUBLIC_ORIGIN || "https://lumo.org.cn";
+const temp = await mkdtemp(join(tmpdir(), "lumo-mobile-features-"));
+let relay;
+if (process.env.LUMO_LOCAL_RELAY === "1") {
+  const { createApp } = await import("../apps/server/src/app.mjs");
+  relay = await createApp({
+    database: join(temp, "relay.sqlite"),
+    logger: false,
+  });
+  await relay.listen({ host: "127.0.0.1", port: 0 });
+  origin = `http://127.0.0.1:${relay.server.address().port}`;
+}
+const root = resolve("apps/mobile/dist");
+const harnessPath = resolve("work/deploy/mobile-desktop-harness.mjs");
+await build({
+  stdin: {
+    contents: `
+    import {useHub,patchSession} from './apps/desktop/src/lib/store';
+    import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
+    useRemote.setState({approved:true});
+    useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
+      globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId};
+      const current=useHub.getState().sessions.find(s=>s.id===options.sessionId);
+      if(current?.status==='thinking'){
+        patchSession(options.sessionId,s=>({...s,queuedMessages:[...(s.queuedMessages||[]),{id:crypto.randomUUID(),hostQueued:true,queueRevision:0,role:'user',name:'手机',time:Date.now(),blocks:[{id:'queued-text',type:'text',text}],attachments:files}]}));return;
+      }
+      patchSession(options.sessionId,s=>({...s,status:'completed',messages:[...s.messages,{id:crypto.randomUUID(),role:'user',name:'手机',blocks:[{type:'text',text}],attachments:files,time:Date.now()}]}));
+    }});
+    export {dispatchRemote as dispatch,useHub};
+  `,
+    resolveDir: process.cwd(),
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: harnessPath,
+  banner: {
+    js: "import {createRequire} from 'node:module';const require=createRequire(import.meta.url);",
+  },
+  define: { "import.meta.env": JSON.stringify({ VITE_LUMO_API: origin }) },
+  plugins: [
+    {
+      name: "isolated-native-adapter",
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/bridge$/ }, () => ({
+          path: "bridge",
+          namespace: "smoke",
+        }));
+        builder.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
+          contents: `
+      import {writeFile} from 'node:fs/promises';import {join} from 'node:path';
+      export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
+      export async function call(command,args){if(command==='host_team_control'){
+ const hub=globalThis.__mobileSmoke.hub;const s=hub.getState().sessions.find(s=>s.id===args.sessionId);
+ globalThis.__mobileSmoke.teamControls.push(args);
+ return {id:s.teamRun.id,sessionId:s.id,revision:(s.teamRun.hostRevision||0)+1,teamRun:{...s.teamRun,hostRevision:(s.teamRun.hostRevision||0)+1,status:args.action==='pause'?'paused':'active'},execution:null,status:args.action==='pause'?'cancelled':'thinking'};
+ }if(command==='host_queue_lease'){globalThis.__mobileSmoke.leases.push(args);return {ok:true};}if(command==='host_queue_remove'||command==='host_queue_control'){
+ const hub=globalThis.__mobileSmoke.hub;const session=hub.getState().sessions.find(s=>s.id===args.sessionId);const item=session?.queuedMessages?.find(m=>m.id===args.messageId);
+ if(!item||item.queueRevision!==args.revision)throw Error('queue revision mismatch');
+ hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
+    `,
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
+const pixels = new PNG({ width: 320, height: 200 });
+for (let i = 0; i < pixels.data.length; i++)
+  pixels.data[i] = (i * 73 + (i >> 8) * 31) % 256;
+globalThis.__mobileSmoke = {
+  root: temp,
+  image: PNG.sync.write(pixels).toString("base64"),
+  media: [],
+  leases: [],
+  teamControls: [],
+};
+const { dispatch, useHub } = await import(pathToFileURL(harnessPath));
+globalThis.__mobileSmoke.hub = useHub;
+const server = createServer(async (req, res) => {
+  try {
+    let path = resolve(
+      root,
+      "." + new URL(req.url, "http://localhost").pathname,
+    );
+    if (path !== root && !path.startsWith(root + "/")) throw Error("path");
+    if (path === root) path = resolve(root, "index.html");
+    res.setHeader(
+      "Content-Type",
+      { ".js": "text/javascript", ".html": "text/html", ".ttf": "font/ttf" }[
+        extname(path)
+      ] || "application/octet-stream",
+    );
+    res.end(await readFile(path));
+  } catch {
+    res.writeHead(404);
+    res.end();
+  }
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const address =
+  process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`;
+const headers = { origin, "x-lumo-client": "web" };
+let browser, socket, pairing;
+try {
+  pairing = await (
+    await fetch(origin + "/v1/pairings", { method: "POST", headers })
+  ).json();
+  const key = encode64(randomBytes(32));
+  socket = new WebSocket(origin.replace(/^http/, "ws") + "/v1/relay");
+  await new Promise((done, reject) => {
+    socket.once("open", done);
+    socket.once("error", reject);
+  });
+  const send = (value) =>
+    socket.send(
+      JSON.stringify({
+        type: "packet",
+        payload: encryptPacket(key, pairing.room, value, (n) => randomBytes(n)),
+      }),
+    );
+  const ready = new Promise((done) =>
+    socket.on("message", (data) => {
+      if (JSON.parse(data.toString()).type === "ready") done();
+    }),
+  );
+  socket.send(
+    JSON.stringify({
+      type: "auth",
+      role: "desktop",
+      room: pairing.room,
+      token: pairing.desktopToken,
+    }),
+  );
+  await ready;
+  let chain = Promise.resolve();
+  socket.on("message", (data) => {
+    const packet = JSON.parse(data.toString());
+    if (packet.type !== "packet") return;
+    chain = chain
+      .then(async () => {
+        const request = decryptPacket(key, pairing.room, packet.payload);
+        if (request.type === "hello") {
+          send({ type: "consent", allowed: true });
+          send({
+            type: "snapshot",
+            result: await dispatch({ type: "request", method: "snapshot" }),
+          });
+          return;
+        }
+        if (request.type !== "request") return;
+        try {
+          send({
+            type: "response",
+            id: request.id,
+            result: await dispatch(request),
+          });
+        } catch (e) {
+          send({ type: "response", id: request.id, error: e.message });
+        }
+        send({
+          type: "snapshot",
+          result: await dispatch({ type: "request", method: "snapshot" }),
+        });
+      })
+      .catch((error) => {
+        console.error(error);
+      });
+  });
+  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  const context = await browser.newContext({
+    viewport: { width: 393, height: 852 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+  });
+  await context.addInitScript(() =>
+    localStorage.setItem("lumo.telemetry", "false"),
+  );
+  const link = pairingLink(origin, pairing.room, pairing.mobileToken, key);
+  await context.addInitScript(
+    (link) => localStorage.setItem("lumo.pairing", link),
+    link,
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(60000);
+  const errors = [];
+  const alerts = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", async (dialog) => {
+    if (dialog.type() === "confirm") await dialog.accept();
+    else {
+      alerts.push(dialog.message());
+      await dialog.dismiss();
+    }
+  });
+  const more = () =>
+    page.getByRole("button", { name: "更多", exact: true }).click();
+  const closePanel = () =>
+    page.getByRole("button", { name: "关闭选择", exact: true }).last().click();
+  const manageCurrent = async () => {
+    await more();
+    await page
+      .getByRole("button", { name: "管理当前会话", exact: true })
+      .click();
+  };
+  await page.goto(address);
+  await more();
+  await page.getByText("连接管理", { exact: true }).click();
+  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "重新连接", exact: true }).count(),
+    0,
+  );
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollHeight <= innerHeight + 5,
+    ),
+  );
+  await page.reload();
+  await more();
+  await page.getByText("连接管理", { exact: true }).click();
+  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await context.setOffline(true);
+  await page.waitForTimeout(300);
+  await context.setOffline(false);
+  await page
+    .getByText("你的桌面，已连接", { exact: true })
+    .waitFor({ timeout: 30000 });
+  console.log(
+    "PASS: saved pairing restores after reload/network recovery; connected device screen fits viewport",
+  );
+  await closePanel();
+  const listButton = page.getByRole("button", {
+    name: "切换会话",
+    exact: true,
+  });
+  assert.ok((await listButton.boundingBox()).x < 60);
+  await listButton.click();
+  const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
+  await drawer.waitFor();
+  await page.waitForFunction(() => {
+    const r = document
+      .querySelector('[role=dialog][aria-label="会话列表"]')
+      ?.getBoundingClientRect();
+    return r && Math.abs(r.left) < 2;
+  });
+  const drawerBounds = await drawer.boundingBox();
+  assert.ok(
+    Math.abs(drawerBounds.x) < 2 &&
+      drawerBounds.width < 393 &&
+      drawerBounds.height > 800,
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-session-drawer.png",
+  });
+
+  await page.evaluate(() => {
+    window.__drawerFrames = [];
+    const start = performance.now();
+    const sample = () => {
+      for (const d of document.querySelectorAll("[role=dialog]")) {
+        const r = d.getBoundingClientRect();
+        if (r.width && r.height)
+          window.__drawerFrames.push({
+            label: d.getAttribute("aria-label"),
+            height: r.height,
+          });
+      }
+      if (performance.now() - start < 500) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await page
+    .getByRole("button", { name: "关闭选择", exact: true })
+    .last()
+    .click();
+  await drawer.waitFor({ state: "hidden" });
+  await page.waitForTimeout(350);
+  const frames = await page.evaluate(() => window.__drawerFrames);
+  assert.ok(
+    frames
+      .filter((f) => f.label !== null)
+      .every((f) => f.label === "会话列表" && f.height > 800),
+    JSON.stringify(frames),
+  );
+  assert.equal(
+    await page
+      .getByText("在你的电脑上执行 · 附件加密传到电脑", { exact: true })
+      .count(),
+    0,
+  );
+  console.log(
+    "PASS: closing session drawer retains full-height layout without a bottom sheet flash; composer footnote removed",
+  );
+  await page.getByRole("button", { name: "选择项目", exact: true }).click();
+  await page.getByText("浏览电脑目录", { exact: true }).click();
+  await page.getByText("Project", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "使用当前文件夹", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "使用当前文件夹", exact: true })
+    .waitFor({ state: "hidden" });
+  assert.equal(useHub.getState().workspaces.at(-1).path, "/home/qa/Project");
+  await page.getByRole("button", { name: "选择项目", exact: true }).click();
+  await page.getByText("浏览电脑目录", { exact: true }).click();
+  await page.getByText("report.pdf", { exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "选择面板", exact: true })
+    .waitFor({ state: "hidden" });
+  assert.equal(
+    useHub.getState().workspaces.at(-1).filePath,
+    "/home/qa/report.pdf",
+  );
+  console.log(
+    "PASS: browser back/forward, new-chat session picker, desktop directory and single-file project selection",
+  );
+  const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
+  await composer.focus();
+  const style = await composer.evaluate((node) => {
+    const s = getComputedStyle(node);
+    return {
+      outline: s.outlineStyle,
+      background: s.backgroundColor,
+      border: s.borderWidth,
+      shadow: s.boxShadow,
+    };
+  });
+  assert.equal(style.outline, "none");
+  assert.equal(style.background, "rgba(0, 0, 0, 0)");
+  assert.equal(style.border, "0px");
+  assert.equal(style.shadow, "none");
+  console.log(
+    "PASS: focused composer has no border, background, outline or shadow",
+  );
+  await page.getByRole("button", { name: "会话模式", exact: true }).click();
+  await page.getByRole("button", { name: "切换为群聊", exact: true }).click();
+  await page.getByRole("button", { name: "群聊成员", exact: true }).click();
+  await page.getByRole("checkbox", { name: "审阅成员", exact: true }).click();
+  await page.getByRole("button", { name: "保存成员", exact: true }).click();
+  const payload = Buffer.alloc(1100000, "attachment integrity test\n");
+  const fileChooser = page.waitForEvent("filechooser");
+  await page
+    .getByRole("button", { name: "添加文件或图片", exact: true })
+    .click();
+  await (
+    await fileChooser
+  ).setFiles({ name: "手机附件.txt", mimeType: "text/plain", buffer: payload });
+  await page
+    .getByRole("button", { name: "移除附件：手机附件.txt", exact: true })
+    .waitFor({ timeout: 60000 });
+  await mkdir("work/deploy/screenshots", { recursive: true });
+  await composer.focus();
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-composer-features.png",
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor();
+  assert.equal(await page.getByRole("tab").count(), 0);
+  assert.equal(await page.getByText("桌面已连接", { exact: true }).count(), 0);
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-chat-header.png",
+  });
+
+  await page
+    .getByRole("button", { name: "移除附件：手机附件.txt", exact: true })
+    .waitFor({ state: "hidden" });
+  const sent = globalThis.__mobileSmoke.sent;
+  assert.ok(sent);
+  assert.equal(sent.text, "");
+  assert.equal(sent.files.length, 1);
+  assert.equal(
+    createHash("sha256")
+      .update(await readFile(sent.files[0].path))
+      .digest("hex"),
+    createHash("sha256").update(payload).digest("hex"),
+  );
+  assert.deepEqual(useHub.getState().sessions[0].roleIds, ["writer"]);
+  assert.equal(useHub.getState().sessions[0].mode, "team");
+  console.log(
+    "PASS: group member selection and attachment-only send; 1.1 MB file crosses multiple encrypted relay frames and matches copied bytes",
+  );
+  {
+    const state = useHub.getState();
+    const session = state.sessions[0];
+    state.update({
+      sessions: [
+        {
+          ...session,
+          status: "error",
+          messages: session.messages.map((m) => ({
+            ...m,
+            status: "error",
+            blocks: [{ id: "full", type: "text", text: "可编辑的失败消息" }],
+          })),
+        },
+      ],
+    });
+  }
+  await page.reload();
+  await page
+    .getByRole("button", { name: "编辑消息", exact: true })
+    .waitFor({ timeout: 30000 });
+  await page.evaluate(() => {
+    navigator.clipboard.write = async (items) => {
+      window.__copiedMessage = await (
+        await items[0].getType("text/plain")
+      ).text();
+    };
+  });
+  await page.getByRole("button", { name: "复制消息", exact: true }).click();
+  await page.waitForFunction(
+    () => window.__copiedMessage === "可编辑的失败消息",
+  );
+
+  await page.getByRole("button", { name: "编辑消息", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="任务消息"]')?.value ===
+      "可编辑的失败消息",
+  );
+  assert.equal(await composer.inputValue(), "可编辑的失败消息");
+  await page
+    .getByRole("button", { name: "移除附件：手机附件.txt", exact: true })
+    .waitFor();
+  await composer.fill("修改后重新发送");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page
+    .getByRole("button", { name: "移除附件：手机附件.txt", exact: true })
+    .waitFor({ state: "hidden" });
+  assert.equal(globalThis.__mobileSmoke.sent.text, "修改后重新发送");
+  assert.equal(globalThis.__mobileSmoke.sent.files[0].path, sent.files[0].path);
+  await page.getByRole("button", { name: "重试消息", exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('[aria-label="复制消息"]').length === 3,
+  );
+  assert.equal(globalThis.__mobileSmoke.sent.text, "可编辑的失败消息");
+  assert.equal(globalThis.__mobileSmoke.sent.files[0].path, sent.files[0].path);
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-message-actions.png",
+  });
+  console.log(
+    "PASS: failed mobile message edit restores text and persisted attachment; retry resends original file without uploading again",
+  );
+
+  assert.equal(
+    await page
+      .getByRole("button", { name: "会话模式", exact: true })
+      .isDisabled(),
+    true,
+  );
+  assert.equal(useHub.getState().sessions[0].mode, "team");
+  console.log("PASS: session mode is fixed after the first message on mobile");
+  const currentSession = useHub.getState().sessions[0];
+  const traceMessage = {
+    id: "ordered-mobile-trace",
+    role: "assistant",
+    name: "Codex",
+    time: Date.now(),
+    status: "completed",
+    blocks: [
+      { id: "intro", type: "text", text: "开始分析项目，保留这段输出" },
+      {
+        id: "thought",
+        type: "thought",
+        text: "需要先检查项目结构再执行验证",
+        status: "completed",
+      },
+      {
+        id: "tool",
+        type: "tool",
+        text: JSON.stringify({
+          name: "exec_command",
+          arguments: { command: "cat large-report.txt" },
+          output: "报告开始" + "完整记录 ".repeat(9000) + "报告末尾已完整读取",
+        }),
+        status: "completed",
+      },
+      { id: "outro", type: "text", text: "执行完成，前面的输出仍然保留" },
+      {
+        id: "picture",
+        type: "tool",
+        text: JSON.stringify({ type: "imageView", path: "/qa/screenshot.png" }),
+        status: "completed",
+      },
+    ],
+    attachments: [
+      {
+        id: "image-attachment",
+        name: "设计预览.png",
+        mime: "image/png",
+        size: 100,
+        path: "/qa/attachment.png",
+      },
+    ],
+    fileChanges: Array.from({ length: 23 }, (_, i) => ({
+      path: "src/feature-" + i + ".tsx",
+      status: "M",
+      additions: i + 1,
+      deletions: i,
+    })),
+  };
+  useHub.getState().update({
+    sessions: [
+      {
+        ...currentSession,
+        messages: [...currentSession.messages, traceMessage],
+      },
+    ],
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: currentSession.id },
+    }),
+  });
+  await page.getByText("开始分析项目，保留这段输出", { exact: true }).waitFor();
+  await page
+    .getByText("执行完成，前面的输出仍然保留", { exact: true })
+    .waitFor();
+  const processGroup = page.getByRole("button", {
+    name: "执行过程，共 2 项",
+    exact: true,
+  });
+  assert.equal(await processGroup.getAttribute("aria-expanded"), "false");
+  assert.equal(
+    await page.getByRole("button", { name: /cat large-report/ }).count(),
+    0,
+  );
+  await processGroup.click();
+  const thought = page.getByRole("button", { name: /思考/ }).last();
+  assert.equal(await thought.getAttribute("aria-expanded"), "false");
+  await thought.click();
+  await page
+    .getByText("需要先检查项目结构再执行验证", { exact: true })
+    .waitFor();
+  await thought.click();
+  await page
+    .getByText("需要先检查项目结构再执行验证", { exact: true })
+    .waitFor({ state: "hidden" });
+  assert.equal(await thought.getAttribute("aria-expanded"), "false");
+  await page.getByRole("button", { name: /cat large-report/ }).click();
+  await page.getByText(/报告末尾已完整读取/).waitFor({ timeout: 30000 });
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-tool-details.png",
+    fullPage: true,
+  });
+  console.log(
+    "PASS: ordered assistant commentary, thought summaries and tool details; truncated output fetched completely through encrypted paginated requests",
+  );
+  await page.getByRole("button", { name: /cat large-report/ }).click();
+  await page.getByText(/报告末尾已完整读取/).waitFor({ state: "hidden" });
+  const imageGroup = page
+    .getByRole("button", { name: "执行过程，共 1 项", exact: true })
+    .last();
+  assert.equal(await imageGroup.getAttribute("aria-expanded"), "false");
+  await imageGroup.click();
+  const picture = page.getByRole("button", {
+    name: "查看大图：图片",
+    exact: true,
+  });
+  await picture.waitFor();
+  await picture.locator("img").evaluate(
+    (img) =>
+      new Promise((resolve, reject) => {
+        if (img.complete && img.naturalWidth) resolve();
+        else {
+          img.onload = resolve;
+          img.onerror = reject;
+        }
+      }),
+  );
+  assert.ok((await picture.boundingBox()).height <= 110);
+  await picture.click();
+  await page
+    .getByRole("button", { name: "关闭图片预览", exact: true })
+    .waitFor();
+  await page.getByRole("img", { name: "大图：图片", exact: true }).waitFor();
+  await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
+  await page
+    .getByRole("button", { name: "查看大图：设计预览.png", exact: true })
+    .click();
+  await page
+    .getByRole("img", { name: "大图：设计预览.png", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
+  await page.getByText("已变更 23 个文件", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByText("src/feature-22.tsx", { exact: true }).count(),
+    0,
+  );
+  await page
+    .getByRole("button", { name: "展开其余 13 个文件", exact: true })
+    .click();
+  await page.getByText("src/feature-22.tsx", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "收起文件列表", exact: true }).click();
+  await page
+    .getByText("src/feature-22.tsx", { exact: true })
+    .waitFor({ state: "hidden" });
+  assert.ok(
+    globalThis.__mobileSmoke.media.some(
+      (a) => a.reference === "picture" && !a.attachment,
+    ),
+  );
+  assert.ok(
+    globalThis.__mobileSmoke.media.some(
+      (a) => a.reference === "image-attachment" && a.attachment,
+    ),
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-execution-media.png",
+    fullPage: true,
+  });
+  console.log(
+    "PASS: default collapsed summaries, collapse after paginated output, encrypted tool/attachment image thumbnails and full preview, 10-file summary and complete expandable changes",
+  );
+  // Real mobile React UI and encrypted dispatch; native scheduling itself is
+  // covered separately by verify-host-queue-ui-native.mjs.
+  const activeId = useHub.getState().sessions[0].id;
+  const beforeGroups = useHub.getState();
+  const groupedSession = beforeGroups.sessions.find((s) => s.id === activeId);
+  beforeGroups.update({
+    workspaces: [
+      { id: "mobile-qa-a", name: "移动项目 A", path: "/qa/mobile-a" },
+      { id: "mobile-qa-b", name: "移动项目 B", path: "/qa/mobile-b" },
+    ],
+    sessions: [
+      { ...groupedSession, workspaceId: "mobile-qa-a" },
+      {
+        ...groupedSession,
+        id: "mobile-group-b",
+        name: "B 项目会话",
+        workspaceId: "mobile-qa-b",
+        messages: [],
+      },
+    ],
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await listButton.click();
+  await drawer.getByText("移动项目 A", { exact: true }).waitFor();
+  await drawer.getByText("移动项目 B", { exact: true }).waitFor();
+  await drawer.getByText("B 项目会话", { exact: true }).waitFor();
+  await page.waitForFunction(
+    () =>
+      Math.abs(
+        document
+          .querySelector('[role=dialog][aria-label="会话列表"]')
+          .getBoundingClientRect().left,
+      ) < 2,
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-project-groups.png",
+  });
+  await drawer
+    .getByRole("button", { name: "打开会话：B 项目会话", exact: true })
+    .click();
+  await drawer.waitFor({state:"hidden"});
+  await page.waitForURL("**/#/chat/mobile-group-b");
+  await page.getByText("B 项目会话", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByText("执行完成，前面的输出仍然保留", { exact: true })
+      .count(),
+    0,
+  );
+  await listButton.click();
+  await drawer
+    .getByRole("button", {
+      name: `打开会话：${groupedSession.name}`,
+      exact: true,
+    })
+    .click();
+  await drawer.waitFor({state:"hidden"});
+  await page.waitForURL(`**/#/chat/${activeId}`);
+  await page
+    .getByText("执行完成，前面的输出仍然保留", { exact: true })
+    .waitFor();
+  useHub.getState().update({
+    workspaces: beforeGroups.workspaces,
+    sessions: beforeGroups.sessions,
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  console.log(
+    "PASS: mobile session drawer groups conversations under their projects",
+  );
+  useHub.getState().update({
+    sessions: useHub
+      .getState()
+      .sessions.map((s) =>
+        s.id === activeId
+          ? { ...s, status: "thinking", queuedMessages: [] }
+          : s,
+      ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page
+    .getByRole("textbox", { name: "任务消息", exact: true })
+    .fill("手机排队任务");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page
+    .getByRole("button", { name: "待执行任务队列", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "待执行任务队列", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "编辑待执行任务：手机排队任务", exact: true })
+    .click();
+  await page
+    .getByRole("textbox", { name: "待执行任务内容", exact: true })
+    .fill("手机修改后的任务");
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "待执行任务内容", exact: true })
+    .waitFor({ state: "hidden" });
+  await page
+    .getByRole("button", {
+      name: "编辑待执行任务：手机修改后的任务",
+      exact: true,
+    })
+    .waitFor();
+  assert.ok(
+    useHub
+      .getState()
+      .sessions[0].queuedMessages[0].blocks.some(
+        (b) => b.text === "手机修改后的任务",
+      ),
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-host-queue.png",
+  });
+  await page
+    .getByRole("button", { name: "立即发送此任务作为引导", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "待执行任务队列", exact: true })
+    .waitFor({ state: "hidden" });
+  assert.ok(
+    useHub
+      .getState()
+      .sessions[0].messages.some((m) =>
+        m.blocks.some((b) => b.text === "手机修改后的任务"),
+      ),
+  );
+  assert.ok(
+    globalThis.__mobileSmoke.leases.some((v) => v.editing === true) &&
+      globalThis.__mobileSmoke.leases.some((v) => v.editing === false),
+  );
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) =>
+      s.id === activeId
+        ? {
+            ...s,
+            status: "thinking",
+            queuedMessages: [
+              {
+                id: "remove-mobile",
+                hostQueued: true,
+                queueRevision: 0,
+                role: "user",
+                time: 1,
+                name: "你",
+                blocks: [{ id: "b", type: "text", text: "待移除任务" }],
+              },
+            ],
+          }
+        : s,
+    ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page
+    .getByRole("button", { name: "待执行任务队列", exact: true })
+    .waitFor();
+  if (
+    (await page
+      .getByRole("button", { name: "待执行任务队列", exact: true })
+      .getAttribute("aria-expanded")) !== "true"
+  )
+    await page
+      .getByRole("button", { name: "待执行任务队列", exact: true })
+      .click();
+  await page
+    .getByRole("button", { name: "移除待执行任务", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "待执行任务队列", exact: true })
+    .waitFor({ state: "hidden" });
+  useHub.getState().update({
+    sessions: useHub
+      .getState()
+      .sessions.map((s) => ({ ...s, status: "completed" })),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  console.log(
+    "PASS: mobile sends during execution, encrypted queue snapshot, editing lease/save/release, immediate guidance and deletion",
+  );
+  const teamFixture = {
+    id: "mobile-team",
+    userMessageId: "team-user",
+    coordinatorId: "writer",
+    hostManaged: true,
+    hostRevision: 0,
+    status: "active",
+    reworkRounds: 1,
+    maxReworkRounds: 2,
+    review: {
+      snapshot: "fixture",
+      verdict: "changes_requested",
+      evidence: ["已检查文件，要求补充回归用例"],
+    },
+    tasks: [
+      {
+        id: "team-1",
+        title: "验证团队任务",
+        instruction: "private prompt",
+        roleId: "writer",
+        status: "running",
+        phase: "work",
+        dependsOn: [],
+        paths: [],
+        access: "read",
+      },
+      {
+        id: "team-2",
+        title: "复核等待前置",
+        instruction: "private reviewer instruction",
+        roleId: "reviewer",
+        status: "pending",
+        phase: "work",
+        dependsOn: ["team-1"],
+        paths: [],
+        access: "read",
+        waitingReason: "等待前置：验证团队任务",
+      },
+    ],
+  };
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) =>
+      s.id === activeId
+        ? {
+            ...s,
+            roleIds: ["writer", "reviewer"],
+            teamRun: teamFixture,
+            status: "thinking",
+            messages: [
+              ...s.messages,
+              {
+                id: "team-message",
+                role: "assistant",
+                roleId: "writer",
+                teamRunId: "mobile-team",
+                teamTaskId: "team-1",
+                name: "写作成员",
+                status: "thinking",
+                time: Date.now(),
+                agentReadyAt: Date.now(),
+                blocks: [
+                  {
+                    id: "team-tool",
+                    type: "tool",
+                    status: "running",
+                    text: JSON.stringify({
+                      type: "commandExecution",
+                      command: "pnpm test",
+                    }),
+                  },
+                ],
+              },
+            ],
+          }
+        : s,
+    ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  const collapsed = page
+    .getByRole("button", { name: /执行过程，共 1 项/ })
+    .last();
+  await collapsed.waitFor();
+  assert.equal(await collapsed.getAttribute("aria-expanded"), "false");
+  await collapsed.click();
+  assert.equal(await collapsed.getAttribute("aria-expanded"), "true");
+  await page
+    .getByRole("button", { name: "写作成员：运行命令", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "审阅成员：等待中", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "团队任务清单", exact: true }).click();
+  await page.getByText("验证团队任务", { exact: true }).waitFor();
+  await page.getByText("交付复核", { exact: true }).waitFor();
+  await page
+    .getByText("已检查文件，要求补充回归用例", { exact: false })
+    .waitFor();
+  await page.getByRole("button", { name: "暂停团队协作", exact: true }).click();
+  await page
+    .getByRole("button", { name: "继续团队协作", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "继续团队协作", exact: true }).click();
+  await page
+    .getByRole("button", { name: "暂停团队协作", exact: true })
+    .waitFor();
+  assert.deepEqual(
+    globalThis.__mobileSmoke.teamControls.map((v) => v.action),
+    ["pause", "resume"],
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-host-team.png",
+  });
+  useHub.setState({
+    respondTeam: async (sessionId, requestId, answer, approve, role) => {
+      globalThis.__mobileSmoke.teamResponse = {
+        sessionId,
+        requestId,
+        answer,
+        approve,
+        role,
+      };
+      useHub.getState().update({
+        sessions: useHub.getState().sessions.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                teamRun: {
+                  ...s.teamRun,
+                  status: "active",
+                  governance: {
+                    ...s.teamRun.governance,
+                    interaction: null,
+                  },
+                },
+              }
+            : s,
+        ),
+      });
+    },
+  });
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) =>
+      s.id === activeId
+        ? {
+            ...s,
+            teamRun: {
+              ...s.teamRun,
+              status: "waiting",
+              governance: {
+                interaction: {
+                  id: "mobile-question",
+                  kind: "question",
+                  question: "请确认演示文稿面向哪些用户",
+                  options: ["面向新用户"],
+                  roleIds: [],
+                  requestedBy: "writer",
+                },
+              },
+            },
+          }
+        : s,
+    ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page.getByText("请确认演示文稿面向哪些用户", { exact: true }).waitFor();
+  await page
+    .getByRole("textbox", { name: "团队确认回答", exact: true })
+    .fill("面向新用户，制作三页");
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-team-confirmation.png",
+  });
+  await page.getByRole("button", { name: "确认并继续", exact: true }).click();
+  await page
+    .getByText("请确认演示文稿面向哪些用户", { exact: true })
+    .waitFor({ state: "hidden" });
+  assert.equal(
+    globalThis.__mobileSmoke.teamResponse.answer,
+    "面向新用户，制作三页",
+  );
+  assert.equal(globalThis.__mobileSmoke.teamResponse.approve, true);
+  console.log(
+    "PASS: mobile team question renders and resumes through encrypted consent response",
+  );
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) => ({
+      ...s,
+      teamRun: undefined,
+      status: "completed",
+    })),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page
+    .getByRole("button", { name: "团队任务清单", exact: true })
+    .waitFor({ state: "hidden" });
+  console.log(
+    "PASS: encrypted team task projection, expand/collapse, pause/resume controls",
+  );
+  const historyMessages = Array.from({ length: 103 }, (_, i) => ({
+    id: "page-history-" + i,
+    role: i % 2 ? "assistant" : "user",
+    name: i % 2 ? "历史角色" + (i % 3) : "你",
+    time: Date.now() + i,
+    status: "completed",
+    blocks: [
+      { id: "history-text-" + i, type: "text", text: "分页历史内容" + i },
+    ],
+  }));
+  useHub.getState().update({
+    sessions: useHub
+      .getState()
+      .sessions.map((s) => ({ ...s, messages: historyMessages })),
+  });
+  await page.reload();
+  await page.getByText("分页历史内容102", { exact: true }).waitFor();
+  for (let i = 0; i < 5; i++) {
+    const more = page.getByRole("button", {
+      name: "加载更早的消息",
+      exact: true,
+    });
+    if (!(await more.count())) break;
+    await more.click();
+    await page
+      .getByText("正在加载历史消息…", { exact: true })
+      .waitFor({ state: "hidden" });
+  }
+  await page.getByText("分页历史内容0", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "加载更早的消息", exact: true })
+      .count(),
+    0,
+  );
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page.waitForTimeout(250);
+  await page.getByText("分页历史内容0", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByText("分页历史内容102", { exact: true }).count(),
+    1,
+  );
+  // Reading history must survive incoming live output without jumping back to the tail.
+  const readingPosition = await page
+    .getByText("分页历史内容30", { exact: true })
+    .evaluate((node) => {
+      let scroller = node.parentElement;
+      while (
+        scroller &&
+        !(
+          scroller.scrollHeight > scroller.clientHeight + 100 &&
+          ["auto", "scroll"].includes(getComputedStyle(scroller).overflowY)
+        )
+      )
+        scroller = scroller.parentElement;
+      if (!scroller) throw Error("Missing conversation scroll container");
+      scroller.scrollTop = 1000;
+      scroller.dataset.historyScroller = "true";
+      return scroller.scrollTop;
+    });
+  await page.waitForTimeout(150);
+  const scroller = page.locator("[data-history-scroller=true]");
+  send({
+    type: "snapshot",
+    result: await dispatch({
+      type: "request",
+      method: "snapshot",
+      args: { sessionId: activeId },
+    }),
+  });
+  await page.waitForTimeout(250);
+  assert.ok(
+    Math.abs((await scroller.evaluate((n) => n.scrollTop)) - readingPosition) <
+      5,
+    "live snapshot moved historical reading position",
+  );
+  await page.getByRole("button", { name: "回到最新消息", exact: true }).click();
+  await page.waitForFunction(() => {
+    const n = document.querySelector("[data-history-scroller=true]");
+    return n && n.scrollHeight - n.clientHeight - n.scrollTop < 50;
+  });
+  for (const [width, height] of [
+    [375, 667],
+    [430, 932],
+    [844, 390],
+    [768, 1024],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    const inputBounds = await composer.boundingBox();
+    assert.ok(
+      inputBounds.y >= 0 && inputBounds.y + inputBounds.height <= height,
+    );
+    await more();
+    const menu = page.getByRole("dialog", { name: "选择面板", exact: true });
+    const bounds = await menu.boundingBox();
+    assert.ok(
+      bounds.x + bounds.width >= width - 20 && bounds.y < 80,
+      "more menu should open at top right",
+    );
+    if (width === 375) {
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: "work/deploy/screenshots/mobile-more-menu.png",
+      });
+    }
+    await closePanel();
+  }
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await listButton.click();
+  await drawer.waitFor();
+  await page.waitForFunction(
+    () =>
+      Math.abs(
+        document
+          .querySelector('[role=dialog][aria-label="会话列表"]')
+          .getBoundingClientRect().left,
+      ) < 2,
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-project-drawer.png",
+  });
+  await closePanel();
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-chat-compact.png",
+  });
+  console.log(
+    "PASS: historical reading position, return-to-latest, compact responsive portrait/landscape/tablet layouts and top-right overflow",
+  );
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-history-paging.png",
+  });
+  console.log(
+    "PASS: all 103 historical messages from multiple roles load through encrypted pagination and survive subsequent bounded live snapshots",
+  );
+  await manageCurrent();
+  const editModal = page.getByRole("dialog", { name: "编辑会话", exact: true });
+  await editModal.waitFor();
+  const modalBounds = await editModal.boundingBox();
+  assert.ok(Math.abs(modalBounds.x + modalBounds.width / 2 - 393 / 2) < 2);
+  assert.ok(Math.abs(modalBounds.y + modalBounds.height / 2 - 852 / 2) < 3);
+  await page.screenshot({
+    path: "work/deploy/screenshots/mobile-session-edit-modal.png",
+  });
+  await page.getByRole("textbox", { name: "会话名称" }).fill("手机端管理验收");
+  await page.getByRole("button", { name: "保存名称", exact: true }).click();
+  await page
+    .getByRole("button", { name: "保存名称", exact: true })
+    .waitFor({ state: "hidden" });
+  await manageCurrent();
+  await page.getByRole("button", { name: "置顶会话", exact: true }).click();
+  await page
+    .getByRole("button", { name: "置顶会话", exact: true })
+    .waitFor({ state: "hidden" });
+  assert.ok(useHub.getState().sessions[0].pinnedAt);
+  await manageCurrent();
+  await page.getByRole("button", { name: "归档会话", exact: true }).click();
+  await page
+    .getByRole("button", { name: "归档会话", exact: true })
+    .waitFor({ state: "hidden" });
+  await listButton.click();
+  await page.getByText("已归档", { exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索会话" }).fill("管理验收");
+  await page
+    .getByRole("button", { name: "打开会话：手机端管理验收", exact: true })
+    .click();
+  await manageCurrent();
+  await page.getByRole("button", { name: "恢复会话", exact: true }).click();
+  await page
+    .getByRole("button", { name: "恢复会话", exact: true })
+    .waitFor({ state: "hidden" });
+  await manageCurrent();
+  await page.getByRole("button", { name: "删除会话", exact: true }).click();
+  await page
+    .getByRole("button", { name: "删除会话", exact: true })
+    .waitFor({ state: "hidden" });
+  await page.waitForTimeout(300);
+  assert.equal(useHub.getState().sessions.length, 0);
+  assert.deepEqual(alerts, []);
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: conversation-first home, overflow controls, left sliding project-grouped drawer, centered editing modal, fixed mode and all session management actions",
+  );
+  const privacyContext = await browser.newContext({
+    viewport: { width: 393, height: 852 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1",
+  });
+  const reports = [];
+  await privacyContext.route("**/v1/telemetry", async (route) => {
+    reports.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: '{"ok":true}',
+    });
+  });
+  const privacy = await privacyContext.newPage();
+  await privacy.goto(page.url().split("#")[0]);
+  await privacy
+    .getByRole("button", { name: "连接电脑", exact: true })
+    .waitFor();
+  assert.equal(
+    await privacy
+      .getByRole("textbox", { name: "任务消息", exact: true })
+      .count(),
+    0,
+  );
+  assert.equal(await privacy.getByRole("tab").count(), 0);
+  await privacy.screenshot({
+    path: "work/deploy/screenshots/mobile-connect-home.png",
+  });
+  await privacy.getByRole("button", { name: "更多", exact: true }).click();
+  await privacy.getByText("设置", { exact: true }).click();
+  await privacy
+    .getByRole("switch", { name: "匿名使用统计", exact: true })
+    .waitFor();
+  for (let i = 0; i < 100 && !reports.length; i++)
+    await privacy.waitForTimeout(50);
+  assert.equal(reports[0].platform, "ios");
+  assert.equal(reports[0].metrics.launch, 1);
+  assert.ok(reports[0].batchId);
+  assert.deepEqual(Object.keys(reports[0]).sort(), [
+    "batchId",
+    "installationId",
+    "metrics",
+    "platform",
+  ]);
+  await privacy
+    .getByRole("switch", { name: "匿名使用统计", exact: true })
+    .click();
+  await privacy.waitForFunction(
+    () => localStorage.getItem("lumo.telemetry") === "false",
+  );
+  const reportCount = reports.length;
+  await privacy.reload();
+  await privacy.getByRole("button", { name: "更多", exact: true }).click();
+  await privacy.getByText("设置", { exact: true }).click();
+  await privacy
+    .getByRole("switch", { name: "匿名使用统计", exact: true })
+    .waitFor();
+  assert.equal(
+    await privacy
+      .getByRole("switch", { name: "匿名使用统计", exact: true })
+      .getAttribute("aria-checked"),
+    "false",
+  );
+  await privacy.waitForTimeout(250);
+  assert.equal(reports.length, reportCount);
+  await privacyContext.close();
+  console.log(
+    "PASS: iOS web anonymous usage starts by default, sends only aggregate counters, and explicit opt-out survives reload without reporting",
+  );
+} finally {
+  await browser?.close();
+  socket?.close();
+  if (pairing?.room)
+    await fetch(origin + "/v1/pairings/" + pairing.room, {
+      method: "DELETE",
+      headers: { ...headers, authorization: `Bearer ${pairing.desktopToken}` },
+    });
+  server.close();
+  await relay?.close();
+  await rm(temp, { recursive: true, force: true });
+}

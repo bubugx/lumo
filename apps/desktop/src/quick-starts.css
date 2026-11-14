@@ -1,0 +1,184 @@
+.quick-starts {
+  width: 100%;
+  margin-top: 25px;
+}
+.quick-starts-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.quick-starts-heading .text-button {
+  font-size: 11px;
+  gap: 5px;
+  padding: 4px 0 4px 8px;
+}
+.quick-starts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 9px;
+}
+.quick-start-card {
+  padding: 13px;
+  min-width: 0;
+  min-height: 72px;
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: left;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.quick-start-card:hover,
+.quick-start-card:focus-visible {
+  background: var(--hover);
+  border-color: var(--input-border);
+}
+.quick-start-card > svg {
+  color: var(--muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.quick-start-card > span {
+  min-width: 0;
+  flex: 1;
+}
+.quick-start-card strong {
+  display: block;
+  font-weight: 500;
+  color: var(--text);
+  font-size: 12px;
+}
+.quick-start-card small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 5px;
+  font-size: 11px;
+}
+.quick-start-card .quick-start-arrow {
+  margin-left: auto;
+  opacity: 0;
+}
+.quick-start-card:hover .quick-start-arrow,
+.quick-start-card:focus-visible .quick-start-arrow {
+  opacity: 1;
+  color: var(--text);
+}
+.quick-start-more {
+  margin-top: 10px;
+  font-size: 11px;
+}
+.quick-start-editor {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: 22px;
+  min-height: 310px;
+}
+.quick-start-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+  padding-right: 10px;
+  border-right: 1px solid var(--border);
+}
+.quick-start-list > button {
+  padding: 9px 8px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  justify-content: flex-start;
+  font-size: 11px;
+}
+.quick-start-list > button > svg {
+  flex-shrink: 0;
+}
+.quick-start-list > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-start-list > button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.quick-start-list > button.selected {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.quick-start-list > .quick-start-add {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.quick-start-fields {
+  min-width: 0;
+}
+.quick-start-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 13px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.quick-start-fields input,
+.quick-start-fields textarea {
+  width: 100%;
+}
+.quick-start-fields textarea {
+  min-height: 180px;
+}
+.quick-start-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.quick-start-edit-actions .text-button {
+  margin-left: auto;
+  font-size: 11px;
+}
+.quick-start-empty {
+  color: var(--muted);
+  padding: 60px 15px;
+  font-size: 12px;
+  text-align: center;
+}
+.quick-start-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+.quick-start-footer > .text-button {
+  margin-right: auto;
+}
+@media (max-height: 800px) {
+  .conversation.is-empty .welcome-mascot {
+    height: 105px;
+    width: 124px;
+    margin-bottom: 4px;
+  }
+  .conversation.is-empty .welcome {
+    padding-block: 0 14px;
+  }
+  .quick-starts {
+    margin-top: 15px;
+  }
+  .quick-start-card {
+    min-height: 62px;
+    padding: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-start-card {
+    transition: none;
+  }
+}

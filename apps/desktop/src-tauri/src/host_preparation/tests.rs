@@ -1,0 +1,173 @@
+use super::*;
+fn fixture() -> Value {
+    let source =
+        include_str!("../../../../../packages/protocol/fixtures/single-turn-preparation-v1.json");
+    // The shared corpus uses a POSIX fixture root; keep its complete expected
+    // plan while giving Windows the absolute drive-qualified equivalent.
+    let source = if cfg!(windows) {
+        source
+            .replace("/fixture", "C:/fixture")
+            .replace("%2Ffixture", "C%3A%2Ffixture")
+            // Path-bearing semantic messages have different UTF-8 digests.
+            // Expected Windows values come from turn-reference.ts, independently
+            // of the Rust preparation implementation being tested here.
+            .replace(
+                "e97e2040b0fbba2e28e390e1bc33b049fa97260302519366339a3279426366cc",
+                "74904c80ff68b55afca9ed35ade5caf18fb99c333f087a2a8ac41db4b9cbc058",
+            )
+            .replace(
+                "399b72f779648820b8a18dd1b60c544d8952bc9e849714dc0f72f28118b55b17",
+                "304c36576219a8d8244f1ef04a8002cd7a21ec3a0f5a503b9926b94f0dcaa208",
+            )
+    } else {
+        source.to_owned()
+    };
+    serde_json::from_str(&source).unwrap()
+}
+fn normalize(mut plan: Value) -> Value {
+    let request = plan["request"].as_object_mut().unwrap();
+    request.entry("projectFile").or_insert(Value::Null);
+    request
+        .get_mut("mcpServers")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    plan
+}
+#[test]
+fn production_renderer_parity_corpus() {
+    let fixture = fixture();
+    for case in fixture["samples"].as_array().unwrap() {
+        let input = serde_json::from_value(case["input"].clone()).unwrap();
+        let result = prepare(input).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+        assert_eq!(
+            normalize(serde_json::to_value(result).unwrap()),
+            case["expected"],
+            "{}",
+            case["name"]
+        );
+    }
+}
+fn input() -> SingleTurnPreparation {
+    serde_json::from_value(fixture()["samples"][0]["input"].clone()).unwrap()
+}
+fn fixture_path(relative: &str) -> String {
+    format!(
+        "{}{relative}",
+        if cfg!(windows) {
+            "C:/fixture"
+        } else {
+            "/fixture"
+        }
+    )
+}
+#[test]
+fn refuses_other_scheduler_ownership_and_removed_configuration() {
+    for mode in [json!("team"), json!("unexpected")] {
+        let mut input = input();
+        input.session["mode"] = mode;
+        assert!(prepare(input).unwrap_err().contains("普通单轮"));
+    }
+    let mut goal = input();
+    goal.session["execution"] = json!({"kind":"goal","status":"active"});
+    assert!(prepare(goal).is_err());
+    let mut removed = input();
+    removed.agent_id = "removed".into();
+    assert!(prepare(removed).unwrap_err().contains("移除"));
+    let mut removed = input();
+    removed.profile_id = "removed".into();
+    assert!(prepare(removed).unwrap_err().contains("模型配置不存在"));
+    let mut account = input();
+    account.session["providerInstanceId"] = json!("missing");
+    assert!(prepare(account).unwrap_err().contains("账号实例"));
+}
+#[test]
+fn validates_metadata_mcp_and_native_capabilities_without_launching() {
+    let mut bad = input();
+    bad.cwd = "\0".into();
+    assert!(prepare(bad).is_err());
+    let mut bad = input();
+    bad.session["messages"][0]["id"] = json!("assistant-new");
+    assert!(prepare(bad).is_err());
+    for content in ["not-json", "[]", "{\"mcpServers\":{\"bad\":null}}"] {
+        let mut bad = input();
+        bad.configuration["resources"] = json!([{"id":"mcp","kind":"mcp","path":fixture_path("/project/mcp.json"),"enabled":true,"content":content}]);
+        assert!(prepare(bad).unwrap_err().contains("MCP"));
+    }
+    let mut bad = input();
+    bad.agent_id = "cursor".into();
+    bad.profile_id = "model".into();
+    assert!(prepare(bad).unwrap_err().contains("不提供自定义模型"));
+}
+#[test]
+fn path_components_cannot_escape_selected_resource_roots() {
+    let mut input = input();
+    input.configuration["resources"] = json!([{"id":"escape","kind":"rule","path":fixture_path("/project/../other/RULE.md"),"enabled":true,"content":"DO NOT LOAD"}]);
+    assert!(!prepare(input)
+        .unwrap()
+        .request
+        .instructions
+        .contains("DO NOT LOAD"));
+}
+#[test]
+fn empty_resume_and_legacy_null_permission_keep_cold_context() {
+    let mut input = input();
+    input.session["nativeIds"] = json!({"codex//":""});
+    input.session["permissionMode"] = Value::Null;
+    let plan = prepare(input).unwrap();
+    assert!(plan.request.resume_id.is_none());
+    assert_eq!(plan.request.permission_mode, PermissionMode::Auto);
+    assert!(plan.request.prompt.starts_with("对话上下文："));
+}
+#[test]
+fn literal_arguments_are_not_reparsed_or_interpreted_as_replacements() {
+    let commands = json!([{"name":"inspect","prompt":"$ARGUMENTS / $1 / $2 / $9 / $1x / $1中文"}]);
+    assert_eq!(
+        commands::expand("/inspect $& $1", commands.as_array().unwrap()),
+        "$& $1 / $& / $1 /  / $1x / $&中文"
+    );
+    assert_eq!(
+        commands::expand("/inspect $中文", commands.as_array().unwrap()),
+        "$中文 / $中文 /  /  / $1x / $中文中文"
+    );
+    assert_eq!(
+        commands::expand("/inspect $ARGUMENTS", commands.as_array().unwrap()),
+        "$ARGUMENTS / $ARGUMENTS /  /  / $1x / $ARGUMENTS中文"
+    );
+}
+#[test]
+fn truncation_respects_utf16_budget_without_broken_unicode() {
+    assert_eq!(tail("abc😀def", 5), "😀def");
+    assert_eq!(tail("abc😀def", 4), "def");
+    let mut input = input();
+    input.session["messages"][0]["blocks"][0]["text"] = json!("😀".repeat(16_001));
+    let plan = prepare(input).unwrap();
+    assert!(!plan.request.prompt.contains('\u{fffd}'));
+    assert_eq!(
+        plan.request.prompt.encode_utf16().count(),
+        32_000 + "对话上下文：\n\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。".encode_utf16().count()
+    );
+}
+
+#[test]
+fn scheduled_sessions_preserve_permission_in_native_preparation_request() {
+    for (value, expected) in [
+        (json!("ask"), PermissionMode::Ask),
+        (json!("auto"), PermissionMode::Auto),
+        (json!("full"), PermissionMode::Full),
+        (Value::Null, PermissionMode::Auto),
+    ] {
+        let mut scheduled = input();
+        scheduled.session["scheduleId"] = json!("isolated-schedule");
+        scheduled.session["permissionMode"] = value;
+        let plan = prepare(scheduled).unwrap();
+        assert_eq!(plan.request.permission_mode, expected);
+    }
+    let mut missing = input();
+    missing.session.as_object_mut().unwrap().remove("permissionMode");
+    assert_eq!(prepare(missing).unwrap().request.permission_mode, PermissionMode::Auto);
+    let mut invalid = input();
+    invalid.session["permissionMode"] = json!("invalid");
+    assert!(prepare(invalid).is_err());
+}

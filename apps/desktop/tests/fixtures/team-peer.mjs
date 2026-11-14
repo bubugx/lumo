@@ -1,0 +1,70 @@
+// Actual stdio fixture for the host team scheduler; no remote model requests.
+import {createInterface} from 'node:readline';
+import {appendFileSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {join} from 'node:path';
+const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
+const notify=(method,params)=>send({jsonrpc:'2.0',method,params});
+const log=value=>appendFileSync(process.env.LUMO_QA_TEAM_LOG,JSON.stringify({...value,pid:process.pid,at:Date.now()})+'\n');
+let turn=0,active,timer,caseName,task;
+const directive=(tasks=[],state='continue')=>`<lumo-team>${JSON.stringify({state,tasks,workflow:{kind:'general',managerId:'role0',reviewerId:'role3',reason:'产品统筹，另一个成员独立核验'},requirements:tasks.map(task=>({id:'req-'+task.id,description:task.instruction,taskIds:[task.id]}))})}</lumo-team>`;
+const work=(id,role,access,paths,dependsOn,instruction)=>({id,roleId:role,title:id,instruction,access,paths,dependsOn});
+log({kind:'spawn'});
+for await(const line of createInterface({input:process.stdin})){
+ const value=JSON.parse(line),reply=result=>send({jsonrpc:'2.0',id:value.id,result});
+ switch(value.method){
+ case 'initialize':reply({capabilities:{}});break;
+ case 'account/read':reply({account:{planType:'plus'}});break;
+ case 'config/read':reply({config:{}});break;
+ case 'thread/start':case 'thread/resume':reply({thread:{id:'team-thread-'+process.pid}});break;
+ case 'turn/start':{
+  const prompt=value.params.input.map(item=>item.text||'').join('\n');
+  caseName=[...prompt.matchAll(/CASE:([a-z]+)/g)].at(-1)?.[1]||'normal';
+  const assigned=prompt.match(/本次要求：([^\n]+)/)?.[1]||prompt;
+  const phase=prompt.match(/你的阶段：([a-z]+)/)?.[1];
+  task=phase&&phase!=='work'?phase:prompt.includes('职责：作为协调者拆分任务')?'plan':prompt.includes('职责：作为协调者复核')?'review':[...assigned.matchAll(/TEAM_TASK_([A-Z]+)/g)].at(-1)?.[1]||'CRASH';
+  const first=!readFileSync(process.env.LUMO_QA_TEAM_LOG,'utf8').split('\n').filter(Boolean).map(s=>JSON.parse(s)).some(e=>e.kind==='turn'&&e.caseName===caseName&&e.task===task);
+  turn++;active='turn-'+turn;log({kind:'turn',caseName,task,prompt});reply({turn:{id:active}});notify('turn/started',{turn:{id:active}});
+  notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'TEAM_BEGIN_'+caseName+'_'+task+'\n'});
+  let text='',delay=80,status='completed';
+  if(task==='plan'){
+   // A provider may abandon a partially streamed control block, then publish
+   // a corrected final item. The scheduler must not retry the old draft.
+   if(caseName==='normal')notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'<lumo-team>{"requirements":[{\n'});
+   if(caseName==='partial'&&first){text=directive([],'complete');}
+   else if(caseName==='goal'||caseName==='loop'){text=directive([work('check','role1','read',[],[],'TEAM_TASK_CHECK')]);}
+   else if(caseName==='guide'||caseName==='preparing'||caseName==='pointed'){
+    const guided=prompt.includes('补充后按新要求执行');
+    text=directive(guided?[work('guided','role2','read',[],[],'TEAM_TASK_GUIDED')]:[work('hold','role1','write',[],[],'TEAM_TASK_HOLD'),work('obsolete','role2','write',[],['hold'],'TEAM_TASK_OBSOLETE')]);
+   }else{text=directive([work('a','role1','write',['a.md'],[],'TEAM_TASK_A'),work('b','role2','write',['b.md'],[],'TEAM_TASK_B'),work('c','role3','read',[],['a','b'],'TEAM_TASK_C')]);}
+  }else if(task==='coordinate'){
+   const proposals=JSON.parse(prompt.match(/成员建议\/待返工：([^\n]+)/)?.[1]||'[]');
+   text=directive(proposals.flatMap(p=>p.suggestedTasks||[]));
+  }else if(task==='deliver'){text=directive([],'complete');
+  }else if(task==='review'){
+   const snapshot=prompt.match(/当前复核快照：([a-f0-9]+)/)?.[1];
+   const count=readFileSync(process.env.LUMO_QA_TEAM_LOG,'utf8').split('\n').filter(Boolean).map(s=>JSON.parse(s)).filter(e=>e.kind==='turn'&&e.caseName===caseName&&e.task==='review').length;
+   const correction=caseName==='correction'&&count===1 || caseName==='bounded';
+   const tasks=correction?[work('fix-'+count,'role1','write',['a.md'],[],'TEAM_TASK_FIX')]:[];
+   const requirements=JSON.parse(prompt.match(/当前验收清单：([^\n]+)/)?.[1]||'[]');
+   if(caseName==='partial'&&count===1)requirements.pop();
+   text='<lumo-team>'+JSON.stringify({state:correction?'continue':'complete',tasks,review:{snapshot,verdict:correction?'changes_requested':'pass',evidence:[correction?'已检查 a.md，发现交付与验收要求不符，需要修正':'已读取项目实际文件并核对依赖执行结果'],checks:requirements.map(r=>({requirementId:r.id,passed:!correction,evidence:'已逐项核对实际文件和结果'}))}})+'</lumo-team>';
+  }
+  else if(task==='HOLD'){delay=2200;text=directive([work('old-directive','role2','read',[],[],'TEAM_TASK_OBSOLETE')]);}
+  else if(task==='DIRECT'){text=directive([work('uninvited','role3','read',[],[],'TEAM_TASK_UNINVITED')]);}
+  else if(task==='CRASH'&&first){break;}
+  else{
+   text=directive([],'complete');
+   if(task==='A'||task==='B'){
+    const name=task==='A'?'a.md':'b.md';setTimeout(()=>writeFileSync(join(process.env.LUMO_QA_TEAM_PROJECT,name),`# ${caseName} ${task}\n`),150);
+    delay=task==='A'?1700:2500;
+    if(caseName==='failure'&&first){if(task==='A'){delay=850;status='failed';}else{delay=10000;}}
+   }
+   if(task==='C'&&(!existsSync(join(process.env.LUMO_QA_TEAM_PROJECT,'a.md'))||!existsSync(join(process.env.LUMO_QA_TEAM_PROJECT,'b.md'))))status='failed';
+  }
+  timer=setTimeout(()=>{notify('item/agentMessage/delta',{itemId:(caseName==='normal'&&task==='plan'?'final-':'answer-')+turn,turnId:active,delta:'TEAM_RESULT_'+caseName+'_'+task+'\n'+text});log({kind:'done',caseName,task,status});notify('turn/completed',{turn:{id:active,status}});},delay);
+  break;
+ }
+ case 'turn/interrupt':clearTimeout(timer);log({kind:'interrupt',caseName,task});reply({});if(active)notify('turn/completed',{turn:{id:active,status:'cancelled'}});break;
+ default:if(value.id!=null)reply({});
+ }
+}

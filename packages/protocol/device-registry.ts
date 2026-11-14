@@ -1,0 +1,261 @@
+import { parsePairingLink } from "./index.js";
+import { DeviceChannel, emptySnapshot } from "./device-channel";
+import type { SavedDevice, ConnectionState, Snapshot } from "./remote-types";
+export interface DeviceRepository {
+  readRegistry(): Promise<string | null>;
+  writeRegistry(value: string): Promise<void>;
+  readLink(id: string): Promise<string | null>;
+  writeLink(id: string, value: string): Promise<void>;
+  removeLink(id: string): Promise<void>;
+  readLegacy(): Promise<string | null>;
+  removeLegacy(): Promise<void>;
+}
+export class DeviceRegistry {
+  constructor(
+    private repository: DeviceRepository,
+    private makeClient: () => DeviceChannel,
+    private uuid: () => string,
+  ) {}
+  state: ConnectionState = {
+    status: "offline",
+    snapshot: emptySnapshot,
+    error: "",
+    devices: [],
+  };
+  private records: SavedDevice[] = [];
+  private links = new Map<string, string>();
+  private clients = new Map<string, DeviceChannel>();
+  private listeners = new Set<(state: ConnectionState) => void>();
+  private restoring?: Promise<void>;
+  private writes = Promise.resolve();
+  private generation = 0;
+  private foreground = true;
+  private get current() {
+    return this.clients.get(this.state.activeDeviceId || "");
+  }
+  subscribe = (fn: (state: ConnectionState) => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+  private publish() {
+    this.state = {
+      ...(this.current?.state || {
+        status: "offline" as const,
+        snapshot: emptySnapshot,
+        error: "",
+      }),
+      activeDeviceId: this.state.activeDeviceId,
+      devices: this.records.map((d) => ({
+        ...d,
+        status: this.clients.get(d.id)?.state.status || "offline",
+      })),
+    };
+    this.listeners.forEach((fn) => fn(this.state));
+  }
+  private persist() {
+    const metadata = JSON.stringify({
+      activeDeviceId: this.state.activeDeviceId,
+      devices: this.records.map(({ status, ...d }) => d),
+    });
+    const next = this.writes
+      .catch(() => {})
+      .then(() => this.repository.writeRegistry(metadata));
+    this.writes = next;
+    return next;
+  }
+  private attach(record: SavedDevice) {
+    const client = this.makeClient();
+    this.clients.set(record.id, client);
+    client.subscribe((s) => {
+      const computer = s.snapshot.device;
+      if (
+        computer &&
+        typeof computer.id === "string" &&
+        typeof computer.name === "string"
+      ) {
+        const changed =
+          record.computerId !== computer.id ||
+          (!record.customName && record.name !== computer.name);
+        record.computerId = computer.id;
+        if (!record.customName && computer.name.trim())
+          record.name = computer.name.trim().slice(0, 60);
+        if (changed) void this.persist().catch(() => {});
+      }
+      this.publish();
+    });
+    return client;
+  }
+  restore() {
+    return (this.restoring ??= (async () => {
+      try {
+        const raw = await this.repository.readRegistry();
+        const saved = raw ? JSON.parse(raw) : null;
+        for (const item of (Array.isArray(saved?.devices)
+          ? saved.devices
+          : []
+        ).slice(0, 20)) {
+          if (
+            !/^[a-zA-Z0-9_-]{10,80}$/.test(item.id) ||
+            typeof item.name !== "string" ||
+            this.clients.has(item.id)
+          )
+            continue;
+          const link = await this.repository.readLink(item.id);
+          if (!link) continue;
+          try {
+            parsePairingLink(link);
+          } catch {
+            continue;
+          }
+          const record: SavedDevice = {
+            id: item.id,
+            name: item.name.slice(0, 60),
+            customName: !!item.customName,
+            computerId: item.computerId,
+            status: "offline",
+          };
+          this.records.push(record);
+          this.links.set(record.id, link);
+          this.attach(record);
+        }
+        this.state.activeDeviceId = this.records.some(
+          (d) => d.id === saved?.activeDeviceId,
+        )
+          ? saved.activeDeviceId
+          : this.records[0]?.id;
+        // Migrate the existing single pairing once, without requiring another scan.
+        if (!raw) {
+          const legacy = await this.repository.readLegacy();
+          if (legacy) {
+            await this.add(legacy);
+            await this.repository.removeLegacy();
+          }
+        }
+        this.publish();
+        if (this.foreground)
+          await Promise.allSettled(
+            [...this.clients].map(([id, c]) => c.connect(this.links.get(id))),
+          );
+      } catch {
+        this.state = { ...this.state, error: "无法读取设备列表，请重试。" };
+        this.listeners.forEach((fn) => fn(this.state));
+        this.restoring = undefined;
+        throw new Error(this.state.error);
+      }
+    })());
+  }
+  private async add(link: string) {
+    const pairing = parsePairingLink(link);
+    let record = this.records.find((d) => {
+      const old = parsePairingLink(this.links.get(d.id)!);
+      return old.room === pairing.room && old.server === pairing.server;
+    });
+    if (!record) {
+      if (this.records.length >= 20)
+        throw new Error("最多保存 20 台电脑，请先移除不再使用的设备");
+      record = {
+        id: this.uuid(),
+        name: `电脑 ${this.records.length + 1}`,
+        status: "offline",
+      };
+      await this.repository.writeLink(record.id, link);
+      this.records.push(record);
+      this.attach(record);
+    } else await this.repository.writeLink(record.id, link);
+    this.links.set(record.id, link);
+    this.state.activeDeviceId = record.id;
+    this.generation++;
+    await this.persist();
+    this.publish();
+    return this.clients.get(record.id)!;
+  }
+  async connect(link?: string) {
+    await this.restore();
+    if (link) {
+      const client = await this.add(link);
+      await client.connect(link);
+    } else {
+      if (!this.current) throw new Error("请先通过配对串或扫码添加电脑");
+      await this.current.connect();
+    }
+  }
+  async switchDevice(id: string) {
+    await this.restore();
+    if (!this.clients.has(id)) throw new Error("设备不存在");
+    this.generation++;
+    this.state.activeDeviceId = id;
+    this.publish();
+    await this.persist();
+    const client = this.current!;
+    if (client.state.status === "offline" && this.foreground)
+      await client.connect(this.links.get(id));
+  }
+  async renameDevice(id: string, name: string) {
+    name = name.trim();
+    if (!name || name.length > 60) throw new Error("设备名称需为 1–60 个字符");
+    const record = this.records.find((d) => d.id === id);
+    if (!record) throw new Error("设备不存在");
+    record.name = name;
+    record.customName = true;
+    await this.persist();
+    this.publish();
+  }
+  async removeDevice(id: string) {
+    const client = this.clients.get(id);
+    if (!client) return;
+    await client.forget();
+    this.clients.delete(id);
+    this.links.delete(id);
+    this.records = this.records.filter((d) => d.id !== id);
+    if (this.state.activeDeviceId === id) {
+      this.state.activeDeviceId = this.records[0]?.id;
+      this.generation++;
+    }
+    this.publish();
+    await this.persist();
+    await this.repository.removeLink(id);
+  }
+  snapshotFor(id: string) {
+    return this.clients.get(id)?.state;
+  }
+  async viewSession(id: string, sessionId: string) {
+    const client = this.clients.get(id);
+    if (!client) throw new Error("设备不存在");
+    const snapshot = await client.request<Snapshot>("snapshot", { sessionId });
+    if (!snapshot || !Array.isArray(snapshot.sessions))
+      throw new Error("电脑返回的会话无效");
+    if (this.clients.get(id) === client) client.update({ snapshot });
+  }
+  requestToDevice<T = any>(
+    id: string,
+    method: string,
+    args: Record<string, unknown> = {},
+  ): Promise<T> {
+    const client = this.clients.get(id);
+    if (!client) return Promise.reject(new Error("设备不存在"));
+    return client.request<T>(method, args);
+  }
+  forget() {
+    return this.state.activeDeviceId
+      ? this.removeDevice(this.state.activeDeviceId)
+      : Promise.resolve();
+  }
+  setActive(active: boolean) {
+    this.foreground = active;
+    this.clients.forEach((c) => c.setActive(active));
+  }
+  update(partial: Partial<ConnectionState>) {
+    this.current?.update(partial);
+  }
+  async request<T = any>(method: string, args: Record<string, unknown> = {}) {
+    const client = this.current,
+      generation = this.generation;
+    if (!client) throw new Error("请先选择电脑");
+    const result = await client.request<T>(method, args);
+    if (generation !== this.generation)
+      throw new Error("操作设备已切换，请在当前设备重试");
+    return result;
+  }
+}

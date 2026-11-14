@@ -1,0 +1,1315 @@
+import { Empty } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import { ModelPicker } from "./ModelPicker";
+import { Avatar } from "./Avatar";
+import { version as clientVersion } from "../../package.json";
+import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
+import { ManagementSearch, matchesSearch } from "./ManagementSearch";
+import { McpAuthorization } from "./McpAuthorization";
+import { PluginIcon } from "./PluginIcon";
+import { useState, useEffect, lazy, Suspense } from "react";
+const MemorySettings = lazy(() => import("./MemorySettings").then(m => ({ default: m.MemorySettings })));
+import { open } from "@tauri-apps/plugin-dialog";
+import { AgentMark as SharedAgentMark } from "./AgentMark";
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Archive,
+  BookOpen,
+  BrainCircuit,
+  Download,
+  FileText,
+  GitPullRequest,
+  Layers3,
+  Link2,
+  Loader2,
+  Plus,
+  Plug,
+  Puzzle,
+  RefreshCw,
+  Save,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Users,
+} from "lucide-react";
+import { useHub } from "../lib/store";
+import { call, errorText, uid } from "../lib/bridge";
+import type { Agent, Profile, Resource, Role } from "../lib/types";
+import { Companion } from "./Companion";
+import { Select, SelectField } from "./Select";
+import { McpForm } from "./McpForm";
+import { KnowledgeLibrary } from "./KnowledgeLibrary";
+import { ResourceForm } from "./ResourceForm";
+import { AvatarPicker } from "./AvatarPicker";
+import { Appearance } from "./Appearance";
+import type { CompanionState } from "../lib/companion-motion";
+import { AgentImport } from "./AgentImport";
+import { DevicesSettings } from "./DevicesSettings";
+import { Marketplace } from "./Marketplace";
+import { CliManager } from "./CliManager";
+import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
+import { supportsInstances } from "../lib/provider-instances";
+import { PluginGuide } from "./PluginGuide";
+import { ArchivedSessions } from "./ArchivedSessions";
+import { ForgeWorkbench } from "./ForgeWorkbench";
+import { ClientUpdateSettings } from "./ClientUpdates";
+import { Modal } from "./Modal";
+export { Modal } from "./Modal";
+export function Badge({
+  children,
+  tone = "neutral",
+}: {
+  children: React.ReactNode;
+  tone?: string;
+}) {
+  return <span className={`badge ${tone}`}>{children}</span>;
+}
+const AgentMark = SharedAgentMark;
+
+type Tab =
+  | "memory"
+  | "archive"
+  | "remote"
+  | "general"
+  | "agents"
+  | "models"
+  | "mcp"
+  | "skill"
+  | "rule"
+  | "knowledge"
+  | "roles"
+  | "plugins"
+  | "forge"
+  | "import"
+  | "updates";
+const tabGroups: {
+  label: string;
+  tools?: boolean;
+  tabs: { id: Tab; label: string; icon: typeof Settings2 }[];
+}[] = [
+  {
+    label: "应用",
+    tabs: [
+      { id: "general", label: "通用", icon: Settings2 },
+      { id: "updates", label: "应用更新", icon: RefreshCw },
+      { id: "archive", label: "归档会话", icon: Archive },
+      { id: "remote", label: "设备与协作", icon: Link2 },
+    ],
+  },
+  {
+    label: "Agent 与协作",
+    tabs: [
+      { id: "agents", label: "Agents", icon: Sparkles },
+      { id: "models", label: "模型", icon: Layers3 },
+      { id: "roles", label: "团队角色", icon: Users },
+      { id: "memory", label: "会话记忆", icon: BrainCircuit },
+    ],
+  },
+  {
+    label: "工具与资源",
+    tools: true,
+    tabs: [
+      { id: "mcp", label: "MCP 工具", icon: Plug },
+      { id: "skill", label: "Skills", icon: Sparkles },
+      { id: "rule", label: "规则", icon: FileText },
+      { id: "knowledge", label: "知识库", icon: FileText },
+      { id: "plugins", label: "插件", icon: Puzzle },
+      { id: "forge", label: "代码托管", icon: GitPullRequest },
+    ],
+  },
+];
+export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
+  const archiveWorkspaceId = useHub(s => s.archiveWorkspaceId);
+  const [tab, setTab] = useState<Tab>(toolsOnly ? "mcp" : archiveWorkspaceId ? "archive" : "general");
+  useEffect(() => { if (archiveWorkspaceId) setTab("archive"); }, [archiveWorkspaceId]);
+  return (
+    <div className="settings-layout">
+      <nav className="settings-tabs" aria-label="设置分类">
+        {tabGroups
+          .filter((group) => !toolsOnly || group.tools)
+          .map((group) => (
+            <div
+              key={group.label}
+              className="settings-nav-group"
+              role="group"
+              aria-label={group.label}
+            >
+              <div className="settings-nav-caption" aria-hidden="true">
+                {group.label}
+              </div>
+              {group.tabs.map((t) => (
+                <UiButton
+                  key={t.id}
+                  className={tab === t.id ? "active" : ""}
+                  aria-current={tab === t.id ? "page" : undefined}
+                  onClick={() => { setTab(t.id); if(t.id !== "archive") useHub.getState().update({archiveWorkspaceId:undefined}); }}
+                >
+                  <t.icon size={16} />
+                  {t.label}
+                </UiButton>
+              ))}
+            </div>
+          ))}
+        <UiButton
+          className={`import-agent-entry ${tab === "import" ? "active" : ""}`}
+          aria-current={tab === "import" ? "page" : undefined}
+          onClick={() => setTab("import")}
+        >
+          <Download size={16} />从 Agent 导入
+        </UiButton>
+      </nav>
+      <main className="settings-content">
+        {tab === "import" ? (
+          <section className="agent-import-page">
+            <Heading
+              title="从 Agent 导入"
+              description="将已有的 MCP、Skills、规则和工作指引复制到 Lumo，也可以选择项目目录。"
+            />
+            <AgentImport />
+          </section>
+        ) : tab === "updates" ? (
+          <ClientUpdateSettings />
+        ) : tab === "archive" ? (
+          <ArchivedSessions />
+        ) : tab === "remote" ? (
+          <DevicesSettings />
+        ) : tab === "general" ? (
+          <General />
+        ) : tab === "agents" ? (
+          <Agents />
+        ) : tab === "models" ? (
+          <Models />
+        ) : tab === "memory" ? (
+          <Suspense fallback={<div className="memory-empty"><Loader2 className="spin" /></div>}><MemorySettings /></Suspense>
+        ) : tab === "roles" ? (
+          <Roles />
+        ) : tab === "knowledge" ? (
+          <KnowledgeLibrary />
+        ) : tab === "plugins" ? (
+          <Plugins />
+        ) : tab === "forge" ? (
+          <ForgeWorkbench />
+        ) : (
+          <Resources key={tab} kind={tab} />
+        )}
+      </main>
+    </div>
+  );
+}
+function Heading({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="settings-heading">
+      <div>
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function General() {
+  const s = useHub();
+  const [state, setState] = useState<CompanionState>("idle");
+  return (
+    <>
+      <Heading title="通用" />
+      <Appearance />
+      <section className="setting-section">
+        <h2>资源存储</h2>
+        <div className="setting-row">
+          <div>
+            <strong>本机资源目录</strong>
+            <p>MCP、Skills、规则、知识库和插件统一保存在这里。</p>
+            <code className="resource-directory">
+              {s.libraryRoot || "~/.lumo"}
+            </code>
+          </div>
+          <UiButton
+            className="secondary"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(s.libraryRoot || "~/.lumo")
+                .then(() => s.notify("资源目录已复制"))
+                .catch((error) => s.notify(errorText(error)))
+            }
+          >
+            复制路径
+          </UiButton>
+        </div>
+      </section>
+      <section className="setting-section">
+        <h2>使用引导</h2>
+        <div className="setting-row">
+          <div>
+            <strong>重新认识 Lumo</strong>
+            <p>了解工作台、团队和资源能力，或从已有 Agent 导入配置。</p>
+          </div>
+          <UiButton
+            className="secondary"
+            onClick={() =>
+              window.dispatchEvent(new CustomEvent("lumo:onboarding"))
+            }
+          >
+            查看引导
+          </UiButton>
+        </div>
+      </section>
+      <section className="setting-section">
+        <h2>桌面宠物</h2>
+        <div className="pet-settings">
+          <div className="pet-showcase">
+            <Companion status={state} />
+          </div>
+          <div className="pet-controls">
+            <p>Lumo 在独立的透明窗口中陪你工作。</p>
+            <Select
+              label="预览Lumo状态"
+              value={state}
+              options={[
+                { value: "idle", label: "陪伴" },
+                { value: "thinking", label: "思考" },
+                { value: "running", label: "执行任务" },
+                { value: "approval", label: "等待授权" },
+                { value: "completed", label: "任务完成" },
+              ]}
+              onValueChange={(v) => setState(v as CompanionState)}
+            />
+            <UiButton
+              className="primary"
+              onClick={() => void s.setPetEnabled(!s.petEnabled)}
+            >
+              <Sparkles size={15} />
+              {s.petEnabled ? "隐藏桌面 Lumo" : "显示桌面 Lumo"}
+            </UiButton>
+            <p className="form-hint">拖动调整位置 · 双击返回聊天</p>
+          </div>
+        </div>
+      </section>
+      <section className="setting-section">
+        <h2>数据</h2>
+        <div className="setting-row">
+          <div>
+            <strong>会话与配置</strong>
+            <p>会话、配置、API Key 和 OAuth 令牌均保存在本机应用目录。</p>
+            <p>Codex 会话与 Codex 客户端的历史记录分开保存。</p>
+          </div>
+          <Badge>本地</Badge>
+        </div>
+      </section>
+      <p className="version">Lumo {clientVersion} · Tauri 2</p>
+    </>
+  );
+}
+function Agents() {
+  const [accounts, setAccounts] = useState<Agent | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [query, setQuery] = useState("");
+  const s = useHub(),
+    [editing, setEditing] = useState<Agent | null>(null);
+  const installed = s.agents.filter((a) =>
+    s.detections.some((d) => d.id === a.id && d.installed),
+  );
+  return (
+    <>
+      <Heading title="Agents" description="自动发现本机安装的 Agent CLI。">
+        <UiButton className="secondary" onClick={() => setInstalling(true)}><Download size={14}/>安装管理</UiButton>
+        <UiButton
+          className="secondary"
+          disabled={s.detecting}
+          onClick={() => void s.detect()}
+        >
+          <RefreshCw size={14} className={s.detecting ? "spin" : ""} />
+          重新检测
+        </UiButton>
+      </Heading>
+      <ManagementSearch value={query} onChange={setQuery} label="搜索 Agent" />
+      <div className="settings-list">
+        {installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).map((a) => {
+          const d = s.detections.find((d) => d.id === a.id);
+          return (
+            <article className="setting-row" key={a.id}>
+              <AgentMark agent={a} />
+              <div>
+                <strong>{a.name}</strong>
+                <p>{d?.version || d?.path || a.command}</p>
+                <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
+                  <span>
+                    {
+                      {
+                        ready: "已就绪",
+                        login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
+                        unknown: "状态待确认",
+                        unavailable: "需要修复",
+                      }[d?.readiness || "unknown"]
+                    }
+                  </span>{" "}
+                  {d?.readiness === "login_required" && a.protocol === "claude"
+                    ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
+                    : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
+                </p>
+              </div>
+              {supportsInstances(a)&&<UiButton className="secondary" onClick={()=>setAccounts(a)}>账号</UiButton>}
+              <UiButton className="secondary" onClick={() => setEditing(a)}>
+                配置
+              </UiButton>
+            </article>
+          );
+        })}
+        {!installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length && (
+          s.detecting ? <div className="empty-state" role="status">正在检测…</div> : <Empty title={query ? "没有匹配的 Agent" : "尚未检测到已安装的 CLI"} size="compact" />
+        )}
+      </div>
+      <UiButton
+        className="text-button"
+        onClick={() =>
+          setEditing({
+            id: uid(),
+            name: "",
+            command: "",
+            args: [],
+            protocol: "acp",
+            env: {},
+            color: "#777777",
+            description: "自定义 Agent",
+          })
+        }
+      >
+        <Plus size={15} />
+        添加自定义 CLI
+      </UiButton>
+      <details className="supported-list">
+        <summary>支持的 Agent CLI</summary>
+        <p>{s.agents.map((a) => a.name).join(" · ")}</p>
+        <p>
+          Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP
+          的 CLI。Pi 通过独立安装的 pi-acp 入口连接。不同版本的 ACP
+          启动参数可在配置中调整。
+        </p>
+      </details>
+      {editing && (
+        <AgentForm agent={editing} onClose={() => setEditing(null)} />
+      )}
+      {installing && <CliManager onClose={() => setInstalling(false)} />}
+      {accounts && <ProviderAccounts agent={accounts} onClose={()=>setAccounts(null)}/>}
+    </>
+  );
+}
+function Models() {
+  const [query, setQuery] = useState("");
+  const s = useHub(),
+    [editing, setEditing] = useState<Profile | null>(null),
+    [testing, setTesting] = useState(""),
+    [results, setResults] = useState<Record<string, string>>({});
+  return (
+    <>
+      <Heading
+        title="模型"
+        description="使用 Agent 原生登录，或配置自己的模型供应商。"
+      >
+        <UiButton
+          className="primary"
+          onClick={() =>
+            setEditing({
+              id: uid(),
+              name: "",
+              protocol: "auto",
+              baseUrl: "https://api.openai.com/v1",
+              model: "",
+              hasKey: false,
+            })
+          }
+        >
+          <Plus size={15} />
+          添加模型
+        </UiButton>
+      </Heading>
+      <ManagementSearch value={query} onChange={setQuery} label="搜索模型" />
+      {matchesSearch(query, "Agent 原生配置 默认 CLI 登录 模型") && <article className="setting-row">
+        <ShieldCheck size={22} />
+        <div>
+          <strong>Agent 原生配置</strong>
+          <p>使用 CLI 已有的登录和模型设置。</p>
+        </div>
+        <Badge>默认</Badge>
+      </article>}
+      {s.profiles.filter((p) => matchesSearch(query, p.name, p.model, p.baseUrl)).map((p) => (
+        <article className="setting-row" key={p.id}>
+          <Layers3 size={22} />
+          <div>
+            <strong>{p.name}</strong>
+            <p>{p.model}</p>
+            {results[p.id] && <p className="probe-result">{results[p.id]}</p>}
+          </div>
+          <UiButton
+            className="secondary"
+            disabled={testing === p.id}
+            onClick={() => {
+              setTesting(p.id);
+              void call<{ models: string[] }>("probe_model", { profile: p })
+                .then(() =>
+                  setResults((x) => ({
+                    ...x,
+                    [p.id]: "模型推理成功",
+                  })),
+                )
+                .catch((e) =>
+                  setResults((x) => ({ ...x, [p.id]: errorText(e) })),
+                )
+                .finally(() => setTesting(""));
+            }}
+          >
+            {testing === p.id ? (
+              <Loader2 size={14} className="spin" />
+            ) : (
+              "测试推理"
+            )}
+          </UiButton>
+          <UiButton
+            className="icon-button"
+            title={`编辑模型 ${p.name}`}
+            onClick={() => setEditing(p)}
+          >
+            <Settings2 size={16} />
+          </UiButton>
+        </article>
+      ))}
+      <p className="form-hint">
+        Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按
+        CLI 支持的模型能力切换。
+      </p>
+      {editing && (
+        <ModelForm profile={editing} onClose={() => setEditing(null)} />
+      )}
+    </>
+  );
+}
+export function Roles() {
+  const [query, setQuery] = useState("");
+  const [group, setGroup] = useState("");
+  const s = useHub(),
+    [editing, setEditing] = useState<Role | null>(null);
+  const filtered = s.roles.filter((r) => {
+    const preset = rolePreset(r.id);
+    return (!group || (group === "custom" ? !preset : preset?.group === group)) &&
+      matchesSearch(query, r.name, r.identity, preset?.summary, preset?.group, ...(preset?.skills || []), s.agents.find((a) => a.id === r.agentId)?.name);
+  });
+  return (
+    <>
+      <Heading
+        title="团队角色"
+        description="用 Agent、模型与预定义身份组成团队成员。"
+      >
+        <UiButton
+          className="primary"
+          onClick={() =>
+            setEditing({
+              id: uid(),
+              name: "",
+              agentId: s.detections.find((d) => d.installed)?.id || "",
+              profileId: "",
+              identity: "",
+              color: "#777777",
+            })
+          }
+        >
+          <Plus size={15} />
+          添加角色
+        </UiButton>
+      </Heading>
+      <div className="role-catalog-filters">
+        <ManagementSearch value={query} onChange={setQuery} label="搜索角色、职责或技能" />
+        <SelectField aria-label="角色分类" value={group} onChange={(event) => setGroup(event.target.value)}>
+          <option value="">全部角色（{s.roles.length}）</option>
+          {ROLE_GROUPS.map((category) => <option key={category} value={category}>{category}</option>)}
+          <option value="custom">自定义角色</option>
+        </SelectField>
+      </div>
+      {!filtered.length && <p className="form-hint" role="status">没有匹配的角色，试试其他职责关键词或切换分类。</p>}
+      {filtered.map((r) => (
+        <article className="setting-row" key={r.id}>
+          <Avatar avatar={r.avatar} name={r.name} size={36} />
+          <div>
+            <strong>{r.name}</strong>
+            <p>
+              {s.agents.find((a) => a.id === r.agentId)?.name} · {rolePreset(r.id)?.summary || r.identity}
+            </p>
+          </div>
+          <UiButton className="secondary" onClick={() => setEditing(r)}>
+            编辑
+          </UiButton>
+        </article>
+      ))}
+      {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
+  const s = useHub(),
+    [editing, setEditing] = useState<Resource | null>(null),
+    [creating, setCreating] = useState(false),
+    [busy, setBusy] = useState("");
+  const [query, setQuery] = useState("");
+  const title = {
+    mcp: "MCP 工具",
+    skill: "Skills",
+    rule: "规则",
+    knowledge: "知识库",
+  }[kind];
+  const resources = s.resources.filter((r) => r.kind === kind && matchesSearch(query, r.name, r.path));
+  const rootFor = (r: Resource) =>
+    [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .find((root) => r.path.startsWith(root + "/"));
+  const save = async (name: string, content: string) => {
+    if (editing) {
+      const cwd = rootFor(editing);
+      if (!cwd) throw Error("无法找到资源所在项目");
+      await call("write_workspace_file", { cwd, path: editing.path, content });
+    } else {
+      await call("create_resource", { kind, name, content });
+    }
+    await s.scan();
+    setEditing(null);
+    setCreating(false);
+  };
+  const importFile = async () => {
+    if (busy) return;
+    setBusy("import");
+    const imported: Resource[] = [];
+    const failures: string[] = [];
+    try {
+      const selected =
+        kind === "skill"
+          ? await call<string[]>("pick_skill_sources")
+          : await open({
+              title: `导入${title}`,
+              multiple: true,
+              filters: [{ name: "Markdown 文档", extensions: ["md", "txt"] }],
+            });
+      const paths = selected
+        ? Array.isArray(selected)
+          ? selected
+          : [selected]
+        : [];
+      if (!paths.length) return;
+      for (const path of [...new Set(paths)]) {
+        try {
+          const resource = await call<Resource>("import_resource", {
+            kind,
+            path,
+          });
+          imported.push(resource);
+          const latest = useHub.getState();
+          latest.update({
+            resources: [
+              ...latest.resources.filter((r) => r.id !== resource.id),
+              { ...resource, enabled: true },
+            ],
+          });
+        } catch (e) {
+          failures.push(`${path.split("/").pop()}：${errorText(e)}`);
+        }
+      }
+      if (imported.length) {
+        await useHub.getState().scan();
+        await useHub.getState().save();
+      }
+      s.notify(
+        [imported.length ? `已导入 ${imported.length} 项` : "", ...failures]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    } catch (e) {
+      s.notify(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <>
+      <Heading
+        title={title}
+        description={
+          kind === "mcp"
+            ? "连接本地或远程 MCP 服务，自动发现 OAuth 授权。"
+            : "全局资源适用于所有会话，项目资源按关联项目加载。"
+        }
+      >
+        <UiButton
+          className="secondary"
+          onClick={() => void s.scan()}
+          title="刷新资源"
+        >
+          <RefreshCw size={14} />
+        </UiButton>
+        {kind !== "mcp" && (
+          <UiButton
+            className="secondary"
+            disabled={!!busy}
+            onClick={() => void importFile()}
+          >
+            {busy === "import" ? (
+              <Loader2 size={14} className="spin" />
+            ) : (
+              <Download size={14} />
+            )}
+            导入
+          </UiButton>
+        )}
+        <UiButton
+          className="primary"
+          onClick={() => {
+            setCreating(true);
+          }}
+        >
+          <Plus size={15} />
+          添加
+        </UiButton>
+      </Heading>
+      <ManagementSearch value={query} onChange={setQuery} label={`搜索${title}`} />
+      <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
+        {resources.map((r) => (
+          <section
+            key={r.id}
+            className={kind === "mcp" ? "mcp-card" : "resource-item"}
+          >
+            <article
+              className={kind === "mcp" ? "mcp-card-header" : "setting-row"}
+            >
+              {kind === "mcp" && (
+                <span className="mcp-card-icon">
+                  <Plug size={18} />
+                </span>
+              )}
+              <div>
+                <strong>{r.name}</strong>
+              </div>
+              <UiButton
+                className={`toggle ${r.enabled ? "on" : ""}`}
+                aria-label={`${r.enabled ? "停用" : "启用"} ${r.name}`}
+                aria-pressed={r.enabled}
+                onClick={() =>
+                  s.update({
+                    resources: s.resources.map((x) =>
+                      x.id === r.id ? { ...x, enabled: !x.enabled } : x,
+                    ),
+                  })
+                }
+              >
+                <span />
+              </UiButton>
+              <UiButton
+                className="secondary"
+                onClick={() => {
+                  setEditing(r);
+                }}
+              >
+                编辑
+              </UiButton>
+            </article>
+            {kind === "mcp" &&
+              (() => {
+                try {
+                  const v = JSON.parse(r.content);
+                  return Object.entries(v.mcpServers || {}).map(
+                    ([name, config]) => (
+                      <div className="mcp-server" key={name}>
+                        <div>
+                          {name !== r.name && <strong>{name}</strong>}
+                          <span>
+                            {String(
+                              (config as { url?: string; command?: string })
+                                .url ||
+                                (config as { command?: string }).command ||
+                                "",
+                            )}
+                          </span>
+                        </div>
+                        <McpAuthorization
+                          name={name}
+                          config={config as Record<string, unknown>}
+                          enabled={r.enabled}
+                        />
+                      </div>
+                    ),
+                  );
+                } catch {
+                  return (
+                    <p className="form-error">MCP JSON 无效，请编辑配置</p>
+                  );
+                }
+              })()}
+          </section>
+        ))}
+      </div>
+      {!resources.length && (
+        <Empty title={query ? `没有匹配的${title}` : `还没有${title}`} >
+          <UiButton className="text-button" onClick={() => setCreating(true)}>
+            添加全局资源
+          </UiButton>
+        </Empty>
+      )}
+      {(creating || editing) && (
+        <Modal
+          title={editing ? `编辑${title}` : `添加${title}`}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        >
+          {kind === "mcp" ? (
+            <McpForm
+              content={editing?.content}
+              onSave={save}
+              onCancel={() => {
+                setCreating(false);
+                setEditing(null);
+              }}
+            />
+          ) : (
+            <ResourceForm
+              kind={kind}
+              resource={editing || undefined}
+              onSave={save}
+              onCancel={() => {
+                setCreating(false);
+                setEditing(null);
+              }}
+            />
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+function Plugins() {
+  const [query, setQuery] = useState("");
+  const s = useHub();
+  const [guide, setGuide] = useState(false);
+  const [view, setView] = useState<"installed" | "market">("installed");
+  if (guide) return <PluginGuide onBack={() => setGuide(false)} />;
+  return (
+    <>
+      <Heading
+        title="插件"
+        description="按需安装插件，扩展左侧面板和右侧工具。"
+      >
+        <div className="heading-actions">
+          <UiButton className="secondary" onClick={() => setGuide(true)}>
+            <BookOpen size={15} />
+            开发文档
+          </UiButton>
+          <UiButton className="primary" onClick={() => void s.installPlugin()}>
+            <Download size={15} />
+            导入插件
+          </UiButton>
+        </div>
+      </Heading>
+      <div className="plugin-view-tabs" role="tablist" aria-label="插件来源">
+        <UiButton
+          role="tab"
+          aria-selected={view === "installed"}
+          onClick={() => setView("installed")}
+        >
+          已安装 <small>{s.plugins.length}</small>
+        </UiButton>
+        <UiButton
+          role="tab"
+          aria-selected={view === "market"}
+          onClick={() => setView("market")}
+        >
+          插件市场
+        </UiButton>
+      </div>
+      {view === "market" ? (
+        <Marketplace />
+      ) : (
+        <>
+          <ManagementSearch value={query} onChange={setQuery} label="搜索已安装插件" />
+          {s.plugins.filter((p) => matchesSearch(query, p.manifest.name, p.manifest.description, p.id)).map((p) => (
+            <article className="setting-row" key={p.id}>
+              <PluginIcon plugin={p} size={22} />
+              <div>
+                <strong>
+                  {p.manifest.name} <small>{p.manifest.version}</small>
+                </strong>
+                <p>{p.manifest.description}</p>
+                <p className="permission-list">
+                  {[
+                    p.manifest.contributes?.sidebar && "左侧页面",
+                    p.manifest.contributes?.tool && "右侧工具",
+                    !p.manifest.contributes?.sidebar &&
+                      !p.manifest.contributes?.tool &&
+                      "纯逻辑",
+                    ...p.manifest.permissions,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              {p.enabled &&
+                p.manifest.panel &&
+                (p.manifest.contributes?.sidebar ||
+                  p.manifest.contributes?.tool) && (
+                  <UiButton
+                    className="secondary"
+                    onClick={() =>
+                      s.update(
+                        p.manifest.contributes?.sidebar
+                          ? {
+                              page: "plugin",
+                              pluginId: p.id,
+                              pluginSurface: "sidebar",
+                              tool: null,
+                            }
+                          : {
+                              page: "workbench",
+                              pluginId: p.id,
+                              pluginSurface: "tool",
+                              tool: s.tool || "changes",
+                            },
+                      )
+                    }
+                  >
+                    打开
+                  </UiButton>
+                )}
+              <UiButton
+                className={`toggle ${p.enabled ? "on" : ""}`}
+                aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.manifest.name}`}
+                onClick={() =>
+                  s.update({
+                    plugins: s.plugins.map((x) =>
+                      x.id === p.id ? { ...x, enabled: !x.enabled } : x,
+                    ),
+                  })
+                }
+              >
+                <span />
+              </UiButton>
+              <UiButton
+                className="icon-button danger"
+                title="移除插件"
+                onClick={() =>
+                  s.update({
+                    plugins: s.plugins.filter((x) => x.id !== p.id),
+                    pluginId: "",
+                  })
+                }
+              >
+                <Trash2 size={15} />
+              </UiButton>
+            </article>
+          ))}
+          {!s.plugins.length && <Empty title="尚未安装插件" description="从插件市场添加你需要的工具。" />}
+        </>
+      )}
+    </>
+  );
+}
+function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const s = useHub();
+  const [form, setForm] = useState(agent);
+  const [args, setArgs] = useState(JSON.stringify(agent.args));
+  const [env, setEnv] = useState(JSON.stringify(agent.env, null, 2));
+  const [error, setError] = useState("");
+  return (
+    <Modal
+      title={agent.name ? `配置 ${agent.name}` : "接入一个 Agent"}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          try {
+            const parsed = JSON.parse(args),
+              environment = JSON.parse(env);
+            if (
+              !Array.isArray(parsed) ||
+              !parsed.every((v) => typeof v === "string")
+            )
+              throw Error("启动参数需要字符串数组");
+            if (
+              !environment ||
+              Array.isArray(environment) ||
+              typeof environment !== "object" ||
+              !Object.values(environment).every((v) => typeof v === "string")
+            )
+              throw Error("环境变量需要字符串键值对象");
+            if (
+              Object.keys(environment).some((k) =>
+                /key|token|secret|password/i.test(k),
+              )
+            )
+              throw Error("请在模型中心保存密钥，Agent 环境变量不接受凭据字段");
+            s.update({
+              agents: [
+                ...s.agents.filter((a) => a.id !== form.id),
+                { ...form, args: parsed, env: environment },
+              ],
+            });
+            void s.detect();
+            onClose();
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }}
+      >
+        <AvatarPicker
+          value={form.avatar}
+          name={form.name || "Agent"}
+          label="Agent 头像"
+          onChange={(avatar) => setForm((v) => ({ ...v, avatar }))}
+        />
+        <label>
+          显示名称
+          <UiInput
+            required
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="我的 Agent"
+          />
+        </label>
+        <div className="form-row">
+          <label>
+            接入协议
+            <SelectField
+              value={form.protocol}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  protocol: e.target.value as Agent["protocol"],
+                })
+              }
+            >
+              <option value="codex">Codex app-server</option>
+              <option value="claude">Claude stream-json</option>
+              <option value="acp">ACP</option>
+              <option value="zcode">ZCode Protocol v1</option>
+            </SelectField>
+          </label>
+        </div>
+        <label>
+          可执行命令
+          <UiInput
+            required
+            value={form.command}
+            placeholder="命令名或绝对路径"
+            onChange={(e) => setForm({ ...form, command: e.target.value })}
+          />
+        </label>
+        <label>
+          启动参数（JSON 数组）
+          <UiInput value={args} onChange={(e) => setArgs(e.target.value)} />
+        </label>
+        <label>
+          环境变量（JSON 对象，不含密钥）
+          <UiTextarea value={env} onChange={(e) => setEnv(e.target.value)} />
+        </label>
+        <p className="form-hint">
+          命令和参数独立传递。Codex 的 app-server 和 Claude
+          的流式参数由应用补充。检测到 CLI 不代表已登录或协议版本兼容。
+        </p>
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        <div className="modal-actions">
+          {s.agents.some((a) => a.id === agent.id) && (
+            <UiButton
+              type="button"
+              className="danger text-button"
+              onClick={() => {
+                s.update({ agents: s.agents.filter((a) => a.id !== agent.id) });
+                onClose();
+              }}
+            >
+              移除
+            </UiButton>
+          )}
+          <UiButton type="button" className="secondary" onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton className="primary">
+            <Save size={14} />
+            保存配置
+          </UiButton>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+function ModelForm({
+  profile,
+  onClose,
+}: {
+  profile: Profile;
+  onClose: () => void;
+}) {
+  const s = useHub();
+  const [form, setForm] = useState(profile);
+  const [key, setKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [keyLoading, setKeyLoading] = useState(profile.hasKey);
+  useEffect(() => {
+    let alive = true;
+    if (profile.hasKey) void call<string>("load_model_key", {profileId: profile.id})
+      .then(value => { if (alive) setKey(value); })
+      .catch(() => { if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥"); })
+      .finally(() => { if (alive) setKeyLoading(false); });
+    return () => { alive = false; };
+  }, [profile.id, profile.hasKey]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Modal
+      title={profile.name ? "编辑模型配置" : "添加模型配置"}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void (async () => {
+            setBusy(true);
+            setError("");
+            try {
+              const url = new URL(form.baseUrl);
+              if (!["https:", "http:"].includes(url.protocol))
+                throw Error("地址必须使用 HTTP(S)");
+              if (!profile.hasKey && !key) throw Error("请填写 API Key");
+              if (key)
+                await call("save_model_key", { profileId: form.id, key });
+              s.update({
+                profiles: [
+                  ...s.profiles.filter((p) => p.id !== form.id),
+                  { ...form, hasKey: !!key || profile.hasKey },
+                ],
+              });
+              await s.save();
+              onClose();
+            } catch (e) {
+              setError(errorText(e));
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
+      >
+        <label>
+          配置名称
+          <UiInput
+            required
+            value={form.name}
+            placeholder="例如：我的 OpenAI / 公司网关"
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+          />
+        </label>
+        <details className="model-advanced">
+          <summary>高级设置</summary>
+          <label>
+            供应商接口
+            <SelectField
+              value={form.protocol}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  protocol: e.target.value as Profile["protocol"],
+                })
+              }
+            >
+              <option value="auto">自动识别（推荐）</option>
+              <option value="responses">OpenAI Responses</option>
+              <option value="anthropic">Anthropic Messages</option>
+              <option value="openai">OpenAI Chat Completions</option>
+            </SelectField>
+          </label>
+          <p className="form-hint">
+            自动识别不可用时可手动指定。接口适配由 Lumo 完成，不限制使用的
+            Agent。
+          </p>
+        </details>
+        <label>
+          Base URL
+          <UiInput
+            required
+            type="url"
+            value={form.baseUrl}
+            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+          />
+        </label>
+        <label>
+          模型 ID
+          <UiInput
+            required
+            value={form.model}
+            placeholder="填写供应商实际支持的模型 ID"
+            onChange={(e) => setForm({ ...form, model: e.target.value })}
+          />
+        </label>
+        <label>
+          API Key
+          <span className="secret-input">
+            <UiInput aria-label="API Key" type={showKey ? "text" : "password"}
+              autoComplete="off" spellCheck={false} value={key} disabled={keyLoading}
+              placeholder={keyLoading ? "正在读取已保存的密钥…" : "输入你的 API Key"}
+              onChange={e => setKey(e.target.value)} />
+            <UiButton type="button" className="icon-button" disabled={keyLoading || !key}
+              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} aria-pressed={showKey}
+              onClick={() => setShowKey(value => !value)}>
+              {showKey ? <EyeOff size={16}/> : <Eye size={16}/>}
+            </UiButton>
+          </span>
+        </label>
+        <p className="form-hint">
+          <ShieldCheck size={13} />
+          密钥保存在本机应用目录，仅当前用户可读写，由 Lumo 连接供应商。Agent
+          使用本机临时令牌，配置元数据不包含密钥。
+        </p>
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        <div className="modal-actions">
+          {s.profiles.some((p) => p.id === profile.id) && (
+            <UiButton
+              type="button"
+              className="text-button danger"
+              onClick={() =>
+                void call("save_model_key", { profileId: profile.id, key: "" })
+                  .then(() => {
+                    s.update({
+                      profiles: s.profiles.filter((p) => p.id !== profile.id),
+                    });
+                    onClose();
+                  })
+                  .catch((e) => setError(errorText(e)))
+              }
+            >
+              删除配置与密钥
+            </UiButton>
+          )}
+          <UiButton type="button" className="secondary" onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton className="primary" disabled={busy || keyLoading}>
+            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+            保存配置
+          </UiButton>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+export function RoleForm({
+  role,
+  onClose,
+}: {
+  role: Role;
+  onClose: () => void;
+}) {
+  const s = useHub();
+  const [form, setForm] = useState(role);
+  return (
+    <Modal
+      title={
+        s.roles.some((r) => r.id === role.id)
+          ? "编辑团队角色"
+          : "创建一个团队角色"
+      }
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (form.profileId && s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp') {
+            s.notify('当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。');
+            return;
+          }
+          s.update({
+            roles: s.roles.some((r) => r.id === form.id)
+              ? s.roles.map((r) => r.id === form.id ? form : r)
+              : [...s.roles, form],
+          });
+          onClose();
+        }}
+      >
+        <AvatarPicker
+          value={form.avatar}
+          name={form.name || "角色"}
+          label="角色头像"
+          onChange={(avatar) => setForm((v) => ({ ...v, avatar }))}
+        />
+        <label>
+          角色名称
+          <UiInput
+            required
+            value={form.name}
+            placeholder="例如：设计师、测试专家"
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+          />
+        </label>
+        <div className="form-row">
+          <label>
+            使用 Agent
+            <SelectField
+              value={form.agentId}
+              onChange={(e) =>
+                setForm({ ...form, agentId: e.target.value, profileId: "", nativeModel:undefined, reasoningEffort:undefined, providerInstanceId: undefined })
+              }
+            >
+              {s.agents
+                .filter((a) =>
+                  s.detections.some((d) => d.id === a.id && d.installed),
+                )
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </SelectField>
+          </label>
+        </div>
+        <ProviderInstancePicker agent={s.agents.find(agent=>agent.id===form.agentId)} value={form.providerInstanceId} disabled={false} onChange={providerInstanceId=>setForm({...form,providerInstanceId,nativeModel:undefined,reasoningEffort:undefined})}/>
+        <ModelPicker variant="form" agent={(() => { const agent=s.agents.find(a=>a.id===form.agentId); return agent ? {...agent,instanceId:form.providerInstanceId} : undefined; })()} session={form} disabled={false} patch={data=>setForm(v=>({...v,...("profileId" in data ? {profileId:data.profileId!} : {}),...("nativeModel" in data ? {nativeModel:data.nativeModel} : {}),...("reasoningEffort" in data ? {reasoningEffort:data.reasoningEffort} : {})}))} />
+        {s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp' && <p className="form-hint">Cursor / ACP 当前仅支持账号内模型。请选择 Agent 原生配置；自定义模型接口请使用 Codex 或 Claude Code。</p>}
+        <label>
+          预定义身份与工作方式
+          <UiTextarea
+            required
+            rows={10}
+            value={form.identity}
+            onChange={(e) => setForm({ ...form, identity: e.target.value })}
+            placeholder="这个成员擅长什么、如何与团队协作…"
+          />
+        </label>
+        <div className="modal-actions">
+          {s.roles.some((r) => r.id === role.id) && (
+            <UiButton
+              type="button"
+              className="text-button danger"
+              onClick={() => {
+                s.update({ roles: s.roles.filter((r) => r.id !== role.id) });
+                onClose();
+              }}
+            >
+              删除角色
+            </UiButton>
+          )}
+          <UiButton type="button" className="secondary" onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton className="primary">
+            <Check size={14} />
+            保存角色
+          </UiButton>
+        </div>
+      </form>
+    </Modal>
+  );
+}

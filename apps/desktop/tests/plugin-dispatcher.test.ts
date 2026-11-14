@@ -1,0 +1,208 @@
+import { describe, expect, test, vi } from "vitest";
+import type { Hub } from "../src/lib/hub-types";
+import {
+  PluginDispatcher,
+  type PluginDispatcherDependencies,
+} from "../src/lib/plugins/dispatcher";
+import { usePluginArtifact } from "../src/lib/plugin-artifact";
+import type { ToolJob } from "../src/lib/plugins/runtime-policy";
+
+function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugin") {
+  let state = {
+    plugins: [
+      {
+        id: pluginId,
+        enabled: true,
+        manifest: {
+          permissions: [
+            "storage",
+            "design.read",
+            "design.write",
+            "session.read",
+          ],
+        },
+      },
+    ],
+    sessions: [{ id: "session", name: "测试会话" }],
+    activeSession: "session",
+    page: "plugin",
+  } as unknown as Hub;
+  let job: ToolJob | null =
+    readOnly === undefined
+      ? null
+      : {
+          sessionId: "session",
+          commandId: "command",
+          claim: "claim",
+          request: {
+            reference: "reference",
+            scope: { projectId: "project" },
+            tool: "tool",
+            input: {},
+            readOnly,
+          },
+        };
+  const call = vi.fn(async () => null);
+  const dependencies: PluginDispatcherDependencies = {
+    getState: () => state,
+    syncState: vi.fn(async () => {}),
+    call: call as PluginDispatcherDependencies["call"],
+    activeJob: () => job,
+    completeJob: () => {
+      job = null;
+    },
+    createChannel: () => ({ onmessage: () => {} }),
+    postEvent: vi.fn(),
+    emit: vi.fn(),
+    storage: { getItem: () => null, removeItem: vi.fn() },
+  };
+  return {
+    dispatcher: new PluginDispatcher(pluginId, runtimeOnly, dependencies),
+    dependencies,
+    call,
+    state: () => state,
+    setState: (next: Hub) => {
+      state = next;
+    },
+  };
+}
+
+describe("plugin application service", () => {
+  test("disposing a sandbox cancels calls waiting for persistence", async () => {
+    const f = fixture();
+    let release!: () => void;
+    f.dependencies.syncState = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const request = f.dispatcher.invoke("storage.delete", { key: "note" });
+    f.dispatcher.dispose();
+    release();
+    await expect(request).rejects.toThrow("运行时已关闭");
+    expect(f.call).not.toHaveBeenCalled();
+  });
+  test.each(["storage.set", "storage.delete", "storage.batch"])(
+    "read-only background tools cannot mutate via %s",
+    async (method) => {
+      const { dispatcher, call } = fixture(true, true);
+      await expect(
+        dispatcher.invoke(method, {
+          key: "note",
+          operations: [{ type: "delete", key: "note" }],
+        }),
+      ).rejects.toThrow("没有写入授权");
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+
+  test("background writes require a claimed job and reauthorize before dispatch", async () => {
+    const unclaimed = fixture(true);
+    await expect(
+      unclaimed.dispatcher.invoke("storage.delete", { key: "note" }),
+    ).rejects.toThrow("没有写入授权");
+    const { dispatcher, call } = fixture(true, false);
+    await dispatcher.invoke("storage.batch", {
+      operations: [{ type: "delete", key: "note" }],
+    });
+    expect(call.mock.calls.map((args) => args[0])).toEqual([
+      "plugin_tool_runtime",
+      "plugin_database",
+    ]);
+  });
+
+  test("a plugin disabled during persistence cannot reach native capabilities", async () => {
+    const f = fixture();
+    f.dependencies.syncState = async () =>
+      f.setState({ ...f.state(), plugins: [] });
+    await expect(
+      f.dispatcher.invoke("storage.get", { key: "note" }),
+    ).rejects.toThrow("插件已停用");
+    expect(f.call).not.toHaveBeenCalled();
+  });
+
+  test("context projections avoid the persistence barrier and still enforce permission", async () => {
+    const f = fixture();
+    await expect(f.dispatcher.invoke("context.read")).resolves.toMatchObject({
+      sessionId: "session",
+      surface: "sidebar",
+    });
+    expect(f.dependencies.syncState).not.toHaveBeenCalled();
+    const plugin = f.state().plugins[0];
+    f.setState({
+      ...f.state(),
+      plugins: [
+        { ...plugin, manifest: { ...plugin.manifest, permissions: [] } },
+      ],
+    });
+    await expect(f.dispatcher.invoke("context.read")).rejects.toThrow(
+      "session.read",
+    );
+  });
+
+  test("design tools cannot list or access another project", async () => {
+    const f = fixture(true, false);
+    await expect(
+      f.dispatcher.invoke("design.get", { projectId: "other" }),
+    ).rejects.toThrow("授权的设计项目");
+    await expect(f.dispatcher.invoke("design.list")).rejects.toThrow(
+      "授权的设计项目",
+    );
+    expect(
+      f.call.mock.calls.every((args) => args[0] === "plugin_tool_runtime"),
+    ).toBe(true);
+    await f.dispatcher.invoke("design.get", { projectId: "project" });
+    expect(f.call).toHaveBeenLastCalledWith(
+      "plugin_design",
+      expect.objectContaining({ args: { projectId: "project" } }),
+    );
+  });
+
+  test("tool responses must match the active claim and retire it after success", async () => {
+    const f = fixture(true, false);
+    await expect(
+      f.dispatcher.invoke("tools.respond", { claim: "stale" }),
+    ).rejects.toThrow("没有匹配");
+    await f.dispatcher.invoke("tools.respond", { claim: "claim", result: 42 });
+    expect(f.dependencies.activeJob()).toBeNull();
+  });
+
+  test("invalid payloads and interactive execution APIs cannot dispatch in background", async () => {
+    const f = fixture(true, false);
+    await expect(
+      f.dispatcher.invoke("storage.get", null as never),
+    ).rejects.toThrow("参数必须为对象");
+    await expect(f.dispatcher.invoke("execution.apply", {})).rejects.toThrow(
+      "交互面板",
+    );
+    expect(f.call).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("explicit delivery file grants", () => {
+  function delivery(runtimeOnly=false) {
+    const f=fixture(runtimeOnly,undefined,"lumo.figma");
+    f.setState({...f.state(),workspaces:[{id:"w",path:"/project"}],sessions:[{id:"session",workspaceId:"w"}]} as Hub);
+    usePluginArtifact.setState({pluginId:"lumo.figma",sessionId:"session",path:"exports/screen.design",revision:5});
+    return f;
+  }
+  test("reads and reveals the granted path, ignoring plugin-supplied replacement paths",async()=>{
+    const f=delivery();f.call.mockResolvedValue({data:"e30="} as never);
+    const result=await f.dispatcher.invoke("artifact.read",{path:"/secret"});
+    expect(f.call).toHaveBeenCalledWith("read_workspace_asset",{cwd:"/project",path:"exports/screen.design"});
+    expect(result).toMatchObject({revision:5,name:"screen.design",data:"e30="});
+    await f.dispatcher.invoke("artifact.reveal",{path:"/secret"});
+    expect(f.call).toHaveBeenLastCalledWith("reveal_workspace_file",{cwd:"/project",path:"exports/screen.design"});
+  });
+  test("wrong session or plugin has no grant; background runtimes cannot read deliveries",async()=>{
+    const f=delivery();usePluginArtifact.setState({sessionId:"other"});
+    expect(await f.dispatcher.invoke("artifact.read")).toBeNull();expect(f.call).not.toHaveBeenCalled();
+    usePluginArtifact.setState({sessionId:"session",pluginId:"other"});
+    expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
+    const runtime=delivery(true);await expect(runtime.dispatcher.invoke("artifact.read")).rejects.toThrow("交互面板");
+  });
+  test("a superseded file read never returns stale bytes",async()=>{
+    const f=delivery();f.call.mockImplementation(async()=>{usePluginArtifact.setState({revision:6,path:"new.fig"});return {data:"old"} as never;});
+    expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
+  });
+});

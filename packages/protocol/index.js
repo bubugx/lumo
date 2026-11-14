@@ -1,0 +1,56 @@
+import { gcm } from '@noble/ciphers/aes';
+import { fromByteArray, toByteArray } from 'base64-js';
+export const PROTOCOL_VERSION = 1;
+export function sessionModeLocked(session) {
+  return !!session && (session.modeLocked === true || session.messages?.some(message => message.role === 'user') === true);
+}
+export const REMOTE_METHODS = ['snapshot', 'message_history', 'new_session', 'send_message', 'get_message', 'stop_run', 'respond_approval', 'upload_begin', 'upload_chunk', 'upload_finish', 'upload_remove', 'manage_session', 'browse_projects', 'select_project', 'configure_session', 'manage_queue', 'manage_team'];
+export function normalizeServer(input) {
+  const u = new URL(input.trim());
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(u.hostname))) throw new Error('服务地址需要 HTTPS，本机开发可用 HTTP');
+  if (u.username || u.password || u.search || u.hash) throw new Error('服务地址格式不正确');
+  return u.origin;
+}
+export function pairingLink(server, room, token, key) {
+  return `lumo://pair?${new URLSearchParams({ server: normalizeServer(server), room, token, key })}`;
+}
+/** Versioned clipboard transport for computer pairing; contains the same private
+ * credentials as the mobile QR link and still requires host-side consent. */
+export function pairingCode(server, room, token, key) {
+  const link = pairingLink(server, room, token, key);
+  parsePairingLink(link);
+  return 'LUMO1.' + encode64(new TextEncoder().encode(link)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export function parsePairingLink(link) {
+  if (typeof link !== 'string' || link.length > 4096) throw new Error('配对串格式不正确，请重新复制');
+  link = link.trim();
+  if (link.startsWith('LUMO')) {
+    const code = link.replace(/\s/g, '');
+    if (!/^LUMO1\.[A-Za-z0-9_-]+$/.test(code)) throw new Error('配对串版本不支持或内容已损坏，请重新生成');
+    const encoded = code.slice(6).replace(/-/g, '+').replace(/_/g, '/');
+    try { link = new TextDecoder('utf-8', { fatal: true }).decode(decode64(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '='))); }
+    catch { throw new Error('配对串已损坏，请重新复制'); }
+  }
+  let u;
+  try { u = new URL(link); } catch { throw new Error('请粘贴 Lumo 电脑端生成的完整配对串'); }
+  if (u.protocol !== 'lumo:' || u.hostname !== 'pair' || u.username || u.password || u.hash || !['', '/'].includes(u.pathname)) throw new Error('请使用 Lumo 电脑端生成的配对串或手机扫码');
+  const get = name => { const value = u.searchParams.get(name); if (!value) throw new Error(`配对链接缺少 ${name}`); return value; };
+  const data = { server: normalizeServer(get('server')), room: get('room'), token: get('token'), key: get('key') };
+  if (!/^[a-zA-Z0-9_-]{16,100}$/.test(data.room) || !/^[a-zA-Z0-9_-]{32,100}$/.test(data.token) || !/^[A-Za-z0-9+/]{43}=$/.test(data.key) || decode64(data.key).length !== 32) throw new Error('配对信息已损坏，请重新复制');
+  return data;
+}
+export const encode64 = bytes => fromByteArray(bytes);
+export const decode64 = text => toByteArray(text);
+export function encryptPacket(key, room, value, random) {
+  const nonce = random(12);
+  const plaintext = new TextEncoder().encode(JSON.stringify({ time: Date.now(), value }));
+  const ciphertext = gcm(decode64(key), nonce, new TextEncoder().encode(room)).encrypt(plaintext);
+  return { v: 1, nonce: encode64(nonce), data: encode64(ciphertext) };
+}
+export function decryptPacket(key, room, packet) {
+  if (packet?.v !== 1 || typeof packet.nonce !== 'string' || typeof packet.data !== 'string' || packet.data.length > 1400000) throw new Error('远程消息格式不正确');
+  const plain = gcm(decode64(key), decode64(packet.nonce), new TextEncoder().encode(room)).decrypt(decode64(packet.data));
+  const body = JSON.parse(new TextDecoder().decode(plain));
+  if (!Number.isFinite(body.time) || Math.abs(Date.now() - body.time) > 120000) throw new Error('远程消息已过期，请检查设备时间');
+  return body.value;
+}

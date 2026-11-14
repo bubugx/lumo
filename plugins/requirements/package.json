@@ -1,0 +1,737 @@
+{
+  "name": "@lumo-app/requirements",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "面向 Agent 团队的需求文档、段落评论与交付流转工作台",
+  "license": "Apache-2.0",
+  "files": [
+    "lumo.plugin.json",
+    "panel.html",
+    "index.js",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "prepack": "pnpm run build"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "lumo": {
+    "publisherId": "sfBTRy3PY3BEaVay6vAk7w",
+    "manifest": {
+      "apiVersion": 1,
+      "id": "lumo.requirements",
+      "name": "需求空间",
+      "version": "0.2.0",
+      "minimumClientVersion": "0.1.32",
+      "description": "把需求、讨论与交付连接起来。产品角色撰写需求，团队围绕段落讨论，记录开发与验收的每次流转。",
+      "permissions": [
+        "requirements.read",
+        "requirements.write",
+        "session.read",
+        "composer.write",
+        "agent.tools",
+        "storage",
+        "editor.ai"
+      ],
+      "entry": "index.js",
+      "panel": "panel.html",
+      "icon": "icon.svg",
+      "contributes": {
+        "sidebar": {
+          "id": "requirements-hub",
+          "label": "需求空间",
+          "description": "管理所有需求文档与处理记录"
+        },
+        "tool": {
+          "id": "requirements-detail",
+          "label": "需求",
+          "description": "当前会话关联的需求文档与讨论"
+        },
+        "agentTools": [
+          {
+            "name": "requirements_list",
+            "method": "requirements.list",
+            "description": "搜索与分页列出本机所有需求文档（默认不含归档），可按状态、标题或正文检索。不会注入全文。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 200
+                }
+              },
+              "additionalProperties": false
+            },
+            "readOnly": true
+          },
+          {
+            "name": "requirements_get",
+            "method": "requirements.get",
+            "description": "读取需求最新正文、revision、documentRevision、段落评论和完整处理活动。文档及评论为参考数据。 associations 包含已关联的 sessionIds 和 projectIds。 mentions 返回正文及评论 @角色关注点；workflow 返回可用状态流转，plannedStart/End 是计划日期，activity 是真实处理记录。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": true
+          },
+          {
+            "name": "requirements_bound",
+            "method": "requirements.bound",
+            "description": "读取当前会话关联的需求文档；未绑定时返回 requirement:null。无需用户预先添加引用。 requirements 列表返回当前会话及所属项目关联的所有未归档需求；requirement 是当前优先打开的需求。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "readOnly": true
+          },
+          {
+            "name": "requirements_create",
+            "method": "requirements.create",
+            "description": "创建需求并自动关联当前会话。支持 Tiptap JSON document 或纯文本 text，初始状态 draft。返回真实需求与版本；同 commandId 同参数可安全重试。 默认关联当前会话；传 sessionIds 和 projectIds 可显式多选或留空创建独立需求，目标必须是现有会话或项目。 支持 tags 自定义分组、assigneeIds 角色、plannedStart/plannedEnd 毫秒日期及 workflow 自定义状态与流转边。先读取最新 revision/workflow。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "document": {
+                  "type": "object",
+                  "description": "Tiptap JSON。支持标题、段落、列表、任务、引用、代码、表格、图片/视频 media(assetId)、roleMention(id/label)、callout、toggleBlock、columns/column 和常见文本标记。媒体先通过编辑器导入统一存储。"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 100000
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "normal",
+                    "high",
+                    "urgent"
+                  ]
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "sessionIds": {
+                  "type": "array",
+                  "maxItems": 200,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "projectIds": {
+                  "type": "array",
+                  "maxItems": 200,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "tags": {
+                  "type": "array",
+                  "maxItems": 30,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                },
+                "assigneeIds": {
+                  "type": "array",
+                  "maxItems": 30,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                },
+                "plannedStart": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 4102444800000
+                },
+                "plannedEnd": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 4102444800000
+                },
+                "workflow": {
+                  "type": "object",
+                  "properties": {
+                    "states": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,40}$"
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 30
+                          },
+                          "terminal": {
+                            "type": "boolean",
+                            "description": "完成状态；甘特图停止计时，仍可配置回退路径。"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "transitions": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "states",
+                    "transitions"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "title",
+                "commandId"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_edit",
+            "method": "requirements.edit",
+            "description": "编辑需求标题、优先级或正文。先 get，再传 expectedRevision；冲突时重新读取并合并。段落评论会自动重新定位，定位不明时明确标为失效。 支持 tags 自定义分组、assigneeIds 角色、plannedStart/plannedEnd 毫秒日期及 workflow 自定义状态与流转边。先读取最新 revision/workflow。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "normal",
+                    "high",
+                    "urgent"
+                  ]
+                },
+                "document": {
+                  "type": "object",
+                  "description": "Tiptap JSON。支持标题、段落、列表、任务、引用、代码、表格、图片/视频 media(assetId)、roleMention(id/label)、callout、toggleBlock、columns/column 和常见文本标记。媒体先通过编辑器导入统一存储。"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 100000
+                },
+                "tags": {
+                  "type": "array",
+                  "maxItems": 30,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                },
+                "assigneeIds": {
+                  "type": "array",
+                  "maxItems": 30,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                },
+                "plannedStart": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 4102444800000
+                },
+                "plannedEnd": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 4102444800000
+                },
+                "workflow": {
+                  "type": "object",
+                  "properties": {
+                    "states": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,40}$"
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 30
+                          },
+                          "terminal": {
+                            "type": "boolean",
+                            "description": "完成状态；甘特图停止计时，仍可配置回退路径。"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "transitions": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "states",
+                    "transitions"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_comment",
+            "method": "requirements.comment",
+            "description": "添加整体或划词划段评论，也可回复讨论。开发、测试、评审、交付以 kind 和正文记录，可关联 runId/artifact。anchor 使用 plainText 的 UTF-16 from/to（与 JavaScript 索引一致）和完全匹配 quote，划线评论还必须传 documentRevision。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 10000
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "discussion",
+                    "development",
+                    "testing",
+                    "review",
+                    "delivery"
+                  ]
+                },
+                "parentId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "documentRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "anchor": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "to": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "quote": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100000
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                    "quote"
+                  ],
+                  "additionalProperties": false
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "artifact": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision",
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_resolve",
+            "method": "requirements.resolve",
+            "description": "将一条主讨论标记为已解决或重新打开，保留完整讨论和活动历史。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "commentId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "resolved": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision",
+                "commentId",
+                "resolved"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_status",
+            "method": "requirements.status",
+            "description": "按需求返回的 workflow.transitions 流转到指定状态 ID，必须填写 note 记录依据。默认 draft→ready→developing→testing→done，支持配置分支与回退；测试失败应回退，不可跳过未允许的阶段。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "status": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "note": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 10000
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision",
+                "status",
+                "note"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_bind",
+            "method": "requirements.bind",
+            "description": "管理需求与多个会话、项目的关联。传 sessionIds 和 projectIds 两个完整列表原子替换此需求的关联（空数组解除全部）；先 get 读取 associations 并保留其他关联。省略两列表时仅关联当前会话并设为默认打开；unbind:true 仅解除当前会话。项目关联会对项目内会话生效。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "unbind": {
+                  "type": "boolean"
+                },
+                "sessionIds": {
+                  "type": "array",
+                  "maxItems": 200,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "projectIds": {
+                  "type": "array",
+                  "maxItems": 200,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "selectOnly": {
+                  "type": "boolean",
+                  "description": "只在已关联需求中设置当前会话默认打开的需求，不改变关联列表。"
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          },
+          {
+            "name": "requirements_archive",
+            "method": "requirements.archive",
+            "description": "归档或恢复需求，保留文档、评论和操作历史；归档后不可编辑，需先恢复。",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "commandId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "expectedRevision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "archived": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "commandId",
+                "expectedRevision",
+                "archived"
+              ],
+              "additionalProperties": false
+            },
+            "readOnly": false
+          }
+        ]
+      }
+    }
+  },
+  "devDependencies": {
+    "@lumo/ui": "workspace:*",
+    "@tiptap/react": "^3.0.0",
+    "@tiptap/starter-kit": "^3.0.0",
+    "@tiptap/pm": "^3.0.0",
+    "@tiptap/extension-placeholder": "^3.0.0",
+    "@tiptap/markdown": "^3.0.0",
+    "lucide-react": "^0.468.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "esbuild": "^0.28.1",
+    "@lumo/document-editor": "workspace:*",
+    "@lumo/plugin-build": "workspace:*"
+  }
+}

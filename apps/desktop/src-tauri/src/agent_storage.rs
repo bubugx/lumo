@@ -1,0 +1,428 @@
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+// Only named instances opt out of the legacy/default CLI login import.
+// The UI cannot choose a credential path through an instance identifier.
+pub const AUTH_ENV: &[&str] = &[
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FD",
+    "CLAUDE_CODE_API_KEY_FD",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+pub fn validate_instance(agent: &crate::types::Agent) -> Result<(), String> {
+    if let Some(id) = &agent.instance_id {
+        uuid::Uuid::parse_str(id).map_err(|_| "账号实例标识无效")?;
+        if !matches!(agent.protocol.as_str(), "codex" | "claude") {
+            return Err("此 Agent 尚未提供已验证的独立账号配置目录，请使用默认账号实例。".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn prepare_agent(
+    root: &Path,
+    agent: &crate::types::Agent,
+) -> Result<Option<(String, PathBuf)>, String> {
+    validate_instance(agent)?;
+    if let Some(id) = &agent.instance_id {
+        let id = uuid::Uuid::parse_str(id).map_err(|_| "账号实例标识无效")?;
+        let parent = root.join("instances").join(id.to_string());
+        let directory = parent.join(&agent.protocol);
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&parent, &directory] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        // Never import a default account's credentials or synchronize subsequent
+        // external logins into an explicitly isolated instance.
+        let variable = if agent.protocol == "codex" {
+            "CODEX_HOME"
+        } else {
+            "CLAUDE_CONFIG_DIR"
+        };
+        return Ok(Some((variable.into(), directory)));
+    }
+    prepare(root, &agent.protocol, &agent.env)
+}
+
+pub fn configure(
+    cmd: &mut tokio::process::Command,
+    prepared: &Option<(String, PathBuf)>,
+    agent: &crate::types::Agent,
+) {
+    if agent.instance_id.is_some() {
+        for variable in AUTH_ENV {
+            cmd.env_remove(variable);
+        }
+    }
+    if let Some((variable, directory)) = prepared {
+        cmd.env(variable, directory);
+    }
+}
+
+/// Detect a subsequent login/configuration edit before borrowing an idle CLI.
+/// Only the digest is retained; authentication contents never leave this call.
+pub fn connection_stamp(
+    agent: &crate::types::Agent,
+    prepared: &Option<(String, PathBuf)>,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut roots = prepared
+        .iter()
+        .map(|(_, directory)| directory.clone())
+        .collect::<Vec<_>>();
+    if agent.instance_id.is_none() {
+        let home = crate::user_home::directory()?;
+        roots.push(if agent.protocol == "codex" {
+            agent
+                .env
+                .get("CODEX_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+                .unwrap_or(home.join(".codex"))
+        } else {
+            agent
+                .env
+                .get("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+                .unwrap_or(home.join(".claude"))
+        });
+        for variable in AUTH_ENV {
+            digest.update(variable);
+            digest.update(std::env::var(variable).unwrap_or_default());
+        }
+    }
+    for root in roots {
+        digest.update(root.to_string_lossy().as_bytes());
+        for name in [
+            "auth.json",
+            "config.toml",
+            "settings.json",
+            ".credentials.json",
+            ".claude.json",
+        ] {
+            let path = root.join(name);
+            digest.update(name);
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    // Claude writes first-start/migration/usage bookkeeping on
+                    // launch. Preserve unknown settings in the digest, but do
+                    // not mistake these documented local counters for a login
+                    // or connection configuration change.
+                    let bytes = if name == ".claude.json" {
+                        connection_config(&bytes)
+                    } else {
+                        bytes
+                    };
+                    if bytes.is_empty() {
+                        digest.update([0]);
+                    } else {
+                        digest.update([1]);
+                        digest.update(bytes);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
+                Err(_) => return Err("无法校验账号配置，请重新检查 CLI 登录。".into()),
+            }
+        }
+    }
+    for path in std::iter::once(&agent.command).chain(agent.args.iter()) {
+        if let Ok(metadata) = fs::metadata(path) {
+            digest.update(path);
+            digest.update(metadata.len().to_le_bytes());
+            if let Ok(time) = metadata.modified().and_then(|time| {
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .map_err(std::io::Error::other)
+            }) {
+                digest.update(time.as_nanos().to_le_bytes());
+            }
+        }
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+fn connection_config(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return bytes.to_vec();
+    };
+    for name in [
+        "firstStartTime",
+        "firstStartVersion",
+        "machineID",
+        "opusProMigrationComplete",
+        "sonnet1m45MigrationComplete",
+        "seenNotifications",
+        "hasResetAutoModeOptInForDefaultOffer",
+        "migrationVersion",
+        "userID",
+        "pluginUsage",
+        "numStartups",
+    ] {
+        object.remove(name);
+    }
+    if object.is_empty() {
+        vec![]
+    } else {
+        serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec())
+    }
+}
+
+fn copy_initial(source: &Path, target: &Path, names: &[&str]) -> Result<(), String> {
+    for name in names {
+        let from = source.join(name);
+        let to = target.join(name);
+        if !from.is_file() || to.exists() {
+            continue;
+        }
+        fs::copy(&from, &to).map_err(|e| format!("无法初始化 Agent 本地配置：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+// A local token refresh must survive ordinary launches. An explicit subsequent
+// CLI login changes the source file and should propagate to the isolated client.
+fn sync_external_login(source: &Path, target: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let from = source.join("auth.json");
+    let to = target.join("auth.json");
+    if source == target || !from.is_file() {
+        return Ok(());
+    }
+    let data = fs::read(&from).map_err(|e| e.to_string())?;
+    let fingerprint = format!("{:x}", Sha256::digest(&data));
+    let marker = target.join(".lumo-source-auth");
+    let previous = fs::read_to_string(&marker).ok();
+    let changed = previous
+        .as_ref()
+        .map(|old| old != &fingerprint)
+        .unwrap_or_else(|| {
+            let source_time = fs::metadata(&from).and_then(|m| m.modified()).ok();
+            let target_time = fs::metadata(&to).and_then(|m| m.modified()).ok();
+            source_time
+                .zip(target_time)
+                .map(|(a, b)| a > b)
+                .unwrap_or(false)
+        });
+    if changed {
+        fs::write(to, &data).map_err(|e| e.to_string())?;
+    }
+    fs::write(marker, fingerprint).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn prepare(
+    root: &Path,
+    protocol: &str,
+    env: &HashMap<String, String>,
+) -> Result<Option<(String, PathBuf)>, String> {
+    let home = crate::user_home::directory()?;
+    let (variable, source, directory, names): (&str, PathBuf, &str, &[&str]) = match protocol {
+        "codex" => (
+            "CODEX_HOME",
+            env.get("CODEX_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+                .unwrap_or_else(|| home.join(".codex")),
+            "codex",
+            &["config.toml", "auth.json"],
+        ),
+        "claude" => (
+            "CLAUDE_CONFIG_DIR",
+            env.get("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+                .unwrap_or_else(|| home.join(".claude")),
+            "claude",
+            &["settings.json", ".credentials.json"],
+        ),
+        _ => return Ok(None),
+    };
+    let target = root.join(directory);
+    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    // Import configuration and authentication only. Sessions, logs, caches and
+    // databases always start in Lumo's directory and are never linked back.
+    copy_initial(&source, &target, names)?;
+    if protocol == "codex" {
+        sync_external_login(&source, &target)?;
+    }
+    // Configuration follows the user's CLI settings; refreshed private credentials
+    // and all session/history data stay in the isolated directory.
+    if protocol == "codex" && source != target && source.join("config.toml").is_file() {
+        let data = fs::read(source.join("config.toml")).map_err(|e| e.to_string())?;
+        if fs::read(target.join("config.toml")).ok().as_deref() != Some(data.as_slice()) {
+            fs::write(target.join("config.toml"), data).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Some((variable.into(), target)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn claude_bookkeeping_does_not_hide_real_configuration_edits() {
+        assert!(
+            connection_config(br#"{"firstStartTime":"now","pluginUsage":{"count":1}}"#).is_empty()
+        );
+        let first = connection_config(
+            br#"{"firstStartTime":"now","mcpServers":{"a":{}},"futureSetting":true}"#,
+        );
+        assert_eq!(
+            first,
+            connection_config(
+                br#"{"firstStartTime":"later","mcpServers":{"a":{}},"futureSetting":true}"#
+            )
+        );
+        assert_ne!(
+            first,
+            connection_config(br#"{"mcpServers":{"b":{}},"futureSetting":true}"#)
+        );
+        assert_ne!(
+            first,
+            connection_config(br#"{"mcpServers":{"a":{}},"futureSetting":false}"#)
+        );
+    }
+    #[test]
+    fn named_instances_never_import_or_resynchronize_other_accounts() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("lumo-named-{}", uuid::Uuid::new_v4()));
+        let source = root.join("external");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("auth.json"), "external-account").unwrap();
+        fs::write(source.join("config.toml"), "external-model").unwrap();
+        let mut agent:crate::types::Agent=serde_json::from_value(json!({"id":"codex","name":"Codex","command":"codex","args":[],"protocol":"codex","env":{"CODEX_HOME":source},"instanceId":uuid::Uuid::new_v4().to_string()})).unwrap();
+        let private = root.join("private");
+        let (_, first) = prepare_agent(&private, &agent).unwrap().unwrap();
+        assert!(!first.join("auth.json").exists());
+        assert!(!first.join("config.toml").exists());
+        fs::write(first.join("auth.json"), "first-account").unwrap();
+        let first_id = agent.instance_id.clone();
+        agent.instance_id = Some(uuid::Uuid::new_v4().to_string());
+        let (_, second) = prepare_agent(&private, &agent).unwrap().unwrap();
+        assert_ne!(first, second);
+        assert!(!second.join("auth.json").exists());
+        fs::write(second.join("auth.json"), "second-account").unwrap();
+        fs::write(source.join("auth.json"), "changed-external-account").unwrap();
+        agent.instance_id = first_id;
+        prepare_agent(&private, &agent).unwrap();
+        assert_eq!(
+            fs::read_to_string(first.join("auth.json")).unwrap(),
+            "first-account"
+        );
+        assert_eq!(
+            fs::read_to_string(second.join("auth.json")).unwrap(),
+            "second-account"
+        );
+        let mut cmd = tokio::process::Command::new("test-cli");
+        cmd.env("OPENAI_API_KEY", "test-inherited");
+        configure(
+            &mut cmd,
+            &Some(("CODEX_HOME".into(), first.clone())),
+            &agent,
+        );
+        let env = cmd.as_std().get_envs().collect::<HashMap<_, _>>();
+        assert_eq!(env[std::ffi::OsStr::new("OPENAI_API_KEY")], None);
+        assert_eq!(
+            env[std::ffi::OsStr::new("CODEX_HOME")],
+            Some(first.as_os_str())
+        );
+        agent.instance_id = Some("../../external".into());
+        assert!(prepare_agent(&private, &agent).is_err());
+        agent.instance_id = Some(uuid::Uuid::new_v4().to_string());
+        agent.protocol = "acp".into();
+        assert!(prepare_agent(&private, &agent).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn imports_configuration_once_without_copying_history_or_replacing_private_credentials() {
+        let root = std::env::temp_dir().join(format!("lumo-isolation-{}", uuid::Uuid::new_v4()));
+        let source = root.join("shared");
+        let target = root.join("private");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(source.join("config.toml"), "model = 'fixture'").unwrap();
+        fs::write(source.join("auth.json"), "fixture-auth").unwrap();
+        fs::write(source.join("history.jsonl"), "shared history").unwrap();
+        copy_initial(&source, &target, &["config.toml", "auth.json"]).unwrap();
+        assert!(!target.join("history.jsonl").exists());
+        fs::write(target.join("auth.json"), "private-refreshed-auth").unwrap();
+        copy_initial(&source, &target, &["config.toml", "auth.json"]).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("auth.json")).unwrap(),
+            "private-refreshed-auth"
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("auth.json")).unwrap(),
+            "fixture-auth"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod settings_refresh_tests {
+    use super::*;
+    #[test]
+    fn codex_model_settings_refresh_without_replacing_private_auth_or_importing_history() {
+        let root =
+            std::env::temp_dir().join(format!("lumo-config-refresh-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("config.toml"), "model='old'").unwrap();
+        fs::write(source.join("auth.json"), "source-auth").unwrap();
+        let env = HashMap::from([("CODEX_HOME".into(), source.to_string_lossy().into_owned())]);
+        let (_, target) = prepare(&root.join("private"), "codex", &env)
+            .unwrap()
+            .unwrap();
+        fs::write(target.join("auth.json"), "refreshed-private-auth").unwrap();
+        fs::write(source.join("config.toml"), "model='new'").unwrap();
+        fs::write(source.join("history.jsonl"), "do not import").unwrap();
+        prepare(&root.join("private"), "codex", &env).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("config.toml")).unwrap(),
+            "model='new'"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("auth.json")).unwrap(),
+            "refreshed-private-auth"
+        );
+        assert!(!target.join("history.jsonl").exists());
+        fs::write(source.join("auth.json"), "explicit-new-login").unwrap();
+        prepare(&root.join("private"), "codex", &env).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("auth.json")).unwrap(),
+            "explicit-new-login"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

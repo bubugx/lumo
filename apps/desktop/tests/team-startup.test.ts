@@ -1,0 +1,44 @@
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {createHubRuntime} from '../src/lib/hub-runtime';
+import type {Hub} from '../src/lib/hub-types';
+import type {Session, Role, TeamTask} from '../src/lib/types';
+const mock=vi.hoisted(()=>({call:vi.fn()}));
+vi.mock('../src/lib/bridge',()=>({desktop:true,call:mock.call,errorText:String,uid:()=>crypto.randomUUID()}));
+vi.mock('@tauri-apps/api/event',()=>({emit:vi.fn()}));
+afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();});
+function setup(){
+ vi.stubGlobal('window',{__TAURI_INTERNALS__:{}});
+ const session={id:'s',mode:'team',status:'idle',roleIds:['lead'],workspaceId:'w',messages:[{id:'u',role:'user',blocks:[{type:'text',text:'组织团队一起开发系统'}]}],nativeIds:{}} as Session;
+ const hub={sessions:[session],roles:[{id:'lead',name:'产品负责人',agentId:'cursor',profileId:'custom',identity:'协调团队'}],agents:[{id:'cursor',name:'Cursor',protocol:'acp'}],profiles:[{id:'custom',model:'custom'}],detections:[{id:'cursor',installed:true}],workspaces:[{id:'w',path:'/fixture'}],providerInstances:[],save:vi.fn(async()=>{}),update(patch:Partial<Hub>){Object.assign(hub,patch);}} as unknown as Hub;
+ return {hub,runtime:createHubRuntime(()=>hub)};
+}
+describe('native team startup failure',()=>{
+ it('closes both conversation and workflow when a member has an unsupported custom model',async()=>{
+  const {hub,runtime}=setup();
+  await expect(runtime.startTeam('s','u')).rejects.toThrow('ACP');
+  expect(hub.sessions[0].status).toBe('error');
+  expect(hub.sessions[0].teamRun?.status).toBe('error');
+  expect(hub.sessions[0].teamRun?.detail).toContain('产品负责人');
+  expect(mock.call).not.toHaveBeenCalledWith('host_team_start',expect.anything());
+ });
+ it('allows the failed workflow to be retried and reports a fresh failure instead of leaving it active',async()=>{
+  const {hub,runtime}=setup();
+  await runtime.startTeam('s','u').catch(()=>{});
+  await expect(runtime.resumeTeam('s')).rejects.toThrow('ACP');
+  expect(hub.sessions[0].teamRun?.status).toBe('error');
+  expect(hub.sessions[0].status).toBe('error');
+  expect(hub.save).toHaveBeenCalledTimes(2);
+ });
+});
+
+it('passes the role native model and effort to actual prepared member requests and separates model resume keys',async()=>{
+ const {hub,runtime}=setup();
+ hub.roles=[{id:'lead',name:'设计师',agentId:'cursor',profileId:'',identity:'设计与预览复核',nativeModel:'native-design',reasoningEffort:'high'}];
+ hub.resources=[];hub.libraryRoot='/fixture/library';hub.sessions[0].created=1;hub.sessions[0].permissionMode='full';
+ const task={id:'t',title:'设计',instruction:'在画布设计',roleId:'lead',phase:'work',access:'write',paths:[],dependsOn:[],status:'pending'} as TeamTask;
+ const prepare=()=>runtime.prepareMember('s','cursor','',hub.roles[0] as Role,{generation:'g',task,instructions:''},true);
+ const first=await prepare();expect(first.request.nativeModel).toBe('native-design');expect(first.request.reasoningEffort).toBe('high');
+ expect(first.message.nativeKey).toContain('/model:native-design');
+ hub.roles[0].nativeModel='native-review';
+ const second=await prepare();expect(second.request.nativeModel).toBe('native-review');expect(second.message.nativeKey).not.toBe(first.message.nativeKey);
+});

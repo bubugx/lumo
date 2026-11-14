@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lumo 安装界面素材</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        background: #fff;
+        color: #29292d;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+          sans-serif;
+      }
+      body {
+        position: relative;
+        overflow: hidden;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 20px;
+        line-height: 1;
+        font-weight: 600;
+        letter-spacing: -0.5px;
+      }
+      .brand svg {
+        width: 22px;
+        height: 22px;
+        color: #8778bd;
+        stroke-width: 1.65;
+        fill: none;
+        stroke: currentColor;
+      }
+      .mac {
+        width: 640px;
+        height: 360px;
+      }
+      .mac .brand {
+        position: absolute;
+        left: 32px;
+        top: 26px;
+      }
+      .mac .mascot {
+        display: none;
+      }
+      .arrow {
+        position: absolute;
+        left: 290px;
+        top: 158px;
+        width: 60px;
+        height: 28px;
+        fill: none;
+        stroke: #9788c3;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .instruction {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 296px;
+        text-align: center;
+        font-size: 12px;
+        color: #888891;
+        margin: 0;
+        line-height: 1.6;
+      }
+      .preview-icon {
+        position: absolute;
+        display: none;
+        transform: translate(-50%, -50%);
+        object-fit: contain;
+      }
+      .preview-name {
+        position: absolute;
+        display: none;
+        transform: translateX(-50%);
+        font-size: 13px;
+        line-height: 19px;
+        white-space: nowrap;
+      }
+      .preview .preview-icon,
+      .preview .preview-name {
+        display: block;
+      }
+      .nsis-side {
+        width: 164px;
+        height: 314px;
+        background: linear-gradient(160deg, #fff 20%, #f6f5fa);
+      }
+      .nsis-side .brand {
+        position: absolute;
+        left: 20px;
+        top: 26px;
+        font-size: 24px;
+        gap: 7px;
+      }
+      .nsis-side .brand svg {
+        width: 21px;
+        height: 21px;
+      }
+      .nsis-side .mascot {
+        position: absolute;
+        width: 132px;
+        height: 142px;
+        object-fit: contain;
+        left: 16px;
+        bottom: 24px;
+      }
+      .nsis-header {
+        width: 150px;
+        height: 57px;
+        background: #fff;
+      }
+      .nsis-header .brand {
+        position: absolute;
+        left: 13px;
+        top: 18px;
+        font-size: 20px;
+      }
+      .nsis-header .mascot {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="m15 4 5 5M4 20l-1-1a1 1 0 0 1 0-1L16 5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L7 22a1 1 0 0 1-1 0Z"
+        />
+        <path d="M5 2v6M2 5h6M19 15v6M16 18h6" /></svg
+      >Lumo
+    </div>
+    <img class="mascot" src="../../public/mascot/lumo.png" alt="" />
+    <div class="mac-only">
+      <svg class="arrow" viewBox="0 0 60 28" aria-hidden="true">
+        <path d="M2 14h54M46 4l10 10-10 10" />
+      </svg>
+      <p class="instruction">将 Lumo 拖入「应用程序」</p>
+      <img
+        class="preview-icon app-icon"
+        src="../icons/icon.png"
+        alt="Lumo"
+      /><img class="preview-icon folder-icon" alt="应用程序" /><span
+        class="preview-name app-name"
+        >Lumo</span
+      ><span class="preview-name folder-name">应用程序</span>
+    </div>
+    <script>
+      const variant =
+        new URLSearchParams(location.search).get("variant") || "mac";
+      document.body.className = variant;
+      if (variant !== "mac") document.querySelector(".mac-only").remove();
+    </script>
+  </body>
+</html>

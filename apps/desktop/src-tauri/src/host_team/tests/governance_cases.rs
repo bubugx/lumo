@@ -1,0 +1,368 @@
+use super::*;
+use crate::host_team::governance::{self, CatalogRole, Policy, Response};
+
+fn fixture() -> Fixture {
+    let f = Fixture::new();
+    let mut s = spec();
+    for m in &mut s.members {
+        m.request.cwd = f.root.to_string_lossy().into_owned();
+    }
+    let catalog = s
+        .members
+        .iter()
+        .map(|m| CatalogRole {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            identity: m.identity.clone(),
+        })
+        .collect();
+    s.governance = Some(Policy {
+        catalog,
+        reviewer_id: "role3".into(),
+        reason: "产品统筹，质量独立复核".into(),
+        expected_kind: None,
+    });
+    submit(&f.store, s).unwrap();
+    f
+}
+fn finish_json(f: &Fixture, l: &Launch, control: Value) {
+    finish(
+        &f.store,
+        "team",
+        &l.attempt.run_id,
+        TurnResult {
+            status: "succeeded".into(),
+            text: format!("实际结果\n<lumo-team>{control}</lumo-team>"),
+            thread: Some("thread".into()),
+            goal: None,
+        },
+    )
+    .unwrap();
+}
+fn plan(f: &Fixture, tasks: Vec<Task>, kind: &str) {
+    let l = launch(f);
+    assert!(l.request.prompt.contains("你的阶段：plan"));
+    let requirements: Vec<_> = tasks
+        .iter()
+        .map(|t| json!({"id":t.id,"description":t.instruction,"taskIds":[t.id]}))
+        .collect();
+    finish_json(
+        f,
+        &l,
+        json!({"state":"continue","tasks":tasks,"requirements":requirements,"workflow":{"kind":kind,"managerId":"role0","reviewerId":"role3","reason":"产品统筹，质量独立复核"}}),
+    );
+}
+fn work(id: &str, role: &str, stage: &str, deps: &[&str]) -> Task {
+    let mut t = task(id, role, "read", &[], deps);
+    t.stage = stage.into();
+    t
+}
+#[test]
+fn manager_coordinates_during_member_work_and_preserves_late_proposals() {
+    let f = fixture();
+    let mut a = work("a", "role1", "general", &[]);
+    a.access = "write".into(); a.paths = vec!["a.md".into()];
+    let mut b = work("b", "role2", "general", &[]);
+    b.access = "write".into(); b.paths = vec!["b.md".into()];
+    plan(&f, vec![a, b], "general");
+    let a = launch(&f); let b = launch(&f);
+    finish_json(&f, &a, json!({"state":"continue","tasks":[task("next-a","role1","read",&[],&[])]}));
+    let manager = launch(&f);
+    assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+    assert!(get(&f.store,"team").unwrap().active.iter().any(|a|a.run_id==b.attempt.run_id));
+    assert!(dispatch(&f.store,"team").unwrap().is_none(), "must not start a duplicate coordination turn");
+    finish_json(&f, &b, json!({"state":"continue","tasks":[task("next-b","role2","read",&[],&[])]}));
+    finish_json(&f, &manager, json!({"state":"continue","tasks":[]}));
+    let value=get(&f.store,"team").unwrap();
+    let proposals=&value.governance.as_ref().unwrap().proposals;
+    assert_eq!(proposals.len(),1);
+    assert_eq!(proposals[0]["taskId"],"b");
+    let manager=launch(&f);
+    assert!(manager.request.prompt.contains("next-b"));
+}
+#[test]
+fn unscoped_document_reports_get_separate_folders_while_unknown_code_writes_stay_exclusive() {
+    let f=fixture();
+    let mut tasks=vec![work("arch","role1","architecture",&[]),work("report","role2","technical_review",&[]),work("code","role0","implementation",&[])];
+    for task in &mut tasks {task.access="write".into();}
+    plan(&f,tasks,"general");
+    let a=launch(&f);let b=launch(&f);
+    let value=get(&f.store,"team").unwrap();
+    assert_ne!(a.attempt.task_id,b.attempt.task_id);
+    let docs=value.spec.team.tasks.iter().filter(|t|["arch","report"].contains(&t.id.as_str())).collect::<Vec<_>>();
+    assert!(docs.iter().all(|t|t.paths.len()==1 && t.paths[0].starts_with("artifacts/team/")));
+    assert!(!conflict(docs[0],docs[1]));
+    assert!(value.spec.team.tasks.iter().find(|t|t.id=="code").unwrap().paths.is_empty());
+    assert!(dispatch(&f.store,"team").unwrap().is_none());
+}
+#[test]
+fn final_corrected_plan_replaces_abandoned_stream_draft_and_unlocks_parallel_work() {
+    let f = fixture();
+    let l = launch(&f);
+    let tasks = vec![work("a", "role1", "general", &[]), work("b", "role2", "general", &[])];
+    let control = json!({"state":"continue", "tasks":tasks,
+        "requirements":[{"id":"r", "description":"完成两项交付", "taskIds":["a", "b"]}],
+        "workflow":{"kind":"general","managerId":"role0","reviewerId":"role3","reason":"独立复核"}});
+    finish(&f.store, "team", &l.attempt.run_id, TurnResult {
+        status: "succeeded".into(), thread: None, goal: None,
+        text: format!("计划草稿\n<lumo-team>{{\"requirements\":[{{\n\n已修正，准备分工\n<lumo-team>{control}</lumo-team>")
+    }).unwrap();
+    let value = get(&f.store, "team").unwrap();
+    assert_eq!(value.stalled, 0);
+    let a = launch(&f);
+    let b = launch(&f);
+    assert_eq!(a.attempt.task_id, "a");
+    assert_eq!(b.attempt.task_id, "b");
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+}
+#[test]
+fn invalid_final_control_never_falls_back_to_old_allocation() {
+    let text = "<lumo-team>{\"state\":\"complete\",\"tasks\":[]}</lumo-team>\n<lumo-team>{broken}</lumo-team>";
+    let f = fixture();
+    assert!(directive(text, &get(&f.store, "team").unwrap()).is_err());
+    assert!(control_block("<lumo-team>{}</lumo-team>\n<lumo-team>{").is_err());
+}
+#[test]
+fn presentation_pipeline_is_parallel_then_integrates_and_independently_reviews_before_delivery() {
+    let f = fixture();
+    plan(
+        &f,
+        vec![
+            work("research", "role1", "research", &[]),
+            work("design", "role2", "design", &[]),
+            work("deck", "role0", "integration", &["research", "design"]),
+            work("check", "role3", "validation", &["deck"]),
+        ],
+        "presentation",
+    );
+    let a = launch(&f);
+    let b = launch(&f);
+    assert_ne!(a.attempt.task_id, b.attempt.task_id);
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+    finish_json(
+        &f,
+        &a,
+        json!({"state":"complete","tasks":[task("rogue","role2","read",&[],&[])]}),
+    );
+    finish_json(&f, &b, json!({"state":"complete","tasks":[]}));
+    // Unsolicited work is a proposal; it never becomes an executable task.
+    assert!(!get(&f.store, "team")
+        .unwrap()
+        .spec
+        .team
+        .tasks
+        .iter()
+        .any(|t| t.id == "rogue"));
+    let checkpoint = launch(&f);
+    assert!(checkpoint.request.prompt.contains("你的阶段：coordinate"));
+    finish_json(&f, &checkpoint, json!({"state":"continue","tasks":[]}));
+    for expected in ["deck", "check"] {
+        let l = launch(&f);
+        assert_eq!(l.attempt.task_id, expected);
+        finish_json(&f, &l, json!({"state":"complete","tasks":[]}));
+    }
+    let aggregate = launch(&f);
+    assert!(aggregate.request.prompt.contains("你的阶段：coordinate"));
+    finish_json(&f, &aggregate, json!({"state":"continue","tasks":[]}));
+    let review = launch(&f);
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.tasks.last().unwrap().role_id, "role3");
+    let checks: Vec<_> = v
+        .requirements
+        .iter()
+        .map(|r| json!({"requirementId":r.id,"passed":true,"evidence":"读取产物并验证"}))
+        .collect();
+    finish_json(
+        &f,
+        &review,
+        json!({"state":"complete","tasks":[],"review":{"snapshot":review::snapshot(&v),"verdict":"pass","evidence":["已验证文件"],"checks":checks}}),
+    );
+    assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "active");
+    let delivery = launch(&f);
+    assert!(delivery.request.prompt.contains("你的阶段：deliver"));
+    std::fs::write(f.root.join("slides.pptx"), b"test artifact").unwrap();
+    finish_json(
+        &f,
+        &delivery,
+        json!({"state":"complete","tasks":[],"artifacts":[{"path":"slides.pptx","title":"最终演示文稿"}]}),
+    );
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "complete");
+    assert_eq!(v.governance.unwrap().final_artifacts, vec!["slides.pptx"]);
+}
+#[test]
+fn development_plan_requires_complete_dependency_gates_and_independent_testing() {
+    let f = fixture();
+    let tasks = vec![
+        work("req", "role0", "requirements", &[]),
+        work("design", "role2", "design", &["req"]),
+        work("arch", "role0", "architecture", &["req"]),
+        work("tech", "role1", "technical_review", &["design", "arch"]),
+        work(
+            "tech-arch",
+            "role0",
+            "technical_review",
+            &["design", "arch"],
+        ),
+        work("code", "role1", "implementation", &["tech", "tech-arch"]),
+        work("test", "role3", "testing", &["code"]),
+        work("review", "role3", "code_review", &["code"]),
+        work("docs", "role0", "documentation", &["test", "review"]),
+    ];
+    plan(&f, tasks, "development");
+    assert_eq!(get(&f.store, "team").unwrap().requirements.len(), 9);
+    let invalid = fixture();
+    plan(
+        &invalid,
+        vec![work("code", "role1", "implementation", &[])],
+        "development",
+    );
+    let v = get(&invalid.store, "team").unwrap();
+    assert_eq!(v.stalled, 1);
+    assert_eq!(v.spec.team.tasks.last().unwrap().phase, "plan");
+    assert!(v.spec.team.detail.unwrap().contains("必要分工"));
+}
+#[test]
+fn human_question_survives_reload_and_requires_an_exact_response_without_replaying_work() {
+    let f = fixture();
+    let l = launch(&f);
+    finish_json(
+        &f,
+        &l,
+        json!({"state":"waiting","tasks":[],"interaction":{"kind":"question","question":"面向什么用户？","options":["企业用户","个人用户"]}}),
+    );
+    let v = get(&f.store, "team").unwrap();
+    let interaction = v.governance.unwrap().interaction.unwrap();
+    assert!(control(&f.store, "bypass", "team", "session", "resume", None).is_err());
+    let mut response = Response {
+        interaction_id: "stale".into(),
+        answer: "企业用户".into(),
+        approve: true,
+        member: None,
+    };
+    assert!(governance::respond(&f.store, "stale", "team", "session", response.clone()).is_err());
+    response.interaction_id = interaction.id;
+    let (v, _) =
+        governance::respond(&f.store, "answer", "team", "session", response.clone()).unwrap();
+    assert_eq!(v.spec.team.status, "active");
+    assert!(
+        governance::respond(&f.store, "answer", "team", "session", response)
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    let next = launch(&f);
+    assert!(next.request.prompt.contains("企业用户"));
+    assert_eq!(
+        get(&f.store, "team")
+            .unwrap()
+            .spec
+            .team
+            .tasks
+            .last()
+            .unwrap()
+            .phase,
+        "plan"
+    );
+}
+#[test]
+fn joining_roles_is_explicit_content_bound_and_cannot_change_project_or_permissions() {
+    let f = fixture();
+    let mut v = get(&f.store, "team").unwrap();
+    let extra = Member {
+        id: "extra".into(),
+        name: "资料研究员".into(),
+        identity: "检索并核验资料来源".into(),
+        ..v.spec.members[1].clone()
+    };
+    v.spec
+        .governance
+        .as_mut()
+        .unwrap()
+        .catalog
+        .push(CatalogRole {
+            id: extra.id.clone(),
+            name: extra.name.clone(),
+            identity: extra.identity.clone(),
+        });
+    let mut db = f.store.connection().unwrap();
+    let tx = db.transaction().unwrap();
+    save(&tx, &mut v, None).unwrap();
+    tx.commit().unwrap();
+    let l = launch(&f);
+    finish_json(
+        &f,
+        &l,
+        json!({"state":"waiting","tasks":[],"interaction":{"kind":"add_role","question":"需要资料研究员补全来源，是否加入？","roleIds":["extra"]}}),
+    );
+    let pending = get(&f.store, "team")
+        .unwrap()
+        .governance
+        .unwrap()
+        .interaction
+        .unwrap();
+    let mut extra = extra;
+    extra.message["roleId"] = json!("extra");
+    let mut wrong = extra.clone();
+    wrong.request.cwd = "/".into();
+    assert!(governance::respond(
+        &f.store,
+        "wrong",
+        "team",
+        "session",
+        Response {
+            interaction_id: pending.id.clone(),
+            answer: "".into(),
+            approve: true,
+            member: Some(wrong)
+        }
+    )
+    .is_err());
+    let (v, _) = governance::respond(
+        &f.store,
+        "join",
+        "team",
+        "session",
+        Response {
+            interaction_id: pending.id,
+            answer: "只负责资料，不写代码".into(),
+            approve: true,
+            member: Some(extra),
+        },
+    )
+    .unwrap();
+    assert_eq!(v.spec.members.len(), 5);
+    assert!(v.view()["teamRun"]["memberIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r == "extra"));
+    let serialized = v.view().to_string();
+    assert!(!serialized.contains("PRIVATE_TOKEN"));
+    assert!(!serialized.contains("PRIVATE_RULES"));
+}
+#[test]
+fn nonexistent_or_outside_project_artifacts_cannot_be_published() {
+    let f = fixture();
+    let v = get(&f.store, "team").unwrap();
+    let t = work("file", "role1", "research", &[]);
+    let base = governance::Artifact {
+        path: "missing.md".into(),
+        title: "不存在".into(),
+        summary: "".into(),
+        task_id: "forged".into(),
+        role_id: "forged".into(),
+    };
+    // Validate via the same finish boundary used by real CLI results.
+    let mut v = v;
+    assert!(governance::finish(
+        &mut v,
+        &t,
+        &format!(
+            "<lumo-team>{}</lumo-team>",
+            json!({"state":"complete","tasks":[],"artifacts":[base]})
+        ),
+        true
+    )
+    .is_err());
+}

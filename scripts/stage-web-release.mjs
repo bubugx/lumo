@@ -1,0 +1,85 @@
+// Stage verified, real client artifacts for Vite dev or static production hosting.
+import { parseArgs } from "node:util";
+import {
+  readFile,
+  writeFile,
+  mkdir,
+  copyFile,
+  rename,
+  stat,
+} from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { resolve, extname } from "node:path";
+import { platforms } from "../apps/web/src/platform.mjs";
+
+const { values } = parseArgs({
+  options: {
+    file: { type: "string" },
+    platform: { type: "string" },
+    version: { type: "string" },
+    preview: { type: "boolean", default: false },
+  },
+});
+if (
+  !values.file ||
+  !values.platform ||
+  !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(values.version || "")
+) {
+  throw new Error(
+    "用法：pnpm run web:release --file <安装包> --platform mac-arm64 --version 0.1.0 --preview",
+  );
+}
+if (
+  !platforms.some((item) =>
+    item.variants.some((variant) => variant.id === values.platform),
+  )
+)
+  throw new Error("不支持的平台标识");
+const extension = extname(values.file).toLowerCase();
+if (
+  ![".zip", ".dmg", ".exe", ".msi", ".deb", ".appimage", ".apk", ".ipa"].includes(
+    extension,
+  )
+)
+  throw new Error("请提供客户端安装包");
+const source = resolve(values.file);
+const bytes = (await stat(source)).size;
+if (!bytes) throw new Error("安装包为空");
+const hash = createHash("sha256");
+for await (const chunk of createReadStream(source)) hash.update(chunk);
+const sha256 = hash.digest("hex");
+const dir = fileURLToPath(
+  new URL("../apps/web/public/downloads/", import.meta.url),
+);
+await mkdir(dir, { recursive: true });
+let artifacts = [];
+try {
+  artifacts =
+    JSON.parse(await readFile(resolve(dir, "latest.json"), "utf8")).artifacts ||
+    [];
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+const filename = `Lumo-${values.version}-${values.platform}-${sha256.slice(0, 12)}${extension}`;
+await copyFile(source, resolve(dir, `${filename}.part`));
+await rename(resolve(dir, `${filename}.part`), resolve(dir, filename));
+const entry = {
+  platform: values.platform,
+  version: values.version,
+  preview: values.preview,
+  bytes,
+  sha256,
+  url: `/downloads/${filename}`,
+};
+artifacts = [
+  ...artifacts.filter((item) => item.platform !== values.platform),
+  entry,
+];
+await writeFile(
+  resolve(dir, "latest.json.part"),
+  JSON.stringify({ artifacts }, null, 2) + "\n",
+);
+await rename(resolve(dir, "latest.json.part"), resolve(dir, "latest.json"));
+console.log(JSON.stringify(entry, null, 2));
