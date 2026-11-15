@@ -2,7 +2,7 @@
   "expo": {
     "name": "Lumo",
     "slug": "lumo-companion",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "scheme": "lumo",
     "orientation": "default",
     "userInterfaceStyle": "light",
@@ -14,7 +14,7 @@
         "NSCameraUsageDescription": "扫描 Lumo 桌面端生成的配对二维码",
         "NSLocalNetworkUsageDescription": "连接同一网络内的 Lumo 开发服务"
       },
-      "buildNumber": "14"
+      "buildNumber": "15"
     },
     "android": {
       "package": "studio.lumo.mobile",
@@ -35,7 +35,7 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
       ],
-      "versionCode": 14
+      "versionCode": 15
     },
     "web": {
       "bundler": "metro",
