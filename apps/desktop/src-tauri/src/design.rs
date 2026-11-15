@@ -845,17 +845,12 @@ fn dispatch_as(
     let mut db = db(root)?;
     if action == "list" {
         let mut stmt = db
-            .prepare("SELECT document FROM design_projects WHERE plugin=?1 ORDER BY rowid DESC")
+            .prepare("SELECT id,revision,json_extract(document,'$.name'),json_array_length(document,'$.pageIds'),json_extract(document,'$.updatedAt') FROM design_projects WHERE plugin=?1 ORDER BY rowid DESC")
             .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([plugin], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        let mut list = vec![];
-        for row in rows {
-            let d: Value = serde_json::from_str(&row.map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-            list.push(json!({"id":d["id"],"name":d["name"],"revision":d["revision"],"pageCount":d["pageIds"].as_array().map(Vec::len),"updatedAt":d["updatedAt"]}));
-        }
+        let rows = stmt.query_map([plugin], |r| {
+            Ok(json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,i64>(1)?,"name":r.get::<_,Option<String>>(2)?,"pageCount":r.get::<_,Option<i64>>(3)?,"updatedAt":r.get::<_,Option<i64>>(4)?}))
+        }).map_err(|e|e.to_string())?;
+        let list = rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         return Ok(json!(list));
     }
     let id = text(args, "projectId")?;

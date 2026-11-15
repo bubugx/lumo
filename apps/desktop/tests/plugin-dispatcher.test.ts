@@ -119,7 +119,7 @@ describe("plugin application service", () => {
     f.dependencies.syncState = async () =>
       f.setState({ ...f.state(), plugins: [] });
     await expect(
-      f.dispatcher.invoke("storage.get", { key: "note" }),
+      f.dispatcher.invoke("storage.set", { key: "note", value: "saved" }),
     ).rejects.toThrow("插件已停用");
     expect(f.call).not.toHaveBeenCalled();
   });
@@ -239,4 +239,89 @@ describe("explicit delivery file grants", () => {
     });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
   });
+});
+
+test("persisted plugin reads do not wait for transcript saves during streaming", async () => {
+  const f = fixture();
+  f.dependencies.syncState = vi.fn(() => new Promise<void>(() => {}));
+  await expect(
+    f.dispatcher.invoke("storage.get", { key: "studio.active" }),
+  ).resolves.toBeNull();
+  expect(f.dependencies.syncState).not.toHaveBeenCalled();
+  expect(f.call).toHaveBeenCalledWith(
+    "plugin_storage",
+    expect.objectContaining({ write: false }),
+  );
+});
+
+test("design attachment shows a pending chip before persistence and uses only one barrier", async () => {
+  const f = fixture();
+  f.state().plugins[0].manifest.permissions.push(
+    "agent.tools",
+    "composer.write",
+  );
+  f.state().update = (data) => f.setState({ ...f.state(), ...data });
+  let release!: () => void;
+  const sync = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  f.dependencies.syncState = sync;
+  const request = f.dispatcher.invoke("agent.attachContext", {
+    compose: true,
+    label: "画板 / 标题",
+    dataKey: "studio:project",
+    scope: {
+      fileKey: "project",
+      projectId: "project",
+      nodeId: "node",
+      access: "write",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(f.dependencies.emit).toHaveBeenCalledWith(
+      "lumo:compose",
+      expect.objectContaining({
+        text: "",
+        pendingReferenceId: expect.any(String),
+        mentionIds: [expect.stringMatching(/^design:/)],
+      }),
+    ),
+  );
+  expect(sync).toHaveBeenCalledTimes(1);
+  expect(f.dependencies.emit).not.toHaveBeenCalledWith(
+    "lumo:design-reference-ready",
+    expect.anything(),
+  );
+  release();
+  await request;
+  expect(f.dependencies.emit).toHaveBeenCalledWith(
+    "lumo:design-reference-ready",
+    expect.objectContaining({ sessionId: "session", id: expect.any(String) }),
+  );
+});
+
+test("failed design persistence retracts the pending reference and surfaces the error", async () => {
+  const f = fixture();
+  f.state().plugins[0].manifest.permissions.push(
+    "agent.tools",
+    "composer.write",
+  );
+  f.state().update = (data) => f.setState({ ...f.state(), ...data });
+  f.dependencies.syncState = vi.fn(async () => {
+    throw Error("disk failed");
+  });
+  await expect(
+    f.dispatcher.invoke("agent.attachContext", {
+      compose: true,
+      dataKey: "studio:project",
+      scope: { fileKey: "project", projectId: "project", nodeId: "node" },
+    }),
+  ).rejects.toThrow("disk failed");
+  expect(f.dependencies.emit).toHaveBeenCalledWith(
+    "lumo:design-reference-ready",
+    expect.objectContaining({ error: expect.stringContaining("disk failed") }),
+  );
 });

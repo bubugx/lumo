@@ -2,7 +2,12 @@ import {
   pluginContributions,
   resolvePluginSurface,
 } from "./lib/plugin-surfaces";
+import { StartupScreen } from "./components/StartupScreen";
+import { PluginPages } from "./components/PluginPages";
+import { PluginRuntimes } from "./components/PluginRuntimes";
+import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
+import { preparePluginOverlay } from "./lib/plugins/overlay";
 import { MessageNotice, Button as UiButton, Input as UiInput } from "@lumo/ui";
 import {
   ArrowLeft,
@@ -32,6 +37,7 @@ import {
 import { Conversation } from "./components/Conversation";
 const Feedback = lazyView(() =>
   import("./components/Feedback").then((m) => ({ default: m.Feedback })),
+  null,
 );
 import { Modal } from "./components/Modal";
 const Onboarding = lazyView(() =>
@@ -39,9 +45,6 @@ const Onboarding = lazyView(() =>
 );
 const Pet = lazyView(() =>
   import("./components/Pet").then((m) => ({ default: m.Pet })),
-);
-const PluginHost = lazyView(() =>
-  import("./components/PluginHost").then((m) => ({ default: m.PluginHost })),
 );
 import { PluginIcon } from "./components/PluginIcon";
 import { RemoteConsent } from "./components/RemoteSettings";
@@ -72,6 +75,7 @@ const SettingsPage = lazyView(() =>
 );
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [feedback, setFeedback] = useState(false);
+  const feedbackButton = useRef<HTMLButtonElement>(null);
   const s = useHub();
   const floatState = useExecutionFloat();
   const floatVisible =
@@ -199,6 +203,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     };
   }, [isPet]);
   useEffect(() => {
+    if (!isPet && s.ready) {
+      const frame = requestAnimationFrame(() => startupPhase("content_ready"));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [isPet, s.ready]);
+  useEffect(() => {
     if (!isPet && s.ready && !onboarding) void initClientUpdates();
   }, [isPet, s.ready, onboarding]);
   useEffect(() => {
@@ -292,6 +302,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   useEffect(() => {
     if (isPet || !s.ready || s.detecting) return;
     void runDueSchedules();
+    const pollChannels = () => void import("./lib/channel-tasks").then(m => m.pollChannelTasks());
+    if (desktop) pollChannels();
+    const channelTimer = desktop ? window.setInterval(pollChannels, 3000) : undefined;
     const taskTimer = window.setInterval(
       () => void useHub.getState().tickExecutions(),
       1000,
@@ -312,12 +325,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     return () => {
       disposed = true;
       clearInterval(taskTimer);
+      clearInterval(channelTimer);
       off?.();
     };
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
   if (onboarding) return <Onboarding onClose={() => setOnboarding(false)} />;
-  if (!s.ready) return <main aria-label="正在启动 Lumo" />;
+  if (!s.ready) return <StartupScreen />;
   const selectChat = (id: string) => {
     const t = s.sessions.find((t) => t.id === id);
     if (!t) return;
@@ -512,9 +526,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             <ClientUpdateEntry />
             <CheckpointRecovery />
             <UiButton
+              ref={feedbackButton}
               title="问题反馈"
               aria-label="问题反馈"
-              onClick={() => setFeedback(true)}
+              onClick={async () => {
+                await preparePluginOverlay();
+                setFeedback(true);
+              }}
             >
               <MessageCircleQuestion size={19} />
             </UiButton>
@@ -586,11 +604,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </>
             )}
             {s.page === "schedules" && <SchedulesPage />}
-            {s.page === "plugin" && (
-              <PluginPage
-                plugin={s.plugins.find((p) => p.id === s.pluginId && p.enabled)}
-              />
-            )}
+            <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             <div className="workbench" hidden={s.page !== "workbench"}>
               <Conversation />
               <ActivityFloat />
@@ -629,7 +643,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       <MessageNotice content={s.notice} onClose={() => s.notify("")} />
       <SessionDialogs />
       <ClientUpdateDialog />
-      {feedback && <Feedback onClose={() => setFeedback(false)} />}
+      {feedback && <Feedback onClose={() => {
+        setFeedback(false);
+        requestAnimationFrame(() => feedbackButton.current?.focus());
+      }} />}
       {search && (
         <Modal title="搜索会话" onClose={() => setSearch(false)}>
           <UiInput
@@ -640,7 +657,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           />
           <div className="search-results">
             {s.sessions
-              .filter((t) => !t.archivedAt)
+              .filter((t) => !t.archivedAt && !t.scheduleId)
               .filter((t) =>
                 `${t.name} ${t.messages.flatMap((m) => m.blocks.map((b) => b.text)).join(" ")}`
                   .toLowerCase()
@@ -667,45 +684,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       )}
       <RemoteConsent />
       <RemoteConsent kind="mobile" />
-      {s.plugins
-        .filter(
-          (p) =>
-            p.enabled &&
-            p.manifest.contributes?.agentTools?.some(
-              (t) => t.method === "plugin.command",
-            ),
-        )
-        .map((p) => (
-          <PluginHost key={"tools:" + p.id} plugin={p} hidden runtimeOnly />
-        ))}
-      {s.plugins
-        .filter(
-          (p) =>
-            p.enabled &&
-            !p.manifest.contributes?.sidebar &&
-            !p.manifest.contributes?.tool,
-        )
-        .map((p) => (
-          <PluginHost key={p.id} plugin={p} hidden />
-        ))}
+      <PluginRuntimes plugins={s.plugins} />
     </div>
-  );
-}
-function PluginPage({ plugin }: { plugin?: import("./lib/types").Plugin }) {
-  useEffect(() => {
-    if (!plugin)
-      useHub
-        .getState()
-        .update({ page: "workbench", pluginId: "", pluginSurface: "" });
-  }, [plugin]);
-  if (!plugin) {
-    return null;
-  }
-  return (
-    <section className="plugin-page">
-      <div className="plugin-page-content">
-        <PluginHost plugin={plugin} />
-      </div>
-    </section>
   );
 }

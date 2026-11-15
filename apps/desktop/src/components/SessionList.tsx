@@ -37,7 +37,7 @@ export function SessionList({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [showAll, setShowAll] = useState<string[]>([]);
   const [projectsOpen, setProjectsOpen] = useState(true);
-  const visible = sessions.filter((t) => !t.archivedAt);
+  const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId);
   const pinned = visible
     .filter((t) => t.pinnedAt)
     .sort((a, b) => b.pinnedAt! - a.pinnedAt!);

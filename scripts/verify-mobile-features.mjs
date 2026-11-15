@@ -220,7 +220,8 @@ try {
     page.getByRole("button", { name: "更多", exact: true }).click();
   const closePanel = async () => {
     const close = page.getByRole("button", { name: "关闭选择", exact: true });
-    if (await close.count()) await close.last().click();
+    if (await page.getByRole("dialog",{name:"会话列表",exact:true}).count()) await page.mouse.click(page.viewportSize().width-4,200);
+    else if (await close.count()) await close.last().click();
     else await page.getByRole("button", { name: "返回", exact: true }).click();
   };
   const manageCurrent = async () => {
@@ -296,10 +297,7 @@ try {
     };
     requestAnimationFrame(sample);
   });
-  await page
-    .getByRole("button", { name: "关闭选择", exact: true })
-    .last()
-    .click();
+  await page.mouse.click(page.viewportSize().width-4,200);
   await drawer.waitFor({ state: "hidden" });
   await page.waitForTimeout(350);
   const frames = await page.evaluate(() => window.__drawerFrames);
@@ -486,7 +484,7 @@ try {
     time: Date.now(),
     status: "completed",
     blocks: [
-      { id: "intro", type: "text", text: "开始分析项目，保留这段输出" },
+      { id: "intro", type: "text", text: '开始分析项目，保留这段输出\n<lumo-team>{"state":"waiting","reason":"内部控制原因","tasks":[]}</lumo-team>' },
       {
         id: "thought",
         type: "thought",
@@ -503,7 +501,7 @@ try {
         }),
         status: "completed",
       },
-      { id: "outro", type: "text", text: "执行完成，前面的输出仍然保留" },
+      { id: "outro", type: "text", text: "执行完成，前面的输出仍然保留\n<lumo-goal>complete</lumo-goal>" },
       {
         id: "picture",
         type: "tool",
@@ -547,6 +545,8 @@ try {
   await page
     .getByText("执行完成，前面的输出仍然保留", { exact: true })
     .waitFor();
+  assert.equal(await page.getByText(/<lumo-(team|goal)>/).count(),0);
+  assert.equal(await page.getByText(/内部控制原因/).count(),0);
   const processGroup = page.getByRole("button", {
     name: "执行过程，共 2 项",
     exact: true,
@@ -950,18 +950,40 @@ try {
   assert.equal(await collapsed.getAttribute("aria-expanded"), "false");
   await collapsed.click();
   assert.equal(await collapsed.getAttribute("aria-expanded"), "true");
+  const teamToggle=page.getByRole("button",{name:"团队任务清单",exact:true});
+  await teamToggle.waitFor();
+  assert.equal(await teamToggle.getAttribute("aria-expanded"),"false");
+  await page.getByRole("button",{name:"写作成员：运行命令",exact:true}).waitFor({state:"hidden"});
+  const foldedTeamY=(await teamToggle.boundingBox()).y;
+  await page.screenshot({path:"work/deploy/screenshots/mobile-team-collapsed.png"});
+  await teamToggle.click();
   await page
     .getByRole("button", { name: "写作成员：运行命令", exact: true })
     .waitFor();
+  assert.ok((await teamToggle.boundingBox()).y < foldedTeamY - 20);
   await page
     .getByRole("button", { name: "审阅成员：等待中", exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "团队任务清单", exact: true }).click();
+  const dockGeometry=await page.getByRole("button",{name:"团队任务清单",exact:true}).evaluate(button=>{
+    const composer=document.querySelector('[aria-label="任务消息"]');
+    let dock=button.parentElement;
+    while(dock && !dock.contains(composer))dock=dock.parentElement;
+    if(!dock)throw Error("Team panel is not attached to composer");
+    let attachment=button.parentElement;
+    while(attachment.parentElement!==dock)attachment=attachment.parentElement;
+    const outer=dock.getBoundingClientRect(),inner=attachment.getBoundingClientRect();
+    return {outer:{x:outer.x,width:outer.width},inner:{x:inner.x,width:inner.width}};
+  });
+  assert.ok(Math.abs(dockGeometry.outer.x-dockGeometry.inner.x)<=1);
+  assert.ok(Math.abs(dockGeometry.outer.width-dockGeometry.inner.width)<=2);
+  await page.screenshot({path:"work/deploy/screenshots/mobile-attached-team.png"});
   await page.getByText("验证团队任务", { exact: true }).waitFor();
   await page.getByText("交付复核", { exact: true }).waitFor();
   await page
     .getByText("已检查文件，要求补充回归用例", { exact: false })
     .waitFor();
+  await teamToggle.click();
+  await page.getByRole("button",{name:"写作成员：运行命令",exact:true}).waitFor({state:"hidden"});
   await page.getByRole("button", { name: "暂停团队协作", exact: true }).click();
   await page
     .getByRole("button", { name: "继续团队协作", exact: true })
@@ -1040,6 +1062,10 @@ try {
   await page
     .getByRole("textbox", { name: "团队确认回答", exact: true })
     .fill("面向新用户，制作三页");
+  await teamToggle.click();
+  await page.getByRole("textbox",{name:"团队确认回答",exact:true}).waitFor({state:"hidden"});
+  await teamToggle.click();
+  assert.equal(await page.getByRole("textbox",{name:"团队确认回答",exact:true}).inputValue(),"面向新用户，制作三页");
   await page.screenshot({
     path: "work/deploy/screenshots/mobile-team-confirmation.png",
   });
@@ -1159,6 +1185,11 @@ try {
       5,
     "live snapshot moved historical reading position",
   );
+  const latestButton=page.getByRole("button",{name:"回到最新消息",exact:true});
+  const latestBox=await latestButton.boundingBox();
+  assert.equal((await latestButton.innerText()).includes("回到最新消息"),false);
+  assert.ok(Math.abs(latestBox.width-latestBox.height)<1 && latestBox.width>=44);
+  await page.screenshot({path:"work/deploy/screenshots/mobile-floating-latest.png"});
   await page.getByRole("button", { name: "回到最新消息", exact: true }).click();
   await page.waitForFunction(() => {
     const n = document.querySelector("[data-history-scroller=true]");
@@ -1225,7 +1256,25 @@ try {
   await page.screenshot({
     path: "work/deploy/screenshots/mobile-project-drawer.png",
   });
-  await closePanel();
+  assert.equal(await drawer.getByRole("textbox",{name:"搜索会话",exact:true}).count(),0);
+  assert.equal(await drawer.getByText("Lumo",{exact:true}).count(),1);
+  const newBounds=await drawer.getByRole("button",{name:"新对话",exact:true}).boundingBox();
+  const allBounds=await drawer.getByRole("button",{name:"全部",exact:true}).boundingBox();
+  assert.ok(Math.abs(newBounds.y+newBounds.height/2-allBounds.y-allBounds.height/2)<3);
+  const cdp=await context.newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:260,y:300}]});
+  for(const x of [230,180,120,60]){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:300}]});await page.waitForTimeout(20);}
+  await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  await drawer.waitFor({state:"hidden"});
+  await cdp.detach();
+  const oldChatName=useHub.getState().sessions[0].name;
+  const oldChatCount=useHub.getState().sessions.length;
+  await page.getByRole("button",{name:"新建会话",exact:true}).click();
+  await page.getByText("想一起完成什么？",{exact:true}).waitFor();
+  assert.equal(useHub.getState().sessions.length,oldChatCount);
+  await listButton.click();await page.getByRole("button",{name:`打开会话：${oldChatName}`,exact:true}).click();
+  await page.getByRole("button",{name:"更多",exact:true}).waitFor();
+  console.log("PASS: drawer Lumo heading, search icon without inline search, horizontal new/filter toolbar, touch swipe dismissal and header quick new without deleting existing chats");
   await page.screenshot({
     path: "work/deploy/screenshots/mobile-chat-compact.png",
   });
@@ -1265,7 +1314,25 @@ try {
     .waitFor({ state: "hidden" });
   await listButton.click();
   await page.getByText("已归档", { exact: true }).click();
+  await page.getByRole("button", {name:"搜索会话",exact:true}).click();
+  await page.waitForFunction(() => location.hash.startsWith("#/search"));
+  assert.equal(await page.getByRole("dialog").count(),0);
+  await page.getByRole("button",{name:"已归档",exact:true}).click();
   await page.getByRole("textbox", { name: "搜索会话" }).fill("管理验收");
+  await page.getByRole("button",{name:"进行中",exact:true}).click();
+  assert.equal(await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).count(),0);
+  await page.getByRole("button",{name:"已归档",exact:true}).click();
+  const projectLabel=useHub.getState().workspaces.find(w=>w.id===useHub.getState().sessions[0].workspaceId)?.name || "未关联项目";
+  assert.equal(await page.getByRole("button",{name:/^搜索项目：/}).count(),0);
+  const searchInput=page.getByRole("textbox",{name:"搜索会话",exact:true});
+  await searchInput.fill("不存在的项目-xyz");
+  assert.equal(await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).count(),0);
+  await searchInput.fill(projectLabel.slice(0, Math.max(1,projectLabel.length-1)));
+  await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).waitFor();
+  await page.screenshot({path:"work/deploy/screenshots/mobile-search-page.png"});
+  await page.reload();await page.getByRole("textbox",{name:"搜索会话",exact:true}).waitFor();
+  await page.getByRole("button",{name:"已归档",exact:true}).click();await page.getByRole("textbox",{name:"搜索会话",exact:true}).fill("管理验收");
+  console.log("PASS: dedicated search route, archived/active filters, conversation/project name search without project chips and refresh");
   await page
     .getByRole("button", { name: "打开会话：手机端管理验收", exact: true })
     .click();

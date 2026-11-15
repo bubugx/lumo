@@ -33,6 +33,7 @@ pub fn save(path: &Path, value: &Value) -> Result<(), String> {
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())?;
+        let written = file.metadata().map_err(|e|e.to_string())?;
         fs::rename(&tmp, path).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         if let Some(parent) = path.parent() {
@@ -40,6 +41,7 @@ pub fn save(path: &Path, value: &Value) -> Result<(), String> {
                 .and_then(|file| file.sync_all())
                 .map_err(|e| e.to_string())?;
         }
+        crate::plugin_authorization::remember(path, &written, value);
         Ok(())
     })();
     if result.is_err() {
@@ -500,6 +502,104 @@ mod tests {
             fs::read_to_string(dir.join("data/notes.json")).unwrap(),
             "user notes"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// The installed generation is authoritative for code. A still-running older
+/// window may save its previous script into workspace.json after installation.
+/// Refresh only managed installations and never silently expand permissions.
+/// Managed code already has a durable installation on disk. Keep only its
+/// catalog metadata in the frontend snapshot; legacy external plugins retain
+/// their embedded assets until explicitly installed into managed storage.
+pub fn defer_managed_plugin_assets(file: &Path, snapshot: &mut Value) {
+    let Some(root) = file.parent() else { return };
+    let Some(plugins) = snapshot["plugins"].as_array_mut() else { return };
+    for plugin in plugins {
+        let Some(id) = plugin["id"].as_str() else { continue };
+        if id.is_empty() || id=="." || id==".." || !id.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='.') { continue; }
+        let dir=root.join("plugins").join(id);
+        let Ok(canonical)=fs::canonicalize(&dir) else {continue};
+        if plugin["path"].as_str().and_then(|p|fs::canonicalize(p).ok()).as_ref()!=Some(&canonical) {continue;}
+        let Ok(raw)=fs::read(dir.join("lumo.plugin.json")) else {continue};
+        let Ok(manifest)=serde_json::from_slice::<Value>(&raw) else {continue};
+        // Never discard an embedded fallback if its matching installed assets
+        // are missing, unreadable, or belong to an unapproved newer manifest.
+        if manifest!=plugin["manifest"] {continue;}
+        let assets= ["entry","panel"].into_iter().filter_map(|key|manifest[key].as_str()).collect::<Vec<_>>();
+        if assets.is_empty() || !assets.into_iter().all(|name|within(&dir.to_string_lossy(),name).ok().is_some_and(|path|path.is_file()&&fs::File::open(path).is_ok())) {continue;}
+        plugin["script"]=json!(""); plugin["panelHtml"]=json!(""); plugin["assetsDeferred"]=json!(true);
+    }
+}
+
+pub fn refresh_installed_plugins(file: &Path, snapshot: &mut Value) {
+    let Some(root) = file.parent() else { return };
+    let Some(plugins) = snapshot["plugins"].as_array_mut() else { return };
+    for plugin in plugins {
+        let Some(id) = plugin["id"].as_str() else { continue };
+        if id.is_empty() || !id.chars().all(|c|c.is_ascii_alphanumeric() || c=='-' || c=='.') || id=="." || id==".." {continue;}
+        let dir=root.join("plugins").join(id);
+        let Ok(canonical)=fs::canonicalize(&dir) else {continue};
+        if plugin["path"].as_str().and_then(|p|fs::canonicalize(p).ok()).as_ref()!=Some(&canonical){continue;}
+        let Ok(raw)=fs::read(dir.join("lumo.plugin.json")) else {continue};
+        let Ok(manifest)=serde_json::from_slice::<Value>(&raw) else {continue};
+        if manifest==plugin["manifest"] {continue;}
+        let Some(old)=plugin["manifest"]["permissions"].as_array() else {continue};
+        if !manifest["permissions"].as_array().is_some_and(|next|next.iter().all(|p|old.contains(p))){continue;}
+        let Ok(latest)=load_plugin(&canonical.to_string_lossy()) else {continue};
+        if latest["id"]!=plugin["id"] {continue;}
+        for key in ["manifest","script","panelHtml","iconData"] {plugin[key]=latest[key].clone();}
+    }
+}
+
+#[cfg(test)]
+mod installed_generation_tests {
+    use super::*;
+    #[test]
+    fn installed_update_survives_old_window_save_without_enabling_or_expanding_permissions(){
+        let root=std::env::temp_dir().join(format!("lumo-installed-generation-{}",uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut plugin=json!({"id":"test.generation","manifest":{"id":"test.generation","name":"Test","apiVersion":1,"version":"1.0.0","entry":"index.js","permissions":["storage"]},"script":"old code","enabled":false});
+        persist_plugin(&root,&mut plugin).unwrap();let old=plugin.clone();plugin["manifest"]["version"]=json!("2.0.0");plugin["script"]=json!("new code");persist_plugin(&root,&mut plugin).unwrap();
+        let mut snapshot=json!({"plugins":[old]});refresh_installed_plugins(&root.join("workspace.json"),&mut snapshot);
+        assert_eq!(snapshot["plugins"][0]["script"],"new code");assert_eq!(snapshot["plugins"][0]["enabled"],false);
+        plugin["manifest"]["permissions"]=json!(["storage","design.write"]);plugin["script"]=json!("expanded permissions");persist_plugin(&root,&mut plugin).unwrap();
+        refresh_installed_plugins(&root.join("workspace.json"),&mut snapshot);assert_eq!(snapshot["plugins"][0]["script"],"new code");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod deferred_plugin_tests {
+    use super::*;
+    #[test]
+    fn defers_only_managed_installations_and_preserves_durable_code() {
+        let root=std::env::temp_dir().join(format!("lumo-defer-{}",uuid::Uuid::new_v4()));
+        let dir=root.join("plugins/demo.plugin"); fs::create_dir_all(&dir).unwrap();
+        let manifest=json!({"entry":"index.js","panel":"panel.html"});
+        fs::write(dir.join("lumo.plugin.json"),manifest.to_string()).unwrap();
+        fs::write(dir.join("index.js"),"durable code").unwrap();
+        fs::write(dir.join("panel.html"),"durable panel").unwrap();
+        let mut snapshot=json!({"plugins":[
+          {"id":"demo.plugin","path":dir,"manifest":manifest,"script":"durable code","panelHtml":"panel"},
+          {"id":"external.plugin","path":root,"script":"legacy only copy","panelHtml":"legacy panel"},
+          {"id":"../demo.plugin","path":root,"script":"invalid"}
+        ]});
+        defer_managed_plugin_assets(&root.join("workspace.json"),&mut snapshot);
+        assert_eq!(snapshot["plugins"][0]["assetsDeferred"],true);
+        assert_eq!(snapshot["plugins"][0]["script"],"");
+        assert_eq!(snapshot["plugins"][1]["script"],"legacy only copy");
+        assert_eq!(snapshot["plugins"][2]["script"],"invalid");
+        assert_eq!(fs::read_to_string(dir.join("index.js")).unwrap(),"durable code");
+        snapshot["plugins"][0]["script"]=json!("embedded fallback");
+        snapshot["plugins"][0]["assetsDeferred"]=json!(false);
+        fs::remove_file(dir.join("panel.html")).unwrap();
+        defer_managed_plugin_assets(&root.join("workspace.json"),&mut snapshot);
+        assert_eq!(snapshot["plugins"][0]["script"],"embedded fallback");
+        fs::write(dir.join("panel.html"),"restored panel").unwrap();
+        fs::write(dir.join("lumo.plugin.json"),json!({"entry":"index.js","panel":"panel.html","permissions":["new.permission"]}).to_string()).unwrap();
+        defer_managed_plugin_assets(&root.join("workspace.json"),&mut snapshot);
+        assert_eq!(snapshot["plugins"][0]["script"],"embedded fallback");
         fs::remove_dir_all(root).unwrap();
     }
 }

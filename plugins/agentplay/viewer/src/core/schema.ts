@@ -26,6 +26,7 @@ export const sessionExplorerStatusSchema = z
     latestSessionDate: z.string().nullable().catch(null).default(null),
     /** the local server is still scanning for sessions, so more may land */
     scanning: z.boolean().catch(false).default(false),
+    revision: z.number().optional().catch(undefined),
   })
   .passthrough();
 export type SessionExplorerStatus = z.infer<typeof sessionExplorerStatusSchema>;

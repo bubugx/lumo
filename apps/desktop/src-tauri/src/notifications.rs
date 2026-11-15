@@ -1,0 +1,459 @@
+//! Notification credentials stay local; snapshots and remote projections contain only channel IDs.
+pub mod control;
+mod providers;
+#[cfg(test)]
+mod tests;
+pub mod wechat;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
+use tauri::{AppHandle, State};
+use tauri_plugin_notification::NotificationExt;
+use tokio::sync::Mutex;
+
+const SECRET_FIELDS: &[&str] = &[
+    "webhookUrl",
+    "secret",
+    "token",
+    "appSecret",
+    "contextToken",
+    "syncBuf",
+    "appToken",
+    "botToken",
+    "botSecret",
+];
+const STORE: &str = "notification-channels:v1";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
+    #[serde(default, skip_deserializing)]
+    pub configured_secrets: Vec<String>,
+}
+impl Channel {
+    fn get(&self, key: &str) -> &str {
+        self.config.get(key).map(String::as_str).unwrap_or("")
+    }
+    fn public(&self) -> Self {
+        let mut channel = self.clone();
+        for key in SECRET_FIELDS {
+            if channel.config.remove(*key).is_some_and(|v| !v.is_empty()) {
+                channel.configured_secrets.push((*key).into());
+            }
+        }
+        channel
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+}
+impl Notice {
+    fn validate(&self) -> Result<(), String> {
+        if self.title.trim().is_empty() || self.title.len() > 1024 || self.text.len() > 64 * 1024 {
+            return Err("通知标题或正文长度无效".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub channel_id: String,
+    pub name: String,
+    pub status: String,
+    pub detail: Option<String>,
+    pub at: u64,
+}
+pub struct Notifications {
+    control: control::Control,
+    wechat_logins: Mutex<BTreeMap<String, wechat::Login>>,
+    root: PathBuf,
+    configuration: Mutex<()>,
+    delivery: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>,
+}
+impl Notifications {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            control: control::Control::default(),
+            wechat_logins: Mutex::new(BTreeMap::new()),
+            root,
+            configuration: Mutex::new(()),
+            delivery: Mutex::new(BTreeMap::new()),
+        }
+    }
+    fn read(&self) -> Result<Vec<Channel>, String> {
+        crate::credentials::read(&self.root, STORE)?
+            .map(|value| {
+                serde_json::from_str(&value).map_err(|_| "通知配置损坏，请检查本地凭据".into())
+            })
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+    fn write(&self, channels: &[Channel]) -> Result<(), String> {
+        let value = serde_json::to_string(channels).map_err(|_| "通知配置序列化失败")?;
+        crate::credentials::write(&self.root, STORE, Some(&value))
+    }
+    async fn save(&self, mut channel: Channel) -> Result<Channel, String> {
+        let _lock = self.configuration.lock().await;
+        let mut channels = self.read()?;
+        if channel.id.is_empty()
+            || channel.id == "system"
+            || channel.id.len() > 128
+            || channel.name.trim().is_empty()
+            || channel.name.len() > 320
+        {
+            return Err("请填写有效的渠道名称".into());
+        }
+        channel.name = channel.name.trim().into();
+        channel.configured_secrets.clear();
+        for value in channel.config.values_mut() {
+            *value = value.trim().into();
+        }
+        if channel.config.len() > 48 || channel.config.values().any(|s| s.len() > 8192) {
+            return Err("渠道配置过长".into());
+        }
+        if let Some(old) = channels
+            .iter()
+            .find(|c| c.id == channel.id && c.kind == channel.kind)
+        {
+            for key in SECRET_FIELDS {
+                // An omitted/blank secret retains the saved value. Explicit empty string in
+                // clearSecrets removes optional credentials without returning their contents.
+                if channel.get(key).is_empty() {
+                    if let Some(value) = old.config.get(*key) {
+                        channel.config.insert((*key).into(), value.clone());
+                    }
+                }
+            }
+        }
+        let clear = channel.config.remove("clearSecrets").unwrap_or_default();
+        for key in clear.split(',').filter(|key| SECRET_FIELDS.contains(key)) {
+            channel.config.remove(key);
+        }
+        // Renderer cannot move the replay cutoff backwards. Enabling control starts
+        // a new epoch; messages queued under an older opt-in are never dispatched.
+        let old = channels.iter().find(|c| c.id == channel.id);
+        if channel.get("controlEnabled") == "true" {
+            let since = old
+                .filter(|c| {
+                    c.kind == channel.kind
+                        && c.get("controlEnabled") == "true"
+                        && [
+                            "controlAgentId",
+                            "controlWorkspaceId",
+                            "controlPermissionMode",
+                            "allowedSenders",
+                            "targetId",
+                            "targetType",
+                            "controlChatId",
+                            "appId",
+                            "appSecret",
+                            "token",
+                            "botToken",
+                            "appToken",
+                            "botId",
+                            "botSecret",
+                            "receiveUrl",
+                            "endpoint",
+                            "threadId",
+                            "chatId",
+                        ]
+                        .iter()
+                        .all(|key| c.get(key) == channel.get(key))
+                })
+                .map(|c| c.get("controlSince").to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{}:{}", now(), uuid::Uuid::new_v4()));
+            channel.config.insert("controlSince".into(), since);
+        } else {
+            channel.config.remove("controlSince");
+        }
+        control::validate(&channel)?;
+        providers::validate(&channel, false)?;
+        if control::enabled(&channel) {
+            let key = match channel.kind.as_str() {
+                "wechat" | "wecom" => "botId",
+                "telegram" => "token",
+                "slack" => "appToken",
+                "qq-onebot" => "receiveUrl",
+                _ => "appId",
+            };
+            if !channel.get(key).is_empty()
+                && channels.iter().any(|c| {
+                    c.id != channel.id
+                        && c.kind == channel.kind
+                        && control::enabled(c)
+                        && c.get(key) == channel.get(key)
+                })
+            {
+                return Err(
+                    "此机器人已在另一渠道启用任务控制，请编辑原渠道，避免接收连接冲突".into(),
+                );
+            }
+        }
+        if !channels.iter().any(|c| c.id == channel.id) && channels.len() >= 100 {
+            return Err("通知渠道最多 100 个".into());
+        }
+        channels.retain(|c| c.id != channel.id);
+        channels.push(channel.clone());
+        self.write(&channels)?;
+        Ok(channel.public())
+    }
+    fn receipt_path(&self, key: &str, channel_id: &str) -> PathBuf {
+        let hash = Sha256::digest(format!("{}:{key}:{channel_id}", key.len()).as_bytes());
+        self.root
+            .join("notifications/receipts")
+            .join(format!("{hash:x}.json"))
+    }
+    async fn deliver_one<F>(
+        &self,
+        key: &str,
+        id: &str,
+        notice: &Notice,
+        system: F,
+    ) -> Result<Delivery, String>
+    where
+        F: FnOnce(&Notice) -> Result<(), String>,
+    {
+        // Reserve durably before any external side effect. A crash during dispatch is
+        // reported as unknown, never automatically replayed to a chat recipient.
+        let path = self.receipt_path(key, id);
+        let lease = {
+            let mut locks = self.delivery.lock().await;
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lease) = locks.get(&path).and_then(Weak::upgrade) {
+                lease
+            } else {
+                let lease = Arc::new(Mutex::new(()));
+                locks.insert(path.clone(), Arc::downgrade(&lease));
+                lease
+            }
+        };
+        let _lock = lease.lock().await;
+        if path.exists() {
+            let mut receipt: Delivery =
+                serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                    .map_err(|_| "通知回执损坏，未自动重发")?;
+            if receipt.status == "sending" {
+                receipt.status = "unknown".into();
+                receipt.detail = Some("上次发送被中断，结果未知；请核对接收端，未自动重发".into());
+            }
+            return Ok(receipt);
+        }
+        let channel = if id == "system" {
+            None
+        } else {
+            self.read()?.into_iter().find(|c| c.id == id)
+        };
+        let mut receipt = Delivery {
+            channel_id: id.into(),
+            name: channel.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| {
+                if id == "system" {
+                    "系统通知"
+                } else {
+                    "渠道已删除"
+                }
+                .into()
+            }),
+            status: "sending".into(),
+            detail: None,
+            at: now(),
+        };
+        crate::storage::save(&path, &json!(receipt))?;
+        let result = if id == "system" {
+            system(notice)
+        } else if let Some(channel) = channel {
+            if !channel.enabled {
+                Err("渠道已停用".into())
+            } else {
+                providers::send(&channel, notice).await
+            }
+        } else {
+            Err("通知渠道已删除，请重新绑定".into())
+        };
+        receipt.status = if result.is_ok() { "sent" } else { "error" }.into();
+        receipt.detail = result.err();
+        receipt.at = now();
+        crate::storage::save(&path, &json!(receipt))?;
+        Ok(receipt)
+    }
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(&notice.title)
+        .body(providers::truncate(&notice.text, 500))
+        .show()
+        .map_err(|_| "系统通知发送失败，请检查系统通知权限".into())
+}
+#[tauri::command]
+pub async fn notification_channels(
+    state: State<'_, Notifications>,
+) -> Result<Vec<Channel>, String> {
+    let _lock = state.configuration.lock().await;
+    Ok(state.read()?.iter().map(Channel::public).collect())
+}
+#[tauri::command]
+pub async fn notification_channel_save(
+    state: State<'_, Notifications>,
+    channel: Channel,
+) -> Result<Channel, String> {
+    state.save(channel).await
+}
+#[tauri::command]
+pub async fn notification_channel_delete(
+    state: State<'_, Notifications>,
+    id: String,
+) -> Result<(), String> {
+    let _lock = state.configuration.lock().await;
+    let mut channels = state.read()?;
+    channels.retain(|c| c.id != id);
+    state.write(&channels)
+}
+#[tauri::command]
+pub async fn notification_test(
+    app: AppHandle,
+    state: State<'_, Notifications>,
+    channel_id: String,
+) -> Result<(), String> {
+    let notice = Notice {
+        title: "Lumo · 通知连接测试".into(),
+        text: "通知渠道已连接。定时任务绑定此渠道后，你将在这里收到任务结果。".into(),
+    };
+    if channel_id == "system" {
+        return system(&app, &notice);
+    }
+    let channel = state
+        .read()?
+        .into_iter()
+        .find(|c| c.id == channel_id)
+        .ok_or("通知渠道不存在")?;
+    if !channel.enabled {
+        return Err("请先启用该渠道".into());
+    }
+    providers::send(&channel, &notice).await
+}
+#[tauri::command]
+pub async fn notification_deliver(
+    app: AppHandle,
+    state: State<'_, Notifications>,
+    delivery_id: String,
+    channel_ids: Vec<String>,
+    notice: Notice,
+) -> Result<Vec<Delivery>, String> {
+    state
+        .deliver(delivery_id, channel_ids, notice, |n| system(&app, n))
+        .await
+}
+impl Notifications {
+    async fn deliver<F>(
+        &self,
+        delivery_id: String,
+        channel_ids: Vec<String>,
+        notice: Notice,
+        system: F,
+    ) -> Result<Vec<Delivery>, String>
+    where
+        F: Fn(&Notice) -> Result<(), String> + Sync,
+    {
+        notice.validate()?;
+        if delivery_id.is_empty() || delivery_id.len() > 200 || channel_ids.len() > 100 {
+            return Err("通知派发参数无效".into());
+        }
+        let mut ids = if channel_ids.is_empty() {
+            vec!["system".to_string()]
+        } else {
+            channel_ids
+        };
+        ids.sort();
+        ids.dedup();
+        // Independent recipients run concurrently; duplicate IPC reads each recipient's receipt.
+        let mut results = futures_util::future::join_all(ids.iter().map(|id| {
+            let delivery_id = &delivery_id;
+            let notice = &notice;
+            let system = &system;
+            async move {
+                self.deliver_one(&delivery_id, id, &notice, &system)
+                    .await
+                    .unwrap_or_else(|detail| Delivery {
+                        channel_id: id.clone(),
+                        name: if id == "system" {
+                            "系统通知".into()
+                        } else {
+                            "通知渠道".into()
+                        },
+                        status: "error".into(),
+                        detail: Some(detail),
+                        at: now(),
+                    })
+            }
+        }))
+        .await;
+        if results.iter().any(|r| r.status != "sent")
+            && !results.iter().any(|r| r.channel_id == "system")
+        {
+            let fallback = Notice {
+                title: notice.title.clone(),
+                text: format!(
+                    "外部通知未全部送达，请在定时任务执行详情中查看。\n\n{}",
+                    notice.text
+                ),
+            };
+            results.push(
+                self.deliver_one(&delivery_id, "system", &fallback, &system)
+                    .await?,
+            );
+        }
+        Ok(results)
+    }
+}
+
+#[tauri::command]
+pub async fn notification_qq_recipient(
+    state: State<'_, Notifications>,
+    channel_id: String,
+) -> Result<Channel, String> {
+    let channel = state
+        .read()?
+        .into_iter()
+        .find(|c| c.id == channel_id)
+        .ok_or("请先保存 QQ 渠道")?;
+    if control::enabled(&channel) {
+        return Err("请先关闭任务控制再识别接收对象，避免重复连接 QQ 网关".into());
+    }
+    let (target_type, target_id) = providers::qq_recipient(&channel).await?;
+    let _lock = state.configuration.lock().await;
+    let mut channels = state.read()?;
+    let latest = channels
+        .iter_mut()
+        .find(|c| c.id == channel_id)
+        .ok_or("QQ 渠道已删除")?;
+    if latest.kind != channel.kind || latest.config != channel.config {
+        return Err("渠道已修改，请重新识别接收对象".into());
+    }
+    latest.config.insert("targetType".into(), target_type);
+    latest.config.insert("targetId".into(), target_id);
+    let public = latest.public();
+    state.write(&channels)?;
+    Ok(public)
+}

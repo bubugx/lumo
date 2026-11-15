@@ -1,0 +1,271 @@
+.notification-settings {
+  max-width: 900px;
+  min-width: 0;
+}
+.notification-settings .settings-heading {
+  gap: 18px;
+  align-items: flex-start;
+}
+.notification-settings .settings-heading p {
+  max-width: 620px;
+}
+.notification-settings .settings-heading > button {
+  flex-shrink: 0;
+}
+.notification-system {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin: 20px 0;
+}
+.notification-system > svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.notification-system > div {
+  flex: 1;
+  min-width: 0;
+}
+.notification-system p,
+.notification-footnote,
+.notification-empty p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 5px 0 0;
+}
+.notification-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.notification-channel {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.notification-channel-info {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+.notification-channel-info strong {
+  overflow-wrap: anywhere;
+}
+.notification-channel-info > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.notification-channel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.notification-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 38px 18px;
+  color: var(--muted);
+}
+.notification-empty strong {
+  color: var(--text);
+}
+.notification-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.notification-footnote {
+  margin-top: 18px;
+}
+.notification-success {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.notification-success svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.notification-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.notification-config-field > label:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.notification-checkbox {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 9px !important;
+  font-size: 13px;
+  cursor: pointer;
+  min-width: 0;
+}
+.notification-checkbox input[type="checkbox"] {
+  appearance: auto;
+  width: 15px;
+  min-width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.notification-checkbox span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notification-checkbox small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.notification-qq-discovery {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.notification-qq-discovery p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0 0 10px;
+}
+.schedule-notification-picker {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 0;
+  padding: 14px;
+}
+.schedule-notification-picker legend {
+  font-size: 13px;
+  padding: 0 5px;
+}
+.notification-picker-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 12px 0;
+}
+.schedule-notification-picker > button {
+  margin: 8px 8px 0 0;
+}
+.notification-receipts {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.notification-receipts h3 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+.notification-receipts ul {
+  padding-left: 18px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.notification-receipts li p {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.notification-settings-compact .settings-heading {
+  flex-wrap: wrap;
+}
+.notification-settings-compact .notification-system {
+  flex-wrap: wrap;
+}
+@media (max-width: 900px) {
+  .notification-settings > .settings-heading {
+    flex-wrap: wrap;
+  }
+  .notification-system {
+    flex-wrap: wrap;
+  }
+  .notification-system > div {
+    flex-basis: 65%;
+  }
+  .notification-channel {
+    flex-wrap: wrap;
+  }
+  .notification-channel-actions {
+    flex-wrap: wrap;
+  }
+  .notification-channel-info {
+    flex-basis: 100%;
+  }
+}
+.notification-wechat-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.notification-wechat-qr {
+  display: block;
+  width: 232px;
+  height: 232px;
+  max-width: 100%;
+  align-self: center;
+  border-radius: 8px;
+}
+.channel-control-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 0;
+}
+.channel-control-settings legend {
+  font-size: 13px;
+  padding: 0 5px;
+}
+.channel-control-settings > label:not(.notification-checkbox) {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.channel-control-settings textarea {
+  resize: vertical;
+  min-height: 70px;
+  max-height: 160px;
+  padding: 9px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font: inherit;
+}

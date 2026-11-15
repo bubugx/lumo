@@ -3,6 +3,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -46,8 +47,24 @@ type SuggestionState = {
   top: number;
   width: number;
   maxHeight: number;
+  above: boolean;
   mode: "reference" | "command";
 };
+function suggestionLayout(caret: {left: number; top: number; bottom: number}, menuWidth = 240) {
+  const margin = 12;
+  const gap = 6;
+  const width = Math.min(menuWidth, window.innerWidth - margin * 2);
+  const spaceAbove = Math.max(0, caret.top - gap - margin);
+  const spaceBelow = Math.max(0, window.innerHeight - caret.bottom - gap - margin);
+  const above = spaceBelow < 220 && spaceAbove > spaceBelow;
+  return {
+    left: Math.min(Math.max(margin, caret.left), window.innerWidth - width - margin),
+    top: above ? Math.max(margin, caret.top - gap) : Math.min(window.innerHeight - margin, caret.bottom + gap),
+    width,
+    maxHeight: Math.min(386, above ? spaceAbove : spaceBelow),
+    above,
+  };
+}
 export const RichEditor = forwardRef<
   RichEditorHandle,
   {
@@ -106,6 +123,7 @@ export const RichEditor = forwardRef<
       commands,
       onAdd,
     };
+    const popupRef = useRef<HTMLDivElement>(null);
     const [suggestion, setSuggestion] = useState<SuggestionState | null>(null);
     const [selected, setSelected] = useState(0);
     const suggestionRef = useRef<SuggestionState | null>(null);
@@ -120,6 +138,34 @@ export const RichEditor = forwardRef<
         exitSuggestion(instance.view, commandKey.current);
       }
     };
+    useEffect(() => {
+      if (!suggestion) return;
+      const reposition = (event: Event) => {
+        if (event.target instanceof Element && event.target.closest("[data-editor-suggestions]")) return;
+        const instance = editorRef.current;
+        if (instance) setSuggestion(current => current ? {...current, ...suggestionLayout(instance.view.coordsAtPos(instance.state.selection.from), popupRef.current?.offsetWidth)} : null);
+      };
+      const escape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape" || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeSuggestions();
+      };
+      document.addEventListener("keydown", escape, true);
+      window.addEventListener("resize", reposition);
+      document.addEventListener("scroll", reposition, true);
+      return () => {
+        document.removeEventListener("keydown", escape, true);
+        window.removeEventListener("resize", reposition);
+        document.removeEventListener("scroll", reposition, true);
+      };
+    }, [!!suggestion]);
+    useLayoutEffect(() => {
+      const instance = editorRef.current;
+      if (!suggestion || !instance || !popupRef.current) return;
+      const layout = suggestionLayout(instance.view.coordsAtPos(instance.state.selection.from), popupRef.current.offsetWidth);
+      setSuggestion(current => current ? {...current, ...layout} : null);
+    }, [suggestion?.items]);
     const selectedRef = useRef(0);
     useScopeDismiss(() => {
       closeSuggestions();
@@ -140,16 +186,10 @@ export const RichEditor = forwardRef<
     const suggestionRenderer = (mode: "reference" | "command") => () => {
       const update = (props: SuggestionProps<MentionCandidate>) => {
         if (!props.editor.isFocused || props.editor.view.dom.closest('[hidden]')) return;
-        const composer = props.editor.view.dom.closest(".composer");
-        const rect = composer?.getBoundingClientRect() || props.clientRect?.();
-        const top = Math.max(100, (rect?.top || 0) - 6);
         const state = {
           items: props.items,
           command: props.command,
-          left: Math.max(12, rect?.left || 0),
-          top,
-          width: Math.min(rect?.width || 400, window.innerWidth - 24),
-          maxHeight: Math.min(386, top - 12),
+          ...suggestionLayout(props.clientRect?.() || props.editor.view.coordsAtPos(props.range.to), popupRef.current?.offsetWidth),
           mode,
         };
         suggestionRef.current = state;
@@ -420,15 +460,19 @@ export const RichEditor = forwardRef<
         {suggestion &&
           createPortal(
             <div
+              ref={popupRef}
               className="mention-popup"
               data-editor-suggestions="true"
               role="listbox"
               aria-label="引用与命令建议"
               style={{
                 pointerEvents: "auto",
+                transform: suggestion.above ? "translateY(-100%)" : "none",
                 left: Math.max(12, suggestion.left),
                 top: suggestion.top,
-                width: suggestion.width,
+                width: "max-content",
+                minWidth: Math.min(240, window.innerWidth - 24),
+                maxWidth: Math.min(520, window.innerWidth - 24),
                 maxHeight: suggestion.maxHeight,
               }}
             >

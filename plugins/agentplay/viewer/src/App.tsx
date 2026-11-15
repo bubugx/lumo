@@ -60,8 +60,9 @@ function serverBase(): string {
  * way, because the answer is what tells us whether there are real sessions to
  * go back to. */
 function useProbedMode(base: string): Mode {
-  const [mode, setMode] = useState<Mode>("probing");
+  const [mode, setMode] = useState<Mode>(() => "lumo" in window ? "server" : "probing");
   useEffect(() => {
+    if ("lumo" in window) return;
     let live = true;
     void probeServer(base).then((ok) => {
       if (live) setMode(ok || "lumo" in window ? "server" : "demo");
@@ -189,7 +190,7 @@ export function App() {
   );
 
   return (
-    <div className="flex h-screen min-h-[700px] w-full flex-col gap-3 px-6 py-3">
+    <div data-lumo-ready className="flex h-screen min-h-[700px] w-full flex-col gap-3 px-6 py-3">
       <SessionMapSourceProvider source={source}>
         <SampleModeProvider value={sampleMode}>
           <AppBar

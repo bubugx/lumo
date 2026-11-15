@@ -1,0 +1,52 @@
+:root {
+  background: #f7f6f2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #202124;
+  }
+}
+.startup-screen {
+  min-height: 100dvh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--surface, #f7f6f2);
+  color: var(--text, #35383e);
+  font:
+    14px -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+.startup-screen .startup-mark {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: #35383e;
+  color: #fff;
+  font-size: 30px;
+  font-weight: 600;
+}
+.startup-screen strong {
+  font-size: 22px;
+  letter-spacing: 0.02em;
+}
+.startup-screen p {
+  margin: 0;
+  color: var(--muted, #747984);
+}
+@media (prefers-color-scheme: dark) {
+  .startup-screen {
+    background: var(--surface, #202124);
+    color: var(--text, #f1f1ef);
+  }
+}
+.pet-root .startup-screen {
+  display: none;
+}

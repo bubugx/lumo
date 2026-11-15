@@ -13,7 +13,7 @@ export function ArchivedSessions() {
   const [selected, setSelected] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
   const archived = s.sessions
-    .filter((t) => t.archivedAt)
+    .filter((t) => t.archivedAt && !t.scheduleId)
     .sort((a, b) => b.archivedAt! - a.archivedAt!);
   const list = archived.filter(
     (t) =>

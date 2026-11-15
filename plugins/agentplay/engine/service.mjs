@@ -7,11 +7,17 @@ import { FixStore } from "./fixes.mjs";
 import { sha, now, uuid } from "./util.mjs";
 const decode = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
 export class AnalysisService {
-  constructor(invoke) {
+  constructor(invoke, onProgress = () => {}) {
     this.invoke = invoke;
+    this.onProgress = onProgress;
+    this.scanProgress = { indexed: 0, total: 0 };
     this.fixes = new FixStore(invoke);
     this.cache = new Map();
     this.maps = [];
+    this.buildCache = new Map();
+    this.mapHashes = new WeakMap();
+    this.hasSnapshot = false;
+    this.revision = 0;
     this.details = new Map();
     this.projects = [];
     this.config = { source: "lumo", pathMode: "relative", titles: true };
@@ -24,6 +30,19 @@ export class AnalysisService {
     });
     if (saved) this.config = { ...this.config, ...saved };
     this.config.key ||= uuid();
+  }
+  async buildMap(records, options) {
+    const { pathMode, key, projects, id, title, approximate, source, requestsKnown } = options;
+    const fingerprint = await sha(JSON.stringify([{ pathMode, key, projects, id, title, approximate, source, requestsKnown }, records]));
+    const cached = this.buildCache.get(options.id);
+    if (cached?.fingerprint === fingerprint) return cached.map;
+    const map = await buildSession(records, options);
+    this.buildCache.set(options.id, { fingerprint, map });
+    return map;
+  }
+  async mapHash(map) {
+    if (!this.mapHashes.has(map)) this.mapHashes.set(map, await sha(JSON.stringify(map)));
+    return this.mapHashes.get(map);
   }
   async read(method, args, meta) {
     const cacheKey = method + JSON.stringify(args);
@@ -59,45 +78,50 @@ export class AnalysisService {
     return this.scanning;
   }
   async performScan() {
+    const initialRevision = this.revision;
+    this.scanProgress = { indexed: 0, total: 0 };
     const maps = [],
       errors = [];
     const projects = await this.invoke("execution.projects");
     for (const project of projects)
       if (projects.filter((p) => p.name === project.name).length > 1)
         project.name += " · " + (await sha(project.path)).slice(0, 6);
-    this.projects = await Promise.all(
-      projects.map(async (p) => ({
-        ...p,
-        ...(await this.invoke("execution.project.status", { root: p.path })),
-      })),
-    );
+    // Grant checks share the client's storage lock and are only needed for
+    // health/fix controls. They must not block session lists or statistics.
+    this.projects = projects.map((project) => ({ ...project, granted: false }));
     if (this.config.source !== "cli") {
       const catalog = await this.invoke("execution.catalog");
       const sessions = new Map((catalog.sessions || []).map((s) => [s.id, s]));
       const precise = new Map();
-      for (const file of await this.invoke("execution.journals")) {
-        try {
-          const rows = await this.read(
-            "execution.journal.read",
-            { path: file.name },
-            file,
-          );
-          for (const r of rows)
-            if (r.sessionId && sessions.has(r.sessionId)) {
+      const journals = await this.invoke("execution.journals");
+      const readJournals = async files => {
+        let nextJournal = 0;
+        await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+          while (nextJournal < files.length) {
+            const file = files[nextJournal++];
+          try {
+            const rows = await this.read("execution.journal.read", { path: file.name }, file);
+            for (const r of rows) if (r.sessionId && sessions.has(r.sessionId)) {
               if (!precise.has(r.sessionId)) precise.set(r.sessionId, []);
               precise.get(r.sessionId).push(r);
             }
-        } catch (e) {
-          errors.push(String(e));
-        }
-      }
-      for (const s of sessions.values()) {
-        const exact = precise.get(s.id) || [];
+          } catch (e) { errors.push(String(e)); }
+          }
+        }));
+      };
+      // Older hosts omit the journal owner; retain that compatibility path.
+      // Current hosts let each session finish without waiting on every file.
+      await readJournals(journals.filter(file => !file.sessionId));
+      const ordered = [...sessions.values()].sort((a,b) => (b.created || b.records?.[0]?.at || 0) - (a.created || a.records?.[0]?.at || 0));
+      this.scanProgress = { indexed: 0, total: ordered.length };
+      for (const s of ordered) {
+        await readJournals(journals.filter(file => file.sessionId === s.id));
+        const exact = (precise.get(s.id) || []).sort((a, b) => a.at - b.at || (a.seq || 0) - (b.seq || 0) || String(a.runId).localeCompare(String(b.runId)));
         const runs = new Set(exact.map((r) => r.runId));
         const fallback = (s.records || []).filter((r) => !runs.has(r.runId));
         try {
           maps.push(
-            await buildSession([...exact, ...fallback], {
+            await this.buildMap([...exact, ...fallback], {
               ...this.config,
               projects,
               id: "lumo:" + s.id,
@@ -105,6 +129,10 @@ export class AnalysisService {
               approximate: fallback.length > 0,
             }),
           );
+          this.scanProgress.indexed++;
+          this.publishMap(maps[maps.length - 1]);
+          // Let the worker answer list/status requests between sessions.
+          await new Promise(resolve => setTimeout(resolve, 0));
         } catch (e) {
           errors.push(String(e));
         }
@@ -166,7 +194,7 @@ export class AnalysisService {
                   for (const r of parsed.records)
                     if (r.kind === "start" && !r.cwd) r.cwd = decoded.cwd || "";
                   maps.push(
-                    await buildSession(parsed.records, {
+                    await this.buildMap(parsed.records, {
                       ...this.config,
                       projects,
                       id,
@@ -178,6 +206,10 @@ export class AnalysisService {
                       requestsKnown: parsed.requestsKnown,
                     }),
                   );
+                  this.scanProgress.total++;
+                  this.scanProgress.indexed++;
+                  this.publishMap(maps[maps.length - 1]);
+                  await new Promise(resolve => setTimeout(resolve, 0));
                 }
               }
             } catch (e) {
@@ -242,9 +274,9 @@ export class AnalysisService {
               id,
               modified: entry.modified,
             });
-            if (parsed)
+            if (parsed) {
               maps.push(
-                await buildSession(parsed.records, {
+                await this.buildMap(parsed.records, {
                   ...this.config,
                   projects,
                   id,
@@ -253,6 +285,11 @@ export class AnalysisService {
                   requestsKnown: parsed.requestsKnown,
                 }),
               );
+              this.scanProgress.total++;
+              this.scanProgress.indexed++;
+              this.publishMap(maps[maps.length - 1]);
+              await new Promise(resolve => setTimeout(resolve, 0));
+            }
           } catch (e) {
             errors.push(String(e));
           }
@@ -264,11 +301,24 @@ export class AnalysisService {
     const liveIds = new Set(maps.map((m) => m.session.id));
     for (const id of this.details.keys())
       if (!liveIds.has(id)) this.details.delete(id);
-    this.maps = maps.sort((a, b) =>
-      b.session.startedAt.localeCompare(a.session.startedAt),
-    );
+    for (const id of this.buildCache.keys()) if (!liveIds.has(id)) this.buildCache.delete(id);
+    const sorted = maps.sort((a, b) => b.session.startedAt.localeCompare(a.session.startedAt));
+    if (sorted.length !== this.maps.length || sorted.some((map, i) => map !== this.maps[i])) this.revision++;
+    this.maps = sorted;
+    this.hasSnapshot = true;
     this.config.error = [...new Set(errors)].slice(0, 3).join("；");
     this.scanAt = Date.now();
+    if (this.revision !== initialRevision)
+      this.onProgress({ ...this.scanProgress, revision: this.revision, complete: true });
+  }
+  publishMap(map) {
+    const previous = this.maps.find(m => m.session.id === map.session.id);
+    if (previous !== map) {
+      this.maps = [...this.maps.filter(m => m.session.id !== map.session.id), map].sort((a,b) => b.session.startedAt.localeCompare(a.session.startedAt));
+      this.revision++;
+      this.onProgress({ ...this.scanProgress, revision: this.revision });
+    }
+    this.hasSnapshot = true;
   }
   filtered(q) {
     return this.maps.filter(
@@ -277,23 +327,29 @@ export class AnalysisService {
         (!q.get("to") || m.session.startedAt.slice(0, 10) <= q.get("to")),
     );
   }
+  async refreshProjectStatus() {
+    return Promise.all(this.projects.map(async (project) => {
+      const status = await this.invoke("execution.project.status", { root: project.path });
+      return { ...project, granted: !!status?.granted };
+    }));
+  }
   async report(q) {
-    const data = await this.fixes.load();
+    const [data, projects] = await Promise.all([this.fixes.load(), this.refreshProjectStatus()]);
     return health(
       this.filtered(q),
-      this.projects,
+      projects,
       data.entries
         .filter((e) => e.state === "applied")
         .map((e) => ({ id: e.id, fixId: e.fixId, file: e.file, kind: e.kind })),
     );
   }
   async autotune() {
-    const data = await this.fixes.load();
+    const [data, projects] = await Promise.all([this.fixes.load(), this.refreshProjectStatus()]);
     return {
       when: "manual",
       lastRun: data.lastRun || null,
       hookInstalled: false,
-      repos: this.projects.map((p) => ({
+      repos: projects.map((p) => ({
         name: p.name,
         root: p.path,
         granted: p.granted,
@@ -367,13 +423,20 @@ export class AnalysisService {
     const u = new URL(path, "https://plugin.invalid"),
       q = u.searchParams,
       p = u.pathname;
-    await this.scan();
+    // Settings/account reads need no execution scan. Warm reads use the last
+    // complete snapshot while a shared background refresh builds the next one.
+    if (!["/api/lumo/config", "/api/account"].includes(p)) {
+      if ((!this.hasSnapshot && !["/api/status", "/api/sessions"].includes(p)) || method !== "GET") await this.scan();
+      else void this.scan().catch((error) => { this.config.error = String(error.message || error); });
+    }
     if (p === "/api/status")
       return {
         available: true,
         mapCount: this.maps.length,
         latestSessionDate: this.maps[0]?.session.startedAt.slice(0, 10) || null,
-        scanning: false,
+        scanning: !!this.scanning,
+        revision: this.revision,
+        ...this.scanProgress,
       };
     if (p === "/api/lumo/config") {
       if (method === "POST") {
@@ -384,12 +447,16 @@ export class AnalysisService {
           !["relative", "dirs_only", "hashed"].includes(body.pathMode)
         )
           throw Error("无效的隐私模式");
+        if (this.scanning) await this.scanning;
         for (const k of ["source", "pathMode", "titles"])
           if (k in body) this.config[k] = body[k];
         await this.invoke("storage.set", {
           key: "analysis-settings",
           value: this.config,
         });
+        this.hasSnapshot = false;
+        this.maps = [];
+        this.revision++;
         await this.scan(true);
       }
       const { key, ...config } = this.config;
@@ -443,7 +510,7 @@ export class AnalysisService {
                 ? {
                     sessionId: id,
                     url: "/api/map-doc?id=" + encodeURIComponent(id),
-                    contentHash: await sha(JSON.stringify(m)),
+                    contentHash: await this.mapHash(m),
                     schemaVersion: 1,
                     bytesGz: null,
                   }

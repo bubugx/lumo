@@ -51,10 +51,14 @@ mod model_gateway;
 mod model_selection;
 mod model_stream;
 mod network;
+mod notifications;
 mod onboarding;
 mod pet_preferences;
 mod plugin_api;
+mod plugin_authorization;
 mod plugin_contract;
+mod plugin_surface;
+mod startup_payload;
 mod requirements;
 mod requirements_workflow;
 mod client_storage;
@@ -80,6 +84,7 @@ mod oauth;
 mod provider_connections;
 mod skills;
 mod storage;
+mod storage_maintenance;
 mod terminal;
 mod terminal_tools;
 mod types;
@@ -332,19 +337,38 @@ fn claim_onboarding(state: State<Hub>, legacy_complete: bool) -> Result<bool, St
     onboarding::claim(&state.file, legacy_complete)
 }
 #[tauri::command]
-async fn load_state(state: State<'_, Hub>) -> Result<Value, String> {
+async fn load_state(app: AppHandle, state: State<'_, Hub>) -> Result<Value, String> {
     let _lock = state.save_lock.lock().await;
     let file = state.file.clone();
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut snapshot = host_snapshot::load(&file, &host)?;
+        let phase_started = std::time::Instant::now();
+        let mut snapshot = host_snapshot::load_profiled(&file, &host, |operation,started|app.state::<diagnostics::Diagnostics>().phase(operation,started))?;
+        app.state::<diagnostics::Diagnostics>().phase("startup_snapshot_read", phase_started);
+        let phase_started = std::time::Instant::now();
         if !snapshot.is_null() {
             pet_preferences::apply(&file, &mut snapshot)?;
+            storage::refresh_installed_plugins(&file, &mut snapshot);
+            storage::defer_managed_plugin_assets(&file, &mut snapshot);
         }
+        app.state::<diagnostics::Diagnostics>().phase("startup_plugins_refresh", phase_started);
         Ok(snapshot)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+/// Serialize large local snapshots on the blocking pool and send their UTF-8
+/// bytes through native IPC, preserving every field without a UI-thread encode.
+#[tauri::command]
+async fn load_state_fast(app: AppHandle, view: tauri::Webview, state: State<'_, Hub>) -> Result<tauri::ipc::Response, String> {
+    if !matches!(view.label(), "main"|"pet") {return Err("只有客户端能读取工作台状态".into());}
+    let snapshot=load_state(app.clone(), state).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let phase_started=std::time::Instant::now();
+        let bytes=startup_payload::encode(&snapshot)?;
+        app.state::<diagnostics::Diagnostics>().phase("startup_encode", phase_started);
+        Ok(tauri::ipc::Response::new(bytes))
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn save_state(state: State<'_, Hub>, mut snapshot: Value) -> Result<(), String> {
@@ -353,6 +377,7 @@ async fn save_state(state: State<'_, Hub>, mut snapshot: Value) -> Result<(), St
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
         pet_preferences::apply(&file, &mut snapshot)?;
+        storage::defer_managed_plugin_assets(&file, &mut snapshot);
         host_snapshot::save(&file, &host, &snapshot)?;
         if let Some(root) = file.parent() {
             execution_snapshot::sync(root, &snapshot)?;
@@ -1301,13 +1326,14 @@ fn knowledge_embedding_status(state: State<Hub>) -> Result<Value, String> {
 }
 #[tauri::command]
 async fn prepare_knowledge_embeddings(
+    app: AppHandle,
     state: State<'_, Hub>,
     paths: Vec<String>,
 ) -> Result<Value, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     embeddings::download(&root).await?;
     let library = resource_root(&state)?;
-    let data = load_state(state.clone()).await?;
+    let data = load_state(app.clone(), state.clone()).await?;
     for path in paths.iter().take(100) {
         let cwd = if path.starts_with(&(library.clone() + "/")) {
             library.clone()
@@ -2017,12 +2043,13 @@ fn install_plugin(state: State<Hub>, directory: String) -> Result<Value, String>
 }
 #[tauri::command]
 async fn plugin_read_file(
+    app: AppHandle,
     state: State<'_, Hub>,
     plugin_id: String,
     cwd: String,
     path: String,
 ) -> Result<String, String> {
-    let data = load_state(state).await?;
+    let data = load_state(app.clone(), state).await?;
     let plugins = data["plugins"].as_array().ok_or("插件不存在")?;
     let plugin = plugins
         .iter()
@@ -2222,18 +2249,22 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let launch_started = std::time::Instant::now();
     tauri::Builder::default()
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
         .manage(plugin_api::Grants::default())
+        .manage(plugin_surface::Surfaces::default())
         .manage(remote::Relay::default())
         .manage(device_controller::ControllerSockets::default())
         .manage(control_mcp::Control::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_menu_event(|app, event| menu::action(app, event.id().as_ref()))
-        .setup(|app| {
+        .setup(move |app| {
+            let setup_started = std::time::Instant::now();
             menu::install(app.handle())?;
             #[cfg(target_os = "macos")]
             {
@@ -2257,8 +2288,13 @@ pub fn run() {
                 data_home::initialize(&destination, &previous).map_err(std::io::Error::other)?;
             let diagnostics = diagnostics::Diagnostics::new(destination.clone());
             diagnostics.startup();
+            diagnostics.phase("startup_data_home", setup_started);
             app.manage(diagnostics);
+            app.manage(notifications::Notifications::new(destination.clone()));
+            let phase_started = std::time::Instant::now();
             let path = shell_path();
+            app.state::<diagnostics::Diagnostics>().phase("startup_shell_path", phase_started);
+            let phase_started = std::time::Instant::now();
             let host = host_store::HostStore::open(&destination.join("host-runtime"))
                 .map_err(std::io::Error::other)?;
             client_storage::initialize(&destination).map_err(std::io::Error::other)?;
@@ -2273,6 +2309,7 @@ pub fn run() {
             checkpoints::schema(&host).map_err(std::io::Error::other)?;
             checkpoints::recover(&host).map_err(std::io::Error::other)?;
             control_mcp::initialize(&host).map_err(std::io::Error::other)?;
+            app.state::<diagnostics::Diagnostics>().phase("startup_native_recovery", phase_started);
             app.manage(Arc::new(host_team_runtime::Runtime::default()));
             app.manage(Arc::new(host_execution::Runtime::default()));
             app.manage(Arc::new(host_queue_runtime::Runtime::default()));
@@ -2294,7 +2331,17 @@ pub fn run() {
                 checkpoint_ops: Mutex::new(()),
                 path,
             });
+            app.state::<diagnostics::Diagnostics>().phase("startup_native_setup", setup_started);
+            app.state::<diagnostics::Diagnostics>().phase("startup_native_launch", launch_started);
+            let maintenance_root = destination.clone();
+            let maintenance_installations = app.state::<Hub>().installations.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let bytes=maintenance_installations.maintain_logs().unwrap_or(0);
+                storage_maintenance::maintain(&maintenance_root,bytes);
+            });
             host_queue_runtime::start_all(app.handle().clone());
+            notifications::wechat::start(app.handle().clone());
+            notifications::control::start(app.handle().clone());
             memory::start_worker(app.handle().clone());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -2339,7 +2386,10 @@ pub fn run() {
                     })
                     .await;
                     if let Some(root) = hub.file.parent().map(std::path::Path::to_owned) {
+                        let hub_installations=hub.installations.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let installation_bytes=hub_installations.maintain_logs().unwrap_or(0);
+                            storage_maintenance::maintain(&root,installation_bytes);
                             cli_install::generations::maintain(&root)
                         })
                         .await;
@@ -2349,6 +2399,18 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            notifications::notification_channels,
+            notifications::control::notification_control_pending,
+            notifications::control::notification_control_claim,
+            notifications::control::notification_control_reply,
+            notifications::control::notification_control_status,
+            notifications::notification_channel_save,
+            notifications::notification_channel_delete,
+            notifications::notification_test,
+            notifications::notification_deliver,
+            notifications::notification_qq_recipient,
+            notifications::wechat::notification_wechat_login_start,
+            notifications::wechat::notification_wechat_login_poll,
             host_preparation::host_prepare_single,
             control_mcp::control_mcp_status,
             control_mcp::control_mcp_toggle,
@@ -2362,6 +2424,7 @@ pub fn run() {
             client_updates::client_update_download,
             client_updates::client_update_install,
             client_updates::client_update_discard,
+            storage_maintenance::maintain_storage,
             diagnostics::client_log,
             diagnostics::collect_client_logs,
             diagnostics::submit_feedback,
@@ -2407,6 +2470,7 @@ pub fn run() {
             knowledge_embedding_status,
             prepare_knowledge_embeddings,
             load_state,
+            load_state_fast,
             claim_onboarding,
             save_state,
             detect_agents,
@@ -2489,8 +2553,16 @@ pub fn run() {
             git_diff,
             marketplace::marketplace_catalog,
             marketplace::marketplace_install,
+            plugin_surface::plugin_surface_open,
+            plugin_surface::plugin_surface_assets,
+            plugin_surface::plugin_surface_send,
+            plugin_surface::plugin_surface_layout,
+            plugin_surface::plugin_surface_snapshot,
+            plugin_surface::plugin_surface_close,
+            plugin_surface::plugin_surface_diagnostic,
             plugin_execution::plugin_execution,
             plugin_tool_runtime::plugin_tool_runtime,
+            plugin_tool_runtime::plugin_tool_pending,
             figma::plugin_figma,
             design::plugin_design,
             plugin_api::plugin_storage,

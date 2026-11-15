@@ -5,6 +5,7 @@ import { TerminalPane } from "./TerminalPane";
 export { TerminalPane } from "./TerminalPane";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Browser } from "./Browser";
+import { ToolSurface } from "./ToolSurface";
 import {
   Folder,
   Globe,
@@ -91,14 +92,15 @@ export function ToolPanel({
   const mirrorHost = useRef<HTMLDivElement>(null);
   const mirrors = mirrorTabs(tabs, sessionId, activeId, terminals);
   const [surfaceSize, setSurfaceSize] = useState({ width: 960, height: 640 });
-  const [mirrorSize, setMirrorSize] = useState({ width: 292, height: 130 });
   useEffect(() => {
     const host = mirrorHost.current?.closest(".app-tools");
     if (!host) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (floating)
-        setMirrorSize({ width: entry.contentRect.width, height: 130 });
-      else if (entry.contentRect.width > 0 && mirrorHost.current?.clientHeight)
+      if (
+        !floating &&
+        entry.contentRect.width > 0 &&
+        mirrorHost.current?.clientHeight
+      )
         setSurfaceSize({
           width: entry.contentRect.width,
           height: mirrorHost.current.clientHeight,
@@ -113,10 +115,7 @@ export function ToolPanel({
     files = useFileRequest(),
     browser = useBrowserRequest();
   const pluginTools = plugins.filter(
-    (p) =>
-      p.enabled &&
-      pluginContributions(p)?.tool &&
-      p.manifest.panel,
+    (p) => p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
   );
   useEffect(() => {
     let live = true;
@@ -498,19 +497,9 @@ export function ToolPanel({
                   </UiButton>
                 </header>
               )}
-              <div
-                className={`tool-instance ${mirrored && tab.kind !== "browser" ? "tool-scaled-mirror" : ""}`}
-                style={
-                  mirrored && tab.kind !== "browser"
-                    ? {
-                        width: surfaceSize.width,
-                        height: surfaceSize.height,
-                        flex: "none",
-                        transform: `scale(${Math.min(mirrorSize.width / surfaceSize.width, mirrorSize.height / surfaceSize.height)})`,
-                        transformOrigin: "top left",
-                      }
-                    : undefined
-                }
+              <ToolSurface
+                mirrored={mirrored && tab.kind !== "browser"}
+                surfaceSize={surfaceSize}
               >
                 {tab.kind === "browser" ? (
                   <Browser
@@ -574,7 +563,7 @@ export function ToolPanel({
                     {error || "请先关联项目，再打开文件或终端"}
                   </div>
                 )}
-              </div>
+              </ToolSurface>
               {mirrored && (
                 <UiButton
                   className="tool-mirror-restore"

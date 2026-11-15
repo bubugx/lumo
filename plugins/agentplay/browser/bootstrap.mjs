@@ -1,7 +1,8 @@
 import { gzipSync } from "fflate";
+import { withDeadline } from "./deadline.mjs";
 // All analysis executes in this isolated worker; only permissioned RPC crosses
 // the host boundary. No local server, subprocess, or downloaded runtime.
-export function install(workerSource, assets = {}) {
+export function install(workerSource, assets = {}, { requestTimeoutMs = 20000, bridgeTimeoutMs = 15000 } = {}) {
   const url = URL.createObjectURL(
     new Blob([workerSource], { type: "text/javascript" }),
   );
@@ -9,9 +10,17 @@ export function install(workerSource, assets = {}) {
   let sequence = 0;
   let failure;
   const pending = new Map();
+  let progressTimer;
   worker.onmessage = async ({ data }) => {
     if (data.ready) {
       URL.revokeObjectURL(url);
+      return;
+    }
+    if (data.progress) {
+      if (!progressTimer) progressTimer = setTimeout(() => {
+        progressTimer = undefined;
+        window.dispatchEvent(new Event("lumo:analysis-progress"));
+      }, 100);
       return;
     }
     if (data.bridge) {
@@ -19,7 +28,7 @@ export function install(workerSource, assets = {}) {
         worker.postMessage({
           bridge: true,
           id: data.id,
-          value: await window.lumo.invoke(data.method, data.args),
+          value: await withDeadline(window.lumo.invoke(data.method, data.args), bridgeTimeoutMs, "客户端数据读取超时，请重试"),
         });
       } catch (e) {
         worker.postMessage({
@@ -42,26 +51,26 @@ export function install(workerSource, assets = {}) {
       p.reject(Error("分析引擎加载失败，请重新打开插件"));
     pending.clear();
   };
+  worker.onmessageerror = worker.onerror;
   const request = (path, method, body, signal) =>
     new Promise((resolve, reject) => {
       if (failure) return reject(failure);
       const id = ++sequence;
-      const abort = () => {
+      let timer;
+      const finish = (callback, value) => {
+        clearTimeout(timer);
         pending.delete(id);
-        reject(new DOMException("操作已取消", "AbortError"));
+        signal?.removeEventListener("abort", abort);
+        callback(value);
       };
+      const abort = () => finish(reject, new DOMException("操作已取消", "AbortError"));
       if (signal?.aborted) return abort();
       signal?.addEventListener("abort", abort, { once: true });
       pending.set(id, {
-        resolve: (value) => {
-          signal?.removeEventListener("abort", abort);
-          resolve(value);
-        },
-        reject: (error) => {
-          signal?.removeEventListener("abort", abort);
-          reject(error);
-        },
+        resolve: (value) => finish(resolve, value),
+        reject: (error) => finish(reject, error),
       });
+      timer = setTimeout(() => finish(reject, Error("分析请求超时，请重新加载统计；配置操作请先核对结果")), requestTimeoutMs);
       worker.postMessage({ id, path, method, body });
     });
   window.fetch = async (input, options = {}) => {

@@ -15,6 +15,7 @@
       "default": "./index.js"
     },
     "./native-wire": "./native-wire.ts",
+    "./message-text": "./message-text.ts",
     "./activity": "./activity.ts",
     "./remote-types": "./remote-types.ts",
     "./device-channel": "./device-channel.ts",

@@ -2,6 +2,15 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { diagnostic } from "./diagnostics";
 export const desktop = isTauri();
+const quietCommands = new Set([
+  "client_log",
+  "collect_client_logs",
+  "plugin_surface_send",
+  "plugin_surface_layout",
+  "plugin_tool_pending",
+  "notification_control_pending",
+  "notification_control_status",
+]);
 export async function call<T>(
   command: string,
   args?: Record<string, unknown>,
@@ -9,8 +18,19 @@ export async function call<T>(
   if (desktop) {
     const started = performance.now();
     try {
-      const value = await invoke<T>(command, args);
-      if (!["client_log", "collect_client_logs"].includes(command))
+      const value =
+        command === "load_state"
+          ? await invoke<ArrayBuffer | number[]>("load_state_fast", args).then(
+              (bytes) =>
+                new Response(
+                  Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes,
+                ).json() as Promise<T>,
+            )
+          : await invoke<T>(command, args);
+      if (
+        !quietCommands.has(command) &&
+        !(command === "plugin_tool_runtime" && args?.action === "claim")
+      )
         diagnostic("native_ok", command, performance.now() - started);
       return value;
     } catch (error) {

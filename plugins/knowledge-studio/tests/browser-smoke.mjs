@@ -4,12 +4,12 @@ import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 const root=new URL('../',import.meta.url);
-const out=new URL('../../work/canvas-label-archive-search-2026-11-13/knowledge-browser/',root);mkdirSync(out,{recursive:true});
+const out=new URL('../../work/deploy/knowledge-notes-2026-11-15/',root);mkdirSync(out,{recursive:true});
 const panel=readFileSync(new URL('panel.html',root),'utf8').replaceAll('<style','<style nonce="ui-style"');
 const script=readFileSync(new URL('index.js',root),'utf8');
 const browser=await chromium.launch({channel:'chrome',headless:true,args:['--window-size=1440,960']});
+const page=await browser.newPage({viewport:{width:1440,height:960},screen:{width:1440,height:960}});
 try {
- const page=await browser.newPage({viewport:{width:1440,height:960},screen:{width:1440,height:960}});
  page.setDefaultTimeout(10000);page.setDefaultNavigationTimeout(10000);
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  const bootstrap=`window.lumo={invoke:async(method,args)=>{if(method==='knowledge.list')return [];if(method==='storage.get')return null;if(method==='editor.context')return {roles:[],profiles:[]};return null;},on:()=>{}};`;
@@ -23,12 +23,17 @@ try {
  await page.screenshot({path:fileURLToPath(new URL('knowledge-search-focused.png',out))});
  const navAlignment=await f.locator('.nav').evaluate(nav=>[...nav.querySelectorAll(':scope > button')].map(button=>({icon:button.querySelector('svg').getBoundingClientRect().left,text:button.querySelector('span').getBoundingClientRect().left})));
  assert.equal(navAlignment[0].icon,navAlignment[1].icon);assert.equal(navAlignment[0].text,navAlignment[1].text);
- await f.locator('[data-nav=notes]').click();await f.locator('#new-note').click();
+ await f.locator('[data-nav=notes]').click();
+ const notesGeometry=()=>f.locator('#content').evaluate(content=>{const toolbar=content.querySelector('.section-label').getBoundingClientRect(),header=document.querySelector('.top').getBoundingClientRect();return{topGap:toolbar.top-header.bottom,newButtons:[...content.querySelectorAll('button')].filter(b=>b.textContent.includes('新建笔记')).length,overflow:document.documentElement.scrollWidth>innerWidth};});
+ const notesDesktop=await notesGeometry();assert.equal(notesDesktop.topGap,16);assert.equal(notesDesktop.newButtons,1);assert.equal(notesDesktop.overflow,false);
+ await page.screenshot({path:fileURLToPath(new URL('notes-empty-desktop.png',out))});
+ await f.locator('#new-note').click();
  await f.locator('#note-title').fill('设计排查笔记');
  await f.locator('[contenteditable=true]').fill('## 笔记\n\n验证编辑、选择和按钮。');
  await f.locator('[aria-label=加粗]').click();
  await f.locator('#send-note').click();await f.locator('.lumo-message').filter({hasText:'已添加'}).waitFor();
  await f.locator('#save-note').click();await f.locator('#save-status').filter({hasText:'已保存'}).waitFor();
+ await f.locator('#back-notes').click();await f.locator('[data-note]').waitFor();assert.equal(await f.locator('.lumo-empty').count(),0);assert.equal((await notesGeometry()).topGap,16);await page.screenshot({path:fileURLToPath(new URL('notes-list-desktop.png',out))});await f.locator('[data-note]').click();await f.locator('#note-title').waitFor();assert.equal(await f.locator('#note-title').inputValue(),'设计排查笔记');
  await f.locator('[contenteditable=true]').fill('修改后的笔记');
  await f.locator('#back-notes').click();await f.locator('.lumo-confirm').waitFor();
  await f.locator('.lumo-confirm button').filter({hasText:'取消'}).click();
@@ -46,6 +51,14 @@ try {
  const mobile=await geometry();assert.ok(mobile.hit && mobile.bottom<=mobile.viewport && !mobile.overflow);
  await page.screenshot({path:fileURLToPath(new URL('knowledge-mobile.png',out))});
  assert.deepEqual(errors,[]);
- const report={browser:'Chromium',queryStyle,navAlignment,desktop,mobile,styles,errors};
+ const narrow=await browser.newPage({viewport:{width:390,height:844}});
+ narrow.on('pageerror',error=>errors.push(error.message));
+ await narrow.setContent('<iframe title="plugin" sandbox="allow-scripts allow-forms" style="width:100%;height:100%;border:0"></iframe><style>html,body{height:100%;margin:0}</style>');
+ await narrow.locator('iframe').evaluate((frame,html)=>frame.srcdoc=html,html);
+ const nf=narrow.frameLocator('iframe');await nf.locator('[data-nav=notes]').click();await nf.locator('#new-note').waitFor();
+ const notesMobile=await nf.locator('#content').evaluate(content=>({topGap:content.querySelector('.section-label').getBoundingClientRect().top-document.querySelector('.top').getBoundingClientRect().bottom,newButtons:[...content.querySelectorAll('button')].filter(b=>b.textContent.includes('新建笔记')).length,overflow:document.documentElement.scrollWidth>innerWidth}));
+ assert.equal(notesMobile.topGap,12);assert.equal(notesMobile.newButtons,1);assert.equal(notesMobile.overflow,false);await narrow.screenshot({path:fileURLToPath(new URL('notes-empty-mobile.png',out))});await narrow.close();
+ assert.deepEqual(errors,[]);
+ const report={browser:'Chromium',notesDesktop,notesMobile,queryStyle,navAlignment,desktop,mobile,styles,errors};
  writeFileSync(new URL('browser-results.json',out),JSON.stringify(report,null,2));console.log(report);
-} finally {await browser.close();}
+} catch(error) {await page.screenshot({path:fileURLToPath(new URL('failure.png',out))});throw error;} finally {await browser.close();}

@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useInsightsStats } from "@/data/hooks";
 import { useSessionMapSource } from "@/data/SourceContext";
@@ -108,12 +109,12 @@ export function InsightsView({
   // Stable per window and calendar day: a range off "now" that moved every render
   // would refetch forever, one fixed at mount would drop today after midnight.
   const range = useWindowRange(windowKey);
-  const stats = useInsightsStats(range);
   const [filter, setFilter] = useState<InsightsFilter>({});
   const [page, setPage] = useQueryState(
     "ipage",
     parseAsStringEnum([...PAGES]).withDefault("overview"),
   );
+  const stats = useInsightsStats(range, page === "overview");
   const all = stats.data?.sessions ?? [];
   const options = useMemo(() => filterOptions(all), [all]);
   const rows = useMemo(() => filterSessions(all, filter), [all, filter]);
@@ -226,14 +227,17 @@ export function InsightsView({
       {page !== "overview" ? null : (
         <>
           {stats.isPending ? (
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
+            <div role="status" aria-label="正在汇总执行统计" className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
               {[0, 1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-28 rounded-xl" />
               ))}
               <Skeleton className="col-span-full h-72 rounded-xl" />
             </div>
           ) : stats.isError ? (
-            <Notice>统计暂时无法加载，请重新扫描会话或重新打开插件。</Notice>
+            <Notice>
+              <p role="alert">统计加载未完成，请重试。已有执行记录会保留。</p>
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => void stats.refetch()}>重新加载统计</Button>
+            </Notice>
           ) : !rows.length ? (
             <Notice>No sessions match this window and these filters.</Notice>
           ) : (

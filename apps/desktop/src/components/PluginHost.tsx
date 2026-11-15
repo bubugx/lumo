@@ -1,14 +1,24 @@
+import { diagnostic } from "../lib/diagnostics";
+import { useDesignFocus } from "../lib/design-focus";
 import { Channel } from "@tauri-apps/api/core";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import { pluginDocument } from "../lib/plugins/sandbox";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
-import { call, errorText } from "../lib/bridge";
+import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import type { Plugin } from "../lib/types";
 import { PluginDispatcher } from "../lib/plugins/dispatcher";
+import {
+  NativePluginTransport,
+  PreviewPluginTransport,
+  type PluginMessage,
+} from "../lib/plugins/transport";
 import type { ToolJob } from "../lib/plugins/runtime-policy";
 import { usePluginArtifact } from "../lib/plugin-artifact";
+import { registerPluginOverlay } from "../lib/plugins/overlay";
+const overlaySelector =
+  ".modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog]";
 export function PluginHost({
   plugin,
   hidden = false,
@@ -21,6 +31,13 @@ export function PluginHost({
   runtimeOnly?: boolean;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const transport = useRef<
+    NativePluginTransport | PreviewPluginTransport | null
+  >(null);
+  const receiveRef = useRef<(message: PluginMessage) => void>(() => {});
+  const post = (message: PluginMessage) => transport.current?.send(message);
   const [loaded, setLoaded] = useState(false);
   const [runtimeGeneration, setRuntimeGeneration] = useState(0);
   const [phase, setPhase] = useState<"starting" | "data" | "ready" | "error">(
@@ -28,12 +45,13 @@ export function PluginHost({
   );
   const [loadError, setLoadError] = useState("");
   const [slow, setSlow] = useState(false);
+  const failed = phase === "error";
+  const ready = phase === "ready";
   useEffect(() => {
     if (phase === "ready" || phase === "error") return;
     const timer = setTimeout(() => setSlow(true), 8000);
     return () => clearTimeout(timer);
   }, [phase, plugin.id, runtimeGeneration]);
-  const tokenRef = useRef("");
   const activeJob = useRef<ToolJob | null>(null);
   const jobStarted = useRef(0);
   useEffect(() => {
@@ -77,10 +95,7 @@ export function PluginHost({
             return;
           }
           if (stopped) return;
-          ref.current?.contentWindow?.postMessage(
-            { token: tokenRef.current, event: "tools.request", detail: job },
-            "*",
-          );
+          post({ event: "tools.request", detail: job });
         }
       } catch {
         /* A disabled plugin is unmounted by the store. */
@@ -96,17 +111,182 @@ export function PluginHost({
     };
   }, [runtimeOnly, loaded, plugin.id]);
   const syncVisibility = () =>
-    ref.current?.contentWindow?.postMessage(
-      {
-        token: tokenRef.current,
-        event: "surface.changed",
-        detail: { visible: visible && !hidden },
-      },
-      "*",
-    );
+    post({ event: "surface.changed", detail: { visible: visible && !hidden } });
   useEffect(() => {
     if (loaded) syncVisibility();
   }, [visible, hidden, loaded]);
+  useLayoutEffect(() => {
+    if (
+      !desktop ||
+      !loaded ||
+      !(transport.current instanceof NativePluginTransport)
+    )
+      return;
+    const native = transport.current;
+    if (!visible || hidden || failed || !ready) {
+      const hide = () =>
+        void native
+          .layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1)
+          .catch(() => {});
+      if (hidden || failed || !ready) {
+        hide();
+        return;
+      }
+      // The incoming warm surface is presented in its layout effect first.
+      // Retire the outgoing view at the next frame so the handoff has no
+      // empty host between two asynchronous native visibility commands.
+      const frame = requestAnimationFrame(hide);
+      return () => cancelAnimationFrame(frame);
+    }
+    let scheduled = 0,
+      signature = "",
+      revision = 0,
+      disposed = false,
+      occluded = false;
+    let snapshot: HTMLImageElement | undefined;
+    let preparing: Promise<void> | undefined;
+    const prepare = () => {
+      if (snapshot) return Promise.resolve();
+      const node = container.current;
+      if (!node || (typeof node.checkVisibility === "function" && !node.checkVisibility()))
+        return Promise.resolve();
+      return preparing ??= (async () => {
+        const source = await native.snapshot().catch(() => null);
+        if (!source || disposed) return;
+        const image = new Image();
+        image.alt = "";
+        image.draggable = false;
+        image.src = source;
+        await image.decode();
+        if (disposed) return;
+        snapshot = image;
+        backdrop.current?.replaceChildren(image);
+      })().catch(() => {}).finally(() => { preparing = undefined; });
+    };
+    const unregister = registerPluginOverlay(prepare);
+    const measure = () => {
+      const node = container.current;
+      if (!node) return;
+      const rect = node.getBoundingClientRect();
+      const blocked = [...document.querySelectorAll(overlaySelector)].some(
+        (overlay) => {
+          const box = overlay.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.left < rect.right &&
+            box.right > rect.left &&
+            box.top < rect.bottom &&
+            box.bottom > rect.top
+          );
+        },
+      );
+      occluded = blocked;
+      const shell = node.closest(".main-shell");
+      const radius = shell && Math.abs(rect.top - shell.getBoundingClientRect().top) < 1
+        ? parseFloat(getComputedStyle(shell).borderTopLeftRadius) || 0
+        : 0;
+      const layout = {
+        bounds: {
+          x: Math.max(0, rect.x),
+          y: Math.max(0, rect.y),
+          width: Math.max(
+            0,
+            Math.min(innerWidth, rect.right) - Math.max(0, rect.x),
+          ),
+          height: Math.max(
+            0,
+            Math.min(innerHeight, rect.bottom) - Math.max(0, rect.y),
+          ),
+        },
+        visible:
+          !blocked &&
+          (typeof node.checkVisibility !== "function" ||
+            node.checkVisibility()) &&
+          rect.width > 0 &&
+          rect.height > 0,
+        zoom: node.offsetWidth ? rect.width / node.offsetWidth : 1,
+        radius,
+      };
+      const next = JSON.stringify(layout);
+      if (next === signature) return;
+      signature = next;
+      const current = ++revision;
+      const stale = () => disposed || current !== revision;
+      void (async () => {
+        // Native webviews sit above the workbench DOM. Keep their actual pixels
+        // under the portal before parking them, so a modal never exposes an
+        // empty plugin page. The image stays in memory only for this overlay.
+        if (blocked && !snapshot && rect.width > 0 && rect.height > 0) {
+          await prepare();
+        }
+        if (stale()) {
+          if (!occluded) {
+            backdrop.current?.replaceChildren();
+            snapshot = undefined;
+          }
+          return;
+        }
+        await native.layout(layout.bounds, layout.visible, layout.zoom, layout.radius);
+        if (stale()) return;
+        if (!blocked) {
+          backdrop.current?.replaceChildren();
+          snapshot = undefined;
+        }
+      })().catch((error) => {
+          if (stale()) return;
+          setPhase("error");
+          setLoadError(errorText(error));
+        });
+    };
+    const update = () => {
+      cancelAnimationFrame(scheduled);
+      scheduled = requestAnimationFrame(measure);
+    };
+    const resize = new ResizeObserver(update);
+    if (container.current) resize.observe(container.current);
+    // Streaming message text does not move this native surface. Only ancestor
+    // layout changes and portal overlays require a layout/occlusion check.
+    const mutation = new MutationObserver((records) => {
+      const affectsOverlay = (node: Node) =>
+        node instanceof Element &&
+        (node.matches(overlaySelector) ||
+          !!node.querySelector(overlaySelector));
+      if (
+        records.some((record) =>
+          record.type === "attributes"
+            ? record.target instanceof Element &&
+              (record.target.contains(container.current) ||
+                record.target.matches(overlaySelector))
+            : [...record.addedNodes, ...record.removedNodes].some(
+                affectsOverlay,
+              ),
+        )
+      )
+        update();
+    });
+    mutation.observe(window.document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "data-state", "hidden"],
+    });
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    // A warm page already has painted content. Present it during this commit
+    // instead of first exposing the empty host for another animation frame.
+    measure();
+    return () => {
+      disposed = true;
+      unregister();
+      backdrop.current?.replaceChildren();
+      cancelAnimationFrame(scheduled);
+      resize.disconnect();
+      mutation.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [loaded, visible, hidden, failed, ready]);
   const syncTheme = () => {
     const root = window.document.documentElement;
     const styles = getComputedStyle(root);
@@ -119,30 +299,37 @@ export function PluginHost({
       "accent",
       "on-accent",
     ];
-    ref.current?.contentWindow?.postMessage(
-      {
-        token: tokenRef.current,
-        theme: Object.fromEntries(
-          names.map((name) => [
-            `--${name}`,
-            styles.getPropertyValue(`--${name}`).trim(),
-          ]),
-        ),
-        scheme: root.dataset.theme,
-      },
-      "*",
-    );
+    post({
+      theme: Object.fromEntries(
+        names.map((name) => [
+          `--${name}`,
+          styles.getPropertyValue(`--${name}`).trim(),
+        ]),
+      ),
+      scheme: root.dataset.theme,
+    });
   };
-  const [document, setDocument] = useState("");
+  const [frameDocument, setDocument] = useState("");
   useEffect(() => {
     setLoaded(false);
     setPhase("starting");
     setLoadError("");
     setSlow(false);
+    const started = performance.now();
+    let recordedReady = false,
+      recordedRead = false;
     const token = crypto.randomUUID();
-    tokenRef.current = token;
     activeJob.current = null;
-    setDocument(pluginDocument(plugin, token, runtimeOnly, window.document));
+    const makeDocument = (assets = plugin) =>
+      pluginDocument(assets, token, runtimeOnly, window.document, desktop);
+    const connection = desktop
+      ? new NativePluginTransport()
+      : new PreviewPluginTransport();
+    transport.current = connection;
+    if (container.current && connection instanceof NativePluginTransport)
+      container.current.dataset.pluginInstance = connection.instance;
+    if (!desktop) setDocument(makeDocument());
+    let disposed = false;
     const dispatcher = new PluginDispatcher(plugin.id, runtimeOnly, {
       getState: useHub.getState,
       syncState: syncPluginState,
@@ -152,8 +339,7 @@ export function PluginHost({
         if (activeJob.current?.claim === job.claim) activeJob.current = null;
       },
       createChannel: () => new Channel<Record<string, unknown>>(),
-      postEvent: (event, detail) =>
-        ref.current?.contentWindow?.postMessage({ token, event, detail }, "*"),
+      postEvent: (event, detail) => connection.send({ event, detail }),
       emit: (event, detail) =>
         window.dispatchEvent(new CustomEvent(event, { detail })),
       storage: {
@@ -161,33 +347,86 @@ export function PluginHost({
         removeItem: (key) => localStorage.removeItem(key),
       },
     });
-    const handler = async (e: MessageEvent) => {
-      if (
-        e.source !== ref.current?.contentWindow ||
-        !e.data?.lumo ||
-        e.data.token !== token
-      )
-        return;
-      if (e.data.event === "runtime.status") {
-        if (["data", "ready", "error"].includes(e.data.phase)) {
-          setPhase(e.data.phase);
-          if (e.data.phase === "error")
-            setLoadError(String(e.data.error || "插件启动失败"));
+    const handler = async (data: PluginMessage) => {
+      if (disposed || !data || typeof data !== "object") return;
+      if (data.event === "runtime.heartbeat") return;
+      if (data.event === "runtime.status") {
+        if (["data", "ready", "error"].includes(data.phase)) {
+          if (data.phase === "ready" && !recordedReady) {
+            recordedReady = true;
+            diagnostic(
+              "native_ok",
+              "plugin_ready",
+              performance.now() - started,
+            );
+          }
+          setPhase(data.phase);
+          if (data.phase === "error") {
+            setLoadError(String(data.error || "插件执行失败"));
+            connection.dispose();
+          }
         }
         return;
       }
-      const { id, method, args } = e.data;
-
+      const { id, method, args } = data;
+      if (!Number.isSafeInteger(id) || id < 1) return;
       try {
+        const readStarted = performance.now();
         const result = await dispatcher.invoke(method, args);
-        ref.current?.contentWindow?.postMessage({ token, id, result }, "*");
+        if (!recordedRead) {
+          recordedRead = true;
+          diagnostic(
+            "native_ok",
+            "plugin_first_request",
+            performance.now() - readStarted,
+          );
+        }
+        if (!disposed) connection.send({ id, result });
       } catch (error) {
-        ref.current?.contentWindow?.postMessage(
-          { token, id, error: errorText(error) },
-          "*",
-        );
+        if (!disposed) connection.send({ id, error: errorText(error) });
       }
     };
+    receiveRef.current = (message) => void handler(message);
+    if (connection instanceof NativePluginTransport) {
+      const assets = plugin.assetsDeferred
+        ? call<Pick<Plugin, "script" | "panelHtml">>("plugin_surface_assets", {
+            pluginId: plugin.id,
+          })
+        : Promise.resolve(plugin);
+      void assets
+        .then(async (loadedAssets) => {
+          if (disposed) return;
+          await connection.open(
+            makeDocument({ ...plugin, ...loadedAssets }),
+            (message) => void handler(message),
+            (() => {
+              const rect = container.current?.getBoundingClientRect();
+              return rect && rect.width > 0 && rect.height > 0
+                ? {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                  }
+                : { x: 0, y: 0, width: 1, height: 1 };
+            })(),
+          );
+        })
+        .then(() => {
+          if (!disposed) {
+            setLoaded(true);
+            syncTheme();
+            syncVisibility();
+          }
+        })
+        .catch((error) => {
+          if (!disposed) {
+            setPhase("error");
+            setLoadError(errorText(error));
+            connection.dispose();
+          }
+        });
+    }
     const unsubscribe = useHub.subscribe((state, previous) => {
       if (
         state.sessions !== previous.sessions ||
@@ -195,57 +434,53 @@ export function PluginHost({
         state.activeSession !== previous.activeSession
       ) {
         if (plugin.manifest.permissions.includes("session.read"))
-          ref.current?.contentWindow?.postMessage(
-            { token, event: "collaboration.changed" },
-            "*",
-          );
+          connection.send({ event: "collaboration.changed" });
       }
       if (
         state.activeSession !== previous.activeSession ||
         state.page !== previous.page
       ) {
-        ref.current?.contentWindow?.postMessage(
-          { token, event: "context.changed" },
-          "*",
-        );
+        connection.send({ event: "context.changed" });
       }
       if (
         state.resources !== previous.resources &&
         plugin.manifest.permissions.includes("knowledge.read")
       ) {
-        ref.current?.contentWindow?.postMessage(
-          { token, event: "knowledge.changed" },
-          "*",
-        );
+        connection.send({ event: "knowledge.changed" });
       }
     });
-    window.addEventListener("message", handler);
+    const unsubscribeDesignFocus = useDesignFocus.subscribe((request) => {
+      if (!runtimeOnly && request.pluginId === plugin.id)
+        connection.send({ event: "designReference.changed" });
+    });
     const unsubscribeArtifact = usePluginArtifact.subscribe((request) => {
       if (!runtimeOnly && request.pluginId === plugin.id)
-        ref.current?.contentWindow?.postMessage({token, event:"artifact.changed"}, "*");
+        connection.send({ event: "artifact.changed" });
     });
     const requirementsChanged = () =>
-      ref.current?.contentWindow?.postMessage(
-        { token, event: "requirements.changed" },
-        "*",
-      );
+      connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
     window.addEventListener("lumo:theme-change", syncTheme);
     return () => {
+      disposed = true;
+      connection.dispose();
+      if (transport.current === connection) transport.current = null;
       dispatcher.dispose();
       unsubscribe();
       unsubscribeArtifact();
+      unsubscribeDesignFocus();
       window.removeEventListener(
         "lumo:requirements-change",
         requirementsChanged,
       );
-      window.removeEventListener("message", handler);
       window.removeEventListener("lumo:theme-change", syncTheme);
     };
   }, [
     plugin.id,
     plugin.script,
     plugin.panelHtml,
+    plugin.assetsDeferred,
+    plugin.manifest.version,
     plugin.enabled,
     runtimeOnly,
     runtimeGeneration,
@@ -256,9 +491,11 @@ export function PluginHost({
   const waiting = phase !== "ready";
   return (
     <div
+      ref={container}
       className={hidden ? "plugin-hidden" : "plugin-runtime-container"}
       aria-busy={waiting && phase !== "error"}
     >
+      {desktop && <div ref={backdrop} className="plugin-native-backdrop" aria-hidden="true" />}
       {waiting && !hidden && (
         <div
           className="plugin-runtime-loading"
@@ -299,14 +536,21 @@ export function PluginHost({
           </div>
         </div>
       )}
-      {document && (
+      {!desktop && frameDocument && (
         <iframe
           ref={ref}
           className={hidden ? "plugin-hidden" : "plugin-frame"}
           title={plugin.manifest.name + (runtimeOnly ? " tools runtime" : "")}
           sandbox="allow-scripts allow-forms allow-downloads"
-          srcDoc={document}
+          srcDoc={frameDocument}
           onLoad={() => {
+            if (
+              transport.current instanceof PreviewPluginTransport &&
+              ref.current
+            )
+              transport.current.connect(ref.current, (message) =>
+                receiveRef.current(message),
+              );
             syncTheme();
             setLoaded(true);
           }}

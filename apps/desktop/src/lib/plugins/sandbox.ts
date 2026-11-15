@@ -8,17 +8,20 @@ export function pluginDocument(
   token: string,
   runtimeOnly: boolean,
   hostDocument: Document,
+  nativeSurface = false,
 ): string {
   // Tauri replaces this token with a per-response CSP nonce. A sandboxed
   // srcdoc has an opaque origin in WebKit and cannot load its parent's blob.
-  const nonce =
-    hostDocument.querySelector<HTMLMetaElement>(
-      'meta[name="lumo-plugin-nonce"]',
-    )?.content || "";
-  const styleNonce =
-    hostDocument.querySelector<HTMLMetaElement>(
-      'meta[name="lumo-plugin-style-nonce"]',
-    )?.content || "";
+  const nonce = nativeSurface
+    ? token.replaceAll("-", "")
+    : hostDocument.querySelector<HTMLMetaElement>(
+        'meta[name="lumo-plugin-nonce"]',
+      )?.content || "";
+  const styleNonce = nativeSurface
+    ? nonce
+    : hostDocument.querySelector<HTMLMetaElement>(
+        'meta[name="lumo-plugin-style-nonce"]',
+      )?.content || "";
   const panel = hostDocument.createElement("template");
   panel.innerHTML = plugin.panelHtml;
   panel.content
@@ -40,8 +43,15 @@ export function pluginDocument(
     )
     .join(";");
   // load only means the iframe document has loaded. React effects and initial
-  // IPC reads can still be pending; retain the host shell until their first paint.
-  const readiness = `let booting=true,paint=0;const report=(phase,error)=>parent.postMessage({lumo:true,token,event:'runtime.status',phase,error},'*');const check=()=>{if(!booting||paint)return;paint=requestAnimationFrame(()=>requestAnimationFrame(()=>{paint=0;if(!booting||pending.size)return;const text=document.body.innerText.trim();const visual=document.body.querySelector('canvas,svg,img,input,button');if(!text&&!visual)return;booting=false;observer.disconnect();report('ready');}));};const observer=new MutationObserver(check);addEventListener('load',()=>{observer.observe(document.body,{childList:true,subtree:true,characterData:true});check();});addEventListener('error',e=>{if(booting){booting=false;observer.disconnect();report('error',e.message||'插件启动失败');}});addEventListener('unhandledrejection',e=>{if(booting){booting=false;observer.disconnect();report('error',e.reason?.message||String(e.reason));}});`;
-  const runtime = `const token=${JSON.stringify(token)};let seq=0;const pending=new Map(),events=new Map();window.lumo={isRuntime:${runtimeOnly},on:(name,callback)=>{if(!events.has(name))events.set(name,new Set());events.get(name).add(callback);return()=>events.get(name)?.delete(callback);},invoke:(method,args={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});if(booting)report('data');parent.postMessage({lumo:true,token,id,method,args},'*');})};addEventListener('message',e=>{if(e.source!==parent||e.data?.token!==token)return;if(e.data.event){for(const callback of events.get(e.data.event)||[])callback(e.data.detail);return;}if(e.data.theme){for(const [k,v] of Object.entries(e.data.theme))document.documentElement.style.setProperty(k,v);document.documentElement.style.colorScheme=e.data.scheme;return;}const p=pending.get(e.data.id);if(p){pending.delete(e.data.id);e.data.error?p.reject(new Error(e.data.error)):p.resolve(e.data.result);check();}});${readiness}const toolHandlers=new Map();window.lumo.tools={handle:(name,handler)=>{toolHandlers.set(name,handler);return()=>toolHandlers.delete(name);}};window.lumo.on('tools.request',async job=>{try{const handler=toolHandlers.get(job.request.tool);if(!handler)throw Error('插件没有注册此工具处理函数');const result=await handler(job.request.input,{scope:job.request.scope,reference:job.request.reference,sessionId:job.sessionId,commandId:job.commandId});await window.lumo.invoke('tools.respond',{result,claim:job.claim});}catch(error){await window.lumo.invoke('tools.respond',{error:error.message||String(error),claim:job.claim}).catch(()=>{});}});\n${plugin.script}`;
+  // IPC reads can still be pending. A timer also works for hidden native views,
+  // where requestAnimationFrame may be suspended until the view is shown.
+  const readiness = `let booting=true,paint=0;const report=(phase,error)=>send({event:'runtime.status',phase,error});const check=()=>{if(!booting||paint)return;paint=setTimeout(()=>{paint=0;if(!booting||(pending.size&&!document.querySelector('[data-lumo-ready]')))return;const text=document.body.innerText.trim();const visual=document.body.querySelector('canvas,svg,img,input,button');if(!text&&!visual)return;booting=false;observer.disconnect();report('ready');},40);};const observer=new MutationObserver(check);addEventListener('load',()=>{observer.observe(document.body,{childList:true,subtree:true,characterData:true});check();});addEventListener('error',e=>{booting=false;observer.disconnect();report('error',e.message||'插件执行失败');});addEventListener('unhandledrejection',e=>{booting=false;observer.disconnect();report('error',e.reason?.message||String(e.reason));});`;
+  const runtime = `const token=${JSON.stringify(token)};let seq=0,port=null;const pending=new Map(),events=new Map();const send=message=>{if(port)port.postMessage(message);else waiting.push(message);};const waiting=[];
+window.lumo={isRuntime:${runtimeOnly},on:(name,callback)=>{if(!events.has(name))events.set(name,new Set());events.get(name).add(callback);return()=>events.get(name)?.delete(callback);},invoke:(method,args={})=>new Promise((resolve,reject)=>{if(pending.size>=16){reject(Error('插件并发请求超过限制'));return;}const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(Error('插件请求超时；已提交的操作请先核对结果'));},60000);pending.set(id,{resolve,reject,timer});if(booting)report('data');send({id,method,args});})};
+const receive=data=>{if(data.event){for(const callback of events.get(data.event)||[])try{callback(data.detail);}catch(error){report('error',error.message||String(error));}return;}if(data.theme){for(const[k,v]of Object.entries(data.theme))document.documentElement.style.setProperty(k,v);document.documentElement.style.colorScheme=data.scheme;return;}const p=pending.get(data.id);if(p){clearTimeout(p.timer);pending.delete(data.id);data.error?p.reject(new Error(data.error)):p.resolve(data.result);check();}};
+addEventListener('message',function connect(e){if(e.source!==parent||e.data?.event!=='runtime.connect'||!e.ports[0]||port)return;port=e.ports[0];port.onmessage=e=>receive(e.data);for(const item of waiting.splice(0))port.postMessage(item);setInterval(()=>send({event:'runtime.heartbeat'}),1000);});parent.postMessage({event:'runtime.bootstrap'},'*');
+${readiness}
+const toolHandlers=new Map();window.lumo.tools={handle:(name,handler)=>{toolHandlers.set(name,handler);return()=>toolHandlers.delete(name);}};window.lumo.on('tools.request',async job=>{try{const handler=toolHandlers.get(job.request.tool);if(!handler)throw Error('插件没有注册此工具处理函数');const result=await handler(job.request.input,{scope:job.request.scope,reference:job.request.reference,sessionId:job.sessionId,commandId:job.commandId});await window.lumo.invoke('tools.respond',{result,claim:job.claim});}catch(error){await window.lumo.invoke('tools.respond',{error:error.message||String(error),claim:job.claim}).catch(()=>{});}});\n${plugin.script}`;
+
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline' 'nonce-${styleNonce}'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; form-action 'none'; base-uri 'none';"><meta name="lumo-plugin-style-nonce" content="${styleNonce}"><style nonce="${styleNonce}">${sharedUiStyles}:root{${themeCss}}body{font:14px -apple-system,sans-serif;background:var(--surface,#fff);color:var(--text,#42464d);padding:24px;margin:0;box-sizing:border-box}button{border:0;border-radius:8px;background:var(--accent,#35383e);color:var(--on-accent,white);padding:10px 16px;cursor:pointer}textarea{box-sizing:border-box;resize:vertical;font:13px/1.6 -apple-system,sans-serif;width:100%;min-height:100px;background:var(--soft,#fff);color:var(--text,#42464d);border:1px solid var(--border,#ddd);border-radius:8px;padding:8px}</style></head><body>${panel.innerHTML}<script nonce="${nonce}">${runtime.replace(/<\/script/gi, "<\\/script")}</script></body></html>`;
 }

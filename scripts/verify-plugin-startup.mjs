@@ -64,7 +64,7 @@ const createRootOnce=createRoot(document.getElementById('root'));window.__choose
           namespace: "qa-bridge",
         }));
         b.onLoad({ filter: /.*/, namespace: "qa-bridge" }, () => ({
-          contents: `export const errorText=e=>e.message||String(e);export async function call(command,args){const s=window.__stats;s.calls.push(command);s.requests.push({command,args,time:performance.now()});await new Promise(r=>setTimeout(r,s.delay));if(command==='plugin_storage')return args.key==='notes'?[]:args.key==='note-draft'?null:args.key;if(command==='plugin_knowledge')return [{id:'k',name:'验收知识资料',content:'{}'}];if(command==='plugin_requirements'){switch(args.action){case 'bound':return {requirement:null,requirements:[]};case 'list':return {items:[{id:'r',number:'REQ-1',title:'验收需求',status:'draft',priority:'normal',associations:{sessionIds:[],projectIds:[]},updatedAt:Date.now()}],states:[],total:1};case 'targets':return {sessions:[],projects:[]};case 'groups':return {groups:[]};}}throw Error('Unexpected command '+command);}`,
+          contents: `export const desktop=false;export const errorText=e=>e.message||String(e);export async function call(command,args){const s=window.__stats;s.calls.push(command);s.requests.push({command,args,time:performance.now()});await new Promise(r=>setTimeout(r,s.delay));if(command==='plugin_storage')return args.key==='notes'?[]:args.key==='note-draft'?null:args.key;if(command==='plugin_knowledge')return [{id:'k',name:'验收知识资料',content:'{}'}];if(command==='plugin_requirements'){switch(args.action){case 'bound':return {requirement:null,requirements:[]};case 'list':return {items:[{id:'r',number:'REQ-1',title:'验收需求',status:'draft',priority:'normal',associations:{sessionIds:[],projectIds:[]},updatedAt:Date.now()}],states:[],total:1};case 'targets':return {sessions:[],projects:[]};case 'groups':return {groups:[]};}}throw Error('Unexpected command '+command);}`,
           loader: "js",
         }));
       },
@@ -117,25 +117,25 @@ try {
   await page.screenshot({ path: resolve(output, "loading-data.png") });
   await frame.getByRole("heading", { name: "数据已就绪" }).waitFor();
   await page.locator(".plugin-runtime-loading").waitFor({ state: "hidden" });
-  assert.equal(await page.evaluate(() => window.__stats.saves), 1);
+  assert.equal(await page.evaluate(() => window.__stats.saves), 0);
   assert.equal(await page.evaluate(() => window.__stats.calls.length), 3);
   await frame
     .locator("body")
     .evaluate(() => lumo.invoke("storage.get", { key: "later" }));
-  assert.equal(await page.evaluate(() => window.__stats.saves), 1);
+  assert.equal(await page.evaluate(() => window.__stats.saves), 0);
   await page.evaluate(() =>
     window.__hub.setState({ activeSession: "new-session" }),
   );
   await frame
     .locator("body")
     .evaluate(() => lumo.invoke("storage.get", { key: "new-state" }));
-  assert.equal(await page.evaluate(() => window.__stats.saves), 2);
-  results.push("启动并发及后续同版读取共用一次保存；新状态仍须持久化");
+  assert.equal(await page.evaluate(() => window.__stats.saves), 0);
+  results.push("插件读取使用原生授权和实时权限检查，不等待全量历史保存");
   await page.evaluate(() => {
     window.__stats.failSave = true;
     window.__choose(
       0,
-      "lumo.invoke('storage.get',{key:'failure'}).catch(e=>{document.getElementById('root').textContent=e.message})",
+      "lumo.invoke('storage.set',{key:'failure',value:'write'}).catch(e=>{document.getElementById('root').textContent=e.message})",
     );
   });
   await frame.getByText("保存暂时不可用", { exact: true }).waitFor();
@@ -189,7 +189,7 @@ try {
       saves: window.__stats.saves,
       requests: window.__stats.requests,
     }));
-    assert.equal(stats.saves, 1);
+    assert.equal(stats.saves, 0);
     const reads = stats.requests.filter((r) =>
       index === 1
         ? r.command === "plugin_requirements"
@@ -210,7 +210,10 @@ try {
     });
     if (index === 1) {
       for (const [width, ratio] of [
-        [1920, 1],
+        [1920, 0.8],
+        [2560, 1600 / 2560],
+        [1440, 0.8],
+        [1439, 1],
         [1100, 1],
         [620, 1],
       ]) {

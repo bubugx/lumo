@@ -1,0 +1,191 @@
+//! Plugin APIs need permissions and roots, never the transcript or bundled JS.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Projection {
+    plugins: Vec<Plugin>,
+    sessions: Vec<Session>,
+    workspaces: Vec<Value>,
+    resources: Vec<Value>,
+    active_workspace: Value,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Plugin {
+    id: Value,
+    enabled: Value,
+    manifest: Value,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Session {
+    id: Value,
+    name: Value,
+    directory: Value,
+    archived_at: Value,
+    workspace_id: Value,
+}
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    identity: u64,
+}
+fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let identity = 0;
+    Ok(Stamp {
+        len: meta.len(),
+        modified: meta.modified().map_err(|e| e.to_string())?,
+        created: meta.created().ok(),
+        identity,
+    })
+}
+static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Value)>>> = OnceLock::new();
+pub(crate) fn read(file: &Path) -> Result<Value, String> {
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "插件授权缓存不可用")?;
+    // Atomic workspace replacement changes the file identity. Re-stat every
+    // call so revocations, removals and external saves invalidate immediately.
+    let current = stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)?;
+    if let Some((old, value)) = cache.get(file) {
+        if *old == current {
+            return Ok(value.clone());
+        }
+    }
+    let handle = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let opened = stamp(&handle.metadata().map_err(|e| e.to_string())?)?;
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(opened.len as usize);
+    handle
+        .take(opened.len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let projection: Projection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(projection).map_err(|e| e.to_string())?;
+    // Do not cache across a concurrent atomic replacement.
+    if opened == stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)? {
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(file.to_path_buf(), (opened, value.clone()));
+    }
+    Ok(value)
+}
+/// Publish the small authorization projection from a workspace write that
+/// already has parsed data. Bind it to that exact file generation, never a
+/// later writer's metadata. This keeps streaming saves off the read hot path.
+pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Value) {
+    if file.file_name().and_then(|n| n.to_str()) != Some("workspace.json") {
+        return;
+    }
+    let Ok(written) = stamp(metadata) else { return };
+    let fields = |v: &Value, names: &[&str]| {
+        let mut out = serde_json::Map::new();
+        for name in names {
+            if let Some(value) = v.get(*name) {
+                out.insert((*name).to_owned(), value.clone());
+            }
+        }
+        Value::Object(out)
+    };
+    let selected = serde_json::json!({
+        "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest"])).collect::<Vec<_>>(),
+        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId"])).collect::<Vec<_>>(),
+        "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"]
+    });
+    let Ok(projection) = serde_json::from_value::<Projection>(selected) else {
+        return;
+    };
+    let Ok(value) = serde_json::to_value(projection) else {
+        return;
+    };
+    let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() else {
+        return;
+    };
+    if std::fs::metadata(file).ok().and_then(|m| stamp(&m).ok()) != Some(written) {
+        return;
+    }
+    let Ok(written) = stamp(metadata) else { return };
+    if cache.len() >= 16 {
+        cache.clear();
+    }
+    cache.insert(file.to_path_buf(), (written, value));
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn projection_omits_heavy_private_fields_and_observes_atomic_revocation() {
+        let dir = std::env::temp_dir().join(format!("lumo-plugin-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspace.json");
+        let mut state = json!({"plugins":[{"id":"p","enabled":true,"manifest":{"permissions":["storage"]},"script":"private-js"}],"sessions":[{"id":"s","directory":"/project","messages":[{"text":"private-transcript"}],"archivedAt":42}],"workspaces":[{"path":"/project"}],"resources":[],"activeWorkspace":"w"});
+        crate::storage::save(&file, &state).unwrap();
+        let first = read(&file).unwrap();
+        assert!(!first.to_string().contains("private"));
+        assert_eq!(first["sessions"][0]["archivedAt"], 42);
+        assert_eq!(first["plugins"][0]["enabled"], true);
+        assert_eq!(read(&file).unwrap(), first);
+        // Simulate an external/older process that cannot publish our cache.
+        state["plugins"][0]["enabled"] = json!(false);
+        let replacement = dir.join("external.json");
+        std::fs::write(&replacement, serde_json::to_vec(&state).unwrap()).unwrap();
+        std::fs::rename(replacement, &file).unwrap();
+        assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], false);
+        // Publishing the prior generation cannot resurrect that permission.
+        let stale_metadata = std::fs::metadata(&file).unwrap();
+        state["plugins"][0]["enabled"] = json!(true);
+        crate::storage::save(&file, &state).unwrap();
+        let mut stale = state.clone();
+        stale["plugins"][0]["enabled"] = json!(false);
+        remember(&file, &stale_metadata, &stale);
+        assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], true);
+        std::fs::write(&file, "broken").unwrap();
+        assert!(read(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod benchmark {
+    #[test]
+    #[ignore = "read-only local benchmark; requires LUMO_PLUGIN_QA_SNAPSHOT"]
+    fn workspace_authorization_latency() {
+        let file = std::path::PathBuf::from(std::env::var("LUMO_PLUGIN_QA_SNAPSHOT").unwrap());
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            let raw = std::fs::read_to_string(&file).unwrap();
+            let full: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            std::hint::black_box(&full);
+        }
+        let full_ms = start.elapsed().as_secs_f64() * 200.;
+        let start = std::time::Instant::now();
+        let projection = super::read(&file).unwrap();
+        let cold_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(super::read(&file).unwrap());
+        }
+        let warm_ms = start.elapsed().as_secs_f64() * 10.;
+        println!("AUTH_BENCH {{\"snapshotBytes\":{bytes},\"projectionBytes\":{},\"previousPerCallMs\":{full_ms:.3},\"coldMs\":{cold_ms:.3},\"warmPerCallMs\":{warm_ms:.3}}}",projection.to_string().len());
+    }
+}

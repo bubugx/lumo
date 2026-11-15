@@ -1286,7 +1286,7 @@ pub fn control(
                 }
                 return Ok((v, vec![]));
             }
-            let instruction = m["blocks"]
+            let mut instruction = m["blocks"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -1308,6 +1308,16 @@ pub fn control(
                     }
                 }
                 targets.clear();
+            }
+            // Guidance may arrive after member templates were prepared. Preserve
+            // the visible message and carry node references into the new task.
+            // Actual reference scopes and permissions are resolved by Design tools.
+            let references = m["mentionIds"].as_array().into_iter().flatten()
+                .filter_map(|id| id.as_str()?.strip_prefix("design:"))
+                .filter(|id| !id.is_empty() && id.len() <= 200 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .take(64).collect::<Vec<_>>();
+            if !references.is_empty() {
+                instruction.push_str(&format!("\n\n用户引用的 Design 节点引用 ID：{}。先 tools_search 查询 design，按引用 ID 解析对应项目、节点和权限，再 tools_load 加载 design_document 和 design_edit。按用户要求直接编辑 Design 插件画布，读取最新 revision 后操作，遵守引用权限，每次操作使用唯一 commandId，完成后重新读取验证。不要生成网页或 HTML 来替代设计稿。", json!(references)));
             }
             v.guidance.push(m.clone());
             if let Some(governance) = &mut v.governance {
@@ -1975,6 +1985,19 @@ mod tests {
             addressed_members(&members, &json!({"mentionIds":["role2"]}), "@成员1 请处理"),
             vec!["role2"]
         );
+    }
+    #[test]
+    fn design_guidance_keeps_chip_metadata_and_passes_reference_to_next_turn() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let user = json!({"id":"design-guide","role":"user","blocks":[{"type":"text","text":"请调整这个节点"}],"mentionIds":["design:ref-node"]});
+        let (view, _) = control(&f.store, "design-guide-command", "team", "session", "guide", Some(user.clone())).unwrap();
+        assert_eq!(view.guidance.last(), Some(&user));
+        let next = launch(&f);
+        assert!(next.request.prompt.contains("ref-node"));
+        assert!(next.request.prompt.contains("design_document"));
+        assert!(next.request.prompt.contains("请调整这个节点"));
+        assert!(!view.guidance.last().unwrap()["blocks"][0]["text"].as_str().unwrap().contains("tools_search"));
     }
     #[test]
     fn guidance_supersedes_pending_and_discards_old_directives_without_losing_results() {

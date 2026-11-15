@@ -452,6 +452,9 @@ kbd {
   overflow: auto;
   display: flex;
   flex-direction: column;
+  isolation: isolate;
+  background: var(--surface);
+  will-change: scroll-position;
 }
 .welcome {
   margin: auto;
@@ -1259,6 +1262,9 @@ kbd {
   align-items: flex-start;
   gap: 13px;
   margin: 0 0 30px;
+  /* Keep live output layout local without dropping offscreen history or
+     clipping message menus, selection, and shadows with paint containment. */
+  contain: layout style;
 }
 .message-main {
   flex: 1;
@@ -2460,11 +2466,6 @@ html.is-dragging-float iframe {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.schedules-page {
-  overflow: auto;
-  padding: 38px max(28px, calc((100% - 900px) / 2));
-  flex: 1;
-}
 .page-heading {
   display: flex;
   align-items: center;
@@ -2476,60 +2477,10 @@ html.is-dragging-float iframe {
   font-weight: 550;
   margin: 0 0 8px;
 }
-.page-heading p,
-.schedule-runtime-note {
+.page-heading p {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.6;
-}
-.schedule-runtime-note {
-  margin: 24px 0;
-}
-.schedule-card {
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  padding: 18px;
-  margin-bottom: 14px;
-}
-.schedule-title {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-.schedule-title > div {
-  flex: 1;
-  min-width: 0;
-}
-.schedule-title strong {
-  font-size: 14px;
-  font-weight: 550;
-}
-.schedule-title small {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
-  margin-top: 5px;
-}
-.schedule-prompt {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  max-height: 100px;
-  overflow: auto;
-}
-.schedule-card summary {
-  font-size: 11px;
-  color: var(--muted);
-  cursor: pointer;
-}
-.schedule-run {
-  width: 100%;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--text-secondary);
-  border-top: 1px solid var(--hover);
-  padding: 10px 0;
 }
 .form-stack {
   display: flex;
@@ -3072,9 +3023,6 @@ html.is-dragging-float iframe {
     animation: none !important;
   }
 }
-.schedules-page {
-  padding: 38px 40px;
-}
 .sidebar-footer > .icon-button {
   flex: 0 0 32px;
   justify-content: center;
@@ -3416,6 +3364,8 @@ html.is-dragging-float iframe {
 .project-git-info span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:140px; }
 
 .plugin-runtime-container { position:relative; width:100%; height:100%; min-height:360px; }
+.plugin-native-backdrop { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+.plugin-native-backdrop img { display:block; width:100%; height:100%; object-fit:fill; }
 .plugin-runtime-loading { position:absolute; inset:0; display:grid; place-items:center; background:var(--surface); z-index:1; }
 .plugin-runtime-spinner { color:var(--muted); animation:plugin-runtime-spin .9s linear infinite; }
 .plugin-runtime-status { height:100%; min-height:200px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:12px; padding:24px; text-align:center; }
@@ -3560,6 +3510,7 @@ html.is-dragging-float iframe {
 .tool-mirrors > .dock-header { display:none; }
 .tool-mirrors > .tool-content { display:flex; flex-direction:column; gap:10px; overflow:visible; flex:0 1 auto; max-height:100%; }
 .tool-instance { height:100%; min-height:0; overflow:hidden; }
+.tool-surface-viewport { position:relative; flex:1; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
 .tool-mirror-card { position:relative; display:flex; flex-direction:column; height:160px; min-height:90px; flex:0 1 160px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 6px 22px #00000012; pointer-events:auto; overflow:hidden; }
 .tool-mirror-heading { display:flex; align-items:center; min-height:30px; padding:0 8px 0 12px; gap:8px; border-bottom:1px solid var(--border); color:var(--text-secondary); font-size:11px; flex-shrink:0; }
 .tool-mirror-heading > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
@@ -3828,12 +3779,6 @@ html.is-dragging-float iframe {
 
 .panel-loading { display:flex;align-items:center;justify-content:center;min-height:120px;width:100%;height:100%;color:var(--muted); }
 
-/* Scheduled plans keep controls and run evidence readable in narrow windows. */
-.schedule-title { flex-wrap: wrap; }
-.schedule-title > div { flex-basis: 160px; }
-.schedule-title strong, .schedule-title small { overflow-wrap: anywhere; }
-.schedule-run { flex-wrap: wrap; gap: 8px; }
-
 /* Keep picker surfaces painted after native WebView streaming updates. */
 .composer-bottom > .select-trigger, .composer-bottom .model-picker-trigger { flex-shrink:0; opacity:1; visibility:visible; backface-visibility:hidden; }
 .project-manage { position:absolute; right:32px; top:50%; transform:translateY(-50%); z-index:1; }
@@ -3901,3 +3846,14 @@ html.is-dragging-float iframe {
 
 .source-viewer-title { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
 .source-viewer-title > strong { flex:1; min-width:0; }
+
+.design-reference-chips { display:flex; flex-wrap:wrap; gap:6px; padding:6px 0; }
+.composer .design-reference-chips { padding:6px 14px; }
+.design-reference-chip { display:inline-flex; align-items:center; min-width:0; max-width:100%; border:1px solid var(--border); border-radius:8px; background:var(--soft); }
+.design-reference-open { display:inline-flex; align-items:center; gap:6px; min-width:0; padding:6px 8px; font-size:12px; color:var(--text); }
+.design-reference-open span { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.design-reference-open svg { flex-shrink:0; }
+.design-reference-remove { display:grid; place-items:center; width:24px; height:28px; padding:0; color:var(--muted); }
+.design-reference-open:hover,.design-reference-remove:hover { background:var(--hover); border-radius:7px; }
+
+.history-earlier { align-self: center; margin: 12px auto; color: var(--muted); background: transparent; }

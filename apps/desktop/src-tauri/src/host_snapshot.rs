@@ -31,25 +31,37 @@ pub fn valid_workspace(snapshot: &Value) -> Result<(), String> {
     crate::host_store::session_revision(snapshot)?;
     Ok(())
 }
-fn read(file: &Path) -> Result<Option<Value>, String> {
-    match std::fs::read(file) {
-        Ok(raw) => serde_json::from_slice(&raw)
-            .map(Some)
-            .map_err(|_| "本地会话快照无法读取，原数据已保留".into()),
+fn read_profiled(file: &Path, phase: &impl Fn(&str, std::time::Instant)) -> Result<Option<Value>, String> {
+    let started=std::time::Instant::now();
+    let bytes=std::fs::read(file);
+    phase("startup_disk_read",started);
+    match bytes {
+        Ok(raw) => {
+            let started=std::time::Instant::now();
+            let value=serde_json::from_slice(&raw).map(Some).map_err(|_| "本地会话快照无法读取，原数据已保留".into());
+            phase("startup_json_parse",started);
+            value
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("无法读取本地会话快照：{error}")),
     }
 }
+fn read(file: &Path) -> Result<Option<Value>, String> { read_profiled(file,&|_,_|{}) }
 fn valid(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     valid_workspace(snapshot)?;
     store.validate_projection(snapshot)
 }
 pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
-    let current = read(file);
-    let failure = match &current {
-        Ok(Some(snapshot)) => match crate::host_sessions::rebase(store, snapshot) {
-            Ok(projected) => {
-                if projected != *snapshot {
+    load_profiled(file,store,|_,_|{})
+}
+pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::time::Instant)) -> Result<Value,String> {
+    let current = read_profiled(file,&phase);
+    let started=std::time::Instant::now();
+    let failure = match current {
+        Ok(Some(snapshot)) => match crate::host_sessions::rebase_owned(store, snapshot) {
+            Ok((projected, changed)) => {
+                phase("startup_projection",started);
+                if changed {
                     crate::storage::save(file, &projected)?;
                 }
                 return Ok(projected);

@@ -1,3 +1,6 @@
+import {verifyDesignReference} from "./lib/verify-design-reference.mjs";
+import {verifyConversationScroll} from "./lib/verify-conversation-scroll.mjs";
+import {profileConversationRender} from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -42,7 +45,7 @@ const snapshot = {
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
-  build: { outDir: output, emptyOutDir: true },
+  build: { outDir: output, emptyOutDir: true, ...(process.env.LUMO_RENDER_PROFILE === '1' ? {minify:false} : {}) },
   plugins: [
     {
       name: "conversation-native-fixtures",
@@ -66,6 +69,8 @@ await build({
   const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
   export async function call(command,args={}){
    window.__calls.push({command,args});
+   if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
+   if(command==='plugin_design'&&window.__qaDesign){if(args.action==='list')return [window.__qaDesign];if(args.action==='get')return window.__qaDesign;throw Error('Unexpected design action '+args.action);}
    if(command==='load_state')return structuredClone(snapshot);
    if(command==='host_event_head')return 0;
    if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
@@ -99,10 +104,11 @@ await build({
   }`;
       },
       transform(code, id) {
+        if (process.env.LUMO_DESIGN_REFERENCE_QA === "1" && id === resolve("apps/desktop/src/components/PluginHost.tsx")) return code.replace('import { call, desktop, errorText } from "../lib/bridge";', 'import { call, errorText } from "../lib/bridge"; const desktop = false;');
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nimport{useHub,handleEvent}from'./lib/store';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
+            `\nimport{useHub,handleEvent}from'./lib/store';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
           );
       },
     },
@@ -137,9 +143,7 @@ try {
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (e) => {errors.push(e.message);console.error("QA_PAGE_ERROR",e.stack);});
-  await page.addInitScript(() =>
-    localStorage.setItem("lumo.telemetry", "false"),
-  );
+  await page.addInitScript(() => {try {localStorage.setItem("lumo.telemetry", "false");} catch {/* opaque plugin sandbox */}});
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.getByRole("textbox", { name: "任务输入", exact: true }).waitFor();
   await page.waitForFunction(
@@ -147,6 +151,16 @@ try {
       window.__qa.hub.getState().ready &&
       window.__qa.hub.getState().detections.length,
   );
+  if (process.env.LUMO_RENDER_PROFILE === "1") {
+    await profileConversationRender(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_DESIGN_REFERENCE_QA === "1") {
+    await verifyDesignReference(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_SCROLL_QA === "1") {
+    await verifyConversationScroll(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else {
   const pass = (id, detail) => {
     results.push({ id, detail, passed: true });
     console.log("PASS", id, detail);
@@ -790,6 +804,7 @@ try {
     ),
   );
   console.log("PASS all conversation acceptance checks");
+  }
 } catch (error) {
   if (page) {
     await page.screenshot({

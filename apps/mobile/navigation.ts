@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
-type Tab = "tasks" | "new" | "device" | "settings";
+type Tab = "tasks" | "new" | "device" | "settings" | "search";
 type Route = { tab: Tab; sessionId: string };
 const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
   const [hash, query = ""] = location.hash.slice(1).split("?");
-  if (hash === "/device" || hash === "/settings")
+  if (hash === "/device" || hash === "/settings" || hash === "/search")
     return {
-      tab: hash === "/settings" ? "settings" : "device",
+      tab:
+        hash === "/search"
+          ? "search"
+          : hash === "/settings"
+            ? "settings"
+            : "device",
       sessionId: new URLSearchParams(query).get("chat") || "",
     };
   if (hash.startsWith("/chat/")) {
@@ -24,7 +29,7 @@ function readRoute(): Route {
   };
 }
 const key = (route: Route) =>
-  route.tab === "device" || route.tab === "settings"
+  route.tab === "device" || route.tab === "settings" || route.tab === "search"
     ? `/${route.tab}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
     : route.sessionId
       ? `/chat/${encodeURIComponent(route.sessionId)}`

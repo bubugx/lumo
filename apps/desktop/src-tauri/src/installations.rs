@@ -235,6 +235,15 @@ impl Installations {
             }),
         })))
     }
+    /// Keep task receipts/idempotency indefinitely; expire only diagnostic text.
+    pub fn maintain_logs(&self) -> Result<u64,String> {
+        let mut state=self.0.state.lock().map_err(|_|"安装状态不可用")?;
+        let cutoff=now().saturating_sub(crate::storage_maintenance::LOG_DAYS*86400*1000);
+        let mut order=state.tasks.values().filter(|t|t.phase.terminal()).map(|t|(t.updated_at,t.id.clone())).collect::<Vec<_>>();order.sort();
+        let mut total=state.tasks.values().map(|t|t.logs.len()as u64).sum::<u64>();
+        for(updated,id)in order {let task=state.tasks.get_mut(&id).unwrap();if !task.logs.is_empty()&&(updated<cutoff||total>64*1024*1024){total=total.saturating_sub(task.logs.len()as u64);task.logs.clear();self.persist(task)?;}}
+        Ok(total)
+    }
     fn persist(&self, task: &Task) -> Result<(), String> {
         storage::save(
             &self.0.root.join(format!("{}.json", task.id)),
@@ -561,6 +570,14 @@ mod tests {
             Begin::New(l) => l,
             _ => panic!("unexpected reuse"),
         }
+    }
+    #[test]
+    fn log_retention_preserves_task_receipts_and_running_work(){
+        let root=root();let m=Installations::open(&root).unwrap();let id=uuid::Uuid::new_v4().to_string();let lease=begin(&m,&id,TargetKind::Plugin);lease.context().log("old diagnostic").unwrap();lease.finish(Ok(())).unwrap();
+        {let mut state=m.0.state.lock().unwrap();state.tasks.get_mut(&id).unwrap().updated_at=now()-8*86400*1000;}
+        m.maintain_logs().unwrap();let task=m.0.state.lock().unwrap().tasks[&id].clone();assert!(task.logs.is_empty());assert_eq!(task.phase,Phase::Succeeded);
+        assert!(matches!(m.begin(&id,target(TargetKind::Plugin),&json!({"version":1})).unwrap(),Begin::Existing(_)));
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn cli_readers_and_installations_are_mutually_exclusive_per_target() {

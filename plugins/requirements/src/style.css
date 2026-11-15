@@ -436,6 +436,14 @@ button svg {
   display: flex;
   flex-direction: column;
 }
+.requirement-editor-toolbar {
+  flex: none;
+  z-index: 8;
+}
+.requirement-editor-toolbar .lde-toolbar {
+  border-top: 0;
+  padding-inline: 24px;
+}
 .detail-nav {
   height: 54px;
   display: flex;
@@ -1641,7 +1649,13 @@ button svg {
 }
 .hub-content {
   padding: 24px 20px;
-  margin-inline: 0;
+  margin-inline: auto;
+}
+@container (min-width: 1440px) {
+  .hub-content {
+    width: 80%;
+    max-width: 1600px;
+  }
 }
 .management-summary {
   display: flex;
@@ -1710,6 +1724,7 @@ button svg {
 .req-table-row {
   width: 100%;
   border: 0;
+  border-radius: 0;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
@@ -2012,7 +2027,7 @@ button svg {
 .gantt-axis,
 .gantt-row {
   display: grid;
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: 180px minmax(0, 1fr);
 }
 .gantt-axis {
   height: 40px;
@@ -2066,10 +2081,12 @@ button svg {
 }
 .gantt-track {
   position: relative;
+  min-width: 0;
   margin-right: 20px;
   background-image: linear-gradient(to right, var(--line) 1px, transparent 1px);
 }
 .gantt-bar {
+  container: gantt-bar / inline-size;
   position: absolute;
   top: 17px;
   height: 21px;
@@ -2093,7 +2110,49 @@ button svg {
   white-space: nowrap;
   position: absolute;
   left: 7px;
-  top: 2px;
+  right: 7px;
+  top: 0;
+  line-height: 21px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  pointer-events: none;
+}
+.gantt-bar.milestone {
+  background: transparent !important;
+  transform: translateX(-50%);
+}
+.gantt-bar.milestone::before {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  left: 2px;
+  top: 5px;
+  border-radius: 2px;
+  background: var(--green);
+  transform: rotate(45deg);
+}
+.gantt-bar:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+@container gantt-bar (max-width: 52px) {
+  .gantt-bar > span {
+    pointer-events: auto;
+    left: calc(100% + 6px);
+    right: auto;
+    width: max-content;
+    max-width: 48px;
+    color: var(--text);
+    background: var(--surface);
+    border-radius: 3px;
+    padding-inline: 2px;
+  }
+  .gantt-bar.label-left > span {
+    left: auto;
+    right: calc(100% + 6px);
+  }
 }
 .gantt > footer {
   display: flex;

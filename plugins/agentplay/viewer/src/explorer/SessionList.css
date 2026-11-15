@@ -1,0 +1,79 @@
+/* The list is a compact index; the map and sidebar carry execution details. */
+.agentplay-session-list { overflow: hidden; }
+.agentplay-session-scroll { scrollbar-gutter: stable; }
+.agentplay-session-row {
+  flex-shrink: 0;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.agentplay-session-row:hover { background: var(--ds-gray-subtlest); }
+.agentplay-session-row.is-selected {
+  background: var(--ds-brand-lightest);
+  border-color: var(--ds-brand-subtler);
+}
+.agentplay-session-summary { display: flex; align-items: stretch; min-width: 0; }
+.agentplay-session-select {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
+  text-align: left;
+  border-radius: 7px;
+}
+.agentplay-session-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 19px;
+  color: var(--ds-text-darker);
+}
+.agentplay-session-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ds-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.agentplay-session-meta > time,
+.agentplay-session-meta > span { white-space: nowrap; }
+.agentplay-session-agent { max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+.agentplay-session-trailing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 30px;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+.agentplay-session-errors { display: inline-flex; align-items: center; gap: 2px; font-size: 10px; color: var(--ds-danger-default); }
+.agentplay-session-open {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--ds-text-subtle);
+  opacity: 0;
+}
+.agentplay-session-row:is(:hover,:focus-within,.is-selected) .agentplay-session-open { opacity: 1; }
+.agentplay-session-open:hover { background: var(--ds-brand-subtlest); }
+.agentplay-session-select:focus-visible,
+.agentplay-session-open:focus-visible { outline: 2px solid var(--ds-brand-subtle); outline-offset: -2px; }
+.agentplay-session-unavailable { color: var(--ds-text-subtle); font-size: 11px; }
+.agentplay-search-count { align-self: flex-start; padding: 0 10px 8px; font-size: 11px; color: var(--ds-text-subtle); }
+.agentplay-search-matches button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; }
+@media (hover: none) { .agentplay-session-open { opacity: 1; } }

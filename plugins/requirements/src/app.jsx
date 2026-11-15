@@ -852,6 +852,7 @@ function Detail({
     [workflowEdit, setWorkflowEdit] = useState(false),
     [roles, setRoles] = useState([]);
   const layoutRef = useRef(null);
+  const [toolbarContainer, setToolbarContainer] = useState(null);
   const inlineCommentRef = useRef(false);
   inlineCommentRef.current = inlineComment;
   const sideDrag = useRef(null);
@@ -1305,6 +1306,7 @@ function Detail({
           </div>
         </Dialog>
       )}
+      {editing && <div className="requirement-editor-toolbar lumo-document-editor" ref={setToolbarContainer} />}
       <div
         className="detail-layout"
         ref={layoutRef}
@@ -1402,6 +1404,7 @@ function Detail({
           <article className={"document-page " + (editing ? "editing" : "")}>
             <DocumentEditor
               editor={editor}
+              toolbarContainer={toolbarContainer}
               roles={roles}
               onSave={save}
               label="需求正文"

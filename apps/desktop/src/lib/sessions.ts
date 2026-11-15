@@ -8,13 +8,66 @@ export const sessionBusy = (session: Session) =>
 
 /** A draft or imported source alone is not an executed conversation. */
 export const executionStarted = (session?: Pick<Session, "messages">) =>
-  !!session?.messages.some(m => m.role === "assistant" && (!!m.runId || !!m.status || m.blocks.length > 0));
+  !!session?.messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      (!!m.runId || !!m.status || m.blocks.length > 0),
+  );
 
-export function messageChangesReady(message: Session["messages"][number], session?: Session) {
-  if (!["completed", "error", "cancelled"].includes(message.status || "")) return false;
-  if (message.teamRunId && session?.teamRun?.id === message.teamRunId && session.teamRun.status === "active") return false;
-  if (message.executionId && session?.execution?.id === message.executionId && session.execution.status === "active") return false;
-  return !message.runId || !session?.messages.some(m => m.runId === message.runId && !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""));
+// Message arrays are immutable store snapshots. Build turn/run indexes once per
+// snapshot rather than scanning the entire history for every subscribed row.
+const historyIndexes = new WeakMap<
+  Session["messages"],
+  {
+    activeRuns: Set<string>;
+    failedTurns: Set<string>;
+    lastUser?: string;
+  }
+>();
+function historyIndex(messages: Session["messages"]) {
+  const cached = historyIndexes.get(messages);
+  if (cached) return cached;
+  const activeRuns = new Set<string>();
+  const failedTurns = new Set<string>();
+  let lastUser: string | undefined;
+  for (const message of messages) {
+    if (message.role === "user") lastUser = message.id;
+    if (lastUser && message.status === "error") failedTurns.add(lastUser);
+    if (
+      message.runId &&
+      !message.segmentClosed &&
+      ["thinking", "approval"].includes(message.status || "")
+    )
+      activeRuns.add(message.runId);
+  }
+  const index = { activeRuns, failedTurns, lastUser };
+  historyIndexes.set(messages, index);
+  return index;
+}
+
+export function messageChangesReady(
+  message: Session["messages"][number],
+  session?: Session,
+) {
+  if (!["completed", "error", "cancelled"].includes(message.status || ""))
+    return false;
+  if (
+    message.teamRunId &&
+    session?.teamRun?.id === message.teamRunId &&
+    session.teamRun.status === "active"
+  )
+    return false;
+  if (
+    message.executionId &&
+    session?.execution?.id === message.executionId &&
+    session.execution.status === "active"
+  )
+    return false;
+  return (
+    !message.runId ||
+    !session ||
+    !historyIndex(session.messages).activeRuns.has(message.runId)
+  );
 }
 
 export function terminalContextRuns(messages: Session["messages"]): string[] {
@@ -64,6 +117,7 @@ export function forkSessionSnapshot(source: Session): Session {
     teamVersions: undefined,
     teamStateSequence: undefined,
     scheduleId: undefined,
+    channelTask: undefined,
     archivedAt: undefined,
     pinnedAt: undefined,
     messages: fork.messages.map((message) => ({
@@ -97,17 +151,10 @@ export function failedUserMessage(
   session: Session,
   messageId: string,
 ): boolean {
-  const index = session.messages.findIndex(
-    (m) => m.id === messageId && m.role === "user",
-  );
-  if (index < 0) return false;
-  const next = session.messages.findIndex(
-    (m, i) => i > index && m.role === "user",
-  );
-  const turn = session.messages.slice(index, next < 0 ? undefined : next);
+  const index = historyIndex(session.messages);
   return (
-    turn.some((m) => m.status === "error") ||
-    (next < 0 && session.status === "error")
+    index.failedTurns.has(messageId) ||
+    (index.lastUser === messageId && session.status === "error")
   );
 }
 

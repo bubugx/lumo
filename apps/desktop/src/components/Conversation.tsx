@@ -1,3 +1,6 @@
+import { historyWindowStart } from "../lib/history-window";
+import { useMessageFocus } from "../lib/message-focus";
+import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { sessionModeLocked } from "@lumo/protocol";
 import { Button as UiButton } from "@lumo/ui";
@@ -12,12 +15,12 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { patchSession, setSessionPermission, useHub } from "../lib/store";
-import type { Attachment, Role } from "../lib/types";
+import type { Attachment, Role, Session } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
 import { ChangesSummary } from "./ActivityFloat";
 import { Companion } from "./Companion";
@@ -80,6 +83,29 @@ export const Conversation = memo(function Conversation() {
   const [text, setText] = useState(""),
     [editing, setEditing] = useState<Role | null>(null);
   const [mentionIds, setMentionIds] = useState<string[]>([]);
+  const [pendingDesignReferences, setPendingDesignReferences] = useState<
+    string[]
+  >([]);
+  const designPaintStarts = useRef(new Map<string, number>());
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      for (const id of pendingDesignReferences) {
+        const start = designPaintStarts.current.get(id);
+        if (start !== undefined) {
+          performance.measure("lumo.design-reference.chip-paint", {
+            start,
+            detail: { id },
+          });
+          designPaintStarts.current.delete(id);
+        }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingDesignReferences]);
+  useEffect(() => {
+    setMentionIds((ids) => ids.filter((id) => !id.startsWith("design:")));
+    setPendingDesignReferences([]);
+  }, [session?.id]);
   const [commands, setCommands] = useState<AgentCommand[]>([]);
   const [executionForm, setExecutionForm] = useState<"goal" | "loop" | null>(
     null,
@@ -297,12 +323,35 @@ export const Conversation = memo(function Conversation() {
           : draft.text,
       );
       setAttachments((previous) => [...previous, ...draft.attachments]);
+      if (draft.pendingReferenceId && draft.referenceStartedAt !== undefined)
+        designPaintStarts.current.set(
+          draft.pendingReferenceId,
+          draft.referenceStartedAt,
+        );
+      if (draft.pendingReferenceId)
+        setPendingDesignReferences((ids) => [
+          ...new Set([...ids, draft.pendingReferenceId!]),
+        ]);
       if (draft.mentionIds?.length)
         setMentionIds((previous) => [
           ...new Set([...previous, ...draft.mentionIds!]),
         ]);
       requestAnimationFrame(() => editorRef.current?.focus());
     };
+    const ready = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ sessionId: string; id: string; error?: string }>
+      ).detail;
+      if (detail.sessionId !== useHub.getState().activeSession) return;
+      setPendingDesignReferences((ids) => ids.filter((id) => id !== detail.id));
+      if (detail.error) {
+        setMentionIds((ids) =>
+          ids.filter((id) => id !== `design:${detail.id}`),
+        );
+        useHub.getState().notify("设计引用关联失败，请重新选择节点");
+      }
+    };
+    window.addEventListener("lumo:design-reference-ready", ready);
     const edit = (e: Event) => {
       const { sessionId, messageId } = (
         e as CustomEvent<{ sessionId: string; messageId: string }>
@@ -341,6 +390,7 @@ export const Conversation = memo(function Conversation() {
     window.addEventListener("lumo:compose", compose);
     return () => {
       window.removeEventListener("lumo:compose", compose);
+      window.removeEventListener("lumo:design-reference-ready", ready);
       window.removeEventListener("lumo:edit-message", edit);
     };
   }, []);
@@ -374,7 +424,12 @@ export const Conversation = memo(function Conversation() {
   };
   const submit = async (override?: string) => {
     const input = override ?? text;
-    if ((!input.trim() && !attachments.length) || importing) return;
+    if (
+      (!input.trim() && !attachments.length) ||
+      importing ||
+      pendingDesignReferences.length
+    )
+      return;
     const command = input.trim().split(/\s/)[0];
     if (/^\/(goal|loop)$/.test(input.trim())) {
       setExecutionForm(command === "/goal" ? "goal" : "loop");
@@ -453,12 +508,7 @@ export const Conversation = memo(function Conversation() {
     >
       <div className="conversation-scroll" ref={scroll}>
         {session?.messages.length ? (
-          <div className="messages">
-            {session.messages.map((m) => (
-              <MessageView key={m.id} message={m} sessionId={session?.id} />
-            ))}
-            <TeamPreparation session={session} />
-          </div>
+          <MessageHistory key={session.id} session={session} />
         ) : (
           <div className="welcome">
             <div className="welcome-mascot">
@@ -625,13 +675,26 @@ export const Conversation = memo(function Conversation() {
                 )}
               </div>
             )}
+            {session && (
+              <DesignReferences
+                sessionId={session.id}
+                mentions={mentionIds}
+                pending={pendingDesignReferences}
+                onRemove={(id) =>
+                  setMentionIds((ids) => ids.filter((value) => value !== id))
+                }
+              />
+            )}
             <RichEditor
               key={session?.id || "new"}
               ref={editorRef}
               value={text}
               onChange={(v, ids) => {
                 setText(v);
-                setMentionIds(ids);
+                setMentionIds((previous) => [
+                  ...previous.filter((id) => id.startsWith("design:")),
+                  ...ids.filter((id) => !id.startsWith("design:")),
+                ]);
               }}
               resources={s.resources
                 .filter(
@@ -795,7 +858,10 @@ export const Conversation = memo(function Conversation() {
                 title={busy ? "停止任务" : "发送任务"}
                 aria-label={busy ? "停止任务" : "发送任务"}
                 disabled={
-                  !busy && ((!text.trim() && !attachments.length) || importing)
+                  !busy &&
+                  ((!text.trim() && !attachments.length) ||
+                    importing ||
+                    pendingDesignReferences.length > 0)
                 }
                 onClick={() => (busy ? void s.stop() : void submit())}
               >
@@ -826,5 +892,72 @@ export const Conversation = memo(function Conversation() {
       )}
       {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
     </section>
+  );
+});
+
+// Scroll-position UI and composer keystrokes must not reconcile every message.
+const MessageHistory = memo(function MessageHistory({
+  session,
+}: {
+  session: Session;
+}) {
+  const [start, setStart] = useState(() =>
+    historyWindowStart(session.messages),
+  );
+  const focus = useMessageFocus((state) =>
+    state.sessionId === session.id ? state.messageId : "",
+  );
+  const target = focus
+    ? session.messages.findIndex((message) => message.id === focus)
+    : -1;
+  const first = Math.min(
+    start,
+    Math.max(0, session.messages.length - 2),
+    target < 0 ? Infinity : target,
+  );
+  const anchor = useRef<{
+    node: HTMLElement;
+    height: number;
+    top: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (first < start) setStart(first);
+    const previous = anchor.current;
+    if (previous) {
+      previous.node.scrollTop =
+        previous.top + previous.node.scrollHeight - previous.height;
+      anchor.current = null;
+    }
+  }, [first]);
+  return (
+    <div className="messages">
+      {first > 0 && (
+        <UiButton
+          className="history-earlier"
+          onClick={(event) => {
+            const node = event.currentTarget.closest<HTMLElement>(
+              ".conversation-scroll",
+            );
+            if (node)
+              anchor.current = {
+                node,
+                height: node.scrollHeight,
+                top: node.scrollTop,
+              };
+            setStart(historyWindowStart(session.messages, first));
+          }}
+        >
+          查看更早的消息（{first} 条）
+        </UiButton>
+      )}
+      {session.messages.slice(first).map((message) => (
+        <MessageView
+          key={message.id}
+          message={message}
+          sessionId={session.id}
+        />
+      ))}
+      <TeamPreparation session={session} />
+    </div>
   );
 });

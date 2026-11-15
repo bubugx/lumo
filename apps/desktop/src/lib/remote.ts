@@ -182,6 +182,7 @@ async function send(value: unknown) {
 function snapshot(history?: { sessionId: string; before: string }) {
   const hub = useHub.getState();
   const sessions = hub.sessions
+    .filter(session => !session.scheduleId)
     .slice()
     .sort(
       (a, b) =>

@@ -1,13 +1,19 @@
 import { Empty } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
-import { useState, useEffect } from "react";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  MessageFeedback,
+} from "@lumo/ui";
+import { useState, useEffect, lazy, Suspense } from "react";
 import {
   Clock3,
+  Bell,
   Plus,
   Play,
   Pause,
   Pencil,
   ArrowUpRight,
+  ChevronDown,
   Trash2,
 } from "lucide-react";
 import { useHub } from "../lib/store";
@@ -20,15 +26,28 @@ import {
   deleteScheduledTask,
   isScheduledTaskBusy,
   scheduledRunState,
+  scheduledRunResult,
   refreshScheduledRuns,
   resolveUnacceptedScheduledRun,
 } from "../lib/schedules";
 import { sessionBusy } from "../lib/sessions";
 import { normalizePermissionMode } from "../lib/permission-preferences";
 const permissions = [
-  { value: "ask", label: "请求批准" },
-  { value: "auto", label: "自动审批" },
-  { value: "full", label: "完全访问" },
+  {
+    value: "ask",
+    label: "请求批准",
+    description: "需要审批时等待你在执行详情中确认，可能无法无人值守完成。",
+  },
+  {
+    value: "auto",
+    label: "自动审批",
+    description: "按 Agent 的自动审批策略执行，部分操作仍可能需要批准。",
+  },
+  {
+    value: "full",
+    label: "完全访问",
+    description: "按 Agent 的完全访问模式执行，请确认任务指令与工作目录。",
+  },
 ];
 const permissionLabel = (value: unknown) =>
   permissions.find((p) => p.value === normalizePermissionMode(value))!.label;
@@ -40,6 +59,17 @@ import { ModelPicker } from "./ModelPicker";
 import { RichEditor } from "./RichEditor";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { call, desktop } from "../lib/bridge";
+import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
+import "./Schedules.css";
+const ScheduleRunDetails = lazy(() => import("./ScheduleRunDetails"));
+function runDuration(started: number, finishedAt?: number) {
+  if (!finishedAt || finishedAt < started) return "—";
+  const seconds = Math.floor((finishedAt - started) / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+}
 const statusLabels: Record<string, string> = {
   thinking: "执行中",
   approval: "等待批准",
@@ -53,6 +83,19 @@ export function SchedulesPage() {
   const [deleting, setDeleting] = useState<ScheduledTask | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [notificationTask, setNotificationTask] = useState<ScheduledTask | null>(null);
+  const [notificationIds, setNotificationIds] = useState<string[]>([]);
+  const [notificationError, setNotificationError] = useState("");
+  const [collapsedHistory, setCollapsedHistory] = useState<string[]>([]);
+  const [selectedRun, setSelectedRun] = useState<{
+    taskId: string;
+    runId: string;
+    path?: string;
+  } | null>(null);
+  const selectedTask = s.schedules?.find((t) => t.id === selectedRun?.taskId);
+  const selectedRecord = selectedTask?.runs.find(
+    (r) => r.id === selectedRun?.runId,
+  );
   const perform = async (action: () => Promise<void>) => {
     setPending(true);
     setError("");
@@ -81,15 +124,6 @@ export function SchedulesPage() {
       enabled: true,
       runs: [],
     });
-  const openSession = (id: string) => {
-    const t = s.sessions.find((t) => t.id === id);
-    if (t)
-      s.update({
-        activeSession: id,
-        activeWorkspace: t.workspaceId,
-        page: "workbench",
-      });
-  };
   return (
     <div className="schedules-page">
       <div className="page-heading">
@@ -102,13 +136,11 @@ export function SchedulesPage() {
           新建任务
         </UiButton>
       </div>
-      <p className="schedule-runtime-note">
-        Lumo
-        运行时按本机时间执行。退出或休眠期间尚未触发的到期任务，恢复后补跑一次。若保存触发后、启动
-        Agent 前退出，可能漏执行；不保证严格执行一次。
-      </p>
       {!(s.schedules || []).length && (
-        <Empty title="安排下一件事" description="在指定时间开始任务，或设置定期执行。">
+        <Empty
+          title="安排下一件事"
+          description="在指定时间开始任务，或设置定期执行。"
+        >
           <UiButton className="secondary" onClick={create}>
             创建定时任务
           </UiButton>
@@ -129,8 +161,8 @@ export function SchedulesPage() {
       {(s.schedules || []).map((t) => (
         <article className="schedule-card" key={t.id}>
           <div className="schedule-title">
-            <Clock3 size={17} />
-            <div>
+            <Clock3 className="schedule-clock" size={17} />
+            <div className="schedule-title-copy">
               <strong>{t.name}</strong>
               <small>
                 {t.enabled
@@ -144,125 +176,315 @@ export function SchedulesPage() {
                 · {permissionLabel(t.permissionMode)}
               </small>
             </div>
-            <UiButton
-              className="icon-button"
-              title={`立即运行 ${t.name}`}
-              disabled={pending || isScheduledTaskBusy(t.id)}
-              onClick={() => void perform(() => runScheduledTask(t.id, true))}
+            <div
+              className="schedule-actions"
+              role="group"
+              aria-label={`${t.name}任务操作`}
             >
-              <Play size={15} />
-            </UiButton>
-            <UiButton
-              className="icon-button"
-              title={t.enabled ? `暂停 ${t.name}` : `启用 ${t.name}`}
-              disabled={pending}
-              onClick={() =>
-                void perform(() => setScheduledTaskEnabled(t.id, !t.enabled))
-              }
-            >
-              {t.enabled ? <Pause size={15} /> : <Clock3 size={15} />}
-            </UiButton>
-            <UiButton
-              className="icon-button"
-              title={`编辑 ${t.name}`}
-              onClick={() => setEditing(t)}
-            >
-              <Pencil size={15} />
-            </UiButton>
-            <UiButton
-              className="icon-button"
-              title={`删除 ${t.name}`}
-              disabled={pending}
-              onClick={() => {
-                setError("");
-                setDeleting(t);
-              }}
-            >
-              <Trash2 size={15} />
-            </UiButton>
+              <UiButton
+                className="schedule-notification-tag"
+                title="切换或管理通知方式"
+                aria-label={`${t.name}通知方式：${t.notificationChannelIds?.length ? `${t.notificationChannelIds.length} 个通知渠道` : "系统通知"}`}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setNotificationTask(t);
+                  setNotificationIds(t.notificationChannelIds || []);
+                  setNotificationError("");
+                }}
+              >
+                <Bell size={13} />
+                {t.notificationChannelIds?.length ? `${t.notificationChannelIds.length} 个通知渠道` : "系统通知"}
+                <ChevronDown size={12} />
+              </UiButton>
+              <UiButton
+                className="icon-button"
+                title={`立即运行 ${t.name}`}
+                disabled={pending || isScheduledTaskBusy(t.id)}
+                onClick={() => void perform(() => runScheduledTask(t.id, true))}
+              >
+                <Play size={15} />
+              </UiButton>
+              <UiButton
+                className="icon-button"
+                title={t.enabled ? `暂停 ${t.name}` : `启用 ${t.name}`}
+                disabled={pending}
+                onClick={() =>
+                  void perform(() => setScheduledTaskEnabled(t.id, !t.enabled))
+                }
+              >
+                {t.enabled ? <Pause size={15} /> : <Clock3 size={15} />}
+              </UiButton>
+              <UiButton
+                className="icon-button"
+                title={`编辑 ${t.name}`}
+                onClick={() => setEditing(t)}
+              >
+                <Pencil size={15} />
+              </UiButton>
+              <UiButton
+                className="icon-button"
+                title={`删除 ${t.name}`}
+                disabled={pending}
+                onClick={() => {
+                  setError("");
+                  setDeleting(t);
+                }}
+              >
+                <Trash2 size={15} />
+              </UiButton>
+            </div>
           </div>
           <p className="schedule-prompt">{t.prompt}</p>
-          {t.runs.some((r) => r.dispatchState === "unknown") && (
-            <UiButton
-              className="secondary"
-              disabled={pending}
-              onClick={() => void perform(refreshScheduledRuns)}
-            >
-              重新核对执行记录
-            </UiButton>
-          )}
           {t.runs.length > 0 && (
-            <details>
-              <summary>执行记录 · {t.runs.length}</summary>
-              {t.runs.map((r) => {
-                const session = s.sessions.find((x) => x.id === r.sessionId);
-                const state = scheduledRunState(r, session);
-                return (
-                  <div key={r.id}>
-                    <UiButton
-                      className="schedule-run"
-                      onClick={() => openSession(r.sessionId)}
-                      disabled={!s.sessions.some((x) => x.id === r.sessionId)}
-                    >
-                      <span>{new Date(r.started).toLocaleString("zh-CN")}</span>
-                      <span>
-                        {session && sessionBusy(session) && state.dispatchState
+            <section className="schedule-history">
+              <div className="schedule-history-heading">
+                <UiButton
+                  className="schedule-history-toggle"
+                  aria-expanded={!collapsedHistory.includes(t.id)}
+                  aria-controls={`schedule-runs-${t.id}`}
+                  onClick={() =>
+                    setCollapsedHistory((ids) =>
+                      ids.includes(t.id)
+                        ? ids.filter((id) => id !== t.id)
+                        : [...ids, t.id],
+                    )
+                  }
+                >
+                  <ChevronDown size={14} />
+                  <span>执行记录</span>
+                  <span className="schedule-run-count">{t.runs.length}</span>
+                </UiButton>
+                {t.runs.some((r) => r.dispatchState === "unknown") && (
+                  <UiButton
+                    className="secondary schedule-history-refresh"
+                    disabled={pending}
+                    onClick={() => void perform(refreshScheduledRuns)}
+                  >
+                    重新核对执行记录
+                  </UiButton>
+                )}
+              </div>
+              <div
+                id={`schedule-runs-${t.id}`}
+                hidden={collapsedHistory.includes(t.id)}
+                className="schedule-table-scroll"
+                role="region"
+                aria-label={`${t.name}执行记录表格`}
+                tabIndex={0}
+              >
+                <table className="schedule-runs-table">
+                  <caption>{t.name}的执行记录</caption>
+                  <colgroup>
+                    <col className="schedule-col-time" />
+                    <col className="schedule-col-status" />
+                    <col className="schedule-col-context" />
+                    <col className="schedule-col-permission" />
+                    <col className="schedule-col-duration" />
+                    <col className="schedule-col-result" />
+                    <col className="schedule-col-actions" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th scope="col">执行时间</th>
+                      <th scope="col">状态</th>
+                      <th scope="col">执行环境</th>
+                      <th scope="col">执行权限</th>
+                      <th scope="col">耗时</th>
+                      <th scope="col">交付结果</th>
+                      <th scope="col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {t.runs.map((r) => {
+                      const session = s.sessions.find(
+                        (x) => x.id === r.sessionId,
+                      );
+                      const state = scheduledRunState(r, session);
+                      const status =
+                        session && sessionBusy(session) && state.dispatchState
                           ? session.status === "approval"
-                            ? "等待批准"
-                            : "执行中"
-                          : state.dispatchState === "not-started"
-                            ? "未启动"
-                            : state.dispatchState === "unknown"
-                              ? "派发待核对"
-                              : statusLabels[state.status] || "状态未知"}
-                      </span>
-                      <span>
-                        {r.permissionMode
-                          ? permissionLabel(r.permissionMode)
-                          : "历史权限未记录"}
-                      </span>
-                      <ArrowUpRight size={13} />
-                    </UiButton>
-                    {state.dispatchState === "unknown" && (
-                      <UiButton
-                        className="text-button"
-                        disabled={pending}
-                        onClick={() =>
-                          void perform(() =>
-                            resolveUnacceptedScheduledRun(t.id, r.id),
-                          )
-                        }
-                      >
-                        核对未接纳并封存旧会话
-                      </UiButton>
-                    )}
-                    {r.resolution && (
-                      <p className="schedule-runtime-note">
-                        核对依据：
-                        {r.resolution.source === "execution"
-                          ? "宿主持续任务"
-                          : r.resolution.source === "command"
-                            ? "宿主命令回执"
-                            : "宿主未接纳封存"}
-                        {" · "}
-                        {r.resolution.id}
-                        {" · "}
-                        {r.resolution.state}
-                        {r.resolution.revision !== undefined
-                          ? ` · 版本 ${r.resolution.revision}`
-                          : ""}
-                      </p>
-                    )}
-                    {state.detail && (
-                      <p className="schedule-runtime-note">{state.detail}</p>
-                    )}
-                  </div>
-                );
-              })}
-            </details>
+                            ? "approval"
+                            : "thinking"
+                          : state.dispatchState || state.status;
+                      const label =
+                        status === "not-started"
+                          ? "未启动"
+                          : status === "unknown"
+                            ? "派发待核对"
+                            : statusLabels[status] || "状态未知";
+                      const tone =
+                        status === "completed"
+                          ? "success"
+                          : status === "error"
+                            ? "error"
+                            : ["unknown", "approval"].includes(status)
+                              ? "warning"
+                              : status === "thinking"
+                                ? "active"
+                                : "neutral";
+                      const result =
+                        r.result ||
+                        (!state.dispatchState &&
+                        ["completed", "error", "cancelled"].includes(
+                          state.status,
+                        )
+                          ? scheduledRunResult(session)
+                          : undefined);
+                      const agentName = session
+                        ? s.agents.find((a) => a.id === session.agentId)
+                            ?.name || "Agent 已移除"
+                        : "历史 Agent 未记录";
+                      const projectName = session
+                        ? s.workspaces.find((w) => w.id === session.workspaceId)
+                            ?.name ||
+                          session.directory ||
+                          "未关联项目"
+                        : "历史项目未记录";
+                      const hasDelivery = !!(
+                        result?.text || result?.files.length
+                      );
+                      return (
+                        <tr key={r.id}>
+                          <td>
+                            <time dateTime={new Date(r.started).toISOString()}>
+                              {new Date(r.started).toLocaleDateString("zh-CN")}
+                              <span>
+                                {new Date(r.started).toLocaleTimeString(
+                                  "zh-CN",
+                                  { hour12: false },
+                                )}
+                              </span>
+                            </time>
+                          </td>
+                          <td>
+                            <span className={`schedule-run-status is-${tone}`}>
+                              <span aria-hidden="true" />
+                              {label}
+                            </span>
+                          </td>
+                          <td className="schedule-run-context">
+                            <span title={agentName}>{agentName}</span>
+                            <small title={projectName}>{projectName}</small>
+                          </td>
+                          <td>
+                            {r.permissionMode ? (
+                              permissionLabel(r.permissionMode)
+                            ) : (
+                              <span className="schedule-muted">
+                                历史权限未记录
+                              </span>
+                            )}
+                          </td>
+                          <td className="schedule-run-duration">
+                            {status === "thinking" || status === "approval" ? (
+                              <span className="schedule-muted">进行中</span>
+                            ) : (
+                              runDuration(r.started, result?.finishedAt)
+                            )}
+                          </td>
+                          <td className="schedule-run-result">
+                            {hasDelivery ? (
+                              <UiButton
+                                className="text-button schedule-delivery-link"
+                                onClick={() =>
+                                  setSelectedRun({ taskId: t.id, runId: r.id })
+                                }
+                                aria-label={`查看${new Date(r.started).toLocaleString("zh-CN")}的交付结果`}
+                              >
+                                查看交付 <ArrowUpRight size={13} />
+                                {!!result?.files.length && (
+                                  <span className="schedule-file-count">
+                                    {result.files.length} 个文件
+                                  </span>
+                                )}
+                              </UiButton>
+                            ) : (
+                              <span className="schedule-muted">
+                                {status === "thinking" || status === "approval"
+                                  ? "待交付"
+                                  : status === "completed"
+                                    ? "无交付内容"
+                                    : "—"}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <div className="schedule-run-actions">
+                              <UiButton
+                                className="text-button"
+                                onClick={() =>
+                                  setSelectedRun({ taskId: t.id, runId: r.id })
+                                }
+                                aria-label={`查看${new Date(r.started).toLocaleString("zh-CN")}的执行详情`}
+                              >
+                                {status === "approval"
+                                  ? "处理审批"
+                                  : "查看详情"}
+                                <ArrowUpRight size={13} />
+                              </UiButton>
+                              {state.dispatchState === "unknown" && (
+                                <UiButton
+                                  className="text-button"
+                                  disabled={pending}
+                                  onClick={() =>
+                                    void perform(() =>
+                                      resolveUnacceptedScheduledRun(t.id, r.id),
+                                    )
+                                  }
+                                >
+                                  核对未启动
+                                </UiButton>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           )}
         </article>
       ))}
+      {notificationTask && (
+        <Modal title="通知方式" onClose={() => { if (!pending) setNotificationTask(null); }}>
+          <ScheduleNotificationPicker value={notificationIds} onChange={setNotificationIds} disabled={pending} />
+          {notificationError && <MessageFeedback>{notificationError}</MessageFeedback>}
+          <div className="form-actions">
+            <UiButton className="secondary" disabled={pending} onClick={() => setNotificationTask(null)}>取消</UiButton>
+            <UiButton className="primary" disabled={pending} onClick={async () => {
+              setPending(true);
+              setNotificationError("");
+              try {
+                await saveScheduledTask({ ...notificationTask, notificationChannelIds: notificationIds }, notificationTask);
+                setNotificationTask(null);
+              } catch (e) {
+                setNotificationError(errorText(e));
+              } finally {
+                setPending(false);
+              }
+            }}>{pending ? "正在保存…" : "保存"}</UiButton>
+          </div>
+        </Modal>
+      )}
+      {selectedTask && selectedRecord && (
+        <Suspense
+          fallback={
+            <Modal title="执行详情" onClose={() => setSelectedRun(null)}>
+              <p role="status">正在加载执行详情…</p>
+            </Modal>
+          }
+        >
+          <ScheduleRunDetails
+            key={selectedRecord.id}
+            task={selectedTask}
+            run={selectedRecord}
+            initialPath={selectedRun?.path}
+            onClose={() => setSelectedRun(null)}
+          />
+        </Suspense>
+      )}
       {deleting && (
         <Modal
           title="删除定时计划"
@@ -272,11 +494,9 @@ export function SchedulesPage() {
         >
           <p>
             删除「{deleting.name}
-            」的未来计划及卡片内运行索引。原会话与结果保留，可从会话列表查看。此操作不会停止运行中的任务。
+            」的未来计划及卡片内执行记录。已生成的本地文件会保留，此操作不会停止运行中的任务。
           </p>
-          {error && (
-            <MessageFeedback>{error}</MessageFeedback>
-          )}
+          {error && <MessageFeedback>{error}</MessageFeedback>}
           <div className="form-actions">
             <UiButton
               className="secondary"
@@ -325,15 +545,37 @@ function ScheduleForm({
   const [error, setError] = useState("");
   const patch = (data: Partial<ScheduledTask>) =>
     setValue((v) => ({ ...v, ...data }));
-  const agent=s.agents.find(a=>a.id===value.agentId);
-  const project=s.workspaces.find(w=>w.id===value.workspaceId);
-  const [commands,setCommands]=useState<AgentCommand[]>([]);
-  useEffect(()=>{
-    let alive=true; const base=builtinCommands(agent?.protocol);setCommands(base);
-    if(desktop && project) void call<AgentCommand[]>("agent_commands",{cwd:project.path,protocol:agent?.protocol||""}).then(items=>{if(alive)setCommands([...base,...items.filter(c=>!base.some(b=>b.name===c.name))]);}).catch(e=>{if(alive)setError(errorText(e));});
-    return ()=>{alive=false;};
-  },[agent?.id,project?.id]);
-  const resources=s.resources.filter(r=>(project&&r.path.startsWith(project.path+"/"))||(s.libraryRoot&&r.path.startsWith(s.libraryRoot+"/")));
+  const agent = s.agents.find((a) => a.id === value.agentId);
+  const project = s.workspaces.find((w) => w.id === value.workspaceId);
+  const [commands, setCommands] = useState<AgentCommand[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const base = builtinCommands(agent?.protocol);
+    setCommands(base);
+    if (desktop && project)
+      void call<AgentCommand[]>("agent_commands", {
+        cwd: project.path,
+        protocol: agent?.protocol || "",
+      })
+        .then((items) => {
+          if (alive)
+            setCommands([
+              ...base,
+              ...items.filter((c) => !base.some((b) => b.name === c.name)),
+            ]);
+        })
+        .catch((e) => {
+          if (alive) setError(errorText(e));
+        });
+    return () => {
+      alive = false;
+    };
+  }, [agent?.id, project?.id]);
+  const resources = s.resources.filter(
+    (r) =>
+      (project && r.path.startsWith(project.path + "/")) ||
+      (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")),
+  );
   return (
     <Modal
       title={task.name ? "编辑定时任务" : "新建定时任务"}
@@ -349,7 +591,7 @@ function ScheduleForm({
           setSaving(true);
           setError("");
           try {
-            await saveScheduledTask({...value, commands}, original);
+            await saveScheduledTask({ ...value, commands }, original);
             onClose();
           } catch (e) {
             if (!original)
@@ -374,8 +616,55 @@ function ScheduleForm({
         </label>
         <div className="schedule-prompt-field">
           <span>任务指令</span>
-          <div className="schedule-rich-editor"><RichEditor label="定时任务指令" submitOnEnter={false} value={value.prompt} onChange={(prompt,ids)=>patch({prompt,mentionIds:[...new Set([...(value.mentionIds||[]),...ids])]})} onSubmit={()=>{}} onFiles={()=>setError("定时任务请通过 @ 引用知识库或项目资源")} placeholder="输入任务，@ 引用知识库，/ 选择指令或 Skill…" resources={resources.map(r=>({id:"resource:"+r.id,name:r.name,kind:r.kind,description:r.kind==="knowledge"?"引用知识库":"引用 "+r.kind}))} commands={commands}/></div>
-          {!!value.mentionIds?.length && <div className="schedule-references">{value.mentionIds.filter(id=>id.startsWith("resource:")).map(id=><span className="context-chip" key={id}>{s.resources.find(r=>r.id===id.slice(9))?.name || "资源已移除"}<UiButton type="button" title="移除资源引用" onClick={()=>patch({mentionIds:value.mentionIds?.filter(x=>x!==id)})}>×</UiButton></span>)}</div>}
+          <div className="schedule-rich-editor">
+            <RichEditor
+              label="定时任务指令"
+              submitOnEnter={false}
+              value={value.prompt}
+              onChange={(prompt, ids) =>
+                patch({
+                  prompt,
+                  mentionIds: [
+                    ...new Set([...(value.mentionIds || []), ...ids]),
+                  ],
+                })
+              }
+              onSubmit={() => {}}
+              onFiles={() => setError("定时任务请通过 @ 引用知识库或项目资源")}
+              placeholder="输入任务，@ 引用知识库，/ 选择指令或 Skill…"
+              resources={resources.map((r) => ({
+                id: "resource:" + r.id,
+                name: r.name,
+                kind: r.kind,
+                description:
+                  r.kind === "knowledge" ? "引用知识库" : "引用 " + r.kind,
+              }))}
+              commands={commands}
+            />
+          </div>
+          {!!value.mentionIds?.length && (
+            <div className="schedule-references">
+              {value.mentionIds
+                .filter((id) => id.startsWith("resource:"))
+                .map((id) => (
+                  <span className="context-chip" key={id}>
+                    {s.resources.find((r) => r.id === id.slice(9))?.name ||
+                      "资源已移除"}
+                    <UiButton
+                      type="button"
+                      title="移除资源引用"
+                      onClick={() =>
+                        patch({
+                          mentionIds: value.mentionIds?.filter((x) => x !== id),
+                        })
+                      }
+                    >
+                      ×
+                    </UiButton>
+                  </span>
+                ))}
+            </div>
+          )}
         </div>
         <div className="form-row">
           <label>
@@ -388,15 +677,34 @@ function ScheduleForm({
                   s.detections.some((d) => d.id === a.id && d.installed),
                 )
                 .map((a) => ({ value: a.id, label: a.name }))}
-              onValueChange={(agentId) => patch({ agentId, profileId: "", nativeModel: undefined, reasoningEffort: undefined })}
+              onValueChange={(agentId) =>
+                patch({
+                  agentId,
+                  profileId: "",
+                  nativeModel: undefined,
+                  reasoningEffort: undefined,
+                })
+              }
             />
           </label>
         </div>
-        <ModelPicker agent={agent} variant="form" session={value} disabled={saving} patch={data=>patch({
-            ...("profileId" in data ? {profileId:data.profileId!} : {}),
-            ...("nativeModel" in data ? {nativeModel:data.nativeModel} : {}),
-            ...("reasoningEffort" in data ? {reasoningEffort:data.reasoningEffort} : {}),
-          })} />
+        <ModelPicker
+          agent={agent}
+          variant="form"
+          session={value}
+          disabled={saving}
+          patch={(data) =>
+            patch({
+              ...("profileId" in data ? { profileId: data.profileId! } : {}),
+              ...("nativeModel" in data
+                ? { nativeModel: data.nativeModel }
+                : {}),
+              ...("reasoningEffort" in data
+                ? { reasoningEffort: data.reasoningEffort }
+                : {}),
+            })
+          }
+        />
         <label>
           执行权限
           <Select
@@ -408,15 +716,6 @@ function ScheduleForm({
             }
           />
         </label>
-        <p className="schedule-runtime-note">
-          {value.permissionMode === "ask"
-            ? "请求批准：需要审批时会等待你在原会话处理，可能无法无人值守完成。"
-            : value.permissionMode === "full"
-              ? "完全访问：允许 Agent 按其完全访问模式执行，请确认任务指令与工作目录。"
-              : "自动审批：按 Agent 的自动审批策略执行，部分操作仍可能需要批准。"}
-          权限保存到计划，每次运行保留初始权限记录。具体审批与沙箱行为由所选
-          Agent 决定；暂停仅停止未来触发，当前任务请在原会话停止。
-        </p>
         <label>
           项目（可选）
           <Select
@@ -429,6 +728,13 @@ function ScheduleForm({
             onValueChange={(workspaceId) => patch({ workspaceId })}
           />
         </label>
+        <ScheduleNotificationPicker
+          value={value.notificationChannelIds || []}
+          disabled={saving}
+          onChange={(notificationChannelIds) =>
+            patch({ notificationChannelIds })
+          }
+        />
         <div className="form-row">
           <label>
             重复
@@ -473,15 +779,21 @@ function ScheduleForm({
                   })
                 }
               />
+            ) : value.frequency === "once" ? (
+              <DateTimePicker
+                label="执行时间"
+                value={value.time}
+                onChange={(time) => patch({ time })}
+              />
             ) : (
-              value.frequency === "once" ? <DateTimePicker label="执行时间" value={value.time} onChange={time=>patch({time})}/> : <TimePicker value={value.time} onChange={time=>patch({time})}/>
-
+              <TimePicker
+                value={value.time}
+                onChange={(time) => patch({ time })}
+              />
             )}
           </label>
         </div>
-        {error && (
-          <MessageFeedback>{error}</MessageFeedback>
-        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="form-actions">
           <UiButton
             type="button"

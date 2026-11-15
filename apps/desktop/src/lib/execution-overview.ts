@@ -40,6 +40,12 @@ export function executionOverview(session?: Pick<Session, "messages">) {
             !["completed", "success", "done"].includes(block.status || "")
           )
             continue;
+          // File-change records require a `changes` key. A literal key or a
+          // Unicode-escaped key must occur in valid JSON; reject the other
+          // records before allocating their potentially huge command output.
+          // Escaped/unknown formats still take the complete JSON parser path.
+          if (!block.text.includes('"changes"') && !block.text.includes("\\u"))
+            continue;
           try {
             const data = JSON.parse(block.text);
             if (data.type !== "fileChange" || !Array.isArray(data.changes))

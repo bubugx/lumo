@@ -1,3 +1,4 @@
+import { startupPhase } from "./startup";
 import { teamTargets } from "./team-targets";
 import {asksForTeamwork} from './team-governance';
 import { migrateRoleCatalog } from "./role-catalog";
@@ -211,6 +212,8 @@ export const useHub = create<Hub>((set, get) => ({
         })),
       };
     set(data);
+    // Workbench navigation is transient; it must not serialize a large history.
+    if (!Object.keys(data).some(key => Object.prototype.hasOwnProperty.call(initial, key))) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(
       () =>
@@ -248,8 +251,13 @@ export const useHub = create<Hub>((set, get) => ({
     }
   },
   async init() {
+    const initStarted = performance.now();
+    let hydrateStarted = initStarted;
     try {
+      const loadStarted = performance.now();
       let saved = await call<Snapshot | null>("load_state");
+      startupPhase("load_state", loadStarted);
+      hydrateStarted = performance.now();
       if (saved?.version === 1) saved = migrateRoleCatalog(saved);
       // Versions before durable projection had no cursor. Keep their existing
       // transcript and usage intact instead of replaying already-applied deltas.
@@ -311,6 +319,8 @@ export const useHub = create<Hub>((set, get) => ({
     } catch (e) {
       get().notify(errorText(e));
     }
+    startupPhase("hydrate", hydrateStarted);
+    const recoveryStarted = performance.now();
     if (desktop) {
       stopHostStream?.();
       const stream = createHostStream({
@@ -464,7 +474,9 @@ export const useHub = create<Hub>((set, get) => ({
           });
       });
     }
+    startupPhase("host_recovery", recoveryStarted);
     set({ ready: true });
+    startupPhase("store_ready", initStarted);
     void get().detect();
     void get().scan();
     if (get().petEnabled && desktop)
@@ -601,7 +613,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const question=session.teamRun?.governance?.interaction;
-    if(question?.kind==='question' && !options.retryMessageId && !attachments.length) {
+    if(question?.kind==='question' && !options.retryMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
       await get().respondTeam(session.id,question.id,text,true);
       return;
     }
@@ -666,10 +678,15 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const mentionIds = [...new Set(options.mentionIds || [])];
+    if (mentionIds.some(id => id.startsWith("design:") && !session!.pluginContexts?.some(r => r.id === id.slice(7) && !!r.scope.projectId && s.plugins.some(p => p.id === r.pluginId && p.enabled)))) {
+      s.notify("设计节点引用已失效或插件已停用，请重新选择");
+      return;
+    }
     if (
       mentionIds.some(
         (id) =>
           !id.startsWith("directory:") &&
+          !id.startsWith("design:") &&
           !(id.startsWith("requirement:") && s.plugins.some(p=>p.id==="lumo.requirements"&&p.enabled)) &&
           !(
             id.startsWith("resource:") &&

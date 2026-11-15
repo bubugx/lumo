@@ -1,3 +1,4 @@
+import { useDesignFocus } from "../design-focus";
 import type { Hub } from "../hub-types";
 import type { Resource } from "../types";
 import { preparePluginDraft } from "../plugin-composer";
@@ -45,6 +46,7 @@ export class PluginDispatcher {
     method: string,
     args: Record<string, any> = {},
   ): Promise<unknown> {
+    const requestStartedAt = performance.now();
     this.assertActive();
     if (typeof method !== "string" || !method || method.length > 100)
       throw Error("插件方法无效");
@@ -56,7 +58,32 @@ export class PluginDispatcher {
       throw new Error("插件已停用");
     // Pure renderer projections need no disk I/O. Native APIs still wait
     // for their authorization snapshot, shared by concurrent startup reads.
-    if (method !== "context.read" && method !== "collaboration.snapshot") {
+    // These reads use persisted native authorization plus the live checks below.
+    // They must not wait for a full transcript save or its streaming drain loop.
+    const persistedRead = [
+      "design.list",
+      "design.get",
+      "storage.get",
+      "artifact.read",
+      "artifact.reveal",
+      "storage.list",
+      "storage.stats",
+      "requirements.list",
+      "requirements.get",
+      "requirements.bound",
+      "requirements.targets",
+      "requirements.groups",
+      "knowledge.list",
+      "knowledge.search",
+    ].includes(method);
+    if (
+      method !== "designReference.read" &&
+      method !== "context.read" &&
+      method !== "collaboration.snapshot" &&
+      method !== "composer.write" &&
+      method !== "agent.attachContext" &&
+      !persistedRead
+    ) {
       await this.dependencies.syncState(state);
       this.assertActive();
       state = this.dependencies.getState();
@@ -90,20 +117,44 @@ export class PluginDispatcher {
     } else if (method === "artifact.read" || method === "artifact.reveal") {
       if (this.runtimeOnly) throw Error("交付文件仅供用户打开的交互面板读取");
       const request = usePluginArtifact.getState();
-      if (request.pluginId !== this.pluginId || request.sessionId !== state.activeSession) return null;
-      if (this.pluginId !== "lumo.figma" || !permissions.includes("design.read") || !isDesignArtifact(request.path))
+      if (
+        request.pluginId !== this.pluginId ||
+        request.sessionId !== state.activeSession
+      )
+        return null;
+      if (
+        this.pluginId !== "lumo.figma" ||
+        !permissions.includes("design.read") ||
+        !isDesignArtifact(request.path)
+      )
         throw Error("此插件没有当前交付文件的读取授权");
-      const session = state.sessions.find(s => s.id === request.sessionId);
-      const cwd = state.workspaces.find(w => w.id === session?.workspaceId)?.path || session?.directory;
+      const session = state.sessions.find((s) => s.id === request.sessionId);
+      const cwd =
+        state.workspaces.find((w) => w.id === session?.workspaceId)?.path ||
+        session?.directory;
       if (!cwd) throw Error("交付文件所属会话目录不可用");
       if (method === "artifact.reveal") {
-        await this.dependencies.call("reveal_workspace_file", {cwd, path: request.path});
+        await this.dependencies.call("reveal_workspace_file", {
+          cwd,
+          path: request.path,
+        });
         return null;
       }
-      const file = await this.dependencies.call<{data:string}>("read_workspace_asset", {cwd, path:request.path});
+      const file = await this.dependencies.call<{ data: string }>(
+        "read_workspace_asset",
+        { cwd, path: request.path },
+      );
       this.assertActive();
-      if (usePluginArtifact.getState().revision !== request.revision || this.dependencies.getState().activeSession !== request.sessionId) return null;
-      result = {...request, name:request.path.split(/[\\/]/).pop(), data:file.data};
+      if (
+        usePluginArtifact.getState().revision !== request.revision ||
+        this.dependencies.getState().activeSession !== request.sessionId
+      )
+        return null;
+      result = {
+        ...request,
+        name: request.path.split(/[\\/]/).pop(),
+        data: file.data,
+      };
     } else if (method === "workspace.read") {
       if (!permissions.includes("workspace.read"))
         throw new Error("插件缺少 workspace.read 权限");
@@ -124,6 +175,25 @@ export class PluginDispatcher {
         state.sessions.find((s) => s.id === state.activeSession),
         state.roles,
       );
+    } else if (method === "designReference.read") {
+      if (!permissions.includes("design.read"))
+        throw Error("插件缺少 design.read 权限");
+      const focus = useDesignFocus.getState();
+      const grant = state.sessions
+        .find((s) => s.id === state.activeSession)
+        ?.pluginContexts?.some(
+          (r) =>
+            r.pluginId === this.pluginId &&
+            r.scope.projectId === focus.projectId &&
+            r.scope.nodeId === focus.nodeId,
+        );
+      result =
+        !this.runtimeOnly &&
+        grant &&
+        focus.pluginId === this.pluginId &&
+        focus.sessionId === state.activeSession
+          ? focus
+          : null;
     } else if (method === "context.read") {
       if (!permissions.includes("session.read"))
         throw Error("插件缺少 session.read 权限");
@@ -244,6 +314,8 @@ export class PluginDispatcher {
           !/^[a-zA-Z0-9:;_-]{1,256}$/.test(nodeId))
       )
         throw Error("设计引用范围无效");
+      if (args.compose === true && !permissions.includes("composer.write"))
+        throw Error("插件缺少 composer.write 权限");
       const sessionId = state.activeSession;
       if (!sessionId) throw Error("请先创建或选择目标会话");
       const label = String(args.label || "设计引用").slice(0, 120);
@@ -304,7 +376,53 @@ export class PluginDispatcher {
             : s,
         ),
       });
-      await this.dependencies.getState().save();
+      // The renderer can show the reference immediately; native tool access
+      // still waits for the grant to be persisted before the chip is sendable.
+      const composing = args.compose === true && localDesign && !generic;
+      if (composing && !permissions.includes("composer.write"))
+        throw Error("插件缺少 composer.write 权限");
+      const start = performance.now();
+      if (composing) {
+        if (this.dependencies.getState().page !== "workbench")
+          this.dependencies.getState().update({ page: "workbench" });
+        this.dependencies.emit("lumo:compose", {
+          text: "",
+          mode: "append",
+          sessionId,
+          attachments: [],
+          mentionIds: [`design:${reference.id}`],
+          pendingReferenceId: reference.id,
+          referenceStartedAt: requestStartedAt,
+        });
+      }
+      try {
+        if (composing) {
+          // Let React commit the pending chip before serializing a long transcript.
+          await new Promise<void>(resolve => {
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(()=>setTimeout(resolve,0));
+            else setTimeout(resolve,0);
+          });
+        }
+        await this.dependencies.syncState(this.dependencies.getState());
+        if (composing)
+          this.dependencies.emit("lumo:design-reference-ready", {
+            sessionId,
+            id: reference.id,
+          });
+      } catch (error) {
+        if (composing)
+          this.dependencies.emit("lumo:design-reference-ready", {
+            sessionId,
+            id: reference.id,
+            error: String(error),
+          });
+        throw error;
+      } finally {
+        performance.measure("lumo.design-reference.persist", {
+          start,
+          detail: { pluginId: this.pluginId, sessionId },
+        });
+      }
       result = reference;
     } else if (method.startsWith("design.")) {
       const action = method.slice(7);

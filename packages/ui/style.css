@@ -60,3 +60,6 @@ input.lumo-slider:disabled{opacity:.45;cursor:default}
 /* Form controls keep their resting border and surface for pointer and keyboard focus.
    Composite selectors are buttons; exclude their browser/button focus ring too. */
 :is(input,textarea,select,[contenteditable=true],[role=combobox],[role=checkbox],[role=radio],[role=switch],[role=slider],.lumo-select-trigger,.lumo-field-trigger):is(:focus,:focus-visible){outline:none !important;box-shadow:none !important}
+
+.lumo-select-option-copy{display:flex;flex-direction:column;min-width:0;gap:3px}
+.lumo-select-option-description{font-size:12px;line-height:1.5;color:var(--text-secondary,#70757c);white-space:normal;max-width:420px}

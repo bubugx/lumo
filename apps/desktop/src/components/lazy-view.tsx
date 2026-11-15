@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentProps, type ComponentType } from "react";
+import { lazy, Suspense, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 
 const loading = (
@@ -10,11 +10,12 @@ const loading = (
 /** Define at module scope so lazy views retain their identity and local state. */
 export function lazyView<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
+  fallback: ReactNode = loading,
 ) {
   const View = lazy(load);
   return function LazyView(props: ComponentProps<T>) {
     return (
-      <Suspense fallback={loading}>
+      <Suspense fallback={fallback}>
         <View {...props} />
       </Suspense>
     );

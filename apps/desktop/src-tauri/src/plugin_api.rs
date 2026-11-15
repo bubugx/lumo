@@ -5,9 +5,7 @@ use tauri::{AppHandle, State};
 #[derive(Default)]
 pub struct Grants(pub Mutex<HashMap<String, Vec<PathBuf>>>);
 pub(crate) fn authorize(state: &Hub, id: &str, permission: &str) -> Result<Value, String> {
-    let data: Value =
-        serde_json::from_str(&std::fs::read_to_string(&state.file).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let data = crate::plugin_authorization::read(&state.file)?;
     let plugin = data["plugins"]
         .as_array()
         .and_then(|ps| ps.iter().find(|p| p["id"] == id && p["enabled"] == true))
@@ -36,7 +34,6 @@ pub async fn plugin_storage(
     value: Option<Value>,
     write: bool,
 ) -> Result<Value, String> {
-    let _lock = state.save_lock.lock().await;
     authorize(&state, &plugin_id, "storage")?;
     if plugin_id == "."
         || plugin_id == ".."

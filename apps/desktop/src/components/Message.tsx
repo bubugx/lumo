@@ -1,7 +1,12 @@
-import {MessageArtifacts} from "./MessageArtifacts";
-import {RequirementDelivery} from "./RequirementDelivery";
+import { DesignReferences } from "./DesignReferences";
+import { MessageArtifacts } from "./MessageArtifacts";
+import { RequirementDelivery } from "./RequirementDelivery";
 import { Button as UiButton } from "@lumo/ui";
-import { failedUserMessage, sessionBusy, messageChangesReady } from "../lib/sessions";
+import {
+  failedUserMessage,
+  sessionBusy,
+  messageChangesReady,
+} from "../lib/sessions";
 import { Pencil, RotateCcw } from "lucide-react";
 import { artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
@@ -19,32 +24,73 @@ import { ExecutionTrace } from "./ExecutionTrace";
 import { visibleTeamText } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
-import {memo,useState} from "react";
+import { memo, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
-const MessageText = memo(function MessageText({text,assistant}:{text:string;assistant:boolean}) {
-  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={artifactUrlTransform} components={{ a: ArtifactLink }}>{(assistant?messageText(text):text).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}</ReactMarkdown></div>;
+const MessageText = memo(function MessageText({
+  text,
+  assistant,
+}: {
+  text: string;
+  assistant: boolean;
+}) {
+  return (
+    <div className="markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={artifactUrlTransform}
+        components={{ a: ArtifactLink }}
+      >
+        {(assistant ? messageText(text) : text).replace(
+          /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
+          "",
+        )}
+      </ReactMarkdown>
+    </div>
+  );
 });
-export const MessageView = memo(function MessageView({ message, sessionId }: { message: Message;sessionId?:string }) {
-  const m = message.teamRunId
-    ? {
-        ...message,
-        blocks: message.blocks
-          .map((b) =>
-            b.type === "text" ? { ...b, text: visibleTeamText(b.text) } : b,
-          )
-          .filter((b) => b.type !== "text" || b.text),
-      }
-    : message;
-  const [allChanges,setAllChanges]=useState(false);
-  const getSession=(state:ReturnType<typeof useHub.getState>)=>sessionId?state.sessions.find(t=>t.id===sessionId):state.sessions.find(t=>t.messages.some(item=>item.id===m.id));
-  const changesReady=useHub(state=>messageChangesReady(m,getSession(state)));
-  const ownerId=useHub(state=>getSession(state)?.id);
-  const failed=useHub(state=>{const t=getSession(state);return !!t&&m.role==='user'&&failedUserMessage(t,m.id);});
-  const disabled=useHub(state=>{const t=getSession(state);return !t||!!t.archivedAt||sessionBusy(t);});
-  const agent=useHub(state=>state.agents.find(a=>a.id===m.agentId));
-  const role=useHub(state=>state.roles.find(r=>r.id===m.roleId));
-  const s=useHub.getState();
-  const session=getSession(s);
+export const MessageView = memo(function MessageView({
+  message,
+  sessionId,
+}: {
+  message: Message;
+  sessionId?: string;
+}) {
+  const m = useMemo(
+    () =>
+      message.teamRunId
+        ? {
+            ...message,
+            blocks: message.blocks
+              .map((b) =>
+                b.type === "text" ? { ...b, text: visibleTeamText(b.text) } : b,
+              )
+              .filter((b) => b.type !== "text" || b.text),
+          }
+        : message,
+    [message],
+  );
+  const [allChanges, setAllChanges] = useState(false);
+  const getSession = (state: ReturnType<typeof useHub.getState>) =>
+    sessionId
+      ? state.sessions.find((t) => t.id === sessionId)
+      : state.sessions.find((t) => t.messages.some((item) => item.id === m.id));
+  const { changesReady, ownerId, failed, disabled, agent, role } = useHub(
+    useShallow((state) => {
+      const session = getSession(state);
+      return {
+        changesReady: messageChangesReady(m, session),
+        ownerId: session?.id,
+        failed:
+          !!session && m.role === "user" && failedUserMessage(session, m.id),
+        disabled: !session || !!session.archivedAt || sessionBusy(session),
+        agent: state.agents.find((a) => a.id === m.agentId),
+        role: state.roles.find((r) => r.id === m.roleId),
+      };
+    }),
+  );
+  const s = useHub.getState();
+  const session = getSession(s);
   const copy = () =>
     void navigator.clipboard
       .writeText(
@@ -59,7 +105,8 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
   // process blocks are grouped; a response is never moved into a collapsed trace.
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
   for (const block of m.blocks) {
-    if (m.role === "user" && block.type === "text" && !block.text.trim()) continue;
+    if (m.role === "user" && block.type === "text" && !block.text.trim())
+      continue;
     const text = block.type === "text";
     const last = timeline.at(-1);
     if (!text && last && !last.text) last.blocks.push(block);
@@ -101,6 +148,11 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
           )}
           {m.status === "cancelled" && <span className="muted">已停止</span>}
         </div>
+        {m.role === "user" &&
+          ownerId &&
+          m.mentionIds?.some((id) => id.startsWith("design:")) && (
+            <DesignReferences sessionId={ownerId} mentions={m.mentionIds} />
+          )}
         {!!m.attachments?.length && (
           <div className="message-attachments">
             {m.attachments.map((a) => (
@@ -124,18 +176,22 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
             ))}
           </div>
         )}
-        {timeline.map((entry,index) =>
+        {timeline.map((entry, index) =>
           entry.text ? (
             entry.blocks.map((b) => (
-              <MessageText key={b.id} text={b.text} assistant={m.role==='assistant'} />
+              <MessageText
+                key={b.id}
+                text={b.text}
+                assistant={m.role === "assistant"}
+              />
             ))
           ) : (
             <ExecutionTrace
               key={entry.blocks[0].id}
               blocks={entry.blocks}
               message={m}
-              active={index===timeline.length-1}
-              sessionId={ownerId||""}
+              active={index === timeline.length - 1}
+              sessionId={ownerId || ""}
             />
           ),
         )}
@@ -146,16 +202,37 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
               <p>上下文已压缩。可以继续当前会话。</p>
             </div>
           )}
-        {m.status === "thinking" && !m.blocks.length && m.teamTaskTitle && <p className="team-live-status">{m.name} 正在{m.teamTaskTitle}，等待 Agent 返回内容；执行输出会实时显示在这里。</p>}
+        {m.status === "thinking" && !m.blocks.length && m.teamTaskTitle && (
+          <p className="team-live-status">
+            {m.name} 正在{m.teamTaskTitle}，等待 Agent
+            返回内容；执行输出会实时显示在这里。
+          </p>
+        )}
         {m.status === "thinking" && !m.blocks.length && (
-          <div className="thinking-dots" role="status" aria-label={m.teamTaskTitle ? `正在${m.teamTaskTitle}` : '正在等待 Agent 输出'}>
+          <div
+            className="thinking-dots"
+            role="status"
+            aria-label={
+              m.teamTaskTitle ? `正在${m.teamTaskTitle}` : "正在等待 Agent 输出"
+            }
+          >
             <i />
             <i />
             <i />
           </div>
         )}
-        {m.role === "assistant" && <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />}
-        {m.role === "assistant" && <RequirementDelivery message={m} sessionId={ownerId || sessionId || ""} />}
+        {m.role === "assistant" && (
+          <MessageArtifacts
+            message={m}
+            sessionId={ownerId || sessionId || ""}
+          />
+        )}
+        {m.role === "assistant" && (
+          <RequirementDelivery
+            message={m}
+            sessionId={ownerId || sessionId || ""}
+          />
+        )}
         {changesReady && !!m.fileChanges?.length && (
           <section className="message-changes" aria-label="本次文件变更">
             <header>
@@ -166,18 +243,29 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
                 查看变更
               </UiButton>
             </header>
-            {(allChanges?m.fileChanges:m.fileChanges.slice(0,10)).map((f) => (
+            {(allChanges ? m.fileChanges : m.fileChanges.slice(0, 10)).map(
+              (f) => (
+                <UiButton
+                  key={f.path}
+                  title={f.path}
+                  onClick={() => openArtifact(f.path, true)}
+                >
+                  <span>{f.path}</span>
+                  {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
+                  {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
+                </UiButton>
+              ),
+            )}
+            {m.fileChanges.length > 10 && (
               <UiButton
-                key={f.path}
-                title={f.path}
-                onClick={() => openArtifact(f.path, true)}
+                className="changes-expand"
+                onClick={() => setAllChanges((v) => !v)}
               >
-                <span>{f.path}</span>
-                {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
-                {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
+                {allChanges
+                  ? "收起变更"
+                  : `展开其余 ${m.fileChanges.length - 10} 个文件`}
               </UiButton>
-            ))}
-            {m.fileChanges.length>10&&<UiButton className="changes-expand" onClick={()=>setAllChanges(v=>!v)}>{allChanges?'收起变更':`展开其余 ${m.fileChanges.length-10} 个文件`}</UiButton>}
+            )}
           </section>
         )}
         {m.approval && <ApprovalCard key={m.approval.id} message={m} />}
@@ -238,28 +326,33 @@ export const MessageView = memo(function MessageView({ message, sessionId }: { m
             )}
           </div>
         )}
-        {m.role === "assistant" && ["completed", "error", "cancelled"].includes(m.status || "") && <div className="assistant-message-actions" aria-label="回复操作">
-        {m.runId && ownerId && <TaskCheckpoints sessionId={ownerId} runId={m.runId} />}
-        {m.role === "assistant" && m.status === "completed" && (
-          <UiButton
-            className="copy-response"
-            onClick={() =>
-              void navigator.clipboard
-                .writeText(
-                  m.blocks
-                    .filter((b) => b.type === "text")
-                    .map((b) => b.text)
-                    .join("\n"),
-                )
-                .then(() => s.notify("回复已复制"))
-                .catch((e) => s.notify(errorText(e)))
-            }
-          >
-            <Copy size={11} />
-            复制回复
-          </UiButton>
-        )}
-        </div>}
+        {m.role === "assistant" &&
+          ["completed", "error", "cancelled"].includes(m.status || "") && (
+            <div className="assistant-message-actions" aria-label="回复操作">
+              {m.runId && ownerId && (
+                <TaskCheckpoints sessionId={ownerId} runId={m.runId} />
+              )}
+              {m.role === "assistant" && m.status === "completed" && (
+                <UiButton
+                  className="copy-response"
+                  onClick={() =>
+                    void navigator.clipboard
+                      .writeText(
+                        m.blocks
+                          .filter((b) => b.type === "text")
+                          .map((b) => b.text)
+                          .join("\n"),
+                      )
+                      .then(() => s.notify("回复已复制"))
+                      .catch((e) => s.notify(errorText(e)))
+                  }
+                >
+                  <Copy size={11} />
+                  复制回复
+                </UiButton>
+              )}
+            </div>
+          )}
       </div>
     </article>
   );

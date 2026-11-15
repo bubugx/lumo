@@ -9,6 +9,7 @@ import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
 import { useState, useEffect, lazy, Suspense } from "react";
 const MemorySettings = lazy(() => import("./MemorySettings").then(m => ({ default: m.MemorySettings })));
+const NotificationSettings = lazy(() => import("./NotificationSettings").then(m => ({ default: m.NotificationSettings })));
 import { open } from "@tauri-apps/plugin-dialog";
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
@@ -17,6 +18,7 @@ import {
   EyeOff,
   Archive,
   BookOpen,
+  Bell,
   BrainCircuit,
   Download,
   FileText,
@@ -70,6 +72,7 @@ export function Badge({
 const AgentMark = SharedAgentMark;
 
 type Tab =
+  | "notifications"
   | "memory"
   | "archive"
   | "remote"
@@ -94,6 +97,7 @@ const tabGroups: {
     label: "应用",
     tabs: [
       { id: "general", label: "通用", icon: Settings2 },
+      { id: "notifications", label: "消息通知", icon: Bell },
       { id: "updates", label: "应用更新", icon: RefreshCw },
       { id: "archive", label: "归档会话", icon: Archive },
       { id: "remote", label: "设备与协作", icon: Link2 },
@@ -178,6 +182,8 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           <DevicesSettings />
         ) : tab === "general" ? (
           <General />
+        ) : tab === "notifications" ? (
+          <Suspense fallback={<p role="status">正在加载通知设置…</p>}><NotificationSettings /></Suspense>
         ) : tab === "agents" ? (
           <Agents />
         ) : tab === "models" ? (

@@ -4,7 +4,13 @@ use super::*;
 use crate::host_store::HostStore;
 
 pub(crate) fn rebase(store: &HostStore, snapshot: &Value) -> Result<Value, String> {
-    crate::host_snapshot::valid_workspace(snapshot)?;
+    rebase_owned(store, snapshot.clone()).map(|(projected, _)| projected)
+}
+
+/// Startup owns its parsed snapshot. Reuse it rather than copying every message
+/// and plugin asset merely to discover that no revisions need replaying.
+pub(crate) fn rebase_owned(store: &HostStore, snapshot: Value) -> Result<(Value, bool), String> {
+    crate::host_snapshot::valid_workspace(&snapshot)?;
     let mut db = store.connection()?;
     let tx = db.transaction().map_err(failure)?;
     let current: u64 = tx
@@ -14,11 +20,12 @@ pub(crate) fn rebase(store: &HostStore, snapshot: &Value) -> Result<Value, Strin
             |r| r.get::<_, i64>(0).map(|v| v as u64),
         )
         .map_err(failure)?;
-    let mut revision = session_revision(snapshot)?;
+    let mut revision = session_revision(&snapshot)?;
     if revision > current {
         return Err("会话结构版本超过宿主位置，原数据未被覆盖".into());
     }
-    let mut projected = snapshot.clone();
+    let changed = revision < current;
+    let mut projected = snapshot;
     if revision < current {
         let mut query = tx.prepare("SELECT revision,command_id,mutation FROM host_session_creations WHERE revision>?1 ORDER BY revision").map_err(failure)?;
         let rows = query
@@ -50,7 +57,7 @@ pub(crate) fn rebase(store: &HostStore, snapshot: &Value) -> Result<Value, Strin
     // Includes retention/checkpoint horizon validation, without changing the
     // original cursor. Unread Agent events remain in the replay suffix.
     host_store::validate_projection_on(&tx, &projected)?;
-    Ok(projected)
+    Ok((projected, changed))
 }
 
 #[cfg(test)]

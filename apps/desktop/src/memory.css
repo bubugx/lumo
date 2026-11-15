@@ -171,18 +171,6 @@
   font-size: 10px;
   fill: var(--muted);
 }
-.memory-legend {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  justify-content: center;
-  gap: 16px;
-  padding: 12px;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--muted);
-}
 .memory-detail {
   padding: 18px;
   display: flex;
@@ -213,14 +201,12 @@
   max-height: 220px;
   overflow: auto;
 }
-.memory-detail-tags,
-.memory-tool-tags {
+.memory-detail-tags {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
-.memory-detail-tags span,
-.memory-tool-tags span {
+.memory-detail-tags span {
   font-size: 11px;
   background: var(--hover);
   padding: 4px 7px;
@@ -317,8 +303,7 @@
 }
 .memory-config p,
 .memory-config small,
-.memory-mode,
-.memory-footnote {
+.memory-mode {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.7;
@@ -417,15 +402,6 @@
 }
 .memory-status.candidate {
   color: var(--accent);
-}
-.memory-footnote {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-}
-.memory-footnote svg {
-  flex-shrink: 0;
-  margin-top: 3px;
 }
 @media (max-width: 1200px) {
   .memory-workspace.with-detail {

@@ -1,4 +1,6 @@
-import { projectGroups } from "@lumo/protocol/project-groups";
+import { visibleAssistantText } from "@lumo/protocol/message-text";
+import { LinearGradient } from "expo-linear-gradient";
+import {SessionList, SessionFilters, filterSessions, type SessionFilter} from "./SessionList";
 import { Glass, Action, Pressable } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
@@ -11,7 +13,7 @@ import { useUsageMetrics } from "./usage";
 import * as Clipboard from "expo-clipboard";
 import { useAndroidUpdate } from "./client-updates";
 import { useMobileNavigation } from "./navigation";
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -27,6 +29,7 @@ import {
   KeyboardAvoidingView,
   AppState,
   useWindowDimensions,
+  PanResponder,
 } from "react-native";
 import {
   SafeAreaProvider,
@@ -59,6 +62,7 @@ function Mobile() {
   const inset = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const appWidth = Math.min(width, 720);
+  const drawerWidth = Math.min(appWidth * 0.86, 380);
   const wide = appWidth >= 600;
   const pagePadding = wide ? 20 : Math.max(12, inset.left, inset.right);
   const moreAnchor = useRef<View>(null);
@@ -126,7 +130,7 @@ function Mobile() {
 
   const [state, setState] = useState(connection.state);
   const { tab, setTab, sessionId, setSessionId, back } = useMobileNavigation();
-  const utilityPage = tab === "device" || tab === "settings";
+  const utilityPage = tab === "device" || tab === "settings" || tab === "search";
   const openPage = (page: "device" | "settings") => {
     setPicker(null);
     setTab(page);
@@ -186,6 +190,7 @@ function Mobile() {
     previousDevice.current = state.activeDeviceId;
   }, [state.activeDeviceId]);
   const [search, setSearch] = useState("");
+  const [searchFilter, setSearchFilter] = useState<SessionFilter>("all");
   const [directory, setDirectory] = useState<{
     path: string;
     parent: string | null;
@@ -286,20 +291,6 @@ function Mobile() {
   }, []);
   const [historyBusy, setHistoryBusy] = useState(false);
   const current = state.snapshot.sessions.find((s) => s.id === sessionId);
-  const groupSessions = (sessions: MobileSession[]) => {
-    const { groups, unassigned } = projectGroups(
-      state.snapshot.workspaces,
-      sessions,
-      (s) => !!s.busy || ["thinking", "approval"].includes(s.status),
-      (s) => s.messages.at(-1)?.time || s.created,
-    );
-    return [
-      ...groups.filter((g) => g.sessions.length),
-      ...(unassigned.length
-        ? [{ workspace: { id: "", name: "未关联项目" }, sessions: unassigned }]
-        : []),
-    ];
-  };
   const historyInFlight = useRef<string | null>(null);
   const loadHistory = (preservePosition = true) => {
     const latest = connection.state.snapshot.sessions.find(
@@ -490,11 +481,30 @@ function Mobile() {
         setUploading("");
       }
     });
+  const newConversation = () => {
+    clearFiles();
+    setSessionId("");
+    setTab("new");
+    setDraft("");
+    setSourceMessageId("");
+    setPicker(null);
+  };
+  const drawerGesture = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) => picker === "sessions" && gesture.dx < -12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
+    onPanResponderMove: (_, gesture) => drawerProgress.setValue(Math.max(0, Math.min(1, 1 + gesture.dx / drawerWidth))),
+    onPanResponderRelease: (_, gesture) => {
+      if (gesture.dx < -drawerWidth * 0.2 || gesture.vx < -0.5) setPicker(null);
+      else Animated.timing(drawerProgress, {toValue:1, duration:reduceMotion ? 0 : 160, useNativeDriver:true}).start();
+    },
+    onPanResponderTerminate: () => Animated.timing(drawerProgress, {toValue:1, duration:reduceMotion ? 0 : 160, useNativeDriver:true}).start(),
+  }), [picker, drawerWidth, reduceMotion]);
+  const openSearch = () => {setPickerState(null);setTab("search");};
   const open = (session: MobileSession) => {
     if (busy) return;
     clearFiles();
     followMessages.current = true;
     setSessionId(session.id);
+    setTab("new");
     setDraft("");
     void connection
       .request("snapshot", { sessionId: session.id })
@@ -527,12 +537,12 @@ function Mobile() {
       setDraft("");
       setTab("new");
     });
-  const copyMessage = (sessionId: string, messageId: string) => {
+  const copyMessage = (sessionId: string, messageId: string, assistant: boolean) => {
     // Safari requires clipboard.write during the gesture, before network awaits.
     const original = connection.request<{ text: string }>("get_message", {
       sessionId,
       messageId,
-    });
+    }).then(({text}) => ({text: assistant ? visibleAssistantText(text) : text}));
     if (
       Platform.OS === "web" &&
       typeof ClipboardItem !== "undefined" &&
@@ -655,6 +665,14 @@ function Mobile() {
       </Text>
     </View>
   );
+  const searchContent = <View style={{flex:1, minHeight:0}}>
+    <View style={styles.searchHeader}>
+      <View style={styles.searchField}><Ionicons name="search-outline" size={18} color={colors.muted}/><TextInput autoFocus accessibilityLabel="搜索会话" placeholder="搜索会话或项目名称" placeholderTextColor={colors.muted} value={search} onChangeText={setSearch} returnKeyType="search" style={styles.searchInput}/>{!!search && <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" style={styles.iconButton} onPress={() => setSearch("")}><Ionicons name="close-circle" size={18} color={colors.muted}/></Pressable>}</View>
+      <Pressable accessibilityRole="button" accessibilityLabel="取消搜索" style={styles.searchCancel} onPress={() => {back();setPicker("sessions");}}><Text style={{color:colors.text,fontSize:14}}>取消</Text></Pressable>
+    </View>
+    <View style={{alignSelf:"flex-start",paddingVertical:6}}><SessionFilters value={searchFilter} onChange={setSearchFilter}/></View>
+    <ScrollView style={{flex:1}} keyboardShouldPersistTaps="handled"><SessionList sessions={filterSessions(state.snapshot.sessions,searchFilter,search,state.snapshot.workspaces,true)} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={open} empty={search ? "没有找到匹配的会话" : "暂无符合条件的会话"}/></ScrollView>
+  </View>;
   return (
     <View
       style={[
@@ -673,7 +691,9 @@ function Mobile() {
           },
         ]}
       >
-        <View style={styles.header}>
+        {tab !== "search" && <View style={styles.header}>
+          <View style={styles.headerGlassShadow}>
+          <Glass floating style={styles.headerActions}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={utilityPage ? "返回" : "切换会话"}
@@ -687,6 +707,9 @@ function Mobile() {
               color={colors.text}
             />
           </Pressable>
+          {!utilityPage && <Pressable accessibilityRole="button" accessibilityLabel="新建会话" style={styles.iconButton} onPress={newConversation}><Ionicons name="create-outline" size={22} color={colors.text}/></Pressable>}
+          </Glass>
+          </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={styles.chatTitle}>
               {tab === "device"
@@ -695,22 +718,11 @@ function Mobile() {
                   ? "设置"
                   : current?.name || "Lumo"}
             </Text>
-            {!utilityPage && (
-              <Text numberOfLines={1} style={styles.chatSubtitle}>
-                {connected
-                  ? current
-                    ? state.snapshot.workspaces.find(
-                        (w) => w.id === current.workspaceId,
-                      )?.name || "自由对话"
-                    : "你的 AI 工作伙伴"
-                  : state.status === "connecting"
-                    ? "正在连接电脑…"
-                    : "未连接电脑"}
-              </Text>
-            )}
+
           </View>
           {!utilityPage && (
-            <View ref={moreAnchor} collapsable={false}>
+            <View ref={moreAnchor} collapsable={false} style={styles.headerGlassShadow}>
+              <Glass floating style={styles.headerMore}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="更多"
@@ -727,10 +739,11 @@ function Mobile() {
                   color={colors.text}
                 />
               </Pressable>
+              </Glass>
             </View>
           )}
-        </View>
-        {utilityPage ? (
+        </View>}
+        {tab === "search" ? searchContent : utilityPage ? (
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.utilityContent}
@@ -743,6 +756,7 @@ function Mobile() {
             behavior={Platform.OS === "ios" ? "padding" : undefined}
             style={styles.conversation}
           >
+            <View style={styles.messageViewport}>
             <ScrollView
               ref={messageScroll}
               style={{ flex: 1 }}
@@ -900,7 +914,7 @@ function Mobile() {
                             accessibilityRole="button"
                             accessibilityLabel="复制消息"
                             hitSlop={8}
-                            onPress={() => copyMessage(current.id, m.id)}
+                            onPress={() => copyMessage(current.id, m.id, m.role === "assistant")}
                           >
                             <Ionicons
                               name="copy-outline"
@@ -990,18 +1004,12 @@ function Mobile() {
                 </View>
               )}
             </ScrollView>
+            <LinearGradient pointerEvents="none" colors={["#f8f8f800", colors.canvas]} style={styles.messageFade} />
             {showLatest && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="回到最新消息"
-                style={{
-                  alignSelf: "center",
-                  minHeight: 44,
-                  justifyContent: "center",
-                  paddingHorizontal: 16,
-                  borderRadius: 22,
-                  backgroundColor: colors.rail,
-                }}
+                style={styles.scrollLatest}
                 onPress={() => {
                   followMessages.current = true;
                   historyAnchor.current = null;
@@ -1011,9 +1019,11 @@ function Mobile() {
                   });
                 }}
               >
-                <Text style={styles.smallMuted}>回到最新消息 ↓</Text>
+                <Ionicons name="arrow-down" size={20} color={colors.text} />
               </Pressable>
             )}
+            </View>
+            {(connected || current) && <Glass style={styles.composerDock}>
             {current && ["thinking", "approval"].includes(current.status) && (
               <View style={styles.liveRow}>
                 <ActivityIndicator size="small" color={colors.accent} />
@@ -1299,6 +1309,7 @@ function Mobile() {
                 </View>
               </Glass>
             )}
+            </Glass>}
             {!!current?.archivedAt && (
               <Text style={styles.chatFootnote}>
                 已归档 · 在会话管理中恢复后可继续
@@ -1345,6 +1356,7 @@ function Mobile() {
                 onPress={() => setPicker(null)}
               />
               <Animated.View
+                {...(presentedPicker === "sessions" ? drawerGesture.panHandlers : {})}
                 accessibilityViewIsModal
                 role={Platform.OS === "web" ? "dialog" : undefined}
                 accessibilityLabel={
@@ -1365,7 +1377,7 @@ function Mobile() {
                   presentedPicker === "sessions" && [
                     styles.sessionDrawer,
                     {
-                      width: Math.min(width * 0.86, 380),
+                      width: drawerWidth,
                       height,
                       maxHeight: height,
                       paddingTop: inset.top + 18,
@@ -1373,7 +1385,7 @@ function Mobile() {
                         {
                           translateX: drawerProgress.interpolate({
                             inputRange: [0, 1],
-                            outputRange: [-Math.min(width * 0.86, 380), 0],
+                            outputRange: [-drawerWidth, 0],
                           }),
                         },
                       ],
@@ -1412,7 +1424,7 @@ function Mobile() {
                           mode: "会话模式",
                           members: "群聊成员",
                           manage: "会话管理",
-                          sessions: "切换会话",
+                          sessions: "Lumo",
                           projects: "电脑上的文件与文件夹",
                           device: "设备管理",
                           more: "更多",
@@ -1420,16 +1432,17 @@ function Mobile() {
                       }
                     </Text>
                     <Pressable
-                      accessibilityLabel="关闭选择"
+                      accessibilityLabel={presentedPicker === "sessions" ? "搜索会话" : "关闭选择"}
                       accessibilityRole="button"
                       style={styles.iconButton}
-                      onPress={() => setPicker(null)}
+                      onPress={() => presentedPicker === "sessions" ? openSearch() : setPicker(null)}
                     >
-                      <Ionicons name="close" size={20} color={colors.text} />
+                      <Ionicons name={presentedPicker === "sessions" ? "search-outline" : "close"} size={20} color={colors.text} />
                     </Pressable>
                   </View>
                 )}
-                <ScrollView keyboardShouldPersistTaps="handled">
+                {presentedPicker === "sessions" && <View style={styles.sessionToolbar}><Pressable accessibilityRole="button" accessibilityLabel="新对话" onPress={newConversation} style={styles.newConversation}><Ionicons name="add-outline" size={18} color={colors.accent}/><Text style={{fontSize:13,color:colors.text}}>新对话</Text></Pressable><SessionFilters value={filter} onChange={setFilter}/></View>}
+                <ScrollView keyboardShouldPersistTaps="handled" style={presentedPicker === "sessions" ? {flex:1} : undefined}>
                   {presentedPicker === "more" ? (
                     <View>
                       <Pressable
@@ -1659,144 +1672,7 @@ function Mobile() {
                       )}
                     </View>
                   ) : presentedPicker === "sessions" ? (
-                    <View>
-                      {!connected && (
-                        <Text style={styles.smallMuted}>
-                          连接电脑后查看和切换会话
-                        </Text>
-                      )}
-                      <Pressable
-                        accessibilityRole="button"
-                        style={styles.sheetOption}
-                        onPress={() => {
-                          clearFiles();
-                          setSessionId("");
-                          setTab("new");
-                          setDraft("");
-                          setPicker(null);
-                        }}
-                      >
-                        <Ionicons
-                          name="add-outline"
-                          size={20}
-                          color={colors.accent}
-                        />
-                        <Text style={styles.sheetOptionText}>新对话</Text>
-                      </Pressable>
-                      <TextInput
-                        accessibilityLabel="搜索会话"
-                        placeholder="搜索会话"
-                        placeholderTextColor={colors.muted}
-                        value={search}
-                        onChangeText={setSearch}
-                        style={[
-                          styles.linkInput,
-                          { marginVertical: 8, padding: 10 },
-                        ]}
-                      />
-                      <View style={styles.filter}>
-                        {(["all", "active", "archived"] as const).map(
-                          (value) => (
-                            <Pressable
-                              key={value}
-                              accessibilityRole="button"
-                              accessibilityState={{
-                                selected: filter === value,
-                              }}
-                              onPress={() => setFilter(value)}
-                              style={[
-                                styles.filterButton,
-                                filter === value && styles.filterActive,
-                              ]}
-                            >
-                              <Text style={styles.filterText}>
-                                {value === "all"
-                                  ? "全部"
-                                  : value === "active"
-                                    ? "进行中"
-                                    : "已归档"}
-                              </Text>
-                            </Pressable>
-                          ),
-                        )}
-                      </View>
-                      {groupSessions(
-                        state.snapshot.sessions.filter(
-                          (session) =>
-                            (filter === "archived"
-                              ? !!session.archivedAt
-                              : !session.archivedAt &&
-                                (filter === "all" ||
-                                  session.busy ||
-                                  ["thinking", "approval"].includes(
-                                    session.status,
-                                  ))) &&
-                            session.name
-                              .toLowerCase()
-                              .includes(search.toLowerCase()),
-                        ),
-                      ).map((group) => (
-                        <View key={group.workspace.id}>
-                          <Text
-                            style={[
-                              styles.smallMuted,
-                              {
-                                paddingHorizontal: 12,
-                                paddingTop: 18,
-                                paddingBottom: 6,
-                              },
-                            ]}
-                          >
-                            {group.workspace.name}
-                          </Text>
-                          {group.sessions.map((session) => (
-                            <Pressable
-                              key={session.id}
-                              accessibilityRole="button"
-                              accessibilityLabel={`打开会话：${session.name}`}
-                              accessibilityState={{
-                                selected: session.id === sessionId,
-                                disabled: !connected,
-                              }}
-                              disabled={!connected}
-                              style={[
-                                styles.sheetOption,
-                                session.id === sessionId && {
-                                  backgroundColor: colors.brandSoft,
-                                },
-                              ]}
-                              onPress={() => {
-                                open(session);
-                                setPicker(null);
-                              }}
-                            >
-                              <Ionicons
-                                name="chatbubble-outline"
-                                size={18}
-                                color={colors.muted}
-                              />
-                              <Text
-                                numberOfLines={1}
-                                style={styles.sheetOptionText}
-                              >
-                                {session.pinnedAt ? "置顶 · " : ""}
-                                {session.name}
-                              </Text>
-                              {session.id === sessionId && (
-                                <Ionicons
-                                  name="checkmark"
-                                  size={18}
-                                  color={colors.accent}
-                                />
-                              )}
-                            </Pressable>
-                          ))}
-                        </View>
-                      ))}
-                      {!state.snapshot.sessions.length && (
-                        <Text style={styles.empty}>还没有会话</Text>
-                      )}
-                    </View>
+                    <SessionList sessions={filterSessions(state.snapshot.sessions, filter)} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={session => {open(session);setPicker(null);}} empty={connected ? "暂无符合条件的会话" : "连接电脑后查看和切换会话"}/>
                   ) : presentedPicker === "projects" ? (
                     <View style={{ gap: 8 }}>
                       <Text style={styles.smallMuted}>

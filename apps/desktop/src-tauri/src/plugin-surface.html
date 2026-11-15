@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; connect-src ws://127.0.0.1:*; frame-src about:;"><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;overflow:hidden}body{background:var(--surface,#f7f6f2);color:var(--text,#35383e);font:14px -apple-system,sans-serif}iframe{opacity:0}#loading{position:absolute;inset:0;display:grid;place-content:center;gap:12px;text-align:center}#loading small{color:var(--muted,#747984)}</style></head><body><div id="loading" role="status"><strong>正在打开插件…</strong><small>正在准备工作空间</small></div><iframe sandbox="allow-scripts allow-forms allow-downloads" title="Lumo plugin sandbox"></iframe><script>
+// Trusted transport shell in the plugin's own WebContent process. It contains no
+// application state or host API; the opaque-origin iframe receives only its port.
+const frame=document.querySelector('iframe');
+const socket=new WebSocket('__SOCKET__');
+const channel=new MessageChannel();
+
+let connected=false,initialized=false,transferred=false;
+addEventListener('error',event=>{if(socket.readyState===1)socket.send(JSON.stringify({event:'runtime.status',phase:'error',error:'Transport: '+event.message}));});
+
+function connect(){if(!connected||!initialized||transferred)return;transferred=true;frame.contentWindow.postMessage({event:'runtime.connect'},'*',[channel.port2]);}
+addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.event==='runtime.bootstrap'){initialized=true;connect();}});
+socket.onopen=()=>{connected=true;connect();};
+socket.onmessage=event=>{const message=JSON.parse(event.data);if(message.theme)for(const[k,v]of Object.entries(message.theme))document.documentElement.style.setProperty(k,v);channel.port1.postMessage(message);};
+channel.port1.onmessage=event=>{const message=event.data;if(message.event==='runtime.status'){if(message.phase==='ready'){frame.style.opacity='1';document.getElementById('loading')?.remove();}else if(message.phase==='data'){const label=document.querySelector('#loading strong');if(label)label.textContent='正在读取插件数据…';}}if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify(message));};
+socket.onclose=()=>{channel.port1.close();frame.remove();};
+frame.srcdoc=__DOCUMENT__;
+</script></body></html>

@@ -75,16 +75,17 @@ export function ActivityFloat() {
   useEffect(() => {
     const host = ref.current?.closest(".workbench");
     if (!host) return;
-    const observer = new ResizeObserver(([entry]) => {
+    let frame = 0;
+    const update = (width: number) => {
       const messageWidth =
         Number.parseFloat(
           getComputedStyle(host.querySelector(".messages") || host).maxWidth,
         ) || 850;
-      const gutter = (entry.contentRect.width - messageWidth) / 2;
+      const gutter = (width - messageWidth) / 2;
       // A fixed overlay must fit beside centered messages, including their
       // timestamp/copy actions. Never shrink the chat to make room for it.
       const compact =
-        entry.contentRect.width < 1120 ||
+        width < 1120 ||
         window.innerHeight < 650 ||
         gutter < 324;
       useExecutionFloat.getState().setCompact(compact);
@@ -92,9 +93,18 @@ export function ActivityFloat() {
         "--tool-mirror-width",
         `${Math.max(200, Math.min(292, gutter - 32))}px`,
       );
+    };
+    // Changing overlay visibility and CSS variables during observer delivery
+    // can resize the chat again in the same layout pass in WebKit.
+    const observer = new ResizeObserver(([entry]) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => update(entry.contentRect.width));
     });
     observer.observe(host);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, []);
   useEffect(() => {
     useExecutionFloat.getState().reset();
@@ -106,6 +116,7 @@ export function ActivityFloat() {
     executionFloatVisible(floatState, enabled);
   useEffect(() => {
     const element = ref.current;
+    let frame = 0;
     const update = () =>
       document.documentElement.style.setProperty(
         "--execution-float-height",
@@ -113,9 +124,13 @@ export function ActivityFloat() {
       );
     update();
     if (!element) return;
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
     observer.observe(element);
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       document.documentElement.style.setProperty(
         "--execution-float-height",

@@ -8,6 +8,7 @@ const service = new AnalysisService(
       pending.set(id, { resolve, reject });
       postMessage({ bridge: true, id, method, args });
     }),
+  progress => postMessage({ progress }),
 );
 let initialized;
 onmessage = async ({ data }) => {
@@ -20,7 +21,7 @@ onmessage = async ({ data }) => {
     return;
   }
   try {
-    initialized ??= service.init();
+    initialized ??= service.init().catch((error) => { initialized = undefined; throw error; });
     await initialized;
     const value = await service.request(data.path, data.method, data.body);
     postMessage({ id: data.id, value });

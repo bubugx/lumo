@@ -47,6 +47,9 @@ impl Diagnostics {
             lock: Mutex::new(()),
         }
     }
+    pub fn phase(&self, operation: &str, started: std::time::Instant) {
+        let _ = self.append(Event { event: "native_ok".into(), operation: operation.into(), duration: started.elapsed().as_millis().min(u32::MAX as u128) as u32 });
+    }
     fn append(&self, event: Event) -> Result<(), String> {
         if !matches!(
             event.event.as_str(),
@@ -84,13 +87,7 @@ impl Diagnostics {
                 }
             }
         }
-        let path = self.root.join(format!("{day}.jsonl"));
-        if fs::metadata(&path)
-            .map(|m| m.len() >= 2 * 1024 * 1024)
-            .unwrap_or(false)
-        {
-            return Ok(());
-        }
+        let path = crate::storage_maintenance::diagnostic_segment(&self.root, day, 2 * 1024 * 1024);
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -110,52 +107,53 @@ impl Diagnostics {
         let mut bytes = 0;
         let mut truncated = start / DAY + 6 < now() / DAY;
         for day in start / DAY..=end / DAY {
-            let path = self.root.join(format!("{day}.jsonl"));
-            if fs::metadata(&path)
-                .map(|m| m.len() >= 2 * 1024 * 1024)
-                .unwrap_or(false)
-            {
-                truncated = true;
-            }
-            let Ok(file) = fs::File::open(path) else {
-                continue;
-            };
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            for path in crate::storage_maintenance::diagnostic_files(&self.root, day) {
+                if fs::metadata(&path)
+                    .map(|m| m.len() >= 2 * 1024 * 1024)
+                    .unwrap_or(false)
+                {
+                    truncated = true;
+                }
+                let Ok(file) = fs::File::open(path) else {
                     continue;
                 };
-                if let Some(t) = v["timestamp"].as_u64() {
-                    if t >= start && t <= end {
-                        // Rebuild from the known schema even if a log file was manually modified.
-                        let Some(event) = v["event"].as_str() else {
-                            continue;
-                        };
-                        if !matches!(
-                            event,
-                            "app_start"
-                                | "native_ok"
-                                | "native_error"
-                                | "frontend_error"
-                                | "unhandled_rejection"
-                        ) {
-                            continue;
-                        }
-                        let operation = v["operation"].as_str().unwrap_or("");
-                        if operation.len() > 64
-                            || !operation
-                                .bytes()
-                                .all(|b| b.is_ascii_lowercase() || b == b'_')
-                        {
-                            continue;
-                        }
-                        let safe = json!({"timestamp":t,"event":event,"operation":operation,"durationMs":v["durationMs"].as_u64().unwrap_or(0),"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS});
-                        let line = format!("{safe}\n");
-                        bytes += line.len();
-                        lines.push_back(line);
-                        while bytes > LIMIT {
-                            if let Some(line) = lines.pop_front() {
-                                bytes -= line.len();
-                                truncated = true;
+                for line in BufReader::new(file).lines().map_while(Result::ok) {
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if let Some(t) = v["timestamp"].as_u64() {
+                        if t >= start && t <= end {
+                            // Rebuild from the known schema even if a log file was manually modified.
+                            let Some(event) = v["event"].as_str() else {
+                                continue;
+                            };
+                            if !matches!(
+                                event,
+                                "app_start"
+                                    | "native_ok"
+                                    | "native_error"
+                                    | "frontend_error"
+                                    | "unhandled_rejection"
+                            ) {
+                                continue;
+                            }
+                            let operation = v["operation"].as_str().unwrap_or("");
+                            if operation.len() > 64
+                                || !operation
+                                    .bytes()
+                                    .all(|b| b.is_ascii_lowercase() || b == b'_')
+                            {
+                                continue;
+                            }
+                            let safe = json!({"timestamp":t,"event":event,"operation":operation,"durationMs":v["durationMs"].as_u64().unwrap_or(0),"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS});
+                            let line = format!("{safe}\n");
+                            bytes += line.len();
+                            lines.push_back(line);
+                            while bytes > LIMIT {
+                                if let Some(line) = lines.pop_front() {
+                                    bytes -= line.len();
+                                    truncated = true;
+                                }
                             }
                         }
                     }

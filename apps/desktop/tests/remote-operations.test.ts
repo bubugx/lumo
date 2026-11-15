@@ -39,6 +39,14 @@ beforeEach(async () => {
   );
 });
 
+test("scheduled background executions never occupy mobile conversation or history lists", async () => {
+  const { id } = await request("new_session", {agentId:"codex"});
+  const normal = useHub.getState().sessions.find(s => s.id === id)!;
+  useHub.setState({sessions:[{...normal,id:"scheduled-background",scheduleId:"daily",name:"后台日报",status:"thinking"}, normal]});
+  expect((await request("snapshot")).sessions.map((s:any)=>s.id)).toEqual([id]);
+  expect((await request("snapshot",{sessionId:"scheduled-background"})).sessions.some((s:any)=>s.id==="scheduled-background")).toBe(false);
+});
+
 test("approved mobile uploads multiple chunks and sends only desktop-issued attachment references", async () => {
   const data = Buffer.alloc(300000, "a");
   const { id: uploadId } = await request("upload_begin", {

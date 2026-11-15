@@ -93,6 +93,10 @@ export function Modal({
           style={drag.style}
           className="modal"
           aria-describedby={undefined}
+          onEscapeKeyDown={event => {
+            // The editor owns the first Escape while its portalled suggestions are open.
+            if (document.querySelector("[data-editor-suggestions]")) event.preventDefault();
+          }}
           onPointerDownOutside={event=>{if(event.target instanceof Element && event.target.closest("[data-editor-suggestions]"))event.preventDefault();}}
           onFocusOutside={event=>{if(event.target instanceof Element && event.target.closest("[data-editor-suggestions]"))event.preventDefault();}}
         >

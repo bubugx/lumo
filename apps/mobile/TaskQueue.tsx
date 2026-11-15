@@ -135,8 +135,8 @@ export function TaskQueue({
   };
   if (!session || !items.length) return null;
   return (
-    <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
-      <Glass style={{ padding: 10 }}>
+    <View style={styles.composerAttachment}>
+      <View style={{ paddingVertical: 4 }}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="待执行任务队列"
@@ -229,7 +229,7 @@ export function TaskQueue({
             )}
           </ScrollView>
         )}
-      </Glass>
+      </View>
       <Modal
         visible={!!editor}
         transparent

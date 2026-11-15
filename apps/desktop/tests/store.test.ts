@@ -91,6 +91,22 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
+  it("retains design mentions as team guidance while a question is pending", async () => {
+    const respondTeam = vi.fn();
+    const teamSession: Session = {
+      ...session("team"),
+      teamRun: { id: "team", userMessageId: "original", coordinatorId: "architect", status: "waiting", tasks: [], hostManaged: true,
+        governance: { kind: "delivery", reviewerId: "reviewer", reason: "", artifacts: [], finalArtifacts: [],
+          interaction: { id: "question", kind: "question", title: "如何调整？" } } },
+      pluginContexts: [{ id: "ref-node", pluginId: "lumo.figma", label: "主标题", scope: { fileKey: "doc", projectId: "doc", nodeId: "title", access: "write" }, dataKey: "studio:doc" }],
+    };
+    useHub.setState({ sessions: [teamSession], respondTeam, plugins: [{ id: "lumo.figma", enabled: true } as never] });
+    mock.call.mockImplementation(async (command) => command === "host_team_control" ? { id: "team", sessionId: "task", revision: 1, teamRun: teamSession.teamRun, execution: null, status: "idle" } : undefined);
+    await useHub.getState().send("请调整这个节点", [], { mentionIds: ["design:ref-node"] });
+    expect(respondTeam).not.toHaveBeenCalled();
+    expect(mock.call).toHaveBeenCalledWith("host_team_control", expect.objectContaining({ action: "guide", user: expect.objectContaining({ mentionIds: ["design:ref-node"], blocks: [expect.objectContaining({ text: "请调整这个节点" })] }) }));
+    expect(useHub.getState().sessions[0].messages.at(-1)?.mentionIds).toEqual(["design:ref-node"]);
+  });
   it("preserves host event time for progress age across replay and ignores log heartbeats", () => {
     useHub.setState({ sessions: [{ ...session(), status: "thinking", messages: [{ id: "pending", role: "assistant", name: "Claude", agentId: "claude", runId: "r", blocks: [], status: "thinking", time: 1 }] }] });
     handleEvent({sessionId:"task",runId:"r",kind:"text",at:1000,data:{id:"t",text:"规划",delta:true}});

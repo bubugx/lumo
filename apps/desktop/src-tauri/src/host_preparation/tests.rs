@@ -171,3 +171,20 @@ fn scheduled_sessions_preserve_permission_in_native_preparation_request() {
     invalid.session["permissionMode"] = json!("invalid");
     assert!(prepare(invalid).is_err());
 }
+
+#[test]
+fn selected_design_reference_is_in_instructions_not_visible_user_text() {
+    let mut input = input();
+    input.session["pluginContexts"] = json!([
+        {"id":"picked","label":"选中标题","scope":{"projectId":"project","nodeId":"node"}},
+        {"id":"other","scope":{"projectId":"other-project","nodeId":"other-node"}}
+    ]);
+    let messages = input.session["messages"].as_array_mut().unwrap();
+    let user = messages.iter_mut().rev().find(|m|m["role"]=="user").unwrap();
+    user["mentionIds"] = json!(["design:picked","design:missing"]);
+    let plan = prepare(input).unwrap();
+    assert!(plan.request.instructions.contains("design_document"));
+    assert!(plan.request.instructions.contains("选中标题"));
+    assert!(!plan.request.instructions.contains("other-node"));
+    assert!(!plan.request.prompt.contains("唯一 commandId"));
+}

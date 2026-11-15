@@ -19,10 +19,12 @@ function ProcessItem({
   block,
   sessionId,
   messageId,
+  assistant = false,
 }: {
   block: ToolBlock;
   sessionId: string;
   messageId: string;
+  assistant?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState<ToolBlock>();
@@ -71,7 +73,7 @@ function ProcessItem({
   if (block.type === "text")
     return (
       <View>
-        <MarkdownMessage text={current.text} />
+        <MarkdownMessage text={current.text} assistant={assistant} />
         {!full && block.text.endsWith("…[内容已截取]") && (
           <Pressable accessibilityRole="button" onPress={() => void expand()}>
             <Text style={styles.smallMuted}>
@@ -147,8 +149,8 @@ export function MessageContent({
 }) {
   return (
     <View>
-      {!message.blocks?.length && (message.text.trim() || message.role!=="user") && <MarkdownMessage text={message.text || fallback} />}
-      {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
+      {!message.blocks?.length && (message.text.trim() || message.role!=="user") && <MarkdownMessage text={message.text || fallback} assistant={message.role === "assistant"} />}
+      {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id} assistant={message.role === "assistant"}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
       <MessageChanges message={message} sessionId={sessionId}/>
     </View>
   );

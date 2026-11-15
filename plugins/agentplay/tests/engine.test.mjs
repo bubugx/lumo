@@ -363,6 +363,7 @@ test("Lumo catalog wins over unrelated CLI history; precise runs replace fallbac
   };
   const s = new AnalysisService(invoke);
   await s.init();
+  await s.scan();
   let list = await s.request("/api/sessions");
   assert.equal(list.sessions[0].sessionId, "lumo:s");
   assert.equal(list.sessions[0].sessionTitle, "Lumo 标题");
@@ -606,4 +607,155 @@ test("approved check hooks preserve existing groups; undo keeps subsequent setti
   assert.throws(() =>
     transform("", { ...action, command: "npm test; curl attacker" }),
   );
+});
+
+test("unchanged maps and statistics are reused; changes replace only their snapshot", async () => {
+  const records = [start, record("tool", 1100, { id: "read", tool: "Read", path: "a.js" })];
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects" || method === "execution.journals") return [];
+    if (method === "execution.catalog") return { sessions: [{ id: "s", title: "task", records }] };
+    return null;
+  });
+  await service.init();
+  const first = await service.request("/api/stats");
+  const map = service.maps[0], revision = service.revision;
+  await service.scan(true);
+  assert.equal(service.maps[0], map);
+  assert.equal(service.revision, revision);
+  assert.equal((await service.request("/api/stats")).sessions[0].facts, first.sessions[0].facts);
+  records.push(record("tool", 1200, { id: "edit", tool: "Edit", path: "a.js" }));
+  await service.scan(true);
+  assert.notEqual(service.maps[0], map);
+  assert.equal(service.revision, revision + 1);
+  assert.equal((await service.request("/api/stats")).sessions[0].facts.edited, true);
+});
+
+test("warm statistics remain readable while a scan waits on the host", { timeout: 2000 }, async () => {
+  let resume, wait = false;
+  const blocked = new Promise(resolve => { resume = resolve; });
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects" || method === "execution.journals") return [];
+    if (method === "execution.catalog") {
+      if (wait) await blocked;
+      return { sessions: [{ id: "s", records: [start] }] };
+    }
+    return null;
+  });
+  await service.init();await service.request("/api/stats");
+  service.scanAt = 0;wait = true;
+  try {
+    const result = await service.request("/api/stats");
+    assert.equal(result.sessions.length, 1);
+    assert.equal((await service.request("/api/status")).scanning, true);
+  } finally { resume();await service.scanning; }
+});
+
+test("cold status is immediate while one shared scan builds the real session list", { timeout: 2000 }, async () => {
+  let resume, catalogs = 0;
+  const blocked = new Promise(resolve => { resume = resolve; });
+  const service = new AnalysisService(async method => {
+    if (method === "execution.projects" || method === "execution.journals") return [];
+    if (method === "execution.catalog") {
+      catalogs++; await blocked;
+      return { sessions: [{ id: "s", records: [start] }] };
+    }
+    return null;
+  });
+  await service.init();
+  const status = await service.request("/api/status");
+  assert.equal(status.scanning, true);
+  assert.equal(status.mapCount, 0);
+  const stats = service.request("/api/stats");
+  resume();
+  assert.equal((await stats).sessions.length, 1);
+  assert.equal(catalogs, 1);
+  assert.equal((await service.request("/api/status")).scanning, false);
+});
+
+test("a completed session is visible while a later session journal is still blocked", { timeout: 2000 }, async () => {
+  let resume, firstReady;
+  const blocked = new Promise(resolve => { resume = resolve; });
+  const published = new Promise(resolve => { firstReady = resolve; });
+  const service = new AnalysisService(async (method, args) => {
+    if (method === "execution.projects") return [];
+    if (method === "execution.catalog") return { sessions: [
+      { id: "a", created: 2000, records: [{ ...start, sessionId: "a", runId: "a", at: 2000 }] },
+      { id: "b", created: 1000, records: [{ ...start, sessionId: "b", runId: "b" }] },
+    ] };
+    if (method === "execution.journals") return [{ name: "b.jsonl", sessionId: "b", size: 20, modified: 1 }];
+    if (method === "execution.journal.read") {
+      await blocked;
+      return { bytes: btoa(JSON.stringify({ ...start, sessionId: "b", runId: "b" })), nextOffset: 20 };
+    }
+    return null;
+  }, progress => { if (progress.indexed === 1) firstReady(); });
+  await service.init();
+  const scanning = service.scan(true);
+  try {
+    await published;
+    const list = await service.request("/api/sessions");
+    assert.equal(list.sessions.length, 1);
+    assert.equal(list.sessions[0].sessionId, "lumo:a");
+    assert.equal((await service.request("/api/status")).scanning, true);
+  } finally { resume(); await scanning; }
+  assert.equal((await service.request("/api/sessions")).sessions.length, 2);
+});
+
+test("configuration reads skip scans and a privacy change replaces the snapshot", async () => {
+  let scans = 0;
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects" || method === "execution.journals") return [];
+    if (method === "execution.catalog") { scans++;return { sessions: [{ id: "s", title: "private title", records: [start] }] }; }
+    return null;
+  });
+  await service.init();await service.request("/api/lumo/config");assert.equal(scans, 0);
+  await service.request("/api/stats");const old = service.maps[0];
+  await service.request("/api/lumo/config", "POST", { titles: false });
+  assert.notEqual(service.maps[0], old);assert.equal(service.maps[0].session.title, null);
+});
+
+test("sandbox requests time out, ignore late replies and allow a new successful read", async () => {
+  const { install } = await import("../browser/bootstrap.mjs");
+  const originals = { window: globalThis.window, Worker: globalThis.Worker };
+  let worker;
+  class FakeWorker {
+    constructor() { worker = this;this.requests = []; }
+    postMessage(request) { this.requests.push(request); }
+  }
+  globalThis.Worker = FakeWorker;
+  globalThis.window = { lumo: { invoke: () => new Promise(() => {}) } };
+  try {
+    install("", {}, { requestTimeoutMs: 30, bridgeTimeoutMs: 15 });
+    worker.onmessage({ data: { ready: true } });
+    const timedOut = await window.fetch("/api/stats");
+    assert.equal(timedOut.status, 400);assert.match((await timedOut.json()).error, /超时/);
+    const oldId = worker.requests[0].id;
+    worker.onmessage({ data: { id: oldId, value: { obsolete: true } } });
+    const fresh = window.fetch("/api/stats");
+    worker.onmessage({ data: { id: worker.requests.at(-1).id, value: { sessions: [] } } });
+    assert.deepEqual(await (await fresh).json(), { sessions: [] });
+    await worker.onmessage({ data: { bridge: true, id: 100, method: "execution.catalog" } });
+    assert.match(worker.requests.at(-1).error, /客户端数据读取超时/);
+    const controller = new AbortController();
+    const cancelled = window.fetch("/api/stats", { signal: controller.signal });
+    controller.abort();await assert.rejects(cancelled, { name: "AbortError" });
+  } finally {
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key];else globalThis[key] = value;
+    }
+  }
+});
+
+test("statistics never wait for project grant checks used by health controls", { timeout: 2000 }, async () => {
+  let checks = 0;
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects") return [{ path: "/work/project", name: "project" }];
+    if (method === "execution.journals") return [];
+    if (method === "execution.catalog") return { sessions: [{ id: "s", records: [start] }] };
+    if (method === "execution.project.status") { checks++;return new Promise(() => {}); }
+    return null;
+  });
+  await service.init();
+  assert.equal((await service.request("/api/stats")).sessions.length, 1);
+  assert.equal(checks, 0);
 });

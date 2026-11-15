@@ -1,17 +1,17 @@
 import { Button as UiButton } from "@lumo/ui";
+import "./SessionList.css";
 import {
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { MagnifyingGlass } from '@phosphor-icons/react';
+import { CaretRight, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react';
 import type { SessionExplorerSession } from '@/core/schema';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { clockAt, dayLabel, fmtDur, fmtUsd } from '@/core/sessionMapModel';
+import { clockAt, dayLabel, fmtDur } from '@/core/sessionMapModel';
 import { groupSessionsByDay } from '@/core/sessionLayout';
 
 const AGENT_TOOL_LABEL: Record<string, string> = {
@@ -127,7 +127,7 @@ export function SessionList({
   return (
     <nav
       aria-label="Sessions with maps"
-      className="flex h-full min-h-0 flex-col gap-2 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-3"
+      className="agentplay-session-list flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-3"
     >
       {header}
       <div className="relative">
@@ -149,14 +149,14 @@ export function SessionList({
         <ToolFilter tools={tools} tool={tool} onTool={setTool} />
       ) : null}
       <div className="ds-text-body-xs-medium text-ds-text-subtle">
-        {visible.length} 个会话{hasMore ? '（已加载）' : ''} · 仅主会话
+        {visible.length} 个会话{hasMore ? '（已加载）' : ''}
       </div>
       <div
         ref={scrollRef}
         onScroll={(e) => {
           savedScroll = { top: e.currentTarget.scrollTop, tag };
         }}
-        className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1"
+        className="agentplay-session-scroll -mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1"
       >
         {groups.length === 0 ? (
           <div className="py-6 text-center ds-text-body-xs-medium text-ds-text-subtle">
@@ -164,7 +164,7 @@ export function SessionList({
           </div>
         ) : null}
         {groups.map((g) => (
-          <div key={g.day} className="flex flex-col gap-1 pb-2">
+          <div key={g.day} className="flex shrink-0 flex-col gap-1 pb-2">
             <div className="sticky top-0 z-10 bg-ds-surface-white py-1 ds-text-body-xs-semibold text-ds-text-subtle">
               {dayLabel(`${g.day}T00:00:00Z`)}
             </div>
@@ -233,23 +233,9 @@ function ToolFilter({
   );
 }
 
-/**
- * A row picks a session; "Open" is what descends into it. Picking does not
- * replace the list with one session's tasks, so two sessions can be compared
- * without going back out each time: the map and Details follow the selection
- * while the list stays put, and Open is the deliberate step.
- *
- * A div, not a button: Open sits inside the card, and a button inside a
- * button is invalid and unreachable by keyboard.
- */
+/** Selection keeps the list visible; the trailing action opens its task details. */
 function SessionRow({
-  s,
-  selected,
-  unavailable,
-  onSelect,
-  onOpen,
-  onJump,
-  rowRef,
+  s, selected, unavailable, onSelect, onOpen, onJump, rowRef,
 }: {
   s: SessionExplorerSession;
   selected: boolean;
@@ -259,99 +245,55 @@ function SessionRow({
   onJump?: (seq: number) => void;
   rowRef?: React.Ref<HTMLDivElement>;
 }) {
+  const title = sessionTitle(s);
   return (
     <div
       ref={rowRef}
-      className={cn(
-        'group flex flex-col rounded-lg border transition-colors',
-        selected
-          ? 'border-ds-brand-subtler bg-ds-brand-lightest'
-          : 'border-transparent hover:bg-ds-gray-subtlest'
-      )}
+      className={cn('agentplay-session-row', selected && 'is-selected')}
+      data-session-id={s.sessionId}
     >
-      <UiButton
-        type="button"
-        aria-current={selected ? 'true' : undefined}
-        onClick={onSelect}
-        onDoubleClick={onOpen}
-        className="flex cursor-pointer flex-col gap-1 rounded-lg p-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ds-brand-subtle focus-visible:ring-offset-1 focus-visible:ring-offset-ds-surface-white"
-      >
-        <span className="line-clamp-2 ds-text-body-xs-medium text-ds-text-darker">
-          {sessionTitle(s)}
-        </span>
-        <span className="ds-text-body-xs-medium text-ds-text-subtle">
-          {clockAt(s.startedAt, 0).slice(0, 5)} UTC · {fmtDur(s.durationMs)} ·{' '}
-          {s.calls} calls · {fmtUsd(s.costUsd)}
-        </span>
-        <SessionRowBadges s={s} unavailable={unavailable} />
-      </UiButton>
-      {s.search && onJump ? (
-        <SearchMatches key={s.search.seqs.join(',')} search={s.search} selected={selected} onJump={onJump} />
-      ) : null}
-      {/* Always there for the selected row -- you just clicked it, so that
-       * is where the next step belongs. Quiet on the rest until pointed at
-       * or tabbed to, so a long list does not grow a button per row. */}
-      <div
-        className={cn(
-          'px-2 pb-2 transition-opacity',
-          selected
-            ? 'opacity-100'
-            : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'
-        )}
-      >
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={onOpen}
-          className="h-6 w-full cursor-pointer px-2"
-          aria-label={`Open ${sessionTitle(s)}: its prompts, errors and subagents`}
+      <div className="agentplay-session-summary">
+        <UiButton
+          type="button"
+          aria-label={`选择会话：${title}`}
+          aria-current={selected ? 'true' : undefined}
+          onClick={onSelect}
+          onDoubleClick={onOpen}
+          className="agentplay-session-select"
+          title={`${title}\n${s.startedAt} · ${s.calls} 次调用`}
         >
-          Open
-        </Button>
+          <span className="agentplay-session-title">{title}</span>
+          <span className="agentplay-session-meta">
+            <span className="agentplay-session-agent">{agentToolLabel(s.agentTool)}</span>
+            <span aria-hidden="true">·</span>
+            <time dateTime={s.startedAt}>{clockAt(s.startedAt, 0).slice(0, 5)} UTC</time>
+            <span aria-hidden="true">·</span>
+            <span>{fmtDur(s.durationMs)}</span>
+          </span>
+          {unavailable ? <span className="agentplay-session-unavailable">地图暂不可用</span> : null}
+        </UiButton>
+        <div className="agentplay-session-trailing">
+          {s.errors > 0 ? (
+            <span className="agentplay-session-errors" title={`${s.errors} 个执行错误，选择会话后查看详情`} aria-label={`${s.errors} 个执行错误`}>
+              <WarningCircle size={12} aria-hidden="true" />{s.errors}
+            </span>
+          ) : null}
+          <UiButton
+            type="button"
+            onClick={onOpen}
+            className="agentplay-session-open"
+            aria-label={`Open ${title}: its prompts, errors and subagents`}
+            title="查看提示、错误与子智能体"
+          >
+            <CaretRight size={14} aria-hidden="true" />
+          </UiButton>
+        </div>
       </div>
+      {s.search && onJump ? (
+        selected ? <SearchMatches key={s.search.seqs.join(',')} search={s.search} selected onJump={onJump} />
+          : <UiButton className="agentplay-search-count" onClick={onSelect}>匹配 {s.search.count} 处</UiButton>
+      ) : null}
     </div>
-  );
-}
-
-const plural = (n: number, one: string) => `${n} ${one}${n > 1 ? 's' : ''}`;
-
-function SessionRowBadges({
-  s,
-  unavailable,
-}: {
-  s: SessionExplorerSession;
-  unavailable: boolean;
-}) {
-  const merged = !!s.prs?.some((pr) => pr.state === 'merged');
-  // The row carries no task source, so count user prompts (every local task
-  // window is one). A segmented session with no user turns shows no count
-  // rather than its task count under the prompt label.
-  const prompts = s.userTurns;
-  return (
-    <span className="flex flex-wrap gap-1">
-      <Badge variant="secondary">{agentToolLabel(s.agentTool)}</Badge>
-      {s.repos.map((r) => (
-        <Badge key={r} variant="outline">
-          {r}
-        </Badge>
-      ))}
-      {prompts > 1 ? (
-        <Badge variant="outline">{plural(prompts, 'prompt')}</Badge>
-      ) : null}
-      {merged ? <Badge variant="outline">PR merged</Badge> : null}
-      {s.subagents ? (
-        <Badge variant="outline">{plural(s.subagents, 'subagent')}</Badge>
-      ) : null}
-      {s.errors ? (
-        <Badge variant="error">{plural(s.errors, 'error')}</Badge>
-      ) : null}
-      {s.compactions ? (
-        <Badge variant="warning">{plural(s.compactions, 'compaction')}</Badge>
-      ) : null}
-      {unavailable ? (
-        <Badge variant="secondary">map not available</Badge>
-      ) : null}
-    </span>
   );
 }
 
@@ -384,7 +326,7 @@ function SearchMatches({
     onJump(seqs[k]);
   };
   return (
-    <div className="flex flex-col gap-1.5 px-2 pb-2">
+    <div className="agentplay-search-matches flex max-h-32 flex-col gap-1.5 overflow-y-auto px-2 pb-2">
       <div className="flex flex-wrap gap-1">
         {search.chips.map((c) => (
           <UiButton

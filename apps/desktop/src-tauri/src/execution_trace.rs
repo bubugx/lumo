@@ -26,9 +26,7 @@ pub struct Journal {
     authorization: Mutex<Option<(SystemTime, u64, bool)>>,
 }
 fn enabled(state: &std::path::Path) -> bool {
-    fs::read(state)
-        .ok()
-        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+    crate::plugin_authorization::read(state).ok()
         .is_some_and(|v| {
             v["plugins"].as_array().into_iter().flatten().any(|p| {
                 p["enabled"] == true
@@ -66,7 +64,7 @@ impl Journal {
         for (path, size, modified) in entries {
             let old = modified
                 .and_then(|t| t.elapsed().ok())
-                .is_some_and(|d| d.as_secs() > 30 * 86400);
+                .is_some_and(|d| d.as_secs() >= crate::storage_maintenance::LOG_DAYS * 86400);
             if old || total > MAX_TOTAL {
                 let _ = fs::remove_file(path);
                 total = total.saturating_sub(size);
@@ -112,7 +110,12 @@ impl Journal {
         };
         *seq += 1;
         if fs::metadata(&self.file).is_ok_and(|m| m.len() >= MAX_RUN) {
-            return;
+            // Readers enumerate all jsonl files; retain run/sequence identity
+            // while rotating the segment rather than silently dropping events.
+            let segment = self.file.with_file_name(format!("{}.jsonl", uuid::Uuid::new_v4()));
+            if fs::rename(&self.file, segment).is_err() {
+                return;
+            }
         }
         let mut value = data;
         value["at"] = json!(now());
@@ -295,6 +298,23 @@ pub(crate) fn metadata(kind: &str, data: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_segment_rotates_and_keeps_recording_the_same_run() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("workspace.json");
+        fs::write(&state, json!({"plugins":[{"enabled":true,"manifest":{"permissions":["execution.read"]}}]}).to_string()).unwrap();
+        let file = dir.join("active.jsonl");
+        fs::File::create(&file).unwrap().set_len(MAX_RUN).unwrap();
+        let journal = Journal { file: file.clone(), state, run: "run".into(), session: "session".into(), seq: Mutex::new(41), authorization: Mutex::new(None) };
+        journal.write("done", json!({"status":"completed"}));
+        let record: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(record["seq"], 42);
+        assert_eq!(record["runId"], "run");
+        assert_eq!(record["kind"], "done");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn strips_text_arguments_and_secrets() {
         let v=metadata("tool",&json!({"id":"a","type":"commandExecution","command":"npm test --token SECRET","output":"PRIVATE","env":{"KEY":"SECRET"}})).unwrap();

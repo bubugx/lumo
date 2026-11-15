@@ -168,6 +168,20 @@ pub fn runtime(root: &Path, plugin: &str, action: &str, args: &Value) -> Result<
         _ => Err("不支持的运行时操作".into()),
     }
 }
+/// A single lightweight poll wakes only plugins with unclaimed work. Running
+/// claims are intentionally excluded: a restart must never replay accepted work.
+#[tauri::command]
+pub async fn plugin_tool_pending(view: tauri::Webview, state: State<'_, Hub>) -> Result<Vec<String>, String> {
+    if view.label() != "main" { return Err("只有主工作台能查询插件任务".into()); }
+    let root = state.file.parent().ok_or("应用目录不存在")?.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let db = db(&root)?;
+        let mut query = db.prepare("SELECT DISTINCT plugin FROM plugin_jobs WHERE state='queued' AND deadline>?1").map_err(|e|e.to_string())?;
+        let rows = query.query_map([now()], |row|row.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+
 #[tauri::command]
 pub async fn plugin_tool_runtime(
     state: State<'_, Hub>,

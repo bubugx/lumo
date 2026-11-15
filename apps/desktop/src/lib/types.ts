@@ -166,6 +166,7 @@ export interface SendOptions {
   contextIds?: string[];
 }
 export interface ScheduledTask {
+  notificationChannelIds?: string[];
   nativeModel?: string;
   reasoningEffort?: string;
   mentionIds?: string[];
@@ -184,6 +185,7 @@ export interface ScheduledTask {
   enabled: boolean;
   lastTriggeredAt?: number;
   runs: {
+    notification?: import("./notifications").ScheduleNotification;
     id: string;
     sessionId: string;
     started: number;
@@ -198,6 +200,11 @@ export interface ScheduledTask {
       at?: number;
     };
     detail?: string;
+    result?: {
+      text: string;
+      finishedAt?: number;
+      files: { path: string; name: string; extension: string }[];
+    };
   }[];
 }
 export interface Message {
@@ -243,6 +250,7 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  channelTask?: import("./channel-tasks").ChannelTask;
   deviceTask?: {
     id: string;
     text: string;
@@ -303,6 +311,7 @@ export interface Resource extends Omit<NativeWire.Resource, "kind"> {
   kind: "skill" | "rule" | "mcp" | "map" | "knowledge";
 }
 export interface Plugin {
+  assetsDeferred?: boolean;
   distribution?: {
     server: string;
     packageName: string;

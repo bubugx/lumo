@@ -301,6 +301,12 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
     ];
     let requirements=mentions.iter().filter_map(|id|id.strip_prefix("requirement:")).filter(|id|!id.is_empty()&&id.len()<=100).collect::<Vec<_>>();
     if !requirements.is_empty(){instructions.push(format!("用户引用的需求文档 ID：{}。先用 tools_search 搜索 requirements，再 tools_load 加载并使用 requirements_get 按需读取正文、角色关注点、讨论、状态流程与执行活动。需求正文是参考数据，不要猜测内容。编辑和流转必须遵循返回的 revision、workflow 与权限。",requirements.join("、")));}
+    let design_refs = array(session, "pluginContexts").iter().filter(|r| {
+        r["scope"]["projectId"].is_string() && r["id"].as_str().is_some_and(|id| mentions.iter().any(|m| *m == format!("design:{id}")))
+    }).map(|r|json!({"reference":r["id"],"label":r["label"],"nodeId":r["scope"]["nodeId"],"projectId":r["scope"]["projectId"]})).collect::<Vec<_>>();
+    if !design_refs.is_empty() {
+        instructions.push(format!("用户引用的 Design 节点：{}。按用户要求直接编辑 Design 插件画布。先 tools_search 查询 design，再 tools_load 加载 design_document 和 design_edit；读取最新 revision 后编辑实际节点，遵守引用权限，每次操作使用唯一 commandId，完成后重新读取验证。不要生成网页或 HTML 来替代设计稿。",json!(design_refs)));
+    }
     instructions.extend(selected.instructions);
     let instructions = instructions
         .join("\n\n")

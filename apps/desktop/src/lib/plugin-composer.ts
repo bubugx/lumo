@@ -5,6 +5,8 @@ export interface PluginDraft {
   sessionId: string;
   attachments: Attachment[];
   mentionIds?: string[];
+  pendingReferenceId?: string;
+  referenceStartedAt?: number;
 }
 export async function preparePluginDraft(
   args: Record<string, unknown>,
@@ -32,7 +34,15 @@ export async function preparePluginDraft(
     text: String(args.text || "").slice(0, 50000),
     mode: args.mode === "append" ? "append" : "replace",
     sessionId,
-    mentionIds: Array.isArray(args.mentionIds) ? [...new Set(args.mentionIds.filter((id): id is string => typeof id === "string" && id.length <= 200))].slice(0,30) : [],
+    mentionIds: Array.isArray(args.mentionIds)
+      ? [
+          ...new Set(
+            args.mentionIds.filter(
+              (id): id is string => typeof id === "string" && id.length <= 200,
+            ),
+          ),
+        ].slice(0, 30)
+      : [],
     attachments: await Promise.all(
       files.map((file) => importFile(file.name, file.data)),
     ),

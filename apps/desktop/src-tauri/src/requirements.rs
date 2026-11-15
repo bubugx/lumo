@@ -55,7 +55,7 @@ fn mentions(doc:&Value)->Value{
 }
 /// Expose only target labels, never conversation content or filesystem paths.
 fn snapshot(root:&Path)->Value {
-    std::fs::read(root.join("workspace.json")).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or(json!({}))
+    crate::plugin_authorization::read(&root.join("workspace.json")).unwrap_or(json!({}))
 }
 fn targets(data:&Value)->Value {
     json!({"sessions":data["sessions"].as_array().into_iter().flatten().filter(|s|!s["archivedAt"].is_number()).map(|s|json!({"id":s["id"],"name":s["name"],"workspaceId":s["workspaceId"]})).collect::<Vec<_>>(),"projects":data["workspaces"].as_array().into_iter().flatten().filter(|p|p["hidden"]!=true).map(|p|json!({"id":p["id"],"name":p["name"]})).collect::<Vec<_>>()})

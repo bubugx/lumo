@@ -93,6 +93,8 @@ export function facts(map) {
   }
   return out;
 }
+// Maps are immutable snapshots; a changed journal produces a new map object.
+const factCache = new WeakMap();
 export function stats(maps) {
   return {
     sessions: maps.map((m) => ({
@@ -102,7 +104,7 @@ export function stats(maps) {
       agentTool: m.session.agentTool,
       models: m.session.models,
       repos: m.repos.map((r) => r.name),
-      facts: facts(m),
+      facts: factCache.has(m) ? factCache.get(m) : (factCache.set(m, facts(m)), factCache.get(m)),
     })),
   };
 }

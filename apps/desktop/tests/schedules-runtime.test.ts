@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, Session } from "../src/lib/types";
+// Delivery has separate transport/recovery tests. Keep schedule lifecycle failure
+// injection independent from network side effects and asynchronous receipt saves.
+vi.mock("../src/lib/schedule-notifications", () => ({ flushScheduledNotifications: vi.fn(async () => {}) }));
 const fixture = vi.hoisted(() => ({
   state: {} as any,
   sequence: 0,
@@ -36,6 +39,7 @@ import {
   resolveUnacceptedScheduledRun,
   saveScheduledTask,
   scheduledRunState,
+  scheduledRunResult,
   setScheduledTaskEnabled,
 } from "../src/lib/schedules";
 const plan = (patch: Partial<ScheduledTask> = {}): ScheduledTask => ({
@@ -90,6 +94,55 @@ beforeEach(() => {
   };
 });
 describe("schedule permission and trigger contract", () => {
+  it("runs in an isolated background context without changing the open conversation and persists delivery", async () => {
+    fixture.state.activeSession = "personal-chat";
+    fixture.state.page = "schedules";
+    fixture.state.send.mockImplementation(async (_text, _files, options) => {
+      expect(options.sessionId).toBe(session().id);
+      expect(session().scheduleId).toBe("plan");
+      complete();
+      session().messages[0].blocks = [
+        { id: "output", type: "text", text: "已完成日报：[报告](report.md)" },
+      ];
+      session().messages[0].fileChanges = [{ path: "report.md", status: "A" }];
+    });
+    await runScheduledTask("plan");
+    expect(fixture.state.activeSession).toBe("personal-chat");
+    expect(fixture.state.page).toBe("schedules");
+    expect(task().runs[0].result).toEqual({
+      text: "已完成日报：[报告](report.md)",
+      finishedAt: 2,
+      files: [{ path: "report.md", name: "report.md", extension: "MD" }],
+    });
+    const restored = JSON.parse(JSON.stringify(task()));
+    expect(restored.runs[0].result.text).toContain("已完成日报");
+  });
+  it("legacy terminal records backfill delivery once, and later conversation turns cannot replace it", async () => {
+    await runScheduledTask("plan");
+    delete task().runs[0].result;
+    session().messages[0].blocks = [
+      { id: "final", type: "text", text: "定时任务原始交付" },
+    ];
+    session().messages.push(
+      { id: "manual", role: "user", name: "你", blocks: [], time: 3 },
+      {
+        id: "new-reply",
+        role: "assistant",
+        name: "Agent",
+        runId: "manual-run",
+        blocks: [{ id: "new-text", type: "text", text: "后来普通对话的内容" }],
+        time: 4,
+        status: "completed",
+        finishedAt: 5,
+      },
+    );
+    await reconcileScheduledRuns();
+    expect(task().runs[0].result?.text).toBe("定时任务原始交付");
+    expect(scheduledRunResult(session())?.text).toBe("定时任务原始交付");
+    session().messages = [];
+    await reconcileScheduledRuns();
+    expect(task().runs[0].result?.text).toBe("定时任务原始交付");
+  });
   for (const manual of [false, true])
     for (const permissionMode of ["ask", "auto", "full"] as const) {
       it(`${manual ? "manual" : "automatic"} preserves ${permissionMode} in session and immutable run`, async () => {
@@ -593,34 +646,74 @@ it("a receipt for another session cannot resolve the scheduled launch", async ()
   expect(task().runs[0].dispatchState).toBe("unknown");
 });
 
-it('persists structured references and commands without resetting the next time, then dispatches both',async()=>{
- const original=plan({frequency:'daily',nextRun:Date.now()+900000,time:'09:00',mentionIds:['resource:knowledge'],commands:[{id:'c',name:'inspect',description:'检查',prompt:'Inspect $ARGUMENTS'}]});
- fixture.state.schedules=[structuredClone(original)];
- await saveScheduledTask({...original,name:'重命名'},original);
- expect(task().nextRun).toBe(original.nextRun);
- expect(task().mentionIds).toEqual(['resource:knowledge']);
- await runScheduledTask('plan',true);
- expect(fixture.state.send).toHaveBeenCalledWith('inspect',[],expect.objectContaining({mentionIds:['resource:knowledge'],commands:original.commands}));
+it("persists structured references and commands without resetting the next time, then dispatches both", async () => {
+  const original = plan({
+    frequency: "daily",
+    nextRun: Date.now() + 900000,
+    time: "09:00",
+    mentionIds: ["resource:knowledge"],
+    commands: [
+      {
+        id: "c",
+        name: "inspect",
+        description: "检查",
+        prompt: "Inspect $ARGUMENTS",
+      },
+    ],
+  });
+  fixture.state.schedules = [structuredClone(original)];
+  await saveScheduledTask({ ...original, name: "重命名" }, original);
+  expect(task().nextRun).toBe(original.nextRun);
+  expect(task().mentionIds).toEqual(["resource:knowledge"]);
+  await runScheduledTask("plan", true);
+  expect(fixture.state.send).toHaveBeenCalledWith(
+    "inspect",
+    [],
+    expect.objectContaining({
+      mentionIds: ["resource:knowledge"],
+      commands: original.commands,
+    }),
+  );
 });
 
-it('saves a fixed native model without moving the schedule, then uses it in the triggered session',async()=>{
- const original=plan({frequency:'daily',nextRun:Date.now()+900000,time:'09:00'});
- fixture.state.schedules=[structuredClone(original)];
- await saveScheduledTask({...original,nativeModel:'model-a',reasoningEffort:'high'},original);
- expect(task().nextRun).toBe(original.nextRun);
- await runScheduledTask('plan',true);
- expect(session()).toMatchObject({profileId:'',nativeModel:'model-a',reasoningEffort:'high'});
- const fixed=structuredClone(task());
- await saveScheduledTask({...fixed,nativeModel:undefined,reasoningEffort:undefined},fixed);
- await runScheduledTask('plan',true);
- expect(session().nativeModel).toBeUndefined();
- expect(session().reasoningEffort).toBeUndefined();
+it("saves a fixed native model without moving the schedule, then uses it in the triggered session", async () => {
+  const original = plan({
+    frequency: "daily",
+    nextRun: Date.now() + 900000,
+    time: "09:00",
+  });
+  fixture.state.schedules = [structuredClone(original)];
+  await saveScheduledTask(
+    { ...original, nativeModel: "model-a", reasoningEffort: "high" },
+    original,
+  );
+  expect(task().nextRun).toBe(original.nextRun);
+  await runScheduledTask("plan", true);
+  expect(session()).toMatchObject({
+    profileId: "",
+    nativeModel: "model-a",
+    reasoningEffort: "high",
+  });
+  const fixed = structuredClone(task());
+  await saveScheduledTask(
+    { ...fixed, nativeModel: undefined, reasoningEffort: undefined },
+    fixed,
+  );
+  await runScheduledTask("plan", true);
+  expect(session().nativeModel).toBeUndefined();
+  expect(session().reasoningEffort).toBeUndefined();
 });
 
-it('custom schedule profiles do not inherit stale native model overrides',async()=>{
- fixture.state.schedules=[plan({profileId:'custom',nativeModel:'model-a',reasoningEffort:'high'})];
- await runScheduledTask('plan',true);
- expect(session().profileId).toBe('custom');
- expect(session().nativeModel).toBeUndefined();
- expect(session().reasoningEffort).toBeUndefined();
+it("custom schedule profiles do not inherit stale native model overrides", async () => {
+  fixture.state.schedules = [
+    plan({
+      profileId: "custom",
+      nativeModel: "model-a",
+      reasoningEffort: "high",
+    }),
+  ];
+  await runScheduledTask("plan", true);
+  expect(session().profileId).toBe("custom");
+  expect(session().nativeModel).toBeUndefined();
+  expect(session().reasoningEffort).toBeUndefined();
 });

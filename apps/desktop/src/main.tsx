@@ -1,6 +1,6 @@
 import { Button as UiButton } from "@lumo/ui";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { startupPhase } from "./lib/startup";
 import "./styles.css";
 import "./pet.css";
 import "./theme.css";
@@ -14,12 +14,26 @@ if (new URLSearchParams(location.search).has("pet")) {
 }
 initializeTheme();
 initDiagnostics();
+startupPhase("entry");
 const root = createRoot(document.getElementById("root")!);
 async function start() {
   try {
-    const onboarding = new URLSearchParams(location.search).has("pet")
-      ? false
-      : await prepareOnboarding();
+    const startMs = performance.now();
+    const [module, onboarding] = await Promise.all([
+      import("./App").then((module) => {
+        startupPhase("app_import", startMs);
+        return module;
+      }),
+      (new URLSearchParams(location.search).has("pet")
+        ? Promise.resolve(false)
+        : prepareOnboarding()
+      ).then((value) => {
+        startupPhase("onboarding", startMs);
+        return value;
+      }),
+    ]);
+    const App = module.App;
+    startupPhase("render_requested");
     root.render(<App initialOnboarding={onboarding} />);
   } catch (error) {
     root.render(

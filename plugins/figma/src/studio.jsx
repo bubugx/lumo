@@ -124,9 +124,11 @@ function Studio() {
   const [projects, setProjects] = useState([]),
     [projectQuery, setProjectQuery] = useState(""),
     [delivery, setDelivery] = useState(null),
+    [openingDelivery, setOpeningDelivery] = useState(true),
     [collapsedNodes, setCollapsedNodes] = useState(new Set()),
     [agentEdits, setAgentEdits] = useState(null),
     [doc, setDoc] = useState(null),
+    [focusRequest, setFocusRequest] = useState(null),
     [page, setPage] = useState(""),
     [selection, setSelection] = useState([]),
     [agentPicking, setAgentPicking] = useState(false),
@@ -162,14 +164,18 @@ function Studio() {
     pointer = useRef(null),
     clipboard = useRef(null);
   dirtyRef.current = dirty;
+  const projectList = useRef(null), projectListJob = useRef(null);
   const attaching = useRef(false);
   const penRef = useRef([]);
   const setPenPoints = (points) => { penRef.current = points; setPen(points); };
 
   const loadList = async () => {
-    const list = await api("list");
-    setProjects(list || []);
-    return list || [];
+    if (!projectListJob.current) projectListJob.current = api("list").then(list => {
+      projectList.current = list || [];
+      setProjects(list || []);
+      return list || [];
+    }).finally(() => { projectListJob.current = null; });
+    return projectListJob.current;
   };
   const accept = (value, keep = true) => {
     failed.current = null;
@@ -194,7 +200,7 @@ function Studio() {
     safe(async () => {
       const value = await api("get", { projectId: id });
       accept(value, false);
-      await lumo.invoke("storage.set", { key: "studio.active", value: id });
+
       return value;
     });
   const create = async (document) =>
@@ -211,10 +217,7 @@ function Studio() {
         setModal("");
         setPan({ x: 64, y: 64 });
         setZoom(0.45);
-        await lumo.invoke("storage.set", {
-          key: "studio.active",
-          value: value.id,
-        });
+
         return value;
       } finally {
         setBusy(false);
@@ -232,13 +235,15 @@ function Studio() {
       try {
         const request = await lumo.invoke("artifact.read");
         if (disposed || !request || request.revision === handled) return;
+        setOpeningDelivery(true);
         if (pending.current || dirtyRef.current || failed.current || editing.current || pointer.current || penRef.current.length) throw Error("请先完成当前设计的保存，再打开交付稿");
         const bytes = Uint8Array.from(atob(request.data), c => c.charCodeAt(0));
         const imported = await importFile(new File([bytes], request.name));
         if (disposed) return;
-        const list = await api("list");
+        const list = projectList.current || await loadList();
         if (disposed) return;
         if (pending.current || dirtyRef.current || failed.current || editing.current || pointer.current || penRef.current.length) throw Error("请先完成当前设计的保存，再打开交付稿");
+        if (again) return;
         // Exports retain their native project ID. Reopen that project instead
         // of importing copies or merging the delivery into an unrelated page.
         const opened = list.some(project => project.id === imported.id) ? await open(imported.id) : await create(imported);
@@ -250,6 +255,7 @@ function Studio() {
         if (!disposed) setError(e.message || String(e));
       } finally {
         pendingOpen = false;
+        if (!disposed) setOpeningDelivery(false);
         if (again && !disposed) { again = false; read(); }
       }
     };
@@ -257,6 +263,27 @@ function Studio() {
     const off = lumo.on("artifact.changed", read);
     const offContext = lumo.on("context.changed", read);
     return () => { disposed = true; off(); offContext(); };
+  }, []);
+  useEffect(() => {
+    let disposed=false, handled=0;
+    const read=()=>safe(async()=>{
+      const request=await lumo.invoke("designReference.read");
+      if(disposed||!request||request.revision===handled)return;
+      if(pending.current||dirtyRef.current||failed.current||editing.current||pointer.current)throw Error("请先完成当前设计的保存，再定位引用节点");
+      const value=docRef.current?.id===request.projectId?docRef.current:await api("get",{projectId:request.projectId});
+      if(disposed)return;
+      if(pending.current||dirtyRef.current||failed.current||editing.current||pointer.current)throw Error("当前设计尚未保存，暂未切换节点");
+      const node=value.nodes[request.nodeId];
+      if(!node)throw Error("引用的设计节点已删除，请重新选择");
+      let parent=node;const visited=new Set();
+      while(parent.parentId && value.nodes[parent.parentId] && !visited.has(parent.id)){visited.add(parent.id);parent=value.nodes[parent.parentId];}
+      if(!value.pageIds.includes(parent.id))throw Error("无法定位节点所属页面");
+      if(docRef.current?.id!==value.id)accept(value,false);
+      setPage(parent.id);setSelection(node.type==="PAGE"?[]:[node.id]);setTab("layers");
+      setFocusRequest({...request,node});handled=request.revision;
+    });
+    read();const off=lumo.on("designReference.changed",read);
+    return()=>{disposed=true;off();};
   }, []);
   const home = async () => {
     if (pending.current || dirty || failed.current) {
@@ -371,9 +398,9 @@ function Studio() {
   const update = (id, props) => mutate([{ op: "update", id, props }]);
   const selected = doc?.nodes[selection[0]],
     currentPage = doc?.nodes[page];
-  const fit = () => {
+  const fit = (target) => {
     if (!doc || !canvas.current) return;
-    const b = bounds(doc, page),
+    const b = target && doc.nodes[target.nodeId] && doc.nodes[target.nodeId].type !== "PAGE" ? {...absolutePosition(doc,target.nodeId),width:Math.max(1,doc.nodes[target.nodeId].width),height:Math.max(1,doc.nodes[target.nodeId].height)} : bounds(doc, page),
       r = canvas.current.getBoundingClientRect(),
       z = Math.max(
         0.05,
@@ -386,8 +413,8 @@ function Studio() {
     });
   };
   useEffect(() => {
-    if (doc) requestAnimationFrame(fit);
-  }, [doc?.id, page, left, right]);
+    if (doc) { const frame=requestAnimationFrame(()=>fit(focusRequest)); return()=>cancelAnimationFrame(frame); }
+  }, [doc?.id, page, left, right, focusRequest]);
   const roots = () =>
     selection.filter((id) => !selection.includes(doc.nodes[id]?.parentId));
   const remove = () =>
@@ -782,19 +809,22 @@ function Studio() {
     if(pending.current || dirty || failed.current)throw Error("请先完成当前修改并核对保存结果，再发送给 Agent");
     const target=doc.nodes[targetId];
     if (!target) throw Error("选择的设计内容已变化，请重新选择");
+    const attachStartedAt = performance.now();
     attaching.current = true;
     setAgentAttaching(true);
     setAgentPicking(false);
     setAgentHover(null);
     const label=`${doc.name} · ${target.name}`;
     try {
-    const reference=await lumo.invoke("agent.attachContext",{
+    await lumo.invoke("agent.attachContext",{
+      compose:true,
       label,scope:{fileKey:doc.id,nodeId:target.id,projectId:doc.id,access:"write"},dataKey:"studio:"+doc.id,
     });
-    await lumo.invoke("composer.write",{mode:"append",text:`\n[Design · ${label}] 引用 ${reference.id}，编辑目标节点：${target.id}，当前版本 v${doc.revision}。请按我的后续要求直接编辑 Design 插件画布。先 tools_search 查询 design，再 tools_load 加载插件的 design_document 和 design_edit；读取最新 revision 后编辑实际节点，每次操作使用唯一 commandId，完成后重新读取验证。不生成网页或 HTML 来替代设计稿。\n`});
+
     setSelection(target.type === "PAGE" ? [] : [target.id]);
     setNotice(`已将「${target.name}」加入当前会话，请在聊天中描述要做的设计修改`);
     } finally {
+      performance.measure("lumo.design-reference.roundtrip",{start:attachStartedAt});
       attaching.current = false;
       setAgentAttaching(false);
     }
@@ -1181,7 +1211,7 @@ function Studio() {
     />
   );
   return (
-    <div className="design-studio" data-modal={modal}>
+    <div className="design-studio" data-modal={modal} data-project-id={doc?.id || ""}>
       <Input
         ref={fileInput}
         type="file"
@@ -1278,7 +1308,9 @@ function Studio() {
         {!revisionError && <Button disabled={busy} onClick={()=>mutate([],"apply",true)}>重试原请求</Button>}
         <Button disabled={busy} onClick={()=>open(doc.id)}>读取最新版本</Button>
       </div>}
-      {!doc ? (
+      {!doc && openingDelivery ? (
+        <main className="studio-home" role="status" aria-label="正在打开交付设计稿"><LoaderCircle size={24}/><p>正在打开设计稿…</p></main>
+      ) : !doc ? (
         <main className="studio-home">
           <div className="home-eyebrow">YOUR NEXT IDEA STARTS HERE</div>
           <h1>把想法放上画布。</h1>

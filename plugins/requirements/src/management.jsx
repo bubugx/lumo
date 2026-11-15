@@ -185,11 +185,13 @@ export function Gantt({
                     "gantt-bar " +
                     (r.planned ? "planned" : "actual") +
                     " status-" +
-                    r.status
+                    r.status +
+                    (r.end === r.start ? " milestone" : "") +
+                    (position(r.start) > 50 ? " label-left" : "")
                   }
                   style={{
                     left: position(r.start) + "%",
-                    width:
+                    width: r.end === r.start ? "14px" :
                       Math.max(
                         1.2,
                         position(r.end || now) - position(r.start),
@@ -202,7 +204,7 @@ export function Gantt({
                     if (doc) onActivity?.(r.activityId);
                   }}
                 >
-                  <span>{r.open ? "进行中" : r.planned ? "计划" : "实际"}</span>
+                  <span>{r.planned ? "计划" : r.end === r.start ? (r.detail || "记录") : r.open ? "进行中" : "实际"}</span>
                 </button>
               </div>
             </div>

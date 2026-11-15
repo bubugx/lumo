@@ -37,7 +37,7 @@ export function useSessionExplorerStatus() {
     // would be polled every 2s forever. Back off instead of stopping, so a
     // server restarted on the same port is picked up again.
     refetchInterval: (q) => {
-      if (source.id.startsWith('http:/') && /^\/[a-f0-9]{64}\/$/.test(window.location.pathname)) return q.state.status === 'error' ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
+      if ('lumo' in window && source.id.startsWith('http:')) return q.state.status === 'error' ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
       if (!q.state.data?.scanning) return false;
       return q.state.status === 'error' ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
     },
@@ -57,7 +57,7 @@ export function useSessionExplorerSessions(
   // whenever the count moves or the scan ends. The first answer is only
   // recorded, so a cold load does not fetch the list twice.
   const status = useSessionExplorerStatus();
-  const stamp = status.data ? `${status.data.mapCount}:${status.data.scanning}` : null;
+  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : null;
   const lastStamp = useRef<string | null>(null);
   useEffect(() => {
     if (stamp == null) return;
@@ -89,7 +89,7 @@ export function useSessionExplorerSessions(
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
     enabled,
     staleTime: 60 * 1000,
-    refetchInterval: source.id.startsWith('http:/') ? 3000 : false,
+    refetchInterval: 'lumo' in window && source.id.startsWith('http:') ? 3000 : false,
     // Search is in the key: keep the old list up while a new term loads so
     // the filter input is never unmounted mid-typing.
     placeholderData: keepPreviousData,
@@ -137,7 +137,7 @@ export function useSessionExplorerMap(
     queryFn: () => source.maps(ids),
     enabled: ids.length > 0,
     staleTime: MAP_URL_STALE_MS,
-    refetchInterval: source.id.startsWith('http:/') ? 3000 : false,
+    refetchInterval: 'lumo' in window && source.id.startsWith('http:') ? 3000 : false,
     retry: 1,
     // Learning a neighbour has no map changes the id set; keep the answer
     // we have so the selected map does not flash back to a skeleton.
@@ -252,17 +252,17 @@ export function useHookDetail(sessionId: string, uuid: string | undefined) {
 /** Per-session facts for the Insights view over a date range. Refetches when
  * a background scan adds maps, like the session list. Disabled on a source
  * without `stats` (opened files). */
-export function useInsightsStats(range: { from?: string; to?: string }) {
+export function useInsightsStats(range: { from?: string; to?: string }, enabled = true) {
   const source = useSessionMapSource();
   const status = useSessionExplorerStatus();
-  const stamp = status.data ? `${status.data.mapCount}:${status.data.scanning}` : '';
+  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : '';
   return useQuery({
     queryKey: ['insightsStats', source.id, range.from ?? '', range.to ?? '', stamp] as const,
     queryFn: () => {
       if (!source.stats) throw new SessionExplorerError('Insights need the local store', 'unsupported');
       return source.stats(range);
     },
-    enabled: !!source.stats,
+    enabled: enabled && !!source.stats,
     staleTime: 60 * 1000,
     placeholderData: keepPreviousData,
     retry: false,
@@ -274,7 +274,7 @@ export function useHealth(range: { from?: string; to?: string }) {
   const source = useSessionMapSource();
   const status = useSessionExplorerStatus();
   // Same as Insights: a scan adding maps changes the score, so it changes the key.
-  const stamp = status.data ? `${status.data.mapCount}:${status.data.scanning}` : '';
+  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : '';
   return useQuery({
     queryKey: ['health', source.id, range.from ?? '', range.to ?? '', stamp] as const,
     queryFn: () => {

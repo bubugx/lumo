@@ -62,6 +62,61 @@ describe("Execution overview", () => {
       { path: "completed.ts", status: "M", additions: 2, deletions: 1 },
     ]);
   });
+  it("does not decode large command output just to discover there are no changed files", () => {
+    const tool = JSON.stringify({
+      type: "commandExecution",
+      aggregatedOutput: "x".repeat(4 * 1024 * 1024),
+    });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(
+        executionOverview({
+          messages: [
+            message("large-command", {
+              blocks: [
+                { id: "cmd", type: "tool", status: "completed", text: tool },
+              ],
+            }),
+          ],
+        }).files,
+      ).toEqual([]);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+  it("preserves file changes with Unicode-escaped keys or keys after a large output", () => {
+    const block = (id: string, text: string) => ({
+      id,
+      type: "tool" as const,
+      status: "completed",
+      text,
+    });
+    const result = executionOverview({
+      messages: [
+        message("unusual-json", {
+          blocks: [
+            block(
+              "escaped",
+              '{"type":"fileChange","ch\\u0061nges":[{"path":"escaped.ts","kind":"add"}]}',
+            ),
+            block(
+              "late",
+              JSON.stringify({
+                output: "x".repeat(1024 * 1024),
+                changes: [{ path: "late.ts", kind: "delete" }],
+                type: "fileChange",
+              }),
+            ),
+          ],
+        }),
+      ],
+    });
+    expect(result.files.map((file) => [file.path, file.status])).toEqual([
+      ["escaped.ts", "A"],
+      ["late.ts", "D"],
+    ]);
+  });
   it("collects only user-sent sources, preserving identity and owner message", () => {
     const a = {
       id: "a",
@@ -100,7 +155,16 @@ describe("Execution overview", () => {
       sessionId: "one",
     });
     expect(
-      mirrorTabs(useToolDock.getState().tabs, "one", shell.id, [{id:"actual-pty",running:true,sessionId:"one",cwd:"/tmp",title:"shell",startedAt:1}]).map((t) => t.id),
+      mirrorTabs(useToolDock.getState().tabs, "one", shell.id, [
+        {
+          id: "actual-pty",
+          running: true,
+          sessionId: "one",
+          cwd: "/tmp",
+          title: "shell",
+          startedAt: 1,
+        },
+      ]).map((t) => t.id),
     ).toEqual([shell.id]);
     const count = useToolDock.getState().tabs.length;
     restoreToolTab(browser);

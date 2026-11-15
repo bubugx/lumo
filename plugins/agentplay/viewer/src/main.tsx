@@ -22,6 +22,11 @@ installChineseLocale();
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false } },
 });
+window.addEventListener('lumo:analysis-progress', () => {
+  void queryClient.invalidateQueries({ predicate: query =>
+    ['sessionExplorerStatus', 'sessionExplorerSessions', 'sessionExplorerMapBatch', 'insightsStats'].includes(String(query.queryKey[0]))
+  });
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

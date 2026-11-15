@@ -1,3 +1,4 @@
+import { visibleAssistantText } from "@lumo/protocol/message-text";
 import React, { useMemo } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { lexer, type Token } from "marked";
@@ -118,8 +119,8 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
     );
   });
 }
-export function MarkdownMessage({ text }: { text: string }) {
-  const tokens = useMemo(() => lexer(text), [text]);
+export function MarkdownMessage({ text, assistant = false }: { text: string; assistant?: boolean }) {
+  const tokens = useMemo(() => lexer(assistant ? visibleAssistantText(text) : text), [text, assistant]);
   return <View style={styles.root}>{blocks(tokens)}</View>;
 }
 const styles = StyleSheet.create({

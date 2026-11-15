@@ -7,7 +7,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  CircleHelp,
   ExternalLink,
   GitBranch,
   List,
@@ -20,6 +19,7 @@ import {
 } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { revealHistoryMessage } from "../lib/message-focus";
 import {
   memoryGraph,
   memoryKind,
@@ -153,12 +153,7 @@ export function MemorySettings() {
       activeSession: session.id,
       activeWorkspace: session.workspaceId,
     });
-    window.setTimeout(() => {
-      const element =
-        document.getElementById(`message-${messageId}`) ||
-        document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
-      element?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 120);
+    revealHistoryMessage(session.id, messageId);
   }
   return (
     <section className="memory-settings" aria-label="会话记忆管理">
@@ -214,7 +209,7 @@ export function MemorySettings() {
               <strong>{data.stats.turns}</strong>
             </div>
             <div>
-              <span>最近召回 / 预算</span>
+              <span>最近自动召回 / 预算</span>
               <strong>
                 {data.stats.recallTokens}{" "}
                 <small>/ {data.settings.recallBudget}</small>
@@ -392,12 +387,6 @@ export function MemorySettings() {
                       ))}
                     </svg>
                   </GraphCanvas>
-                  <div className="memory-legend">
-                    <span>用户画像</span>
-                    <span>项目</span>
-                    <span>执行场景</span>
-                    <span>事实与约定</span>
-                  </div>
                 </div>
               ) : (
                 <div className="memory-list">
@@ -580,16 +569,6 @@ export function MemorySettings() {
                             摘要来自 Agent
                             的实际输出，涉及结果时仍需核验当前状态。
                           </p>
-                          <h4>工具活动</h4>
-                          <div className="memory-tool-tags">
-                            {(
-                              JSON.parse(detail.turn.tools) as {
-                                name: string;
-                              }[]
-                            ).map((t, i) => (
-                              <span key={i}>{t.name}</span>
-                            ))}
-                          </div>
                           {detail.turn.detail && (
                             <div className="memory-alert">
                               {detail.turn.detail}
@@ -677,11 +656,6 @@ export function MemorySettings() {
               </UiButton>
             </div>
           </footer>
-          <p className="memory-footnote">
-            <CircleHelp size={14} />
-            采用 TencentDB Agent Memory
-            的分层提取与按需召回设计。数据保存在本机；未选择分析模型时，不会额外调用远程模型。
-          </p>
         </>
       )}
       {!data && loading && (

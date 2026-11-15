@@ -466,7 +466,9 @@ export function DocumentEditor({
   label = "文档正文",
   contextTitle = "",
   onMention,
+  toolbarContainer,
 }) {
+  const renderToolbar = node => toolbarContainer ? createPortal(node, toolbarContainer) : node;
   const [tick, update] = useState(0),
     [dialog, setDialog] = useState(null),
     [menu, setMenu] = useState(null),
@@ -1089,7 +1091,7 @@ export function DocumentEditor({
       }}
     >
       <div className="lde-main">
-        {editing && (
+        {editing && renderToolbar(
           <div className="lde-toolbar" role="toolbar" aria-label="正文格式">
             <Tool
               icon={Undo2}

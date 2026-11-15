@@ -4,6 +4,9 @@ import { useHub, syncHostProjection } from "./store";
 import { normalizePermissionMode } from "./permission-preferences";
 import { sessionBusy } from "./sessions";
 import { uid, errorText, call, desktop } from "./bridge";
+import { messageArtifacts } from "./message-artifacts";
+import { messageText } from "./message-text";
+import { flushScheduledNotifications } from "./schedule-notifications";
 export function nextOccurrence(
   task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes">,
   after = Date.now(),
@@ -55,6 +58,40 @@ function scheduledReply(session?: Session) {
         )
         .at(-1) || first
     : first;
+}
+export function scheduledRunMessages(session?: Session) {
+  let users = 0;
+  return (session?.messages || []).filter((message) => {
+    if (message.role === "user") users++;
+    return users < 2;
+  });
+}
+/** Only the scheduled turn contributes delivery. Later manual turns in legacy
+ * records must not overwrite its answer or files. */
+export function scheduledRunResult(session?: Session): Run["result"] {
+  const reply = scheduledReply(session);
+  if (!reply) return undefined;
+  const turn = [];
+  for (const message of scheduledRunMessages(session)) {
+    if (
+      message.role === "assistant" &&
+      (!reply.runId || message.runId === reply.runId)
+    )
+      turn.push(message);
+  }
+  const files = new Map(
+    turn.flatMap(messageArtifacts).map((file) => [file.path, file]),
+  );
+  return {
+    text: messageText(
+      reply.blocks
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("\n\n"),
+    ),
+    finishedAt: reply.finishedAt,
+    files: [...files.values()],
+  };
 }
 function confirmedStatus(session?: Session) {
   // A completed iteration is not the outcome of the goal/loop itself.
@@ -113,6 +150,7 @@ export function isScheduledTaskBusy(id: string) {
   );
 }
 const fields = [
+  "notificationChannelIds",
   "name",
   "prompt",
   "mentionIds",
@@ -140,17 +178,29 @@ export async function saveScheduledTask(
     permissionMode: normalizePermissionMode((latest || draft).permissionMode),
   };
   for (const field of fields) {
-    const same = (a: unknown,b: unknown) => JSON.stringify(a)===JSON.stringify(b);
+    const same = (a: unknown, b: unknown) =>
+      JSON.stringify(a) === JSON.stringify(b);
     if (original && same(draft[field], original[field])) continue;
     if (
       original &&
-      !same(latest![field],original[field]) &&
-      !same(latest![field],draft[field])
+      !same(latest![field], original[field]) &&
+      !same(latest![field], draft[field])
     )
       throw new Error(`配置 ${field} 已被修改，请重新打开编辑`);
     Object.assign(value, { [field]: draft[field] });
   }
   value.permissionMode = normalizePermissionMode(value.permissionMode);
+  if (value.notificationChannelIds !== undefined) {
+    if (
+      !Array.isArray(value.notificationChannelIds) ||
+      value.notificationChannelIds.length > 100 ||
+      value.notificationChannelIds.some(
+        (id) => typeof id !== "string" || !id || id.length > 128,
+      )
+    )
+      throw new Error("通知渠道配置无效，请重新选择接收渠道");
+    value.notificationChannelIds = [...new Set(value.notificationChannelIds)];
+  }
   if (!value.name.trim() || !value.prompt.trim() || !value.agentId)
     throw new Error("请填写任务名称、指令并选择 Agent");
   if (
@@ -291,7 +341,7 @@ export async function reconcileScheduledRuns() {
               detail:
                 status === "completed"
                   ? undefined
-                  : "持续任务已停止或等待处理，请查看原会话。",
+                  : "持续任务已停止或等待处理，请查看执行详情。",
             });
             receiptChanged = true;
           }
@@ -357,14 +407,20 @@ export async function reconcileScheduledRuns() {
         r,
         s.sessions.find((x) => x.id === r.sessionId),
       );
+      const result =
+        r.result ||
+        (!state.dispatchState && terminal(state.status)
+          ? scheduledRunResult(s.sessions.find((x) => x.id === r.sessionId))
+          : undefined);
       if (
         r.status === state.status &&
         r.dispatchState === state.dispatchState &&
-        r.detail === state.detail
+        r.detail === state.detail &&
+        r.result === result
       )
         return r;
       changed = true;
-      return { ...r, ...state, dispatchState: state.dispatchState };
+      return { ...r, ...state, result, dispatchState: state.dispatchState };
     }),
   }));
   if (changed) {
@@ -394,7 +450,7 @@ export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
     session &&
     (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued))
   )
-    throw new Error("会话仍在执行或排队，请先到原会话停止并核对");
+    throw new Error("任务仍在执行或排队，请先在执行详情中停止并核对");
   running.add(id);
   try {
     const proof = await call<{
@@ -417,7 +473,7 @@ export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
         state: "not-started",
         at: proof.sealedAt,
       },
-      detail: `宿主已确认无接纳记录并封存旧会话（${new Date(proof.sealedAt).toLocaleString("zh-CN")}）。本次触发不会补发；可手动运行新一轮或删除计划。`,
+      detail: `宿主已确认无接纳记录并封存旧执行上下文（${new Date(proof.sealedAt).toLocaleString("zh-CN")}）。本次触发不会补发；可手动运行新一轮或删除计划。`,
     });
     await persistPlan();
   } finally {
@@ -456,13 +512,17 @@ export async function runScheduledTask(id: string, manual = false) {
     created: Date.now(),
   };
   const run: Run = {
+    notification: {
+      channelIds: [...new Set(task.notificationChannelIds || [])],
+      state: "pending",
+    },
     id: uid(),
     sessionId: session.id,
     started: Date.now(),
     status: "thinking",
     permissionMode,
     dispatchState: "unknown",
-    detail: "启动结果待核对；不会自动重发，请查看原会话。",
+    detail: "启动结果待核对；不会自动重发，请查看执行详情。",
   };
   let claimed = false;
   let sent = false;
@@ -484,7 +544,11 @@ export async function runScheduledTask(id: string, manual = false) {
     await useHub.getState().save();
     claimed = true;
     sent = true;
-    await useHub.getState().send(task.prompt, [], { sessionId: session.id, mentionIds:task.mentionIds, commands:task.commands });
+    await useHub.getState().send(task.prompt, [], {
+      sessionId: session.id,
+      mentionIds: task.mentionIds,
+      commands: task.commands,
+    });
     const current = useHub.getState().sessions.find((t) => t.id === session.id);
     const status = confirmedStatus(current);
     if (
@@ -500,17 +564,18 @@ export async function runScheduledTask(id: string, manual = false) {
         status,
         dispatchState: undefined,
         detail: undefined,
+        result: scheduledRunResult(current),
       });
     else if (current && !current.messages.length)
       updateRun(id, run.id, {
         status: "idle",
         dispatchState: "not-started",
-        detail: "未启动，请查看原会话与通知；本次触发不会自动重发。",
+        detail: "未启动，请查看执行详情与通知；本次触发不会自动重发。",
       });
     else
       updateRun(id, run.id, {
         dispatchState: "unknown",
-        detail: "派发结果待核对，请查看原会话；收到明确终态前禁止重发。",
+        detail: "派发结果待核对，请查看执行详情；收到明确终态前禁止重发。",
       });
   } catch (e) {
     const current = useHub.getState().sessions.find((t) => t.id === session.id);
@@ -519,7 +584,12 @@ export async function runScheduledTask(id: string, manual = false) {
       id,
       run.id,
       status
-        ? { status, dispatchState: undefined, detail: undefined }
+        ? {
+            status,
+            dispatchState: undefined,
+            detail: undefined,
+            result: scheduledRunResult(current),
+          }
         : {
             status: !claimed ? "idle" : run.status,
             dispatchState:
@@ -539,6 +609,7 @@ export async function runScheduledTask(id: string, manual = false) {
       useHub.getState().notify(`定时任务记录保存未确认：${errorText(e)}`);
     }
     running.delete(id);
+    void flushScheduledNotifications();
   }
 }
 export async function runDueSchedules() {
@@ -548,6 +619,7 @@ export async function runDueSchedules() {
     useHub.getState().notify(errorText(e));
     return;
   }
+  void flushScheduledNotifications();
   for (const task of useHub.getState().schedules || []) {
     if (
       task.enabled &&

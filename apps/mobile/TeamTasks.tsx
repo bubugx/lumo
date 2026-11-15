@@ -6,9 +6,9 @@ import {
   ScrollView,
   ActivityIndicator,
   TextInput,
+  useWindowDimensions,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
-import { Glass } from "./MobileControls";
 import { colors, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
@@ -31,11 +31,15 @@ export function TeamTasks({
   session?: MobileSession;
   connected: boolean;
 }) {
+  const { height } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false),
     [busy, setBusy] = useState(false);
   useEffect(() => {
     setExpanded(false);
   }, [session?.id, session?.teamRun?.id]);
+  useEffect(() => {
+    if (session?.teamRun?.interaction?.id) setExpanded(true);
+  }, [session?.id, session?.teamRun?.interaction?.id]);
   const team = session?.teamRun;
   if (!team || !session) return null;
   const control = async (action: string) => {
@@ -53,17 +57,18 @@ export function TeamTasks({
     }
   };
   return (
-    <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
-      <Glass style={{ padding: 10 }}>
+    <View style={styles.composerAttachment}>
+      <View style={{ paddingVertical: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="团队任务清单"
+            accessibilityState={{ expanded }}
             aria-expanded={expanded}
             onPress={() => setExpanded((v) => !v)}
             style={{
               flex: 1,
-              minHeight: 36,
+              minHeight: 44,
               flexDirection: "row",
               alignItems: "center",
               gap: 8,
@@ -72,7 +77,7 @@ export function TeamTasks({
             <Ionicons name="people-outline" size={18} color={colors.accent} />
             <Text style={[styles.contextText, { flex: 1 }]} numberOfLines={1}>
               团队 · {labels[team.status] || "协作任务"} · {team.completedCount}
-              /{team.taskCount}
+              /{team.taskCount}{team.interaction ? " · 待确认" : ""}
             </Text>
             <Ionicons
               name={expanded ? "chevron-up" : "chevron-down"}
@@ -110,6 +115,12 @@ export function TeamTasks({
             </Pressable>
           )}
         </View>
+        <ScrollView
+          accessibilityLabel="团队执行详情"
+          style={{ maxHeight: Math.min(280, height * 0.3), display: expanded ? "flex" : "none" }}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+        >
         {team.interaction && (
           <TeamDecision
             key={team.interaction.id}
@@ -240,7 +251,7 @@ export function TeamTasks({
                 {team.detail}
               </Text>
             )}
-            <ScrollView style={{ maxHeight: 180 }} nestedScrollEnabled>
+            <View>
               {team.tasks.map((task) => (
                 <View
                   key={task.id}
@@ -302,7 +313,7 @@ export function TeamTasks({
                   显示最近 {team.tasks.length} 项，完整历史可在电脑查看
                 </Text>
               )}
-            </ScrollView>
+            </View>
             {team.review && (
               <View
                 style={{
@@ -335,7 +346,8 @@ export function TeamTasks({
             )}
           </View>
         )}
-      </Glass>
+        </ScrollView>
+      </View>
     </View>
   );
 }

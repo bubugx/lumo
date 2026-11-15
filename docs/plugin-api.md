@@ -297,11 +297,15 @@ declare global {
 
 ## 11. 生命周期与隔离边界
 
-导入后默认停用；启用才创建运行实例。没有面板、只有入口的插件也会在隐藏 iframe 中运行逻辑。它并非独立后台进程，不适合承担可靠定时调度。
+导入后默认停用。桌面版为每个已打开的插件实例创建独立原生 WebView、独立存储上下文和独立回环通信端点。主工作台不再执行插件脚本。macOS 的实体 WebContent 进程分离、死循环、崩溃和请求洪泛隔离由 `scripts/verify-plugin-isolation-native.mjs` 验证；Windows / Linux 使用各自的独立数据上下文，仍需在对应平台实测。浏览器预览使用独立 MessagePort，浏览器决定进程分配，不能作为桌面进程隔离的替代验收。
 
-切换左侧页面和右侧工具可能创建另一个实例。纯逻辑实例在启用期间持续存在。停用、移除插件或退出应用会销毁运行实例。不要依赖内存保存重要草稿，请使用 `storage`。
+插件文档仍放在原生 WebView 内的 `sandbox="allow-scripts allow-forms allow-downloads"` iframe 中，保持不透明来源。首次握手只传递专用 MessagePort；可信容器把消息送到当前实例的本地 WebSocket，原生层检查来源、随机端点、消息大小、频率及并发，再经该实例的事件通道交给权限分发器。插件不能直接调用 Tauri，也不能读取主工作台 DOM、模型凭据或其他插件存储。宿主 API 仍负责最新权限及文件路径检查。
 
-面板运行在 `sandbox="allow-scripts allow-forms allow-downloads"` 的 iframe 内。`allow-forms` 允许导入和检索等本地表单触发提交事件，插件应在事件中调用 `preventDefault()` 并使用 SDK；`allow-downloads` 允许用户导出本地生成的文件；内容安全策略的 `form-action 'none'` 仍禁止表单向外提交或导航。宿主验证消息来源、每次加载生成的随机 token、启用状态与权限。插件不能直接调用 Tauri，也不能读取宿主 DOM、模型凭据或其他插件的存储。项目文件读取还会经过后端路径检查。
+每实例最多 16 个待处理请求、64 条入站消息/秒、16 MiB 入站流量/秒，单消息最多 9 MiB。心跳每秒一次，连续 12 秒无心跳或通信断开时停止当前实例；未建立连接的实例 15 秒超时。故障提供重新加载入口，不自动重放已接纳的写入或工具任务。对于进程之外的系统内存、CPU 总负载、系统 WebView 服务和特权宿主 API，不承诺完全无资源竞争。
+
+自定义 `plugin.command` 工具运行时在出现未接纳任务后才创建；运行中的任务不会因客户端重启而自动重放。没有界面入口的普通逻辑插件在首屏之后启动。可靠定时调度仍属于原生宿主。左侧最近打开的两个插件页面保留实例，返回时复用原进程及界面；不可见时隐藏原生视图并发送 `surface.changed`，插件应暂停无关绘制。超过保留数量、停用、移除、实际卸载容器或退出应用时，关闭对应视图与通道。右侧工具及后台工具运行时可能是另一个独立实例，重要草稿请使用 `storage`。
+
+本地生成的 blob/data 文件允许导出到系统下载目录，以唯一文件名前缀防止覆盖；外部导航、弹窗和直接网络下载不会由插件容器接管。表单请 `preventDefault()` 并通过 SDK 调用宿主；CSP 的 `form-action 'none'` 继续限制向外提交。
 
 应用的 CSP 会限制外部脚本和网络访问，当前没有可声明的任意联网权限。不要依赖远程 CDN 或任意第三方 API。插件市场提供经审核的 npm 包索引，安装时校验 npm SHA-512 integrity 以及清单一致性；这不等同于代码签名或自动安全审计，发布者、包内容与声明权限仍需审核。
 
@@ -492,6 +496,21 @@ await lumo.invoke('composer.write', {
 
 需要 `agent.tools` 权限和已选中的目标会话。引用绑定插件、文件、节点和插件隔离存储键，最多 32 项；相同节点重新添加时复用引用，不把设计正文和令牌写入会话。当前支持 Figma 范围引用。
 
+本机 Design 节点可用一次调用注册并添加紧凑引用按钮，避免先注册再填写大段提示词的两次往返：
+
+```js
+await lumo.invoke('agent.attachContext', {
+  compose: true,
+  label: '应用设计 / 登录按钮',
+  scope: { fileKey: projectId, projectId, nodeId, access: 'write' },
+  dataKey: 'studio:' + projectId
+});
+```
+
+此方式同时要求 `agent.tools`、`composer.write`、`design.read`，写引用还要求 `design.write`。按钮先显示“正在关联”，授权保存完成前不能发送，失败会撤回草稿引用并提示。不会自动发送消息。消息以 `mentionIds` 中的 `design:<引用 ID>` 保留关联，实际编辑约束在发送准备阶段注入；草稿及历史只显示可定位节点的按钮。`designReference.read` 供该插件读取用户点击按钮产生的定位请求，只返回当前会话中已授权的项目/节点；插件应在存在未保存编辑时拒绝自动切换。
+
+耗时可在 Performance 面板查询 `lumo.design-reference.chip-paint`（宿主接收请求至按钮提交后的下一帧）、`lumo.design-reference.persist`（引用登记后的持久化阶段）及插件上下文中的 `lumo.design-reference.roundtrip`（选择到请求返回）。这些阶段可以区分 UI 更新、保存与通信耗时；浏览器替身延迟不代表实体客户端磁盘基准。
+
 清单声明 `contributes.agentTools` 数组，每项包含 `name`、`description`、`method`。最多 16 项，名称由 ASCII 字母、数字和下划线组成，且不得重复。`method` 是受限宿主接口，不能提供任意脚本或命令：
 
 | method | 额外权限 | 功能 |
@@ -600,6 +619,10 @@ AI 不依赖 Tiptap 付费服务，用户预览后应用建议；正文变化后
 
 客户端插件容器会在创建文档时显示「正在打开」，启动阶段调用宿主接口时显示「正在读取插件数据」，直到初始宿主请求结束且面板完成首次渲染后再展示内容。超过 8 秒会提供等待说明和重新加载入口；启动脚本异常会显示错误。首次文档也继承宿主主题，避免深色模式下出现亮色闪屏。插件自行延后执行的后台任务仍应在自己的界面中提供加载反馈。
 
-原生插件接口仍在持久化快照之后执行权限校验；同一版不可变客户端状态的并发请求共用一次保存，后续同版读取复用已完成的保存，新状态或保存失败后的重试重新同步。纯前端的 `context.read`、`collaboration.snapshot` 不再触发磁盘保存。插件中互不依赖的首屏读取应使用 `Promise.all` 并行发起；需求空间与知识空间已采用这种方式。
+读取类 API 使用原生持久化授权和实时启用/权限检查，不等待全量会话保存；需要写入的操作仍经过授权快照同步。纯前端 `context.read`、`collaboration.snapshot` 不触发磁盘保存。互不依赖的首屏读取使用 `Promise.all`；需求空间与知识空间已采用。会话流式变更引起的重复失效通知以 100 ms 窗口合并，响应与有序流数据不经过这个队列。
+
+已托管安装的插件脚本和面板按需从安装目录读取，工作台初始状态只传插件元数据。仅在安装清单一致且对应资源文件可读时移除快照里的代码副本；外部旧插件或缺失资源的安装保留原有内嵌代码。首次打开仍重新核对启用状态与 manifest。调试日志记录 `plugin_ready`、`plugin_first_request` 和各 `startup_*` 阶段的耗时，不记录参数或正文。完整原生启动验证见 `scripts/verify-client-startup.mjs`，真实插件面板验证见 `scripts/verify-plugin-panels-native.mjs`。
+
+客户端初次展示会话时按消息数量与工具记录大小限定渲染范围，更早的记录通过顶部入口展开；记忆来源跳转会自动展开目标消息。完整会话仍保留在状态和持久化快照中，重试、回滚与保存使用完整记录。启动优化同时减少快照深拷贝、在后台序列化 UTF-8 字节，并将入口导入与引导检查并行；启动反馈画面单独验收，不计作实际内容就绪的性能收益。
 
 开发验证：`node scripts/verify-plugin-startup.mjs` 使用真实 PluginHost 和需求／知识插件构建，给持久化与 IPC 注入延迟，检查加载反馈、请求并发、保存去重、失败与重试。`LUMO_QA_WEBKIT=1 node scripts/verify-plugin-startup.mjs` 运行 WebKit 版本。此检查验证浏览器沙箱中的加载行为，不代表实体客户端磁盘耗时基准；原生集成检查仍由 `scripts/verify-plugin-loading.mjs` 等脚本提供。

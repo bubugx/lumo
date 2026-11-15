@@ -15,6 +15,16 @@ fn safe_relative(path: &str) -> bool {
             .components()
             .all(|p| matches!(p, Component::Normal(_)))
 }
+fn journal_session(path: &Path) -> Option<String> {
+    use std::io::{BufRead, Read};
+    // The first trace record identifies its owning session. Only expose that
+    // ID; never read a complete journal merely to list its metadata.
+    let file = fs::File::open(path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file).take(64 * 1024).read_line(&mut line).ok()?;
+    let row: Value = serde_json::from_str(&line).ok()?;
+    row["sessionId"].as_str().filter(|s| s.len() <= 160).map(str::to_owned)
+}
 fn project_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !safe_relative(relative) {
         return Err("项目路径无效".into());
@@ -255,9 +265,9 @@ pub async fn plugin_execution(
     let limit = args["limit"].as_u64().unwrap_or(512 * 1024).min(512 * 1024) as usize;
     let project_roots = roots(&snapshot);
     match action.as_str(){
-  "catalog"=>Ok(crate::execution_snapshot::catalog(&snapshot)),
+  "catalog"=>{let file=state.file.clone();tauri::async_runtime::spawn_blocking(move||crate::execution_snapshot::read_catalog(&file)).await.map_err(|e|e.to_string())?},
   "projects"=>Ok(json!(project_roots.iter().map(|p|json!({"path":p.to_string_lossy(),"name":p.file_name().unwrap_or_default().to_string_lossy(),"git":p.join(".git").exists()})).collect::<Vec<_>>())),
-  "journals"=>{let dir=root.join("execution-traces");if !dir.exists(){return Ok(json!([]));}let entries=directory(&dir)?;Ok(json!(entries.as_array().unwrap().iter().filter(|v|v["name"].as_str().is_some_and(|s|s.ends_with(".jsonl"))).collect::<Vec<_>>()))},
+  "journals"=>{let dir=root.join("execution-traces");if !dir.exists(){return Ok(json!([]));}let entries=directory(&dir)?;Ok(json!(entries.as_array().unwrap().iter().filter(|v|v["name"].as_str().is_some_and(|s|s.ends_with(".jsonl"))).map(|v|{let mut entry=v.clone();if let Some(session)=v["name"].as_str().and_then(|name|journal_session(&dir.join(name))){entry["sessionId"]=json!(session);}entry}).collect::<Vec<_>>()))},
   "journal.read"=>{let name=args["path"].as_str().ok_or("缺少轨迹文件名")?;if !safe_relative(name)||name.contains('/')||!name.ends_with(".jsonl"){return Err("轨迹路径无效".into());}bounded(&storage::within(root.join("execution-traces").to_str().ok_or("路径无效")?,name)?,offset,limit)},
   "history.roots"=>Ok(json!(history_roots().iter().enumerate().filter(|(_,(_,p))|p.is_dir()).map(|(i,(agent,p))|json!({"id":i,"agent":agent,"name":p.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>())),
   "history.list"|"history.read"|"history.table"=>{let id=args["root"].as_u64().ok_or("缺少历史来源")? as usize;let all=history_roots();let (agent,base)=all.get(id).ok_or("历史来源无效")?;let relative=args["path"].as_str().unwrap_or("");if !relative.is_empty(){let first=relative.split('/').next().unwrap_or("");if (*agent=="cursor"&&!["chats","projects","acp-sessions","agent-transcripts"].contains(&first))||(*agent=="opencode"&&!["storage","opencode.db"].contains(&first))||(*agent=="cursor-ide"&&relative!="state.vscdb"){return Err("只能读取工具的会话历史".into());}}

@@ -1,10 +1,66 @@
-/** Native plugin APIs authorize against the persisted hub snapshot. Flush each
- * immutable store version once, sharing the barrier across panels and requests.
- * Failed saves are evicted so retrying a plugin can recover. */
+import type { Hub } from "./hub-types";
+
+/** Only authorization changes need a persistence barrier. Streaming messages,
+ * UI navigation and usage updates cannot change plugin permissions or roots. */
+export function pluginAuthorizationKey(
+  state: Pick<
+    Hub,
+    | "plugins"
+    | "sessions"
+    | "workspaces"
+    | "resources"
+    | "activeWorkspace"
+    | "activeSession"
+  >,
+) {
+  return JSON.stringify({
+    plugins: state.plugins.map((p) => ({
+      id: p.id,
+      enabled: p.enabled,
+      manifest: p.manifest,
+    })),
+    sessions: state.sessions.map((s) => ({
+      id: s.id,
+      archivedAt: s.archivedAt,
+      directory: s.directory,
+      workspaceId: s.workspaceId,
+      pluginContexts: s.pluginContexts,
+    })),
+    workspaces: state.workspaces.map((w) => ({ id: w.id, path: w.path })),
+    resources: state.resources,
+    activeWorkspace: state.activeWorkspace,
+    activeSession: state.activeSession,
+  });
+}
 const synced = new WeakMap<object, Promise<void>>();
-export function syncPluginState(state: {
-  save: () => Promise<void>;
-}): Promise<void> {
+const latest = new WeakMap<object, { key: string; pending: Promise<void> }>();
+export function syncPluginState(
+  state: { save: () => Promise<void> } & Partial<
+    Pick<
+      Hub,
+      | "plugins"
+      | "sessions"
+      | "workspaces"
+      | "resources"
+      | "activeWorkspace"
+      | "activeSession"
+    >
+  >,
+): Promise<void> {
+  if (state.plugins && state.sessions && state.workspaces && state.resources) {
+    const key = pluginAuthorizationKey(state as Hub);
+    const previous = latest.get(state.save);
+    if (previous?.key === key) return previous.pending;
+    const pending = Promise.resolve()
+      .then(() => state.save())
+      .catch((error) => {
+        if (latest.get(state.save)?.pending === pending)
+          latest.delete(state.save);
+        throw error;
+      });
+    latest.set(state.save, { key, pending });
+    return pending;
+  }
   let pending = synced.get(state);
   if (!pending) {
     pending = Promise.resolve()

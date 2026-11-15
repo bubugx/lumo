@@ -13,8 +13,8 @@ export function Select({value,onValueChange,options,label,disabled,className='',
     <Primitive.Portal container={container}><Primitive.Content className={`lumo-select-menu ${classes.menu || 'select-content'}`} position="popper" align="start" sideOffset={6} collisionPadding={12}>
       <Primitive.Viewport>{options.map((option,index)=><div key={option.value}>
         {option.group && option.group!==options[index-1]?.group && <div className="select-group-label">{option.group}</div>}
-        <Primitive.Item value={token(option.value)} disabled={option.disabled} className={`lumo-select-option ${classes.option || 'select-item'}`}>
-          <Primitive.ItemText>{option.label}</Primitive.ItemText><Primitive.ItemIndicator><Check size={14}/></Primitive.ItemIndicator>
+        <Primitive.Item textValue={option.label} value={token(option.value)} disabled={option.disabled} className={`lumo-select-option ${classes.option || 'select-item'}`}>
+          <span className="lumo-select-option-copy"><Primitive.ItemText>{option.label}</Primitive.ItemText>{option.description && <span className="lumo-select-option-description">{option.description}</span>}</span><Primitive.ItemIndicator><Check size={14}/></Primitive.ItemIndicator>
         </Primitive.Item>
       </div>)}</Primitive.Viewport>
     </Primitive.Content></Primitive.Portal>
