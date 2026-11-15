@@ -13,6 +13,18 @@ function setup(){
  return {hub,runtime:createHubRuntime(()=>hub)};
 }
 describe('native team startup failure',()=>{
+ it('keeps hidden scheduling and thought activity from resetting visible progress',()=>{
+  const {hub,runtime}=setup();
+  hub.sessions[0].messages=[{id:'m',runId:'r',role:'assistant',name:'负责人',time:1,status:'thinking',blocks:[]}];
+  const send=(at:number,kind:string,data:Record<string,unknown>)=>runtime.handleEvent({runId:'r',sessionId:'s',at,kind,data});
+  send(100,'text',{id:'answer',text:'准备分工。',delta:true});
+  send(200,'text',{id:'answer',text:'<lumo-team>{"tasks":[',delta:true});
+  send(300,'text',{id:'answer',text:'{"id":"a"}',delta:true});
+  send(400,'thought',{id:'think',text:'PRIVATE'});
+  expect(hub.sessions[0].messages[0]).toMatchObject({agentVisibleProgressAt:100,agentLastOutputAt:400});
+  send(500,'tool',{id:'check',name:'核对',status:'completed'});
+  expect(hub.sessions[0].messages[0].agentVisibleProgressAt).toBe(500);
+ });
  it('closes both conversation and workflow when a member has an unsupported custom model',async()=>{
   const {hub,runtime}=setup();
   await expect(runtime.startTeam('s','u')).rejects.toThrow('ACP');

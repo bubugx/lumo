@@ -235,6 +235,8 @@ export interface Message {
   agentReadyAt?: number;
   agentFirstOutputAt?: number;
   agentLastOutputAt?: number;
+  /** Public text or tool progress; hidden scheduling output is tracked separately. */
+  agentVisibleProgressAt?: number;
   segmentClosed?: boolean;
   nativeKey?: string;
   profileId?: string;

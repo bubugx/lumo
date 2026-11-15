@@ -1,0 +1,202 @@
+import React, { useEffect, useLayoutEffect, useRef } from "react";
+import {
+  Animated,
+  Easing,
+  Keyboard,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  ScrollView,
+} from "react-native";
+import { Pressable } from "./MobileControls";
+import Ionicons from "./MobileIcon";
+import { colors } from "./mobile-theme";
+import { styles } from "./mobile-styles";
+import {
+  SessionFilters,
+  SessionList,
+  filterSessions,
+  type SessionFilter,
+} from "./SessionList";
+import type { MobileSession } from "./connection";
+
+/** Shares the drawer's modal and layout viewport; keyboard resizing only affects results. */
+export function MobileSearch({
+  active,
+  presented,
+  width,
+  left,
+  height,
+  visibleHeight,
+  top,
+  bottom,
+  padding,
+  reduceMotion,
+  query,
+  onQuery,
+  filter,
+  onFilter,
+  sessions,
+  workspaces,
+  selected,
+  connected,
+  onOpen,
+  onBack,
+  onExited,
+}: {
+  active: boolean;
+  presented: boolean;
+  width: number;
+  left: number;
+  height: number;
+  visibleHeight: number;
+  top: number;
+  bottom: number;
+  padding: number;
+  reduceMotion: boolean;
+  query: string;
+  onQuery: (value: string) => void;
+  filter: SessionFilter;
+  onFilter: (value: SessionFilter) => void;
+  sessions: MobileSession[];
+  workspaces: { id: string; name: string }[];
+  selected: string;
+  connected: boolean;
+  onOpen: (session: MobileSession) => void;
+  onBack: () => void;
+  onExited: () => void;
+}) {
+  const progress = useRef(new Animated.Value(0)).current;
+  const panel = useRef<View>(null);
+  const input = useRef<TextInput>(null);
+  const exited = useRef(onExited);
+  exited.current = onExited;
+  useLayoutEffect(() => {
+    // Retained off-screen controls must not enter the modal's keyboard focus trap.
+    if (Platform.OS === "web" && panel.current)
+      (panel.current as unknown as HTMLElement).inert = !active;
+    if (!active) {
+      input.current?.blur();
+      Keyboard.dismiss();
+      return;
+    }
+    // Focus without scrolling the browser towards the incoming, translated page.
+    if (Platform.OS === "web")
+      (input.current as unknown as HTMLInputElement)?.focus({
+        preventScroll: true,
+      });
+    else input.current?.focus();
+  }, [active]);
+  useEffect(() => {
+    const animation = Animated.timing(progress, {
+      toValue: active ? 1 : 0,
+      duration: reduceMotion ? 0 : active ? 240 : 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    animation.start(({ finished }) => {
+      if (finished && !active) exited.current();
+    });
+    return () => animation.stop();
+  }, [active, reduceMotion, progress]);
+  const cancel = () => {
+    input.current?.blur();
+    Keyboard.dismiss();
+    onBack();
+  };
+  return (
+    <Animated.View
+      ref={panel}
+      testID="mobile-search-page"
+      {...(Platform.OS === "web"
+        ? {
+            dataSet: {
+              searchState: active ? "open" : presented ? "closing" : "closed",
+            },
+          }
+        : {})}
+      accessibilityLabel="会话搜索页面"
+      aria-hidden={!active}
+      pointerEvents={active ? "auto" : "none"}
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          width,
+          left,
+          height,
+          backgroundColor: colors.canvas,
+          ...(Platform.OS === "web"
+            ? ({ willChange: "transform", backfaceVisibility: "hidden" } as any)
+            : {}),
+          transform: [
+            {
+              translateX: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [width, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      <View
+        style={{
+          flex: 1,
+          maxHeight: visibleHeight,
+          paddingTop: top + 4,
+          paddingBottom: bottom + 8,
+          paddingHorizontal: padding,
+        }}
+      >
+        <View style={styles.searchHeader}>
+          <View style={styles.searchField}>
+            <Ionicons name="search-outline" size={18} color={colors.muted} />
+            <TextInput
+              ref={input}
+              accessibilityLabel="搜索会话"
+              placeholder="搜索会话或项目名称"
+              placeholderTextColor={colors.muted}
+              value={query}
+              onChangeText={onQuery}
+              returnKeyType="search"
+              style={styles.searchInput}
+            />
+            {!!query && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="清空搜索"
+                style={styles.iconButton}
+                onPress={() => onQuery("")}
+              >
+                <Ionicons name="close-circle" size={18} color={colors.muted} />
+              </Pressable>
+            )}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="取消搜索"
+            style={styles.searchCancel}
+            onPress={cancel}
+          >
+            <Text style={{ color: colors.text, fontSize: 14 }}>取消</Text>
+          </Pressable>
+        </View>
+        <View style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
+          <SessionFilters value={filter} onChange={onFilter} />
+        </View>
+        <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+          <SessionList
+            sessions={filterSessions(sessions, filter, query, workspaces, true)}
+            workspaces={workspaces}
+            selected={selected}
+            connected={connected}
+            onOpen={onOpen}
+            empty={query ? "没有找到匹配的会话" : "暂无符合条件的会话"}
+          />
+        </ScrollView>
+      </View>
+    </Animated.View>
+  );
+}

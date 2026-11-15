@@ -72,8 +72,8 @@ describe("team role activity projection", () => {
   it("does not call old text an ongoing stream and identifies control submission", () => {
     const m = message({agentLastOutputAt:1000, blocks:[{id:'t',type:'text',text:'正在安排 <lumo-team>{'}]});
     const s = session([task('a','a','running',{phase:'plan'})],[m]);
-    expect(teamActivities(s,roles,2000).find(a=>a.roleId==='a')?.label).toBe('正在提交分工');
-    expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')).toMatchObject({state:'thinking',label:'正在规划'});
+    expect(teamActivities(s,roles,2000).find(a=>a.roleId==='a')).toMatchObject({label:'正在生成可执行分工',detail:expect.stringContaining('等待本轮结束后校验并调度')});
+    expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')).toMatchObject({state:'thinking',label:'正在生成可执行分工',detail:expect.stringContaining('等待 Agent 继续输出')});
     m.blocks.push({id:'tool',type:'tool',text:'{}',status:'running',title:'检查项目'});
     expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')?.state).toBe('working');
   });

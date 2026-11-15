@@ -78,14 +78,14 @@ function TeamLiveStatus({
         const message = session.messages.find(
           (m) => m.id === activity.messageId,
         );
-        const at = message?.agentLastOutputAt;
+        const at = message?.agentVisibleProgressAt ?? message?.time;
         return (
           <div key={activity.roleId}>
             {activity.name} · {activity.label} · {activity.detail}
             {at !== undefined && (
               <span aria-live="off">
                 {" "}
-                · 距上次进展 {Math.max(0, Math.floor((now - at) / 1000))} 秒
+                · {message?.agentVisibleProgressAt !== undefined ? "距上次可见进展" : "本轮已运行"} {Math.max(0, Math.floor((now - at) / 1000))} 秒
               </span>
             )}
           </div>

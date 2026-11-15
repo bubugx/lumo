@@ -1,4 +1,5 @@
 import { activityLabel } from "@lumo/protocol/activity";
+import { teamControlProgress } from "./team";
 import type { Message, Role, Session, TeamRun, TeamTask } from "./types";
 
 export type TeamRoleActivity = {
@@ -219,6 +220,13 @@ export function teamActivities(
     }
     if (task.phase === "plan" && run.detail?.includes("自动修正团队流程"))
       return activity("thinking", "正在修正规划", run.detail);
+    const control = teamControlProgress(blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
+    if (control) {
+      const stale = message?.agentLastOutputAt !== undefined && now - message.agentLastOutputAt >= 10000;
+      return activity(stale ? "thinking" : "working",
+        task.phase === "plan" ? "正在生成可执行分工" : "正在整理交接安排",
+        `${control.tasks} 项分工 · ${control.requirements} 项验收要求已输出；${stale ? "等待 Agent 继续输出或结束本轮" : "等待本轮结束后校验并调度"}`);
+    }
     const last = blocks.at(-1);
     if (last?.type === "thought") return activity("thinking", "正在思考");
     if (last?.type === "text" && last.text) {
@@ -230,11 +238,6 @@ export function teamActivities(
           "thinking",
           task.phase === "plan" ? "正在规划" : "等待 Agent 后续进展",
           `${task.title}；上次输出已收到，尚未收到新的执行事件`,
-        );
-      if (last.text.includes("<lumo-team>"))
-        return activity(
-          "working",
-          task.phase === "plan" ? "正在提交分工" : "正在提交交接",
         );
       return activity("working", "正在输出");
     }

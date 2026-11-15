@@ -4,6 +4,7 @@ import {
   teamDirective,
   teamTasksConflict,
   visibleTeamText,
+  teamControlProgress,
 } from "../src/lib/team";
 import type { Role, Status, TeamRun, TeamTask } from "../src/lib/types";
 const roles: Role[] = ["lead", "a", "b", "c", "d"].map((id) => ({
@@ -28,6 +29,14 @@ const task = (id: string, extra: Partial<TeamTask> = {}): TeamTask => ({
 });
 const directive = (tasks: TeamTask[] = [], state = "complete") =>
   `<lumo-team>${JSON.stringify({ state, tasks })}</lumo-team>`;
+it("reports only fully emitted objects from the latest control draft without exposing instructions", () => {
+  const first = '<lumo-team>{"tasks":[{"id":"old"}]}</lumo-team>';
+  const current = '<lumo-team>{"requirements":[{"id":"r","taskIds":["a"]}],"tasks":[{"id":"a","instruction":"PRIVATE } \\\" text","paths":[]},{"id":"b"';
+  expect(teamControlProgress(first + current)).toEqual({tasks:1,requirements:1,closed:false});
+  expect(JSON.stringify(teamControlProgress(first + current))).not.toContain('PRIVATE');
+  expect(teamControlProgress('安排还在准备中')).toBeUndefined();
+  expect(teamControlProgress(first+'<lumo-team>{')).toEqual({tasks:0,requirements:0,closed:false});
+});
 it("accepts corrected final allocations without retrying abandoned drafts", () => {
   const run = {tasks:[]} as unknown as TeamRun;
   const text = '<lumo-team>{"tasks":[{\n' + directive([task('a')], 'continue');

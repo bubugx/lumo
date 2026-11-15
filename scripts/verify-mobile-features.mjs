@@ -1,3 +1,4 @@
+import { verifyMobileSearchNavigation } from './lib/verify-mobile-search.mjs';
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -1316,7 +1317,9 @@ try {
   await page.getByText("已归档", { exact: true }).click();
   await page.getByRole("button", {name:"搜索会话",exact:true}).click();
   await page.waitForFunction(() => location.hash.startsWith("#/search"));
-  assert.equal(await page.getByRole("dialog").count(),0);
+  await page.getByRole("textbox", {name:"搜索会话",exact:true}).waitFor();
+  assert.equal(await drawer.count(),0);
+  await verifyMobileSearchNavigation(page);
   await page.getByRole("button",{name:"已归档",exact:true}).click();
   await page.getByRole("textbox", { name: "搜索会话" }).fill("管理验收");
   await page.getByRole("button",{name:"进行中",exact:true}).click();

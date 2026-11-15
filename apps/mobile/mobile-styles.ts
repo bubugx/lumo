@@ -1,6 +1,11 @@
 import { StyleSheet, Platform } from "react-native";
 import { colors } from "./mobile-theme";
 export const styles = StyleSheet.create({
+  navigationViewport: {
+    flex: 1,
+    overflow: "hidden",
+    ...(Platform.OS === "web" ? ({ isolation: "isolate", transform: "translateZ(0)" } as any) : {}),
+  },
   utilityContent: { gap: 12, paddingTop: 4, paddingBottom: 16 },
   chatTitleRow: {
     flexDirection: "row",
@@ -170,7 +175,8 @@ export const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     minHeight: 44,
-    fontSize: 15,
+    // iOS Safari zooms focused form controls below 16px.
+    fontSize: 16,
     color: colors.text,
     paddingVertical: 8,
     ...(Platform.OS === "web"

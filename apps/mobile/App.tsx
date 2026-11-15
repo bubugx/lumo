@@ -13,7 +13,9 @@ import { useUsageMetrics } from "./usage";
 import * as Clipboard from "expo-clipboard";
 import { useAndroidUpdate } from "./client-updates";
 import { useMobileNavigation } from "./navigation";
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import { MobileSearch } from "./MobileSearch";
+import { useLayoutViewportHeight } from "./layout-viewport";
+import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -61,6 +63,7 @@ function Mobile() {
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
+  const layoutHeight = useLayoutViewportHeight(height);
   const appWidth = Math.min(width, 720);
   const drawerWidth = Math.min(appWidth * 0.86, 380);
   const wide = appWidth >= 600;
@@ -130,7 +133,28 @@ function Mobile() {
 
   const [state, setState] = useState(connection.state);
   const { tab, setTab, sessionId, setSessionId, back } = useMobileNavigation();
-  const utilityPage = tab === "device" || tab === "settings" || tab === "search";
+  const previousTab = useRef(tab === "search" ? "new" : tab);
+  if (tab !== "search") previousTab.current = tab;
+  const contentTab = tab === "search" ? previousTab.current : tab;
+  const utilityPage = contentTab === "device" || contentTab === "settings";
+  const [searchPresented, setSearchPresented] = useState(tab === "search");
+  const searchMounted = useRef(tab === "search");
+  if (searchPresented) searchMounted.current = true;
+  const drawerHeading = useRef<View>(null);
+  const wasSearching = useRef(searchPresented);
+  useLayoutEffect(() => {
+    if (wasSearching.current && !searchPresented && picker === "sessions" && Platform.OS === "web")
+      (drawerHeading.current as unknown as HTMLElement)?.focus({ preventScroll: true });
+    wasSearching.current = searchPresented;
+  }, [searchPresented, picker]);
+  useEffect(() => {
+    if (tab === "search") {
+      setSearchPresented(true);
+      setPickerState("sessions");
+      drawerProgress.stopAnimation();
+      drawerProgress.setValue(1);
+    }
+  }, [tab, drawerProgress]);
   const openPage = (page: "device" | "settings") => {
     setPicker(null);
     setTab(page);
@@ -498,9 +522,10 @@ function Mobile() {
     },
     onPanResponderTerminate: () => Animated.timing(drawerProgress, {toValue:1, duration:reduceMotion ? 0 : 160, useNativeDriver:true}).start(),
   }), [picker, drawerWidth, reduceMotion]);
-  const openSearch = () => {setPickerState(null);setTab("search");};
+  const openSearch = () => setTab("search");
   const open = (session: MobileSession) => {
     if (busy) return;
+    if (tab === "search") setPickerState(null);
     clearFiles();
     followMessages.current = true;
     setSessionId(session.id);
@@ -665,14 +690,6 @@ function Mobile() {
       </Text>
     </View>
   );
-  const searchContent = <View style={{flex:1, minHeight:0}}>
-    <View style={styles.searchHeader}>
-      <View style={styles.searchField}><Ionicons name="search-outline" size={18} color={colors.muted}/><TextInput autoFocus accessibilityLabel="搜索会话" placeholder="搜索会话或项目名称" placeholderTextColor={colors.muted} value={search} onChangeText={setSearch} returnKeyType="search" style={styles.searchInput}/>{!!search && <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" style={styles.iconButton} onPress={() => setSearch("")}><Ionicons name="close-circle" size={18} color={colors.muted}/></Pressable>}</View>
-      <Pressable accessibilityRole="button" accessibilityLabel="取消搜索" style={styles.searchCancel} onPress={() => {back();setPicker("sessions");}}><Text style={{color:colors.text,fontSize:14}}>取消</Text></Pressable>
-    </View>
-    <View style={{alignSelf:"flex-start",paddingVertical:6}}><SessionFilters value={searchFilter} onChange={setSearchFilter}/></View>
-    <ScrollView style={{flex:1}} keyboardShouldPersistTaps="handled"><SessionList sessions={filterSessions(state.snapshot.sessions,searchFilter,search,state.snapshot.workspaces,true)} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={open} empty={search ? "没有找到匹配的会话" : "暂无符合条件的会话"}/></ScrollView>
-  </View>;
   return (
     <View
       style={[
@@ -691,7 +708,7 @@ function Mobile() {
           },
         ]}
       >
-        {tab !== "search" && <View style={styles.header}>
+        <View style={styles.header}>
           <View style={styles.headerGlassShadow}>
           <Glass floating style={styles.headerActions}>
           <Pressable
@@ -712,9 +729,9 @@ function Mobile() {
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={styles.chatTitle}>
-              {tab === "device"
+              {contentTab === "device"
                 ? "连接管理"
-                : tab === "settings"
+                : contentTab === "settings"
                   ? "设置"
                   : current?.name || "Lumo"}
             </Text>
@@ -742,14 +759,14 @@ function Mobile() {
               </Glass>
             </View>
           )}
-        </View>}
-        {tab === "search" ? searchContent : utilityPage ? (
+        </View>
+        {utilityPage ? (
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.utilityContent}
             keyboardShouldPersistTaps="handled"
           >
-            {tab === "device" ? connectionsContent : settingsContent}
+            {contentTab === "device" ? connectionsContent : settingsContent}
           </ScrollView>
         ) : (
           <KeyboardAvoidingView
@@ -1318,15 +1335,15 @@ function Mobile() {
           </KeyboardAvoidingView>
         )}
       </View>
-      {(picker !== null || scanning) && (
+      {(picker !== null || scanning || searchPresented) && (
         <Modal
-          visible={picker !== null || scanning}
+          visible={picker !== null || scanning || searchPresented}
           transparent
           animationType={
             reduceMotion || presentedPicker === "sessions" ? "none" : "fade"
           }
           onRequestClose={() =>
-            scanning ? setScanning(false) : setPicker(null)
+            scanning ? setScanning(false) : tab === "search" ? back() : setPicker(null)
           }
         >
           {scanning ? (
@@ -1336,8 +1353,12 @@ function Mobile() {
                 onCancel={() => setScanning(false)}
               />
             </View>
-          ) : (
+          ) : (<View style={styles.navigationViewport}>
             <KeyboardAvoidingView
+              enabled={presentedPicker !== "sessions"}
+              pointerEvents={searchPresented ? "none" : "auto"}
+              aria-hidden={searchPresented}
+              importantForAccessibility={searchPresented ? "no-hide-descendants" : "auto"}
               behavior={Platform.OS === "ios" ? "padding" : undefined}
               style={[
                 styles.sheetOverlay,
@@ -1347,6 +1368,7 @@ function Mobile() {
                   presentedPicker === "device") &&
                   styles.modalOverlay,
                 presentedPicker === "more" && { backgroundColor: "#00000018" },
+                searchPresented && picker === null && { opacity: 0 },
               ]}
             >
               <Pressable
@@ -1378,8 +1400,8 @@ function Mobile() {
                     styles.sessionDrawer,
                     {
                       width: drawerWidth,
-                      height,
-                      maxHeight: height,
+                      height: layoutHeight,
+                      maxHeight: layoutHeight,
                       paddingTop: inset.top + 18,
                       transform: [
                         {
@@ -1414,7 +1436,7 @@ function Mobile() {
                 ]}
               >
                 {presentedPicker !== "more" && (
-                  <View style={styles.sheetHeader}>
+                  <View ref={presentedPicker === "sessions" ? drawerHeading : undefined} tabIndex={-1} style={styles.sheetHeader}>
                     <Text style={styles.sectionTitle}>
                       {
                         {
@@ -1836,7 +1858,8 @@ function Mobile() {
                 </ScrollView>
               </Animated.View>
             </KeyboardAvoidingView>
-          )}
+            {searchMounted.current && <MobileSearch active={tab === "search"} presented={searchPresented} width={appWidth} left={(width - appWidth) / 2} height={layoutHeight} visibleHeight={height} top={inset.top} bottom={inset.bottom} padding={pagePadding} reduceMotion={reduceMotion} query={search} onQuery={setSearch} filter={searchFilter} onFilter={setSearchFilter} sessions={state.snapshot.sessions} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={open} onBack={back} onExited={() => setSearchPresented(false)} />}
+          </View>)}
         </Modal>
       )}
     </View>

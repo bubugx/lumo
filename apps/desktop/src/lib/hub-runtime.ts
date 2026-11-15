@@ -1400,7 +1400,10 @@ export function createHubRuntime(get: () => Hub) {
                 ? blocks[i].text + String(data.text || "")
                 : String(data.text || ""),
             };
-          return { ...m, blocks, agentLastOutputAt: event.at ?? Date.now() };
+          const at = event.at ?? Date.now();
+          const visible = (items: typeof blocks) => visibleTeamText(items.filter(b => b.type === "text").map(b => b.text).join("\n"));
+          return { ...m, blocks, agentLastOutputAt: at,
+            ...(visible(blocks) !== visible(m.blocks) ? {agentVisibleProgressAt: at} : {}) };
         },
         false,
       );
@@ -1468,7 +1471,8 @@ export function createHubRuntime(get: () => Hub) {
                     ).slice(-32000),
                   }
                 : block;
-          return { ...m, blocks, ...(["tool", "thought", "plan"].includes(kind) ? { agentLastOutputAt: event.at ?? Date.now() } : {}) };
+          return { ...m, blocks, ...(["tool", "thought", "plan"].includes(kind) ? { agentLastOutputAt: event.at ?? Date.now() } : {}),
+            ...(["tool", "plan"].includes(kind) ? {agentVisibleProgressAt: event.at ?? Date.now()} : {}) };
         },
         false,
       );

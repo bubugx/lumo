@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+
+// Exercise the real exported mobile app. A shrinking visual viewport models an
+// iOS keyboard without changing the layout viewport, as on the supplied video.
+export async function verifyMobileSearchNavigation(page) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.waitForTimeout(50);
+  const searchPage = page.getByTestId("mobile-search-page");
+  const waitClosed = () =>
+    page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="mobile-search-page"]')
+          ?.getAttribute("data-search-state") === "closed",
+    );
+  const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
+  const search = page.getByRole("textbox", { name: "搜索会话", exact: true });
+  await search.waitFor();
+  assert.ok(
+    Number(
+      await search.evaluate((node) =>
+        getComputedStyle(node).fontSize.replace("px", ""),
+      ),
+    ) >= 16,
+    "Safari form focus must not trigger text zoom",
+  );
+  await page.waitForFunction(
+    () =>
+      Math.abs(
+        document
+          .querySelector('[data-testid="mobile-search-page"]')
+          .getBoundingClientRect().left,
+      ) < 1,
+  );
+  await page.evaluate(() => {
+    window.__retainedSearch = document.querySelector(
+      '[data-testid="mobile-search-page"]',
+    );
+  });
+  const before = await page.evaluate(() => ({
+    height: document.documentElement.clientHeight,
+    x: scrollX,
+    y: scrollY,
+  }));
+  await page.evaluate(() => {
+    const viewport = window.visualViewport;
+    window.__originalVisualHeight = Object.getOwnPropertyDescriptor(
+      viewport,
+      "height",
+    );
+    window.__setKeyboardHeight = (height) => {
+      Object.defineProperty(viewport, "height", {
+        configurable: true,
+        get: () => height,
+      });
+      viewport.dispatchEvent(new Event("resize"));
+    };
+    window.__setKeyboardHeight(440);
+  });
+  await page.waitForTimeout(60);
+  assert.ok(
+    Math.abs((await searchPage.boundingBox()).height - before.height) < 2,
+    "search shell stays full height with keyboard",
+  );
+  await page.evaluate(() => {
+    window.__searchFrames = [];
+    window.__watchSearch = true;
+    const tick = () => {
+      if (!window.__watchSearch) return;
+      const drawer = document.querySelector('[aria-label="会话列表"]');
+      const panel = document.querySelector(
+        '[data-testid="mobile-search-page"]',
+      );
+      const rect = drawer?.getBoundingClientRect(),
+        p = panel?.getBoundingClientRect();
+      window.__searchFrames.push({
+        drawerHeight: rect?.height,
+        drawerTop: rect?.top,
+        searchX: p?.left,
+        searchWidth: p?.width,
+        focused: document.activeElement?.getAttribute("aria-label"),
+      });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.getByRole("button", { name: "取消搜索", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="mobile-search-page"]')
+        .getBoundingClientRect().left > 180,
+  );
+  const returnPaint = await page.screenshot({
+    clip: { x: 8, y: 12, width: 140, height: 700 },
+  });
+  await page.waitForTimeout(15);
+  await page.evaluate(() => window.__setKeyboardHeight(560));
+  await page.waitForTimeout(70);
+  await page.evaluate(() => window.__setKeyboardHeight(690));
+  await page.waitForTimeout(70);
+  await page.evaluate(
+    (height) => window.__setKeyboardHeight(height),
+    before.height,
+  );
+  await waitClosed();
+  await drawer.waitFor();
+  const settledPaint = await page.screenshot({
+    clip: { x: 8, y: 12, width: 140, height: 700 },
+  });
+  assert.ok(
+    returnPaint.equals(settledPaint),
+    "exposed session list pixels must remain unchanged across the final search-layer handoff",
+  );
+  assert.ok(
+    await page.evaluate(
+      () =>
+        !document
+          .querySelector('[data-testid="mobile-search-page"]')
+          .contains(document.activeElement),
+    ),
+    "focus must leave the closed search layer",
+  );
+  assert.ok(
+    await page.evaluate(() => {
+      const node = document.querySelector('[data-testid="mobile-search-page"]');
+      node.querySelector("input").focus();
+      return node.inert && !node.contains(document.activeElement);
+    }),
+    "retained off-screen controls must not receive focus or reopen the keyboard",
+  );
+  assert.ok(
+    await page.evaluate(
+      () =>
+        getComputedStyle(
+          document.querySelector('[data-testid="mobile-search-page"]')
+            .parentElement,
+        ).overflow === "hidden",
+    ),
+    "navigation pages must remain clipped to one surface",
+  );
+  const frames = await page.evaluate(() => {
+    window.__watchSearch = false;
+    return window.__searchFrames;
+  });
+  await writeFile(
+    process.env.LUMO_SEARCH_REPORT ||
+      "work/mobile-search-20261115/geometry.json",
+    JSON.stringify({ frames }, null, 2),
+  );
+  assert.ok(frames.length > 3);
+  assert.ok(
+    await page.evaluate(
+      () =>
+        document.querySelector('[data-testid="mobile-search-page"]') ===
+        window.__retainedSearch,
+    ),
+    "return must retain the same painted search layer",
+  );
+  assert.ok(
+    frames.every(
+      (row) =>
+        Math.abs(row.drawerHeight - before.height) < 2 &&
+        Math.abs(row.drawerTop) < 2,
+    ),
+    "returning drawer must never render at keyboard height",
+  );
+  assert.ok(
+    frames.some((row) => row.searchX > 4 && row.searchX < row.searchWidth - 4),
+    "search must slide out horizontally",
+  );
+  assert.ok(
+    frames
+      .filter((row) => row.searchX > 0)
+      .every((row) => row.focused !== "搜索会话"),
+    "search input blurs before return animation",
+  );
+  assert.ok(
+    frames.every(
+      (row) => !row.searchWidth || Math.abs(row.searchWidth - 393) < 2,
+    ),
+    "page must translate without scaling",
+  );
+  assert.deepEqual(
+    await page.evaluate(() => ({ x: scrollX, y: scrollY })),
+    { x: before.x, y: before.y },
+    "focusing incoming search must not scroll the document",
+  );
+  // Repeated entry should reuse the same drawer, preserving its scroll position.
+  await page.evaluate(() => {
+    const root = document.querySelector('[aria-label="会话列表"]');
+    const list = [...root.querySelectorAll("div")].find(
+      (node) =>
+        getComputedStyle(node).overflowY === "auto" ||
+        getComputedStyle(node).overflowY === "scroll",
+    );
+    if (list) {
+      list.scrollTop = 30;
+      window.__searchDrawerScroll = list;
+      window.__searchScrollBefore = list.scrollTop;
+    }
+    window.__searchEntry = [];
+    window.__watchEntry = true;
+    const tick = () => {
+      if (!window.__watchEntry) return;
+      const panel = document.querySelector(
+        '[data-testid="mobile-search-page"]',
+      );
+      if (panel) {
+        const r = panel.getBoundingClientRect();
+        window.__searchEntry.push({ x: r.left, width: r.width });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await search.waitFor();
+  await page.waitForTimeout(300);
+  const entry = await page.evaluate(() => {
+    window.__watchEntry = false;
+    return window.__searchEntry;
+  });
+  assert.ok(
+    entry.some((row) => row.x > 4 && row.x < row.width - 4),
+    "search must push in from the right",
+  );
+  assert.ok(
+    entry.every((row) => Math.abs(row.width - 393) < 2),
+    "incoming page never scales",
+  );
+  await page.goBack();
+  await waitClosed();
+  await drawer.waitFor();
+  assert.ok(
+    await page.evaluate(
+      () =>
+        !window.__searchDrawerScroll ||
+        window.__searchDrawerScroll.scrollTop === window.__searchScrollBefore,
+    ),
+    "drawer scroll survives navigation",
+  );
+  // Reduced motion keeps the same cancel/reopen navigation contract.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await search.waitFor();
+  await page.getByRole("button", { name: "取消搜索", exact: true }).click();
+  await waitClosed();
+  await drawer.waitFor();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await search.waitFor();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport;
+    if (window.__originalVisualHeight)
+      Object.defineProperty(viewport, "height", window.__originalVisualHeight);
+    else delete viewport.height;
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  console.log(
+    "PASS: search push/pop without scaling, 16px focus, stable full-height drawer through keyboard resize, blur before return, browser back, retained list scroll and reduced motion",
+  );
+  return {
+    passed: true,
+    keyboardFrames: frames.length,
+    entryFrames: entry.length,
+  };
+}

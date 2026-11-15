@@ -1,5 +1,33 @@
 import type { Role, Status, TeamRun, TeamTask } from "./types";
 
+/** Metadata for display only: partial drafts never authorize task dispatch. */
+export function teamControlProgress(text: string) {
+  const start = text.lastIndexOf("<lumo-team>");
+  if (start < 0) return undefined;
+  const body = text.slice(start + "<lumo-team>".length);
+  const count = (key: string) => {
+    const match = new RegExp(`"${key}"\\s*:\\s*\\[`).exec(body);
+    if (!match) return 0;
+    let depth = 0, quoted = false, escaped = false, total = 0;
+    for (let i = match.index + match[0].length; i < body.length; i++) {
+      const char = body[i];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{" || char === "[") depth++;
+      else if (char === "}" || char === "]") {
+        if (char === "]" && depth === 0) break;
+        depth--;
+        if (char === "}" && depth === 0) total++;
+      }
+    }
+    return total;
+  };
+  return { tasks: count("tasks"), requirements: count("requirements"), closed: body.includes("</lumo-team>") };
+}
+
 export function visibleTeamText(text: string) {
   return text
     .replace(/\s*<lumo-team>[\s\S]*?(?:<\/lumo-team>|$)/g, "")

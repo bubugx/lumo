@@ -24,11 +24,13 @@ export function PluginHost({
   hidden = false,
   visible = true,
   runtimeOnly = false,
+  mirrored = false,
 }: {
   plugin: Plugin;
   hidden?: boolean;
   visible?: boolean;
   runtimeOnly?: boolean;
+  mirrored?: boolean;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -47,6 +49,10 @@ export function PluginHost({
   const [slow, setSlow] = useState(false);
   const failed = phase === "error";
   const ready = phase === "ready";
+  // The viewport snapshot backend currently uses WKWebView on macOS.
+  const pixelMirror = mirrored && desktop && /Mac/i.test(navigator.platform);
+  const mirrorMode = useRef(pixelMirror);
+  mirrorMode.current = pixelMirror;
   useEffect(() => {
     if (phase === "ready" || phase === "error") return;
     const timer = setTimeout(() => setSlow(true), 8000);
@@ -123,6 +129,38 @@ export function PluginHost({
     )
       return;
     const native = transport.current;
+    if (pixelMirror && visible && !hidden && !failed && ready) {
+      // A native webview is a sibling above the main DOM: CSS transforms and
+      // overflow on ToolSurface cannot resize or clip it. Keep its full-size
+      // viewport behind the workbench and mirror its pixels inside the card.
+      let disposed = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const capture = async () => {
+        try {
+          const source = await native.snapshot();
+          if (!source || disposed) return;
+          const image = new Image();
+          image.alt = "工具实时画面";
+          image.draggable = false;
+          image.src = source;
+          await image.decode();
+          if (!disposed) backdrop.current?.replaceChildren(image);
+        } catch {
+          /* Retain the last good frame on a transient capture error. */
+        } finally {
+          if (!disposed) timer = setTimeout(capture, 500);
+        }
+      };
+      void native
+        .layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1)
+        .then(capture)
+        .catch(() => {});
+      return () => {
+        disposed = true;
+        clearTimeout(timer);
+        backdrop.current?.replaceChildren();
+      };
+    }
     if (!visible || hidden || failed || !ready) {
       const hide = () =>
         void native
@@ -148,9 +186,12 @@ export function PluginHost({
     const prepare = () => {
       if (snapshot) return Promise.resolve();
       const node = container.current;
-      if (!node || (typeof node.checkVisibility === "function" && !node.checkVisibility()))
+      if (
+        !node ||
+        (typeof node.checkVisibility === "function" && !node.checkVisibility())
+      )
         return Promise.resolve();
-      return preparing ??= (async () => {
+      return (preparing ??= (async () => {
         const source = await native.snapshot().catch(() => null);
         if (!source || disposed) return;
         const image = new Image();
@@ -161,7 +202,11 @@ export function PluginHost({
         if (disposed) return;
         snapshot = image;
         backdrop.current?.replaceChildren(image);
-      })().catch(() => {}).finally(() => { preparing = undefined; });
+      })()
+        .catch(() => {})
+        .finally(() => {
+          preparing = undefined;
+        }));
     };
     const unregister = registerPluginOverlay(prepare);
     const measure = () => {
@@ -183,9 +228,10 @@ export function PluginHost({
       );
       occluded = blocked;
       const shell = node.closest(".main-shell");
-      const radius = shell && Math.abs(rect.top - shell.getBoundingClientRect().top) < 1
-        ? parseFloat(getComputedStyle(shell).borderTopLeftRadius) || 0
-        : 0;
+      const radius =
+        shell && Math.abs(rect.top - shell.getBoundingClientRect().top) < 1
+          ? parseFloat(getComputedStyle(shell).borderTopLeftRadius) || 0
+          : 0;
       const layout = {
         bounds: {
           x: Math.max(0, rect.x),
@@ -227,17 +273,22 @@ export function PluginHost({
           }
           return;
         }
-        await native.layout(layout.bounds, layout.visible, layout.zoom, layout.radius);
+        await native.layout(
+          layout.bounds,
+          layout.visible,
+          layout.zoom,
+          layout.radius,
+        );
         if (stale()) return;
         if (!blocked) {
           backdrop.current?.replaceChildren();
           snapshot = undefined;
         }
       })().catch((error) => {
-          if (stale()) return;
-          setPhase("error");
-          setLoadError(errorText(error));
-        });
+        if (stale()) return;
+        setPhase("error");
+        setLoadError(errorText(error));
+      });
     };
     const update = () => {
       cancelAnimationFrame(scheduled);
@@ -286,7 +337,7 @@ export function PluginHost({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [loaded, visible, hidden, failed, ready]);
+  }, [loaded, visible, hidden, failed, ready, pixelMirror]);
   const syncTheme = () => {
     const root = window.document.documentElement;
     const styles = getComputedStyle(root);
@@ -405,8 +456,12 @@ export function PluginHost({
                 ? {
                     x: rect.x,
                     y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
+                    width: mirrorMode.current
+                      ? container.current!.offsetWidth
+                      : rect.width,
+                    height: mirrorMode.current
+                      ? container.current!.offsetHeight
+                      : rect.height,
                   }
                 : { x: 0, y: 0, width: 1, height: 1 };
             })(),
@@ -495,7 +550,13 @@ export function PluginHost({
       className={hidden ? "plugin-hidden" : "plugin-runtime-container"}
       aria-busy={waiting && phase !== "error"}
     >
-      {desktop && <div ref={backdrop} className="plugin-native-backdrop" aria-hidden="true" />}
+      {desktop && (
+        <div
+          ref={backdrop}
+          className="plugin-native-backdrop"
+          aria-hidden="true"
+        />
+      )}
       {waiting && !hidden && (
         <div
           className="plugin-runtime-loading"

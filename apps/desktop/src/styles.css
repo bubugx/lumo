@@ -3801,6 +3801,7 @@ html.is-dragging-float iframe {
 .mcp-tool-list p { margin:4px 0 0; font-size:12px; color:var(--text-secondary); line-height:1.6; }
 .queued-message.is-dragging { opacity:.45; }
 .tool-scaled-mirror .plugin-runtime-container, .tool-scaled-mirror .plugin-frame { width:100% !important; height:100% !important; transform:none !important; }
+.tool-scaled-mirror .plugin-native-backdrop img { object-fit:contain; }
 .terminal-pane { display:flex; flex-direction:column; height:100%; min-height:0; }
 .terminal-pane > .xterm-host { flex:1; min-height:0; }
 .terminal-exited { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-top:1px solid var(--border); color:var(--text-secondary); font-size:12px; flex-shrink:0; }

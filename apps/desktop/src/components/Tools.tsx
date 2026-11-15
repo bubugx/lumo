@@ -500,6 +500,7 @@ export function ToolPanel({
               <ToolSurface
                 mirrored={mirrored && tab.kind !== "browser"}
                 surfaceSize={surfaceSize}
+                fit={tab.kind === "plugin" ? "contain" : "cover"}
               >
                 {tab.kind === "browser" ? (
                   <Browser
@@ -509,7 +510,7 @@ export function ToolPanel({
                     startTools={launcher(tab)}
                   />
                 ) : tab.kind === "plugin" ? (
-                  plugin && <PluginHost plugin={plugin} visible={visible} />
+                  plugin && <PluginHost plugin={plugin} visible={visible} mirrored={mirrored} />
                 ) : tab.kind === "forge" ? (
                   <ForgeWorkbench
                     sessionId={tab.sessionId || sessionId}

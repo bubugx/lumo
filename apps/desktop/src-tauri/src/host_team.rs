@@ -635,6 +635,10 @@ fn directive(
         d.requirements,
     ))
 }
+fn management_pacing(phase: &str) -> &'static str {
+    if !["plan", "coordinate"].contains(&phase) { return ""; }
+    "\n调度时效：本轮目标是尽快提交可执行安排，不是提前完成成员的分析或交付。面向用户先用 1–3 句说明本次核对与分工，正文不重复完整任务清单、方案和验收说明；具体内容交给执行成员。控制块使用紧凑 JSON，不缩进、不重复说明。每个 instruction 通常 80–180 字，只写该成员特有的交付、输入和验收，公共背景引用原始需求与验收项；验收描述简洁且逐项完整，不删减用户诉求。明确分工和依赖后立即提交，不反复润色同一计划。已有成员回执或刚查过的能力不重复发现、加载或查询；需求创建/更新及详细工具核查由对应执行任务完成。确有独立价值且不依赖需求定稿的只读资料/能力核对可与需求撰写并行，实际消费需求基线的设计/实现仍须等待基线；不要为凑并发增加无用任务。耗时核对时在已有结论发生变化后报告简短真实进展，不输出思维链，也不将正文中的意向描述成已经派发的任务。"
+}
 pub fn instructions(value: &Workflow, task: &Task) -> String {
     let roles = value
         .spec
@@ -670,13 +674,14 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
         return format!("用户明确点名由你直接处理本次请求。请自己完整回答并完成相关验证；不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。只有用户明确要求多人协作时才建议另开协作任务。\n职责：{duty}\n本次要求：{}",task.instruction);
     }
     if value.governance.is_some() {
-        return governance::instructions(value, task, &roles, &tasks, &duty);
+        return format!("{}{}", governance::instructions(value, task, &roles, &tasks, &duty), management_pacing(&task.phase));
     }
     let coverage_prompt = if task.phase == "plan" {
         "规划必须逐项覆盖用户原始需求及最新补充，不得只安排其中一部分。返回 requirements:[{\"id\":\"req-1\",\"description\":\"可验证的完整诉求\",\"taskIds\":[\"task-id\"]}]，每项至少关联一个实际执行任务；代码任务应安排实现、测试和验收的依赖链。即使是问答也应安排一个只读回答任务。规划结束不代表完成，不能只给建议让用户自行实施。".to_owned()
     } else {
         format!("当前必须完成的验收清单：{}。自己的步骤结束只表示本步骤结束，不得将计划、部分实现或未跑测试视为全部交付；发现遗漏时分配补齐任务。",serde_json::to_string(&value.requirements).unwrap())
     };
+    let coverage_prompt = format!("{coverage_prompt}{}", management_pacing(&task.phase));
     format!("你在 Lumo 群组中协作，共享项目和任务。用户最新补充优先。\n成员：\n{roles}\n清单：\n{tasks}\n职责：{duty}\n本次要求：{}\n{coverage_prompt}\n先给用户简洁的实际结果、产物和验证证据。末尾必须附控制块：<lumo-team>{{\"state\":\"continue\",\"tasks\":[{{\"id\":\"unique-id\",\"roleId\":\"成员ID\",\"title\":\"任务名\",\"instruction\":\"交付与验收\",\"dependsOn\":[],\"access\":\"read\",\"paths\":[]}}]}}</lumo-team>\nstate 为 continue/complete/waiting。waiting 仅用于无法自行取得的外部条件、必要授权或用户信息，并给出具体 reason；普通阶段完成、需要下一个成员或运行测试必须 continue。没有新工作 tasks=[]。仅协调者复核可确认整体完成；成员 complete 只完成自己的工作。不要重复分配旧编号。文件范围必须是项目内相对路径；未知范围用空数组以串行执行。{review_prompt}",task.instruction)
 }
 fn tail(text: &str, max: usize) -> String {

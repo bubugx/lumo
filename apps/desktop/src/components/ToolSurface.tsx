@@ -6,10 +6,12 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 export function ToolSurface({
   mirrored,
   surfaceSize,
+  fit = "cover",
   children,
 }: {
   mirrored: boolean;
   surfaceSize: { width: number; height: number };
+  fit?: "cover" | "contain";
   children: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -24,7 +26,7 @@ export function ToolSurface({
     observer.observe(node);
     return () => observer.disconnect();
   }, [mirrored]);
-  const scale = Math.max(
+  const scale = (fit === "contain" ? Math.min : Math.max)(
     size.width / surfaceSize.width,
     size.height / surfaceSize.height,
   );
