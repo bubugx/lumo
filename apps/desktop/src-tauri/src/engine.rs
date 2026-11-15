@@ -207,7 +207,14 @@ impl Process {
             self.pending.lock().await.remove(&id);
             return Err(error);
         }
-        let receive = async { rx.await.map_err(|_| "Agent 连接已关闭".to_string())? };
+        let mut cancellation = self.cancel.subscribe();
+        let receive = async {
+            tokio::select! {
+                biased;
+                _ = cancellation.wait_for(|cancelled| *cancelled) => Err("任务已停止，协议请求已取消".to_string()),
+                result = rx => result.map_err(|_| "Agent 连接已关闭".to_string())?,
+            }
+        };
         let result = if let Some(s) = seconds {
             timeout(Duration::from_secs(s), receive)
                 .await

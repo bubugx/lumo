@@ -1897,3 +1897,48 @@ async fn unsupported_live_controls_are_rejected_without_completing_the_active_tu
     assert!(!*process.done.borrow());
     let _ = process.cancel.send(true);
 }
+
+
+#[tokio::test]
+async fn codex_resume_requests_metadata_and_preserves_the_native_thread() {
+    let (p, rx) = peer("codex", "resume-metadata", Some("retained-thread")).await;
+    let events = collect(&p, rx, true).await;
+    assert_eq!(*p.thread.lock().await, "retained-thread");
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+}
+
+#[tokio::test]
+async fn codex_resume_allows_slow_initialization_and_explains_the_wait() {
+    let (p, rx) = peer("codex", "resume-slow", Some("retained-thread")).await;
+    let mut rx = rx;
+    let events = timeout(Duration::from_secs(55), async {
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            let done = event.kind == "done";
+            events.push(event);
+            if done { break; }
+        }
+        events
+    }).await.unwrap();
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+    assert!(events.iter().any(|e| e.kind == "notice" && e.data["message"].as_str().is_some_and(|m| m.contains("任务尚未发送"))));
+    assert_eq!(*p.thread.lock().await, "retained-thread");
+}
+
+#[tokio::test]
+async fn codex_resume_can_be_cancelled_without_sending_a_turn() {
+    let (p, _rx) = peer("codex", "resume-cancel", Some("retained-thread")).await;
+    let mut driver = p.driver_done.subscribe();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            // initialize + config/read + account/read precede the resume RPC.
+            if p.next.load(Ordering::Relaxed) >= 5 && !p.pending.lock().await.is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    p.cancel.send_replace(true);
+    timeout(Duration::from_secs(2), driver.wait_for(|done| *done)).await.unwrap().unwrap();
+    assert!(p.pending.lock().await.is_empty());
+    assert!(p.turn.lock().await.is_empty());
+    assert!(!p.connection.alive());
+}

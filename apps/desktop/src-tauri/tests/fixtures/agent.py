@@ -72,6 +72,11 @@ for line in sys.stdin:
         reply(v,{'goal':{'status':'active','tokensUsed':0}})
         notify('thread/goal/updated',{'goal':{'status':'active','tokensUsed':0},'threadId':'codex1'})
     elif method in ('thread/start','thread/resume'):
+        if mode.startswith('resume-'):
+            assert method=='thread/resume' and v['params']['threadId']=='retained-thread'
+            if not v['params'].get('excludeTurns'):
+                reply(v,{'thread':{'id':'retained-thread','turns':[{'text':'x'*(9*1024*1024)}]}});continue
+            if mode in ('resume-slow','resume-cancel'):time.sleep(42)
         if mode=='free-default': assert v['params']['model']=='gpt-6-luna'
         if mode=='goal': assert v['params']['model']=='fixture-native-model'
         if mode.startswith('permission-'):

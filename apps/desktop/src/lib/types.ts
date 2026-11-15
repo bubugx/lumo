@@ -328,6 +328,7 @@ export interface Plugin {
     name: string;
     version: string;
     apiVersion: 1;
+    minimumClientVersion?: string;
     description: string;
     permissions: string[];
     icon?: string;

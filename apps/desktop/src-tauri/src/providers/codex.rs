@@ -131,6 +131,9 @@ impl ProviderAdapter for Codex {
             }
             let method = if let Some(id) = &r.resume_id {
                 params["threadId"] = json!(id);
+                // The UI already owns its history. Hydrating all native turns
+                // can exceed the protocol frame limit on long/image-heavy chats.
+                params["excludeTurns"] = json!(true);
                 "thread/resume"
             } else {
                 "thread/start"
@@ -138,7 +141,26 @@ impl ProviderAdapter for Codex {
             let result = if let Some(thread) = &p.reused_thread {
                 json!({"thread":{"id":thread}})
             } else {
-                p.rpc(method, params).await?
+                let request = p.rpc_wait(method, params, Some(120));
+                tokio::pin!(request);
+                let result = tokio::select! {
+                    result = &mut request => result,
+                    _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                        p.emit("notice", json!({"message":if method == "thread/resume" {
+                            "正在恢复 Codex 会话并初始化工具，任务尚未发送，请稍候…"
+                        } else { "正在初始化 Codex 会话与工具，任务尚未发送，请稍候…" }}));
+                        request.await
+                    }
+                };
+                match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        // Never retry or start a fresh thread after an ambiguous
+                        // resume; retain history and retire the unfinished CLI.
+                        p.connection.close();
+                        return Err(format!("Codex 会话初始化失败，本轮任务尚未发送。{error}"));
+                    }
+                }
             };
             let id = result["thread"]["id"]
                 .as_str()

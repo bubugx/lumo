@@ -50,6 +50,8 @@ import { Appearance } from "./Appearance";
 import type { CompanionState } from "../lib/companion-motion";
 import { AgentImport } from "./AgentImport";
 import { DevicesSettings } from "./DevicesSettings";
+import { PluginPermissions } from "./PluginPermissions";
+import { permissionNames } from "../lib/plugin-permissions";
 import { Marketplace } from "./Marketplace";
 import { CliManager } from "./CliManager";
 import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
@@ -801,6 +803,7 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
   );
 }
 function Plugins() {
+  const [permissionPlugin, setPermissionPlugin] = useState("");
   const [query, setQuery] = useState("");
   const s = useHub();
   const [guide, setGuide] = useState(false);
@@ -840,7 +843,7 @@ function Plugins() {
         </UiButton>
       </div>
       {view === "market" ? (
-        <Marketplace />
+        <Marketplace onInstalled={id => { setView("installed"); setPermissionPlugin(id); }} />
       ) : (
         <>
           <ManagementSearch value={query} onChange={setQuery} label="搜索已安装插件" />
@@ -859,12 +862,13 @@ function Plugins() {
                     !p.manifest.contributes?.sidebar &&
                       !p.manifest.contributes?.tool &&
                       "纯逻辑",
-                    ...p.manifest.permissions,
+                    ...p.manifest.permissions.map(permission => permissionNames[permission] || permission),
                   ]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
               </div>
+              <UiButton className="secondary" onClick={() => setPermissionPlugin(p.id)}><ShieldCheck size={14}/>权限</UiButton>
               {p.enabled &&
                 p.manifest.panel &&
                 (p.manifest.contributes?.sidebar ||
@@ -896,11 +900,7 @@ function Plugins() {
                 className={`toggle ${p.enabled ? "on" : ""}`}
                 aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.manifest.name}`}
                 onClick={() =>
-                  s.update({
-                    plugins: s.plugins.map((x) =>
-                      x.id === p.id ? { ...x, enabled: !x.enabled } : x,
-                    ),
-                  })
+                  p.enabled ? s.update({plugins:s.plugins.map(x=>x.id===p.id ? {...x, enabled:false} : x)}) : setPermissionPlugin(p.id)
                 }
               >
                 <span />
@@ -919,6 +919,7 @@ function Plugins() {
               </UiButton>
             </article>
           ))}
+          {s.plugins.find(p=>p.id===permissionPlugin) && <PluginPermissions plugin={s.plugins.find(p=>p.id===permissionPlugin)!} onClose={()=>setPermissionPlugin("")} onChangeEnabled={enabled=>s.update({plugins:s.plugins.map(p=>p.id===permissionPlugin ? {...p,enabled} : p)})}/> }
           {!s.plugins.length && <Empty title="尚未安装插件" description="从插件市场添加你需要的工具。" />}
         </>
       )}

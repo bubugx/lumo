@@ -395,13 +395,7 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
             return Err("插件界面扩展需要 panel 文件".into());
         }
     }
-    let known = &crate::plugin_contract::contract().permissions;
-    let permissions = manifest["permissions"].as_array().ok_or("插件需要 permissions 数组")?;
-    for permission in permissions {
-        if !permission.as_str().is_some_and(|p| known.iter().any(|known| known == p)) {
-            return Err(format!("不支持的插件权限：{permission}"));
-        }
-    }
+    validate_plugin_compatibility(&manifest)?;
     crate::plugin_tools::validate(&manifest)?;
     if !manifest["panel"].is_string() && !manifest["entry"].is_string() {
         return Err("插件需要 panel 或 entry 文件".into());
@@ -420,6 +414,25 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
     Ok(
         json!({"id":id,"path":fs::canonicalize(directory).map_err(|e|e.to_string())?,"manifest":manifest,"iconData":icon_data,"panelHtml":panel,"script":entry,"enabled":false}),
     )
+}
+pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), String> {
+    if let Some(required) = manifest.get("minimumClientVersion") {
+        let required = required.as_str().ok_or("插件 minimumClientVersion 必须是版本号")?;
+        let minimum = semver::Version::parse(required).map_err(|_| "插件最低客户端版本格式无效")?;
+        let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("client version");
+        if current < minimum {
+            return Err(format!("此插件需要客户端 {required} 或更高版本，当前为 {current}。请先在设置 → 应用更新中更新客户端。"));
+        }
+    }
+    let known = &crate::plugin_contract::contract().permissions;
+    let permissions = manifest["permissions"].as_array().ok_or("插件需要 permissions 数组")?;
+    for permission in permissions {
+        let permission = permission.as_str().ok_or("插件权限必须为字符串")?;
+        if !known.iter().any(|known| known == permission) {
+            return Err(format!("当前客户端 {} 尚不支持插件能力「{permission}」。请先在设置 → 应用更新中更新客户端。这不是系统权限未开启，重新下载无法解决。", env!("CARGO_PKG_VERSION")));
+        }
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

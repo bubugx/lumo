@@ -63,3 +63,4 @@ input.lumo-slider:disabled{opacity:.45;cursor:default}
 
 .lumo-select-option-copy{display:flex;flex-direction:column;min-width:0;gap:3px}
 .lumo-select-option-description{font-size:12px;line-height:1.5;color:var(--text-secondary,#70757c);white-space:normal;max-width:420px}
+.lumo-loading-overlay{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--surface,#fff) 84%,transparent);border-radius:inherit;color:var(--text-secondary,var(--text,#34383e))}.lumo-loading-overlay-content{display:flex;align-items:center;justify-content:center;gap:10px;padding:18px;font-size:13px}

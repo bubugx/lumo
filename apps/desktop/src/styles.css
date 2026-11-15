@@ -3858,3 +3858,5 @@ html.is-dragging-float iframe {
 .design-reference-open:hover,.design-reference-remove:hover { background:var(--hover); border-radius:7px; }
 
 .history-earlier { align-self: center; margin: 12px auto; color: var(--muted); background: transparent; }
+
+.marketplace-results{position:relative;min-height:300px}.marketplace-results[aria-busy="true"]{min-height:300px}

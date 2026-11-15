@@ -32,6 +32,7 @@ fn server_url(server: &str) -> Result<reqwest::Url, String> {
 fn client(url: &reqwest::Url) -> Result<reqwest::Client, String> {
     crate::network::builder(url)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())
@@ -69,6 +70,16 @@ mod official_url_tests {
             assert!(!allowed(url), "{url}");
         }
         assert!(!allowed("https://lumo.example/plugins/knowledge.tgz"));
+    }
+    #[test]
+    fn supported_permissions_install_without_grants_and_unknown_capabilities_request_an_update() {
+        assert!(storage::validate_plugin_compatibility(&json!({"permissions":["deploy.read","deploy.manage","storage"]})).is_ok());
+        let error=storage::validate_plugin_compatibility(&json!({"permissions":["future.capability"]})).unwrap_err();
+        assert!(error.contains("应用更新"));
+        assert!(error.contains("不是系统权限"));
+        assert!(storage::validate_plugin_compatibility(&json!({"permissions":[42]})).is_err());
+        assert!(storage::validate_plugin_compatibility(&json!({"minimumClientVersion":"99.0.0","permissions":["storage"]})).unwrap_err().contains("99.0.0"));
+        assert!(storage::validate_plugin_compatibility(&json!({"minimumClientVersion":"0.1.30","permissions":["deploy.read"]})).is_ok());
     }
     #[test]
     fn changing_version_or_permissions_requires_a_new_review() {
@@ -122,7 +133,7 @@ async fn get(server: &str, route: &str) -> Result<Value, String> {
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("无法连接插件服务：{e}"))?;
+        .map_err(|e| format!("无法连接插件服务：{}", crate::network::request_error(&e)))?;
     if !response.status().is_success() {
         return Err(format!("插件服务返回 {}", response.status()));
     }
@@ -227,6 +238,7 @@ async fn install_package_with_context(
     if let Some((version, manifest)) = expected {
         validate_reviewed_release(&release, &version, &manifest)?;
     }
+    storage::validate_plugin_compatibility(&release["manifest"])?;
     let url = reqwest::Url::parse(release["tarball"].as_str().ok_or("缺少安装包地址")?)
         .map_err(|e| e.to_string())?;
     if !package_url_allowed(&url) {
@@ -237,7 +249,7 @@ async fn install_package_with_context(
             .get(url)
             .send()
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("无法下载插件：{}", crate::network::request_error(&e)))
     })
     .await?;
     if !response.status().is_success() {
@@ -304,6 +316,7 @@ mod public_install_tests {
         let plugin = install_package(&root, &server, "lumo.knowledge-studio")
             .await
             .expect("Live installation failed");
+        assert_eq!(plugin["enabled"], false, "install must not grant access");
         assert_eq!(
             fs::read_to_string(data.join("notes.json")).unwrap(),
             "preserved research notes"
@@ -330,6 +343,10 @@ mod public_install_tests {
             storage::load_plugin(root.join("plugins/lumo.agentplay").to_str().unwrap()).unwrap();
         assert_eq!(reloaded["id"], "lumo.agentplay");
         println!("AgentPlay installed from public npm with sandboxed JavaScript viewer");
+        let deployment = install_package(&root, &server, "lumo.deploy").await.expect("Live deploy installation failed");
+        assert_eq!(deployment["enabled"], false);
+        assert!(deployment["manifest"]["permissions"].as_array().unwrap().contains(&json!("deploy.read")));
+        println!("Deployment plugin installed disabled with deploy.read; no runtime permission grant needed for installation");
         fs::remove_dir_all(root).unwrap();
     }
 }

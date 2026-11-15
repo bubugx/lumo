@@ -2345,6 +2345,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -2996,7 +2997,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumo"
-version = "0.1.34"
+version = "0.1.35"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3023,6 +3024,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -4485,6 +4487,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",

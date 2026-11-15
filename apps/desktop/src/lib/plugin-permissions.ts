@@ -1,0 +1,34 @@
+import { lt, valid } from "semver";
+import { version as clientVersion } from "../../package.json";
+import contract from "@lumo/protocol/plugin-contract";
+import type { Plugin } from "./types";
+export const permissionNames: Record<string, string> = {
+  "agent.tools": "向 Agent 提供插件工具，执行时仍需通过会话授权",
+  "deploy.read": "查看全局服务器、部署环境和当前会话的执行记录",
+  "deploy.manage": "管理 SSH 连接及凭据，在所选环境执行远端命令、管理服务和传输文件",
+  "execution.read": "读取本机所有 Agent 的执行轨迹元数据",
+  "execution.history": "读取本机编程工具历史记录（仅在选择工具历史时读取）",
+  "execution.projects": "访问并经项目授权修改智能体配置文件",
+  "workspace.read": "读取项目文件",
+  "composer.write": "填写对话草稿",
+  "design.read": "读取本机设计项目、图层与设计系统",
+  "design.write": "创建、修改本机设计项目并导出设计文件",
+  "requirements.read": "查看需求文档、评论和处理活动",
+  "requirements.write": "创建和编辑需求、评论、状态及会话关联",
+  "editor.ai": "使用客户端配置的模型与角色辅助编辑文档（仅在主动生成时发送内容）",
+  "session.read": "读取当前会话标识、群聊成员、执行状态与文字输出",
+  "figma.read": "连接 Figma 并读取设计稿、图层及预览",
+  storage: "保存插件数据",
+  "knowledge.read": "检索知识库",
+  "knowledge.write": "导入和编辑知识库",
+};
+export function unsupportedPluginPermissions(manifest: Plugin["manifest"]): string[] {
+  return manifest.permissions.filter(p => !contract.permissions.includes(p));
+}
+
+export function pluginCompatibilityIssue(manifest: Plugin["manifest"]): string | undefined {
+  const minimum = manifest.minimumClientVersion;
+  if (minimum && (!valid(minimum) || lt(clientVersion, minimum))) return `需要客户端 ${minimum} 或更高版本，当前为 ${clientVersion}。请先在“应用更新”中更新客户端。`;
+  const unsupported = unsupportedPluginPermissions(manifest);
+  if (unsupported.length) return `当前客户端尚不支持 ${unsupported.join("、")}，请先更新客户端。`;
+}

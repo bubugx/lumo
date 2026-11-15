@@ -8,6 +8,11 @@ export function Button({className = '', ...props}: ComponentProps<'button'>) {
 export function Input({className = '', ...props}: ComponentProps<'input'>) {
   return createElement('input', {...props, className:`lumo-input ${className}`});
 }
+/** Covers a positioned content region while retaining its layout. */
+export function LoadingOverlay({children='正在加载…', indicator, className='', ...props}: ComponentProps<'div'> & {indicator?:ReactNode}) {
+  return createElement('div', {...props, role:'status', className:`lumo-loading-overlay ${className}`},
+    createElement('span', {className:'lumo-loading-overlay-content'}, indicator, children));
+}
 /** A native, keyboard-accessible checkbox with the shared visual treatment. */
 export function Checkbox({className = '', ...props}: Omit<ComponentProps<'input'>, 'type'>) {
   return createElement('input', {...props, type:'checkbox', className:`lumo-checkbox ${className}`});
