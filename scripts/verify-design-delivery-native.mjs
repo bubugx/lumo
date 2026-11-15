@@ -20,11 +20,11 @@ const frameQA=String.raw`
  const projects=await lumo.invoke('design.list');if(projects.length!==1)throw Error('Existing exported project duplicated');
  await lumo.invoke('artifact.reveal');
  parent.postMessage({deliveryQA:{passed:true,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','bundled design_guidance returns actual Skill content','delivery FolderOpen icon and native Finder reveal']}},'*');
-}catch(e){parent.postMessage({deliveryQA:{passed:false,error:String(e.stack||e)}},'*');}})();`;
+}catch(e){parent.postMessage({deliveryQA:{passed:false,error:String(e.message||e)+' '+String(e.stack||'')}},'*');}})();`;
 const source=`import React from'react';import{createRoot}from'react-dom/client';import{PluginHost}from'./components/PluginHost';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{openArtifact}from'./lib/file-preview';import{RevealFileButton}from'./components/RevealFileButton';import{call}from'./lib/bridge';import'./theme.css';import'./styles.css';
 (async()=>{const report=body=>fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify(body)});try{
  const plugin=await call('install_plugin',{directory:${JSON.stringify(resolve('plugins/figma'))}});plugin.enabled=true;
- if(${install}){const previous=await call('load_state');if(!previous)throw Error('Missing actual workspace');await call('save_state',{snapshot:{...previous,plugins:[...(previous.plugins||[]).filter(p=>p.id!==plugin.id),plugin]}});await report({passed:true,checks:['native install_plugin and existing workspace preserved'],version:plugin.manifest.version});return;}
+ if(${install}){let saved=false;for(let i=0;i<20;i++){const previous=await call('load_state');if(!previous)throw Error('Missing actual workspace');try{await call('save_state',{snapshot:{...previous,plugins:[...(previous.plugins||[]).filter(p=>p.id!==plugin.id),plugin]}});saved=true;break;}catch(e){if(!String(e).includes('投影落后'))throw e;await new Promise(r=>setTimeout(r,100));}}if(!saved)throw Error('Workspace is changing continuously; plugin files prepared but metadata activation postponed');await report({passed:true,checks:['native install_plugin and existing workspace preserved'],version:plugin.manifest.version});return;}
  const session={id:'delivery-qa',name:'Delivery QA',workspaceId:'qa',agentId:'codex',mode:'single',roleIds:[],profileId:'',nativeIds:{},messages:[],status:'idle',created:Date.now()};
  useHub.setState({...initial,plugins:[plugin],workspaces:[{id:'qa',name:'QA',path:${JSON.stringify(output)}}],sessions:[session],activeSession:session.id,notify:()=>{}});
  await useHub.getState().save();
@@ -35,7 +35,7 @@ const source=`import React from'react';import{createRoot}from'react-dom/client';
  if(useHub.getState().pluginId!==plugin.id)throw Error('Artifact did not route to plugin');
  let guidance=false,delivery=null;window.addEventListener('message',async e=>{if(e.data?.guidanceQA)guidance=true;if(e.data?.deliveryQA)delivery=e.data.deliveryQA;if(delivery?.passed===false||guidance&&delivery)await report(delivery);});
  createRoot(document.getElementById('root')).render(<><div style={{position:'absolute',right:0,zIndex:99}}><RevealFileButton cwd={${JSON.stringify(output)}} path="brief.md"/></div><PluginHost plugin={{...plugin,script:plugin.script+${JSON.stringify(frameQA)}}}/><PluginHost hidden runtimeOnly plugin={{...plugin,script:plugin.script+${JSON.stringify(frameQA)}}}/></>);
-}catch(e){await report({passed:false,error:String(e.stack||e)});}})();`;
+}catch(e){await report({passed:false,error:String(e.message||e)+' '+String(e.stack||'')});}})();`;
 let native;
 try{
  await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'design-delivery-native-entry',enforce:'pre',transform(_,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
@@ -47,6 +47,6 @@ try{
  let timer;const result=await Promise.race([done,new Promise((_,j)=>timer=setTimeout(()=>j(Error('Native delivery QA timeout')),60000))]).finally(()=>clearTimeout(timer));
  await writeFile(resolve(output,'result.json'),JSON.stringify({...result,identifier,checkedAt:new Date().toISOString()},null,2));
  assert.equal(result.passed,true,JSON.stringify(result));
- if(install){const state=JSON.parse(await readFile('/home/developer/.lumo/workspace.json'));const p=state.plugins.find(p=>p.id==='lumo.figma');assert.equal(p.manifest.version,'0.3.3');for(const f of ['panel.html','index.js','lumo.plugin.json'])assert.equal(await readFile(resolve(p.path,f),'utf8'),await readFile(resolve('plugins/figma',f),'utf8'));}
+ if(install){const state=JSON.parse(await readFile('/home/developer/.lumo/workspace.json'));const p=state.plugins.find(p=>p.id==='lumo.figma');assert.equal(p.manifest.version,'0.3.3');for(const [key,f] of [['panel','panel.html'],['entry','index.js']])assert.equal(await readFile(resolve(p.path,p.manifest[key]),'utf8'),await readFile(resolve('plugins/figma',f),'utf8'));}
  console.log('PASS',result);
 }finally{native?.kill();server.close();}

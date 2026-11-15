@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.tsx",
+    "./plugin-icon": "./plugin-icon.jsx",
     "./dom": "./dom.js",
     "./style.css": "./style.css",
     "./select": "./select.jsx"

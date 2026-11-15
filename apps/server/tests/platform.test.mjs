@@ -49,6 +49,14 @@ test('plugin releases accept sidebar, tool, logic and packaged custom icons',asy
   try {const publisher=await signup(app);fixture=await packageFixture(publisher.id,overrides);
    const result=await app.inject({method:'POST',url:'/v1/publisher/plugins',headers:auth(publisher.cookie),payload:{packageName:'@test/knowledge',version:'1.0.0'}});
    assert.equal(result.statusCode,overrides.invalid?400:200,result.body);
+   if(overrides.icon && !overrides.invalid){
+    const adminCookie=await login(app);
+    const review=await app.inject({method:'POST',url:'/v1/admin/plugins/test.knowledge/review',headers:auth(adminCookie),payload:{version:'1.0.0',status:'published'}});
+    assert.equal(review.statusCode,200,review.body);
+    const plugin=(await app.inject('/v1/plugins')).json().plugins[0];
+    assert.equal(plugin.iconData,`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`);
+   }
+
   } finally {await app.close();}
  }
 });

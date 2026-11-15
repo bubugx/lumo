@@ -19,5 +19,6 @@ export function database(path) {
   const releaseColumns = new Set(db.prepare('PRAGMA table_info(releases)').all().map(column => column.name));
   if (!releaseColumns.has('review_notes')) db.exec("ALTER TABLE releases ADD COLUMN review_notes TEXT NOT NULL DEFAULT ''");
   if (!releaseColumns.has('reviewed_at')) db.exec('ALTER TABLE releases ADD COLUMN reviewed_at INTEGER');
+  if (!releaseColumns.has("icon_data")) db.exec("ALTER TABLE releases ADD COLUMN icon_data TEXT");
   return db;
 }

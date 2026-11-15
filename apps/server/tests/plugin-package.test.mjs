@@ -11,6 +11,7 @@ async function archive(
   {
     panel = "<h1>Plugin</h1>",
     duplicate = false,
+    icon,
     permissions = ["storage"],
   } = {},
 ) {
@@ -24,12 +25,14 @@ async function archive(
     version: "1.0.0",
     permissions,
     panel: "panel.html",
+    ...(icon ? {icon: "icon.svg"} : {}),
   };
   await writeFile(
     join(dir, "package/lumo.plugin.json"),
     JSON.stringify(manifest),
   );
   await writeFile(join(dir, "package/panel.html"), panel);
+  if (icon) await writeFile(join(dir, "package/icon.svg"), icon);
   const chunks = [];
   for await (const chunk of tarCreate(
     { cwd: dir, gzip: true },
@@ -71,4 +74,13 @@ test("archive manifests must match reviewed metadata semantically", async (t) =>
     bytes,
     Object.fromEntries(Object.entries(manifest).reverse()),
   );
+});
+
+test("catalog icon bytes come from the verified package, regardless of manifest order", async t => {
+  const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>';
+  const {bytes,manifest} = await archive(t,{icon});
+  const verified = await verifyPluginArchive(bytes,manifest);
+  assert.equal(verified.iconData, `data:image/svg+xml;base64,${Buffer.from(icon).toString('base64')}`);
+  const noIcon = await archive(t);
+  assert.equal((await verifyPluginArchive(noIcon.bytes)).iconData, null);
 });

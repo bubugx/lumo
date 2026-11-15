@@ -3,7 +3,7 @@ const configured = import.meta.env?.VITE_LUMO_API;
 // same-site authentication cookies. Development may still target another port.
 export const API = configured === "same-origin"
   ? ""
-  : (configured || "http://127.0.0.1:4545").replace(/\/$/, "");
+  : (configured || (import.meta.env?.PROD ? "" : "http://127.0.0.1:4545")).replace(/\/$/, "");
 export class ApiError extends Error {
   constructor(message, status) {
     super(message);

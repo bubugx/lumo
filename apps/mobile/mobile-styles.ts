@@ -1,6 +1,7 @@
 import { StyleSheet, Platform } from "react-native";
 import { colors } from "./mobile-theme";
 export const styles = StyleSheet.create({
+  utilityContent: { gap: 12, paddingTop: 4, paddingBottom: 16 },
   chatTitleRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -17,7 +18,7 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   emptyChatTitle: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: "600",
     color: colors.text,
     letterSpacing: -0.5,
@@ -25,7 +26,7 @@ export const styles = StyleSheet.create({
   },
   emptyChatBody: {
     fontSize: 14,
-    lineHeight: 24,
+    lineHeight: 22,
     color: colors.secondary,
     textAlign: "center",
     maxWidth: 360,
@@ -104,7 +105,7 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingTop: 12,
     width: "100%",
     maxWidth: 640,
@@ -118,9 +119,9 @@ export const styles = StyleSheet.create({
   },
   sheetOption: {
     flexDirection: "row",
-    gap: 12,
+    gap: 10,
     alignItems: "center",
-    minHeight: 48,
+    minHeight: 44,
     padding: 8,
     borderRadius: 12,
   },
@@ -141,8 +142,8 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingBottom: 8,
-    gap: 12,
+    paddingBottom: 6,
+    gap: 8,
   },
   brandRow: {
     flexDirection: "row",
@@ -225,16 +226,16 @@ export const styles = StyleSheet.create({
   },
   body: {
     fontSize: 14,
-    lineHeight: 24,
+    lineHeight: 22,
     color: colors.secondary,
     textAlign: "center",
-    marginBottom: 24,
+    marginBottom: 16,
     maxWidth: 440,
   },
   action: {
-    paddingVertical: 13,
-    paddingHorizontal: 20,
-    minHeight: 46,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    minHeight: 44,
     borderRadius: 12,
     backgroundColor: colors.strong,
     alignItems: "center",
@@ -302,7 +303,7 @@ export const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 14,
   },
-  taskCard: { padding: 20, height: "100%" },
+  taskCard: { padding: 16, height: "100%" },
   taskCardHead: { flexDirection: "row", alignItems: "center", gap: 11 },
   taskAgent: {
     width: 38,
@@ -372,7 +373,7 @@ export const styles = StyleSheet.create({
   },
   activeTab: { backgroundColor: colors.brandSoft },
   tabLabel: { fontSize: 11, color: colors.secondary },
-  newCard: { padding: 22, marginTop: 26 },
+  newCard: { padding: 16, marginTop: 16 },
   newInput: {
     fontSize: 16,
     lineHeight: 26,
@@ -410,7 +411,7 @@ export const styles = StyleSheet.create({
     borderColor: colors.accent,
   },
   choiceText: { fontSize: 13, color: colors.secondary, flexShrink: 1 },
-  deviceCard: { marginTop: 12, padding: 20, alignItems: "stretch" },
+  deviceCard: { marginTop: 0, padding: 16, alignItems: "stretch" },
   deviceIllustration: {
     alignItems: "center",
     paddingVertical: 22,
@@ -439,13 +440,13 @@ export const styles = StyleSheet.create({
     fontSize: 16,
     backgroundColor: colors.canvas,
     color: colors.text,
-    minHeight: 48,
+    minHeight: 44,
   },
   pairedActions: { alignItems: "center", gap: 14, marginTop: 20 },
   serverName: { fontSize: 12, color: colors.muted },
   forget: { fontSize: 13, color: colors.secondary, padding: 14, minHeight: 44 },
   error: { fontSize: 14, lineHeight: 22, color: colors.danger, marginTop: 16 },
-  securityList: { paddingVertical: 24, paddingHorizontal: 8, gap: 24 },
+  securityList: { paddingVertical: 16, paddingHorizontal: 8, gap: 14 },
   securityRow: { flexDirection: "row", gap: 13, alignItems: "flex-start" },
   securityTitle: { fontSize: 14, color: colors.text },
   securityBody: {
@@ -479,7 +480,7 @@ export const styles = StyleSheet.create({
   },
   stopText: { fontSize: 13, color: colors.danger, paddingVertical: 12 },
   conversation: { flex: 1, minHeight: 0 },
-  messages: { paddingTop: 12, paddingBottom: 16, gap: 20 },
+  messages: { paddingTop: 8, paddingBottom: 12, gap: 14 },
   message: { maxWidth: "96%", alignSelf: "flex-start" },
   userMessage: {
     alignSelf: "flex-end",
@@ -519,7 +520,7 @@ export const styles = StyleSheet.create({
     minHeight: 44,
     maxHeight: 130,
     fontSize: 16,
-    lineHeight: 24,
+    lineHeight: 22,
     padding: 8,
     color: colors.text,
     backgroundColor: "transparent",

@@ -27,7 +27,7 @@ export async function publishOfficialPlugin({ dbPath, packageName, version, admi
   const bytes = await limitedBody(await fetcher(tarball, { redirect: 'error', signal: AbortSignal.timeout(30000) }), 12 * 1024 * 1024);
   const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
   if (meta.dist?.integrity !== integrity) throw new Error('npm 安装包完整性校验失败');
-  const {manifest, metadata} = await verifyPluginArchive(bytes);
+  const {manifest, metadata, iconData} = await verifyPluginArchive(bytes);
   const official = {'@lumo-app/knowledge-studio':'lumo.knowledge-studio','@lumo-app/agentplay':'lumo.agentplay','@lumo-app/figma':'lumo.figma','@lumo-app/requirements':'lumo.requirements','@lumo-app/deploy':'lumo.deploy','@lumo-app/office':'lumo.office'};
   if (!Object.hasOwn(official,packageName) || manifest.id !== official[packageName] || !semver.valid(manifest.version) || metadata?.name !== packageName || metadata.version !== version || manifest.version !== version || !isDeepStrictEqual(meta.lumo, metadata.lumo) || !isDeepStrictEqual(metadata.lumo?.manifest, manifest)) throw new Error('仅允许发布清单一致且已登记的官方插件包');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -48,6 +48,7 @@ export async function publishOfficialPlugin({ dbPath, packageName, version, admi
       const now = Date.now();
       db.prepare("INSERT INTO plugins(id,package_name,owner,official,status,created,updated) VALUES(?,?,?,1,'published',?,?) ON CONFLICT(id) DO UPDATE SET package_name=excluded.package_name,official=1,status='published',updated=excluded.updated").run(manifest.id, metadata.name, admin.id, now, now);
       db.prepare("INSERT INTO releases(plugin_id,version,manifest,tarball,integrity,status,notes,created,review_notes,reviewed_at) VALUES(?,?,?,?,?,'published',?,?,'npm 官方插件',?) ON CONFLICT(plugin_id,version) DO NOTHING").run(manifest.id, manifest.version, JSON.stringify(manifest), tarball, integrity, `${manifest.name} npm 发布`, now, now);
+      db.prepare("UPDATE releases SET icon_data=? WHERE plugin_id=? AND version=?").run(iconData, manifest.id, manifest.version);
       // Retire legacy server-hosted releases after a verified npm release exists.
       for (const release of db.prepare('SELECT version,tarball FROM releases WHERE plugin_id=?').all(manifest.id)) {
         if (new URL(release.tarball).origin !== 'https://registry.npmjs.org') {

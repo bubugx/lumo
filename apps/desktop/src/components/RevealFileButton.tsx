@@ -3,15 +3,34 @@ import { FolderOpen } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 
-export function RevealFileButton({cwd, path, sessionId, attachmentId}: {cwd?:string; path?:string; sessionId?:string; attachmentId?:string}) {
+export function RevealFileButton({
+  cwd,
+  path,
+  sessionId,
+  attachmentId,
+}: {
+  cwd?: string;
+  path?: string;
+  sessionId?: string;
+  attachmentId?: string;
+}) {
   if (!desktop || (!(cwd && path) && !(sessionId && attachmentId))) return null;
-  return <Button type="button" className="icon-button" title="在文件夹中显示" aria-label="在文件夹中显示"
-    onClick={() => void (async()=>{
-      if (attachmentId) {
-        await useHub.getState().save();
-        await call("reveal_chat_attachment", {sessionId, attachmentId});
-      } else await call("reveal_workspace_file", {cwd, path});
-    })().catch(e=>useHub.getState().notify(errorText(e)))}>
-    <FolderOpen size={15} aria-hidden="true"/>
-  </Button>;
+  return (
+    <Button
+      type="button"
+      className="icon-button"
+      title="在文件夹中显示"
+      aria-label="在文件夹中显示"
+      onClick={() =>
+        void (async () => {
+          if (attachmentId) {
+            await useHub.getState().save();
+            await call("reveal_chat_attachment", { sessionId, attachmentId });
+          } else await call("reveal_workspace_file", { cwd, path });
+        })().catch((e) => useHub.getState().notify(errorText(e)))
+      }
+    >
+      <FolderOpen size={15} aria-hidden="true" />
+    </Button>
+  );
 }

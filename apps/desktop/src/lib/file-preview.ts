@@ -24,18 +24,32 @@ export function artifactPath(href: string): string | null {
     return null;
   }
 }
-export function openArtifact(path: string, diff = false, sessionId = useHub.getState().activeSession) {
+export function openArtifact(
+  path: string,
+  diff = false,
+  sessionId = useHub.getState().activeSession,
+) {
   const hub = useHub.getState();
   if (!diff && isDesignArtifact(path)) {
     if (sessionId !== hub.activeSession) return;
-    const plugin = hub.plugins.find(p => p.id === "lumo.figma");
+    const plugin = hub.plugins.find((p) => p.id === "lumo.figma");
     const surface = plugin && resolvePluginSurface(plugin, "tool");
     if (!plugin || !surface) {
       hub.notify("请先安装并启用 Design 设计稿插件，再打开此设计稿");
       return;
     }
-    usePluginArtifact.setState(s => ({pluginId: plugin.id, sessionId, path, revision: s.revision + 1}));
-    hub.update({tool: "files", page: "workbench", pluginId: plugin.id, pluginSurface: surface});
+    usePluginArtifact.setState((s) => ({
+      pluginId: plugin.id,
+      sessionId,
+      path,
+      revision: s.revision + 1,
+    }));
+    hub.update({
+      tool: "files",
+      page: "workbench",
+      pluginId: plugin.id,
+      pluginSurface: surface,
+    });
     return;
   }
   useFileRequest.setState((s) => ({
@@ -44,7 +58,7 @@ export function openArtifact(path: string, diff = false, sessionId = useHub.getS
     revision: s.revision + 1,
     diff,
   }));
-  if(sessionId !== hub.activeSession) return;
+  if (sessionId !== hub.activeSession) return;
   hub.update({
     tool: "files",
     page: "workbench",

@@ -1,3 +1,4 @@
+import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
@@ -19,6 +20,7 @@ import { useHub } from "../lib/store";
 import type { Plugin } from "../lib/types";
 import { serviceAddress } from "../lib/service";
 type Release = {
+  iconData?: string;
   id: string;
   packageName: string;
   version: string;
@@ -193,7 +195,7 @@ export function Marketplace() {
                 return (
                   <article key={p.id}>
                     <span className="marketplace-icon">
-                      {p.manifest.name.slice(0, 1)}
+                      <CatalogPluginIcon plugin={p} size={30} />
                     </span>
                     <div>
                       <strong>

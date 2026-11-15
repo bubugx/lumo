@@ -7,7 +7,11 @@ import {
 import { usePluginArtifact } from "../src/lib/plugin-artifact";
 import type { ToolJob } from "../src/lib/plugins/runtime-policy";
 
-function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugin") {
+function fixture(
+  runtimeOnly = false,
+  readOnly?: boolean,
+  pluginId = "test.plugin",
+) {
   let state = {
     plugins: [
       {
@@ -178,31 +182,61 @@ describe("plugin application service", () => {
   });
 });
 
-
 describe("explicit delivery file grants", () => {
-  function delivery(runtimeOnly=false) {
-    const f=fixture(runtimeOnly,undefined,"lumo.figma");
-    f.setState({...f.state(),workspaces:[{id:"w",path:"/project"}],sessions:[{id:"session",workspaceId:"w"}]} as Hub);
-    usePluginArtifact.setState({pluginId:"lumo.figma",sessionId:"session",path:"exports/screen.design",revision:5});
+  function delivery(runtimeOnly = false) {
+    const f = fixture(runtimeOnly, undefined, "lumo.figma");
+    f.setState({
+      ...f.state(),
+      workspaces: [{ id: "w", path: "/project" }],
+      sessions: [{ id: "session", workspaceId: "w" }],
+    } as Hub);
+    usePluginArtifact.setState({
+      pluginId: "lumo.figma",
+      sessionId: "session",
+      path: "exports/screen.design",
+      revision: 5,
+    });
     return f;
   }
-  test("reads and reveals the granted path, ignoring plugin-supplied replacement paths",async()=>{
-    const f=delivery();f.call.mockResolvedValue({data:"e30="} as never);
-    const result=await f.dispatcher.invoke("artifact.read",{path:"/secret"});
-    expect(f.call).toHaveBeenCalledWith("read_workspace_asset",{cwd:"/project",path:"exports/screen.design"});
-    expect(result).toMatchObject({revision:5,name:"screen.design",data:"e30="});
-    await f.dispatcher.invoke("artifact.reveal",{path:"/secret"});
-    expect(f.call).toHaveBeenLastCalledWith("reveal_workspace_file",{cwd:"/project",path:"exports/screen.design"});
+  test("reads and reveals the granted path, ignoring plugin-supplied replacement paths", async () => {
+    const f = delivery();
+    f.call.mockResolvedValue({ data: "e30=" } as never);
+    const result = await f.dispatcher.invoke("artifact.read", {
+      path: "/secret",
+    });
+    expect(f.call).toHaveBeenCalledWith("read_workspace_asset", {
+      cwd: "/project",
+      path: "exports/screen.design",
+    });
+    expect(result).toMatchObject({
+      revision: 5,
+      name: "screen.design",
+      data: "e30=",
+    });
+    await f.dispatcher.invoke("artifact.reveal", { path: "/secret" });
+    expect(f.call).toHaveBeenLastCalledWith("reveal_workspace_file", {
+      cwd: "/project",
+      path: "exports/screen.design",
+    });
   });
-  test("wrong session or plugin has no grant; background runtimes cannot read deliveries",async()=>{
-    const f=delivery();usePluginArtifact.setState({sessionId:"other"});
-    expect(await f.dispatcher.invoke("artifact.read")).toBeNull();expect(f.call).not.toHaveBeenCalled();
-    usePluginArtifact.setState({sessionId:"session",pluginId:"other"});
+  test("wrong session or plugin has no grant; background runtimes cannot read deliveries", async () => {
+    const f = delivery();
+    usePluginArtifact.setState({ sessionId: "other" });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
-    const runtime=delivery(true);await expect(runtime.dispatcher.invoke("artifact.read")).rejects.toThrow("交互面板");
+    expect(f.call).not.toHaveBeenCalled();
+    usePluginArtifact.setState({ sessionId: "session", pluginId: "other" });
+    expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
+    const runtime = delivery(true);
+    await expect(runtime.dispatcher.invoke("artifact.read")).rejects.toThrow(
+      "交互面板",
+    );
   });
-  test("a superseded file read never returns stale bytes",async()=>{
-    const f=delivery();f.call.mockImplementation(async()=>{usePluginArtifact.setState({revision:6,path:"new.fig"});return {data:"old"} as never;});
+  test("a superseded file read never returns stale bytes", async () => {
+    const f = delivery();
+    f.call.mockImplementation(async () => {
+      usePluginArtifact.setState({ revision: 6, path: "new.fig" });
+      return { data: "old" } as never;
+    });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
   });
 });

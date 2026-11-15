@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
-type Tab = "tasks" | "new" | "device";
+type Tab = "tasks" | "new" | "device" | "settings";
 type Route = { tab: Tab; sessionId: string };
 const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
-  const hash = location.hash.slice(1);
+  const [hash, query = ""] = location.hash.slice(1).split("?");
+  if (hash === "/device" || hash === "/settings")
+    return {
+      tab: hash === "/settings" ? "settings" : "device",
+      sessionId: new URLSearchParams(query).get("chat") || "",
+    };
   if (hash.startsWith("/chat/")) {
     try {
       return { tab: "new", sessionId: decodeURIComponent(hash.slice(6)) };
@@ -19,9 +24,11 @@ function readRoute(): Route {
   };
 }
 const key = (route: Route) =>
-  route.sessionId
-    ? `/chat/${encodeURIComponent(route.sessionId)}`
-    : `/${route.tab}`;
+  route.tab === "device" || route.tab === "settings"
+    ? `/${route.tab}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
+    : route.sessionId
+      ? `/chat/${encodeURIComponent(route.sessionId)}`
+      : `/${route.tab}`;
 export function useMobileNavigation() {
   const [route, setRoute] = useState(readRoute);
   const current = useRef(route);
@@ -58,6 +65,13 @@ export function useMobileNavigation() {
     setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab })),
     setSessionId: (sessionId: string) =>
       setRoute((previous) => ({ ...previous, sessionId })),
+    back: () => {
+      if (Platform.OS === "web") history.back();
+      else {
+        if (stack.current.length > 1) stack.current.pop();
+        setRoute(stack.current.at(-1) || home);
+      }
+    },
     showSessions: () => setRoute(home),
   };
 }

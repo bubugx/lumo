@@ -112,7 +112,7 @@ export async function createApp(options = {}) {
   app.get('/v1/auth/me',async request=>({user:publicUser(user(request))}));
   app.post('/v1/auth/logout',async(request,reply)=>{mutation(request);if(request.cookies.lumo_session)db.prepare('DELETE FROM sessions WHERE hash=?').run(hash(request.cookies.lumo_session));reply.clearCookie('lumo_session',{path:'/'});return{ok:true};});
   function publicPlugins(where = "p.status='published' AND r.status='published'", params = []) {
-    return db.prepare(`SELECT p.id,p.package_name AS packageName,p.official,p.status,p.owner,p.updated,r.version,r.manifest,r.tarball,r.integrity,r.notes,r.created AS submittedAt,r.review_notes AS reviewNotes,r.reviewed_at AS reviewedAt,r.status AS releaseStatus,u.name AS author FROM plugins p JOIN releases r ON r.plugin_id=p.id JOIN users u ON u.id=p.owner WHERE ${where} ORDER BY r.created DESC,r.version DESC`).all(...params).map(p=>({...p,official:!!p.official,manifest:JSON.parse(p.manifest)}));
+    return db.prepare(`SELECT p.id,p.package_name AS packageName,p.official,p.status,p.owner,p.updated,r.version,r.manifest,r.icon_data AS iconData,r.tarball,r.integrity,r.notes,r.created AS submittedAt,r.review_notes AS reviewNotes,r.reviewed_at AS reviewedAt,r.status AS releaseStatus,u.name AS author FROM plugins p JOIN releases r ON r.plugin_id=p.id JOIN users u ON u.id=p.owner WHERE ${where} ORDER BY r.created DESC,r.version DESC`).all(...params).map(p=>({...p,official:!!p.official,manifest:JSON.parse(p.manifest)}));
   }
   function newest(rows){return [...new Set(rows.map(r=>r.id))].map(id=>rows.filter(r=>r.id===id).sort((a,b)=>semver.rcompare(a.version,b.version))[0]);}
   app.get('/v1/plugins',async request=>{
@@ -150,10 +150,11 @@ export async function createApp(options = {}) {
     for await(const piece of archive.body){size+=piece.length;if(size>12*1024*1024)throw fail('插件安装包超过 12 MB');pieces.push(piece);}
     const bytes=Buffer.concat(pieces);
     if(`sha512-${createHash('sha512').update(bytes).digest('base64')}`!==meta.dist.integrity)throw fail('npm 安装包完整性校验失败');
-    await verifyPluginArchive(bytes, manifest);
+    const {iconData} = await verifyPluginArchive(bytes, manifest);
     db.exec('BEGIN IMMEDIATE');try{
       if(!existing.length)db.prepare('INSERT INTO plugins(id,package_name,owner,created,updated) VALUES(?,?,?,?,?)').run(manifest.id,packageName,u.id,now(),now());
       db.prepare('INSERT INTO releases(plugin_id,version,manifest,tarball,integrity,status,notes,created) VALUES(?,?,?,?,?,?,?,?)').run(manifest.id,version,JSON.stringify(manifest),url.toString(),meta.dist.integrity,'pending',String(request.body.notes||'').slice(0,2000),now());
+      db.prepare('UPDATE releases SET icon_data=? WHERE plugin_id=? AND version=?').run(iconData,manifest.id,version);
       db.prepare('UPDATE plugins SET updated=? WHERE id=?').run(now(),manifest.id);audit(u,'submit',`${manifest.id}@${version}`);db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}
     return{ok:true,status:'pending'};

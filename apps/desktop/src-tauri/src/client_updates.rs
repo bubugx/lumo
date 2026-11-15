@@ -80,7 +80,7 @@ fn allowed_url(url: &reqwest::Url) -> bool {
 }
 fn updater(app: &AppHandle) -> Result<Updater, String> {
     let endpoint = option_env!("LUMO_UPDATE_SERVICE")
-        .unwrap_or("http://127.0.0.1:4545")
+        .unwrap_or("https://lumo.org.cn")
         .trim_end_matches('/');
     let url: reqwest::Url =
         format!("{endpoint}/v1/client-updates/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}")

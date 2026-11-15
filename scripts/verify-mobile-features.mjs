@@ -218,8 +218,11 @@ try {
   });
   const more = () =>
     page.getByRole("button", { name: "更多", exact: true }).click();
-  const closePanel = () =>
-    page.getByRole("button", { name: "关闭选择", exact: true }).last().click();
+  const closePanel = async () => {
+    const close = page.getByRole("button", { name: "关闭选择", exact: true });
+    if (await close.count()) await close.last().click();
+    else await page.getByRole("button", { name: "返回", exact: true }).click();
+  };
   const manageCurrent = async () => {
     await more();
     await page
@@ -240,8 +243,7 @@ try {
     ),
   );
   await page.reload();
-  await more();
-  await page.getByText("连接管理", { exact: true }).click();
+  assert.ok(page.url().includes("#/device"));
   await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await context.setOffline(true);
@@ -688,7 +690,7 @@ try {
   await drawer
     .getByRole("button", { name: "打开会话：B 项目会话", exact: true })
     .click();
-  await drawer.waitFor({state:"hidden"});
+  await drawer.waitFor({ state: "hidden" });
   await page.waitForURL("**/#/chat/mobile-group-b");
   await page.getByText("B 项目会话", { exact: true }).waitFor();
   assert.equal(
@@ -704,7 +706,7 @@ try {
       exact: true,
     })
     .click();
-  await drawer.waitFor({state:"hidden"});
+  await drawer.waitFor({ state: "hidden" });
   await page.waitForURL(`**/#/chat/${activeId}`);
   await page
     .getByText("执行完成，前面的输出仍然保留", { exact: true })
@@ -1179,13 +1181,27 @@ try {
     assert.ok(
       inputBounds.y >= 0 && inputBounds.y + inputBounds.height <= height,
     );
+    const trigger = await page
+      .getByRole("button", { name: "更多", exact: true })
+      .boundingBox();
     await more();
     const menu = page.getByRole("dialog", { name: "选择面板", exact: true });
+    await page.waitForFunction(() => {
+      const menu = document
+        .querySelector('[role="dialog"][aria-label="选择面板"]')
+        ?.getBoundingClientRect();
+      const trigger = document
+        .querySelector('[role="button"][aria-label="更多"]')
+        ?.getBoundingClientRect();
+      return (
+        menu &&
+        trigger &&
+        Math.abs(menu.right - trigger.right) < 3 &&
+        menu.top >= trigger.bottom &&
+        menu.top < 80
+      );
+    });
     const bounds = await menu.boundingBox();
-    assert.ok(
-      bounds.x + bounds.width >= width - 20 && bounds.y < 80,
-      "more menu should open at top right",
-    );
     if (width === 375) {
       await page.waitForTimeout(300);
       await page.screenshot({
@@ -1325,8 +1341,7 @@ try {
   );
   const reportCount = reports.length;
   await privacy.reload();
-  await privacy.getByRole("button", { name: "更多", exact: true }).click();
-  await privacy.getByText("设置", { exact: true }).click();
+  assert.ok(privacy.url().includes("#/settings"));
   await privacy
     .getByRole("switch", { name: "匿名使用统计", exact: true })
     .waitFor();

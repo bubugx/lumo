@@ -1,3 +1,4 @@
+import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import React, { useState, useEffect, lazy, Suspense } from "react";
@@ -129,7 +130,7 @@ function Market() {
           .map((p) => (
             <article className="market-card" key={p.id}>
               <div className="market-card-header">
-                <div className="plugin-tile">{p.manifest.name.slice(0, 1)}</div>
+                <div className="plugin-tile"><CatalogPluginIcon plugin={p} size={36} /></div>
                 <span className="pill">
                   {p.official ? "官方插件" : "社区插件"}
                 </span>

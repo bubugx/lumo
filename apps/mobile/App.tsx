@@ -58,7 +58,18 @@ function Mobile() {
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const wide = width >= 768;
+  const appWidth = Math.min(width, 720);
+  const wide = appWidth >= 600;
+  const pagePadding = wide ? 20 : Math.max(12, inset.left, inset.right);
+  const moreAnchor = useRef<View>(null);
+  const [morePosition, setMorePosition] = useState<{
+    top: number;
+    right: number;
+  } | null>(null);
+  const measureMore = () =>
+    moreAnchor.current?.measureInWindow((x, y, w, h) =>
+      setMorePosition({ top: y + h + 4, right: Math.max(12, width - x - w) }),
+    );
   const [picker, setPickerState] = useState<
     | "agent"
     | "account"
@@ -69,9 +80,7 @@ function Mobile() {
     | "sessions"
     | "projects"
     | "device"
-    | "connections"
     | "more"
-    | "settings"
     | null
   >(null);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -116,16 +125,23 @@ function Mobile() {
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
-  const { tab, setTab, sessionId, setSessionId } = useMobileNavigation();
+  const { tab, setTab, sessionId, setSessionId, back } = useMobileNavigation();
+  const utilityPage = tab === "device" || tab === "settings";
+  const openPage = (page: "device" | "settings") => {
+    setPicker(null);
+    setTab(page);
+  };
+  useEffect(() => {
+    if (picker !== "more") return;
+    const frame = requestAnimationFrame(measureMore);
+    return () => cancelAnimationFrame(frame);
+  }, [picker, width, height]);
   useEffect(() => {
     followMessages.current = true;
     historyAnchor.current = null;
     scrollPosition.current = { y: 0, height: 0 };
     setShowLatest(false);
   }, [sessionId, state.activeDeviceId]);
-  useEffect(() => {
-    if (tab === "device") setPicker("connections");
-  }, [tab]);
   const [scanning, setScanning] = useState(false);
   const incomingLink = useRef<string | null>(null);
   const usage = useUsageMetrics();
@@ -165,7 +181,7 @@ function Mobile() {
       setManageId("");
       setDirectory(undefined);
       setSearch("");
-      if (picker !== "connections") setPicker(null);
+      setPicker(null);
     }
     previousDevice.current = state.activeDeviceId;
   }, [state.activeDeviceId]);
@@ -213,7 +229,7 @@ function Mobile() {
   sessionRef.current = sessionId;
   const connectCode = (value: string) => {
     setScanning(false);
-    setPicker("connections");
+    openPage("device");
     try {
       parsePairingLink(value);
     } catch {
@@ -581,8 +597,71 @@ function Mobile() {
         composerInput.current?.focus();
       }
     });
+  const connectionsContent = (
+    <DevicePage
+      state={state}
+      connected={connected}
+      busy={busy}
+      uploading={!!uploading}
+      appUpdate={appUpdate}
+      onReconnect={() => void run(() => connection.connect())}
+      onScan={() => {
+        incomingLink.current = null;
+        setScanning(true);
+      }}
+      onSelect={(device) => void run(() => connection.switchDevice(device.id))}
+      onManage={(device) => {
+        setEditingDevice(device.id);
+        setDeviceName(device.name);
+        setPicker("device");
+      }}
+      onOpenTask={(deviceId, id) =>
+        void run(async () => {
+          clearFiles();
+          await connection.switchDevice(deviceId);
+          await connection.viewSession(deviceId, id);
+          followMessages.current = true;
+          setSessionId(id);
+          setTab("new");
+          setDraft("");
+          setPicker(null);
+        })
+      }
+    />
+  );
+  const settingsContent = (
+    <View style={{ gap: 12 }}>
+      <Pressable
+        accessibilityRole="switch"
+        aria-checked={usage.enabled}
+        accessibilityLabel="匿名使用统计"
+        accessibilityState={{ checked: usage.enabled }}
+        onPress={() => void usage.setEnabled(!usage.enabled)}
+        style={{
+          flexDirection: "row",
+          justifyContent: "space-between",
+          paddingVertical: 8,
+          minHeight: 44,
+          alignItems: "center",
+        }}
+      >
+        <Text style={styles.smallMuted}>匿名使用统计</Text>
+        <Text style={styles.smallMuted}>
+          {usage.enabled ? "已开启" : "已关闭"}
+        </Text>
+      </Pressable>
+      <Text style={styles.smallMuted}>
+        仅发送启动、活跃和任务完成或失败计数，不包含聊天与文件内容。
+      </Text>
+    </View>
+  );
   return (
-    <View style={styles.root}>
+    <View
+      style={[
+        styles.root,
+        { width: "100%", maxWidth: 720, alignSelf: "center" },
+      ]}
+    >
       <StatusBar style="dark" />
       <View
         style={[
@@ -590,54 +669,76 @@ function Mobile() {
           {
             paddingTop: inset.top + 4,
             paddingBottom: inset.bottom + 8,
-            paddingHorizontal: wide
-              ? 40
-              : Math.max(12, inset.left, inset.right),
-            maxWidth: 760,
+            paddingHorizontal: pagePadding,
           },
         ]}
       >
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="切换会话"
+            accessibilityLabel={utilityPage ? "返回" : "切换会话"}
             accessibilityState={{ expanded: picker === "sessions" }}
             style={styles.iconButton}
-            onPress={() => setPicker("sessions")}
-          >
-            <Ionicons name="menu-outline" size={24} color={colors.text} />
-          </Pressable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={styles.chatTitle}>
-              {current?.name || "Lumo"}
-            </Text>
-            <Text numberOfLines={1} style={styles.chatSubtitle}>
-              {connected
-                ? current
-                  ? state.snapshot.workspaces.find(
-                      (w) => w.id === current.workspaceId,
-                    )?.name || "自由对话"
-                  : "你的 AI 工作伙伴"
-                : state.status === "connecting"
-                  ? "正在连接电脑…"
-                  : "未连接电脑"}
-            </Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="更多"
-            accessibilityState={{ expanded: picker === "more" }}
-            style={styles.iconButton}
-            onPress={() => setPicker("more")}
+            onPress={() => (utilityPage ? back() : setPicker("sessions"))}
           >
             <Ionicons
-              name="ellipsis-horizontal"
-              size={24}
+              name={utilityPage ? "arrow-back" : "menu-outline"}
+              size={22}
               color={colors.text}
             />
           </Pressable>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={styles.chatTitle}>
+              {tab === "device"
+                ? "连接管理"
+                : tab === "settings"
+                  ? "设置"
+                  : current?.name || "Lumo"}
+            </Text>
+            {!utilityPage && (
+              <Text numberOfLines={1} style={styles.chatSubtitle}>
+                {connected
+                  ? current
+                    ? state.snapshot.workspaces.find(
+                        (w) => w.id === current.workspaceId,
+                      )?.name || "自由对话"
+                    : "你的 AI 工作伙伴"
+                  : state.status === "connecting"
+                    ? "正在连接电脑…"
+                    : "未连接电脑"}
+              </Text>
+            )}
+          </View>
+          {!utilityPage && (
+            <View ref={moreAnchor} collapsable={false}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="更多"
+                accessibilityState={{ expanded: picker === "more" }}
+                style={styles.iconButton}
+                onPress={() => {
+                  measureMore();
+                  setPicker("more");
+                }}
+              >
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={24}
+                  color={colors.text}
+                />
+              </Pressable>
+            </View>
+          )}
         </View>
-        {
+        {utilityPage ? (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.utilityContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {tab === "device" ? connectionsContent : settingsContent}
+          </ScrollView>
+        ) : (
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : undefined}
             style={styles.conversation}
@@ -883,7 +984,7 @@ function Mobile() {
                       secondary
                       title="连接电脑"
                       icon="link-outline"
-                      onPress={() => setPicker("connections")}
+                      onPress={() => openPage("device")}
                     />
                   )}
                 </View>
@@ -1204,7 +1305,7 @@ function Mobile() {
               </Text>
             )}
           </KeyboardAvoidingView>
-        }
+        )}
       </View>
       {(picker !== null || scanning) && (
         <Modal
@@ -1229,15 +1330,12 @@ function Mobile() {
               behavior={Platform.OS === "ios" ? "padding" : undefined}
               style={[
                 styles.sheetOverlay,
+                { paddingHorizontal: Math.max(0, (width - appWidth) / 2) },
                 presentedPicker === "sessions" && styles.drawerOverlay,
                 (presentedPicker === "manage" ||
                   presentedPicker === "device") &&
                   styles.modalOverlay,
-                presentedPicker === "more" && {
-                  justifyContent: "flex-start",
-                  alignItems: "flex-end",
-                  paddingTop: inset.top + 56,
-                },
+                presentedPicker === "more" && { backgroundColor: "#00000018" },
               ]}
             >
               <Pressable
@@ -1282,12 +1380,16 @@ function Mobile() {
                     },
                   ],
                   presentedPicker === "more" && {
-                    width: Math.min(width - 24, 300),
-                    alignSelf: "flex-end",
-                    marginRight: 12,
-                    borderRadius: 18,
-                    paddingHorizontal: 12,
-                    paddingBottom: 12,
+                    position: "absolute",
+                    top: morePosition?.top ?? inset.top + 56,
+                    right:
+                      morePosition?.right ??
+                      (width - appWidth) / 2 + pagePadding,
+                    width: Math.min(appWidth - 24, 260),
+                    borderRadius: 12,
+                    paddingHorizontal: 6,
+                    paddingTop: 6,
+                    paddingBottom: 6,
                   },
                   (presentedPicker === "manage" ||
                     presentedPicker === "device") && [
@@ -1299,73 +1401,41 @@ function Mobile() {
                   ],
                 ]}
               >
-                <View style={styles.sheetHeader}>
-                  <Text style={styles.sectionTitle}>
-                    {
+                {presentedPicker !== "more" && (
+                  <View style={styles.sheetHeader}>
+                    <Text style={styles.sectionTitle}>
                       {
-                        agent: "选择 Agent",
-                        account: "选择账号实例",
-                        workspace: "选择项目",
-                        mode: "会话模式",
-                        members: "群聊成员",
-                        manage: "会话管理",
-                        sessions: "切换会话",
-                        projects: "电脑上的文件与文件夹",
-                        device: "设备管理",
-                        settings: "设置",
-                        more: "更多",
-                        connections: "连接管理",
-                      }[presentedPicker || "agent"]
-                    }
-                  </Text>
-                  <Pressable
-                    accessibilityLabel="关闭选择"
-                    accessibilityRole="button"
-                    style={styles.iconButton}
-                    onPress={() => setPicker(null)}
-                  >
-                    <Ionicons name="close" size={20} color={colors.text} />
-                  </Pressable>
-                </View>
+                        {
+                          agent: "选择 Agent",
+                          account: "选择账号实例",
+                          workspace: "选择项目",
+                          mode: "会话模式",
+                          members: "群聊成员",
+                          manage: "会话管理",
+                          sessions: "切换会话",
+                          projects: "电脑上的文件与文件夹",
+                          device: "设备管理",
+                          more: "更多",
+                        }[presentedPicker || "agent"]
+                      }
+                    </Text>
+                    <Pressable
+                      accessibilityLabel="关闭选择"
+                      accessibilityRole="button"
+                      style={styles.iconButton}
+                      onPress={() => setPicker(null)}
+                    >
+                      <Ionicons name="close" size={20} color={colors.text} />
+                    </Pressable>
+                  </View>
+                )}
                 <ScrollView keyboardShouldPersistTaps="handled">
-                  {presentedPicker === "connections" ? (
-                    <DevicePage
-                      state={state}
-                      connected={connected}
-                      busy={busy}
-                      uploading={!!uploading}
-                      appUpdate={appUpdate}
-                      onReconnect={() => void run(() => connection.connect())}
-                      onScan={() => {
-                        incomingLink.current = null;
-                        setScanning(true);
-                      }}
-                      onSelect={(device) =>
-                        void run(() => connection.switchDevice(device.id))
-                      }
-                      onManage={(device) => {
-                        setEditingDevice(device.id);
-                        setDeviceName(device.name);
-                        setPicker("device");
-                      }}
-                      onOpenTask={(deviceId, id) =>
-                        void run(async () => {
-                          clearFiles();
-                          await connection.switchDevice(deviceId);
-                          await connection.viewSession(deviceId, id);
-                          followMessages.current = true;
-                          setSessionId(id);
-                          setDraft("");
-                          setPicker(null);
-                        })
-                      }
-                    />
-                  ) : presentedPicker === "more" ? (
+                  {presentedPicker === "more" ? (
                     <View>
                       <Pressable
                         accessibilityRole="button"
                         style={styles.sheetOption}
-                        onPress={() => setPicker("connections")}
+                        onPress={() => openPage("device")}
                       >
                         <Ionicons
                           name="link-outline"
@@ -1380,7 +1450,7 @@ function Mobile() {
                       <Pressable
                         accessibilityRole="button"
                         style={styles.sheetOption}
-                        onPress={() => setPicker("settings")}
+                        onPress={() => openPage("settings")}
                       >
                         <Ionicons
                           name="settings-outline"
@@ -1407,29 +1477,6 @@ function Mobile() {
                         </Pressable>
                       )}
                     </View>
-                  ) : presentedPicker === "settings" ? (
-                    <View style={{ gap: 12 }}>
-                      <Pressable
-                        accessibilityRole="switch"
-                        aria-checked={usage.enabled}
-                        accessibilityLabel="匿名使用统计"
-                        accessibilityState={{ checked: usage.enabled }}
-                        onPress={() => void usage.setEnabled(!usage.enabled)}
-                        style={{
-                          flexDirection: "row",
-                          justifyContent: "space-between",
-                          paddingVertical: 8,
-                        }}
-                      >
-                        <Text style={styles.smallMuted}>匿名使用统计</Text>
-                        <Text style={styles.smallMuted}>
-                          {usage.enabled ? "已开启" : "已关闭"}
-                        </Text>
-                      </Pressable>
-                      <Text style={styles.smallMuted}>
-                        仅发送启动、活跃和任务完成或失败计数，不包含聊天与文件内容。
-                      </Text>
-                    </View>
                   ) : presentedPicker === "device" ? (
                     <View style={{ gap: 16 }}>
                       <TextInput
@@ -1448,7 +1495,7 @@ function Mobile() {
                               editingDevice,
                               deviceName,
                             );
-                            setPicker("connections");
+                            openPage("device");
                           })
                         }
                       />
@@ -1460,7 +1507,7 @@ function Mobile() {
                           const remove = () =>
                             void run(async () => {
                               await connection.removeDevice(editingDevice);
-                              setPicker("connections");
+                              openPage("device");
                             });
                           if (Platform.OS === "web") {
                             if (
@@ -1921,7 +1968,7 @@ function Mobile() {
 }
 export default function App() {
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider style={{ backgroundColor: colors.canvas }}>
       <Mobile />
     </SafeAreaProvider>
   );

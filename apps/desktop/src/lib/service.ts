@@ -3,7 +3,8 @@ import { normalizeServer } from "@lumo/protocol";
 /** The desktop, website and admin builds share the deployment's API setting. */
 export function serviceAddress(): string {
   return normalizeServer(
-    import.meta.env.VITE_LUMO_API || "http://127.0.0.1:4545",
+    import.meta.env.VITE_LUMO_API ||
+      (import.meta.env.DEV ? "http://127.0.0.1:4545" : "https://lumo.org.cn"),
   );
 }
 

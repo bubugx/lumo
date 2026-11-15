@@ -2,7 +2,16 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { unlink } from "node:fs/promises";
 import { resolve } from "node:path";
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  ...(mode === "production"
+    ? {
+        define: {
+          "import.meta.env.VITE_LUMO_API": JSON.stringify(
+            process.env.VITE_LUMO_API || "https://lumo.org.cn",
+          ),
+        },
+      }
+    : {}),
   envDir: "../..",
   resolve: { dedupe: ["react", "react-dom"] },
   plugins: [
@@ -28,4 +37,4 @@ export default defineConfig({
   server: { port: 1420, strictPort: true },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: { target: "es2022", chunkSizeWarningLimit: 1000 },
-});
+}));

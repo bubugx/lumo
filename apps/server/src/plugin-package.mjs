@@ -18,6 +18,7 @@ export async function verifyPluginArchive(bytes, expectedManifest) {
   if (bytes.length > contract.limits.archiveBytes)
     throw invalid("插件安装包超过 12 MB");
   const entries = new Map();
+  const images = new Map();
   let manifest,
     metadata,
     expanded = 0,
@@ -60,6 +61,10 @@ export async function verifyPluginArchive(bytes, expectedManifest) {
             parser.abort(invalid("插件清单不是有效 JSON"));
           }
         });
+      } else if (/\.(svg|png|jpe?g|webp)$/.test(path) && entry.size <= contract.limits.iconBytes) {
+        const pieces = [];
+        entry.on("data", (piece) => pieces.push(piece));
+        entry.on("end", () => images.set(path, Buffer.concat(pieces)));
       } else entry.resume();
     },
   });
@@ -120,5 +125,8 @@ export async function verifyPluginArchive(bytes, expectedManifest) {
     )
       throw invalid(`无效的 ${surface} 入口`);
   }
-  return { manifest, metadata };
+  const mime = { svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+  const icon = images.get(manifest.icon);
+  const iconData = icon ? `data:${mime[manifest.icon.split(".").at(-1)]};base64,${icon.toString("base64")}` : null;
+  return { manifest, metadata, iconData };
 }
