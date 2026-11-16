@@ -14,7 +14,7 @@ export function RevealFileButton({
   sessionId?: string;
   attachmentId?: string;
 }) {
-  if (!desktop || (!(cwd && path) && !(sessionId && attachmentId))) return null;
+  if (!desktop || (!path && !(sessionId && attachmentId))) return null;
   return (
     <Button
       type="button"
@@ -26,7 +26,7 @@ export function RevealFileButton({
           if (attachmentId) {
             await useHub.getState().save();
             await call("reveal_chat_attachment", { sessionId, attachmentId });
-          } else await call("reveal_workspace_file", { cwd, path });
+          } else await call("reveal_workspace_file", { cwd: cwd || "", path });
         })().catch((e) => useHub.getState().notify(errorText(e)))
       }
     >

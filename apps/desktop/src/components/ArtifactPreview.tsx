@@ -173,7 +173,7 @@ function HTMLPreview({
   path: string;
   content: string;
 }) {
-  const localSite = desktop && !!cwd;
+  const localSite = desktop && (!!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
   useEffect(() => {
@@ -254,7 +254,7 @@ export function ArtifactPreview({
     void (
       readAsset
         ? readAsset()
-        : call<{ data: string }>("read_workspace_asset", { cwd, path })
+        : call<{ data: string }>("read_preview_asset", { cwd, path })
     )
       .then((value) => {
         if (!active) return;

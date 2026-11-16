@@ -4,7 +4,13 @@ use tokio::process::Command;
 
 pub fn asset(cwd: &str, path: &str) -> Result<Value, String> {
     let file = crate::storage::within(cwd, path)?;
-    let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
+    asset_file(&file)
+}
+pub fn preview_asset(cwd: &str, path: &str) -> Result<Value, String> {
+    asset_file(&crate::file_access::preview_path(cwd, path)?)
+}
+fn asset_file(file: &std::path::Path) -> Result<Value, String> {
+    let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
     if size > 50 * 1024 * 1024 {
         return Err("文件超过 50 MB，请使用系统应用打开".into());
     }
@@ -35,7 +41,7 @@ pub fn asset(cwd: &str, path: &str) -> Result<Value, String> {
 }
 
 pub async fn original(cwd: String, path: String) -> Result<String, String> {
-    let file = crate::storage::within(&cwd, &path)?;
+    let file = crate::file_access::preview_path(&cwd, &path)?;
     let base = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(file.parent().ok_or("文件父目录不存在")?)
@@ -107,6 +113,17 @@ mod tests {
         let large = std::fs::File::create(root.join("large.pdf")).unwrap();
         large.set_len(51 * 1024 * 1024).unwrap();
         assert!(asset(cwd, "large.pdf").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn desktop_asset_preview_can_read_outside_without_widening_workspace_reads() {
+        let root=std::env::temp_dir().join(format!("lumo-preview-access-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("workspace")).unwrap();
+        let file=root.join("outside.pdf");std::fs::write(&file,b"%PDF-test").unwrap();
+        let cwd=root.join("workspace");let path=file.to_str().unwrap();
+        assert!(asset(cwd.to_str().unwrap(),path).is_err());
+        assert_eq!(preview_asset(cwd.to_str().unwrap(),path).unwrap()["bytes"],9);
+        assert_eq!(preview_asset("",path).unwrap()["bytes"],9);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

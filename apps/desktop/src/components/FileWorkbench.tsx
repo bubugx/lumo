@@ -21,6 +21,9 @@ type Entry = { name: string; path: string; directory: boolean };
 type Changed = { path: string; status: string };
 export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;visible?:boolean;tab?:ToolTab;onOpen?:(path:string,diff?:boolean)=>void }) {
   const activeSession = useHub(s=>s.activeSession);
+  const sessionId = tab?.sessionId || activeSession;
+  const permission = useHub(s=>s.sessions.find(item=>item.id===sessionId)?.permissionMode);
+  const [editable,setEditable] = useState(false);
   const request = useFileRequest();
   const [tree, setTree] = useState<Record<string, Entry[]>>({});
   const [expanded, setExpanded] = useState(new Set<string>());
@@ -34,6 +37,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const [original, setOriginal] = useState("");
   const [view, setView] = useState<"code" | "diff" | "preview">("code");
   const [error, setError] = useState("");
+  const [listError,setListError] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dark, setDark] = useState(
@@ -53,8 +57,9 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   }
   const refreshing=useRef(false);
   async function refresh() {
-    if(refreshing.current||!visible)return;
+    if(refreshing.current||!visible||!cwd)return;
     refreshing.current=true;
+    setListError("");
     try {
       const result = await call<{ files: Changed[]; branch: string }>(
         "git_changes",
@@ -64,7 +69,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
       setBranch(result.branch || "");
       await Promise.all(["", ...expanded].map(directory));
     } catch (e) {
-      setError(errorText(e));
+      setListError(errorText(e));
     } finally {refreshing.current=false;}
   }
   async function open(path: string, force = false, asDiff = false) {
@@ -89,7 +94,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     try {
       if (isText) {
         const [working, base] = await Promise.allSettled([
-          call<string>("read_workspace_file", { cwd, path }),
+          call<string>("read_preview_file", { cwd, path }),
           call<string>("git_file_original", { cwd, path }),
         ]);
         if (revision.current !== current) return;
@@ -134,6 +139,15 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     if (request.sessionId === activeSession && request.diff)
       setList("changes");
   }, [request.revision, cwd]);
+  useEffect(()=>{
+    let active=true;
+    setEditable(false);
+    if(selected && text) void useHub.getState().save()
+      .then(()=>call<{editable:boolean}>("file_preview_access",{cwd,path:selected,sessionId}))
+      .then(result=>{if(active)setEditable(result.editable);})
+      .catch(()=>{});
+    return()=>{active=false;};
+  },[cwd,selected,sessionId,permission,text]);
   const matches = (entry: Entry) =>
     !filter ||
     entry.directory ||
@@ -192,6 +206,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           <span className="workspace-file-title" title={selected}>
             {selected.split(/[\\/]/).pop() || "文件与变更"}
             {dirty ? " · 未保存" : ""}
+            {selected && text && !editable ? " · 只读" : ""}
           </span>
           {selected && (
             <div
@@ -229,14 +244,16 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           {text && selected && (
             <UiButton
               className="icon-button"
-              title="保存文件"
-              disabled={!dirty || saving}
+              title={editable ? "保存文件" : "只读查看；编辑工作区外文件请将当前会话设为完全访问"}
+              disabled={!editable || !dirty || saving}
               onClick={async () => {
                 const path = selected,
                   value = content;
                 setSaving(true);
                 try {
+                  await useHub.getState().save();
                   await call("write_workspace_file", {
+                    sessionId,
                     cwd,
                     path,
                     content: value,
@@ -291,7 +308,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             path={selected}
             value={content}
             original={view === "diff" ? original : undefined}
-            onChange={view === "code" ? setContent : undefined}
+            onChange={view === "code" && editable ? setContent : undefined}
             dark={dark}
           />
         )}
@@ -322,6 +339,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           onChange={(e) => setFilter(e.target.value)}
         />
         <div className="workspace-file-tree">
+          {listError && <p className="workspace-list-empty">{listError}</p>}
           {list === "files"
             ? renderTree("")
             : changes

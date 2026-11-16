@@ -90,7 +90,7 @@ await build({
    if(command==='project_git_info')return {repository:true,branch:'main'};
    if(command==='git_changes')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
    if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
-   if(command==='read_workspace_file')return 'export const answer = 42;\\n';
+   if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command))return 'export const answer = 42;\\n';
    if(command==='git_file_original')return 'export const answer = 1;\\n';
    if(command==='client_update_check')return {phase:'latest',currentVersion:'0.1.13',downloaded:0};
    if(command==='steer_agent'){if(window.__steerUnsupported)throw Error('unsupported');return;}

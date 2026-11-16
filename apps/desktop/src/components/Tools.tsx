@@ -110,6 +110,7 @@ export function ToolPanel({
     return () => observer.disconnect();
   }, [floating]);
   const [cwd, setCwd] = useState("");
+  const [directoryReady,setDirectoryReady] = useState(false);
   const [error, setError] = useState("");
   const request = useToolRequest(),
     files = useFileRequest(),
@@ -120,14 +121,16 @@ export function ToolPanel({
   useEffect(() => {
     let live = true;
     setCwd("");
+    setDirectoryReady(false);
     void currentDirectory()
       .then((path) => {
         if (live) {
           setCwd(path);
+          setDirectoryReady(true);
           setError("");
         }
       })
-      .catch((e) => live && setError(errorText(e)));
+      .catch((e) => {if(live){setError(errorText(e));setDirectoryReady(true);}});
     return () => {
       live = false;
     };
@@ -195,7 +198,7 @@ export function ToolPanel({
     else dock.open(kind, { cwd, sessionId });
   }, [activeTab, tool, pluginId, pluginSurface, cwd, sessionId]);
   useEffect(() => {
-    if (!files.path || files.sessionId !== sessionId || !cwd) return;
+    if (!directoryReady || !files.path || files.sessionId !== sessionId || (!cwd && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))) return;
     const dock = useToolDock.getState();
     const prior = dock.tabs
       .filter((t) => t.sessionId === sessionId)
@@ -216,7 +219,7 @@ export function ToolPanel({
       },
       prior?.id || empty?.id,
     );
-  }, [files.revision, cwd]);
+  }, [files.revision, cwd, directoryReady]);
   useEffect(() => {
     if (!browser.url) return;
     const targetSession = browser.sessionId || sessionId;
@@ -521,18 +524,18 @@ export function ToolPanel({
                   <SourceWorkbench tab={tab} />
                 ) : tab.kind === "activity" ? (
                   <ToolHistory sessionId={tab.sessionId} />
-                ) : tab.cwd ? (
+                ) : tab.cwd || (tab.kind === "files" && !!tab.path) ? (
                   tab.kind === "terminal" ? (
                     <TerminalWorkspace
                       visible={visible && !mirrored}
                       terminalId={tab.terminalId || tab.id}
-                      cwd={tab.cwd}
+                      cwd={tab.cwd || ""}
                       sessionId={tab.sessionId}
                       shell={tab.shell}
                     />
                   ) : (
                     <FileWorkbench
-                      cwd={tab.cwd}
+                      cwd={tab.cwd || ""}
                       tab={tab}
                       visible={visible}
                       onOpen={(path, diff) => {

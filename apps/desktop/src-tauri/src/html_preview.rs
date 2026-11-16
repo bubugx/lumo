@@ -36,8 +36,9 @@ impl Previews {
         if content.len() > 4 * 1024 * 1024 {
             return Err("HTML 文件超过 4 MB，无法预览".into());
         }
-        let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
-        let file = crate::storage::within(cwd, path)?;
+        let file = crate::file_access::preview_path(cwd, path)?;
+        let root = std::fs::canonicalize(cwd).ok().filter(|root|file.starts_with(root))
+            .unwrap_or_else(||file.parent().unwrap().to_path_buf());
         if !matches!(
             file.extension().and_then(|s| s.to_str()),
             Some("html" | "htm")
@@ -240,6 +241,23 @@ mod tests {
             ),
             "const separator='/'; parts.join('/'); const route='/home';"
         );
+    }
+    #[tokio::test]
+    async fn external_html_preview_uses_its_directory_without_a_workspace() {
+        let root=std::env::temp_dir().join(format!("lumo-external-html-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("workspace")).unwrap();
+        std::fs::create_dir_all(root.join("external")).unwrap();
+        let html=root.join("external/index.html");std::fs::write(&html,"<h1>external</h1>").unwrap();
+        std::fs::write(root.join("external/site.css"),"body{color:red}").unwrap();
+        let previews=Previews::default();let client=reqwest::Client::builder().no_proxy().build().unwrap();
+        for cwd in ["".to_owned(),root.join("workspace").to_string_lossy().into_owned()] {
+            let lease=previews.open(&cwd,html.to_str().unwrap(),"<h1>external</h1>".into()).await.unwrap();
+            let url=lease["url"].as_str().unwrap();
+            assert_eq!(client.get(url).send().await.unwrap().status(),200);
+            assert_eq!(client.get(url.replace("index.html","site.css")).send().await.unwrap().status(),200);
+            previews.close(lease["id"].as_str().unwrap());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn preview_loads_resources_limits_workspace_and_revokes_on_close() {

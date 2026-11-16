@@ -27,11 +27,11 @@ await build({ root:resolve('apps/desktop'), configFile:resolve('apps/desktop/vit
    if(command==='detect_agents')return args.agents.map(a=>({...a,installed:true}));
    if(command==='scan_resources')return [];
    if(command==='list_workspace_files')return args.path?[]:[...Object.keys(files),...Object.keys(assets)].map(name=>({name,path:name,directory:false}));
-   if(command==='read_workspace_file'){if(!(args.path in files))throw Error('not a text file');return files[args.path];}
+   if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command)){if(!(args.path in files))throw Error('not a text file');return files[args.path];}
    if(command==='write_workspace_file'){files[args.path]=args.content;window.__qaSaved=args;return;}
    if(command==='git_changes')return {repository:true,branch:'main',files:[{path:'example.ts',status:'M'}]};
    if(command==='git_file_original')return args.path==='example.ts'?'export const answer: number = 1;\\n':'';
-   if(command==='read_workspace_asset')return {data:assets[args.path]};
+   if(['read_workspace_asset','read_preview_asset'].includes(command))return {data:assets[args.path]};
    if(command==='marketplace_catalog'){await new Promise(r=>setTimeout(r,600));if(window.__qaCatalogFail)throw Error('network unavailable');return {plugins:[{id:manifest.id,version:manifest.version,manifest,official:true,author:'Lumo',packageName:'@lumo-app/knowledge-studio'}]};}
    if(command==='marketplace_install')return {id:manifest.id,manifest,enabled:false,panelHtml:'<h1>knowledge</h1>',script:''};
    return null;

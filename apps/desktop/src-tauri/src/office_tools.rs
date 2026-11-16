@@ -246,7 +246,7 @@ fn package(format: &str, args: &Value) -> Result<Vec<u8>, String> {
 }
 pub fn tools() -> Vec<Value> {
     vec![
-        json!({"name":"office_create","description":"在当前任务目录创建真正可编辑的 Word 文档、PowerPoint 演示文稿或 Excel 工作簿，无需安装 Office。返回真实文件路径，可点击在 Lumo 预览。docx 使用 sections:[{heading,text}]；pptx 使用 slides:[{title,body}]，body 换行分段；xlsx 使用 sheets:[{name,rows:[[字符串/数字/布尔值或{formula,result}]]}]。默认不覆盖文件。复杂图表、图片和精细排版可继续使用本地开发工具修改 OOXML。","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"sections":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"text":{"type":"string"}},"required":["text"],"additionalProperties":false}},"slides":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}},"sheets":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"rows":{"type":"array","items":{"type":"array","items":{}}}},"required":["name","rows"],"additionalProperties":false}}},"required":["path"],"additionalProperties":false}}),
+        json!({"name":"office_create","description":"创建真正可编辑的 Word 文档、PowerPoint 演示文稿或 Excel 工作簿，无需安装 Office。默认在当前任务目录内创建；完全访问模式可使用工作区外的绝对路径。返回真实文件路径，可点击在 Lumo 预览。docx 使用 sections:[{heading,text}]；pptx 使用 slides:[{title,body}]，body 换行分段；xlsx 使用 sheets:[{name,rows:[[字符串/数字/布尔值或{formula,result}]]}]。默认不覆盖文件。复杂图表、图片和精细排版可继续使用本地开发工具修改 OOXML。","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"sections":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"text":{"type":"string"}},"required":["text"],"additionalProperties":false}},"slides":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}},"sheets":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"rows":{"type":"array","items":{"type":"array","items":{}}}},"required":["name","rows"],"additionalProperties":false}}},"required":["path"],"additionalProperties":false}}),
     ]
 }
 pub async fn dispatch(
@@ -258,7 +258,7 @@ pub async fn dispatch(
         .as_str()
         .filter(|s| s.len() < 2000)
         .ok_or("办公文件路径无效")?;
-    let target = crate::storage::within(&run.request.cwd, path)?;
+    let target = crate::file_access::operation_path(&run.request.cwd, path, run.request.permission_mode)?;
     let format = target
         .extension()
         .and_then(|s| s.to_str())

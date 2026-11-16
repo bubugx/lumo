@@ -1,3 +1,4 @@
+mod file_access;
 mod agent_import;
 mod agent_storage;
 mod agent_usage;
@@ -1665,11 +1666,13 @@ async fn read_message_image(
 }
 #[tauri::command]
 async fn open_html_preview(
+    view: tauri::Webview,
     state: State<'_, html_preview::Previews>,
     cwd: String,
     path: String,
     content: String,
 ) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以打开文件预览".into()); }
     state.open(&cwd, &path, content).await
 }
 #[tauri::command]
@@ -1685,9 +1688,10 @@ async fn reveal_chat_attachment(state: State<'_, Hub>, session_id: String, attac
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn reveal_workspace_file(cwd: String, path: String) -> Result<(), String> {
+async fn reveal_workspace_file(view: tauri::Webview, cwd: String, path: String) -> Result<(), String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     tauri::async_runtime::spawn_blocking(move || {
-        let file = storage::within(&cwd, &path)?;
+        let file = file_access::preview_path(&cwd, &path)?;
         if !file.exists() { return Err("文件不存在，无法在文件夹中显示".into()); }
         tauri_plugin_opener::reveal_item_in_dir(file).map_err(|e| e.to_string())
     }).await.map_err(|e| e.to_string())?
@@ -1699,7 +1703,8 @@ async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn git_file_original(cwd: String, path: String) -> Result<String, String> {
+async fn git_file_original(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     file_preview::original(cwd, path).await
 }
 #[tauri::command]
@@ -1711,9 +1716,42 @@ fn read_workspace_file(cwd: String, path: String) -> Result<String, String> {
     storage::read_text(&storage::within(&cwd, &path)?)
 }
 #[tauri::command]
-fn write_workspace_file(cwd: String, path: String, content: String) -> Result<(), String> {
-    let path = storage::within(&cwd, &path)?;
-    std::fs::write(path, content).map_err(|e| e.to_string())
+async fn read_preview_file(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    tauri::async_runtime::spawn_blocking(move || storage::read_text(&file_access::preview_path(&cwd,&path)?)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn read_preview_asset(view: tauri::Webview, cwd: String, path: String) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    tauri::async_runtime::spawn_blocking(move || file_preview::preview_asset(&cwd,&path)).await.map_err(|e|e.to_string())?
+}
+async fn file_access_snapshot(state: &State<'_, Hub>, session_id: Option<&str>) -> Result<Value,String> {
+    let _lock=state.save_lock.lock().await;
+    let file=state.file.clone();let host=state.host.clone();
+    let mut snapshot=tauri::async_runtime::spawn_blocking(move || host_snapshot::load(&file,&host)).await.map_err(|e|e.to_string())??;
+    if let Some(id)=session_id {
+        if let Some(session)=snapshot["sessions"].as_array_mut().and_then(|items|items.iter_mut().find(|s|s["id"]==id)) {
+            if session["directory"].as_str().is_none_or(str::is_empty) {
+                session["directory"]=json!(managed_directory(state,"chats",id)?);
+            }
+        }
+    }
+    Ok(snapshot)
+}
+#[tauri::command]
+async fn file_preview_access(view: tauri::Webview, state: State<'_, Hub>, cwd: String, path: String, session_id: Option<String>) -> Result<Value,String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    let snapshot=file_access_snapshot(&state,session_id.as_deref()).await?;
+    Ok(json!({"editable":file_access::write_path(&snapshot,session_id.as_deref(),&cwd,&path).is_ok()}))
+}
+#[tauri::command]
+async fn write_workspace_file(view: tauri::Webview, state: State<'_, Hub>, cwd: String, path: String, content: String, session_id: Option<String>) -> Result<(), String> {
+    if view.label() != "main" { return Err("只有客户端可以编辑本地文件".into()); }
+    let snapshot=file_access_snapshot(&state,session_id.as_deref()).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path=file_access::write_path(&snapshot,session_id.as_deref(),&cwd,&path)?;
+        std::fs::write(path,content).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String> {
@@ -2532,6 +2570,9 @@ pub fn run() {
             probe_model,
             scan_resources,
             read_workspace_file,
+            read_preview_file,
+            read_preview_asset,
+            file_preview_access,
             list_session_artifacts,
             read_workspace_asset,
             reveal_workspace_file,

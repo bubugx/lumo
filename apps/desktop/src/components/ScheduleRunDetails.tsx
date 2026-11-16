@@ -88,7 +88,7 @@ export default function ScheduleRunDetails({
       return;
     }
     setLoading(true);
-    void call<string>("read_workspace_file", { cwd, path: preview })
+    void call<string>("read_preview_file", { cwd, path: preview })
       .then((text) => {
         if (active) setContent(text);
       })
