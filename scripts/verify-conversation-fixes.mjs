@@ -1,3 +1,4 @@
+import {verifyInteractionPerformance} from "./lib/verify-interaction-performance.mjs";
 import {verifyDesignReference} from "./lib/verify-design-reference.mjs";
 import {verifyConversationScroll} from "./lib/verify-conversation-scroll.mjs";
 import {profileConversationRender} from "./lib/profile-conversation-render.mjs";
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 const previewImage=new PNG({width:1200,height:800});previewImage.data.fill(160);
 const previewPng=PNG.sync.write(previewImage).toString('base64');
-const output = resolve("work/deploy/conversation-fixes");
+const output = resolve(process.env.LUMO_INTERACTION_PERF ? "work/interaction-performance/browser" : "work/deploy/conversation-fixes");
 const screenshot = resolve("work/deploy/screenshots");
 await mkdir(screenshot, { recursive: true });
 const snapshot = {
@@ -104,12 +105,26 @@ await build({
   }`;
       },
       transform(code, id) {
+        if (process.env.LUMO_INTERACTION_PERF) {
+          if (process.env.LUMO_INTERACTION_PERF === 'before') {
+            if (id.endsWith('/App.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{[\s\S]*?\}\)\)\);/, 'const s = useHub();');
+            if (id.endsWith('/Management.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{roles:state.roles,agents:state.agents,detections:state.detections[^\n]*?\}\)\)\)/g, 'const s = useHub()');
+          }
+          if (id.endsWith('/CompanionScene.tsx')) code = code.replace('import { call, desktop } from "../lib/bridge";', 'import { call } from "../lib/bridge"; const desktop = false;').replace('renderer.render(scene, camera);', 'window.__perfFrames = (window.__perfFrames || 0) + 1; renderer.render(scene, camera);');
+          for (const name of ['App', 'Roles', 'RoleForm', 'SessionList']) {
+            const marker = name === 'App' ? '  const [feedback,' : name === 'Roles' ? '  const [query, setQuery] = useState("");\n  const [group,' : name === 'RoleForm' ? '  const [form, setForm] = useState(role);' : '  const [collapsed,';
+            if (id.endsWith('/' + (name === 'Roles' || name === 'RoleForm' ? 'Management' : name) + '.tsx')) {
+              code = code.replace(marker, `  window.__perfRenders ||= {}; window.__perfRenders.${name} = (window.__perfRenders.${name} || 0) + 1;\n` + marker);
+            }
+          }
+        }
         if (process.env.LUMO_DESIGN_REFERENCE_QA === "1" && id === resolve("apps/desktop/src/components/PluginHost.tsx")) return code.replace('import { call, desktop, errorText } from "../lib/bridge";', 'import { call, errorText } from "../lib/bridge"; const desktop = false;');
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
             `\nimport{useHub,handleEvent}from'./lib/store';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
           );
+        return code;
       },
     },
   ],
@@ -151,7 +166,10 @@ try {
       window.__qa.hub.getState().ready &&
       window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_RENDER_PROFILE === "1") {
+  if (process.env.LUMO_INTERACTION_PERF) {
+    await verifyInteractionPerformance(page, resolve('work/interaction-performance'), process.env.LUMO_INTERACTION_PERF);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_RENDER_PROFILE === "1") {
     await profileConversationRender(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_DESIGN_REFERENCE_QA === "1") {
@@ -241,10 +259,11 @@ try {
   await page
     .getByRole("button", { name: "项目：notes.md", exact: true })
     .click();
+  await page.getByRole("button", { name: "更换项目…", exact: true }).click();
   await page
     .getByRole("button", { name: "项目：new.md", exact: true })
     .waitFor();
-  pass(1, "点击文件名直接选择新文件，移除重复标签");
+  pass(1, "通过文件名菜单更换文件，移除重复标签");
   // 2: controls share the same center line.
   const centers = await page
     .locator(".context-bar > button")
@@ -585,11 +604,11 @@ try {
   const positions=await page.evaluate(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return {goal:r('.execution-mode-bar').top,queue:r('.queue-tray').top,composer:r('.composer').top};});
   assert.ok(positions.goal<positions.queue&&positions.queue<positions.composer);
   await page.getByRole('button',{name:'可编辑的任务',exact:true}).click();
-  await page.getByRole('textbox',{name:'编辑待执行任务'}).fill('修改后的任务');
-  await page.getByRole('button',{name:'保存任务',exact:true}).click();
-  await page.getByRole('button',{name:'修改后的任务',exact:true}).waitFor();
-  await page.getByLabel('待执行消息').nth(1).getByRole('button',{name:'移除',exact:true}).click();
-  assert.equal(await page.getByLabel('待执行消息').count(),1);
+  await page.waitForFunction(()=>document.querySelector('[aria-label="任务输入"]')?.textContent.includes('可编辑的任务'));
+  await editor().fill('修改后的任务');
+  assert.equal(await editor().textContent(),'修改后的任务');
+  await page.getByLabel('待执行消息').filter({hasText:'待删除任务'}).getByRole('button',{name:'移除',exact:true}).click();
+  assert.equal(await page.getByLabel('待执行消息').count(),0);
   // Immediate steering was exercised by check 14 with an actual active run.
   pass('N4','目标、任务队列、输入框依次排列；任务可编辑、删除、立即引导');
 
@@ -669,7 +688,8 @@ try {
   await page.getByRole('button',{name:'添加',exact:true}).click();
   await page.getByRole('textbox',{name:'规则名称',exact:true}).fill('场景规则');
   await page.getByRole('textbox',{name:'规则内容',exact:true}).fill('必须考虑无障碍');
-  await page.getByRole('combobox',{name:'规则应用方式'}).selectOption('scenario');
+  await page.getByRole('combobox',{name:'规则应用方式'}).click();
+  await page.getByRole('option',{name:'特定场景',exact:true}).click();
   await page.getByLabel('界面设计',{exact:true}).check();
   await page.getByRole('textbox',{name:'规则匹配关键词'}).fill('可访问性');
   await page.getByRole('button',{name:'保存',exact:true}).click();
@@ -811,6 +831,7 @@ try {
       path: resolve(screenshot, "conversation-fixes-failed.png"),
     });
     console.error((await page.locator("body").innerText()).slice(-5000));
+    console.error('QA_FAILURE_STATE', await page.evaluate(() => ({goalTurns:window.__goalTurns,sessions:window.__qa.hub.getState().sessions.map(s=>({id:s.id,status:s.status,execution:s.execution,messages:s.messages.slice(-3)}))})));
   }
   throw error;
 } finally {

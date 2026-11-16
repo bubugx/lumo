@@ -1,3 +1,4 @@
+import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
 import { teamTargets } from "./team-targets";
 import {asksForTeamwork} from './team-governance';
@@ -53,6 +54,7 @@ import type {
   Resource,
   Snapshot,
 } from "./types";
+const scanResourceRoot = createResourceScanner(cwd => call<Resource[]>("scan_resources", { cwd }));
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let saveJob: Promise<void> | undefined;
 let saveAgain = false;
@@ -189,6 +191,14 @@ export const useHub = create<Hub>((set, get) => ({
   pluginSurface: "",
   reportedCommands: {},
   update(data) {
+    if (data.sessions) {
+      const previous = new Map(get().sessions.map(session => [session.id, session]));
+      const activated = new Set(data.sessions.filter(session => sessionBusy(session) && !sessionBusy(previous.get(session.id) || { ...session, status: "idle", execution: undefined, teamRun: undefined })).map(session => session.workspaceId));
+      if (activated.size) {
+        const workspaces = data.workspaces || get().workspaces;
+        data = { ...data, workspaces: [...workspaces.filter(w => activated.has(w.id)), ...workspaces.filter(w => !activated.has(w.id))] };
+      }
+    }
     if (data.profiles) {
       const exists = (id: string) => data.profiles!.some((p) => p.id === id);
       data = {
@@ -569,26 +579,14 @@ export const useHub = create<Hub>((set, get) => ({
       const libraryRoot =
         s.libraryRoot || (await call<string>("library_directory"));
       if (!libraryRoot) return;
-      set({ libraryRoot });
-      const roots = [libraryRoot, ...(workspace ? [workspace.path] : [])];
-      const found = (
-        await Promise.all(
-          roots.map((cwd) => call<Resource[]>("scan_resources", { cwd })),
-        )
-      ).flat();
-      const existing = new Map(s.resources.map((r) => [r.id, r]));
-      s.update({
-        resources: [
-          ...s.resources.filter(
-            (r) => !roots.some((root) => r.path.startsWith(root + "/")),
-          ),
-          ...found.map((r) => ({
-            ...r,
-            kind: r.kind === "map" ? ("rule" as const) : r.kind,
-            enabled: existing.get(r.id)?.enabled ?? true,
-          })),
-        ],
-      });
+      if (get().libraryRoot !== libraryRoot) set({ libraryRoot });
+      const roots = [...new Set([libraryRoot, ...(workspace ? [workspace.path] : [])])];
+      const found = (await Promise.all(roots.map(scanResourceRoot))).flat();
+      // Another workspace scan or a user toggle may finish while this read is
+      // pending. Merge into the current state, never the captured old snapshot.
+      const current = get().resources;
+      const resources = mergeScannedResources(current, roots, found);
+      if (resources !== current) get().update({ resources });
     } catch (e) {
       s.notify(errorText(e));
     }

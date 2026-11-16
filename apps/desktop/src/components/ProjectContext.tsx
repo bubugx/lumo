@@ -1,10 +1,10 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import { Archive, FolderOpen, Pin, PinOff, Trash2 } from "lucide-react";
 import type { Workspace } from "../lib/types";
 import { useHub } from "../lib/store";
 import { openProject } from "../lib/project-apps";
-import { useOverlayScope } from "../lib/overlay-scope";
+import { useScopeDismiss } from "../lib/overlay-scope";
 
 export function ProjectContext({
   project,
@@ -14,7 +14,8 @@ export function ProjectContext({
   children: ReactNode;
 }) {
   const pending = useRef<(() => void) | null>(null);
-  const scope = useOverlayScope();
+  const [open, setOpen] = useState(false);
+  useScopeDismiss(() => { pending.current = null; setOpen(false); });
   const action = (fn: () => void) => {
     pending.current = fn;
   };
@@ -27,7 +28,7 @@ export function ProjectContext({
     });
   };
   return (
-    <Context.Root key={scope}>
+    <Context.Root open={open} onOpenChange={setOpen}>
       <Context.Trigger asChild>{children}</Context.Trigger>
       <Context.Portal>
         <Context.Content

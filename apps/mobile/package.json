@@ -1,6 +1,6 @@
 {
   "name": "@lumo/mobile",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -15,6 +15,7 @@
     "@expo/vector-icons": "~15.0.3",
     "@lumo/design-tokens": "workspace:*",
     "@lumo/protocol": "workspace:*",
+    "@lumo/usage": "workspace:*",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~54.0.0",
     "expo-blur": "~15.0.7",
@@ -28,6 +29,7 @@
     "expo-linear-gradient": "~15.0.7",
     "expo-linking": "~8.0.8",
     "expo-secure-store": "~15.0.7",
+    "expo-sharing": "~14.0.8",
     "expo-status-bar": "~3.0.8",
     "expo-system-ui": "~6.0.9",
     "fast-text-encoding": "^1.0.6",
@@ -37,8 +39,7 @@
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
     "react-native-safe-area-context": "~5.6.0",
-    "react-native-web": "^0.21.0",
-    "@lumo/usage": "workspace:*"
+    "react-native-web": "^0.21.0"
   },
   "devDependencies": {
     "@types/react": "~19.1.0",

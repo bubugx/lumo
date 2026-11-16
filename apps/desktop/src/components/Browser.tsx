@@ -1,5 +1,5 @@
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,7 +26,9 @@ export type BrowserReference = {
   annotation?: string;
   bounds: { x: number; y: number; width: number; height: number };
 };
-export function Browser({ visible, tab, startTools, mirror = false }: { visible: boolean; tab: ToolTab; startTools?: ReactNode; mirror?: boolean }) {
+export function Browser({ visible, tab, startTools, mirror = false, surfaceSize = { width: 960, height: 640 } }: { visible: boolean; tab: ToolTab; startTools?: ReactNode; mirror?: boolean; surfaceSize?: { width: number; height: number } }) {
+  const pixelMirror = mirror && desktop && /Mac/i.test(navigator.platform);
+  const mirrorImage = useRef<HTMLImageElement>(null);
   const mirrorRef = useRef(mirror);
   mirrorRef.current = mirror;
   const tabId = tab.browserId || tab.id;
@@ -44,6 +46,21 @@ export function Browser({ visible, tab, startTools, mirror = false }: { visible:
     Array<{ url: string; title: string; visitedAt: number }>
   >([]);
   const notify = useHub((s) => s.notify);
+  useEffect(() => {
+    if (!pixelMirror || !visible || !current) return;
+    let disposed = false, timer: ReturnType<typeof setTimeout>;
+    const capture = async () => {
+      try {
+        const source = await call<string | null>("browser_snapshot", { tabId });
+        if (disposed || !source) return;
+        const image = new Image(); image.src = source; await image.decode();
+        if (!disposed && mirrorImage.current) mirrorImage.current.src = source;
+      } catch { /* Retain the previous frame while navigation finishes. */ }
+      finally { if (!disposed) timer = setTimeout(capture, 500); }
+    };
+    void capture();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [pixelMirror, visible, current, tabId]);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("lumo.browser-history") || "[]");
@@ -110,7 +127,7 @@ export function Browser({ visible, tab, startTools, mirror = false }: { visible:
       unsubscribers.forEach((off) => off());
     };
   }, [tabId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!desktop || !host.current) return;
     if (!visible) {
       void call("browser_layout", {
@@ -204,7 +221,8 @@ export function Browser({ visible, tab, startTools, mirror = false }: { visible:
         await call("browser_open", {
           tabId,
           url: target,
-          bounds: { x: r.x, y: r.y, width: r.width, height: r.height },
+          bounds: { x: Math.max(0, r.x), y: Math.max(0, r.y), width: mirror ? surfaceSize.width : r.width, height: mirror ? surfaceSize.height : r.height },
+          mirror,
         });
       }
     } catch (e) {
@@ -319,6 +337,7 @@ export function Browser({ visible, tab, startTools, mirror = false }: { visible:
         </div>
       )}
       <div ref={host} className="browser-surface">
+        {pixelMirror && current && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
         {!current && (
           <div className={`browser-start-page ${showAllSites ? "expanded" : ""}`}>
             {startTools}

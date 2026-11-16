@@ -1,3 +1,4 @@
+import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
 import {designReferenceInstructions} from "./design-reference";
 import { teamTargets } from "./team-targets";
 import { designQualityInstructions } from "./design-quality";
@@ -761,6 +762,7 @@ export function createHubRuntime(get: () => Hub) {
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}`;
     const resumeId = retryId ? null : session.nativeIds[key] || null;
     const instructions = [
+      sharedResourcePolicy.trim(),
       !hostExecution && session.execution?.status === "active"
         ? executionInstructions(session.execution)
         : "",

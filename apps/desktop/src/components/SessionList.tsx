@@ -1,5 +1,5 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   Archive,
   ChevronDown,
@@ -21,7 +21,7 @@ import { sessionBusy } from "../lib/sessions";
 
 const activity = (s: Session) => s.messages.at(-1)?.time || s.created;
 
-export function SessionList({
+export const SessionList = memo(function SessionList({
   sessions,
   workspaces,
   activeId,
@@ -43,57 +43,8 @@ export function SessionList({
     .sort((a, b) => b.pinnedAt! - a.pinnedAt!);
   const {groups: projects, unassigned: unassigned} = projectGroups(workspaces, visible, sessionBusy, activity);
   const recent = unassigned.filter(t=>!t.pinnedAt);
-  const row = (t: Session) => (
-    <SessionContext
-      key={t.id}
-      session={t}
-      project={workspaces.find((w) => w.id === t.workspaceId)}
-    >
-      <div className={`chat-item ${activeId === t.id ? "active" : ""}`}>
-        <UiButton
-          className="chat-open"
-          title={t.name}
-          aria-current={activeId === t.id ? "page" : undefined}
-          onClick={() => onSelect(t.id)}
-        >
-          <span className="chat-name">{t.name}</span>
-          {t.status === "approval" ? (
-            <ShieldAlert
-              size={14}
-              className="session-approval"
-              aria-label="等待授权"
-            />
-          ) : sessionBusy(t) ? (
-            <Loader2
-              size={14}
-              className="spin session-loading"
-              aria-label="任务执行中"
-            />
-          ) : t.mode === "team" ? (
-            <Users size={14} />
-          ) : null}
-        </UiButton>
-        <div className="session-row-actions">
-          <UiButton
-            className="icon-button"
-            title={t.pinnedAt ? "取消固定" : "固定会话"}
-            aria-label={`${t.pinnedAt ? "取消固定" : "固定会话"} ${t.name}`}
-            onClick={() => useHub.getState().pinSession(t.id)}
-          >
-            {t.pinnedAt ? <PinOff size={13} /> : <Pin size={13} />}
-          </UiButton>
-          <UiButton
-            className="icon-button"
-            title="归档会话"
-            aria-label={`归档会话 ${t.name}`}
-            onClick={() => useHub.getState().archiveSession(t.id)}
-          >
-            <Archive size={13} />
-          </UiButton>
-        </div>
-      </div>
-    </SessionContext>
-  );
+  const workspaceById = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace])), [workspaces]);
+  const row = (session: Session) => <SessionRow key={session.id} session={session} project={workspaceById.get(session.workspaceId)} active={activeId === session.id} onSelect={onSelect} />;
   return (
     <div className="chat-list">
       {!!pinned.length && (
@@ -201,4 +152,59 @@ export function SessionList({
       )}
     </div>
   );
-}
+});
+
+const SessionRow = memo(function SessionRow({session: t, project, active, onSelect}: {
+  session: Session; project?: Workspace; active: boolean; onSelect: (id: string) => void;
+}) {
+  return (
+    <SessionContext
+      session={t}
+      project={project}
+    >
+      <div className={`chat-item ${active ? "active" : ""}`}>
+        <UiButton
+          className="chat-open"
+          title={t.name}
+          aria-current={active ? "page" : undefined}
+          onClick={() => onSelect(t.id)}
+        >
+          <span className="chat-name">{t.name}</span>
+          {t.status === "approval" ? (
+            <ShieldAlert
+              size={14}
+              className="session-approval"
+              aria-label="等待授权"
+            />
+          ) : sessionBusy(t) ? (
+            <Loader2
+              size={14}
+              className="spin session-loading"
+              aria-label="任务执行中"
+            />
+          ) : t.mode === "team" ? (
+            <Users size={14} />
+          ) : null}
+        </UiButton>
+        <div className="session-row-actions">
+          <UiButton
+            className="icon-button"
+            title={t.pinnedAt ? "取消固定" : "固定会话"}
+            aria-label={`${t.pinnedAt ? "取消固定" : "固定会话"} ${t.name}`}
+            onClick={() => useHub.getState().pinSession(t.id)}
+          >
+            {t.pinnedAt ? <PinOff size={13} /> : <Pin size={13} />}
+          </UiButton>
+          <UiButton
+            className="icon-button"
+            title="归档会话"
+            aria-label={`归档会话 ${t.name}`}
+            onClick={() => useHub.getState().archiveSession(t.id)}
+          >
+            <Archive size={13} />
+          </UiButton>
+        </div>
+      </div>
+    </SessionContext>
+  );
+});

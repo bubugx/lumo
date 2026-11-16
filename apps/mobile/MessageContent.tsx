@@ -1,3 +1,4 @@
+import { ArtifactScope } from "./ArtifactViewer";
 import React, { useState, useEffect, useRef } from "react";
 import { View, Text, Pressable, ActivityIndicator, ScrollView } from "react-native";
 import Ionicons from "./MobileIcon";
@@ -148,11 +149,11 @@ export function MessageContent({
   fallback: string;
 }) {
   return (
-    <View>
+    <ArtifactScope message={message} sessionId={sessionId}><View>
       {!message.blocks?.length && (message.text.trim() || message.role!=="user") && <MarkdownMessage text={message.text || fallback} assistant={message.role === "assistant"} />}
       {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id} assistant={message.role === "assistant"}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
       <MessageChanges message={message} sessionId={sessionId}/>
-    </View>
+    </View></ArtifactScope>
   );
 }
 function groupBlocks(blocks: ToolBlock[]) {

@@ -84,3 +84,10 @@ test("history scans are shared by all rows and invalidated by a new immutable sn
   expect(messageChangesReady(items[1], next)).toBe(false);
   expect(messageChangesReady(items[1], state)).toBe(true);
 });
+
+test("stopped turns remain editable without marking later successful turns as failed", () => {
+  const messages=[message('u1','user'),message('a1','assistant','cancelled'),message('u2','user'),message('a2','assistant','completed')];
+  expect(failedUserMessage(session(messages),'u1')).toBe(true);
+  expect(failedUserMessage(session(messages),'u2')).toBe(false);
+  expect(failedUserMessage(session([message('u3','user')],'cancelled'),'u3')).toBe(true);
+});

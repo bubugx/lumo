@@ -78,6 +78,7 @@ export type MobileSession = {
       deletions?: number;
     }[];
     fileChangeCount?: number;
+    artifacts?: {path:string;name:string;extension:string}[];
     attachments?: MobileAttachment[];
     approval?: {
       type?: string;

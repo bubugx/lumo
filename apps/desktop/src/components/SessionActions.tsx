@@ -1,5 +1,5 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import {
@@ -15,14 +15,15 @@ import {
   Pin,
   PinOff,
   Terminal,
+  Server,
   Trash2,
 } from "lucide-react";
 import type { Session, Workspace } from "../lib/types";
 import { useHub } from "../lib/store";
 import { sessionBusy } from "../lib/sessions";
 import { useProjectApps, openProject } from "../lib/project-apps";
-import { useOverlayScope } from "../lib/overlay-scope";
-export type SessionDialog = { kind: "rename" | "delete"; id: string };
+import { useOverlayScope, useScopeDismiss } from "../lib/overlay-scope";
+export type SessionDialog = { kind: "rename" | "delete" | "deployment"; id: string };
 function Actions({
   session,
   project,
@@ -61,6 +62,7 @@ function Actions({
         <PinIcon pinned={!!session.pinnedAt} />
         <span>{session.pinnedAt ? "取消固定" : "固定会话"}</span>
       </M.Item>
+      <M.Item className="menu-item session-menu-item" onSelect={() => action(() => window.dispatchEvent(new CustomEvent("lumo:session-dialog", { detail: { kind: "deployment", id: session.id } })))}><Server size={15}/><span>查看部署环境</span></M.Item>
       {project && (
         <M.Sub>
           <M.SubTrigger className="menu-item session-menu-item">
@@ -160,11 +162,13 @@ export function SessionContext({
 }) {
   const pending = useRef<(() => void) | null>(null);
   const pointer = useRef({ x: -1, y: -1 });
-  const scope = useOverlayScope();
+  const [open, setOpen] = useState(false);
+  useScopeDismiss(() => { pending.current = null; setOpen(false); });
   return (
     <Context.Root
-      key={scope}
+      open={open}
       onOpenChange={(open) => {
+        setOpen(open);
         if (open && project) void useProjectApps.getState().refresh();
       }}
     >

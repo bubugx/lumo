@@ -181,6 +181,7 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
         ".agents/skills",
         ".claude/skills",
         ".codex/skills",
+        ".codebuddy/skills",
     ] {
         let dir = if managed {
             dir.strip_prefix(".lumo/").unwrap_or(dir)

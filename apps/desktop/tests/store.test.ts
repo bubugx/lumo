@@ -945,7 +945,7 @@ it('preserves commentary and separate reasoning segments around later tool calls
  useHub.setState({sessions:[s]});
  const event=(kind:string,data:Record<string,unknown>)=>handleEvent({runId:'timeline',sessionId:s.id,kind,data});
  event('thought',{text:'first thought'});event('text',{id:'comment-1',text:'first update',delta:true});
- for(let i=0;i<10;i++)event('tool',{id:`tool-${i}`,type:'commandExecution',command:`echo ${i}`,status:'completed'});
+ for(let i=0;i<10;i++)event('tool',{id:`tool-${i}`,type:'commandExecution',command:`echo ${i}`,status:'idle'});
  event('thought',{text:'second thought'});event('text',{id:'comment-2',text:'second update',delta:true});
  const blocks=useHub.getState().sessions[0].messages[0].blocks;
  expect(blocks[0].text).toBe('first thought');expect(blocks[1].text).toBe('first update');expect(blocks.at(-2)!.text).toBe('second thought');expect(blocks.at(-1)!.text).toBe('second update');expect(blocks[0].id).not.toBe(blocks.at(-2)!.id);
@@ -955,7 +955,7 @@ it('keeps ACP streaming commentary after intervening tools instead of merging it
  const s=session();s.messages=[{id:'a',role:'assistant',name:'Cursor',runId:'acp-order',time:1,status:'thinking',blocks:[]}];useHub.setState({sessions:[s]});
  const event=(kind:string,data:Record<string,unknown>)=>handleEvent({runId:'acp-order',sessionId:s.id,kind,data});
  event('text',{id:'acp',text:'before ',delta:true});event('text',{id:'acp',text:'tool',delta:true});
- event('tool',{id:'t',type:'commandExecution',command:'pwd',status:'completed'});
+ event('tool',{id:'t',type:'commandExecution',command:'pwd',status:'idle'});
  event('text',{id:'acp',text:'after ',delta:true});event('text',{id:'acp',text:'tool',delta:true});
  const blocks=useHub.getState().sessions[0].messages[0].blocks;
  expect(blocks.map(b=>b.type)).toEqual(['text','tool','text']);expect(blocks[0].text).toBe('before tool');expect(blocks[2].text).toBe('after tool');
@@ -1034,7 +1034,7 @@ it('keeps guided output after the latest user message and preserves earlier segm
   await useHub.getState().send('guide', [], {immediate:true});
   expect(mock.call).toHaveBeenCalledWith('steer_agent', expect.objectContaining({text:'guide'}));
   event('text', {id:'same',text:'later',delta:true});
-  event('tool', {id:'shell',name:'Bash',input:{command:'pwd'},output:'here',status:'completed'});
+  event('tool', {id:'shell',name:'Bash',input:{command:'pwd'},output:'here',status:'idle'});
   complete(request!, 'end');
   await job;
   const messages = useHub.getState().sessions[0].messages;
@@ -1130,7 +1130,7 @@ it('continues an unmarked non-native goal automatically and removes it only afte
  expect(turns).toBe(2);expect(useHub.getState().sessions[0].execution).toBeUndefined();expect(useHub.getState().sessions[0].status).toBe('completed');
 });
 it('a stream update preserves unrelated sessions and completed messages by reference',()=>{
- const stable={id:'old',role:'assistant' as const,name:'Agent',time:1,status:'completed' as const,blocks:[{id:'text',type:'text' as const,text:'历史回复'}]};
+ const stable={id:'old',role:'assistant' as const,name:'Agent',time:1,status:'idle' as const,blocks:[{id:'text',type:'text' as const,text:'历史回复'}]};
  const active={...stable,id:'active',runId:'stream-run',status:'thinking' as const,blocks:[]};
  const other={...session(),id:'other'};
  useHub.setState({sessions:[{...session(),messages:[stable,active]},other]});
@@ -1167,7 +1167,7 @@ it('restores a terminal host projection without relaunching the waiting task or 
  expect(useHub.getState().sessions[0].nativeIds).toEqual({'codex//':'canonical-thread'});
  expect(useHub.getState().sessions[0].messages.at(-1)!.blocks[0].text).toBe('canonical recovered answer');
  expect(useHub.getState().page).toBe('settings');expect(useHub.getState().tool).toBe('browser');
- handleEvent({sessionId:'task',runId:String(request!.runId),kind:'done',data:{status:'completed'}});
+ handleEvent({sessionId:'task',runId:String(request!.runId),kind:'done',data:{status:'idle'}});
  expect(mock.outcome).not.toHaveBeenCalled();
 });
 it('does not mutate the current workspace if a recovered snapshot is invalid',()=>{
@@ -1181,11 +1181,57 @@ it('keeps native historical retry output at its original position after renderer
   const oldUser={id:'old-user',role:'user' as const,name:'你',time:1,blocks:[{id:'u',type:'text' as const,text:'original'}]};
   const reply={id:'retry-reply',role:'assistant' as const,name:'Agent',agentId:'codex',nativeKey:'codex/default',retryOf:'old-user',runId:'retry-run',status:'thinking' as const,time:2,blocks:[]};
   const laterUser={...oldUser,id:'later-user',time:3};
-  const laterReply={...reply,id:'later-reply',runId:'later-run',retryOf:undefined,status:'completed' as const,time:4};
+  const laterReply={...reply,id:'later-reply',runId:'later-run',retryOf:undefined,status:'idle' as const,time:4};
   useHub.setState({sessions:[{...session(),messages:[oldUser,reply,laterUser,laterReply],nativeIds:{'codex/default':'later-thread'},status:'thinking'}]});
   handleEvent({sessionId:'task',runId:'retry-run',kind:'session',data:{id:'historical-thread'}});
   handleEvent({sessionId:'task',runId:'retry-run',kind:'text',data:{id:'answer',text:'retry output',delta:true}});
   expect(useHub.getState().sessions[0].messages.map(m=>m.id)).toEqual(['old-user','retry-reply','later-user','later-reply']);
   expect(useHub.getState().sessions[0].messages[1].blocks.some(b=>b.text==='retry output')).toBe(true);
   expect(useHub.getState().sessions[0].nativeIds['codex/default']).toBeUndefined();
+});
+
+it("persists a promoted project after completion, archiving and snapshot reload", async () => {
+  const workspaces = [{id:'first',name:'First',path:'/first'}, {id:'work',name:'Working',path:'/work'}];
+  useHub.setState({workspaces,sessions:[session()]});
+  useHub.getState().update({sessions:[{...session(),status:'thinking'}]});
+  expect(useHub.getState().workspaces.map(w=>w.id)).toEqual(['work','first']);
+  useHub.getState().update({sessions:[{...session(),status:'idle'}]});
+  useHub.getState().update({sessions:[{...session(),archivedAt:100}]});
+  await useHub.getState().save();
+  const stored = mock.call.mock.calls.filter(c=>c[0]==='save_state').at(-1)![1].snapshot;
+  expect(stored.workspaces.map((w:any)=>w.id)).toEqual(['work','first']);
+  useHub.setState({...stored});
+  expect(useHub.getState().workspaces.map(w=>w.id)).toEqual(['work','first']);
+});
+
+it('does not publish or save an unchanged resource scan during repeated navigation', async () => {
+  const resource = { id:'nav-rule', kind:'rule' as const, name:'Rule', path:'/fixture/project/rule.md', content:'unchanged', enabled:false };
+  const resources = [resource];
+  useHub.setState({libraryRoot:'/fixture/library',resources,workspaces:[{id:'work',name:'Project',path:'/fixture/project'}]});
+  mock.call.mockImplementation(async (command,args) => command === 'scan_resources' && args.cwd === '/fixture/project' ? [{...resource,enabled:true}] : []);
+  const updates = vi.fn();
+  const unsubscribe = useHub.subscribe(updates);
+  try {
+    await Promise.all([useHub.getState().scan(),useHub.getState().scan()]);
+    expect(mock.call.mock.calls.filter(call => call[0] === 'scan_resources')).toHaveLength(2);
+    expect(useHub.getState().resources).toBe(resources);
+    expect(updates).not.toHaveBeenCalled();
+    expect(mock.call.mock.calls.some(call => call[0] === 'save_state')).toBe(false);
+  } finally { unsubscribe(); }
+});
+
+it('merges a delayed scan into the current workspace resources without reverting a user toggle', async () => {
+  let finish!: (resources: unknown[]) => void;
+  const first = { id:'first-rule',kind:'rule' as const,name:'First',path:'/fixture/project/rule.md',content:'first',enabled:true };
+  useHub.setState({libraryRoot:'/fixture/library',resources:[first],workspaces:[{id:'work',name:'Project',path:'/fixture/project'}]});
+  mock.call.mockImplementation(async (command,args) => {
+    if(command === 'scan_resources' && args.cwd === '/fixture/project') return new Promise(resolve => {finish=resolve;});
+    return [];
+  });
+  const scan = useHub.getState().scan();
+  const second = {...first,id:'second-rule',path:'/other/rule.md'};
+  useHub.setState({resources:[{...first,enabled:false},second]});
+  finish([{...first,content:'changed'}]);
+  await scan;
+  expect(useHub.getState().resources).toEqual([second,{...first,content:'changed',enabled:false}]);
 });

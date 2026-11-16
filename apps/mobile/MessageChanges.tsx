@@ -1,3 +1,4 @@
+import { ArtifactTextLink } from "./ArtifactViewer";
 import React, { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
@@ -23,7 +24,7 @@ export function MessageChanges({message,sessionId}:{message:Message;sessionId:st
     <View style={s.heading}><Ionicons name="git-compare-outline" size={16} color={colors.secondary}/><Text style={s.title}>已变更 {count} 个文件</Text></View>
     {changes.map((file,index)=><View key={`${file.path}:${index}`} style={s.row}>
       <Ionicons name={file.status==="D"?"trash-outline":"document-text-outline"} size={15} color={colors.muted}/>
-      <Text selectable numberOfLines={2} style={s.path}>{file.path}</Text>
+      <View style={s.path}><ArtifactTextLink href={file.path}>{file.path}</ArtifactTextLink></View>
       <Text accessibilityLabel={`新增 ${file.additions||0} 行`} style={s.add}>+{file.additions||0}</Text>
       <Text accessibilityLabel={`删除 ${file.deletions||0} 行`} style={s.remove}>−{file.deletions||0}</Text>
     </View>)}

@@ -25,8 +25,21 @@
 
 ## 发布状态
 
-三个桌面目标已完成最终构建，使用相同源码指纹 `84dad0fc99462b18ccc8a32a57cf829a8768dbd1a6027cc45c9937fe530406a5`。三平台更新签名、摘要、版本绑定与篡改拒绝检查全部通过。上传时 SSH 再次 Broken pipe，复用连接失效，待用户恢复后继续；尚未发布更新记录。
+0.1.35 已成功发布到远程服务器，官网下载与自动更新源均已生效。三个桌面目标使用相同源码指纹 `84dad0fc99462b18ccc8a32a57cf829a8768dbd1a6027cc45c9937fe530406a5`。三平台更新签名、摘要、版本绑定与篡改拒绝检查全部通过；两个 macOS App 的严格代码签名检查通过。
 
-构建、签名、下载及更新源验收文件位于 `work/releases/0.1.35/`。最终发布结果将在上传完成后补充。
+2026-11-15 14:01 UTC 完成线上验收：
 
-本机生产群聊仍在执行，本轮按用户最新要求发布远程安装包与更新源，不中断本机任务。
+- 三个平台的公开安装包均已完整回下载，字节数及 SHA-256 与最终构建产物一致。
+- 三个平台均验证 0.1.34 能检测到 0.1.35；当前版本 0.1.35 查询更新返回 204。
+- 三个平台自动更新包均已完整回下载，并通过摘要及公开密钥签名验证。
+- 官网、健康检查与插件目录接口均返回 200；既有 Android 0.1.15 下载条目保留。
+
+公开安装包：
+
+- [Windows x64](https://lumo.org.cn/downloads/Lumo-0.1.35-windows-x64-fab78e922181.exe)
+- [macOS Apple Silicon](https://lumo.org.cn/downloads/Lumo-0.1.35-mac-arm64-12f371a87c00.zip)
+- [macOS Intel](https://lumo.org.cn/downloads/Lumo-0.1.35-mac-x64-5ec7125fc092.zip)
+
+构建、签名及线上验收文件位于 `work/releases/0.1.35/`，包括 `download-verification.json`、`update-feed-verification.json` 与 `release-status.json`。
+
+本轮按用户最新要求完成远程发布，未重启或替换本机生产客户端。Windows 网络验证使用 Windows ARM64 上的原生 x64 兼容执行环境，不等同于完整 GUI 安装验收。

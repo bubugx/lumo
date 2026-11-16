@@ -82,12 +82,6 @@ export function MobileSearch({
       Keyboard.dismiss();
       return;
     }
-    // Focus without scrolling the browser towards the incoming, translated page.
-    if (Platform.OS === "web")
-      (input.current as unknown as HTMLInputElement)?.focus({
-        preventScroll: true,
-      });
-    else input.current?.focus();
   }, [active]);
   useEffect(() => {
     const animation = Animated.timing(progress, {
@@ -97,7 +91,15 @@ export function MobileSearch({
       useNativeDriver: true,
     });
     animation.start(({ finished }) => {
-      if (finished && !active) exited.current();
+      if (!finished) return;
+      if (!active) exited.current();
+      else {
+        // Safari scrolls a focused, still-translating input into view. Finish the
+        // push first so keyboard focus cannot offset or interrupt the page.
+        if (Platform.OS === "web")
+          (input.current as unknown as HTMLInputElement)?.focus({ preventScroll: true });
+        else input.current?.focus();
+      }
     });
     return () => animation.stop();
   }, [active, reduceMotion, progress]);

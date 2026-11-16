@@ -28,6 +28,7 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import {
@@ -73,10 +74,49 @@ import { initUsageMetrics } from "./lib/usage";
 const SettingsPage = lazyView(() =>
   import("./components/Management").then((m) => ({ default: m.SettingsPage })),
 );
+function addProject() {
+  void useHub.getState().addWorkspace();
+}
+
+function selectChat(id: string) {
+    const s = useHub.getState();
+    const t = s.sessions.find((t) => t.id === id);
+    if (!t) return;
+    if (t.archivedAt) s.archiveSession(id, false);
+    s.update({
+      activeSession: id,
+      activeWorkspace: t?.workspaceId || "",
+      page: "workbench",
+    });
+    void s.scan();
+  }
+
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [feedback, setFeedback] = useState(false);
   const feedbackButton = useRef<HTMLButtonElement>(null);
-  const s = useHub();
+  const s = useHub(useShallow(state => ({
+    activeSession: state.activeSession,
+    activityFloatEnabled: state.activityFloatEnabled,
+    addWorkspace: state.addWorkspace,
+    archiveSession: state.archiveSession,
+    detecting: state.detecting,
+    newSession: state.newSession,
+    notice: state.notice,
+    notify: state.notify,
+    page: state.page,
+    pluginId: state.pluginId,
+    pluginSurface: state.pluginSurface,
+    plugins: state.plugins,
+    ready: state.ready,
+    scan: state.scan,
+    sessions: state.sessions,
+    sidebarCollapsed: state.sidebarCollapsed,
+    sidebarWidth: state.sidebarWidth,
+    tool: state.tool,
+    toolWidth: state.toolWidth,
+    update: state.update,
+    workspaces: state.workspaces,
+  })));
   const floatState = useExecutionFloat();
   const floatVisible =
     executionStarted(s.sessions.find((t) => t.id === s.activeSession)) &&
@@ -143,12 +183,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
-  // Reserve the navigation rail and native window controls. Conversation stays mounted.
-  const navigationWidth = 84;
+  // Keep the visible session sidebar outside the tool panel's resize range.
+  const sidebarVisible = chatPage && !s.sidebarCollapsed;
+  const navigationWidth = 84 + (sidebarVisible ? (s.sidebarWidth || 260) + 5 : 0);
   const maxToolWidth = Math.max(240, viewportWidth - navigationWidth);
   const toolWidth = Math.min(s.toolWidth || 480, maxToolWidth);
   const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
-  const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
   useEffect(() => {
@@ -332,19 +372,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   if (isPet) return <Pet />;
   if (onboarding) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (!s.ready) return <StartupScreen />;
-  const selectChat = (id: string) => {
-    const t = s.sessions.find((t) => t.id === id);
-    if (!t) return;
-    if (t.archivedAt) s.archiveSession(id, false);
-    s.update({
-      activeSession: id,
-      activeWorkspace: t?.workspaceId || "",
-      page: "workbench",
-    });
-    void s.scan();
-  };
+
   return (
     <div
+      style={{ "--reserved-navigation-width": `${navigationWidth}px` } as React.CSSProperties}
       className={`app-shell ${nativeMac ? "native-mac" : ""}${toolsExpanded ? " tools-expanded" : ""}`}
     >
       <div className="app-primary">
@@ -573,7 +604,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   workspaces={s.workspaces}
                   activeId={s.activeSession}
                   onSelect={selectChat}
-                  onAddProject={() => void s.addWorkspace()}
+                  onAddProject={addProject}
                 />
               </aside>
               <ResizeHandle

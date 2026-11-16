@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
 import { ModelPicker } from "./ModelPicker";
@@ -7,7 +8,7 @@ import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
-import { useState, useEffect, lazy, Suspense } from "react";
+import { memo, useState, useEffect, lazy, Suspense } from "react";
 const MemorySettings = lazy(() => import("./MemorySettings").then(m => ({ default: m.MemorySettings })));
 const NotificationSettings = lazy(() => import("./NotificationSettings").then(m => ({ default: m.NotificationSettings })));
 import { open } from "@tauri-apps/plugin-dialog";
@@ -502,10 +503,10 @@ function Models() {
     </>
   );
 }
-export function Roles() {
+export const Roles = memo(function Roles() {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
-  const s = useHub(),
+  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections}))),
     [editing, setEditing] = useState<Role | null>(null);
   const filtered = s.roles.filter((r) => {
     const preset = rolePreset(r.id);
@@ -561,7 +562,7 @@ export function Roles() {
       {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
     </>
   );
-}
+});
 function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
   const s = useHub(),
     [editing, setEditing] = useState<Resource | null>(null),
@@ -1220,7 +1221,7 @@ export function RoleForm({
   role: Role;
   onClose: () => void;
 }) {
-  const s = useHub();
+  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections,update:state.update,notify:state.notify})));
   const [form, setForm] = useState(role);
   return (
     <Modal

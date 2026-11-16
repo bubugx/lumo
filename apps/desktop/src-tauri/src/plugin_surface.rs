@@ -187,7 +187,7 @@ fn isolated_builder(
 /// show even when the DOM/process never changed. Park behind the opaque main
 /// workbench instead; it covers input and portal overlays as well as pixels.
 #[cfg(target_os = "macos")]
-fn stack_surface(app: &AppHandle, child: &Webview, visible: bool) -> Result<(), String> {
+pub(crate) fn stack_surface(app: &AppHandle, child: &Webview, visible: bool) -> Result<(), String> {
     let main = app.get_webview("main").ok_or("主工作台不可用")?;
     let child = child.clone();
     main.with_webview(move |main| {
@@ -495,9 +495,14 @@ pub async fn plugin_surface_snapshot(
 ) -> Result<Option<String>, String> {
     trusted(&view)?;
     let surface = entry(&state, &instance)?;
+    let child = app.get_webview(&surface.label).ok_or("插件视图已关闭")?;
+    snapshot_webview(child).await
+}
+
+/// Capture actual viewport pixels without resizing or changing page zoom.
+pub(crate) async fn snapshot_webview(child: Webview) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
-        let child = app.get_webview(&surface.label).ok_or("插件视图已关闭")?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         child.with_webview(move |webview| {
             use base64::Engine;
@@ -532,7 +537,7 @@ pub async fn plugin_surface_snapshot(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, surface);
+        let _ = child;
         Ok(None)
     }
 }

@@ -1,3 +1,4 @@
+import { ArtifactTextLink } from "./ArtifactViewer";
 import { visibleAssistantText } from "@lumo/protocol/message-text";
 import React, { useMemo } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
@@ -33,9 +34,9 @@ function inline(tokens: Token[] = []): React.ReactNode {
     if (t.type === "image") return token.text || "图片";
     if (t.type === "link")
       return (
-        <Text key={i} style={styles.link}>
+        <ArtifactTextLink key={i} href={token.href}>
           {inline(token.tokens)}
-        </Text>
+        </ArtifactTextLink>
       );
     return token.tokens ? inline(token.tokens) : token.text || token.raw || "";
   });

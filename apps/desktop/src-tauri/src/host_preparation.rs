@@ -285,6 +285,7 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
         .collect::<Vec<_>>()
         .join("、");
     let mut instructions = vec![
+        serde_json::from_str::<String>(include_str!("../resources/shared-resources.json")).expect("embedded shared resource policy"),
         String::new(), // Ordinary turns have no goal-controller instructions.
         if mention_names.is_empty() { String::new() } else {
             format!("用户本条消息通过 @ 指派给：{mention_names}。请执行本条指派，其他成员不会自动接续。")

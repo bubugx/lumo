@@ -1,6 +1,6 @@
 import { test, expect } from "vitest";
 import { projectGroups } from "@lumo/protocol/project-groups";
-test("running sessions promote their entire project without duplicating conversations", () => {
+test("project groups preserve persisted order while active sessions lead within a project", () => {
   const projects = [
     { id: "a", name: "A" },
     { id: "b", name: "B" },
@@ -18,8 +18,8 @@ test("running sessions promote their entire project without duplicating conversa
     sessions,
     (s) => s.busy,
   );
-  expect(groups.map((g) => g.workspace.id)).toEqual(["p", "b", "a"]);
-  expect(groups[1].sessions.map((s) => s.id)).toEqual(["busy-b", "idle-b"]);
+  expect(groups.map((g) => g.workspace.id)).toEqual(["p", "a", "b"]);
+  expect(groups[2].sessions.map((s) => s.id)).toEqual(["busy-b", "idle-b"]);
   expect(
     [...groups.flatMap((g) => g.sessions), ...unassigned]
       .map((s) => s.id)

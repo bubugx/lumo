@@ -1,4 +1,4 @@
-/** Stable project ordering shared by desktop and mobile. Running sessions promote their whole project. */
+/** Project order is persisted by the host when a task starts; completion never demotes it. */
 export function projectGroups<
   W extends { id: string; name: string; hidden?: boolean; pinnedAt?: number },
   S extends {
@@ -27,8 +27,7 @@ export function projectGroups<
     }));
   groups.sort(
     (a, b) =>
-      (b.workspace.pinnedAt || 0) - (a.workspace.pinnedAt || 0) ||
-      Number(b.sessions.some(busy)) - Number(a.sessions.some(busy)),
+      (b.workspace.pinnedAt || 0) - (a.workspace.pinnedAt || 0),
   );
   const ids = new Set(groups.map((group) => group.workspace.id));
   return {

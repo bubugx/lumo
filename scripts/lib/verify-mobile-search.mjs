@@ -209,7 +209,7 @@ export async function verifyMobileSearchNavigation(page) {
       );
       if (panel) {
         const r = panel.getBoundingClientRect();
-        window.__searchEntry.push({ x: r.left, width: r.width });
+        window.__searchEntry.push({ x: r.left, width: r.width, focused: panel.contains(document.activeElement) });
       }
       requestAnimationFrame(tick);
     };
@@ -230,6 +230,7 @@ export async function verifyMobileSearchNavigation(page) {
     entry.every((row) => Math.abs(row.width - 393) < 2),
     "incoming page never scales",
   );
+  assert.ok(entry.filter(row=>row.x>1).every(row=>!row.focused), "incoming input must not focus until push finishes");
   await page.goBack();
   await waitClosed();
   await drawer.waitFor();

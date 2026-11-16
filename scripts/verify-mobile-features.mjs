@@ -79,7 +79,7 @@ await build({
  }if(command==='host_queue_lease'){globalThis.__mobileSmoke.leases.push(args);return {ok:true};}if(command==='host_queue_remove'||command==='host_queue_control'){
  const hub=globalThis.__mobileSmoke.hub;const session=hub.getState().sessions.find(s=>s.id===args.sessionId);const item=session?.queuedMessages?.find(m=>m.id===args.messageId);
  if(!item||item.queueRevision!==args.revision)throw Error('queue revision mismatch');
- hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
+ hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
     `,
           loader: "js",
         }));
@@ -1103,6 +1103,20 @@ try {
   console.log(
     "PASS: encrypted team task projection, expand/collapse, pause/resume controls",
   );
+  globalThis.__mobileSmoke.artifactHTML='<html><head><style>body{color:rgb(12,34,56)}</style></head><body><h1 id="artifact">交付网页加载中</h1><script>localStorage.setItem("sample","ok");document.querySelector("h1").textContent="交付网页 · 脚本正常"</script><!--'+ 'portable'.repeat(30000)+'--></body></html>';
+  useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===activeId?{...s,directory:'/qa/artifacts',status:'idle',messages:[{id:'mobile-artifact',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[{id:'artifact-text',type:'text',text:'[查看网页](report.html)'}]}]}:s)});
+  send({type:'snapshot',result:await dispatch({type:'request',method:'snapshot',args:{sessionId:activeId}})});
+  await page.getByRole('button',{name:'查看产物 report.html',exact:true}).click();
+  const artifact=page.frameLocator('iframe[title="report.html"]');
+  await artifact.getByRole('heading',{name:'交付网页 · 脚本正常',exact:true}).waitFor();
+  assert.equal(await artifact.locator('body').evaluate(el=>getComputedStyle(el).color),'rgb(12, 34, 56)');
+  const download=page.waitForEvent('download');await page.getByRole('button',{name:'下载产物',exact:true}).click();assert.equal((await download).suggestedFilename(),'report.html');
+  await page.getByRole('button',{name:'关闭产物预览',exact:true}).click();
+  await page.getByRole('link',{name:'查看网页',exact:true}).click();
+  await artifact.getByRole('heading',{name:'交付网页 · 脚本正常',exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭产物预览',exact:true}).click();
+  assert.equal(globalThis.__mobileSmoke.artifactReads,1,'multiple encrypted chunks reuse a single native read');
+  console.log('PASS: mobile artifact cards and text links, encrypted chunked HTML, sandboxed local style/script/storage and download');
   const historyMessages = Array.from({ length: 103 }, (_, i) => ({
     id: "page-history-" + i,
     role: i % 2 ? "assistant" : "user",

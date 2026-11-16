@@ -507,6 +507,7 @@ export function ToolPanel({
                     tab={tab}
                     visible={visible}
                     mirror={mirrored}
+                    surfaceSize={surfaceSize}
                     startTools={launcher(tab)}
                   />
                 ) : tab.kind === "plugin" ? (

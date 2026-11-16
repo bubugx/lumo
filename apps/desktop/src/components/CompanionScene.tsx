@@ -244,10 +244,28 @@ export function Companion({
       footsteps.add(p);
     }
     let eyes: THREE.Object3D[] = [];
+    let bindingsReady = false;
+    let wandCore: THREE.Object3D | undefined;
+    const wandTip = new THREE.Vector3();
+    const jadeMaterials = new Set<THREE.MeshStandardMaterial>();
+    let inViewport = true;
+    const updateVisibility = () => {
+      if (!alive) return;
+      if (!inViewport || document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (!frame) animate();
+    };
+    const intersection = new IntersectionObserver(entries => {
+      inViewport = entries[0]?.isIntersecting ?? false;
+      updateVisibility();
+    });
+    intersection.observe(element);
+    document.addEventListener("visibilitychange", updateVisibility);
     const start = performance.now();
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     function animate() {
-      if (!alive) return;
+      if (!alive || !inViewport || document.hidden) { frame = 0; return; }
       frame = requestAnimationFrame(animate);
       const t = (performance.now() - start) / 1000;
       const state = statusRef.current;
@@ -286,7 +304,14 @@ export function Companion({
           pose.rx + pointer.current.y * 0.025,
           blend,
         );
-        if (!armRight) {
+        if (!bindingsReady) {
+          bindingsReady = true;
+          wandCore = model.getObjectByName("WandCore");
+          model.traverse(node => {
+            if (!(node instanceof THREE.Mesh)) return;
+            for (const material of Array.isArray(node.material) ? node.material : [node.material])
+              if (material instanceof THREE.MeshStandardMaterial && material.name.includes("jade")) jadeMaterials.add(material);
+          });
           armRight = model.getObjectByName("ArmRightPivot");
           armLeft = model.getObjectByName("ArmLeftPivot");
           rightBase = armRight?.rotation.clone();
@@ -409,9 +434,8 @@ export function Companion({
         dust.visible =
           !reduced &&
           (state === "approval" || state === "running" || celebration);
-        const tip = new THREE.Vector3(1.05, 1.705, 0.54);
-        const core = model.getObjectByName("WandCore");
-        if (core) core.getWorldPosition(tip);
+        const tip = wandTip.set(1.05, 1.705, 0.54);
+        if (wandCore) wandCore.getWorldPosition(tip);
         if (state === "thinking") {
           question.position.set(
             -0.98,
@@ -473,22 +497,10 @@ export function Companion({
             state === "approval" ? 0xe2c78a : celebration ? 0xe9d298 : 0xa5dbcb,
           );
         });
-        model.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
-            const m = o.material as THREE.MeshStandardMaterial;
-            if (m.name.includes("jade")) {
-              m.emissive.set(
-                state === "approval"
-                  ? "#e4a951"
-                  : state === "error"
-                    ? "#d77769"
-                    : "#81d6b8",
-              );
-              m.emissiveIntensity =
-                state === "thinking" ? 0.5 + Math.sin(t * 3) * 0.35 : 0.5;
-            }
-          }
-        });
+        for (const material of jadeMaterials) {
+          material.emissive.set(state === "approval" ? "#e4a951" : state === "error" ? "#d77769" : "#81d6b8");
+          material.emissiveIntensity = state === "thinking" ? 0.5 + Math.sin(t * 3) * 0.35 : 0.5;
+        }
       }
       renderer.clear(true, true, true);
       renderer.render(scene, camera);
@@ -498,6 +510,8 @@ export function Companion({
       alive = false;
       cancelAnimationFrame(frame);
       ro.disconnect();
+      intersection.disconnect();
+      document.removeEventListener("visibilitychange", updateVisibility);
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh) {
           o.geometry.dispose();

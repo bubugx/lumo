@@ -32,7 +32,7 @@ function historyIndex(messages: Session["messages"]) {
   let lastUser: string | undefined;
   for (const message of messages) {
     if (message.role === "user") lastUser = message.id;
-    if (lastUser && message.status === "error") failedTurns.add(lastUser);
+    if (lastUser && ["error", "cancelled"].includes(message.status || "")) failedTurns.add(lastUser);
     if (
       message.runId &&
       !message.segmentClosed &&
@@ -154,7 +154,7 @@ export function failedUserMessage(
   const index = historyIndex(session.messages);
   return (
     index.failedTurns.has(messageId) ||
-    (index.lastUser === messageId && session.status === "error")
+    (index.lastUser === messageId && ["error", "cancelled"].includes(session.status))
   );
 }
 

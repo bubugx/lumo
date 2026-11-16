@@ -1,3 +1,5 @@
+import { RemoteArtifacts } from "./remote-artifacts";
+import { messageArtifacts } from "./message-artifacts";
 import { teamActivities } from "./team-activity";
 import { projectTeam, type TeamView } from "./host-team";
 import { activityLabel, toolImagePath } from "@lumo/protocol/activity";
@@ -35,6 +37,7 @@ export type RemoteConfig = {
 
 function createRemote(channel: "desktop" | "mobile") {
 const media = new RemoteMedia();
+const artifacts = new RemoteArtifacts();
 const uploads = new RemoteUploads((name,data)=>call("import_attachment",{name,data}));
 const useRemote = create<{
   config?: RemoteConfig;
@@ -101,7 +104,7 @@ async function remoteStart(config: RemoteConfig) {
   seen.clear();
   if (!samePair) {
     uploads.reset();
-    media.reset();
+    media.reset(); artifacts.reset();
   }
   try {
     if (!deviceInfo && desktop)
@@ -135,7 +138,7 @@ async function remoteClose(revoke = true) {
   reconnectTimer = undefined;
   reconnectAttempt = 0;
   uploads.reset();
-  media.reset();
+  media.reset(); artifacts.reset();
   const { config } = useRemote.getState();
   useRemote.setState({ approved: false, pending: false });
   let failure: unknown;
@@ -322,6 +325,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
           fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
             ?.slice(0, 10)
             .map((f) => ({ ...f, path: f.path.slice(0, 1024) })),
+          artifacts: messageChangesReady(m, session) ? messageArtifacts(m).slice(0, 30) : undefined,
           fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
           attachments: m.attachments?.map((file) => ({
             id: file.id,
@@ -391,6 +395,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
         "project_browser",
         "message_images",
         "file_changes",
+        "message_artifacts",
         "provider_instances",
         "host_queue",
         "host_team",
@@ -609,6 +614,12 @@ async function dispatchRemote(request: RemoteMessage) {
     }));
     await hub.save();
     return snapshot();
+  }
+  if (request.method === "get_message_artifact") {
+    if (typeof args.messageId !== "string" || typeof args.path !== "string") throw Error("产物请求无效");
+    const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path || session.directory || await call<string>("session_directory", {id:session.id});
+    if (!cwd) throw Error("此会话缺少文件工作目录");
+    return artifacts.page(session, cwd, args.messageId, args.path, Number(args.offset ?? 0));
   }
   if (request.method === "get_message_image") {
     const message = session.messages.find((m) => m.id === args.messageId);

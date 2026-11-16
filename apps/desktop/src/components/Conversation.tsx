@@ -30,7 +30,6 @@ import {
   PermissionPicker,
   type ContextKind,
 } from "./ComposerControls";
-import { DeploymentPicker } from "./DeploymentPicker";
 import { ExecutionForm } from "./ExecutionBar";
 import { MessageView } from "./Message";
 import { ModelPicker } from "./ModelPicker";
@@ -113,6 +112,7 @@ export const Conversation = memo(function Conversation() {
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [importing, setImporting] = useState(false);
+  const [fileDrop, setFileDrop] = useState(false);
   const editorRef = useRef<RichEditorHandle>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const importQueue = useRef(Promise.resolve());
@@ -123,7 +123,10 @@ export const Conversation = memo(function Conversation() {
     setExecutionForm(null);
     setContextKind(null);
   }, [s.page, session?.id]);
+  const currentSessionRef = useRef(session?.id);
+  currentSessionRef.current = session?.id;
   const addAttachments = (inputs: (File | string)[]) => {
+    const targetSession = session?.id;
     importQueue.current = importQueue.current.then(async () => {
       setImporting(true);
       try {
@@ -155,6 +158,7 @@ export const Conversation = memo(function Conversation() {
             );
           }
         }
+        if (currentSessionRef.current !== targetSession) {s.notify("已切换会话，请在目标会话重新添加文件");return;}
         setAttachments((prev) => {
           const merged = [...prev, ...loaded];
           if (
@@ -194,18 +198,22 @@ export const Conversation = memo(function Conversation() {
       unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onDragDropEvent((e) => {
-        if (e.payload.type !== "drop") return;
+        if (e.payload.type === "leave") { setFileDrop(false); return; }
         const r = composerRef.current?.getBoundingClientRect();
         const p = e.payload.position;
         const d = window.devicePixelRatio;
-        if (
+        const inside = !!(
           r &&
           p.x / d >= r.left &&
           p.x / d <= r.right &&
           p.y / d >= r.top &&
           p.y / d <= r.bottom
-        )
+        );
+        setFileDrop(e.payload.type !== "drop" && inside);
+        if (e.payload.type === "drop" && inside) {
           attachmentsHandler.current(e.payload.paths);
+          editorRef.current?.focus();
+        }
       })
       .then((fn) => {
         if (disposed) fn();
@@ -384,6 +392,7 @@ export const Conversation = memo(function Conversation() {
       );
       setAttachments(message.attachments || []);
       setMentionIds(message.mentionIds || []);
+      setCommands(message.commands || []);
       editorRef.current?.focus();
     };
     window.addEventListener("lumo:edit-message", edit);
@@ -546,7 +555,11 @@ export const Conversation = memo(function Conversation() {
             <ArrowDown size={17} className="scroll-arrow" />
           </UiButton>
         )}
-        <div className="composer-wrap" ref={composerRef}>
+        <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}
+          onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setFileDrop(true); } }}
+          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDrop(false); }}
+          onDropCapture={event => { const files = [...event.dataTransfer.files]; if (!files.length) return; event.preventDefault(); event.stopPropagation(); setFileDrop(false); attachmentsHandler.current(files); editorRef.current?.focus(); }}>
+          {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
           <ChangesSummary sessionId={session?.id} />
           <TaskTray session={session} />
           <TeamProgress session={session} />
@@ -770,12 +783,6 @@ export const Conversation = memo(function Conversation() {
                   />
                 )}
               </div>
-              {session && (
-                <DeploymentPicker
-                  sessionId={session.id}
-                  disabled={session.status === "thinking"}
-                />
-              )}
               <PermissionPicker
                 value={
                   session?.permissionMode || s.defaultPermissionMode || "auto"

@@ -216,7 +216,9 @@ function HTMLPreview({
     <iframe
       className="artifact-html"
       title={path}
-      sandbox="allow-scripts"
+      // Each native preview owns a separate loopback origin. Preserve browser
+      // storage/module semantics there; srcDoc remains an opaque sandbox.
+      sandbox={localSite ? "allow-scripts allow-same-origin" : "allow-scripts"}
       referrerPolicy="no-referrer"
       {...(localSite
         ? { src: preview!.url }

@@ -174,7 +174,28 @@ pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
     let name = safe_name(name.as_deref().unwrap_or(&fallback))?.to_string();
     let base = crate::data_home::resource_path(Path::new(root), "skills");
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    storage::within(root, &base.to_string_lossy())?;
+    let base = storage::within(root, &base.to_string_lossy())?;
+    // Reuse the entire shared package, including its assets, on repeated installs.
+    // A changed package gets a separate directory so local edits are preserved.
+    let candidates = fs::read_dir(&base).map_err(|e| e.to_string())?;
+    for candidate in candidates.flatten() {
+        let candidate_name = candidate.file_name().to_string_lossy().into_owned();
+        if candidate_name != name && !candidate_name.starts_with(&format!("{name}-")) { continue; }
+        if !candidate.file_type().map_err(|e|e.to_string())?.is_dir() { continue; }
+        let target = storage::within(root, &candidate.path().to_string_lossy())?;
+        let mut existing = vec![];
+        if directory_files(&target, &target, &mut existing, &mut 0).is_ok() {
+            let mut incoming: Vec<_> = files.iter().filter_map(|(path, bytes)| {
+                path.strip_prefix(&package_root).ok().map(|p| (p.to_path_buf(), bytes.clone()))
+            }).collect();
+            existing.sort_by(|a,b| a.0.cmp(&b.0));
+            incoming.sort_by(|a,b| a.0.cmp(&b.0));
+            if existing == incoming {
+                let path = target.join("SKILL.md").to_string_lossy().to_string();
+                return Ok(Resource { id: path.clone(), name, kind: "skill".into(), path, content, enabled: false });
+            }
+        }
+    }
     let directory_name = if base.join(&name).exists() {
         format!("{name}-{}", &uuid::Uuid::new_v4().to_string()[..6])
     } else {
@@ -230,6 +251,11 @@ mod tests {
         .unwrap();
         fs::write(source.join("references/notes.md"), "reference retained").unwrap();
         let r = import(library.to_str().unwrap(), &source).unwrap();
+        let again = import(library.to_str().unwrap(), &source).unwrap();
+        assert_eq!(again.path, r.path, "identical packages must share one location");
+        fs::write(source.join("references/notes.md"), "updated reference").unwrap();
+        let changed = import(library.to_str().unwrap(), &source).unwrap();
+        assert_ne!(changed.path, r.path, "different assets must not overwrite a shared package");
         assert_eq!(r.name, "sample");
         assert_eq!(
             fs::read_to_string(

@@ -101,6 +101,7 @@ pub async fn browser_open(
     url: String,
     bounds: Bounds,
     tab_id: Option<String>,
+    mirror: Option<bool>,
 ) -> Result<(), String> {
     let url = http_url(&url)?;
     let view_label = label(tab_id.as_deref())?;
@@ -141,7 +142,7 @@ pub async fn browser_open(
             )
             .map_err(|e| e.to_string())?;
     }
-    browser_layout(app, bounds, true, tab_id, Some(false))
+    browser_layout(app, bounds, true, tab_id, mirror)
 }
 #[tauri::command]
 pub fn browser_layout(
@@ -167,15 +168,16 @@ pub fn browser_layout(
             });
         }
         if visible && bounds.width > 0. && bounds.height > 0. {
+            #[cfg(target_os = "macos")]
+            if mirror {
+                // Preserve both dimensions and page zoom; the host paints a clipped pixel mirror.
+                crate::plugin_surface::stack_surface(&app, &view, false)?;
+                return Ok(());
+            }
             let zoom = {
                 let mut sizes = viewports().lock().unwrap();
-                if mirror {
-                    let width = *sizes.entry(id.clone()).or_insert(960.);
-                    (bounds.width / width).clamp(0.1, 1.)
-                } else {
-                    sizes.insert(id.clone(), bounds.width);
-                    1.
-                }
+                if mirror { let width = *sizes.entry(id.clone()).or_insert(960.); (bounds.width / width).clamp(0.1, 1.) }
+                else { sizes.insert(id.clone(), bounds.width); 1. }
             };
             view.set_zoom(zoom).map_err(|e| e.to_string())?;
             view.set_position(LogicalPosition::new(bounds.x, bounds.y))
@@ -183,11 +185,22 @@ pub fn browser_layout(
             view.set_size(LogicalSize::new(bounds.width, bounds.height))
                 .map_err(|e| e.to_string())?;
             view.show().map_err(|e| e.to_string())?;
+            #[cfg(target_os = "macos")]
+            crate::plugin_surface::stack_surface(&app, &view, true)?;
         } else {
+            #[cfg(target_os = "macos")]
+            crate::plugin_surface::stack_surface(&app, &view, false)?;
+            #[cfg(not(target_os = "macos"))]
             view.hide().map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+#[tauri::command]
+pub async fn browser_snapshot(app: AppHandle, view: tauri::Webview, tab_id: Option<String>) -> Result<Option<String>, String> {
+    if view.label() != "main" { return Err("仅主工作台可读取浏览器画面".into()); }
+    let child = app.get_webview(&label(tab_id.as_deref())?).ok_or("浏览器视图已关闭")?;
+    crate::plugin_surface::snapshot_webview(child).await
 }
 #[tauri::command]
 pub fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {

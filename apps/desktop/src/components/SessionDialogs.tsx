@@ -1,22 +1,24 @@
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
+import { DeploymentContext } from "./DeploymentPicker";
 import { Modal } from "./Modal";
 import { useHub } from "../lib/store";
 import type { SessionDialog } from "./SessionActions";
 import { sessionBusy } from "../lib/sessions";
 import { useScopeDismiss } from "../lib/overlay-scope";
 export function SessionDialogs() {
-  const s = useHub();
+  const renameSession = useHub(state => state.renameSession);
+  const removeSession = useHub(state => state.removeSession);
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
   useScopeDismiss(() => setDialog(null));
   const [name, setName] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const session = s.sessions.find((t) => t.id === dialog?.id);
+  const session = useHub(state => dialog ? state.sessions.find(t => t.id === dialog.id) : undefined);
   useEffect(() => {
     const listener = (event: Event) => {
       const data = (event as CustomEvent<SessionDialog>).detail;
       const current = useHub.getState().sessions.find((t) => t.id === data?.id);
-      if (!current || !["rename", "delete"].includes(data.kind)) return;
+      if (!current || !["rename", "delete", "deployment"].includes(data.kind)) return;
       setName(current.name);
       setDialog(data);
     };
@@ -33,16 +35,16 @@ export function SessionDialogs() {
   if (!dialog || !session) return null;
   return (
     <Modal
-      title={dialog.kind === "rename" ? "重命名会话" : "永久删除会话"}
+      title={dialog.kind === "rename" ? "重命名会话" : dialog.kind === "deployment" ? "会话部署环境" : "永久删除会话"}
       onClose={() => setDialog(null)}
     >
-      {dialog.kind === "rename" ? (
+      {dialog.kind === "deployment" ? <DeploymentContext sessionId={session.id} /> : dialog.kind === "rename" ? (
         <form
           className="session-dialog-form"
           onSubmit={(event) => {
             event.preventDefault();
             if (!name.trim() || name.trim().length > 120) return;
-            s.renameSession(session.id, name);
+            renameSession(session.id, name);
             setDialog(null);
           }}
         >
@@ -85,7 +87,7 @@ export function SessionDialogs() {
               className="primary delete-session-confirm"
               disabled={sessionBusy(session)}
               onClick={() => {
-                s.removeSession(session.id);
+                removeSession(session.id);
                 setDialog(null);
               }}
             >

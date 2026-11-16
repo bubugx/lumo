@@ -1,6 +1,8 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
+import { List, RefreshCw } from "lucide-react";
+import { Modal } from "./Modal";
 type Inventory = {
   tools: number;
   toolList: { name: string; description?: string }[];
@@ -38,6 +40,7 @@ export function McpAuthorization({
   enabled?: boolean;
 }) {
   const [inventory, setInventory] = useState<Inventory>();
+  const [showTools, setShowTools] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const key = JSON.stringify(config);
@@ -87,17 +90,21 @@ export function McpAuthorization({
                 ? "工具暂不可用"
                 : "已停用，尚未读取工具"}
         </span>
+        <div className="mcp-inventory-actions">
+        <UiButton className="icon-button" title="查看工具列表" aria-label={`${name} 查看工具列表`} disabled={!inventory} onClick={() => setShowTools(true)}><List size={16} /></UiButton>
         <UiButton
-          className="secondary"
+          className="icon-button"
+          title="刷新工具"
+          aria-label={`${name} 刷新工具`}
           disabled={busy || !desktop}
           onClick={() => void refresh()}
         >
-          {inventory ? "刷新工具" : "读取工具"}
+          <RefreshCw size={16} className={busy ? "spin" : undefined} />
         </UiButton>
+        </div>
       </div>
-      {inventory && (
-        <details>
-          <summary>查看工具列表</summary>
+      {showTools && inventory && (
+        <Modal title={`${name} · ${inventory.tools} 个工具`} onClose={() => setShowTools(false)}>
           <div className="mcp-tool-list">
             {inventory.toolList.map((tool, index) => (
               <article key={tool.name + index}>
@@ -107,7 +114,7 @@ export function McpAuthorization({
             ))}
             {!inventory.tools && <p>此服务未提供可调用工具。</p>}
           </div>
-        </details>
+        </Modal>
       )}
       {!!error && (
         <>

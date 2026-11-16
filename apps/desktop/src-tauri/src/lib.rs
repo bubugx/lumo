@@ -2430,6 +2430,7 @@ pub fn run() {
             diagnostics::submit_feedback,
             browser::browser_open,
             browser::browser_layout,
+            browser::browser_snapshot,
             browser::browser_close,
             browser::browser_action,
             browser::browser_external,
