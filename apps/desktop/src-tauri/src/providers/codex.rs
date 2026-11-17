@@ -300,6 +300,9 @@ impl ProviderAdapter for Codex {
                 }
                 "item/started" | "item/completed" => {
                     let item = &data["item"];
+                    if item["type"] == "contextCompaction" {
+                        p.emit("compaction", json!({"active":method=="item/started"}));
+                    }
                     if item["type"] == "agentMessage" {
                         if method == "item/completed" {
                             p.emit(
@@ -308,12 +311,23 @@ impl ProviderAdapter for Codex {
                             );
                         }
                     } else if item["type"] != "userMessage" {
-                        p.emit("tool", item.clone());
+                        let mut item = item.clone();
+                        if item["status"].is_null() {
+                            item["status"] = json!(if method == "item/completed" {
+                                "completed"
+                            } else {
+                                "inProgress"
+                            });
+                        }
+                        p.emit("tool", item);
                     }
                 }
                 "turn/started" => {
                     *p.turn.lock().await = data["turn"]["id"].as_str().unwrap_or("").into();
                     p.emit("status", json!({"status":"thinking"}));
+                }
+                "thread/compacted" if p.request.action.as_deref() != Some("compact") => {
+                    p.emit("compaction", json!({"active":false}))
                 }
                 "thread/compacted" if p.request.action.as_deref() == Some("compact") => {
                     p.emit(

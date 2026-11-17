@@ -1,3 +1,5 @@
+#[path = "turn_health.rs"]
+mod health;
 use crate::types::*;
 use serde_json::{json, Value};
 use std::{
@@ -55,6 +57,7 @@ impl Connection {
 }
 pub struct Process {
     adapter: &'static dyn providers::ProviderAdapter,
+    progress: std::sync::Mutex<health::Progress>,
     pub(crate) input_guard: std::sync::OnceLock<Arc<dyn context::InputGuard>>,
     pub(crate) dispatch_guard: std::sync::OnceLock<Arc<dyn context::DispatchGuard>>,
     native_context: Option<Arc<dyn context::NativeContext>>,
@@ -87,6 +90,23 @@ pub struct Process {
     pub turn: Mutex<String>,
 }
 impl Process {
+    pub(crate) async fn checkpoint_ready(&self) -> bool {
+        !*self.done.borrow()
+            && !*self.cancel.borrow()
+            && self.approvals.lock().await.is_empty()
+            && self.host_approvals.lock().await.is_empty()
+            && !self.turn.lock().await.is_empty()
+            && self.adapter.capabilities().live_steering
+    }
+    pub(crate) fn checkpoint_due(&self) -> bool {
+        self.progress
+            .lock()
+            .unwrap()
+            .checkpoint_due(std::time::Instant::now())
+    }
+    pub(crate) fn checkpoint_safe(&self) -> bool {
+        self.progress.lock().unwrap().checkpoint_safe()
+    }
     async fn stop_probe(&self) {
         let mut exited = self.connection.exited.subscribe();
         let _ = self.cancel.send(true);
@@ -136,6 +156,10 @@ impl Process {
         if kind != "done" && *self.done.borrow() {
             return;
         }
+        self.progress
+            .lock()
+            .unwrap()
+            .observe(kind, &data, std::time::Instant::now());
         let mut data = data;
         for secret in &self.secrets {
             redact(&mut data, secret);
@@ -460,12 +484,20 @@ async fn launch_context(
     }
     validate_request(&req)?;
     if req.state_root.is_some() && !req.session_id.is_empty() {
-        let output = crate::data_paths::run_artifacts(std::path::Path::new(&req.cwd), &req.session_id, &req.run_id)?;
+        let output = crate::data_paths::run_artifacts(
+            std::path::Path::new(&req.cwd),
+            &req.session_id,
+            &req.run_id,
+        )?;
         let scratch = crate::data_paths::scratch(&req.session_id)?;
         if !req.instructions.contains("[Lumo 文件归属]") {
             // The output directory changes each run; keep it in this turn's input
             // so a completed connection can retain stable system instructions.
-            req.prompt = format!("{}\n\n{}", req.prompt, crate::data_paths::instructions(&output, &scratch));
+            req.prompt = format!(
+                "{}\n\n{}",
+                req.prompt,
+                crate::data_paths::instructions(&output, &scratch)
+            );
         }
     }
     if req.agent.instance_id.is_some() && req.state_root.is_none() {
@@ -538,7 +570,9 @@ async fn launch_context(
         .kill_on_drop(true);
     if req.state_root.is_some() && !req.session_id.is_empty() {
         let scratch = crate::data_paths::scratch(&req.session_id)?;
-        cmd.env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch);
+        cmd.env("TMPDIR", &scratch)
+            .env("TMP", &scratch)
+            .env("TEMP", &scratch);
     }
     if req.state_root.is_some() {
         crate::agent_storage::configure(&mut cmd, &prepared, &req.agent);
@@ -708,6 +742,7 @@ fn make_process(
     let (done, _) = watch::channel(false);
     let proc = Arc::new(Process {
         adapter,
+        progress: Default::default(),
         input_guard: std::sync::OnceLock::new(),
         dispatch_guard: std::sync::OnceLock::new(),
         native_context,
@@ -747,8 +782,28 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
     tokio::spawn(async move {
         let mut done = p.done.subscribe();
         let mut cancel = p.cancel.subscribe();
-        if !*done.borrow() && !*cancel.borrow() {
-            tokio::select! {_=done.changed()=>{},_=cancel.changed()=>{}}
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut last_report = std::time::Instant::now();
+        let mut last_state = String::new();
+        while !*done.borrow() && !*cancel.borrow() {
+            tokio::select! {
+                _=done.changed()=>{}, _=cancel.changed()=>{},
+                _=tick.tick()=>{
+                    let approval = !p.approvals.lock().await.is_empty() || !p.host_approvals.lock().await.is_empty();
+                    let at=std::time::Instant::now();
+                    let (snapshot,expired)={let progress=p.progress.lock().unwrap();(progress.snapshot(at,approval),progress.idle_expired(at,approval))};
+                    if snapshot["state"].as_str().unwrap_or("") != last_state || last_report.elapsed() >= Duration::from_secs(30) {
+                        last_state=snapshot["state"].as_str().unwrap_or("").to_owned();last_report=at;
+                        p.emit("health", snapshot);
+                    }
+                    if expired {
+                        let detail="模型连续 15 分钟没有返回进展，当前轮次已停止；已保留文件和执行记录，请检查模型连接后继续，不会自动重跑写入。";
+                        p.emit("error",json!({"message":detail,"code":"model_idle_timeout"}));
+                        p.finish(json!({"status":"error","error":{"message":detail,"code":"model_idle_timeout"}}));
+                        let _=p.cancel.send(true);
+                    }
+                }
+            }
         }
         if !*p.done.borrow() {
             p.finish(json!({"status":"cancelled"}));

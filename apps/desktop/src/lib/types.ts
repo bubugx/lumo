@@ -235,6 +235,7 @@ export interface Message {
   agentReadyAt?: number;
   agentFirstOutputAt?: number;
   agentLastOutputAt?: number;
+  agentHealth?: { state: string; detail: string; at: number; idleMs: number };
   /** Public text or tool progress; hidden scheduling output is tracked separately. */
   agentVisibleProgressAt?: number;
   segmentClosed?: boolean;

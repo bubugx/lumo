@@ -1,5 +1,6 @@
 //! Durable team DAG authority. Provider templates are private; public events
 //! contain display metadata only. A WebView never owns a member's continuation.
+mod context;
 pub mod governance;
 mod review;
 
@@ -77,6 +78,8 @@ pub struct Spec {
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     #[serde(default)]
+    pub checkpoint_revision: Option<u64>,
+    #[serde(default)]
     pub coordination_proposals: Option<usize>,
     #[serde(default)]
     pub coordination_snapshot: Option<String>,
@@ -92,6 +95,8 @@ pub struct Attempt {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
+    #[serde(default)]
+    pub checkpoint: bool,
     #[serde(default)]
     pub identity: String,
     pub task_id: String,
@@ -460,7 +465,10 @@ pub fn conflict(a: &Task, b: &Task) -> bool {
     }
     // Host-authored management turns consume reports and metadata. They do
     // not reserve the project filesystem; reviews still require stable files.
-    if [a, b].iter().any(|t| t.access == "read" && ["plan", "coordinate"].contains(&t.phase.as_str())) {
+    if [a, b]
+        .iter()
+        .any(|t| t.access == "read" && ["plan", "coordinate"].contains(&t.phase.as_str()))
+    {
         return false;
     }
     if a.access == "read" && b.access == "read" {
@@ -636,7 +644,9 @@ fn directive(
     ))
 }
 fn management_pacing(phase: &str) -> &'static str {
-    if !["plan", "coordinate"].contains(&phase) { return ""; }
+    if !["plan", "coordinate"].contains(&phase) {
+        return "";
+    }
     "\n调度时效：本轮目标是尽快提交可执行安排，不是提前完成成员的分析或交付。面向用户先用 1–3 句说明本次核对与分工，正文不重复完整任务清单、方案和验收说明；具体内容交给执行成员。控制块使用紧凑 JSON，不缩进、不重复说明。每个 instruction 通常 80–180 字，只写该成员特有的交付、输入和验收，公共背景引用原始需求与验收项；验收描述简洁且逐项完整，不删减用户诉求。明确分工和依赖后立即提交，不反复润色同一计划。已有成员回执或刚查过的能力不重复发现、加载或查询；需求创建/更新及详细工具核查由对应执行任务完成。确有独立价值且不依赖需求定稿的只读资料/能力核对可与需求撰写并行，实际消费需求基线的设计/实现仍须等待基线；不要为凑并发增加无用任务。耗时核对时在已有结论发生变化后报告简短真实进展，不输出思维链，也不将正文中的意向描述成已经派发的任务。"
 }
 pub fn instructions(value: &Workflow, task: &Task) -> String {
@@ -674,7 +684,11 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
         return format!("用户明确点名由你直接处理本次请求。请自己完整回答并完成相关验证；不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。只有用户明确要求多人协作时才建议另开协作任务。\n职责：{duty}\n本次要求：{}",task.instruction);
     }
     if value.governance.is_some() {
-        return format!("{}{}", governance::instructions(value, task, &roles, &tasks, &duty), management_pacing(&task.phase));
+        return format!(
+            "{}{}",
+            governance::instructions(value, task, &roles, &tasks, &duty),
+            management_pacing(&task.phase)
+        );
     }
     let coverage_prompt = if task.phase == "plan" {
         "规划必须逐项覆盖用户原始需求及最新补充，不得只安排其中一部分。返回 requirements:[{\"id\":\"req-1\",\"description\":\"可验证的完整诉求\",\"taskIds\":[\"task-id\"]}]，每项至少关联一个实际执行任务；代码任务应安排实现、测试和验收的依赖链。即使是问答也应安排一个只读回答任务。规划结束不代表完成，不能只给建议让用户自行实施。".to_owned()
@@ -689,7 +703,12 @@ fn tail(text: &str, max: usize) -> String {
     text.chars().skip(count.saturating_sub(max)).collect()
 }
 fn visible(text: &str) -> &str {
-    text.split("<lumo-team>").next().unwrap_or(text)
+    text.split("<lumo-team>")
+        .next()
+        .unwrap_or(text)
+        .split("<lumo-checkpoint>")
+        .next()
+        .unwrap_or(text)
 }
 
 fn member_identity(request: &RunRequest) -> String {
@@ -751,8 +770,17 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     // Document-only work gets a host-owned output folder. An unspecified
     // implementation/test scope remains exclusive; never guess code ownership.
     for task in &mut value.spec.team.tasks {
-        if task.status == "pending" && task.access == "write" && task.paths.is_empty()
-            && ["requirements", "architecture", "technical_review", "code_review", "documentation"].contains(&task.stage.as_str())
+        if task.status == "pending"
+            && task.access == "write"
+            && task.paths.is_empty()
+            && [
+                "requirements",
+                "architecture",
+                "technical_review",
+                "code_review",
+                "documentation",
+            ]
+            .contains(&task.stage.as_str())
         {
             let team_dir = crate::host_store::fingerprint(&json!(value.spec.team.id));
             let task_dir = crate::host_store::fingerprint(&json!(task.id));
@@ -762,9 +790,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         }
     }
     if value
-            .governance
-            .as_ref()
-            .is_some_and(|g| !g.proposals.is_empty())
+        .governance
+        .as_ref()
+        .is_some_and(|g| !g.proposals.is_empty())
         && !value
             .spec
             .team
@@ -843,52 +871,44 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     let mut request = member.request.clone();
     request.run_id = uuid::Uuid::new_v4().to_string();
     request.goal = None;
-    // Always include shared results; each role may retain its own native thread,
-    // but another role's thread is never reused.
-    request.resume_id = value
-        .outcomes
-        .iter()
-        .rev()
-        .find(|o| o.role_id == task.role_id && o.succeeded && o.identity == identity)
-        .and_then(|o| o.thread.clone())
-        .or_else(|| {
-            if value.outcomes.is_empty() {
-                request.resume_id.clone()
-            } else {
-                None
-            }
-        });
-    let shared = value
-        .outcomes
-        .iter()
-        .map(|o| {
-            format!(
-                "{} · {} · {}\n{}",
-                o.task_id,
-                o.role_id,
-                if o.succeeded {
-                    "已完成"
-                } else {
-                    "未完成"
-                },
-                visible(&o.text)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let notes = value
+    // Each task/checkpoint starts with a fresh native context. Reusing the
+    // role's whole thread and appending all previous outputs grew context twice.
+    // Durable artifacts, requirements and relevant handoffs remain authoritative.
+    request.resume_id = None;
+    let shared = context::shared(&value, &task);
+    let guidance_text = |m: &Value| {
+        m["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let previous = value
         .guidance
         .iter()
-        .flat_map(|m| m["blocks"].as_array().into_iter().flatten())
-        .filter_map(|b| b["text"].as_str())
+        .take(value.guidance.len().saturating_sub(1))
+        .map(guidance_text)
         .collect::<Vec<_>>()
         .join("\n\n");
+    // Keep the complete newest requirement, not a tail that loses its opening.
+    let notes = format!(
+        "{}\n\n最新补充（完整）：\n{}",
+        context::excerpt(&previous, 8000),
+        value.guidance.last().map(guidance_text).unwrap_or_default()
+    );
     request.prompt = format!(
-        "{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}",
+        "{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}\n\n宿主执行根目录（所有相对路径以此为准）：{}。交付时给出准确的绝对路径，跨角色交接不得假设其他目录是项目根目录。",
         request.prompt,
-        tail(&shared, 48000),
-        tail(&notes, 32000),
-        instructions(&value, &task)
+        shared,
+        notes,
+        format!(
+            "{}\n{}",
+            instructions(&value, &task),
+            CHECKPOINT_INSTRUCTIONS
+        ),
+        request.cwd
     );
     for m in &value.guidance {
         for a in m["attachments"].as_array().into_iter().flatten() {
@@ -911,8 +931,11 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     message["status"] = json!("thinking");
     crate::checkpoints::turns::rebind(&mut request, &message, None)?;
     let attempt = Attempt {
-        coordination_proposals: (task.phase == "coordinate").then(|| value.governance.as_ref().map_or(0, |g| g.proposals.len())),
-        coordination_snapshot: (task.phase == "coordinate").then(|| governance::work_snapshot(&value)),
+        checkpoint_revision: None,
+        coordination_proposals: (task.phase == "coordinate")
+            .then(|| value.governance.as_ref().map_or(0, |g| g.proposals.len())),
+        coordination_snapshot: (task.phase == "coordinate")
+            .then(|| governance::work_snapshot(&value)),
         identity,
         task_id: task.id.clone(),
         run_id: request.run_id.clone(),
@@ -944,6 +967,7 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
 }
 fn empty_attempt() -> Attempt {
     Attempt {
+        checkpoint_revision: None,
         coordination_proposals: None,
         coordination_snapshot: None,
         identity: String::new(),
@@ -983,6 +1007,40 @@ fn sync_execution(v: &mut Workflow) {
         }
     }
 }
+const CHECKPOINT_INSTRUCTIONS: &str = "长任务按可验证的阶段推进：避免反复通读历史和已确认文件。宿主请求阶段交接时，先完成或安全收束当前操作，列出已改文件/产物路径、实际验证、未完成事项和下一步，然后在末尾输出 <lumo-checkpoint>partial</lumo-checkpoint> 并结束本轮。阶段交接不是完成验收，不得将未完成任务声明完成；下一轮会读取交接并继续，已完成写入不要重复。只在宿主明确请求阶段交接时使用此标记。";
+
+/// Reserve a cooperative checkpoint durably before sending it. Old revisions,
+/// duplicate actor wakes and command retries cannot steer the same attempt twice.
+pub fn request_checkpoint(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    revision: u64,
+) -> Result<bool, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    let mut v = read(&tx, id)?;
+    if v.cleared || v.spec.team.status != "active" || v.spec.team.revision != revision {
+        return Ok(false);
+    }
+    let Some(a) = v.active.iter_mut().find(|a| a.run_id == run) else {
+        return Ok(false);
+    };
+    if a.checkpoint_revision.is_some_and(|r| r >= revision) {
+        return Ok(false);
+    }
+    a.checkpoint_revision = Some(revision);
+    tx.execute(
+        "UPDATE host_teams SET document=?2 WHERE id=?1",
+        params![id, serde_json::to_string(&v).map_err(database)?],
+    )
+    .map_err(database)?;
+    tx.commit().map_err(database)?;
+    Ok(true)
+}
+
 pub fn finish(
     store: &HostStore,
     id: &str,
@@ -1007,6 +1065,11 @@ pub fn finish(
         .ok_or("协作任务已丢失")?;
     let task_copy = task.clone();
     let success = result.status == "succeeded";
+    let checkpoint = success
+        && attempt.checkpoint_revision.is_some()
+        && result
+            .text
+            .contains("<lumo-checkpoint>partial</lumo-checkpoint>");
     task.status = if success {
         "completed"
     } else if result.status == "failed" {
@@ -1028,7 +1091,79 @@ pub fn finish(
             task_copy.title
         ));
     }
-    if success && attempt.revision == v.spec.team.revision && !v.cleared && v.spec.team.directed {
+    if checkpoint && active {
+        if attempt.revision != v.spec.team.revision {
+            // The new plan needs the handoff, not a false completion of old work.
+            v.spec
+                .team
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == attempt.task_id)
+                .unwrap()
+                .status = "superseded".into();
+            for t in &mut v.spec.team.tasks {
+                if t.status == "pending" && t.depends_on.contains(&attempt.task_id) {
+                    t.depends_on.retain(|id| id != &attempt.task_id);
+                    if !t.handoff_from.contains(&attempt.task_id) {
+                        t.handoff_from.push(attempt.task_id.clone());
+                    }
+                }
+            }
+            v.spec.team.detail = Some("成员已保存阶段交接，正在按最新补充重新规划".into());
+        } else {
+            let count = v
+                .outcomes
+                .iter()
+                .filter(|o| o.task_id == attempt.task_id && o.checkpoint)
+                .count();
+            let t = v
+                .spec
+                .team
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == attempt.task_id)
+                .unwrap();
+            t.status = "pending".into();
+            t.message_id = None;
+            v.spec.team.detail = Some("已保存阶段交接，使用精简上下文接续未完成任务".into());
+            if count >= 2 {
+                let repeated = v
+                    .outcomes
+                    .iter()
+                    .rev()
+                    .filter(|o| o.task_id == attempt.task_id && o.checkpoint)
+                    .take(2)
+                    .all(|o| visible(&o.text).trim() == visible(&result.text).trim());
+                if repeated {
+                    v.spec.team.status = "waiting".into();
+                    v.spec.team.detail=Some("连续 3 次阶段交接没有新增进展，请检查阻塞原因后继续；产物和未完成事项均已保留".into());
+                } else if !v.spec.team.directed {
+                    // Productive but oversized work belongs back with the
+                    // manager for smaller assignments, not an arbitrary stop.
+                    for t in &mut v.spec.team.tasks {
+                        if t.status == "pending" {
+                            t.status = "superseded".into();
+                        }
+                    }
+                    v.spec.team.revision += 1;
+                    v.last_review = None;
+                    if let Some(g) = &mut v.governance {
+                        g.coordinated_through = None;
+                        g.proposals.clear();
+                    }
+                    coordinator(&mut v,"plan",format!("长任务 {} 已完成多段交接但仍有剩余工作。保留已有产物与验证，按交接把未完成部分拆成更小的可验收任务，禁止重做已完成写入，完整覆盖原始需求和最新补充。",task_copy.title));
+                    v.spec.team.tasks.last_mut().unwrap().depends_on =
+                        v.active.iter().map(|a| a.task_id.clone()).collect();
+                    v.spec.team.detail =
+                        Some("长任务已有阶段进展，负责人正在细化剩余工作并继续分配".into());
+                }
+            }
+        }
+    } else if success
+        && attempt.revision == v.spec.team.revision
+        && !v.cleared
+        && v.spec.team.directed
+    {
         // A named reply never authorizes another role or a coordinator review.
         // Ignore unsolicited control blocks emitted from an older native thread.
         if active
@@ -1048,7 +1183,14 @@ pub fn finish(
         && v.governance.is_some()
     {
         let late_proposals = attempt.coordination_proposals.map(|count| {
-            v.governance.as_ref().unwrap().proposals.iter().skip(count).cloned().collect::<Vec<_>>()
+            v.governance
+                .as_ref()
+                .unwrap()
+                .proposals
+                .iter()
+                .skip(count)
+                .cloned()
+                .collect::<Vec<_>>()
         });
         if let Err(error) = governance::finish(&mut v, &task_copy, &result.text, active) {
             if task_copy.phase == "work" {
@@ -1067,7 +1209,9 @@ pub fn finish(
             }
         } else if task_copy.phase == "coordinate" {
             let g = v.governance.as_mut().unwrap();
-            if let Some(late) = late_proposals { g.proposals.extend(late); }
+            if let Some(late) = late_proposals {
+                g.proposals.extend(late);
+            }
             // Work completed during this management turn was not part of its
             // input. Keep that handoff pending for the next coordination turn.
             if g.coordinated_through.is_some() && attempt.coordination_snapshot.is_some() {
@@ -1160,12 +1304,13 @@ pub fn finish(
         }
     }
     v.outcomes.push(Outcome {
+        checkpoint,
         identity: attempt.identity,
         task_id: attempt.task_id,
         role_id: task_copy.role_id,
         text: tail(&result.text, 64000),
         thread: result.thread,
-        succeeded: success,
+        succeeded: success && !checkpoint,
     });
     sync_execution(&mut v);
     let data = json!({"runId":run,"messageId":attempt.message_id,"status":if success{"completed"}else if result.status=="failed"{"error"}else{"cancelled"}});
@@ -1271,7 +1416,43 @@ pub fn control(
             v.spec.team.detail = None;
             v.stalled = 0;
             v.rework_rounds = 0;
+            // A supplement was already waiting when the user paused the old
+            // writer. Resume the new plan using partial evidence; do not rerun
+            // that obsolete writer just to satisfy a now-stale dependency.
+            let superseded: HashSet<String> = v
+                .spec
+                .team
+                .tasks
+                .iter()
+                .filter(|t| {
+                    t.status == "pending" && (t.phase == "plan" || t.id.starts_with("addressed-"))
+                })
+                .flat_map(|t| t.depends_on.iter())
+                .filter(|id| {
+                    v.spec.team.tasks.iter().any(|t| {
+                        t.id == **id && ["error", "cancelled"].contains(&t.status.as_str())
+                    })
+                })
+                .cloned()
+                .collect();
             for task in &mut v.spec.team.tasks {
+                if superseded.contains(&task.id) {
+                    task.status = "superseded".into();
+                }
+                if task.status == "pending" {
+                    let released: Vec<_> = task
+                        .depends_on
+                        .iter()
+                        .filter(|id| superseded.contains(*id))
+                        .cloned()
+                        .collect();
+                    task.depends_on.retain(|id| !superseded.contains(id));
+                    for id in released {
+                        if !task.handoff_from.contains(&id) {
+                            task.handoff_from.push(id);
+                        }
+                    }
+                }
                 if ["running", "error", "cancelled"].contains(&task.status.as_str()) {
                     task.status = "pending".into();
                     task.message_id = None;
@@ -1317,10 +1498,20 @@ pub fn control(
             // Guidance may arrive after member templates were prepared. Preserve
             // the visible message and carry node references into the new task.
             // Actual reference scopes and permissions are resolved by Design tools.
-            let references = m["mentionIds"].as_array().into_iter().flatten()
+            let references = m["mentionIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter_map(|id| id.as_str()?.strip_prefix("design:"))
-                .filter(|id| !id.is_empty() && id.len() <= 200 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .take(64).collect::<Vec<_>>();
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 200
+                        && id
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                .take(64)
+                .collect::<Vec<_>>();
             if !references.is_empty() {
                 instruction.push_str(&format!("\n\n用户引用的 Design 节点引用 ID：{}。先 tools_search 查询 design，按引用 ID 解析对应项目、节点和权限，再 tools_load 加载 design_document 和 design_edit。按用户要求直接编辑 Design 插件画布，读取最新 revision 后操作，遵守引用权限，每次操作使用唯一 commandId，完成后重新读取验证。不要生成网页或 HTML 来替代设计稿。", json!(references)));
             }
@@ -1363,7 +1554,8 @@ pub fn control(
                     });
                 }
             }
-            v.spec.team.detail = Some("已收到补充，当前工作结束后将按最新要求重新安排".into());
+            v.spec.team.detail =
+                Some("已收到补充，正在请求成员保存当前阶段并交接，随后按最新要求重新规划".into());
             if v.spec.team.status == "waiting" && v.active.is_empty() {
                 v.spec.team.status = "active".into();
             }
@@ -1470,11 +1662,11 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
-    fn spec() -> Spec {
+    pub(super) fn spec() -> Spec {
         let members=(0..4).map(|i|json!({"id":format!("role{i}"),"name":format!("成员{i}"),"identity":"fixture","request":{"runId":format!("template{i}"),"sessionId":"session","agent":{"id":"codex","name":"Codex","protocol":"codex","command":"codex","args":[]},"cwd":"/tmp","prompt":"原始用户需求","instructions":"PRIVATE_RULES","mcpServers":[{"name":"test","env":{"TOKEN":"PRIVATE_TOKEN"}}]},"message":{"id":format!("template{i}"),"runId":format!("template{i}"),"role":"assistant","roleId":format!("role{i}"),"nativeKey":format!("codex/default/role{i}"),"blocks":[]}})).collect::<Vec<_>>();
         serde_json::from_value(json!({"sessionId":"session","team":{"id":"team","userMessageId":"user","coordinatorId":"role0","status":"active","tasks":[]},"members":members})).unwrap()
     }
-    fn task(id: &str, role: &str, access: &str, paths: &[&str], deps: &[&str]) -> Task {
+    pub(super) fn task(id: &str, role: &str, access: &str, paths: &[&str], deps: &[&str]) -> Task {
         Task {
             stage: String::new(),
             id: id.into(),
@@ -1516,6 +1708,159 @@ mod tests {
             );
         }
         finish(&f.store, "team", &l.attempt.run_id, result).unwrap();
+    }
+    #[test]
+    fn checkpoint_keeps_incomplete_work_pending_and_resumes_from_bounded_handoff() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![
+            task("long", "role1", "write", &["docs"], &[]),
+            task("verify", "role2", "read", &[], &["long"]),
+        ];
+        submit(&f.store, s).unwrap();
+        let first = launch(&f);
+        assert!(request_checkpoint(&f.store, "team", &first.attempt.run_id, 0).unwrap());
+        assert!(!request_checkpoint(&f.store, "team", &first.attempt.run_id, 0).unwrap());
+        assert!(!request_checkpoint(&f.store, "team", &first.attempt.run_id, 1).unwrap());
+        finish_launch(
+            &f,
+            &first,
+            TurnResult {
+                status: "succeeded".into(),
+                text:
+                    "已写 docs/design.md；下一步验证样式 <lumo-checkpoint>partial</lumo-checkpoint>"
+                        .into(),
+                thread: Some("oversized-thread".into()),
+                goal: None,
+            },
+        );
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.tasks[0].status, "pending");
+        assert!(!v.outcomes[0].succeeded);
+        assert_eq!(v.spec.team.tasks[1].status, "pending");
+        let next = launch(&f);
+        assert_eq!(next.attempt.task_id, "long");
+        assert!(next.request.resume_id.is_none());
+        assert!(next.request.prompt.contains("docs/design.md"));
+        assert!(!next.request.prompt.contains("oversized-thread"));
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &next, result("complete", vec![]));
+        assert_eq!(launch(&f).attempt.task_id, "verify");
+    }
+    #[test]
+    fn guidance_checkpoint_releases_old_dependencies_without_marking_old_work_delivered() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("old", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let first = launch(&f);
+        control(&f.store,"new-guide","team","session","guide",Some(json!({"id":"new-user","role":"user","blocks":[{"type":"text","text":"需要兼容 Windows"}]}))).unwrap();
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        assert!(request_checkpoint(&f.store, "team", &first.attempt.run_id, 1).unwrap());
+        finish_launch(&f,&first,TurnResult{status:"succeeded".into(),text:"已保存 docs/partial.md；跨平台实现未完成 <lumo-checkpoint>partial</lumo-checkpoint>".into(),thread:None,goal:None});
+        let next = launch(&f);
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.tasks[0].status, "superseded");
+        assert!(!v.outcomes[0].succeeded);
+        assert!(next.request.prompt.contains("兼容 Windows"));
+        assert!(next.request.prompt.contains("docs/partial.md"));
+        assert_eq!(
+            v.spec
+                .team
+                .tasks
+                .iter()
+                .find(|t| t.id == next.attempt.task_id)
+                .unwrap()
+                .phase,
+            "plan"
+        );
+    }
+    #[test]
+    fn repeated_partial_handoffs_are_bounded_and_never_claim_delivery() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("long", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        for _ in 0..3 {
+            let l = launch(&f);
+            request_checkpoint(&f.store, "team", &l.attempt.run_id, 0).unwrap();
+            finish_launch(
+                &f,
+                &l,
+                TurnResult {
+                    status: "succeeded".into(),
+                    text: "仍有未完成事项 <lumo-checkpoint>partial</lumo-checkpoint>".into(),
+                    thread: None,
+                    goal: None,
+                },
+            );
+        }
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "waiting");
+        assert_eq!(v.spec.team.tasks[0].status, "pending");
+        assert!(v.outcomes.iter().all(|o| !o.succeeded));
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+    }
+    #[test]
+    fn productive_long_work_is_replanned_instead_of_stopping_at_a_checkpoint_limit() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("long", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        for i in 0..3 {
+            let l = launch(&f);
+            request_checkpoint(&f.store, "team", &l.attempt.run_id, 0).unwrap();
+            finish_launch(&f,&l,TurnResult{status:"succeeded".into(),text:format!("阶段 {i} 新产物 docs/{i}.md；下一阶段尚未完成 <lumo-checkpoint>partial</lumo-checkpoint>"),thread:None,goal:None});
+        }
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "active");
+        assert_eq!(v.spec.team.tasks[0].status, "superseded");
+        let next = launch(&f);
+        assert!(next.request.prompt.contains("拆成更小"));
+        assert!(next.request.prompt.contains("docs/2.md"));
+        assert!(v.outcomes.iter().all(|o| !o.succeeded));
+    }
+    #[test]
+    fn a_reserved_handoff_survives_reopen_but_does_not_replay_after_host_crash() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("long", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let l = launch(&f);
+        request_checkpoint(&f.store, "team", &l.attempt.run_id, 0).unwrap();
+        let reopened = HostStore::open(&f.root).unwrap();
+        assert!(!request_checkpoint(&reopened, "team", &l.attempt.run_id, 0).unwrap());
+        recover(&reopened).unwrap();
+        assert!(get(&reopened, "team").unwrap().active.is_empty());
+        assert_eq!(get(&reopened, "team").unwrap().spec.team.status, "paused");
+        assert!(dispatch(&reopened, "team").unwrap().is_none());
+    }
+    #[test]
+    fn resume_after_guidance_and_manual_pause_does_not_replay_the_obsolete_writer() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.tasks = vec![task("old", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        let l = launch(&f);
+        control(&f.store,"supplement","team","session","guide",Some(json!({"id":"new","role":"user","blocks":[{"type":"text","text":"新的 Windows 要求"}]}))).unwrap();
+        control(&f.store, "stop", "team", "session", "pause", None).unwrap();
+        finish_launch(
+            &f,
+            &l,
+            TurnResult {
+                status: "cancelled".into(),
+                text: "已保存 docs/partial.md".into(),
+                thread: None,
+                goal: None,
+            },
+        );
+        control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+        let next = launch(&f);
+        assert_ne!(next.attempt.task_id, "old");
+        assert!(next.request.prompt.contains("新的 Windows 要求"));
+        assert!(next.request.prompt.contains("docs/partial.md"));
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.tasks[0].status, "superseded");
     }
     #[test]
     fn sealed_session_rejects_delayed_team_admission() {
@@ -1896,6 +2241,37 @@ mod tests {
         assert_eq!(v.last_review.unwrap().checks.len(), 2);
     }
     #[test]
+    fn named_long_task_keeps_its_assignee_after_multiple_productive_handoffs() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.team.directed = true;
+        s.team.tasks = vec![task("answer", "role1", "write", &[], &[])];
+        submit(&f.store, s).unwrap();
+        for i in 0..4 {
+            let l = launch(&f);
+            assert_eq!(l.attempt.task_id, "answer");
+            request_checkpoint(&f.store, "team", &l.attempt.run_id, 0).unwrap();
+            finish_launch(&f, &l, TurnResult {
+                status: "succeeded".into(),
+                text: format!("阶段 {i} 已保存 docs/{i}.md，剩余内容继续由本人完成 <lumo-checkpoint>partial</lumo-checkpoint>"),
+                thread: None,
+                goal: None,
+            });
+            let v = get(&f.store, "team").unwrap();
+            assert_eq!(v.spec.team.status, "active");
+            assert_eq!(v.spec.team.tasks.len(), 1);
+            assert_eq!(v.spec.team.tasks[0].status, "pending");
+            assert_eq!(v.spec.team.tasks[0].role_id, "role1");
+        }
+        let final_turn = launch(&f);
+        assert_eq!(final_turn.attempt.task_id, "answer");
+        finish_launch(&f, &final_turn, result("continue", vec![task("uninvited", "role2", "read", &[], &[])]));
+        let v = get(&f.store, "team").unwrap();
+        assert_eq!(v.spec.team.status, "complete");
+        assert_eq!(v.spec.team.tasks.len(), 1);
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+    }
+    #[test]
     fn named_reply_cannot_delegate_other_roles_even_with_unsolicited_control_block() {
         let f = Fixture::new();
         let mut s = spec();
@@ -1996,13 +2372,24 @@ mod tests {
         let f = Fixture::new();
         submit(&f.store, spec()).unwrap();
         let user = json!({"id":"design-guide","role":"user","blocks":[{"type":"text","text":"请调整这个节点"}],"mentionIds":["design:ref-node"]});
-        let (view, _) = control(&f.store, "design-guide-command", "team", "session", "guide", Some(user.clone())).unwrap();
+        let (view, _) = control(
+            &f.store,
+            "design-guide-command",
+            "team",
+            "session",
+            "guide",
+            Some(user.clone()),
+        )
+        .unwrap();
         assert_eq!(view.guidance.last(), Some(&user));
         let next = launch(&f);
         assert!(next.request.prompt.contains("ref-node"));
         assert!(next.request.prompt.contains("design_document"));
         assert!(next.request.prompt.contains("请调整这个节点"));
-        assert!(!view.guidance.last().unwrap()["blocks"][0]["text"].as_str().unwrap().contains("tools_search"));
+        assert!(!view.guidance.last().unwrap()["blocks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("tools_search"));
     }
     #[test]
     fn guidance_supersedes_pending_and_discards_old_directives_without_losing_results() {

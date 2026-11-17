@@ -197,6 +197,7 @@ export function teamActivities(
     // Cancellation is asynchronous. Keep the actual process status visible
     // while a paused team's members are still draining.
     if (run.status !== "active") return activity("paused", "正在停止");
+    const health = message?.agentHealth;
     const blocks = message?.blocks || [];
     const tool = [...blocks]
       .reverse()
@@ -215,9 +216,12 @@ export function teamActivities(
           ].includes(b.status || ""),
       );
     if (tool) {
+      if (health?.state === "tool_wait") return activity("working", "等待工具返回", health.detail);
       const { label, detail } = activityLabel(tool);
       return activity("working", label, detail || tool.title || task.title);
     }
+    if (health && ["retrying", "model_wait", "compacting", "checkpoint"].includes(health.state))
+      return activity("thinking", ({retrying:"模型连接重试中",model_wait:"等待模型响应",compacting:"正在整理上下文",checkpoint:"正在阶段交接"} as Record<string,string>)[health.state], health.detail);
     if (task.phase === "plan" && run.detail?.includes("自动修正团队流程"))
       return activity("thinking", "正在修正规划", run.detail);
     const control = teamControlProgress(blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));

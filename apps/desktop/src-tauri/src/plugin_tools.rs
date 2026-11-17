@@ -299,7 +299,7 @@ pub(crate) fn validate_input(schema: &Value, input: &Value, depth: usize) -> Res
         }
         for (key, value) in object {
             if let Some(property) = schema["properties"].get(key) {
-                validate_input(property, value, depth + 1)?;
+                validate_input(property, value, depth + 1).map_err(|e|format!("字段 {key}：{e}"))?;
             } else if schema["additionalProperties"] == false {
                 return Err(format!("工具输入包含未知字段 {key}"));
             }
@@ -313,11 +313,11 @@ pub(crate) fn validate_input(schema: &Value, input: &Value, depth: usize) -> Res
                 .as_u64()
                 .is_some_and(|m| (items.len() as u64) < m)
         {
-            return Err("工具输入数组长度无效".into());
+            return Err(format!("工具输入数组长度无效：当前 {} 项，允许 {} 至 {} 项；请拆成多次调用",items.len(),schema["minItems"].as_u64().map(|n|n.to_string()).unwrap_or_else(||"0".into()),schema["maxItems"].as_u64().map(|n|n.to_string()).unwrap_or_else(||"不限".into())));
         }
-        for item in items {
+        for (index,item) in items.iter().enumerate() {
             if schema["items"].is_object() {
-                validate_input(&schema["items"], item, depth + 1)?;
+                validate_input(&schema["items"], item, depth + 1).map_err(|e|format!("数组第 {} 项：{e}",index+1))?;
             }
         }
     }
@@ -335,7 +335,7 @@ pub(crate) fn validate_input(schema: &Value, input: &Value, depth: usize) -> Res
         schema["minimum"].as_f64().is_some_and(|m| v < m)
             || schema["maximum"].as_f64().is_some_and(|m| v > m)
     }) {
-        return Err("工具输入数值超出范围".into());
+        return Err(format!("工具输入数值超出范围：允许 {} 至 {}",schema["minimum"].as_f64().map(|n|n.to_string()).unwrap_or_else(||"无下限".into()),schema["maximum"].as_f64().map(|n|n.to_string()).unwrap_or_else(||"无上限".into())));
     }
     Ok(())
 }
@@ -393,10 +393,12 @@ async fn invoke(
         );
     }
     let reference = args["reference"].as_str().ok_or("缺少设计引用")?;
-    let grant = grants(data, session)
-        .into_iter()
-        .find(|r| r["id"] == reference)
-        .ok_or("此会话未授权该引用")?;
+    let allowed = grants(data, session);
+    let grant = allowed.iter().copied().find(|r| r["id"] == reference).ok_or_else(|| {
+        let references=allowed.iter().filter(|r|plugin(data,r["pluginId"].as_str().unwrap_or("")).is_some())
+            .take(8).filter_map(|r|r["id"].as_str()).collect::<Vec<_>>();
+        format!("此会话未授权该引用。请勿截短或拼接 reference；当前会话已授权的完整引用 ID：{}。请先 tools_search / tools_load 重新读取引用及工具说明，再按准确 ID 调用；不会自动替换或扩大授权。",json!(references))
+    })?;
     let pid = grant["pluginId"].as_str().ok_or("插件标识无效")?;
     let p = plugin(data, pid).ok_or("插件已停用或工具权限已撤销")?;
     let tool = p["manifest"]["contributes"]["agentTools"]
@@ -686,6 +688,23 @@ mod tests {
         assert!(validate(&m).is_err());
         m["contributes"]["agentTools"][0]["method"] = json!("figma.nodes");
         assert!(validate(&m).is_err());
+    }
+    #[test]
+    fn invalid_tool_arguments_report_the_exact_field_and_bounds() {
+        let schema=json!({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":12},"operations":{"type":"array","maxItems":2,"items":{"type":"object"}}}});
+        let error=validate_input(&schema,&json!({"limit":20}),0).unwrap_err();
+        assert!(error.contains("limit"));assert!(error.contains("1 至 12"));
+        let error=validate_input(&schema,&json!({"operations":[{},{},{}]}),0).unwrap_err();
+        assert!(error.contains("operations"));assert!(error.contains("当前 3 项"));assert!(error.contains("0 至 2"));
+    }
+    #[tokio::test]
+    async fn mistyped_reference_suggests_only_current_session_grants_and_never_auto_authorizes() {
+        let mut data=fixture();
+        data["sessions"].as_array_mut().unwrap().push(json!({"id":"other","pluginContexts":[{"id":"PRIVATE_OTHER_REFERENCE","pluginId":"sample.design"}]}));
+        let error=invoke(Path::new("/unused"),&data,"a","sample_design_notes",&json!({"reference":"re"})).await.unwrap_err();
+        assert!(error.contains("完整引用 ID：[\"ref\"]"));assert!(!error.contains("PRIVATE_OTHER_REFERENCE"));
+        let error=invoke(Path::new("/unused"),&data,"unknown","sample_design_notes",&json!({"reference":"ref"})).await.unwrap_err();
+        assert!(error.contains("完整引用 ID：[]"));
     }
     #[tokio::test]
     async fn local_design_read_write_grants_and_receipts() {

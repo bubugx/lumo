@@ -1898,7 +1898,6 @@ async fn unsupported_live_controls_are_rejected_without_completing_the_active_tu
     let _ = process.cancel.send(true);
 }
 
-
 #[tokio::test]
 async fn codex_resume_requests_metadata_and_preserves_the_native_thread() {
     let (p, rx) = peer("codex", "resume-metadata", Some("retained-thread")).await;
@@ -1916,12 +1915,19 @@ async fn codex_resume_allows_slow_initialization_and_explains_the_wait() {
         while let Some(event) = rx.recv().await {
             let done = event.kind == "done";
             events.push(event);
-            if done { break; }
+            if done {
+                break;
+            }
         }
         events
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(events.last().unwrap().data["status"], "completed");
-    assert!(events.iter().any(|e| e.kind == "notice" && e.data["message"].as_str().is_some_and(|m| m.contains("任务尚未发送"))));
+    assert!(events.iter().any(|e| e.kind == "notice"
+        && e.data["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("任务尚未发送"))));
     assert_eq!(*p.thread.lock().await, "retained-thread");
 }
 
@@ -1932,13 +1938,76 @@ async fn codex_resume_can_be_cancelled_without_sending_a_turn() {
     timeout(Duration::from_secs(5), async {
         loop {
             // initialize + config/read + account/read precede the resume RPC.
-            if p.next.load(Ordering::Relaxed) >= 5 && !p.pending.lock().await.is_empty() { break; }
+            if p.next.load(Ordering::Relaxed) >= 5 && !p.pending.lock().await.is_empty() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     p.cancel.send_replace(true);
-    timeout(Duration::from_secs(2), driver.wait_for(|done| *done)).await.unwrap().unwrap();
+    timeout(Duration::from_secs(2), driver.wait_for(|done| *done))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(p.pending.lock().await.is_empty());
     assert!(p.turn.lock().await.is_empty());
     assert!(!p.connection.alive());
+}
+
+#[tokio::test]
+async fn silent_model_watchdog_closes_the_turn_without_replaying_tools() {
+    let root = std::env::temp_dir().join(format!("lumo-idle-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/connection-peer.mjs");
+    let request:RunRequest=serde_json::from_value(json!({"runId":"idle-test","sessionId":"idle-test","cwd":root,"prompt":"HOLD","agent":{"id":"idle-test","name":"idle-test","protocol":"codex","command":"node","args":[fixture]}})).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = launch_context(
+        request,
+        None,
+        std::env::var("PATH").unwrap(),
+        Arc::new(move |e| {
+            let _ = tx.send(e);
+        }),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    execute(p.clone()).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while let Some(e) = rx.recv().await {
+            if e.kind == "text" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    p.emit(
+        "tool",
+        json!({"id":"long-build","command":"isolated-build","status":"inProgress"}),
+    );
+    p.progress.lock().unwrap().elapse_for_test(901);
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    assert!(!*p.done.borrow(), "watchdog killed an active tool");
+    p.emit("tool", json!({"id":"long-build","status":"completed"}));
+    assert!(
+        !*p.done.borrow(),
+        "tool completion must reset the silent-model clock"
+    );
+    p.progress.lock().unwrap().elapse_for_test(901);
+    let events = collect(&p, rx, false).await;
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "error" && e.data["code"] == "model_idle_timeout"));
+    assert_eq!(events.iter().filter(|e| e.kind == "done").count(), 1);
+    assert_eq!(events.last().unwrap().data["status"], "error");
+    assert!(!p.successful.load(Ordering::Acquire));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!p.connection.alive());
+    let _ = std::fs::remove_dir_all(root);
 }

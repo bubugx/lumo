@@ -64,6 +64,17 @@ for await(const line of createInterface({input:process.stdin})){
   timer=setTimeout(()=>{notify('item/agentMessage/delta',{itemId:(caseName==='normal'&&task==='plan'?'final-':'answer-')+turn,turnId:active,delta:'TEAM_RESULT_'+caseName+'_'+task+'\n'+text});log({kind:'done',caseName,task,status});notify('turn/completed',{turn:{id:active,status}});},delay);
   break;
  }
+ case 'turn/steer':{
+  log({kind:'steer',caseName,task});reply({turnId:active});
+  if(task==='HOLD'){
+   clearTimeout(timer);
+   writeFileSync(join(process.env.LUMO_QA_TEAM_PROJECT,'partial-handoff.md'),'Saved partial output; verification still pending.');
+   notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'已保存 partial-handoff.md；仍未完成验收 <lumo-checkpoint>partial</lumo-checkpoint>'});
+   log({kind:'done',caseName,task,status:'completed',checkpoint:true});
+   notify('turn/completed',{turn:{id:active,status:'completed'}});
+  }
+  break;
+ }
  case 'turn/interrupt':clearTimeout(timer);log({kind:'interrupt',caseName,task});reply({});if(active)notify('turn/completed',{turn:{id:active,status:'cancelled'}});break;
  default:if(value.id!=null)reply({});
  }

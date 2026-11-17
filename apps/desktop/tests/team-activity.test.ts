@@ -211,3 +211,18 @@ it("wait actions link actual dependencies, occupied member approvals and missing
   s.teamRun!.status = "paused";
   expect(taskWaitTargets(b, s)[0].label).toContain("继续按钮");
 });
+
+it('distinguishes provider retries, model waits and safe handoffs from working tools', () => {
+  const m = message({agentHealth:{state:'retrying',detail:'模型连接中断，正在重试',at:1000,idleMs:120000}});
+  const s = session([task('a','a','running')],[m]);
+  expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')).toMatchObject({state:'thinking',label:'模型连接重试中'});
+  m.agentHealth!.state='checkpoint';
+  expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')?.label).toBe('正在阶段交接');
+  m.approval={id:'permission',title:'确认写入',input:{},question:false};
+  expect(teamActivities(s,roles,12000).find(a=>a.roleId==='a')?.state).toBe('approval');
+});
+
+it('shows a long tool wait without mislabeling it as a model wait',()=>{
+ const m=message({agentHealth:{state:'tool_wait',detail:'工具尚未返回新进展，执行仍保留',at:1000,idleMs:180000},blocks:[{id:'build',type:'tool',text:'{}',title:'build',status:'inProgress'}]});
+ expect(teamActivities(session([task('a','a','running')],[m]),roles).find(a=>a.roleId==='a')).toMatchObject({state:'working',label:'等待工具返回',detail:m.agentHealth!.detail});
+});

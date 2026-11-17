@@ -27,7 +27,7 @@
 
 - 0.1.37 macOS ARM、macOS Intel、Windows x64 构建完成，三平台源码摘要一致（`42547fafc23fcbadb09766a1a563c1522afdd249d752ccbbd8975d0dcc4f7c00`）。
 - 三平台更新包字节、摘要、签名、版本签名及篡改拒绝检查通过；两个 macOS 应用 `codesign --verify --deep --strict` 通过。
-- 完整产物清单：`work/file-access-20261116/release/release-result.json`。本次尚未上传服务器或发布 0.1.37 更新。
+- 完整产物清单：`work/file-access-20261116/release/release-result.json`。已上传三平台安装包并发布 0.1.37 更新。
 - 官网、管理台和移动 Web 构建通过，服务器候选部署文件已生成（`work/file-access-20261116/release/server-candidate.tar.gz`）。
-- 旧 SSH master 保留进程但远程命令超时，直接登录被服务器拒绝；已请求用户重新认证，等待恢复后发布。
+- 服务器版本 `20261116T141406170Z` 已激活；官网、管理台、移动 Web、API 和更新源已发布，公网验收 68 项全部通过（2026-11-16T14:19:07.739Z）。
 - 本地仍有团队与 Agent 任务执行，覆盖安装不得中断这些任务。

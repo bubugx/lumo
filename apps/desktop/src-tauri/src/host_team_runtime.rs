@@ -66,10 +66,12 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
     let mut samples: HashMap<String, (Instant, Option<String>)> = HashMap::new();
     let mut launches = tokio::task::JoinSet::new();
+    let mut handoffs = tokio::task::JoinSet::new();
     loop {
         while let Some(result) = launches.try_join_next() {
             result.map_err(database)??;
         }
+        while handoffs.try_join_next().is_some() {}
         let wake = runtime.changed.notified();
         tokio::pin!(wake);
         wake.as_mut().enable();
@@ -80,6 +82,43 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         let mut reconciled = false;
         for a in &value.active {
+            // Steering is cooperative and never races a known running tool or
+            // approval. Its RPC runs independently from this team's actor.
+            let process = app
+                .state::<crate::Hub>()
+                .runs
+                .lock()
+                .await
+                .get(&a.run_id)
+                .cloned();
+            if let Some(process) = process {
+                let revision = value.spec.team.revision;
+                let guidance = a.revision < revision;
+                if (guidance || process.checkpoint_due())
+                    && a.checkpoint_revision.is_none_or(|r| r < revision)
+                    && process.checkpoint_ready().await
+                    && process.checkpoint_safe()
+                {
+                    let db = store.clone();
+                    let key = id.to_owned();
+                    let run = a.run_id.clone();
+                    let claimed = tauri::async_runtime::spawn_blocking(move || {
+                        host_team::request_checkpoint(&db, &key, &run, revision)
+                    })
+                    .await
+                    .map_err(database)??;
+                    if claimed {
+                        handoffs.spawn(async move {
+                            let reason=if guidance {"用户已补充或调整要求；请立即安全收束当前阶段，不要继续旧计划"} else {"本轮执行时间或上下文已达阶段交接阈值，请收束当前可验证阶段"};
+                            process.emit("health",json!({"state":"checkpoint","detail":format!("{reason}，正在准备交接") }));
+                            let text=format!("宿主阶段交接请求：{reason}。保留已有文件和产物，报告路径、已完成验证、未完成事项与下一步，末尾输出 <lumo-checkpoint>partial</lumo-checkpoint> 并结束本轮；不要输出整体完成或自行重跑已完成操作。若任务已经全部完成，可正常交付实际结果。" );
+                            if let Err(error)=crate::engine::steer(process.clone(),text,vec![]).await {
+                                process.emit("notice",json!({"message":format!("阶段交接请求未确认：{error}；当前执行仍被保留，可暂停后检查交接"),"code":"checkpoint_unconfirmed"}));
+                            }
+                        });
+                    }
+                }
+            }
             let db = store.clone();
             let run = a.run_id.clone();
             let inactive = value.cleared || value.spec.team.status != "active";

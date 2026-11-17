@@ -1,3 +1,4 @@
+import { teamObjectiveContext } from "./team-context";
 import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
 import {designReferenceInstructions} from "./design-reference";
 import { teamTargets } from "./team-targets";
@@ -295,7 +296,7 @@ export function createHubRuntime(get: () => Hub) {
           id: role.id,
           name: role.name,
           identity: role.identity,
-          request: { ...prepared.request, goal: null },
+          request: { ...prepared.request, prompt: teamObjectiveContext(prepared.session), resumeId: null, goal: null },
           message: prepared.message,
         };
   }
@@ -1373,6 +1374,8 @@ export function createHubRuntime(get: () => Hub) {
           ? { ...m, approval: undefined, status: "thinking" }
           : m,
       );
+    } else if (kind === "health") {
+      patchMessages(runId, (m) => ({ ...m, agentHealth: { state: String(data.state || "active"), detail: String(data.detail || ""), at: event.at ?? Date.now(), idleMs: Number(data.idleMs || 0) } }));
     } else if (kind === "status") {
       patchMessages(runId, (m) => ({ ...m, status: "thinking" }));
       patchSession(session.id, (t) => ({ ...t, status: "thinking" }));

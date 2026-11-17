@@ -369,6 +369,11 @@ pub fn import(
     apply(preview, ids, library)
 }
 fn apply(preview: Preview, ids: &[String], library: &Path) -> Result<ImportResult, String> {
+    // Skill imports return canonical paths (e.g. macOS /private/var). Store
+    // provenance relative to the same real root even when opened via an alias.
+    fs::create_dir_all(library).map_err(|e| e.to_string())?;
+    let canonical = fs::canonicalize(library).map_err(|e| e.to_string())?;
+    let library = canonical.as_path();
     let mut registry = registry(library);
     let mut result = ImportResult {
         imported: vec![],

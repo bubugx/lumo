@@ -82,6 +82,8 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  await state().send('补充后按新要求执行');await until(()=>chat('guide').teamRun?.status==='complete','补充要求持久接续');
  check(!chat('guide').messages.some(m=>text(m).includes('TEAM_BEGIN_guide_OBSOLETE')),'旧安排被继续执行');
  check(chat('guide').messages.some(m=>text(m).includes('TEAM_RESULT_guide_GUIDED')),'没有执行补充后的任务');
+ check(chat('guide').teamRun.tasks.find(t=>t.id==='hold')?.status==='superseded','阶段交接被错误标为完成交付');
+ check(chat('guide').messages.some(m=>m.blocks.some(b=>b.type==='text'&&b.text.includes('partial-handoff.md'))),'阶段交接产物没有保留');
  create('preparing');const preparing=state().send('CASE:preparing');await until(()=>window.__teamStartPending,'可控启动交接窗口');const supplement=state().send('补充后按新要求执行');await Promise.all([preparing,supplement]);
  await until(()=>chat('preparing').teamRun?.status==='complete','启动准备时的补充消息');
  check(chat('preparing').messages.some(m=>text(m).includes('TEAM_RESULT_preparing_GUIDED')),'启动准备时丢失补充消息');
@@ -99,7 +101,7 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  await state().save();localStorage.setItem('team-stage','crash');await post('/restart',{});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500),sessions:state().sessions.map(s=>({id:s.id,status:s.status,teamRun:s.teamRun,execution:s.execution}))});}})();`;
 try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'team-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;if(id===resolve('apps/desktop/src/lib/bridge.ts'))return code.replace('const value = await invoke<T>(command, args);',`if(command==='host_team_start' && (args as any)?.spec?.sessionId==='preparing'){(window as any).__teamStartPending=true;await new Promise(r=>setTimeout(r,300));}const value = await invoke<T>(command, args);`);}}]});
+ await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'team-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;if(id===resolve('apps/desktop/src/lib/bridge.ts')){if(!code.includes('const started = performance.now();'))throw Error('Bridge instrumentation anchor changed');return code.replace('const started = performance.now();',`if(command==='host_team_start' && (args as any)?.spec?.sessionId==='preparing'){(window as any).__teamStartPending=true;await new Promise(r=>setTimeout(r,300));}const started = performance.now();`);}}}]});
  const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName:'Lumo Team QA',identifier:'studio.lumo.qa.host-team',build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 团队宿主原生验收',width:1080,height:760}]}}));
  await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
  await copyFile(resolve('apps/desktop/src-tauri/target/debug/lumo'),join(output,'native-lumo'));
@@ -114,12 +116,19 @@ try{
  const firstWork=Math.min(...normalRecords.filter(t=>t.kind==='turn'&&['A','B'].includes(t.task)).map(t=>t.at));
  const dependencyDone=Math.max(...normalRecords.filter(t=>t.kind==='done'&&['A','B'].includes(t.task)).map(t=>t.at));
  const dependentStart=normalRecords.find(t=>t.kind==='turn'&&t.task==='C').at;
- const evidence={...report,handoffMs:firstWork-planDone,dependencyHandoffMs:dependentStart-dependencyDone,turns:turns.map(t=>({case:t.caseName,task:t.task,pid:t.pid,at:t.at})),checkedAt:new Date().toISOString()};
+ const evidence={...report,validated:false,handoffMs:firstWork-planDone,dependencyHandoffMs:dependentStart-dependencyDone,turns:turns.map(t=>({case:t.caseName,task:t.task,pid:t.pid,at:t.at})),checkedAt:new Date().toISOString()};
  await writeFile(reportPath,JSON.stringify(evidence,null,2));assert.equal(report.passed,true,JSON.stringify(report));
- const byCase=name=>turns.filter(t=>t.caseName===name&&!['coordinate','deliver'].includes(t.task)).map(t=>t.task);
+ assert(records.some(r=>r.kind==='steer'&&r.caseName==='guide'),'active guidance was not cooperatively steered');
+ const byCase=name=>{
+  const sequence=turns.filter(t=>t.caseName===name&&!['coordinate','deliver'].includes(t.task)).map(t=>t.task);
+  // Disjoint writers launch concurrently; OS process readiness can reverse A/B.
+  // Dependency ordering and overlap are checked independently from timestamps.
+  for(let i=0;i<sequence.length-1;i++)if(new Set([sequence[i],sequence[i+1]]).size===2&&[sequence[i],sequence[i+1]].every(t=>['A','B'].includes(t))){sequence.splice(i,2,'A','B');i++;}
+  return sequence;
+ };
  assert(turns.some(t=>t.caseName==='normal'&&t.task==='coordinate'));assert(turns.some(t=>t.caseName==='normal'&&t.task==='deliver'));
  const reviewTurn=turns.find(t=>t.caseName==='normal'&&t.task==='review');assert(reviewTurn.prompt.includes('独立复核者：role3')); 
  assert.deepEqual(byCase('direct'),['DIRECT']);assert.deepEqual(byCase('pointed'),['plan','HOLD','DIRECT']);assert.deepEqual(byCase('partial'),['plan','plan','A','B','C','review','review']);assert.deepEqual(byCase('normal'),['plan','A','B','C','review']);assert.deepEqual(byCase('correction'),['plan','A','B','C','review','FIX','review']);assert.deepEqual(byCase('bounded'),['plan','A','B','C','review',...Array.from({length:5},()=>['FIX','review']).flat()]);assert.deepEqual(byCase('failure'),['plan','A','B','A','B','C','review']);assert.deepEqual(byCase('guide'),['plan','HOLD','plan','GUIDED','review']);assert.deepEqual(byCase('preparing').filter(t=>t!=='plan'),['GUIDED','review']);assert(byCase('preparing').filter(t=>t==='plan').length<=2);assert.deepEqual(byCase('legacy'),['GUIDED','review']);assert.deepEqual(byCase('crash'),['CRASH','CRASH']);assert.equal(restarts,1);
  const normal=records.filter(t=>t.caseName==='normal');assert(normal.find(t=>t.kind==='turn'&&t.task==='B').at<normal.find(t=>t.kind==='done'&&t.task==='A').at,'writers did not actually overlap');const cancelledPeer=turns.find(t=>t.caseName==='failure'&&t.task==='B');let peerAlive=false;try{process.kill(cancelledPeer.pid,0);peerAlive=true;}catch{}assert(!peerAlive,'failed team retained the cancelled member process');
- await writeFile(reportPath,JSON.stringify(evidence,null,2));console.log('PASS',evidence);
+ evidence.validated=true;evidence.cooperativeGuidanceCheckpoint=true;await writeFile(reportPath,JSON.stringify(evidence,null,2));console.log('PASS',evidence);
 }finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}

@@ -30,6 +30,7 @@ export function teamControlProgress(text: string) {
 
 export function visibleTeamText(text: string) {
   return text
+    .replace(/\s*<lumo-checkpoint>[\s\S]*?(?:<\/lumo-checkpoint>|$)/g, "")
     .replace(/\s*<lumo-team>[\s\S]*?(?:<\/lumo-team>|$)/g, "")
     .trimEnd();
 }

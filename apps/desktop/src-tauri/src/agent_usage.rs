@@ -9,7 +9,7 @@ pub fn codex_tokens(p: &Value) -> Option<Value> {
         json!({"scope":"thread","scopeId":p["threadId"].as_str()?,"source":"codex",
         "inputTokens":input,"outputTokens":output,"totalTokens":total["totalTokens"].as_u64().unwrap_or(input.saturating_add(output)),
         "cachedInputTokens":total["cachedInputTokens"],"cacheWriteInputTokens":total["cacheWriteInputTokens"],
-        "reasoningOutputTokens":total["reasoningOutputTokens"],"contextWindow":p["tokenUsage"]["modelContextWindow"]}),
+        "reasoningOutputTokens":total["reasoningOutputTokens"],"contextWindow":p["tokenUsage"]["modelContextWindow"],"contextUsed":p["tokenUsage"]["last"]["inputTokens"]}),
     )
 }
 pub fn claude_tokens(v: &Value, run_id: &str) -> Option<Value> {
@@ -115,8 +115,9 @@ mod tests {
         assert_eq!(c["inputTokens"], 33);
         assert_eq!(c["totalTokens"], 38);
         assert!(claude_tokens(&json!({}), "r").is_none());
-        let c=codex_tokens(&json!({"threadId":"t","tokenUsage":{"total":{"inputTokens":100,"outputTokens":20,"cachedInputTokens":80,"reasoningOutputTokens":5}}})).unwrap();
+        let c=codex_tokens(&json!({"threadId":"t","tokenUsage":{"total":{"inputTokens":100,"outputTokens":20,"cachedInputTokens":80,"reasoningOutputTokens":5},"last":{"inputTokens":75}}})).unwrap();
         assert_eq!(c["totalTokens"], 120);
+        assert_eq!(c["contextUsed"], 75);
         let c = acp_context(&json!({"used":100,"size":1000}), "r").unwrap();
         assert!(c.get("totalTokens").is_none());
     }
