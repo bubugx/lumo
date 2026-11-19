@@ -47,6 +47,7 @@ export class DeviceRegistry {
         error: "",
       }),
       activeDeviceId: this.state.activeDeviceId,
+      availability: this.current?.state.availability || this.records.find(d => d.id === this.state.activeDeviceId)?.availability,
       devices: this.records.map((d) => ({
         ...d,
         status: this.clients.get(d.id)?.state.status || "offline",
@@ -69,6 +70,12 @@ export class DeviceRegistry {
     const client = this.makeClient();
     this.clients.set(record.id, client);
     client.subscribe((s) => {
+      if (s.availability && (!record.availability ||
+          JSON.stringify(record.availability.settings) !== JSON.stringify(s.availability.settings) ||
+          s.availability.checkedAt - record.availability.checkedAt > 60000)) {
+        record.availability = s.availability;
+        void this.persist().catch(() => {});
+      }
       const computer = s.snapshot.device;
       if (
         computer &&
@@ -114,6 +121,7 @@ export class DeviceRegistry {
             name: item.name.slice(0, 60),
             customName: !!item.customName,
             computerId: item.computerId,
+            availability: item.availability?.settings ? item.availability : undefined,
             status: "offline",
           };
           this.records.push(record);

@@ -26,6 +26,28 @@ class FakeWorker {
  terminate(){}
 }
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();workers.length=0;});
+it('defers Markdown publication during conversation scrolling and publishes after scrolling stops',async()=>{
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout','performance']});
+ const handlers:Record<string,(event:unknown)=>void>={};
+ class ScrollTarget { closest(selector:string){return selector==='.conversation-scroll'?this:null;} }
+ vi.stubGlobal('Element',ScrollTarget);
+ vi.stubGlobal('window',{addEventListener:(name:string,handler:(event:unknown)=>void)=>{handlers[name]=handler;}});
+ vi.stubGlobal('Worker',FakeWorker);
+ vi.resetModules();
+ const {MarkdownCache:ScrollingCache}=await import('../src/lib/markdown-cache');
+ const cache=new ScrollingCache(),notify=vi.fn();
+ cache.subscribe('**完整正文**',notify);
+ vi.advanceTimersByTime(0);
+ handlers.wheel({target:new ScrollTarget()});
+ workers[0].finish();
+ expect(cache.read('**完整正文**')).toBeUndefined();expect(notify).not.toHaveBeenCalled();
+ vi.advanceTimersByTime(100);
+ handlers.touchmove({target:new ScrollTarget()});
+ vi.advanceTimersByTime(119);
+ expect(notify).not.toHaveBeenCalled();
+ vi.advanceTimersByTime(1);
+ expect(cache.read('**完整正文**')).toBeDefined();expect(notify).toHaveBeenCalledOnce();
+});
 it('coalesces obsolete streaming revisions and reuses cached parses across remounts',()=>{
  vi.useFakeTimers();vi.stubGlobal('Worker',FakeWorker);
  const cache=new MarkdownCache();

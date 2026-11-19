@@ -1,4 +1,22 @@
 import type { Pairing } from "./index.js";
+export type RemoteAvailability = {
+  settings: { onPower: boolean; duringTasks: boolean; launchAtLogin: boolean; wakeBridge: boolean; wakeMac: string; wakeBroadcast: string };
+  platform: string;
+  supported: boolean;
+  powerSource: "ac" | "battery" | "unknown";
+  preventingSleep: boolean;
+  activeTasks: number;
+  error: string;
+  loginRecovery: boolean;
+  unattendedLogout: boolean;
+  nativeTasks: boolean;
+  checkedAt: number;
+};
+export type NativeRemoteTask = {
+  id: string; sessionId: string; runId: string; text: string; createdAt: number; status: string;
+  result: { text: string; status: string; truncated?: boolean } | null;
+  approvals: { id: string; data: Record<string, unknown> }[];
+};
 export type MobileAttachment = {
   id: string;
   name: string;
@@ -102,6 +120,7 @@ export type Snapshot = {
   updated: number;
 };
 export type ConnectionState = {
+  availability?: RemoteAvailability;
   devices?: SavedDevice[];
   activeDeviceId?: string;
   status: "offline" | "connecting" | "waiting" | "connected";
@@ -110,6 +129,7 @@ export type ConnectionState = {
   error: string;
 };
 export type SavedDevice = {
+  availability?: RemoteAvailability;
   id: string;
   name: string;
   customName?: boolean;

@@ -16,7 +16,7 @@ export const permissionNames: Record<string, string> = {
   "requirements.read": "查看需求文档、评论和处理活动",
   "requirements.write": "创建和编辑需求、评论、状态及会话关联",
   "editor.ai": "使用客户端配置的模型与角色辅助编辑文档（仅在主动生成时发送内容）",
-  "session.read": "读取当前会话标识、群聊成员、执行状态与文字输出",
+  "session.read": "读取当前会话标识、参与角色、执行状态与文字输出",
   "figma.read": "连接 Figma 并读取设计稿、图层及预览",
   storage: "保存插件数据",
   "knowledge.read": "检索知识库",

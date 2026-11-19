@@ -141,7 +141,7 @@ describe("Agent execution lifecycle", () => {
     expect(useHub.getState().roles.some(r => r.id === "qa-lead")).toBe(false);
     useHub.setState({ detections: [{ id: "codex", installed: true }] });
     const team = useHub.getState().newSession("team");
-    expect(team?.roleIds).toEqual(["architect", "builder", "reviewer"]);
+    expect(team?.roleIds).toEqual([]);
   });
   it("records CLI readiness once without replacing the native conversation on command updates", () => {
     useHub.setState({ sessions: [{ ...session(), status: "thinking", messages: [{ id: "pending", role: "assistant", name: "Claude", agentId: "claude", runId: "r", blocks: [], status: "thinking", time: 1 }] }] });
@@ -790,8 +790,8 @@ describe("Directed team work and composer context", () => {
     expect(requests).toHaveLength(3);
     expect(useHub.getState().sessions[0].teamRun!.tasks).toHaveLength(2);
   });
-  it("rejects a mention of a member removed from the team", async () => {
-    useHub.setState({ sessions: [session("team")] });
+  it("rejects a mention of a role removed from the library", async () => {
+    useHub.setState({ sessions: [session("team")], roles: seed.roles.filter(role => role.id !== "builder") });
     await useHub
       .getState()
       .send("@工程师 检查", [], { mentionIds: ["builder"] });
@@ -1267,7 +1267,7 @@ it('removes selected messages and invalidates the old native context',()=>{
 });
 
 it('loads a role-referenced disabled skill and knowledge scope without leaking them to another role',async()=>{
- const roles=seed.roles.map(role=>role.id==='architect'?{...role,mentionIds:['resource:role-skill','resource:role-knowledge']}:role);
+ const roles=seed.roles.filter(role=>['architect','reviewer'].includes(role.id)).map(role=>role.id==='architect'?{...role,mentionIds:['resource:role-skill','resource:role-knowledge']}:role);
  useHub.setState({sessions:[session('team')],roles,resources:[
   {id:'role-skill',kind:'skill',name:'角色技能',path:'/fixture/.lumo/skills/role/SKILL.md',content:'ROLE_ONLY_CAPABILITY',enabled:false},
   {id:'role-knowledge',kind:'knowledge',name:'角色知识库',path:'/fixture/.lumo/knowledge/role',content:'',enabled:false},

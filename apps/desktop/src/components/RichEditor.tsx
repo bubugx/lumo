@@ -32,7 +32,7 @@ import type { AgentCommand } from "../lib/commands";
 import type { Role } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { useScopeDismiss } from "../lib/overlay-scope";
-export type RichEditorHandle = { focus: () => void };
+export type RichEditorHandle = { focus: () => void; insertMention: (id: string, label: string) => void };
 export type MentionCandidate = {
   id: string;
   name: string;
@@ -455,6 +455,9 @@ export const RichEditor = forwardRef<
       () => ({
         focus: () => {
           editor?.commands.focus();
+        },
+        insertMention: (id, label) => {
+          editor?.chain().focus().insertContent([{type:"mention",attrs:{id,label}},{type:"text",text:" "}]).run();
         },
       }),
       [editor],

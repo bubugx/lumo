@@ -15,6 +15,7 @@ import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { desktopRemote, mobileRemote, type RemoteConfig } from "../lib/remote";
 import { serviceAddress } from "../lib/service";
+import { RemoteAvailabilitySettings } from "./RemoteAvailabilitySettings";
 import {
   setUsageMetricsEnabled,
   usageMetricsEnabled,
@@ -244,6 +245,7 @@ export function RemoteSettings({
         </p>
       </div>
       {kind === "mobile" && <MobileDownloadEntry />}
+      {kind === "mobile" && <RemoteAvailabilitySettings />}
       <article className="setting-row">
         <div>
           <strong>匿名使用统计</strong>

@@ -8,7 +8,9 @@ export interface TeamFrame {
   phase: TeamTask["phase"];
   status: TeamTask["status"];
   dependsOn: string[];
+  dependencyCount?: number;
   handoffFrom?: string[];
+  handoffCount?: number;
 }
 export function recordTeamFrames(
   previous: TeamRun | undefined,
@@ -27,6 +29,8 @@ export function recordTeamFrames(
       old.roleId !== task.roleId ||
       old.phase !== task.phase ||
       old.title !== task.title ||
+      old.dependencyCount !== task.dependencyCount ||
+      old.handoffCount !== task.handoffCount ||
       JSON.stringify(old.dependsOn) !== JSON.stringify(task.dependsOn) ||
       JSON.stringify(old.handoffFrom) !== JSON.stringify(task.handoffFrom)
     );
@@ -42,7 +46,9 @@ export function recordTeamFrames(
       phase: task.phase,
       status: task.status,
       dependsOn: task.dependsOn,
+      dependencyCount: task.dependencyCount,
       handoffFrom: task.handoffFrom,
+      handoffCount: task.handoffCount,
     })),
   ].slice(-2000);
 }

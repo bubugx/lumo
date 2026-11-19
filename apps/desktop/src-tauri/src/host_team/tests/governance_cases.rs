@@ -2,8 +2,17 @@ use super::*;
 use crate::host_team::governance::{self, CatalogRole, Policy, Response};
 
 fn fixture() -> Fixture {
+    configured_fixture(false, false)
+}
+fn configured_fixture(automatic: bool, solo: bool) -> Fixture {
     let f = Fixture::new();
     let mut s = spec();
+    if automatic {
+        s.team.selection_mode = Some("auto".into());
+    }
+    if solo {
+        s.members.truncate(1);
+    }
     for m in &mut s.members {
         m.request.cwd = f.root.to_string_lossy().into_owned();
     }
@@ -18,12 +27,119 @@ fn fixture() -> Fixture {
         .collect();
     s.governance = Some(Policy {
         catalog,
-        reviewer_id: "role3".into(),
+        reviewer_id: if solo { "role0" } else { "role3" }.into(),
         reason: "产品统筹，质量独立复核".into(),
         expected_kind: None,
     });
     submit(&f.store, s).unwrap();
     f
+}
+#[test]
+fn automatic_development_selects_only_needed_stages_and_keeps_review_independent() {
+    let f = configured_fixture(true, false);
+    let mut code = work("fix", "role1", "implementation", &[]);
+    code.access = "write".into();
+    code.paths = vec!["src/fix.rs".into()];
+    plan(&f, vec![code, work("check", "role2", "testing", &["fix"])], "development");
+    let first = launch(&f);
+    assert_eq!(first.attempt.task_id, "fix");
+    assert_eq!(get(&f.store, "team").unwrap().requirements.len(), 2);
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+
+    let invalid = configured_fixture(true, false);
+    let mut reviewer_write = work("self-review", "role3", "custom", &[]);
+    reviewer_write.access = "write".into();
+    reviewer_write.paths = vec!["result.md".into()];
+    plan(&invalid, vec![reviewer_write], "general");
+    let value = get(&invalid.store, "team").unwrap();
+    assert!(!value.spec.team.tasks.iter().any(|t| t.id == "self-review"));
+    assert!(launch(&invalid).request.prompt.contains("独立复核者不能同时承担本轮写入任务"));
+}
+#[test]
+fn single_available_role_can_execute_and_self_check_without_claiming_independence() {
+    let f = configured_fixture(true, true);
+    let planning = launch(&f);
+    finish_json(&f, &planning, json!({"state":"continue","tasks":[work("solo", "role0", "inspection", &[])],"requirements":[{"id":"r","description":"检查项目","taskIds":["solo"]}],"workflow":{"kind":"general","complexity":"simple","brief":"检查项目；保留现有文件，完成后如实自查。","managerId":"role0","reviewerId":"role0","reason":"只有一个可用角色，执行后如实自查"}}));
+    let worker = launch(&f);
+    assert_eq!(worker.attempt.task_id, "solo");
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+    let coordinate = launch(&f);
+    assert!(coordinate.request.prompt.contains("你的阶段：coordinate"));
+    finish_json(&f, &coordinate, json!({"state":"continue","tasks":[]}));
+    let review = launch(&f);
+    assert!(review.request.prompt.contains("属于自查"));
+    assert!(review.request.prompt.contains("不具备独立复核"));
+    let value = get(&f.store, "team").unwrap();
+    finish_json(&f, &review, json!({"state":"complete","tasks":[],"review":{"snapshot":review::snapshot(&value),"verdict":"pass","evidence":["已实际检查项目"],"checks":[{"requirementId":"r","passed":true,"evidence":"读取实际文件"}]}}));
+    let delivery = launch(&f);
+    assert!(delivery.request.prompt.contains("你的阶段：deliver"));
+    finish_json(&f, &delivery, json!({"state":"complete","tasks":[]}));
+    assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "complete");
+}
+#[test]
+fn automatic_mode_repairs_join_requests_without_asking_the_user_to_build_a_roster() {
+    let f = configured_fixture(true, false);
+    let planning = launch(&f);
+    finish_json(&f, &planning, json!({"state":"waiting","tasks":[],"interaction":{"kind":"add_role","roleIds":["role1"],"question":"请把执行角色加入"}}));
+    let value = get(&f.store, "team").unwrap();
+    assert_eq!(value.spec.team.status, "active");
+    assert!(value.governance.as_ref().unwrap().interaction.is_none());
+    assert!(launch(&f).request.prompt.contains("无需用户确认已有角色加入"));
+}
+#[test]
+fn automatic_pipeline_recruits_later_specialist_with_shared_global_orientation() {
+    let f = configured_fixture(true, false);
+    let planning = launch(&f);
+    assert!(planning.request.prompt.contains("任务类型、复杂度"));
+    finish_json(&f, &planning, json!({"state":"continue","tasks":[work("analysis", "role1", "analysis", &[])],
+        "requirements":[{"id":"r","description":"按统一中文城市口径交付统计及说明","taskIds":["analysis"]}],
+        "workflow":{"kind":"general","complexity":"standard","brief":"业务背景：汇总城市销售。全局约定：城市名保持中文，金额按整数求和。","managerId":"role0","reviewerId":"role3","reason":"统计任务先由分析角色核算；按后续交付需要调入文档角色；质量角色独立复核"}}));
+    let worker = launch(&f);
+    assert_eq!(worker.attempt.task_id, "analysis");
+    assert_eq!(worker.request.resume_id, None);
+    assert!(worker.request.prompt.contains("城市名保持中文"));
+    assert!(worker.request.prompt.contains("全局工作简报 [brief]"));
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[],"brief":"成员擅改全局口径"}));
+    let manager = launch(&f);
+    assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+    assert!(get(&f.store,"team").unwrap().spec.team.tasks.iter().find(|t|t.id == manager.attempt.task_id).unwrap().handoff_from.contains(&"analysis".into()));
+    assert!(!get(&f.store,"team").unwrap().governance.unwrap().brief.contains("擅改"));
+    finish_json(&f, &manager, json!({"state":"continue","tasks":[work("explain", "role2", "documentation", &["analysis"])],
+        "brief":"业务背景：汇总城市销售。共同约定：城市名保持中文，整数求和；文档注明输入和核算方法。"}));
+    let writer = launch(&f);
+    assert_eq!(writer.attempt.task_id, "explain");
+    assert_eq!(writer.request.resume_id, None);
+    assert!(writer.request.prompt.contains("文档注明输入和核算方法"));
+    assert!(writer.request.prompt.contains("analysis · role1 · 已完成"));
+    let value = get(&f.store,"team").unwrap();
+    assert_eq!(value.view()["teamRun"]["governance"]["complexity"], "standard");
+    let task = value.spec.team.tasks.iter().find(|t| t.id == "explain").unwrap();
+    assert!(task.context_sources.contains(&"brief".into()));
+    let recalled = context::dispatch(&f.store,"session",&writer.attempt.run_id,"team_context_read",&json!({"id":"brief"})).unwrap();
+    assert!(recalled["text"].as_str().unwrap().contains("文档注明输入和核算方法"));
+    assert!(value.view()["teamRun"]["memberIds"].as_array().unwrap().iter().any(|id| id == "role2"));
+}
+#[test]
+fn global_brief_is_bounded_and_invalid_complexity_does_not_schedule_work() {
+    let missing = configured_fixture(true, false);
+    let l = launch(&missing);
+    finish_json(&missing, &l, json!({"state":"continue","tasks":[work("missing", "role1", "analysis", &[])],
+        "requirements":[{"id":"r","description":"交付统计","taskIds":["missing"]}],
+        "workflow":{"kind":"general","managerId":"role0","reviewerId":"role3","reason":"统计"}}));
+    assert!(!get(&missing.store,"team").unwrap().spec.team.tasks.iter().any(|t|t.id == "missing"));
+    assert!(launch(&missing).request.prompt.contains("需要 complexity 复杂度评估和 brief 全局工作简报"));
+    let f = configured_fixture(true, false);
+    let planning = launch(&f);
+    finish_json(&f, &planning, json!({"state":"continue","tasks":[work("bad", "role1", "analysis", &[])],
+        "requirements":[{"id":"r","description":"交付统计","taskIds":["bad"]}],
+        "workflow":{"kind":"general","complexity":"infinite","managerId":"role0","reviewerId":"role3","reason":"统计"}}));
+    let mut value = get(&f.store,"team").unwrap();
+    assert!(!value.spec.team.tasks.iter().any(|t| t.id == "bad"));
+    value.governance.as_mut().unwrap().brief = "业务约束".repeat(750);
+    value.governance.as_mut().unwrap().reason = "匹配依据".repeat(500);
+    let task = work("input", "role1", "analysis", &[]);
+    assert!(context::orientation(&value,&task).chars().count() < 4100);
+    assert!(context::orientation(&value,&task).contains("按需召回"));
 }
 fn finish_json(f: &Fixture, l: &Launch, control: Value) {
     finish(
@@ -49,7 +165,7 @@ fn plan(f: &Fixture, tasks: Vec<Task>, kind: &str) {
     finish_json(
         f,
         &l,
-        json!({"state":"continue","tasks":tasks,"requirements":requirements,"workflow":{"kind":kind,"managerId":"role0","reviewerId":"role3","reason":"产品统筹，质量独立复核"}}),
+        json!({"state":"continue","tasks":tasks,"requirements":requirements,"workflow":{"kind":kind,"complexity":"standard","brief":"围绕用户目标，按明确输入、交付、依赖与验收推进。","managerId":"role0","reviewerId":"role3","reason":"产品统筹，质量独立复核"}}),
     );
 }
 fn work(id: &str, role: &str, stage: &str, deps: &[&str]) -> Task {

@@ -1,6 +1,14 @@
 import type { Root } from "hast";
 
 type Entry = { id: number; text: string; tree?: Root; failed?: boolean; bytes: number; listeners: Set<() => void> };
+let scrollingUntil = 0;
+if (typeof window !== "undefined") {
+  const scrolling = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest(".conversation-scroll")) scrollingUntil = performance.now() + 120;
+  };
+  window.addEventListener("wheel", scrolling, { passive: true, capture: true });
+  window.addEventListener("touchmove", scrolling, { passive: true, capture: true });
+}
 
 /** A bounded shared parse cache. Only mounted messages enqueue work. One worker
  * runs at a time, and obsolete queued stream revisions are discarded. */
@@ -55,13 +63,22 @@ export class MarkdownCache {
         this.worker.onmessage = ({ data }: MessageEvent<{ id: number; tree?: Root; failed?: boolean; bytes?: number }>) => {
           const current = this.active;
           if (!current || current.id !== data.id) return;
-          this.active = undefined;
-          current.tree = data.tree;
-          current.failed = data.failed;
-          current.bytes = data.bytes || current.bytes;
-          for (const listener of current.listeners) listener();
-          this.trim();
-          this.schedule();
+          const publish = () => {
+            if (this.active !== current || this.unavailable) return;
+            // Keep complete plain text while the reader is actively wheeling.
+            // Replacing a large paragraph/table tree during a fling forces layout
+            // on the same frames that should be moving the viewport.
+            const remaining = scrollingUntil - performance.now();
+            if (remaining > 0) { setTimeout(publish, remaining); return; }
+            this.active = undefined;
+            current.tree = data.tree;
+            current.failed = data.failed;
+            current.bytes = data.bytes || current.bytes;
+            for (const listener of current.listeners) listener();
+            this.trim();
+            this.schedule();
+          };
+          publish();
         };
         this.worker.onerror = () => this.fail();
       }

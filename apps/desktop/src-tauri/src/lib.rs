@@ -14,6 +14,8 @@ mod cli_process;
 mod client_updates;
 mod cursor_models;
 mod data_home;
+mod resource_removal;
+mod resource_policy;
 mod data_paths;
 mod deployment;
 mod device_controller;
@@ -71,6 +73,8 @@ mod tool_catalog;
 mod project_apps;
 mod provider_accounts;
 mod remote;
+mod remote_availability;
+mod remote_tasks;
 mod remote_projects;
 pub fn knowledge_cli() -> bool {
     tool_catalog::serve_cli()
@@ -395,6 +399,20 @@ async fn save_state(state: State<'_, Hub>, mut snapshot: Value) -> Result<(), St
     })
     .await
     .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn save_state_fast(state: State<'_, Hub>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let bytes=match request.body() {tauri::ipc::InvokeBody::Raw(bytes)=>bytes.clone(),_=>return Err("状态保存需要二进制数据".into())};
+    let _lock=state.save_lock.lock().await;
+    let file=state.file.clone();let host=state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut snapshot:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+        pet_preferences::apply(&file,&mut snapshot)?;
+        storage::defer_managed_plugin_assets(&file,&mut snapshot);
+        host_snapshot::save(&file,&host,&snapshot)?;
+        if let Some(root)=file.parent(){execution_snapshot::sync(root,&snapshot)?;}
+        Ok(())
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<Value>, String> {
@@ -1202,6 +1220,15 @@ fn resource_root(state: &Hub) -> Result<String, String> {
 #[tauri::command]
 fn library_directory(state: State<Hub>) -> Result<String, String> {
     resource_root(&state)
+}
+#[tauri::command]
+async fn remove_resource(state: State<'_, Hub>, cwd: String, path: String) -> Result<String, String> {
+    let file=state.file.clone();let host=state.host.clone();
+    let snapshot=tauri::async_runtime::spawn_blocking(move || host_snapshot::load(&file,&host)).await.map_err(|e|e.to_string())??;
+    let global = resource_root(&state)?;
+    let allowed = cwd == global || snapshot["workspaces"].as_array().is_some_and(|items| items.iter().any(|w|w["path"].as_str()==Some(cwd.as_str())));
+    if !allowed { return Err("资源不属于已选择的项目或 Lumo 全局空间".into()); }
+    tauri::async_runtime::spawn_blocking(move || resource_removal::remove(&cwd,&path)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 fn preview_agent_import(
@@ -2363,6 +2390,7 @@ pub fn run() {
             checkpoints::schema(&host).map_err(std::io::Error::other)?;
             checkpoints::recover(&host).map_err(std::io::Error::other)?;
             control_mcp::initialize(&host).map_err(std::io::Error::other)?;
+            remote_tasks::initialize(&host).map_err(std::io::Error::other)?;
             app.state::<diagnostics::Diagnostics>().phase("startup_native_recovery", phase_started);
             app.manage(Arc::new(host_team_runtime::Runtime::default()));
             app.manage(Arc::new(host_execution::Runtime::default()));
@@ -2393,6 +2421,11 @@ pub fn run() {
                 let bytes=maintenance_installations.maintain_logs().unwrap_or(0);
                 storage_maintenance::maintain(&maintenance_root,bytes);
             });
+            remote_availability::start(app.handle(), destination.clone());
+            remote::restore(app.handle().clone());
+            if std::env::args().any(|arg| arg == "--background") {
+                if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+            }
             host_queue_runtime::start_all(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
             notifications::control::start(app.handle().clone());
@@ -2518,6 +2551,7 @@ pub fn run() {
             preview_agent_import,
             import_agent_resources,
             create_resource,
+            remove_resource,
             memory::memory_overview,
             memory::memory_detail,
             memory::memory_configure,
@@ -2532,6 +2566,7 @@ pub fn run() {
             load_state_fast,
             claim_onboarding,
             save_state,
+            save_state_fast,
             detect_agents,
             cli_catalog::cli_install_catalog,
             cli_install::cli_installations,
@@ -2634,6 +2669,8 @@ pub fn run() {
             document_editor::plugin_editor,
             plugin_api::plugin_knowledge,
             plugin_api::plugin_pick_knowledge,
+            remote_availability::remote_availability_status,
+            remote_availability::remote_availability_update,
             remote::remote_credentials,
             remote::remote_pair,
             remote::device_controller_storage,

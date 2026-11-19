@@ -199,7 +199,7 @@ function Decision({
             : question
               ? "提交并继续"
               : creating
-                ? "创建并加入群聊"
+                ? "创建并启用角色"
                 : "确认加入群聊"}
         </UiButton>
       </footer>

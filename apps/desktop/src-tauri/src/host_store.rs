@@ -483,6 +483,10 @@ impl HostStore {
         events: &[crate::types::AgentEvent],
     ) -> Result<Vec<StoredEvent>, String> {
         let mut db = self.connection()?;
+        // Large recovery checkpoints may briefly hold the SQLite writer. The
+        // bounded publisher coalesces queued deltas while this worker waits;
+        // a short shared connection timeout must not abort healthy CLI output.
+        db.busy_timeout(Duration::from_secs(20)).map_err(err)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;

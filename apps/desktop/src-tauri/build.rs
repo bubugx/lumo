@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=VITE_LUMO_API");
     println!("cargo:rerun-if-env-changed=LUMO_UPDATE_SERVICE");
     use std::io::Write;
     // Keep one losslessly compressed native copy. No external compressor is required on Windows.

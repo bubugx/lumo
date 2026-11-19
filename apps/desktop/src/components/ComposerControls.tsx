@@ -92,14 +92,12 @@ export function PermissionPicker({
     </Popover>
   );
 }
-export function MemberPicker({
+export function RoleDirectory({
   session,
-  patch,
   onEdit,
   disabled,
 }: {
   session: Session;
-  patch: (data: Partial<Session>) => void;
   onEdit: (role?: Role) => void;
   disabled?: boolean;
 }) {
@@ -112,43 +110,40 @@ export function MemberPicker({
   );
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const roles = s.roles.filter(
-    (r) =>
-      s.detections.some((d) => d.id === r.agentId && d.installed) &&
-      r.name.toLowerCase().includes(query.toLowerCase()),
-  );
+  const available = s.roles.filter(r => s.detections.some(d => d.id === r.agentId && d.installed));
+  const participants = new Set(session.teamRun?.tasks.map(task => task.roleId));
+  const active = available.filter(role => participants.has(role.id));
+  const previews = (active.length ? active : available).slice(0, 2);
+  const roles = available.filter(role => role.name.toLowerCase().includes(query.toLowerCase()));
   return (
     <Popover
-      label="选择团队成员"
+      label="角色目录"
+      className="role-directory-popover"
+      align="end"
       open={open}
       onOpenChange={setOpen}
       trigger={
         <UiButton
           type="button"
-          className="plain members-button"
-          disabled={disabled}
-          aria-label="选择团队成员"
+          className="plain role-directory-trigger"
+          aria-label={`查看角色目录，自动协作，${available.length} 个可用角色`}
+          title="查看角色目录 · 按任务自动分工"
         >
-          <span className="member-mini-avatars">
-            {s.roles
-              .filter((r) => session.roleIds.includes(r.id))
-              .slice(0, 3)
-              .map((r) => (
-                <i key={r.id}>
-                  <Avatar avatar={r.avatar} name={r.name} size={20} />
-                </i>
-              ))}
-          </span>
-          {session.roleIds.length} 位成员
+          {previews.length ? <span className="role-directory-avatars" aria-hidden="true">
+            {previews.map(role => <i key={role.id}><Avatar avatar={role.avatar} name={role.name} size={16} /></i>)}
+          </span> : <Sparkles size={14} aria-hidden="true" />}
+          <span className="role-directory-label">自动协作</span>
+          <span className="role-directory-count" aria-hidden="true">{available.length}</span>
         </UiButton>
       }
     >
       <div className="popover-heading">
-        团队成员{" "}
+        角色目录{" "}
         <UiButton
           type="button"
           className="icon-button"
-          title="新建团队角色"
+          title="新建角色"
+          disabled={disabled}
           onClick={() => {
             setOpen(false);
             onEdit();
@@ -157,54 +152,44 @@ export function MemberPicker({
           <Plus size={15} />
         </UiButton>
       </div>
+      <div className="role-directory-summary">
+        <span>按任务自动分工</span>
+        <span>{available.length} 个可用{active.length ? ` · ${active.length} 个已参与` : ""}</span>
+      </div>
       <UiInput
         autoFocus
-        aria-label="搜索团队成员"
-        placeholder="搜索成员"
+        aria-label="搜索角色"
+        placeholder="搜索角色"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       <div className="popover-list">
         {roles.map((r) => (
-          <div key={r.id} className="member-picker-row">
-            <UiButton
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={session.roleIds.includes(r.id)}
-              onClick={() =>
-                patch({
-                  roleIds: session.roleIds.includes(r.id)
-                    ? session.roleIds.filter((id) => id !== r.id)
-                    : [...session.roleIds, r.id],
-                })
-              }
-            >
-              <Avatar avatar={r.avatar} name={r.name} size={28} />
-              <span>
-                {r.name}
-                <small>{s.agents.find((a) => a.id === r.agentId)?.name}</small>
-              </span>
-              {session.roleIds.includes(r.id) && <Check size={15} />}
-            </UiButton>
+          <div key={r.id} className="role-directory-row">
+            <Avatar avatar={r.avatar} name={r.name} size={28} />
+            <span className="role-directory-identity">
+              <strong>{r.name}</strong>
+              <small>{s.agents.find(a => a.id === r.agentId)?.name}</small>
+            </span>
+            {participants.has(r.id) && <span className="role-directory-status">已参与</span>}
             <UiButton
               type="button"
               className="icon-button"
-              title={`编辑成员 ${r.name}`}
-              onClick={() => {
-                setOpen(false);
-                onEdit(r);
-              }}
+              title={`编辑角色 ${r.name}`}
+              aria-label={`编辑角色 ${r.name}`}
+              disabled={disabled}
+              onClick={() => { setOpen(false); onEdit(r); }}
             >
               <Pencil size={13} />
             </UiButton>
           </div>
         ))}
         {!roles.length && (
-          <p className="popover-empty">没有可用成员，可先创建角色</p>
+          <p className="popover-empty">{query.trim() ? "未找到匹配的角色" : "没有可用角色，可先创建角色并配置 Agent"}</p>
         )}
       </div>
       <small className="popover-footnote">
-        按职责自动分工，共享执行结果；输入 @ 可指派成员。
+        Agent 自动调用角色；输入 @ 可直接指派。
       </small>
     </Popover>
   );

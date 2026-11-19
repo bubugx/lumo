@@ -45,8 +45,11 @@ export function useConversationScroll(
     if (!element || !scroll.current?.contains(element)) return;
     follow.current = false;
     cancelAnimationFrame(frame.current);
-    setAtBottom(false);
     element.scrollIntoView({ block: "center" });
+    const el = scroll.current;
+    const near = !el || el.scrollHeight - el.clientHeight - Math.max(0, el.scrollTop) < 40;
+    follow.current = near;
+    setAtBottom(near);
     useMessageFocus.setState({ sessionId: "", messageId: "" });
   }, [sessionId, focus.revision]);
   useEffect(() => {
@@ -77,11 +80,13 @@ export function useConversationScroll(
       rememberAnchor();
     };
     const wheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) {
+      if (e.deltaY < 0 && el.scrollHeight - el.clientHeight > 40) {
         activating.current = false;
         follow.current = false;
         cancelAnimationFrame(frame.current);
-        setAtBottom(false);
+        // Pause following before the browser applies the wheel, but only show
+        // the return button after measuring a real distance from the bottom.
+        frame.current = requestAnimationFrame(sync);
       }
     };
     const resize = new ResizeObserver(() => {
@@ -95,9 +100,11 @@ export function useConversationScroll(
       // ResizeObserver runs before paint. Waiting for another animation frame
       // exposes one frame at the old scroll offset after cards/Markdown resize.
       if (follow.current) bottom();
+      else sync();
     });
     const observe = () => {
       resize.disconnect();
+      resize.observe(el);
       for (const child of el.children) resize.observe(child);
     };
     const mutation = new MutationObserver(() => {

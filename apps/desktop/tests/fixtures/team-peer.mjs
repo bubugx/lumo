@@ -1,12 +1,29 @@
 // Actual stdio fixture for the host team scheduler; no remote model requests.
 import {createInterface} from 'node:readline';
+import {spawn} from 'node:child_process';
 import {appendFileSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const notify=(method,params)=>send({jsonrpc:'2.0',method,params});
 const log=value=>appendFileSync(process.env.LUMO_QA_TEAM_LOG,JSON.stringify({...value,pid:process.pid,at:Date.now()})+'\n');
-let turn=0,active,timer,caseName,task;
-const directive=(tasks=[],state='continue')=>`<lumo-team>${JSON.stringify({state,tasks,workflow:{kind:'general',managerId:'role0',reviewerId:'role3',reason:'产品统筹，另一个成员独立核验'},requirements:tasks.map(task=>({id:'req-'+task.id,description:task.instruction,taskIds:[task.id]}))})}</lumo-team>`;
+let turn=0,active,timer,caseName,task,toolServer;
+async function verifyRecall(){
+ if(!toolServer)throw Error('Missing host tool gateway');
+ const child=spawn(toolServer.command,toolServer.args,{env:{...process.env,...toolServer.env},stdio:['pipe','pipe','inherit']});
+ let next=0;const pending=new Map();
+ const lines=createInterface({input:child.stdout});lines.on('line',line=>{const value=JSON.parse(line);const waiter=pending.get(value.id);if(waiter){pending.delete(value.id);waiter(value)}});
+ const rpc=(name,args)=>new Promise((resolve,reject)=>{const id=++next;const timer=setTimeout(()=>{pending.delete(id);reject(Error('context RPC timeout'))},15000);pending.set(id,value=>{clearTimeout(timer);if(value.result?.isError)reject(Error(JSON.stringify(value.result)));else resolve(JSON.parse(value.result.content[0].text))});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:args}})+'\n')});
+ try{
+  const search=await rpc('tools_search',{query:'team_context'});if(!search.modules.some(m=>m.module==='team_context'))throw Error('Context module undiscoverable');
+  await rpc('tools_load',{module:'team_context'});
+  const found=await rpc('tools_read',{module:'team_context',tool:'team_context_search',arguments:{query:'RECALL_ONLY_CONTRACT'}});
+  const record=found.records.find(r=>r.kind==='history');if(!record)throw Error('Shared contract missing');
+  const page=await rpc('tools_read',{module:'team_context',tool:'team_context_read',arguments:{id:record.id}});
+  if(!page.text.includes('RECALL_ONLY_CONTRACT'))throw Error('Wrong shared record');
+  log({kind:'context-recall',verified:true,recordId:record.id,revision:page.revision});
+ }finally{lines.close();child.kill()}
+}
+const directive=(tasks=[],state='continue')=>`<lumo-team>${JSON.stringify({state,tasks,workflow:{kind:'general',complexity:'standard',brief:'按用户原始目标完成交付，尊重文件边界和依赖，所有结论以真实验证为准。',managerId:'role0',reviewerId:'role3',reason:'产品统筹，另一个成员独立核验'},requirements:tasks.map(task=>({id:'req-'+task.id,description:task.instruction,taskIds:[task.id]}))})}</lumo-team>`;
 const work=(id,role,access,paths,dependsOn,instruction)=>({id,roleId:role,title:id,instruction,access,paths,dependsOn});
 log({kind:'spawn'});
 for await(const line of createInterface({input:process.stdin})){
@@ -15,7 +32,7 @@ for await(const line of createInterface({input:process.stdin})){
  case 'initialize':reply({capabilities:{}});break;
  case 'account/read':reply({account:{planType:'plus'}});break;
  case 'config/read':reply({config:{}});break;
- case 'thread/start':case 'thread/resume':reply({thread:{id:'team-thread-'+process.pid}});break;
+ case 'thread/start':case 'thread/resume':toolServer=value.params.config?.mcp_servers?.lumo_tools;reply({thread:{id:'team-thread-'+process.pid}});break;
  case 'turn/start':{
   const prompt=value.params.input.map(item=>item.text||'').join('\n');
   caseName=[...prompt.matchAll(/CASE:([a-z]+)/g)].at(-1)?.[1]||'normal';
@@ -26,6 +43,7 @@ for await(const line of createInterface({input:process.stdin})){
   turn++;active='turn-'+turn;log({kind:'turn',caseName,task,prompt});reply({turn:{id:active}});notify('turn/started',{turn:{id:active}});
   notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'TEAM_BEGIN_'+caseName+'_'+task+'\n'});
   let text='',delay=80,status='completed';
+  if(process.env.LUMO_QA_ROLE_CONTEXT==='1'&&caseName==='normal'&&task==='C')await verifyRecall();
   if(task==='plan'){
    // A provider may abandon a partially streamed control block, then publish
    // a corrected final item. The scheduler must not retry the old draft.

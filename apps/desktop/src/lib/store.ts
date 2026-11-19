@@ -1,3 +1,4 @@
+import { availableRoles } from "./role-mode";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
 import { rememberNavigation, restoreNavigation } from "./navigation-preference";
@@ -699,11 +700,10 @@ export const useHub = create<Hub>((set, get) => ({
             s.resources.some((r) => r.id === id.slice(9))
           ) &&
           (session!.mode !== "team" ||
-            !session!.roleIds.includes(id) ||
-            !s.roles.some((r) => r.id === id)),
+            !availableRoles(s.roles, s.detections).some((r) => r.id === id)),
       )
     ) {
-      s.notify("被指派的成员已不在当前群聊，请重新选择 @ 成员");
+      s.notify("被指派的角色不可用，请检查角色的 Agent 配置");
       return;
     }
     const id = session.id;
@@ -1021,7 +1021,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     if (steering) {
-      const named = teamTargets(s.roles.filter(role=>session.roleIds.includes(role.id)), mentionIds, text);
+      const named = teamTargets(availableRoles(s.roles, s.detections), mentionIds, text);
       const targets=asksForTeamwork(text)?[]:named;
       patchSession(id, (t) => ({
         ...t,

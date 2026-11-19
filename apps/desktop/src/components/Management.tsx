@@ -565,10 +565,11 @@ export const Roles = memo(function Roles() {
   );
 });
 function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
-  const s = useHub(),
+  const s = useHub(useShallow(state=>({resources:state.resources,libraryRoot:state.libraryRoot,workspaces:state.workspaces,update:state.update,scan:state.scan,notify:state.notify}))),
     [editing, setEditing] = useState<Resource | null>(null),
     [creating, setCreating] = useState(false),
     [busy, setBusy] = useState("");
+  const [removing, setRemoving] = useState<Resource | null>(null);
   const [query, setQuery] = useState("");
   const title = {
     mcp: "MCP 工具",
@@ -728,6 +729,7 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
               >
                 编辑
               </UiButton>
+              <UiButton className="secondary" aria-label={`移除 ${r.name}`} onClick={() => setRemoving(r)}>移除</UiButton>
             </article>
             {kind === "mcp" &&
               (() => {
@@ -764,6 +766,13 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
           </section>
         ))}
       </div>
+      {removing && <Modal title={`移除 ${removing.name}`} onClose={() => {if(busy!=="remove")setRemoving(null);}}>
+        <p>从管理列表及后续任务中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。</p>
+        <div className="modal-actions"><UiButton className="secondary" disabled={busy==="remove"} onClick={()=>setRemoving(null)}>取消</UiButton><UiButton className="primary" disabled={busy==="remove"} onClick={()=>{
+          const cwd=rootFor(removing);if(!cwd){s.notify("无法找到资源所在空间");return;}
+          setBusy("remove");void call("remove_resource",{cwd,path:removing.path}).then(async()=>{s.update({resources:useHub.getState().resources.filter(r=>r.id!==removing.id)});setRemoving(null);await s.scan();}).catch(e=>s.notify(errorText(e))).finally(()=>setBusy(""));
+        }}>{busy==="remove"?"正在移除…":"确认移除"}</UiButton></div>
+      </Modal>}
       {!resources.length && (
         <Empty title={query ? `没有匹配的${title}` : `还没有${title}`} >
           <UiButton className="text-button" onClick={() => setCreating(true)}>

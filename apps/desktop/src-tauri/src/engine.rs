@@ -10,7 +10,7 @@ use std::{
         Arc,
     },
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, Command},
@@ -451,13 +451,23 @@ pub async fn launch(
         if *failed.borrow() == 0 {
             let _ = failed.changed().await;
         }
-        if *failed.borrow() == 1 {
+        let failure = *failed.borrow();
+        if matches!(failure, 1 | 3 | 4 | 5 | 6 | 7) {
             // Continuing without durable output would make recovery lie about
             // which work ran. Stop the process and expose the storage failure.
             let _ = running.cancel.send(true);
             // This exceptional notification cannot use the failed durable
             // stream itself. It never advances a replay cursor.
-            let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"done".into(),data:json!({"status":"error","error":"本机执行记录无法写入或处理队列已满，任务已停止。请检查可用磁盘空间后再恢复。"})});
+            let reason = match failure {
+                3 => "执行输出积压超过本机处理队列容量，任务已停止；已保存的历史仍保留，可从当前位置恢复。",
+                4 => "Agent 返回的单条执行事件超过 8 MiB，任务已停止；请减少单次工具输出后恢复。",
+                5 => "本机执行数据库持续被占用，任务已停止；已保存的历史仍保留，等待其他写入完成后可恢复。",
+                6 => "本机磁盘空间不足，无法保存执行记录；任务已停止，请释放磁盘空间后恢复。",
+                7 => "本机执行记录目录不可写，任务已停止；请恢复 Lumo 数据目录的写入权限后恢复。",
+                _ => "本机执行记录写入失败，任务已停止；请检查磁盘空间、目录写入权限及数据库状态后恢复。",
+            };
+            app.state::<crate::diagnostics::Diagnostics>().outcome(match failure {3=>"host_event_queue_full",4=>"host_event_oversize",5=>"host_event_database_busy",6=>"host_event_disk_full",7=>"host_event_permission",_=>"host_event_store_failed"},std::time::Instant::now(),false);
+            let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"done".into(),data:json!({"status":"error","error":reason})});
         }
     });
     Ok(process)
@@ -483,6 +493,16 @@ async fn launch_context(
         return Err("工作目录不存在".into());
     }
     validate_request(&req)?;
+    if req.state_root.is_some() {
+        let global=std::path::Path::new(req.state_root.as_deref().unwrap());
+        let policy=crate::resource_policy::installation_context(&req.cwd,global);
+        req.instructions=format!("{}\n\n{}",req.instructions,policy);
+        // A resumed CLI thread or installer skill can retain an old private
+        // destination. Supply the concrete shared paths on installation turns.
+        if crate::resource_policy::installation_request(&req.prompt) {
+            req.prompt=format!("{}\n\n{}",req.prompt,policy);
+        }
+    }
     if req.state_root.is_some() && !req.session_id.is_empty() {
         let output = crate::data_paths::run_artifacts(
             std::path::Path::new(&req.cwd),

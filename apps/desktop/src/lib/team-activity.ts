@@ -147,7 +147,7 @@ export function teamActivities(
       messages.set(message.teamTaskId, message);
   }
   const members = new Map(roles.map((role) => [role.id, role]));
-  const ids = new Set([...session.roleIds, run.coordinatorId, ...tasks.keys()]);
+  const ids = new Set([...(run.selectionMode === "auto" ? [] : session.roleIds), run.coordinatorId, ...tasks.keys()]);
   return [...ids].map((roleId) => {
     const role = members.get(roleId),
       list = tasks.get(roleId) || [];

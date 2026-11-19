@@ -380,7 +380,7 @@ function Choice({
   );
 }
 const s = StyleSheet.create({
-  card: { marginTop: 16, padding: 18, gap: 10 },
+  card: { marginTop: 10, padding: 12, gap: 4, borderRadius: 12 },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -388,13 +388,13 @@ const s = StyleSheet.create({
     gap: 12,
     flexWrap: "wrap",
   },
-  heading: { fontSize: 17, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 15, fontWeight: "600", color: colors.text },
   name: { fontSize: 14, fontWeight: "600", color: colors.text, flexShrink: 1 },
   body: { fontSize: 14, color: colors.text, lineHeight: 23 },
   muted: { fontSize: 12, color: colors.muted, lineHeight: 20 },
   link: { fontSize: 13, color: colors.accent },
   tap: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
-  form: { gap: 14, marginTop: 10 },
+  form: { gap: 8, marginTop: 6 },
   assignment: {
     borderWidth: 1,
     borderColor: colors.border,

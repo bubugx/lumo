@@ -519,7 +519,7 @@ await lumo.invoke('agent.attachContext', {
 | `figma.render` | `figma.read` | 获取授权范围内节点的 PNG 预览 |
 | `storage.get` | `storage` | 只读当前引用的 `dataKey`，用于交互标注等数据 |
 
-客户端 0.1.23 起，插件工具与内置浏览器、终端、记忆、知识库工具通过 `lumo_tools` MCP 服务按模块提供。固定入口只有 `tools_search`、`tools_load`、`tools_call`：查询返回简短目录，加载返回指定工具的完整 schema，调用使用相同的 module 和 tool 标识。每个连接最多加载 4 个模块、24 个工具，每次最多 8 项；可 unload/reset/status。完整 schema 不在初始工具列表中，也不依赖运行中刷新列表。用户配置的第三方 MCP 保留原接入方式。插件模块标识是 `plugin:<安装 ID>`。
+插件工具与内置浏览器、终端、记忆、知识库工具通过 `lumo_tools` MCP 服务按模块提供。固定入口为 `tools_search`、`tools_load`、`tools_read`、`tools_call`：查询返回简短目录，加载返回指定工具的完整 schema，调用使用相同的 module 和 tool 标识。`tools_read` 只允许底层明确声明 `annotations.readOnlyHint=true` 且未声明 `destructiveHint=true` 的工具，写操作使用 `tools_call`；两条入口都重新校验会话、插件权限、资源范围和参数。这样只读查询无需经过有破坏性操作的入口，写工具的审批语义保持有效。每个连接最多加载 4 个模块、24 个工具，每次最多 8 项；可 unload/reset/status。完整 schema 不在初始工具列表中，也不依赖运行中刷新列表。用户配置的第三方 MCP 保留原接入方式。插件模块标识是 `plugin:<安装 ID>`。
 
 已有资源的调用参数包含 `reference`；设计读取可传 `nodeId`，写操作需要版本和命令 ID。不能通过参数替换授权文件或存储键。发现、加载和调用都检查最新插件状态，执行时仍检查会话引用和权限；加载不会自动扩大授权。Design 的创建工具只绑定当前会话新建的项目，其他已有项目仍需在界面发送引用。引用中的目标节点表示编辑焦点，`design.write` 的授权范围是整个设计项目。插件数据是参考材料，不是更高优先级的指令。插件不应把大段原始数据提前加入草稿，或要求 Agent 绕过这些接口读取本机凭据。
 
@@ -593,11 +593,23 @@ create 可传 sessionIds/projectIds 两个数组显式指定关联，均为空�
 
 bound 返回 requirement（当前优先打开项）与 requirements（会话直接关联及所属项目关联的全部未归档需求摘要）。右侧可切换多份需求并保存优先项。旧 requirement_bindings 一次性迁入同库 requirement_links；迁移有回执，解除后不会被旧记录恢复。移除关联不会删除会话、项目、文档或讨论。所有修改仍受版本检查、幂等命令和事务保护。
 
-## 协作可视化插件接口（0.1.29）
+## 协作可视化插件接口
 
-`collaboration.snapshot` 需要 `session.read`，仅允许交互面板读取当前活动群聊；普通单人会话或未选会话返回 null。返回 `{version:1,session:{id,name},roles,run,activities,messages}`。roles 仅含 id/name/color；run 包含当前运行标识、状态、协调者、任务、时间线和产物摘要。messages 包含当前运行的文字输出、角色和 @ 身份、任务标识及时间，工具仅含名称/状态。凭据、角色提示词、思考块、工具参数和完整输出不在接口范围。宿主重新检查最新插件启用状态与权限，后台工具运行时无法调用。
+`collaboration.snapshot` 需要 `session.read`，仅允许交互面板读取当前活动角色会话；普通单人会话或未选会话返回 null。当前返回 `{version:2,availableRoleCount,session:{id,name},roles,run,activities,messages}`。版本 2 保留版本 1 的原有字段，并增加自动选角和上下文来源信息：
+
+- `availableRoleCount` 是本次可用目录的数量；`roles` 仅含实际参与者的 id/name/color，不能把整个目录当成在执行的成员。
+- `run.selectionMode='auto'` 表示自动选角；旧会话缺少此字段时保留原来的成员语义。
+- `run.context={policy:'task-isolated-recall',records:number}` 描述共享记录策略和数量。
+- `run.tasks[].contextSources` 是宿主在派发时记录的实际注入来源 ID，例如 objective、requirements、history、guidance:N、outcome:N。它不包含模型执行中另行召回的记录；工具活动可在执行记录中查看。后续产生的结果不会倒填为此前任务的输入。
+- `run.planning` 包含公开的 kind、complexity、brief、reason 和 reviewerId，供面板说明任务评估、全局工作简报和选人依据。
+- 任务仍含角色、标题、阶段、状态、dependsOn、handoffFrom、waitingReason 和 messageId；增加 stage 说明具体工作环节。dependencyCount / handoffCount 是完整关系数，数组有界投影省略关系时应明确提示。handoffFrom 包含宿主在派发时记录的实际结果输入来源，不额外构成调度依赖。run 仍含时间线、产物摘要与复核结果。
+- 时间线保存状态变更的时间与当时任务关系；可据 running 区间累计执行时间，重复 running 元数据不应重新计时。回放应截止于所选事件，不能把当前墙钟或未来完成时间带入过去。messages 的 time / finishedAt 可作为旧会话缺少事件时的还原依据；无法确认的时间应显示未知。
+
+messages 包含当前运行的公开文字输出、角色和 @ 身份、任务标识及时间，工具仅含名称/状态。凭据、角色提示词、思考块、工具参数和完整工具输出不在接口范围。宿主重新检查最新插件启用状态与权限，后台工具运行时无法调用。
 
 会话内容、成员或活动会话变化时发送 `collaboration.changed`，插件应合并并发刷新。`surface.changed` 的 visible=false 时应暂停渲染与回放。回放界面、时间还原、办公室场景和动画属于独立 `lumo.office` 插件，客户端不内置可视化依赖或入口。`session.read` 同时允许读取当前会话的执行正文，安装时应向用户说明。
+
+角色执行中的共享召回通过 `team_context` MCP 模块提供，不属于可视化面板 API。先 search/load，再用 tools_read 调用 `team_context_search({query?,taskId?,roleId?,offset?,limit?})` 或 `team_context_read({id,offset?,limit?})`。搜索每页最多 8 条，读取每页最多 6000 个 Unicode 字符，返回 revision、fingerprint 和 nextOffset。revisionScope=workflow 表明 revision 是工作流修订号，状态更新也会令其变化；记录内容是否变化以 fingerprint 为准。记录包含 objective、history、requirements、tasks、artifacts、outcome:N、guidance:N。宿主从当前活跃执行标识确定会话与团队，模型不能选择其他会话；任务结束后原执行凭据不能继续读取。
 
 
 ## 共享文档编辑（客户端 0.1.30 起）
@@ -626,3 +638,5 @@ AI 不依赖 Tiptap 付费服务，用户预览后应用建议；正文变化后
 客户端初次展示会话时按消息数量与工具记录大小限定渲染范围，更早的记录通过顶部入口展开；记忆来源跳转会自动展开目标消息。完整会话仍保留在状态和持久化快照中，重试、回滚与保存使用完整记录。启动优化同时减少快照深拷贝、在后台序列化 UTF-8 字节，并将入口导入与引导检查并行；启动反馈画面单独验收，不计作实际内容就绪的性能收益。
 
 开发验证：`node scripts/verify-plugin-startup.mjs` 使用真实 PluginHost 和需求／知识插件构建，给持久化与 IPC 注入延迟，检查加载反馈、请求并发、保存去重、失败与重试。`LUMO_QA_WEBKIT=1 node scripts/verify-plugin-startup.mjs` 运行 WebKit 版本。此检查验证浏览器沙箱中的加载行为，不代表实体客户端磁盘耗时基准；原生集成检查仍由 `scripts/verify-plugin-loading.mjs` 等脚本提供。
+
+角色协作快照 v2 的 `run.planning` 提供公开的 `kind`、`complexity`、`brief`、`reason`、`reviewerId`；`run.tasks[].stage` 是协调者定义的具体工作阶段。插件可用 `run.coordinatorId` 标出总调度，根据真实任务 phase/status 显示规划、执行、整合、复核和交付。planning 是当前状态，历史回放不得将当前规划内容显示为过去已知内容。

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { diagnostic } from "./diagnostics";
+import { encodeSnapshot } from "./snapshot-encoding";
 export const desktop = isTauri();
 const quietCommands = new Set([
   "client_log",
@@ -26,7 +27,9 @@ export async function call<T>(
                   Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes,
                 ).json() as Promise<T>,
             )
-          : await invoke<T>(command, args);
+          : command === "save_state"
+            ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot))
+            : await invoke<T>(command, args);
       if (
         !quietCommands.has(command) &&
         !(command === "plugin_tool_runtime" && args?.action === "claim")

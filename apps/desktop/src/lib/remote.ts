@@ -117,6 +117,7 @@ async function remoteStart(config: RemoteConfig) {
       server: config.server,
       room: config.room,
       token: config.desktopToken,
+      key: config.key,
       connectionId: current,
       channel,
     });
@@ -561,7 +562,7 @@ async function dispatchRemote(request: RemoteMessage) {
         .map((role) => role.id),
     );
     if (args.mode === "team" && !roleIds.length)
-      throw new Error("请先在电脑端配置可用角色，再选择群聊成员");
+      throw new Error("请先在电脑端配置可用角色");
     const session = hub.newSession(args.mode === "team" ? "team" : "single");
     if (!session) throw new Error("无法创建会话");
     patchSession(session.id, (s) => ({
@@ -604,8 +605,8 @@ async function dispatchRemote(request: RemoteMessage) {
     if (args.mode !== session.mode && sessionModeLocked(session))
       throw new Error("会话开始后不能切换模式，请新建会话");
     const roleIds = validateRoles(args.roleIds, session.roleIds);
-    if (args.mode === "team" && !roleIds.length)
-      throw new Error("请至少选择一位群聊成员");
+    if (args.mode === "team" && !hub.roles.some(role => hub.detections.some(d => d.id === role.agentId && d.installed)))
+      throw new Error("请先在电脑端配置可用角色");
     patchSession(session.id, (value) => ({
       ...value,
       mode: args.mode as "single" | "team",
@@ -842,6 +843,8 @@ async function initRemote() {
     payload?: Packet;
     connectionId?: string;
     reason?: string;
+    nativeRetry?: boolean;
+    permanent?: boolean;
   }>("remote-relay", async (event) => {
     const message = event.payload;
     if (message.connectionId && message.connectionId !== connectionId) return;
@@ -861,11 +864,12 @@ async function initRemote() {
       if (message.type === "disconnected") {
         if (
           message.reason === "revoked" ||
-          message.reason === "invalid message"
+          message.reason === "invalid message" ||
+          message.permanent
         ) {
           stopped = true;
-          useRemote.setState({ error: "配对已失效，请重新生成连接二维码。" });
-        } else retryRemote();
+          useRemote.setState({ error: message.reason === "replaced" ? "连接被另一应用实例接管，请关闭重复实例后重新连接。" : "配对已失效，请重新生成连接二维码。" });
+        } else if (!message.nativeRetry) retryRemote();
       }
       return;
     }

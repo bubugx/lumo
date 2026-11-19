@@ -1,6 +1,6 @@
-import { CORE_ROLE_IDS } from "./role-catalog";
 import type { Hub } from "./hub-types";
 import type { Session } from "./types";
+import { agentSelection } from "./agent-selection";
 import { uid } from "./bridge";
 import { forkSessionSnapshot, sessionBusy } from "./sessions";
 
@@ -21,20 +21,19 @@ export function sessionActions(
   return {
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
+      const agentId = s.detections.find((d) => d.installed)?.id || "codex";
+      const remembered = agentSelection(agentId);
       const session: Session = {
         id: uid(),
         workspaceId: s.workspaces.some((w) => w.id === workspaceId)
           ? workspaceId
           : "",
-        name: mode === "team" ? "新的团队讨论" : "新的任务",
-        agentId: s.detections.find((d) => d.installed)?.id || "codex",
-        profileId: "",
+        name: mode === "team" ? "新的角色任务" : "新的任务",
+        agentId,
+        ...remembered,
+        profileId: s.profiles.some(p=>p.id===remembered.profileId) ? remembered.profileId : "",
         mode,
-        roleIds: s.roles
-          .filter((r) =>
-            CORE_ROLE_IDS.includes(r.id) && s.detections.some((d) => d.id === r.agentId && d.installed),
-          )
-          .map((r) => r.id),
+        roleIds: [],
         permissionMode: s.defaultPermissionMode || "auto",
         contextIds: [],
         status: "idle",

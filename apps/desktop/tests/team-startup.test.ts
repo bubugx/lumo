@@ -54,3 +54,26 @@ it('passes the role native model and effort to actual prepared member requests a
  hub.roles[0].nativeModel='native-review';
  const second=await prepare();expect(second.request.nativeModel).toBe('native-review');expect(second.message.nativeKey).not.toBe(first.message.nativeKey);
 });
+
+it('starts with an empty roster, admits available library roles and skips unrelated invalid configurations',async()=>{
+ const {hub,runtime}=setup();
+ hub.sessions[0].roleIds=[];hub.resources=[];hub.libraryRoot='/fixture/library';hub.sessions[0].created=1;
+ hub.roles.push({id:'builder',name:'工程师',agentId:'cursor',profileId:'',identity:'只负责实现'});
+ mock.call.mockImplementation(async(command,args)=>command==='host_team_start'?{id:args.spec.team.id,sessionId:'s',revision:1,teamRun:{...args.spec.team,hostManaged:true},execution:null,status:'thinking'}:undefined);
+ await runtime.startTeam('s','u');
+ const spec=mock.call.mock.calls.find(([command])=>command==='host_team_start')?.[1].spec;
+ expect(spec.members.map((m:any)=>m.id)).toEqual(['builder']);
+ expect(spec.team).toMatchObject({selectionMode:'auto',coordinatorId:'builder'});
+ expect(spec.team.detail).toBeUndefined();
+ expect(spec.sharedContext.objective).toBe('组织团队一起开发系统');
+ expect(spec.members[0].request.prompt).toBe('');
+ expect(spec.members[0].request.resumeId).toBe(null);
+ expect(spec.governance.reviewerId).toBe('');
+});
+it('does not silently substitute a different role for an explicitly mentioned unavailable role',async()=>{
+ const {hub,runtime}=setup();hub.resources=[];hub.sessions[0].roleIds=[];
+ hub.sessions[0].messages[0].blocks=[{id:'text',type:'text',text:'请直接回答'}];
+ hub.roles.push({id:'builder',name:'工程师',agentId:'cursor',profileId:'',identity:'实现'});
+ await expect(runtime.startTeam('s','u',['lead'])).rejects.toThrow('指定角色配置不可用');
+ expect(mock.call).not.toHaveBeenCalledWith('host_team_start',expect.anything());
+});

@@ -77,7 +77,7 @@ export function teamDirective(
     )
       throw Error("协作任务编号无效");
     if (!roles.some((r) => r.id === item.roleId))
-      throw Error("协作安排引用了不在群聊中的成员");
+      throw Error("协作安排引用了不可用的角色成员");
     if (
       typeof item.title !== "string" ||
       !item.title.trim() ||
@@ -191,8 +191,8 @@ export function teamTasksConflict(a: TeamTask, b: TeamTask) {
 }
 export function teamInstructions(run: TeamRun, task: TeamTask, roles: Role[]) {
   if(run.directed)return `用户明确点名由你直接处理，请自己完整回答并验证本次请求：${task.instruction}。不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。`;
-  return `你在 Lumo 群组中自动协作。所有成员共享对话、任务清单和同一个项目，用户最新补充优先。
-团队成员（只能向这些 roleId 指派）：\n${roles.map((r) => `${r.id} · @${r.name}：${r.identity}`).join("\n")}
+  return `你在 Lumo 角色模式中自动协作。每个角色有独立任务上下文，共享同一个项目，用户最新补充优先。
+团队成员（只能向这些 roleId 指派）：\n${roles.map((r) => `${r.id} · @${r.name}：${r.identity.slice(0,240)}`).join("\n")}
 当前任务清单：\n${run.tasks.map((t) => `${t.id} · ${t.status} · @${roles.find((r) => r.id === t.roleId)?.name || t.roleId} · ${t.title} · 前置:${t.dependsOn.join(",") || "无"}`).join("\n")}
 本次职责：${task.phase === "plan" ? "作为协调者，分析用户需求并按成员职责拆分任务。简单问题可直接回答并完成。规划阶段不要修改文件。没有依赖的工作可并行；产品需求→架构→实现→测试等必须写明依赖。" : task.phase === "review" ? "作为协调者，根据共享记录检查实际交付和验证结果。仍有工作则继续分配，需要返工可用新编号交回对应成员。确实完成才输出 complete；需要用户信息则 waiting 并说明。复核阶段不要自行代替其他成员修改文件。" : `执行分配给你的任务：${task.title}\n${task.instruction}\n${task.access === "read" ? "本任务只读，请勿修改项目文件。" : `只修改此任务声明的文件范围：${task.paths.join("、") || "未限定（独占执行）"}。不要改其他成员负责的文件。`}`}
 ${task.phase !== "work" && task.instruction ? `当前安排要求：${task.instruction}` : ""}

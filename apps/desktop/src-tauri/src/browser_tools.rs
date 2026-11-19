@@ -50,6 +50,7 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::office_tools::tools());
     items.as_array_mut().unwrap().extend(crate::computer_tools::tools());
     items.as_array_mut().unwrap().extend(crate::device_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
     items
 }
 async fn handle(
@@ -148,6 +149,13 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name.starts_with("team_context_") {
+        let hub = app.state::<crate::Hub>();
+        let session = hub.runs.lock().await.get(session_run).map(|r|r.request.session_id.clone()).ok_or("任务已结束")?;
+        let store = hub.host.clone();
+        let run = session_run.to_owned(); let name = name.to_owned(); let args = args.clone();
+        return tauri::async_runtime::spawn_blocking(move || crate::host_team::context::dispatch(&store, &session, &run, &name, &args)).await.map_err(|e|e.to_string())?;
+    }
     if name.starts_with("device_") {
         let run = app.state::<crate::Hub>().runs.lock().await.get(session_run).cloned().ok_or("任务已结束")?;
         if matches!(name, "device_dispatch" | "device_stop") {

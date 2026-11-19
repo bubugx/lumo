@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.42"
+version = "0.1.43"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -29,6 +29,7 @@ futures-util = "0.3"
 portable-pty = "0.9"
 libc = "0.2"
 sha2 = "0.10"
+ring = "0.17"
 hmac = "0.12"
 prost = "0.14"
 sha1 = "0.10"

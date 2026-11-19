@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
@@ -38,8 +38,22 @@ export function renderParsedMarkdown(tree: Root, remote: boolean): ReactNode {
 }
 
 export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = false }: { text: string; remote?: boolean }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const node = container.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { root: node.closest(".conversation-scroll"), rootMargin: "600px 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const tree = useSyncExternalStore(
-    useMemo(() => (listener: () => void) => markdownCache.subscribe(text, listener), [text]),
+    useMemo(() => (listener: () => void) => visible ? markdownCache.subscribe(text, listener) : () => {}, [text, visible]),
     () => markdownCache.read(text),
     () => undefined,
   );
@@ -50,5 +64,5 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = fa
   const extending = !content && prefix?.remote === remote && text.startsWith(prefix.text);
   // The entire message is readable immediately. Parsing never delays navigation
   // or leaves a white hole while the worker formats tables, links and code.
-  return <div className={`markdown ${content || extending ? "" : "markdown-pending"}`}>{content || (extending ? <>{prefix.content}<span className="markdown-pending">{text.slice(prefix.text.length)}</span></> : text)}</div>;
+  return <div ref={container} className={`markdown ${content || extending ? "" : "markdown-pending"}`}>{content || (extending ? <>{prefix.content}<span className="markdown-pending">{text.slice(prefix.text.length)}</span></> : text)}</div>;
 });

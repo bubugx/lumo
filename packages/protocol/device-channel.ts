@@ -203,6 +203,13 @@ export class DeviceChannel {
             this.clearTimers();
             socket.close();
           }
+          if (message.allowed) void this.request("availability_status").then(availability => {
+            if (this.socket === socket && availability?.settings) this.update({ availability });
+          }).catch(() => {});
+        }
+        if ((message as { type: string }).type === "host_status") {
+          const availability = (message as unknown as { availability: ConnectionState["availability"] }).availability;
+          if (availability?.settings) this.update({ availability, status: "connected", error: "" });
         }
         if (message.type === "snapshot")
           this.update({

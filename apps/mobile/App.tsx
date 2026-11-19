@@ -184,7 +184,6 @@ function Mobile() {
   const [filter, setFilter] = useState<"all" | "active" | "archived">("all");
   const [mode, setMode] = useState<"single" | "team">("single");
   const [members, setMembers] = useState<string[] | undefined>();
-  const [memberDraft, setMemberDraft] = useState<string[]>([]);
   const [files, setFiles] = useState<MobileAttachment[]>([]);
   const [uploading, setUploading] = useState("");
   const [manageId, setManageId] = useState("");
@@ -1099,7 +1098,7 @@ function Mobile() {
                       color={colors.accent}
                     />
                     <Text style={styles.contextText}>
-                      {selectedMode === "team" ? "群聊" : "任务"}
+                      {selectedMode === "team" ? "角色模式" : "任务"}
                     </Text>
                     <Ionicons
                       name="chevron-down"
@@ -1110,16 +1109,14 @@ function Mobile() {
                   {selectedMode === "team" && (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="群聊成员"
+                      accessibilityLabel="查看角色目录，自动协作"
                       style={styles.contextButton}
-                      disabled={busy || current?.busy}
                       onPress={() => {
-                        setMemberDraft(selectedMembers);
                         setPicker("members");
                       }}
                     >
                       <Text style={styles.contextText}>
-                        成员 · {selectedMembers.length}
+                        自动协作 · {state.snapshot.roles?.length || 0}
                       </Text>
                       <Ionicons
                         name="chevron-down"
@@ -1444,7 +1441,7 @@ function Mobile() {
                           account: "选择账号实例",
                           workspace: "选择项目",
                           mode: "会话模式",
-                          members: "群聊成员",
+                          members: "角色目录",
                           manage: "会话管理",
                           sessions: "Lumo",
                           projects: "电脑上的文件与文件夹",
@@ -1579,9 +1576,9 @@ function Mobile() {
                           },
                           {
                             id: "team",
-                            name: "群聊",
+                            name: "角色模式",
                             description:
-                              "选择电脑上已有的角色，让多位成员协作。",
+                              "直接描述任务，Agent 会自动调度电脑上的角色协作完成。",
                           },
                         ] as const
                       ).map((item) => (
@@ -1607,49 +1604,8 @@ function Mobile() {
                     </View>
                   ) : presentedPicker === "members" ? (
                     <View style={{ gap: 12 }}>
-                      {!state.snapshot.roles?.length && (
-                        <Text style={styles.body}>
-                          请先在电脑端配置角色并安装对应 Agent。
-                        </Text>
-                      )}
-                      {(state.snapshot.roles || []).map((role) => (
-                        <Pressable
-                          key={role.id}
-                          accessibilityRole="checkbox"
-                          accessibilityState={{
-                            checked: memberDraft.includes(role.id),
-                          }}
-                          accessibilityLabel={role.name}
-                          style={styles.sheetOption}
-                          onPress={() =>
-                            setMemberDraft((value) =>
-                              value.includes(role.id)
-                                ? value.filter((id) => id !== role.id)
-                                : [...value, role.id],
-                            )
-                          }
-                        >
-                          <Text style={styles.sheetOptionText}>
-                            {role.name}
-                          </Text>
-                          <Ionicons
-                            name={
-                              memberDraft.includes(role.id)
-                                ? "checkbox"
-                                : "square-outline"
-                            }
-                            size={22}
-                            color={colors.accent}
-                          />
-                        </Pressable>
-                      ))}
-                      <Action
-                        title="保存成员"
-                        disabled={busy || !memberDraft.length}
-                        onPress={() =>
-                          void configure(selectedMode, memberDraft)
-                        }
-                      />
+                      <Text style={styles.body}>Agent 按任务自动分工协作。角色及 Agent 配置可在电脑端管理。</Text>
+                      {(state.snapshot.roles || []).map(role => <View key={role.id} style={styles.sheetOption}><Text style={styles.sheetOptionText}>{role.name}</Text></View>)}
                     </View>
                   ) : presentedPicker === "manage" && managed ? (
                     <View style={{ gap: 14 }}>

@@ -3,6 +3,8 @@ import { View, Text, Pressable, Platform } from "react-native";
 import { Glass, Action } from "./MobileControls";
 import { DeviceList } from "./DeviceList";
 import { DeviceCoordination } from "./DeviceCoordination";
+import { RemoteAvailabilityCard } from "./RemoteAvailabilityCard";
+import { deviceLayout as d } from "./device-layout";
 import { styles } from "./mobile-styles";
 import type { ConnectionState, SavedDevice } from "./connection-types";
 import type { useAndroidUpdate } from "./client-updates";
@@ -32,36 +34,42 @@ export function DevicePage({
 }: Props) {
   return (
     <>
-      <Glass style={styles.deviceCard}>
-        <Text style={styles.welcomeTitle}>
-          {connected
-            ? "你的桌面，已连接"
-            : state.status === "waiting"
-              ? "请在电脑上确认连接"
-              : "连接一台电脑"}
-        </Text>
-        <Text style={styles.body}>
-          {state.pairing
-            ? "配对已保存，重启和断线后会自动恢复。"
-            : "在电脑端「设置 → 设备与协作」生成二维码，首次扫码后在电脑上确认。"}
-        </Text>
-        <View style={{ flexDirection: "row", gap: 10 }}>
-          {state.pairing && state.status === "offline" && (
-            <View style={{ flex: 1 }}>
-              <Action title="重新连接" disabled={busy} onPress={onReconnect} />
-            </View>
-          )}
-          <View style={{ flex: 1 }}>
+      <Glass style={[d.card, { marginTop: 0 }]}>
+        <View style={d.row}>
+          <Text style={d.title}>
+            {connected
+              ? "你的桌面，已连接"
+              : state.status === "waiting"
+                ? "等待电脑响应"
+                : "连接一台电脑"}
+          </Text>
+          <Action
+            compact
+            title={state.pairing ? "添加设备" : "扫码连接"}
+            icon="scan-outline"
+            secondary={!!state.pairing}
+            disabled={busy}
+            onPress={onScan}
+          />
+        </View>
+        <View style={d.row}>
+          <Text style={d.caption}>
+            {state.pairing
+              ? "配对已保存 · 断线后自动恢复"
+              : "在电脑端「设备与协作」生成二维码，扫码后确认。"}
+          </Text>
+          {state.pairing && state.status !== "connected" && (
             <Action
-              title={state.pairing ? "添加设备" : "扫码连接"}
-              icon="scan-outline"
-              secondary={!!state.pairing}
+              compact
+              title="重新连接"
+              secondary
               disabled={busy}
-              onPress={onScan}
+              onPress={onReconnect}
             />
-          </View>
+          )}
         </View>
         <DeviceList
+          compact
           devices={state.devices || []}
           activeId={state.activeDeviceId}
           disabled={busy || uploading}
@@ -69,11 +77,12 @@ export function DevicePage({
           onManage={onManage}
         />
         {state.error && (
-          <Text style={styles.error} accessibilityRole="alert">
+          <Text style={d.error} accessibilityRole="alert">
             {state.error}
           </Text>
         )}
       </Glass>
+      <RemoteAvailabilityCard key={state.activeDeviceId} state={state} />
       <DeviceCoordination state={state} onOpenTask={onOpenTask} />
       {Platform.OS === "android" && (
         <View style={{ gap: 8, marginTop: 16 }}>

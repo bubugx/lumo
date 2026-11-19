@@ -1,3 +1,6 @@
+mod crypto;
+mod transport;
+pub use transport::restore;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
@@ -87,53 +90,15 @@ pub async fn remote_pair(server: String) -> Result<Value, String> {
 #[tauri::command]
 pub async fn remote_connect(
     app: AppHandle,
-    relay: State<'_, Relay>,
     server: String,
     room: String,
     token: String,
     connection_id: String,
     channel: Option<String>,
+    key: Option<String>,
 ) -> Result<(), String> {
     let channel = remote_channel(channel)?;
-    let mut url = base(&server)?
-        .join("/v1/relay")
-        .map_err(|e| e.to_string())?;
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-    url.set_scheme(scheme).map_err(|_| "服务地址无效")?;
-    let (socket, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        tokio_tungstenite::connect_async(url.as_str()),
-    )
-    .await
-    .map_err(|_| "连接中继超时")?
-    .map_err(|e| e.to_string())?;
-    let (mut write, mut read) = socket.split();
-    write
-        .send(tokio_tungstenite::tungstenite::Message::Text(
-            json!({"type":"auth","role":"desktop","room":room,"token":token})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-    let (tx, mut rx) = mpsc::channel::<String>(32);
-    let job = tokio::spawn(async move {
-        let mut reason = String::new();
-        loop {
-            tokio::select! {packet=read.next()=>{match packet{Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))=>{if let Ok(mut value)=serde_json::from_str::<Value>(&text){value["connectionId"]=json!(connection_id);let _=app.emit_to("main","remote-relay",value);}},Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(p)))=>{let _=write.send(tokio_tungstenite::tungstenite::Message::Pong(p)).await;},Some(Ok(tokio_tungstenite::tungstenite::Message::Close(frame)))=>{reason=frame.map(|f|f.reason.to_string()).unwrap_or_default();break},Some(Ok(_))=>{},_=>break}},out=rx.recv()=>{if let Some(out)=out{if write.send(tokio_tungstenite::tungstenite::Message::Text(out.into())).await.is_err(){break;}}else{break;}}}
-        }
-        let _ = app.emit_to(
-            "main",
-            "remote-relay",
-            json!({"type":"disconnected","connectionId":connection_id,"reason":reason}),
-        );
-    });
-    let mut current = relay.0.lock().await;
-    if let Some((_, old)) = current.remove(&channel) {
-        old.abort();
-    }
-    current.insert(channel, (tx, job));
-    Ok(())
+    transport::connect(app, transport::Config { server, room, token, connection_id, channel, key }).await
 }
 #[tauri::command]
 pub async fn remote_send(

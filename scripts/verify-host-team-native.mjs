@@ -15,7 +15,7 @@ let native,restarts=0,finish;const result=new Promise(done=>finish=done);
 const launch=()=>spawn(join(output,'native-lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
 const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let data='';for await(const chunk of req)data+=chunk;res.end('ok');if(req.url==='/restart'){restarts++;native.once('exit',()=>{native=launch();});native.kill('SIGKILL');}else if(req.url==='/result')finish(JSON.parse(data));else console.log('PROGRESS',data);});
 await new Promise(done=>server.listen(0,'127.0.0.1',done));const endpoint=`http://127.0.0.1:${server.address().port}`;
-const agent={id:'codex',name:'团队原生验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/team-peer.mjs')],protocol:'codex',env:{LUMO_QA_TEAM_LOG:log,LUMO_QA_TEAM_PROJECT:project},description:'本地协议验收',color:'#777'};
+const agent={id:'codex',name:'团队原生验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/team-peer.mjs')],protocol:'codex',env:{LUMO_QA_TEAM_LOG:log,LUMO_QA_TEAM_PROJECT:project,LUMO_QA_ROLE_CONTEXT:'1'},description:'本地协议验收',color:'#777'};
 const source=`
 import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
@@ -23,12 +23,12 @@ const check=(v,m)=>{if(!v)throw Error(m)},wait=ms=>new Promise(r=>setTimeout(r,m
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
 const until=async(fn,label)=>{for(let i=0;i<600;i++){const r=await fn();if(r)return r;await wait(40);}throw Error('等待超时：'+label+' / '+useHub.getState().notice)};
 const state=()=>useHub.getState(),chat=id=>state().sessions.find(s=>s.id===id),text=m=>m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('');
-const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'codex',mode:'team',roleIds:['role0','role1','role2','role3'],profileId:'',nativeIds:{},messages:[],status:'idle',permissionMode:'full',created:Date.now()};state().update({sessions:[...state().sessions,s],activeSession:id});return s;};
+const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'codex',mode:'team',roleIds:[],profileId:'',nativeIds:{},messages:[],status:'idle',permissionMode:'full',created:Date.now()};state().update({sessions:[...state().sessions,s],activeSession:id});return s;};
 (async()=>{try{
  useHub.setState({detect:async()=>useHub.setState({detections:[{id:'codex',installed:true}],detecting:false}),scan:async()=>{}});
  if(localStorage.getItem('team-project')!==${JSON.stringify(project)}){
   localStorage.setItem('team-project',${JSON.stringify(project)});localStorage.removeItem('team-stage');
-  useHub.setState({agents:[${JSON.stringify(agent)}],detections:[{id:'codex',installed:true}],resources:[],roles:[0,1,2,3].map(i=>({id:'role'+i,name:i?'成员'+i:'产品负责人',identity:'原生团队验收成员',agentId:'codex',profileId:'',color:'gray'})),profiles:[],plugins:[],workspaces:[{id:'project',name:'隔离团队项目',path:${JSON.stringify(project)}}],sessions:[],activeWorkspace:'project',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:true,tool:null,hostEventCursor:0});create('normal');await state().save();
+  useHub.setState({agents:[${JSON.stringify(agent)}],detections:[{id:'codex',installed:true}],resources:[],roles:Array.from({length:52},(_,i)=>i).map(i=>({id:'role'+i,name:i?'成员'+i:'产品负责人',identity:'原生团队验收成员',agentId:'codex',profileId:'',color:'gray'})),profiles:[],plugins:[],workspaces:[{id:'project',name:'隔离团队项目',path:${JSON.stringify(project)}}],sessions:[],activeWorkspace:'project',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:true,tool:null,hostEventCursor:0});create('normal');await state().save();
  }
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>state().ready&&state().detections.some(d=>d.id==='codex'&&d.installed),'实际应用初始化');
@@ -40,8 +40,11 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
   await post('/result',{passed:true,engine:${JSON.stringify(`actual ${process.platform} ${process.arch} WebKit App/store/native CLI`)},nativeStore:true,webviewReload:true,parallelDisjointWriters:true,dagDependencies:true,independentReview:true,managerIntegration:true,finalDelivery:true,quotaFailureCancelsPeers:true,explicitResume:true,guidanceSupersedesOldPlan:true,liveFileProjection:true,hostGoal:true,hostLoop:true,hostCrashRecovery:true,noAutomaticRerun:true,legacyTeamMigration:true,guidanceDuringPreparation:true,concurrentMemberStatus:true,abandonedDraftSuperseded:true,noBuiltInGraph:true,hostAuthoredHandoffs:true,snapshotReviewReceipt:true,directMentionIsolation:true,steeredMentionIsolation:true,requirementsCoverage:true,automaticPlanRepair:true,missingCheckRepair:true,automaticCorrection:true,boundedRework:true});return;
  }
  if(!localStorage.getItem('team-stage')){
+  state().update({sessions:state().sessions.map(s=>s.id==='normal'?{...s,messages:[{id:'history-contract',role:'user',name:'你',time:1,blocks:[{id:'h',type:'text',text:'RECALL_ONLY_CONTRACT: final output must preserve UTF-8 中文契约'}]}]}:s)});
   await state().send('CASE:normal');await until(()=>chat('normal').teamRun?.tasks.filter(t=>t.status==='running').length===2,'无冲突成员并行');
   check(chat('normal').teamRun.hostManaged,'团队未迁移到宿主');
+  check(chat('normal').teamRun.selectionMode==='auto'&&chat('normal').teamRun.availableRoleIds.length===52,'未自动启用角色目录');
+  check(chat('normal').roleIds.length<52,'把可用角色目录当成了实际参与者');
   await until(()=>document.querySelector('.team-live-status')?.textContent.includes('2 位成员正在协作'),'并行成员的真实状态展示');
   check(!document.querySelector('.workflow-role-node,.team-workbench'),'客户端仍内置协作图谱');
   await until(()=>chat('normal').messages.some(m=>m.fileChanges?.some(f=>f.path==='b.md')),'执行中文件摘要');
@@ -118,6 +121,8 @@ try{
  const dependentStart=normalRecords.find(t=>t.kind==='turn'&&t.task==='C').at;
  const evidence={...report,validated:false,handoffMs:firstWork-planDone,dependencyHandoffMs:dependentStart-dependencyDone,turns:turns.map(t=>({case:t.caseName,task:t.task,pid:t.pid,at:t.at})),checkedAt:new Date().toISOString()};
  await writeFile(reportPath,JSON.stringify(evidence,null,2));assert.equal(report.passed,true,JSON.stringify(report));
+ assert(records.some(r=>r.kind==='context-recall'&&r.verified),'未通过真实 MCP 按需读取共享上下文');
+ assert(!turns.find(t=>t.caseName==='normal'&&t.task==='C').prompt.includes('RECALL_ONLY_CONTRACT'),'无关历史预先注入了执行角色上下文');
  assert(records.some(r=>r.kind==='steer'&&r.caseName==='guide'),'active guidance was not cooperatively steered');
  const byCase=name=>{
   const sequence=turns.filter(t=>t.caseName===name&&!['coordinate','deliver'].includes(t.task)).map(t=>t.task);
@@ -128,7 +133,7 @@ try{
  };
  assert(turns.some(t=>t.caseName==='normal'&&t.task==='coordinate'));assert(turns.some(t=>t.caseName==='normal'&&t.task==='deliver'));
  const reviewTurn=turns.find(t=>t.caseName==='normal'&&t.task==='review');assert(reviewTurn.prompt.includes('独立复核者：role3')); 
- assert.deepEqual(byCase('direct'),['DIRECT']);assert.deepEqual(byCase('pointed'),['plan','HOLD','DIRECT']);assert.deepEqual(byCase('partial'),['plan','plan','A','B','C','review','review']);assert.deepEqual(byCase('normal'),['plan','A','B','C','review']);assert.deepEqual(byCase('correction'),['plan','A','B','C','review','FIX','review']);assert.deepEqual(byCase('bounded'),['plan','A','B','C','review',...Array.from({length:5},()=>['FIX','review']).flat()]);assert.deepEqual(byCase('failure'),['plan','A','B','A','B','C','review']);assert.deepEqual(byCase('guide'),['plan','HOLD','plan','GUIDED','review']);assert.deepEqual(byCase('preparing').filter(t=>t!=='plan'),['GUIDED','review']);assert(byCase('preparing').filter(t=>t==='plan').length<=2);assert.deepEqual(byCase('legacy'),['GUIDED','review']);assert.deepEqual(byCase('crash'),['CRASH','CRASH']);assert.equal(restarts,1);
+ assert.deepEqual(byCase('direct'),['DIRECT']);assert.deepEqual(byCase('pointed'),['plan','HOLD','DIRECT']);assert.deepEqual(byCase('partial'),['plan','plan','A','B','C','review','review']);assert.deepEqual(byCase('normal'),['plan','A','B','C','review']);assert.deepEqual(byCase('correction'),['plan','A','B','C','review','FIX','review']);assert.deepEqual(byCase('bounded'),['plan','A','B','C','review',...Array.from({length:5},()=>['FIX','review']).flat()]);assert.deepEqual(byCase('failure'),['plan','A','B','A','B','C','review']);assert.deepEqual(byCase('guide'),['plan','HOLD','plan','GUIDED','review']);assert.deepEqual(byCase('preparing').filter(t=>!['plan','HOLD'].includes(t)),['GUIDED','review']);assert(!byCase('preparing').includes('OBSOLETE'));assert(byCase('preparing').filter(t=>t==='plan').length<=2);assert.deepEqual(byCase('legacy'),['GUIDED','review']);assert.deepEqual(byCase('crash'),['CRASH','CRASH']);assert.equal(restarts,1);
  const normal=records.filter(t=>t.caseName==='normal');assert(normal.find(t=>t.kind==='turn'&&t.task==='B').at<normal.find(t=>t.kind==='done'&&t.task==='A').at,'writers did not actually overlap');const cancelledPeer=turns.find(t=>t.caseName==='failure'&&t.task==='B');let peerAlive=false;try{process.kill(cancelledPeer.pid,0);peerAlive=true;}catch{}assert(!peerAlive,'failed team retained the cancelled member process');
- evidence.validated=true;evidence.cooperativeGuidanceCheckpoint=true;await writeFile(reportPath,JSON.stringify(evidence,null,2));console.log('PASS',evidence);
+ evidence.validated=true;evidence.automaticRoleLibrary=52;evidence.emptyRoster=true;evidence.liveMcpContextRecall=true;evidence.cooperativeGuidanceCheckpoint=true;await writeFile(reportPath,JSON.stringify(evidence,null,2));console.log('PASS',evidence);
 }finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}

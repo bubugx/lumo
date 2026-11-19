@@ -1,6 +1,8 @@
+import { availableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
 import { historyWindowStart } from "../lib/history-window";
+import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import { useMessageFocus } from "../lib/message-focus";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
@@ -27,7 +29,7 @@ import { ChangesSummary } from "./ActivityFloat";
 import { Companion } from "./Companion";
 import {
   ContextPicker,
-  MemberPicker,
+  RoleDirectory,
   PermissionPicker,
   type ContextKind,
 } from "./ComposerControls";
@@ -166,7 +168,7 @@ export const Conversation = memo(function Conversation() {
           }
         }
         if (currentSessionRef.current !== targetSession) {s.notify("已切换会话，请在目标会话重新添加文件");return;}
-        if (directories.length) setMentionIds(ids => [...new Set([...ids, ...directories])]);
+        for (const id of [...new Set(directories)]) editorRef.current?.insertMention(id, id.slice(10).split(/[\\/]/).pop() || id.slice(10));
         setAttachments((prev) => {
           const merged = [...prev, ...loaded];
           if (
@@ -412,7 +414,11 @@ export const Conversation = memo(function Conversation() {
         t = useHub.getState().sessions.find((x) => x.id === t!.id);
       }
     }
-    if (t) patchSession(t.id, (x) => ({ ...x, ...data }));
+    if (t) patchSession(t.id, (x) => {
+      const next = { ...x, ...data };
+      if (["agentId", "providerInstanceId", "profileId", "nativeModel", "reasoningEffort"].some(key => key in data)) rememberAgentSelection(next);
+      return next;
+    });
   };
   const submit = async (override?: string) => {
     const input = override ?? text;
@@ -528,7 +534,7 @@ export const Conversation = memo(function Conversation() {
               <Companion interactive />
             </div>
             <h1>
-              {session?.mode === "team" ? "和团队一起想一想" : "想做些什么？"}
+              {session?.mode === "team" ? "让角色协作完成任务" : "想做些什么？"}
             </h1>
             <QuickStarts
               onChoose={(prompt) => {
@@ -542,7 +548,7 @@ export const Conversation = memo(function Conversation() {
         )}
       </div>
       <div className="composer-area">
-        {!atBottom && (
+        {!!session?.messages.length && !atBottom && (
           <UiButton
             className={`conversation-bottom ${busy ? "working" : ""}`}
             title="滚动到最新消息"
@@ -573,7 +579,7 @@ export const Conversation = memo(function Conversation() {
               disabled={busy || sessionModeLocked(session)}
               options={[
                 { value: "single", label: "Agent" },
-                { value: "team", label: "群聊协作" },
+                { value: "team", label: "角色模式" },
               ]}
               onValueChange={(v) => patch({ mode: v as "single" | "team" })}
             />
@@ -689,12 +695,6 @@ export const Conversation = memo(function Conversation() {
                 )}
               </div>
             )}
-            {mentionIds.some(id => id.startsWith("directory:")) && <div className="composer-contexts">
-              {mentionIds.filter(id => id.startsWith("directory:")).map(id => <span className="attachment-file" key={id} title={id.slice(10)}>
-                <FileText size={14} />{id.slice(10).split(/[\\/]/).pop()}
-                <UiButton className="icon-button" aria-label="移除文件夹引用" onClick={() => setMentionIds(ids => ids.filter(value => value !== id))}><X size={12} /></UiButton>
-              </span>)}
-            </div>}
             {session && (
               <DesignReferences
                 sessionId={session.id}
@@ -711,15 +711,15 @@ export const Conversation = memo(function Conversation() {
               value={text}
               onChange={(v, ids) => {
                 setText(v);
-                setMentionIds((previous) => [
-                  ...previous.filter((id) => id.startsWith("design:") || id.startsWith("directory:")),
+                setMentionIds((previous) => [...new Set([
+                  ...previous.filter((id) => id.startsWith("design:")),
                   ...ids.filter((id) => !id.startsWith("design:")),
-                ]);
+                ])]);
               }}
               resources={[...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
                 .filter(
                   (r) =>
-                    (r.kind === "skill" || r.kind === "rule") &&
+                    (r.kind === "skill" || r.kind === "rule" || r.kind === "knowledge") &&
                     ((project && r.path.startsWith(project.path + "/")) ||
                       (s.libraryRoot &&
                         r.path.startsWith(s.libraryRoot + "/"))),
@@ -742,7 +742,7 @@ export const Conversation = memo(function Conversation() {
               ]}
               members={
                 session?.mode === "team"
-                  ? s.roles.filter((r) => session.roleIds.includes(r.id))
+                  ? availableRoles(s.roles, s.detections)
                   : []
               }
               onSubmit={submit}
@@ -751,7 +751,7 @@ export const Conversation = memo(function Conversation() {
                 session?.mode === "team"
                   ? canSteer
                     ? "补充要求，团队会自动调整下一步…"
-                    : "和团队聊聊你的想法…"
+                    : "描述任务，Agent 会自动分工协作…"
                   : "随心输入，开始一个任务…"
               }
             />
@@ -804,9 +804,8 @@ export const Conversation = memo(function Conversation() {
               {session && <DevicePicker session={session} patch={patch} disabled={busy} />}
               <span className="composer-spacer" />
               {session?.mode === "team" ? (
-                <MemberPicker
+                <RoleDirectory
                   session={session}
-                  patch={patch}
                   disabled={busy}
                   onEdit={(r) =>
                     setEditing(
@@ -831,14 +830,11 @@ export const Conversation = memo(function Conversation() {
                   }))}
                   placeholder="无可用 Agent"
                   onValueChange={(v) =>
-                    patch({
+                    { if (session) rememberAgentSelection(session); patch({
                       agentId: v,
-                      providerInstanceId: undefined,
-                      profileId: "",
-                      nativeModel: undefined,
-                      reasoningEffort: undefined,
+                      ...agentSelection(v),
                       nativeIds: {},
-                    })
+                    }); }
                   }
                 />
               )}

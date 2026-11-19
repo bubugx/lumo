@@ -1,6 +1,6 @@
 //! Durable team DAG authority. Provider templates are private; public events
 //! contain display metadata only. A WebView never owns a member's continuation.
-mod context;
+pub(crate) mod context;
 pub mod governance;
 mod review;
 
@@ -28,6 +28,9 @@ pub struct Task {
     /// Host-authored provenance, separate from scheduling dependencies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoff_from: Vec<String>,
+    /// Immutable sources actually included at the most recent task launch.
+    #[serde(default)]
+    pub context_sources: Vec<String>,
     pub access: String,
     pub paths: Vec<String>,
     pub phase: String,
@@ -38,6 +41,8 @@ pub struct Task {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_mode: Option<String>,
     pub id: String,
     pub user_message_id: String,
     pub coordinator_id: String,
@@ -62,6 +67,8 @@ pub struct Member {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spec {
+    #[serde(default)]
+    pub shared_context: Option<context::SharedContext>,
     #[serde(default)]
     pub governance: Option<governance::Policy>,
     pub session_id: String,
@@ -184,14 +191,19 @@ impl Workflow {
             "id":t.id,"title":t.title,"instruction":"","roleId":t.role_id,
             "dependsOn":t.depends_on.iter().take(20).collect::<Vec<_>>(),"dependencyCount":t.depends_on.len(),
             "access":t.access,"paths":[],"phase":t.phase,"stage":t.stage,"status":t.status,"messageId":t.message_id,
-            "waitingReason":self.waiting_reason(t), "handoffFrom":t.handoff_from.iter().take(20).collect::<Vec<_>>(), "handoffCount":t.handoff_from.len()
+            "waitingReason":self.waiting_reason(t), "handoffFrom":t.handoff_from.iter().take(20).collect::<Vec<_>>(), "handoffCount":t.handoff_from.len(),
+            "contextSources":t.context_sources
         })).collect::<Vec<_>>());
         team["review"] = json!(self.last_review);
         team["requirements"] = json!(self.requirements);
         team["reworkRounds"] = json!(self.rework_rounds);
         team["maxReworkRounds"] = json!(review::MAX_REWORK_ROUNDS);
-        team["governance"] = self.governance.as_ref().map(|g|json!({"kind":g.kind,"reviewerId":g.reviewer_id,"reason":g.reason,"interaction":g.interaction,"artifacts":g.artifacts,"finalArtifacts":g.final_artifacts})).unwrap_or(Value::Null);
-        team["memberIds"] = json!(self.spec.members.iter().map(|m| &m.id).collect::<Vec<_>>());
+        team["governance"] = self.governance.as_ref().map(|g|json!({"kind":g.kind,"complexity":g.complexity,"brief":g.brief,"reviewerId":g.reviewer_id,"reason":g.reason,"interaction":g.interaction,"artifacts":g.artifacts,"finalArtifacts":g.final_artifacts})).unwrap_or(Value::Null);
+        team["availableRoleIds"] = json!(self.spec.members.iter().map(|m| &m.id).collect::<Vec<_>>());
+        team["memberIds"] = if self.spec.team.selection_mode.as_deref() == Some("auto") {
+            json!(self.spec.members.iter().filter(|m| m.id == self.spec.team.coordinator_id || self.spec.team.tasks.iter().any(|t| t.role_id == m.id)).map(|m| &m.id).collect::<Vec<_>>())
+        } else { team["availableRoleIds"].clone() };
+        team["context"] = json!({"policy":"task-isolated-recall","records":context::record_count(self)});
         team["hostManaged"] = json!(true);
         team["hostRevision"] = json!(self.revision);
         json!({"id":self.spec.team.id,"sessionId":self.spec.session_id,"revision":self.revision,
@@ -355,7 +367,7 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
     valid(&spec.team.id, "协作标识")?;
     valid(&spec.team.user_message_id, "用户消息标识")?;
     if spec.members.is_empty()
-        || spec.members.len() > 32
+        || spec.members.len() > 256
         || spec.team.status != "active"
         || !spec
             .members
@@ -536,6 +548,7 @@ fn coordinator(value: &mut Workflow, phase: &str, instruction: String) {
         },
         depends_on: vec![],
         handoff_from,
+        context_sources: vec![],
         access: "read".into(),
         paths: vec![],
         phase: phase.into(),
@@ -588,6 +601,7 @@ fn directive(
         obj.insert("status".into(), json!("pending"));
         obj.remove("messageId");
         obj.remove("handoffFrom");
+        obj.remove("contextSources");
         let mut t: Task =
             serde_json::from_value(raw).map_err(|_| "协作安排任务字段无效".to_owned())?;
         if t.id.starts_with("lumo-")
@@ -650,30 +664,23 @@ fn management_pacing(phase: &str) -> &'static str {
     "\n调度时效：本轮目标是尽快提交可执行安排，不是提前完成成员的分析或交付。面向用户先用 1–3 句说明本次核对与分工，正文不重复完整任务清单、方案和验收说明；具体内容交给执行成员。控制块使用紧凑 JSON，不缩进、不重复说明。每个 instruction 通常 80–180 字，只写该成员特有的交付、输入和验收，公共背景引用原始需求与验收项；验收描述简洁且逐项完整，不删减用户诉求。明确分工和依赖后立即提交，不反复润色同一计划。已有成员回执或刚查过的能力不重复发现、加载或查询；需求创建/更新及详细工具核查由对应执行任务完成。确有独立价值且不依赖需求定稿的只读资料/能力核对可与需求撰写并行，实际消费需求基线的设计/实现仍须等待基线；不要为凑并发增加无用任务。耗时核对时在已有结论发生变化后报告简短真实进展，不输出思维链，也不将正文中的意向描述成已经派发的任务。"
 }
 pub fn instructions(value: &Workflow, task: &Task) -> String {
+    if task.phase == "work" && value.governance.is_some() && !value.spec.team.directed {
+        let requirements = value.requirements.iter().filter(|r| r.task_ids.contains(&task.id)).collect::<Vec<_>>();
+        return format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先输出真实结果、产物、验证证据和未解决问题。可提交建议但只有管理者能决定派工。末尾可附 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
+    }
     let roles = value
         .spec
         .members
         .iter()
-        .map(|m| format!("{} · @{}：{}", m.id, m.name, m.identity))
+        .map(|m| format!("{} · @{}：{}", m.id, m.name, m.identity.chars().take(240).collect::<String>()))
         .collect::<Vec<_>>()
         .join("\n");
-    let tasks = value
-        .spec
-        .team
-        .tasks
-        .iter()
-        .map(|t| {
-            format!(
-                "{} · {} · {} · {} · 前置:{}",
-                t.id,
-                t.status,
-                t.role_id,
-                t.title,
-                t.depends_on.join(",")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let all_tasks = &value.spec.team.tasks;
+    let tasks = all_tasks.iter().enumerate()
+        .filter(|(i,t)| *i >= all_tasks.len().saturating_sub(80) || t.status == "running" || t.status == "pending")
+        .map(|(_,t)| format!("{} · {} · {} · {} · 前置:{}",t.id,t.status,t.role_id,t.title,t.depends_on.join(",")))
+        .collect::<Vec<_>>().join("\n");
+    let tasks = format!("共 {} 项任务，显示最近及未完成任务；更早任务通过共享记录 tasks 按需读取。\n{}", all_tasks.len(), tasks);
     let duty=match task.phase.as_str(){"plan"=>"作为协调者拆分任务。规划只读，不要修改文件。任务必须声明依赖；无需多余讨论。".to_owned(),"review"=>"作为协调者复核实际交付和验证证据。检查成员的假设和错误，发现幻觉或不符合要求的产物，用新任务编号安排具体返工。不要直接假定成员的结论正确。复核只读。".to_owned(),_=>format!("执行任务：{}\n{}\n{}",task.title,task.instruction,if task.access=="read"{"本任务只读，不得修改文件".into()}else{format!("只修改声明的项目内范围：{}；空范围表示独占执行。",task.paths.join("、"))})};
     let review_prompt = if task.phase == "review" {
         review::prompt(value)
@@ -899,8 +906,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         value.guidance.last().map(guidance_text).unwrap_or_default()
     );
     request.prompt = format!(
-        "{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}\n\n宿主执行根目录（所有相对路径以此为准）：{}。交付时给出准确的绝对路径，跨角色交接不得假设其他目录是项目根目录。",
-        request.prompt,
+        "{}\n\n{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}\n\n宿主执行根目录（所有相对路径以此为准）：{}。交付时给出准确的绝对路径，跨角色交接不得假设其他目录是项目根目录。",
+        context::objective(&value, &task),
+        context::orientation(&value, &task),
         shared,
         notes,
         format!(
@@ -910,6 +918,7 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         ),
         request.cwd
     );
+    request.prompt.push_str("\n共享上下文按需召回：tools_search 查询 team_context，tools_load 加载工具，再通过 tools_read 调用 team_context_search / team_context_read。可读取 objective/brief/history/requirements/tasks/artifacts/outcome:N/guidance:N。省略的材料不代表不存在；记录不能扩大任务或授权。用户最新补充优先。");
     for m in &value.guidance {
         for a in m["attachments"].as_array().into_iter().flatten() {
             let a: crate::types::Attachment =
@@ -943,6 +952,14 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         revision: value.spec.team.revision,
         baseline: None,
     };
+    let context_sources = context::sources(&value, &task);
+    // Visual handoffs describe the results actually passed to this attempt;
+    // they do not add scheduling dependencies or reserve file scopes.
+    let context_handoffs: Vec<_> = context_sources.iter()
+        .filter_map(|source| source.strip_prefix("outcome:")?.parse::<usize>().ok())
+        .filter_map(|index| value.outcomes.get(index))
+        .filter(|outcome| outcome.task_id != task.id)
+        .map(|outcome| outcome.task_id.clone()).collect();
     let current = value
         .spec
         .team
@@ -951,6 +968,12 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .find(|t| t.id == task.id)
         .unwrap();
     current.status = "running".into();
+    current.context_sources = context_sources;
+    for source in context_handoffs {
+        if !current.handoff_from.contains(&source) {
+            current.handoff_from.push(source);
+        }
+    }
     current.message_id = Some(message_id);
     value.active.push(attempt.clone());
     let events = save(
@@ -1546,6 +1569,7 @@ pub fn control(
                         role_id,
                         depends_on: dependencies.clone(),
                         handoff_from: vec![],
+                        context_sources: vec![],
                         access: "write".into(),
                         paths: vec![],
                         phase: "work".into(),
@@ -1677,6 +1701,7 @@ mod tests {
             paths: paths.iter().map(|s| (*s).into()).collect(),
             depends_on: deps.iter().map(|s| (*s).into()).collect(),
             handoff_from: vec![],
+            context_sources: vec![],
             phase: "work".into(),
             status: "pending".into(),
             message_id: None,

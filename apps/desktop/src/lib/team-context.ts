@@ -1,5 +1,15 @@
 import type { Session } from './types';
 import { visibleTeamText } from './team';
+export function teamSharedContext(session: Session) {
+  const index = session.messages.findIndex(m => m.id === session.teamRun?.userMessageId);
+  const text = (m: Session['messages'][number]) => visibleTeamText(m.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n'));
+  const objective = index >= 0 ? session.messages[index] : session.messages.filter(m => m.role === 'user').at(-1);
+  return {
+    objective: objective ? text(objective) : '',
+    history: session.messages.slice(0, Math.max(0, index)).filter(m => m.role === 'user' || m.role === 'assistant').map(m => `${m.name || m.role} [${m.id}]：${text(m)}`).join('\n\n'),
+  };
+}
+
 /** Immutable team objective plus bounded history. Live member tool transcripts
  * are supplied by host handoffs, never baked into every member template. */
 export function teamObjectiveContext(session: Session): string {
@@ -7,7 +17,7 @@ export function teamObjectiveContext(session: Session): string {
   const objective = index >= 0 ? session.messages[index] : session.messages.filter(m=>m.role==='user').at(-1);
   const text = (m: Session['messages'][number]) => m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n');
   const history = session.messages.slice(0, Math.max(0,index)).filter(m=>m.role==='user'||m.role==='assistant').map(m=>`${m.role==='user'?'用户':'成员已公开结果'}：${visibleTeamText(text(m))}`).join('\n\n').slice(-12000);
-  return `此前公开对话背景（按需参考）：\n${history}\n\n群组原始目标（完整）：\n${objective ? text(objective) : ''}\n\n本轮任务由宿主在下文安排，已完成结果从交接中按需读取核验。`;
+  return `此前公开对话背景（按需参考）：\n${history}\n\n角色任务原始目标（完整）：\n${objective ? text(objective) : ''}\n\n本轮任务由宿主在下文安排，已完成结果从交接中按需读取核验。`;
 }
 
 /** Compatibility scheduler: the same bounded, relevant handoff policy as the
@@ -16,14 +26,14 @@ export function teamTaskContext(session: Session, task: import('./types').TeamTa
   const origin = session.messages.findIndex(m => m.id === session.teamRun?.userMessageId);
   const since = session.messages.slice(Math.max(0, origin + 1));
   const priority = (m: Session['messages'][number]) =>
-    m.teamTaskId && task.dependsOn.includes(m.teamTaskId) ? 0 : m.roleId === task.roleId ? 1 : 2;
+    m.teamTaskId && task.dependsOn.includes(m.teamTaskId) ? 0 : m.teamTaskId === task.id ? 1 : 2;
   const candidates = since.filter(m => m.role === 'assistant' &&
     (!m.teamRunId || m.teamRunId === session.teamRun?.id) &&
     (task.phase !== 'work' || priority(m) < 2))
     .sort((a,b) => priority(a) - priority(b) || b.time - a.time);
   const excerpt = (text: string, budget: number) => text.length <= budget ? text :
     text.slice(0, Math.floor(budget * 2 / 3)) + '\n[交接节选；完整记录见原消息]\n' + text.slice(-Math.floor(budget / 3));
-  let remaining = 24000;
+  let remaining = task.phase === 'work' ? 12000 : 20000;
   const results: string[] = [];
   for (const message of candidates) {
     if (remaining <= 200) break;

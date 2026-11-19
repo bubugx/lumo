@@ -1,4 +1,5 @@
-import { teamObjectiveContext, teamTaskContext } from "./team-context";
+import { availableRoles } from "./role-mode";
+import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
 import {designReferenceInstructions} from "./design-reference";
 import { teamTargets } from "./team-targets";
@@ -150,10 +151,8 @@ export function createHubRuntime(get: () => Hub) {
   ) {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
-    const roles = session.roleIds
-      .map((id) => s.roles.find((r) => r.id === id))
-      .filter((r): r is Role => !!r);
-    if (!roles.length) throw Error("请先选择至少一位团队成员");
+    const roles = availableRoles(s.roles, s.detections);
+    if (!roles.length) throw Error("请先创建角色并配置可用的 Agent");
     const coordinator = nominateTeam(roles).manager;
     mentions = mentions.filter((id) => roles.some((r) => r.id === id));
     const userText =
@@ -168,6 +167,8 @@ export function createHubRuntime(get: () => Hub) {
       coordinatorId: mentions.length&&asksForTeamwork(userText)?mentions[0]:coordinator.id,
       status: "active",
       revision: 0,
+      selectionMode: "auto",
+      availableRoleIds: roles.map(r => r.id),
       directed: mentions.length > 0&&!asksForTeamwork(userText),
       tasks: (asksForTeamwork(userText)?[]:mentions).map((roleId) => ({
         id: `assigned-${uid()}`,
@@ -192,13 +193,20 @@ export function createHubRuntime(get: () => Hub) {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const team = session.teamRun!;
-    const roles = session.roleIds
-      .map((id) => s.roles.find((r) => r.id === id))
-      .filter((r): r is Role => !!r);
-    const nomination=nominateTeam(roles);
+    const roles = legacy
+      ? [...new Set([...(team.memberIds || session.roleIds), team.coordinatorId, ...team.tasks.map(t => t.roleId)])].map(id => s.roles.find(r => r.id === id)).filter((r): r is Role => !!r)
+      : availableRoles(s.roles, s.detections);
     patchSession(sessionId, t => ({...t, status:'thinking', teamRun:t.teamRun && {...t.teamRun, status:'active', detail:`正在准备团队成员配置，由 ${roles.find(r=>r.id===team.coordinatorId)?.name || '负责人'} 整理需求与分工`}}));
     try {
-    const members = await Promise.all(roles.map(role=>prepareHostMember(sessionId,team.id,role)));
+    const prepared = await Promise.allSettled(roles.map(role=>prepareHostMember(sessionId,team.id,role)));
+    const members = prepared.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    const failures = prepared.flatMap((result, i) => result.status === 'rejected' ? [`${roles[i].name}：${errorText(result.reason)}`] : []);
+    if (!members.length) throw Error(failures.join('\n') || '请先配置可用角色');
+    if (team.directed && team.tasks.some(task => !members.some(member => member.id === task.roleId)))
+      throw Error(`指定角色配置不可用：${failures.join('\n')}`);
+    const readyRoles = roles.filter(role => members.some(member => member.id === role.id));
+    const nomination = nominateTeam(readyRoles);
+    const coordinatorId = members.some(m => m.id === team.coordinatorId) ? team.coordinatorId : nomination.manager.id;
     const latest = get().sessions.find((t) => t.id === sessionId);
     if (
       !latest?.teamRun ||
@@ -218,13 +226,16 @@ export function createHubRuntime(get: () => Hub) {
     if (beforeLaunch?.id !== team.id || beforeLaunch.status !== 'active') return 'cancelled';
     const view = await call<TeamView>("host_team_start", {
       spec: {
-        governance: legacy ? null : {catalog:s.roles.map(({id,name,identity})=>({id,name,identity})),expectedKind:teamTaskKind(session.messages.find(m=>m.id===team.userMessageId)?.blocks.map(b=>b.text).join('\n')||''),reviewerId:roles.find(r=>r.id!==team.coordinatorId&&r.id===nomination.reviewer?.id)?.id||roles.find(r=>r.id!==team.coordinatorId)?.id||'',reason:nomination.reason},
+        governance: legacy ? null : {catalog:readyRoles.map(({id,name,identity})=>({id,name,identity})),expectedKind:teamTaskKind(session.messages.find(m=>m.id===team.userMessageId)?.blocks.map(b=>b.text).join('\n')||''),reviewerId:readyRoles.find(r=>r.id!==coordinatorId&&r.id===nomination.reviewer?.id)?.id||readyRoles.find(r=>r.id!==coordinatorId)?.id||'',reason:nomination.reason},
         sessionId,
+        sharedContext: teamSharedContext(session),
         legacyTeam: legacy ? team : null,
         initialGuidance,
         team: {
           ...latestTeam,
+          coordinatorId,
           status: "active",
+          detail: undefined,
           tasks: latestTeam.tasks.map((task) =>
             ["running", "error", "cancelled"].includes(task.status)
               ? { ...task, status: "pending", messageId: undefined }
@@ -296,7 +307,7 @@ export function createHubRuntime(get: () => Hub) {
           id: role.id,
           name: role.name,
           identity: role.identity,
-          request: { ...prepared.request, instructions: prepared.request.instructions + (prepared.session.deviceTargets?.length ? "\n当前会话已启用协作电脑。分工前加载 devices 模块并用 device_list 读取实时设备能力，将合适的独立工作分配给在线电脑；用 device_wait 收集真实结果，复核后再确认整体完成。" : ""), prompt: teamObjectiveContext(prepared.session), resumeId: null, goal: null },
+          request: { ...prepared.request, instructions: prepared.request.instructions + (prepared.session.deviceTargets?.length ? "\n当前会话已启用协作电脑。分工前加载 devices 模块并用 device_list 读取实时设备能力，将合适的独立工作分配给在线电脑；用 device_wait 收集真实结果，复核后再确认整体完成。" : ""), prompt: "", resumeId: null, goal: null },
           message: prepared.message,
         };
   }
@@ -369,9 +380,7 @@ export function createHubRuntime(get: () => Hub) {
       ?.id;
     const getRun = () =>
       get().sessions.find((t) => t.id === sessionId)?.teamRun;
-    const roleIds =
-      get().sessions.find((t) => t.id === sessionId)?.roleIds || [];
-    const roles = get().roles.filter((r) => roleIds.includes(r.id));
+    const roles = availableRoles(get().roles, get().detections);
     const job = (async () => {
       try {
         await driveTeam({
@@ -766,7 +775,7 @@ export function createHubRuntime(get: () => Hub) {
     const selectedNativeModel = team ? role?.nativeModel : session.nativeModel;
     const selectedEffort = team ? role?.reasoningEffort : session.reasoningEffort;
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}`;
-    const resumeId = retryId ? null : session.nativeIds[key] || null;
+    const resumeId = retryId || team ? null : session.nativeIds[key] || null;
     const instructions = [
       sharedResourcePolicy.trim(),
       !hostExecution && session.execution?.status === "active"
@@ -867,7 +876,7 @@ export function createHubRuntime(get: () => Hub) {
           .find((m) => m.id === session.teamRun?.userMessageId)
           ?.blocks.map((b) => b.text)
           .join("\n") || userText;
-      prompt = `${teamObjectiveContext(session)}\n\n${teamTaskContext(session, team.task)}\n\n群组当前目标：\n${objective}\n\n当前用户请求：\n${userText}\n\n你（${role!.name}）现在负责：${team.task.title}\n${team.task.instruction}\n遵循本次职责和任务依赖，最新用户补充优先。`;
+      prompt = `${teamObjectiveContext(session)}\n\n${teamTaskContext(session, team.task)}\n\n当前任务目标：\n${objective}\n\n当前用户请求：\n${userText}\n\n你（${role!.name}）现在负责：${team.task.title}\n${team.task.instruction}\n遵循本次职责和任务依赖，最新用户补充优先。`;
     }
     const expanded = expandCommand(userText, last.commands || []);
     const slash = userText.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];

@@ -1,4 +1,5 @@
 import {verifyHeavyConversationPerformance} from "./lib/verify-heavy-conversation-performance.mjs";
+import {verifyNovember19Fixes,verifySnapshotPerformance,verifyRoleDirectory,verifyBottomButton} from "./lib/verify-november19-fixes.mjs";
 import {verifyConversationSwitchStability} from "./lib/verify-conversation-switch-stability.mjs";
 import {verifyCollaborationBatch} from "./lib/verify-collaboration-batch.mjs";
 import {verifyNovemberFixes} from "./lib/verify-november-fixes.mjs";
@@ -84,6 +85,7 @@ await build({
    if(command==='import_attachment_path')return {id:crypto.randomUUID(),name:args.path.split('/').pop(),path:args.path,mime:'text/plain',size:10};
    if(command==='list_session_artifacts')return args.paths.map(path=>({path}));
    if(command==='search_workspace_files')return [{name:'方案.html',path:'.lumo/sessions/test/artifacts/方案.html',directory:false}];
+   if(command==='search_project_files')return [{id:'directory:/qa/a/folder',name:'folder/',kind:'directory',description:'/qa/a/folder'}];
    if(command==='load_state')return structuredClone(snapshot);
    if(command==='host_event_head')return 0;
    if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
@@ -134,7 +136,7 @@ await build({
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nimport{useHub,handleEvent}from'./lib/store';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
+            `\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
           );
         return code;
       },
@@ -178,7 +180,19 @@ try {
       window.__qa.hub.getState().ready &&
       window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_SWITCH_STABILITY) {
+  if (process.env.LUMO_BOTTOM_BUTTON_QA) {
+    await verifyBottomButton(page);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_ROLE_DIRECTORY_QA) {
+    await verifyRoleDirectory(page,screenshot);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_NOV19_QA) {
+    await verifyNovember19Fixes(page,screenshot);
+    assert.deepEqual(errors,[]);
+  } else if(process.env.LUMO_SNAPSHOT_PERF) {
+    await verifySnapshotPerformance(page,screenshot);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_SWITCH_STABILITY) {
     await verifyConversationSwitchStability(page, screenshot, process.env.LUMO_SWITCH_STABILITY);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_HEAVY_PERF) {

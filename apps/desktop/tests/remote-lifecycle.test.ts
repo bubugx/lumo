@@ -114,6 +114,7 @@ test("new connections accept only the current deployment service", async () => {
     server: config.server,
     room: config.room,
     token: config.desktopToken,
+    key: config.key,
     connectionId: expect.any(String),
     channel:"desktop",
   });

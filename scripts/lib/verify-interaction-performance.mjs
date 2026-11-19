@@ -9,6 +9,9 @@ export async function verifyInteractionPerformance(page, output, phase) {
     hub.setState({sessions:Array.from({length:100},(_,i)=>({...base,id:i?'perf-'+i:'qa',name:'性能会话 '+i,messages:[]})),activeSession:'qa'});
   });
   await page.waitForTimeout(600);
+  const instrumented = await page.evaluate(()=>({...window.__perfRenders}));
+  assert(instrumented.App > 0 && instrumented.Conversation > 0,
+    'render instrumentation must observe the mounted shell and composer');
   const background = await page.evaluate(async () => {
     window.__perfRenders={};
     for(let i=0;i<20;i++) {
@@ -64,6 +67,9 @@ export async function verifyInteractionPerformance(page, output, phase) {
   await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'团队角色',exact:true}).click();
   await page.getByRole('button',{name:'添加角色',exact:true}).click();
   await page.getByRole('dialog').waitFor();
+  const formInstrumented = await page.evaluate(()=>({...window.__perfRenders}));
+  assert(formInstrumented.Roles > 0 && formInstrumented.RoleForm > 0,
+    'render instrumentation must observe the mounted role catalog and form');
   const modal = await page.evaluate(async()=>{
     window.__perfRenders={};
     const hub=window.__qa.hub;

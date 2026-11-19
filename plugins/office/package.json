@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/office",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "type": "module",
   "description": "Lumo 协作办公室：可回放的立体 Agent 工作空间",
   "license": "MIT",
@@ -36,8 +36,8 @@
       "apiVersion": 1,
       "id": "lumo.office",
       "name": "协作办公室",
-      "version": "0.3.2",
-      "description": "在温暖的立体办公室中观察 Agent 工作、交接与交流，回放执行过程并查看每位成员的任务详情。",
+      "version": "0.4.0",
+      "description": "查看角色模式的自动分工、实际参与角色、上下文来源和交接，回放 Agent 执行过程。",
       "permissions": [
         "session.read"
       ],

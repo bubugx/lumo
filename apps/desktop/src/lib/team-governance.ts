@@ -47,7 +47,7 @@ export function nominateTeam(roles: Role[]) {
     );
   };
   const manager = [...roles].sort((a, b) => leadership(b) - leadership(a))[0];
-  if (!manager) throw Error("请先选择团队成员");
+  if (!manager) throw Error("请先创建可用角色");
   const reviewScore = (r: Role) =>
     (/测试|质量|审核|审查|复核|qa|review|test/i.test(r.name) ? 100 : 0) +
     (/独立复核|质量验收|测试验收|代码审查|审核产物/.test(r.identity) ? 30 : 0);
@@ -57,7 +57,7 @@ export function nominateTeam(roles: Role[]) {
   return {
     manager,
     reviewer,
-    reason: `根据角色身份提名${manager.name}统筹${reviewer ? `，由${reviewer.name}独立复核` : "；尚缺独立复核者，需要在规划时补充角色"}`,
+    reason: `根据角色身份提名${manager.name}统筹${reviewer ? `，由${reviewer.name}独立复核` : "；当前只有一个角色，可执行一般任务并明确自查范围"}`,
   };
 }
 export const teamStageLabels: Record<string, string> = {

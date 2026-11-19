@@ -576,6 +576,26 @@ kbd {
 .composer .select-trigger:hover {
   background: var(--hover);
 }
+.role-directory-trigger {
+  display:inline-flex; align-items:center; gap:4px; flex-shrink:0;
+  height:24px; min-height:24px; padding:2px 5px 2px 3px; border:1px solid var(--border);
+  border-radius:16px; background:var(--soft); color:var(--text-secondary);
+  font-size:10px; white-space:nowrap;
+}
+.role-directory-trigger:hover, .role-directory-trigger[data-state="open"] { background:var(--hover); color:var(--text); }
+.role-directory-avatars { display:inline-flex; padding-left:4px; }
+.role-directory-avatars i { display:flex; margin-left:-4px; border:1px solid var(--surface); border-radius:50%; overflow:hidden; }
+.role-directory-label { font-weight:500; }
+.role-directory-count { min-width:16px; padding:0 4px; border-radius:9px; background:var(--surface); font-size:9px; font-variant-numeric:tabular-nums; text-align:center; }
+.role-directory-popover { width:300px; max-width:calc(100vw - 28px); }
+.role-directory-summary { display:flex; justify-content:space-between; gap:10px; margin:0 4px 12px; color:var(--muted); font-size:11px; }
+.role-directory-row { display:flex; align-items:center; gap:9px; padding:8px 5px; border-radius:8px; }
+.role-directory-row:hover { background:var(--hover); }
+.role-directory-identity { flex:1; min-width:0; }
+.role-directory-identity strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:500; }
+.role-directory-identity small { display:block; margin-top:2px; color:var(--muted); font-size:11px; }
+.role-directory-status { padding:2px 6px; border-radius:8px; background:var(--soft); color:var(--muted); font-size:10px; white-space:nowrap; }
+@media(max-width:480px) { .role-directory-avatars i:nth-child(3) { display:none; } }
 .send-button {
   width: 31px;
   height: 31px;

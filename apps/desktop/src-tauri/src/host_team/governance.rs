@@ -56,6 +56,11 @@ pub struct Artifact {
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complexity: Option<String>,
+    /// Public working orientation, subordinate to the objective and guidance.
+    #[serde(default)]
+    pub brief: String,
     pub reviewer_id: String,
     pub reason: String,
     pub proposals: Vec<Value>,
@@ -69,6 +74,10 @@ pub struct State {
 #[serde(rename_all = "camelCase")]
 struct Plan {
     kind: String,
+    #[serde(default)]
+    complexity: Option<String>,
+    #[serde(default)]
+    brief: String,
     manager_id: String,
     reviewer_id: String,
     reason: String,
@@ -82,6 +91,8 @@ struct Report {
     artifacts: Vec<Artifact>,
     #[serde(default)]
     workflow: Option<Plan>,
+    #[serde(default)]
+    brief: Option<String>,
 }
 
 pub fn initialize(policy: &Policy, spec: &Spec) -> Result<State, String> {
@@ -92,7 +103,7 @@ pub fn initialize(policy: &Policy, spec: &Spec) -> Result<State, String> {
         })
         || !policy.reviewer_id.is_empty()
             && (!spec.members.iter().any(|m| m.id == policy.reviewer_id)
-                || policy.reviewer_id == spec.team.coordinator_id)
+                || policy.reviewer_id == spec.team.coordinator_id && spec.members.len() > 1)
         || policy.catalog.iter().any(|r| {
             r.id.is_empty() || r.name.is_empty() || r.name.len() > 200 || r.identity.len() > 16000
         })
@@ -108,6 +119,8 @@ pub fn initialize(policy: &Policy, spec: &Spec) -> Result<State, String> {
     }
     Ok(State {
         kind: "general".into(),
+        complexity: None,
+        brief: String::new(),
         reviewer_id: policy.reviewer_id.clone(),
         reason: policy.reason.clone(),
         proposals: vec![],
@@ -169,6 +182,9 @@ fn validate_interaction(
         || !["question", "add_role", "create_role"].contains(&request.kind.as_str())
     {
         return Err("用户确认请求不完整".into());
+    }
+    if request.kind == "add_role" && value.spec.team.selection_mode.as_deref() == Some("auto") {
+        return Err("角色模式直接通过 tasks 向可用目录派工，无需用户确认已有角色加入；请改为具体任务分配".into());
     }
     let catalog = &value
         .spec
@@ -268,6 +284,12 @@ fn predecessor(tasks: &[Task], task: &Task, target: &str) -> bool {
     false
 }
 fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), String> {
+    if p.complexity.as_deref().is_some_and(|level| !["simple", "standard", "complex"].contains(&level))
+        || p.brief.chars().count() > 3000
+        || p.reason.chars().count() > 2000
+    {
+        return Err("复杂度应为 simple/standard/complex，全局简报不超过 3000 字，选人依据不超过 2000 字".into());
+    }
     if let Some(expected) = value
         .spec
         .governance
@@ -275,7 +297,7 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
         .and_then(|p| p.expected_kind.as_deref())
         .filter(|k| *k != "general")
     {
-        if p.kind != expected {
+        if p.kind != expected && value.spec.team.selection_mode.as_deref() != Some("auto") {
             return Err(format!(
                 "本次明确请求 {expected}，不能改用简化流程跳过必要分工"
             ));
@@ -284,10 +306,23 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
     if !["general", "presentation", "development"].contains(&p.kind.as_str())
         || p.reason.trim().is_empty()
         || !value.spec.members.iter().any(|m| m.id == p.manager_id)
-        || p.manager_id == p.reviewer_id
+        || p.manager_id == p.reviewer_id && !(value.spec.members.len() == 1 && (p.kind == "general" || value.spec.team.selection_mode.as_deref() == Some("auto")))
         || !value.spec.members.iter().any(|m| m.id == p.reviewer_id)
     {
-        return Err("需要从团队成员中推选管理者和不同的独立复核者；缺少角色时请申请加入".into());
+        return Err(if value.spec.team.selection_mode.as_deref() == Some("auto") {
+            "请从可用角色目录选择管理者和不同的复核者；仅一个可用角色时允许同一角色明确自查"
+        } else {
+            "需要从团队成员中推选管理者和不同的独立复核者；缺少角色时请申请加入"
+        }.into());
+    }
+    if value.spec.team.selection_mode.as_deref() == Some("auto") {
+        if p.complexity.is_none() || p.brief.trim().is_empty() {
+            return Err("角色模式规划需要 complexity 复杂度评估和 brief 全局工作简报，再按匹配能力分派任务".into());
+        }
+        if value.spec.members.len() > 1 && tasks.iter().any(|t| t.role_id == p.reviewer_id && t.access == "write") {
+            return Err("独立复核者不能同时承担本轮写入任务，请选择其他可用角色复核".into());
+        }
+        return Ok(());
     }
     let required: &[&str] = match p.kind.as_str() {
         "presentation" => &["research", "design", "integration", "validation"],
@@ -309,7 +344,7 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
     {
         return Err(format!("流程缺少必要分工：{}", required.join("、")));
     }
-    if tasks.iter().any(|t| {
+    if !(value.spec.members.len() == 1 && p.kind == "general") && tasks.iter().any(|t| {
         t.role_id == p.reviewer_id && ["implementation", "integration"].contains(&t.stage.as_str())
     }) {
         return Err("独立复核者不能同时承担本次实现或产物整合".into());
@@ -379,10 +414,14 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
             interaction: None,
             artifacts: vec![],
             workflow: None,
+            brief: None,
         }
     } else {
         report(text)?
     };
+    if r.brief.as_ref().is_some_and(|brief| brief.trim().is_empty() || brief.chars().count() > 3000) {
+        return Err("全局简报需要非空内容且不超过 3000 字".into());
+    }
     let produced = artifacts(value, task, r.artifacts)?;
     if task.phase == "work" {
         if let Ok((_, tasks, _, _, _)) = directive(text, value) {
@@ -433,6 +472,8 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
         value.spec.team.coordinator_id = p.manager_id;
         let g = value.governance.as_mut().unwrap();
         g.kind = p.kind;
+        g.complexity = p.complexity;
+        g.brief = p.brief;
         g.reviewer_id = p.reviewer_id;
         g.reason = p.reason;
         value.requirements = requirements;
@@ -476,6 +517,9 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
             None
         };
         let g = value.governance.as_mut().unwrap();
+        if let Some(brief) = r.brief {
+            g.brief = brief;
+        }
         g.proposals.clear();
         g.coordinated_through = through;
     } else if task.phase == "deliver" {
@@ -526,39 +570,43 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
 }
 pub fn instructions(value: &Workflow, task: &Task, roles: &str, tasks: &str, duty: &str) -> String {
     let g = value.governance.as_ref().unwrap();
-    let catalog = value
-        .spec
-        .governance
-        .as_ref()
-        .filter(|_| ["plan", "coordinate"].contains(&task.phase.as_str()))
-        .map(|p| {
-            p.catalog
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{} · {}：{}{}",
-                        r.id,
-                        r.name,
-                        r.identity.chars().take(240).collect::<String>(),
-                        if value.spec.members.iter().any(|m| m.id == r.id) {
-                            "（已入群）"
-                        } else {
-                            "（需用户确认后加入）"
-                        }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
+    if value.spec.team.selection_mode.as_deref() == Some("auto") {
+        let phase = match task.phase.as_str() {
+            "plan" => "先评估任务类型、复杂度、交付风险和角色职责/能力匹配度，再从用户的完整可用角色目录选择足够完成工作的角色。角色都是用户的员工，不是需要先加入群聊的发言者。简单任务可只指派一个执行角色；复杂任务应调用足够的专家，不能为了少用角色漏掉必要能力，也不能让无关角色凑数。按实际交付需要拆分任务，不强制固定人数、阶段数或讨论轮次；每项验收关联实际执行任务。像工作流水线一样明确输入、产出、消费者和依赖，无冲突、无依赖的任务可并行。先建立精简全局简报，说明业务背景、整体目标、范围约束和跨角色共同遵循的约定。规划只读成员回执，不修改文件、不读取其他角色正在变更的文件；需要文件调查时派给相应角色。先简述选人依据，尽快提交可执行计划。",
+            "coordinate" => "作为总调度汇总已完成工作和成员建议，核对各部分是否能组成完整交付，处理接口冲突，保持最新用户要求和验收覆盖。可继续向整个可用目录派工，后续需要的新专家不必在首轮参与，也无需用户拉群。需要整合或返工时分配有新编号的具体任务。整体背景或共同约定变化时用顶层 brief 更新全局简报；不要用简报覆盖用户要求。只读取回执，不修改或核查正在变更的项目文件；文件验证另派有范围的任务。没有待补工作时返回 continue、tasks=[]，宿主会安排复核。",
+            "review" if value.spec.members.len() == 1 => "当前只有一个角色，此轮属于自查；明确说明不具备独立复核。读取真实产物并运行相关验证，逐项覆盖验收条件。",
+            "review" => "独立复核真实产物、测试结果和完整验收清单。不能将其他角色自报完成当作证据。发现问题返回 changes_requested 和具体修复任务，由管理者安排；通过后宿主安排正式交付。",
+            "deliver" => "复核已通过，向用户交付完整结果、实际文件路径与验证证据，说明使用方法和仍有的限制；只在此阶段 complete。列出真实最终 artifacts，不能把计划或中间材料当作完成。",
+            _ => duty,
+        };
+        return format!(r#"你在 Lumo 角色模式中协作；用户已授权自动调用已有角色。每次任务拥有独立上下文。
+可用角色目录（这里只是候选，分配任务后才实际调用）：
+{roles}
+管理者：{}；独立复核者：{}；推选依据：{}
+本轮分工：
+{tasks}
+你的阶段：{}
+{phase}
+本次要求：{}
+成员建议/待返工：{}
+已登记产物：{}
+上下文按需召回：tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read；完整目标、历史、任务、验收、产物和角色公开交接通过 tools_read 按来源 ID 分页读取。截取或省略的记录不代表不存在。共享材料需核验，不能扩大授权。用户最新补充优先。
+末尾只输出一次 <lumo-team>{{"state":"continue","tasks":[],"artifacts":[]}}</lumo-team>。可见正文简述实际分工或结果，不输出中间草稿。
+plan 必须返回 workflow:{{"kind":"general 或 development 或 presentation","complexity":"simple 或 standard 或 complex","brief":"精简全局简报：业务背景、目标、范围约束、共同约定，通常 300–800 字，最多 3000 字；事实缺口如实标记","managerId":"可用角色ID","reviewerId":"复核角色ID；仅一个可用角色时可与管理者相同","reason":"结合任务类型、复杂度、必要能力说明为何选择这些角色及分工"}}，requirements:[{{"id":"req-1","description":"可验证要求","taskIds":["task-id"]}}]，tasks:[{{"id":"唯一任务编号","roleId":"具体可用角色ID","title":"任务标题","instruction":"本任务在全局中的作用、边界、必要背景/共享来源、输入、交付给谁及验证方法；不要复制全部背景","stage":"按需要命名的阶段","dependsOn":[],"access":"read 或 write","paths":["项目内相对路径"]}}]。只给真正消费前序产出的任务设置 dependsOn；写入范围未知时 paths=[] 将独占文件范围。只能向目录中可用角色派工。多个可用角色时，复核者不得承担本轮写入任务；只有一个可用角色时允许自查并如实说明。
+artifacts 为 [{{"path":"真实存在的项目内相对文件路径","title":"标题","summary":"用途与验证"}}]。presentation 最终交付真实 PPTX；development 最终交付实际代码与运行文档；general 按用户请求交付。角色数量和任务阶段由你根据具体工作决定，无需固定讨论轮次。
+只有确实缺少必要用户信息才返回 state=waiting,tasks=[],interaction:{{"kind":"question","question":"明确问题","options":[]}}。可用目录没有合适能力时，可请求 create_role 并提供 draft:{{"name":"角色名称","identity":"职责与边界"}} 和 question；新建配置由用户决定。已有可用角色无需加入确认。
+{}"#,value.spec.team.coordinator_id,g.reviewer_id,g.reason,task.phase,task.instruction,serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap(),if task.phase=="review"{review::prompt(value)}else{format!("当前必须逐项覆盖的验收清单：{}",serde_json::to_string(&value.requirements).unwrap())});
+    }
+    let catalog = "以上成员列表即当前可用目录；直接按 roleId 指派，其他角色不会自动发言。";
     let phase=match task.phase.as_str(){
-        "plan"=>"你是临时统筹者。先理解原始要求；必要的偏好、范围、交付格式不清楚时向用户提问确认，不要擅自假定，也不要为了普通实现决策反复询问。按成员身份推选真正适合的管理者与不同的独立复核者；缺能力先查角色目录申请加入。规划所有分工和依赖，之后成员可在不冲突的范围并发执行。先用简短可见文本说明正在核对什么、准备交给谁；及时报告真实进展。优先产出最小完整且可执行的计划，避免长篇重复解释；验收项与任务说明保持简洁。控制块只在最终答复输出一次，不在中途输出草稿。规划只使用需求和成员回执，不读取正在变更的工作区文件；必要的文件核查另派任务。",
+        "plan"=>"你是临时统筹者。先理解原始要求；必要的偏好、范围、交付格式不清楚时向用户提问确认，不要擅自假定，也不要为了普通实现决策反复询问。按成员身份推选真正适合的管理者与不同的独立复核者；按任务需要从可用目录直接选择最少必要角色，无需用户拉群或确认已有角色加入；确实没有可用能力时再说明缺口。规划所有分工和依赖，之后成员可在不冲突的范围并发执行。先用简短可见文本说明正在核对什么、准备交给谁；及时报告真实进展。优先产出最小完整且可执行的计划，避免长篇重复解释；验收项与任务说明保持简洁。控制块只在最终答复输出一次，不在中途输出草稿。规划只使用需求和成员回执，不读取正在变更的工作区文件；必要的文件核查另派任务。",
         "coordinate"=>"你是管理者。汇总实际成员交付与建议，核对需求覆盖和待复核问题。协调期间只读取成员回执和需求/设计记录，不读取正在变更的工作区文件，也不修改项目文件；需要核对文件则另派有明确范围的复核任务。只有你可分配下一批任务或返工；需要整合则指派整合角色（也可自己承担）。有返工意见必须安排具体补齐，不得将错就错。若已有产物完整整合且无待解决问题，返回 continue 且 tasks=[]，宿主自动安排独立复核。",
+        "review" if value.spec.members.len() == 1 => "当前只有你一个角色，本轮属于自查，不能宣称独立复核。按原始要求执行真实验证，清晰说明验证范围。",
         "review"=>"你是独立复核者。对照原始需求、当前完整清单与真实文件/测试证据复核；不能只相信自报完成。不足时提出具体返工建议，宿主交管理者安排。通过后宿主还会安排管理者正式交付，不能替代最终交付。",
         "deliver"=>"你是管理者。独立复核已通过。给用户总结完整结果、实际产物、验证和使用/运行/部署方法；列出最终 artifacts。仅此阶段才可 complete。不得把中间资料冒充用户要的 PPT 或代码交付。",
         _=>"你是被指派的团队成员，只完成本次职责、执行自测，输出简洁结果、证据和实际产物。不能自行分配其他成员或宣布全团队完成；发现问题或能力缺口向管理者提出建议，由管理者统筹。不要做别人的任务。",
     };
-    format!("你正在一个由宿主调度的真实工作团队中协作。用户最新补充优先。\n成员：\n{roles}\n管理者：{}；独立复核者：{}；推选依据：{}\n本轮分工：\n{tasks}\n你的阶段：{}\n{phase}\n原有任务职责：{duty}\n本次要求：{}\n成员建议/待返工：{}\n已登记产物：{}\n用户配置的角色目录（只含身份，不含凭据；只能在确认后加入）：\n{catalog}\n协议：末尾 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[{{\"path\":\"项目内相对文件路径\",\"title\":\"产物标题\",\"summary\":\"用途与验证\"}}]}}</lumo-team>。不存在的文件不能登记。成员的 tasks 仅作为建议，不直接执行。管理者 plan 必须提供 workflow:{{\"kind\":\"presentation 或 development 或 general\",\"managerId\":\"成员ID\",\"reviewerId\":\"不同成员ID\",\"reason\":\"根据身份与能力推选的依据\"}}，requirements:[{{\"id\":\"req-1\",\"description\":\"逐项完整验收要求\",\"taskIds\":[\"实际任务ID\"]}}]，及 tasks:[{{\"id\":\"唯一ID\",\"roleId\":\"已入群成员ID\",\"title\":\"任务\",\"instruction\":\"具体交付及验收\",\"stage\":\"阶段\",\"dependsOn\":[],\"access\":\"read 或 write\",\"paths\":[]}}]。\n并发规划规则：access 仅描述项目文件读写，不描述需求空间评论或 Design 插件编辑。只读分析、在需求空间撰写/评论/流转但不修改本地文件时用 read；需要输出本地架构/评审文档时用 write，并为每个角色声明互不重叠的文档或证据目录。write 配 paths=[] 表示独占整个工作区，会使其他文件任务排队，只在确实无法确定写入范围时使用。仅给实际消费该产出的任务添加 dependsOn；设计与架构、各角色技术评审、独立测试与代码审阅应尽量并行，禁止为了发言顺序建立串行依赖。需求阶段必须通过需求工具创建或更新真实文档并绑定会话，返回 requirementId、number、revision、documentRevision 以及范围、验收覆盖和未解决问题，不能只在聊天里列需求。制作 PPT 的阶段为 research（有来源的资料）、design（风格设计）、integration（真实演示文件）、validation（检查页数、布局、内容与导出）；整合依赖资料和设计，验证依赖整合。开发任务阶段为 requirements、design、architecture、technical_review、implementation、testing、code_review、documentation；设计和架构依赖需求，所有承担 architecture 或 implementation 的成员（包括界面实现成员）都必须各有自己的 technical_review 任务，评审依赖设计和架构，开发依赖全部技术评审，测试/代码审核依赖开发，运行部署文档依赖测试和审核。测试审核不能都由实现角色自审。非此类任务可 general，仍需实际执行和独立复核。\n需要用户确认时返回 state=waiting,tasks=[],interaction:{{\"kind\":\"question\",\"question\":\"清晰问题\",\"options\":[\"可选答案\"]}}。缺角色先查目录，使用 kind=add_role,roleIds:[\"现有角色ID\"]；目录无适合角色才使用 kind=create_role,draft:{{\"name\":\"中文角色名\",\"identity\":\"身份、能力、边界、交付要求\"}}。均需 question 说明原因，用户明确确认前不得自行加入。管理者收到用户拒绝后应调整方案或说明具体阻塞，不能重复假设同意。普通完成不等待用户确认，自动推进执行→汇总→复核→返工→交付。{}",value.spec.team.coordinator_id,g.reviewer_id,g.reason,task.phase,task.instruction,serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap(),if task.phase=="review"{review::prompt(value)}else{format!("\n当前必须逐项覆盖的验收清单：{}",serde_json::to_string(&value.requirements).unwrap())})
+    format!("共享上下文按需召回：tools_search 查询 team_context；完整目标、历史、验收、产物及成员公开结果通过 team_context_search / team_context_read 读取。不要猜测节选中遗漏的证据。你正在一个由宿主调度的真实工作团队中协作。用户最新补充优先。\n成员：\n{roles}\n管理者：{}；独立复核者：{}；推选依据：{}\n本轮分工：\n{tasks}\n你的阶段：{}\n{phase}\n原有任务职责：{duty}\n本次要求：{}\n成员建议/待返工：{}\n已登记产物：{}\n可直接调度的角色目录（按职责选择，未分配不代表参与）：\n{catalog}\n协议：末尾 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[{{\"path\":\"项目内相对文件路径\",\"title\":\"产物标题\",\"summary\":\"用途与验证\"}}]}}</lumo-team>。不存在的文件不能登记。成员的 tasks 仅作为建议，不直接执行。管理者 plan 必须提供 workflow:{{\"kind\":\"presentation 或 development 或 general\",\"managerId\":\"成员ID\",\"reviewerId\":\"不同成员ID\",\"reason\":\"根据身份与能力推选的依据\"}}，requirements:[{{\"id\":\"req-1\",\"description\":\"逐项完整验收要求\",\"taskIds\":[\"实际任务ID\"]}}]，及 tasks:[{{\"id\":\"唯一ID\",\"roleId\":\"可用角色ID\",\"title\":\"任务\",\"instruction\":\"具体交付及验收\",\"stage\":\"阶段\",\"dependsOn\":[],\"access\":\"read 或 write\",\"paths\":[]}}]。\n并发规划规则：access 仅描述项目文件读写，不描述需求空间评论或 Design 插件编辑。只读分析、在需求空间撰写/评论/流转但不修改本地文件时用 read；需要输出本地架构/评审文档时用 write，并为每个角色声明互不重叠的文档或证据目录。write 配 paths=[] 表示独占整个工作区，会使其他文件任务排队，只在确实无法确定写入范围时使用。仅给实际消费该产出的任务添加 dependsOn；设计与架构、各角色技术评审、独立测试与代码审阅应尽量并行，禁止为了发言顺序建立串行依赖。需求阶段必须通过需求工具创建或更新真实文档并绑定会话，返回 requirementId、number、revision、documentRevision 以及范围、验收覆盖和未解决问题，不能只在聊天里列需求。制作 PPT 的阶段为 research（有来源的资料）、design（风格设计）、integration（真实演示文件）、validation（检查页数、布局、内容与导出）；整合依赖资料和设计，验证依赖整合。开发任务阶段为 requirements、design、architecture、technical_review、implementation、testing、code_review、documentation；设计和架构依赖需求，所有承担 architecture 或 implementation 的成员（包括界面实现成员）都必须各有自己的 technical_review 任务，评审依赖设计和架构，开发依赖全部技术评审，测试/代码审核依赖开发，运行部署文档依赖测试和审核。测试审核不能都由实现角色自审。非此类任务可 general，按需要选择最少角色，仍需实际执行和复核。只有一个可用角色时允许 general 自查，必须明确缺少独立复核，不得虚构其他角色。\n需要用户确认时返回 state=waiting,tasks=[],interaction:{{\"kind\":\"question\",\"question\":\"清晰问题\",\"options\":[\"可选答案\"]}}。目录中已有可用角色直接派工，不要请求加入。确实缺少能力时使用 kind=create_role,draft:{{\"name\":\"中文角色名\",\"identity\":\"身份、能力、边界、交付要求\"}}。创建新角色需 question 说明原因并由用户确认；目录中可用角色可直接通过 tasks 指派，不要请求加入。管理者收到用户拒绝后应调整方案或说明具体阻塞，不能重复假设同意。普通完成不等待用户确认，自动推进执行→汇总→复核→返工→交付。{}",value.spec.team.coordinator_id,g.reviewer_id,g.reason,task.phase,task.instruction,serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap(),if task.phase=="review"{review::prompt(value)}else{format!("\n当前必须逐项覆盖的验收清单：{}",serde_json::to_string(&value.requirements).unwrap())})
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -621,7 +669,7 @@ pub fn respond(
         {
             return Err("加入的角色与用户确认的请求不一致".into());
         }
-        if v.spec.members.len() >= 32 || v.spec.members.iter().any(|m| m.id == member.id) {
+        if v.spec.members.len() >= 256 || v.spec.members.iter().any(|m| m.id == member.id) {
             return Err("角色已入群或人数达到上限".into());
         }
         valid(&member.id, "成员标识")?;

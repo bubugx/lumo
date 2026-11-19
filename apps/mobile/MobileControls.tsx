@@ -83,21 +83,25 @@ export function Action({
   onPress,
   secondary = false,
   disabled = false,
+  compact = false,
 }: {
   title: string;
   icon?: any;
   onPress: () => void;
   secondary?: boolean;
   disabled?: boolean;
+  compact?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
       disabled={disabled}
+      hitSlop={compact ? 4 : undefined}
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
+        compact && { minHeight: 36, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 9 },
         secondary && styles.secondary,
         pressed && { opacity: 0.65 },
         disabled && { opacity: 0.4 },
@@ -110,7 +114,7 @@ export function Action({
           color={secondary ? colors.accent : "#fff"}
         />
       )}
-      <Text style={[styles.actionText, secondary && { color: colors.accent }]}>
+      <Text style={[styles.actionText, compact && { fontSize: 13 }, secondary && { color: colors.accent }]}>
         {title}
       </Text>
     </Pressable>

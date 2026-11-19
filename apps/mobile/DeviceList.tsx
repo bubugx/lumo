@@ -9,6 +9,7 @@ type Props = {
   disabled: boolean;
   onSelect: (device: SavedDevice) => void;
   onManage: (device: SavedDevice) => void;
+  compact?: boolean;
 };
 const statusText = {
   connected: "已连接",
@@ -22,9 +23,10 @@ export function DeviceList({
   disabled,
   onSelect,
   onManage,
+  compact = false,
 }: Props) {
   return (
-    <View style={styles.list}>
+    <View style={[styles.list, compact && { marginTop: 0, gap: 2 }]}>
       {devices.map((device) => (
         <View key={device.id} style={styles.row}>
           <Pressable
@@ -36,12 +38,12 @@ export function DeviceList({
             style={styles.select}
           >
             <Ionicons name="desktop-outline" size={20} color={palette.brand} />
-            <View style={styles.copy}>
-              <Text numberOfLines={1} style={styles.name}>
+            <View style={[styles.copy, compact && { flexDirection: "row", alignItems: "center", gap: 8 }]}>
+              <Text numberOfLines={1} style={[styles.name, compact && { fontSize: 14, flex: 1 }]}>
                 {device.name}
               </Text>
               <Text style={styles.status}>
-                {device.id === activeId ? "当前设备 · " : ""}
+                {!compact && device.id === activeId ? "当前设备 · " : ""}
                 {statusText[device.status]}
               </Text>
             </View>

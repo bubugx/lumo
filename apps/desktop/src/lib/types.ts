@@ -103,6 +103,7 @@ export interface TeamTask {
   handoffFrom?: string[];
   handoffCount?: number;
   waitingReason?: string;
+  contextSources?: string[];
   access: "read" | "write";
   paths: string[];
   phase: "plan" | "work" | "review" | "coordinate" | "deliver";
@@ -111,9 +112,14 @@ export interface TeamTask {
   messageId?: string;
 }
 export interface TeamRun {
+  selectionMode?: "auto";
+  availableRoleIds?: string[];
+  context?: { policy: string; records: number };
   memberIds?: string[];
   governance?: {
     kind: string; reviewerId: string; reason: string;
+    complexity?: "simple" | "standard" | "complex";
+    brief?: string;
     interaction?: TeamInteraction | null;
     artifacts: {path:string;title:string;summary:string;taskId:string;roleId:string}[];
     finalArtifacts: string[];
