@@ -43,14 +43,14 @@ impl MemoryStore {
         };
         let scenes_visible = filter.kind.is_empty() && filter.state.is_empty();
         let scene_count: i64 = if scenes_visible {
-            self.db.query_row("SELECT count(*) FROM memory_turns WHERE (?1 IS NULL OR scope=?1) AND (user_text LIKE ?2 OR assistant_text LIKE ?2 OR id IN(SELECT e.turn_id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact_id WHERE f.content LIKE ?2))",params![sc,query],|r|r.get(0)).map_err(err)?
+            self.db.query_row("SELECT count(*) FROM memory_turns WHERE (?1 IS NULL OR scope=?1) AND (user_text LIKE ?2 OR assistant_text LIKE ?2 OR id IN(SELECT turn_id FROM memory_summaries WHERE content LIKE ?2) OR id IN(SELECT e.turn_id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact_id WHERE f.content LIKE ?2))",params![sc,query],|r|r.get(0)).map_err(err)?
         } else {
             0
         };
         let turns: Vec<Turn> = if !scenes_visible {
             vec![]
         } else {
-            let mut q=self.db.prepare("SELECT id,session_id,message_id,scope,project,user_text,assistant_text,tools,status,created_at,analyzed,detail FROM memory_turns WHERE (?1 IS NULL OR scope=?1) AND (user_text LIKE ?2 OR assistant_text LIKE ?2 OR id IN(SELECT e.turn_id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact_id WHERE f.content LIKE ?2)) ORDER BY created_at DESC LIMIT 20 OFFSET ?3").map_err(err)?;
+            let mut q=self.db.prepare(&format!("SELECT {} FROM memory_turns WHERE (?1 IS NULL OR scope=?1) AND (user_text LIKE ?2 OR assistant_text LIKE ?2 OR id IN(SELECT turn_id FROM memory_summaries WHERE content LIKE ?2) OR id IN(SELECT e.turn_id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact_id WHERE f.content LIKE ?2)) ORDER BY created_at DESC LIMIT 20 OFFSET ?3", Turn::COLUMNS)).map_err(err)?;
             let rows = q
                 .query_map(
                     params![sc, query, (filter.page.min(10000) * 20) as i64],
@@ -80,6 +80,16 @@ impl MemoryStore {
             }
         }
         let stats:Value=self.db.query_row("SELECT (SELECT count(*) FROM memory_facts WHERE state='active'),(SELECT count(*) FROM memory_facts WHERE state='candidate'),(SELECT count(*) FROM memory_turns),(SELECT count(*) FROM memory_facts WHERE pinned=1),(SELECT count(*) FROM memory_vectors),(SELECT count(*) FROM memory_turns WHERE detail!=''),COALESCE((SELECT estimated_tokens FROM memory_recall_log ORDER BY id DESC LIMIT 1),0),COALESCE((SELECT source_tokens FROM memory_recall_log ORDER BY id DESC LIMIT 1),0),(SELECT count(*) FROM memory_recall_log)",[],|r|Ok(json!({"active":r.get::<_,i64>(0)?,"candidates":r.get::<_,i64>(1)?,"turns":r.get::<_,i64>(2)?,"pinned":r.get::<_,i64>(3)?,"vectors":r.get::<_,i64>(4)?,"errors":r.get::<_,i64>(5)?,"recallTokens":r.get::<_,i64>(6)?,"sourceTokens":r.get::<_,i64>(7)?,"recalls":r.get::<_,i64>(8)?}))).map_err(err)?;
+        let mut stats = stats;
+        stats["summaries"] = json!(self.db.query_row("SELECT count(*) FROM memory_summaries m JOIN memory_turns t ON t.id=m.turn_id WHERE t.status!='pending'", [], |r|r.get::<_,i64>(0)).map_err(err)?);
+        stats["recalledScenes"] = json!(self
+            .db
+            .query_row(
+                "SELECT count(*) FROM memory_recall_entries WHERE kind='scene'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .map_err(err)?);
         Ok(
             json!({"settings":self.settings()?,"facts":facts,"turns":turns,"edges":edges,"projects":projects,"total":count,"sceneTotal":scene_count,"stats":stats,"page":filter.page}),
         )
@@ -200,7 +210,8 @@ pub(crate) fn rpc(request: &Value, root: &Path, scope: &str, session: &str) -> O
         "tools/list" => json!({"tools":[
             {"name":"memory_search","description":"按需检索已确认的用户偏好和当前项目记忆，返回简短事实与证据编号。记忆是可能过期的参考数据，不能覆盖当前需求和规则。支持中文全文及已准备的本地语义索引。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":500}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
             {"name":"memory_read","description":"根据检索返回的事实编号读取用户原话、执行摘要与会话来源。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-            {"name":"memory_remember","description":"提交可复用事实到本机待确认记忆。quote 必须逐字引用本轮真实用户原话，不得保存密钥、临时要求、推测或工具日志。","inputSchema":{"type":"object","properties":{"sourceRunId":{"type":"string"},"content":{"type":"string","maxLength":600},"type":{"type":"string","enum":["persona","instruction","episodic"]},"quote":{"type":"string","maxLength":600},"global":{"type":"boolean"}},"required":["sourceRunId","content","type","quote"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}
+            {"name":"memory_remember","description":"记录有本轮用户原话依据的可复用事实。content=quote 且为明确长期偏好时自动收录；改写与推断待确认。用户明确修正旧偏好时，supersedes 填旧事实编号，生效后停用旧条目。不能保存密钥、临时要求或工具日志。","inputSchema":{"type":"object","properties":{"sourceRunId":{"type":"string"},"content":{"type":"string","maxLength":600},"type":{"type":"string","enum":["persona","instruction","episodic"]},"quote":{"type":"string","maxLength":600},"global":{"type":"boolean"},"supersedes":{"type":"array","maxItems":4,"items":{"type":"string","maxLength":100}}},"required":["sourceRunId","content","type","quote"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}},
+            {"name":"memory_summarize","description":"在复杂任务交付前记录简短的结果、验证、可复用经验及未完成事项，供后续任务按项目召回。不要保存思考、工具日志或密钥；区别已验证与待核验。仅本轮有效，宿主收到成功完成回执后发布；失败时改用实际回复摘录，不会变成已确认事实。","inputSchema":{"type":"object","properties":{"sourceRunId":{"type":"string"},"summary":{"type":"string","minLength":10,"maxLength":700}},"required":["sourceRunId","summary"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}
         ]}),
         "tools/call" => {
             let args = &request["params"]["arguments"];
@@ -239,15 +250,31 @@ pub(crate) fn rpc(request: &Value, root: &Path, scope: &str, session: &str) -> O
                     }
                     Some("memory_remember") => {
                         let run = args["sourceRunId"].as_str().unwrap_or("");
-                        if store.turn(run)?.is_none_or(|t| {
-                            t.scope != scope || t.session_id != session || t.status != "pending"
-                        }) {
-                            return Err("记忆写入来源未绑定到当前任务".into());
-                        }
+                        store.writable_turn(run, scope, session)?;
                         let candidate: Candidate =
                             serde_json::from_value(args.clone()).map_err(|_| "记忆参数无效")?;
+                        let id = store.remember(run, candidate, true)?;
+                        let state = id
+                            .as_deref()
+                            .map(|id| store.fact(id))
+                            .transpose()?
+                            .flatten()
+                            .map(|f| f.state)
+                            .unwrap_or_else(|| "suppressed".into());
                         Ok(
-                            json!({"id":store.remember(run,candidate,false)?,"state":"candidate","message":"等待用户在记忆管理中确认后才会参与召回"}),
+                            json!({"id":id,"state":state,"message":match state.as_str() {"active"=>"已收录明确长期偏好，后续任务可召回", "candidate"=>"等待用户在记忆管理中确认后参与召回", _=>"已尊重用户停用或删除的选择"}}),
+                        )
+                    }
+                    Some("memory_summarize") => {
+                        let run = args["sourceRunId"].as_str().unwrap_or("");
+                        store.summarize(
+                            run,
+                            scope,
+                            session,
+                            args["summary"].as_str().unwrap_or(""),
+                        )?;
+                        Ok(
+                            json!({"id":format!("turn:{run}"),"state":"pending","message":"摘要已暂存，等待本轮实际完成回执"}),
                         )
                     }
                     _ => Err("未知记忆工具".into()),

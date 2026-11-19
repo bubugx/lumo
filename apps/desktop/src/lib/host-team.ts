@@ -2,6 +2,7 @@ import { recordTeamFrames } from "./team-events";
 import type { Message, Session, Status, TaskExecution, TeamRun } from "./types";
 import type { StoredHostEvent } from "./host-stream";
 import { projectExecution } from "./host-execution";
+import { insertTurnReply } from "./sessions";
 
 export type TeamView = {
   id: string;
@@ -75,7 +76,9 @@ export function projectTeam(sessions: Session[], event: Event): Session[] {
         return s;
       return {
         ...s,
-        messages: [...s.messages, message],
+        messages: event.kind === "team.turn" && s.teamRun && s.teamRun.id === message.teamRunId
+          ? insertTurnReply(s.messages, s.teamRun.userMessageId, message)
+          : [...s.messages, message],
         status: event.kind === "team.turn" ? "thinking" : s.status,
       };
     }

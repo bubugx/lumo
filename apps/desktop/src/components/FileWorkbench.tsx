@@ -13,6 +13,7 @@ import { useHub } from "../lib/store";
 import { previewKind, useFileRequest } from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
+import { ResizeHandle } from "./ResizeHandle";
 import { RevealFileButton } from "./RevealFileButton";
 import "../file-workbench.css";
 import {useToolDock,type ToolTab} from "../lib/tool-dock";
@@ -20,6 +21,8 @@ import {useToolDock,type ToolTab} from "../lib/tool-dock";
 type Entry = { name: string; path: string; directory: boolean };
 type Changed = { path: string; status: string };
 export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;visible?:boolean;tab?:ToolTab;onOpen?:(path:string,diff?:boolean)=>void }) {
+  const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const [filesWidth, setFilesWidth] = useState(230);
   const activeSession = useHub(s=>s.activeSession);
   const sessionId = tab?.sessionId || activeSession;
   const permission = useHub(s=>s.sessions.find(item=>item.id===sessionId)?.permissionMode);
@@ -31,6 +34,22 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const [branch, setBranch] = useState("");
   const [filter, setFilter] = useState("");
   const [list, setList] = useState<"files" | "changes">("files");
+  const [searchResults, setSearchResults] = useState<Entry[]>([]);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setSearchResults([]);
+    if (!filter.trim() || list !== "files" || !cwd) { setSearching(false); return; }
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void call<Entry[]>("search_workspace_files", { cwd, query: filter.trim() })
+        .then(entries => { if (active) { setSearchResults(entries); setListError(""); } })
+        .catch(e => { if (active) setListError(errorText(e)); })
+        .finally(() => { if (active) setSearching(false); });
+    }, 180);
+    return () => { active = false; clearTimeout(timer); };
+  }, [cwd, filter, list]);
+
   const [selected, setSelected] = useState("");
   const [content, setContent] = useState("");
   const [saved, setSaved] = useState("");
@@ -313,7 +332,10 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           />
         )}
       </section>
-      <aside className="workspace-file-sidebar" aria-label="项目文件列表">
+      {!filesCollapsed && <ResizeHandle label="调整项目文件列表宽度" value={filesWidth} min={140} max={480} reverse onChange={setFilesWidth} onCollapse={() => setFilesCollapsed(true)}/>}
+      <aside className={`workspace-file-sidebar ${filesCollapsed ? "is-collapsed" : ""}`} style={{width:filesCollapsed ? 34 : filesWidth}} aria-label="项目文件列表">
+        <UiButton className="workspace-files-toggle" title={filesCollapsed ? "展开文件列表" : "折叠文件列表"} aria-label={filesCollapsed ? "展开文件列表" : "折叠文件列表"} aria-expanded={!filesCollapsed} onClick={() => setFilesCollapsed(v => !v)}>{filesCollapsed ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}</UiButton>
+        {!filesCollapsed && <>
         <div
           className="workspace-list-modes"
           role="group"
@@ -341,7 +363,11 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
         <div className="workspace-file-tree">
           {listError && <p className="workspace-list-empty">{listError}</p>}
           {list === "files"
-            ? renderTree("")
+            ? filter.trim() ? <>
+                {searching && <p className="workspace-list-empty" role="status">正在搜索…</p>}
+                {!searching && !searchResults.length && !listError && <p className="workspace-list-empty">没有匹配的文件</p>}
+                {searchResults.map(entry => <UiButton key={entry.path} className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`} title={entry.path} onClick={() => onOpen ? onOpen(entry.path) : void open(entry.path)}><File size={14} /><span>{entry.path}</span></UiButton>)}
+              </> : renderTree("")
             : changes
                 .filter((file) =>
                   file.path.toLowerCase().includes(filter.toLowerCase()),
@@ -363,6 +389,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           )}
         </div>
         {branch && <div className="workspace-branch">{branch}</div>}
+        </>}
       </aside>
     </div>
   );

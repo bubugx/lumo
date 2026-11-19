@@ -306,3 +306,21 @@ test("duplicate devices, unavailable projects and outdated hosts are rejected be
   );
   expect(f.transport.requestToDevice).not.toHaveBeenCalled();
 });
+
+test('conversation tasks preserve source identity on both computers and allow independent child jobs', async () => {
+  const f = fixture();
+  const origin = { sessionId: 'source-session', userMessageId: 'user-message', sessionName: '当前设计任务', deviceName: '主电脑' };
+  const [a, b] = await Promise.all([
+    f.coordinator.start('子任务A', [f.assignments[0]], false, origin),
+    f.coordinator.start('子任务B', [f.assignments[1]], false, origin),
+  ]);
+  expect(a.origin).toEqual(origin);
+  expect(b.origin).toEqual(origin);
+  expect(f.transport.requestToDevice.mock.calls.filter(c => c[1] === 'dispatch_device_task').map(c => c[2].origin)).toEqual([origin, origin]);
+  expect(JSON.parse(f.saved()!).every((r: any) => r.origin.sessionId === origin.sessionId)).toBe(true);
+  f.complete(a.tasks[0]); f.complete(b.tasks[0]);
+  await f.coordinator.sync();
+  expect(a.tasks[0].result).toContain('a 完整结果');
+  expect(b.tasks[0].result).toContain('b 完整结果');
+  expect(a.summary).toBeUndefined();
+});

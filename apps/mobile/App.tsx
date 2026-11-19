@@ -802,7 +802,7 @@ function Mobile() {
                 else if (atBottom && !historyAnchor.current)
                   followMessages.current = true;
                 setShowLatest(!atBottom);
-                if (contentOffset.y < 80 && !followMessages.current)
+                if (contentOffset.y < Math.max(640, layoutMeasurement.height * 2) && !followMessages.current)
                   loadHistory();
               }}
               onContentSizeChange={(_, nextHeight) => {

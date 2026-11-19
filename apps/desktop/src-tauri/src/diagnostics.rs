@@ -48,7 +48,14 @@ impl Diagnostics {
         }
     }
     pub fn phase(&self, operation: &str, started: std::time::Instant) {
-        let _ = self.append(Event { event: "native_ok".into(), operation: operation.into(), duration: started.elapsed().as_millis().min(u32::MAX as u128) as u32 });
+        self.outcome(operation, started, true);
+    }
+    pub fn outcome(&self, operation: &str, started: std::time::Instant, success: bool) {
+        let _ = self.append(Event {
+            event: if success { "native_ok" } else { "native_error" }.into(),
+            operation: operation.into(),
+            duration: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+        });
     }
     fn append(&self, event: Event) -> Result<(), String> {
         if !matches!(

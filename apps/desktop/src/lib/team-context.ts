@@ -9,3 +9,34 @@ export function teamObjectiveContext(session: Session): string {
   const history = session.messages.slice(0, Math.max(0,index)).filter(m=>m.role==='user'||m.role==='assistant').map(m=>`${m.role==='user'?'用户':'成员已公开结果'}：${visibleTeamText(text(m))}`).join('\n\n').slice(-12000);
   return `此前公开对话背景（按需参考）：\n${history}\n\n群组原始目标（完整）：\n${objective ? text(objective) : ''}\n\n本轮任务由宿主在下文安排，已完成结果从交接中按需读取核验。`;
 }
+
+/** Compatibility scheduler: the same bounded, relevant handoff policy as the
+ * native scheduler. Hidden reasoning and process logs stay in source records. */
+export function teamTaskContext(session: Session, task: import('./types').TeamTask): string {
+  const origin = session.messages.findIndex(m => m.id === session.teamRun?.userMessageId);
+  const since = session.messages.slice(Math.max(0, origin + 1));
+  const priority = (m: Session['messages'][number]) =>
+    m.teamTaskId && task.dependsOn.includes(m.teamTaskId) ? 0 : m.roleId === task.roleId ? 1 : 2;
+  const candidates = since.filter(m => m.role === 'assistant' &&
+    (!m.teamRunId || m.teamRunId === session.teamRun?.id) &&
+    (task.phase !== 'work' || priority(m) < 2))
+    .sort((a,b) => priority(a) - priority(b) || b.time - a.time);
+  const excerpt = (text: string, budget: number) => text.length <= budget ? text :
+    text.slice(0, Math.floor(budget * 2 / 3)) + '\n[交接节选；完整记录见原消息]\n' + text.slice(-Math.floor(budget / 3));
+  let remaining = 24000;
+  const results: string[] = [];
+  for (const message of candidates) {
+    if (remaining <= 200) break;
+    const publicText = visibleTeamText(message.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n'));
+    const paths = message.fileChanges?.map(file => file.path).join('\n') || '';
+    const record = `${message.name}: ${publicText}${paths ? '\n交付文件：\n' + paths : ''}\n[原消息 ${message.id}]`;
+    const bounded = excerpt(record, Math.min(remaining - 50, priority(message) < 2 ? 6000 : 2400));
+    results.push(bounded);
+    remaining -= bounded.length;
+  }
+  const guidance = since.filter(m => m.role === 'user');
+  return `相关成员交接（结果仍需核验）：\n${results.join('\n\n')}\n\n用户补充：\n${guidance.map((m,i) => {
+    const text=m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+    return i === guidance.length - 1 ? text : excerpt(text, Math.floor(8000 / Math.max(1,guidance.length - 1)));
+  }).join('\n\n')}`;
+}

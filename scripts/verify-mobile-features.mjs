@@ -197,11 +197,11 @@ try {
     hasTouch: true,
   });
   await context.addInitScript(() =>
-    localStorage.setItem("lumo.telemetry", "false"),
+    { if (window === window.top) localStorage.setItem("lumo.telemetry", "false"); },
   );
   const link = pairingLink(origin, pairing.room, pairing.mobileToken, key);
   await context.addInitScript(
-    (link) => localStorage.setItem("lumo.pairing", link),
+    (link) => { if (window === window.top) localStorage.setItem("lumo.pairing", link); },
     link,
   );
   const page = await context.newPage();
@@ -1117,6 +1117,12 @@ try {
   await page.getByRole('button',{name:'关闭产物预览',exact:true}).click();
   assert.equal(globalThis.__mobileSmoke.artifactReads,1,'multiple encrypted chunks reuse a single native read');
   console.log('PASS: mobile artifact cards and text links, encrypted chunked HTML, sandboxed local style/script/storage and download');
+  // Completed text must hydrate automatically rather than stop at the relay preview.
+  const completeText = '长正文自动加载。'.repeat(2800) + '\n\nAUTOMATIC_FULL_TEXT_END';
+  useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===activeId?{...s,status:'idle',messages:[{id:'auto-full-text',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[{id:'auto-full-block',type:'text',text:completeText}]}]}:s)});
+  send({type:'snapshot',result:await dispatch({type:'request',method:'snapshot',args:{sessionId:activeId}})});
+  await page.getByText('AUTOMATIC_FULL_TEXT_END',{exact:true}).waitFor();
+  console.log('PASS: completed long conversation text automatically hydrates beyond the bounded relay preview');
   const historyMessages = Array.from({ length: 103 }, (_, i) => ({
     id: "page-history-" + i,
     role: i % 2 ? "assistant" : "user",

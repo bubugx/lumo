@@ -75,3 +75,21 @@ describe("Project slash command expansion", () => {
     expect(expandCommand("/unknown hi", commands)).toBe("/unknown hi");
   });
 });
+
+it("runs on chosen weekdays at the selected local time, including next week", () => {
+  const task = {frequency: "weekly" as const, weekdays:[1,3], time:"09:30", intervalMinutes:60};
+  const monday = new Date(2026,10,16,8,0);
+  expect(new Date(nextOccurrence(task,monday.getTime()))).toEqual(new Date(2026,10,16,9,30));
+  expect(new Date(nextOccurrence(task,new Date(2026,10,16,9,30).getTime()))).toEqual(new Date(2026,10,18,9,30));
+  expect(new Date(nextOccurrence(task,new Date(2026,10,18,10,0).getTime()))).toEqual(new Date(2026,10,23,9,30));
+  expect(nextOccurrence({...task,weekdays:[]})).toBeNaN();
+  expect(nextOccurrence({...task,weekdays:[7]})).toBeNaN();
+});
+it("uses the last day in shorter months and handles leap years and year rollover", () => {
+  const task = {frequency:"monthly" as const,monthDay:31,time:"10:15",intervalMinutes:60};
+  expect(new Date(nextOccurrence(task,new Date(2026,0,31,11).getTime()))).toEqual(new Date(2026,1,28,10,15));
+  expect(new Date(nextOccurrence(task,new Date(2028,0,31,11).getTime()))).toEqual(new Date(2028,1,29,10,15));
+  expect(new Date(nextOccurrence(task,new Date(2026,11,31,11).getTime()))).toEqual(new Date(2027,0,31,10,15));
+  expect(nextOccurrence({...task,monthDay:0})).toBeNaN();
+  expect(nextOccurrence({...task,monthDay:32})).toBeNaN();
+});

@@ -496,7 +496,7 @@ export function SchedulesPage() {
             删除「{deleting.name}
             」的未来计划及卡片内执行记录。已生成的本地文件会保留，此操作不会停止运行中的任务。
           </p>
-          {error && <MessageFeedback>{error}</MessageFeedback>}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
           <div className="form-actions">
             <UiButton
               className="secondary"
@@ -735,6 +735,7 @@ function ScheduleForm({
             patch({ notificationChannelIds })
           }
         />
+        <div className="schedule-repeat-settings">
         <div className="form-row">
           <label>
             重复
@@ -745,11 +746,15 @@ function ScheduleForm({
                 { value: "once", label: "仅一次" },
                 { value: "daily", label: "每天" },
                 { value: "weekdays", label: "工作日" },
+                { value: "weekly", label: "每周" },
+                { value: "monthly", label: "每月" },
                 { value: "interval", label: "固定间隔" },
               ]}
               onValueChange={(frequency) =>
                 patch({
                   frequency: frequency as ScheduledTask["frequency"],
+                  weekdays: value.weekdays?.length ? value.weekdays : [new Date().getDay()],
+                  monthDay: value.monthDay || new Date().getDate(),
                   time:
                     frequency === "once"
                       ? new Date(
@@ -792,6 +797,11 @@ function ScheduleForm({
               />
             )}
           </label>
+        </div>
+          {value.frequency === "weekly" && <div className="schedule-weekdays" role="group" aria-label="每周执行日期">
+          {[1,2,3,4,5,6,0].map(day => <UiButton key={day} type="button" aria-pressed={value.weekdays?.includes(day) || false} onClick={() => patch({ weekdays: value.weekdays?.includes(day) ? value.weekdays.filter(d => d !== day) : [...(value.weekdays || []), day] })}>{["周日","周一","周二","周三","周四","周五","周六"][day]}</UiButton>)}
+        </div>}
+        {value.frequency === "monthly" && <label>每月日期<UiInput type="number" min={1} max={31} required aria-label="每月几号" value={value.monthDay || ""} onChange={e => patch({monthDay:Number(e.target.value)})}/><span className="form-hint">当月没有该日期时，在当月最后一天执行。</span></label>}
         </div>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="form-actions">

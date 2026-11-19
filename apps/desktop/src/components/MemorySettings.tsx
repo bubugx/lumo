@@ -164,8 +164,8 @@ export function MemorySettings() {
             会话记忆
           </h1>
           <p>
-            已收录的偏好与约定在同类任务中自动召回；执行场景由 Agent
-            按需检索。点击节点查看来源、使用次数，或停用与清理记忆。
+            已收录的偏好、约定和相关执行摘要会自动召回，细节由 Agent
+            按需读取。点击节点查看来源、使用次数，或停用与清理记忆。
           </p>
         </div>
         <div className="memory-actions">
@@ -207,6 +207,9 @@ export function MemorySettings() {
             <div>
               <span>执行场景</span>
               <strong>{data.stats.turns}</strong>
+              {data.stats.summaries !== undefined ? (
+                <span>{data.stats.summaries} 个已整理摘要</span>
+              ) : null}
             </div>
             <div>
               <span>最近自动召回 / 预算</span>
@@ -307,7 +310,18 @@ export function MemorySettings() {
               正在读取记忆
             </div>
           ) : !data.facts.length && !data.turns.length ? (
-            <Empty title={query || scope !== "*" || state || kind ? "没有匹配的记忆" : "从下一次对话开始积累"} description={query || scope !== "*" || state || kind ? "试试调整筛选条件。" : "长期偏好和确认后的记忆会保留在这里。"} />
+            <Empty
+              title={
+                query || scope !== "*" || state || kind
+                  ? "没有匹配的记忆"
+                  : "从下一次对话开始积累"
+              }
+              description={
+                query || scope !== "*" || state || kind
+                  ? "试试调整筛选条件。"
+                  : "长期偏好和确认后的记忆会保留在这里。"
+              }
+            />
           ) : (
             <div
               className={`memory-workspace ${selected ? "with-detail" : ""}`}
@@ -563,11 +577,15 @@ export function MemorySettings() {
                           </small>
                           <h4>执行摘要</h4>
                           <p className="memory-summary">
-                            {detail.turn.assistantText || "暂无回复摘要"}
+                            {detail.turn.summary ||
+                              detail.turn.assistantText ||
+                              "暂无回复摘要"}
                           </p>
                           <p className="memory-mode">
-                            摘要来自 Agent
-                            的实际输出，涉及结果时仍需核验当前状态。
+                            {detail.turn.summaryMethod === "agent"
+                              ? "Agent 整理的历史经验，已关联实际完成回执。"
+                              : "从实际回复中在本地提取的摘要。"}
+                            涉及结果时仍需核验当前状态。
                           </p>
                           {detail.turn.detail && (
                             <div className="memory-alert">
@@ -729,12 +747,14 @@ export function MemorySettings() {
                   setSettings({ ...settings, extractionProfileId: v })
                 }
                 options={[
-                  { value: "", label: "本地收集，不额外调用模型" },
+                  { value: "", label: "本地整理与召回，不额外调用模型" },
                   ...profiles.map((p) => ({ value: p.id, label: p.name })),
                 ]}
               />
             </label>
             <p>
+              默认在任务完成后本地整理摘要，并在后续相关任务中召回。Agent
+              可在交付前记录复用经验；明确长期偏好自动收录，推断事实待确认。
               选择模型后，脱敏的用户原话和简短执行摘要会发送到该模型进行事实提取，可能产生调用费用。模型提出的记忆在确认后参与召回。
             </p>
             <label>

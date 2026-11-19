@@ -33,6 +33,8 @@ export interface MemoryTurn {
   createdAt: number;
   analyzed: boolean;
   detail: string;
+  summary?: string;
+  summaryMethod?: "agent" | "agent_pending" | "extractive" | "";
 }
 export interface MemoryOverview {
   settings: MemorySettings;
@@ -53,6 +55,8 @@ export interface MemoryOverview {
     recallTokens: number;
     sourceTokens: number;
     recalls: number;
+    summaries?: number;
+    recalledScenes?: number;
   };
 }
 export interface MemoryEvidence {

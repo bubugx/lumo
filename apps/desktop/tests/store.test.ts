@@ -91,6 +91,17 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
+  it("does not serialize the transcript for navigation but still persists content changes", async () => {
+    vi.useFakeTimers();
+    try {
+      useHub.getState().update({ activeSession: "task", activeWorkspace: "work" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mock.call.mock.calls.filter(([name]) => name === "save_state")).toHaveLength(0);
+      useHub.getState().update({ sessions: [...useHub.getState().sessions] });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mock.call.mock.calls.filter(([name]) => name === "save_state")).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
   it("retains design mentions as team guidance while a question is pending", async () => {
     const respondTeam = vi.fn();
     const teamSession: Session = {
@@ -1234,4 +1245,47 @@ it('merges a delayed scan into the current workspace resources without reverting
   finish([{...first,content:'changed'}]);
   await scan;
   expect(useHub.getState().resources).toEqual([second,{...first,content:'changed',enabled:false}]);
+});
+it('edits a historical message in place and preserves later turns',async()=>{
+ const user={id:'edit-user',role:'user' as const,name:'你',time:1,blocks:[{id:'text',type:'text' as const,text:'original'}]};
+ const later={...user,id:'later-user',time:3,blocks:[{id:'later-text',type:'text' as const,text:'later request'}]};
+ const reply={id:'old-answer',role:'assistant' as const,name:'Codex',time:2,status:'completed' as const,blocks:[{id:'answer',type:'text' as const,text:'old reply'}]};
+ useHub.setState({sessions:[{...session(),nativeIds:{'codex//':'old-thread'},messages:[user,reply,later,{...reply,id:'later-answer',time:4}]}]});
+ await useHub.getState().send('edited request',[],{sessionId:'task',editMessageId:'edit-user'});
+ const messages=useHub.getState().sessions[0].messages;
+ expect(messages.map(m=>m.id)).toEqual(['edit-user',expect.any(String),'later-user','later-answer']);
+ expect(messages[0]).toMatchObject({time:1,blocks:[expect.objectContaining({text:'edited request'})]});
+ const request=mock.call.mock.calls.find(([command])=>command==='run_agent')?.[1]?.request;
+ expect(request.prompt).toContain('edited request');expect(request.prompt).not.toContain('later request');expect(request.resumeId).toBeFalsy();
+});
+it('removes selected messages and invalidates the old native context',()=>{
+ const messages=['keep','remove','keep-too'].map(id=>({id,role:'user' as const,name:'你',time:1,blocks:[{id:id+'-text',type:'text' as const,text:id}]}));
+ useHub.setState({sessions:[{...session(),nativeIds:{key:'old'},messages}]});
+ useHub.getState().removeMessages('task',['remove']);
+ expect(useHub.getState().sessions[0].messages.map(m=>m.id)).toEqual(['keep','keep-too']);
+ expect(useHub.getState().sessions[0].nativeIds).toEqual({});
+});
+
+it('loads a role-referenced disabled skill and knowledge scope without leaking them to another role',async()=>{
+ const roles=seed.roles.map(role=>role.id==='architect'?{...role,mentionIds:['resource:role-skill','resource:role-knowledge']}:role);
+ useHub.setState({sessions:[session('team')],roles,resources:[
+  {id:'role-skill',kind:'skill',name:'角色技能',path:'/fixture/.lumo/skills/role/SKILL.md',content:'ROLE_ONLY_CAPABILITY',enabled:false},
+  {id:'role-knowledge',kind:'knowledge',name:'角色知识库',path:'/fixture/.lumo/knowledge/role',content:'',enabled:false},
+ ] as any});
+ let turn=0;
+ mock.call.mockImplementation(async(command,args)=>{
+  if(command!=='run_agent')return;
+  const responses=[
+   '安排<lumo-team>{"state":"continue","tasks":[{"id":"check","title":"检查","instruction":"检查","roleId":"reviewer","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
+   '完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+   '交付<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+  ];
+  complete(args!.request as any,responses[turn++]);
+ });
+ await useHub.getState().send('按角色能力执行');
+ const calls=mock.call.mock.calls.filter(c=>c[0]==='run_agent');
+ expect(calls[0][1].request.instructions).toContain('ROLE_ONLY_CAPABILITY');
+ expect(calls[0][1].request.knowledgePaths).toContain('/fixture/.lumo/knowledge/role');
+ expect(calls[1][1].request.instructions).not.toContain('ROLE_ONLY_CAPABILITY');
+ expect(calls[1][1].request.knowledgePaths).not.toContain('/fixture/.lumo/knowledge/role');
 });

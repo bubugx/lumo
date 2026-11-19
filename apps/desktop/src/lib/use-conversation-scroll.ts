@@ -9,6 +9,7 @@ export function useConversationScroll(
   const scroll = useRef<HTMLDivElement>(null),
     follow = useRef(true),
     frame = useRef(0);
+  const activating = useRef(false);
   const [atBottom, setAtBottom] = useState(true);
   const bottom = () => {
     follow.current = true;
@@ -23,9 +24,20 @@ export function useConversationScroll(
     });
   };
   useLayoutEffect(() => {
+    activating.current = true;
     follow.current = true;
     bottom();
-    return () => cancelAnimationFrame(frame.current);
+    // Message layout and native WebView scroll events can arrive after commit.
+    // Keep following during activation until the second measured frame.
+    let nextFrame = 0;
+    const firstFrame = requestAnimationFrame(() => {
+      if (follow.current) bottom();
+      nextFrame = requestAnimationFrame(() => {
+        if (follow.current) bottom();
+        activating.current = false;
+      });
+    });
+    return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(nextFrame); cancelAnimationFrame(frame.current); };
   }, [sessionId]);
   useLayoutEffect(() => {
     if (focus.sessionId !== sessionId || !focus.messageId) return;
@@ -40,19 +52,50 @@ export function useConversationScroll(
   useEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    let readingAnchor: { element: HTMLElement; offset: number } | undefined;
+    const rememberAnchor = () => {
+      if (follow.current) { readingAnchor = undefined; return; }
+      const messages = el.querySelector(".messages")?.children;
+      if (!messages?.length) return;
+      const top = el.getBoundingClientRect().top;
+      // Message positions are ordered. Avoid measuring every old message on
+      // every scroll event, including content hidden by content-visibility.
+      let low = 0, high = messages.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (messages[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
+        else high = mid;
+      }
+      const element = messages[low] as HTMLElement | undefined;
+      if (element?.classList.contains("message")) readingAnchor = { element, offset: element.getBoundingClientRect().top - top };
+    };
     const sync = () => {
       const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      if (activating.current) return;
       setAtBottom(near);
       follow.current = near;
+      rememberAnchor();
     };
     const wheel = (e: WheelEvent) => {
       if (e.deltaY < 0) {
+        activating.current = false;
         follow.current = false;
         cancelAnimationFrame(frame.current);
         setAtBottom(false);
       }
     };
-    const resize = new ResizeObserver(schedule);
+    const resize = new ResizeObserver(() => {
+      // Worker formatting and offscreen layout can change heights above the
+      // reader. Preserve the visible message, also on WebViews without native
+      // scroll anchoring. Native anchoring, when present, yields a zero delta.
+      if (!follow.current && readingAnchor?.element.isConnected) {
+        const delta = readingAnchor.element.getBoundingClientRect().top - el.getBoundingClientRect().top - readingAnchor.offset;
+        if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+      }
+      // ResizeObserver runs before paint. Waiting for another animation frame
+      // exposes one frame at the old scroll offset after cards/Markdown resize.
+      if (follow.current) bottom();
+    });
     const observe = () => {
       resize.disconnect();
       for (const child of el.children) resize.observe(child);

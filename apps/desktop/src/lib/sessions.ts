@@ -95,8 +95,14 @@ export function terminalContextRuns(messages: Session["messages"]): string[] {
   ];
 }
 
-export function forkSessionSnapshot(source: Session): Session {
+export function forkSessionSnapshot(source: Session, range?: { fromMessageId?: string; toMessageId: string }): Session {
   const fork = structuredClone(source);
+  if (range) {
+    const start = range.fromMessageId ? source.messages.findIndex(m => m.id === range.fromMessageId) : 0;
+    const end = source.messages.findIndex(m => m.id === range.toMessageId);
+    if (start < 0 || end < start) throw new Error("请选择有效的历史范围");
+    fork.messages = fork.messages.slice(start, end + 1);
+  }
   return {
     ...fork,
     id: crypto.randomUUID(),
@@ -118,6 +124,7 @@ export function forkSessionSnapshot(source: Session): Session {
     teamStateSequence: undefined,
     scheduleId: undefined,
     channelTask: undefined,
+    deviceTask: undefined,
     archivedAt: undefined,
     pinnedAt: undefined,
     messages: fork.messages.map((message) => ({

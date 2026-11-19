@@ -7,7 +7,7 @@ pub struct MemoryStore {
 }
 impl MemoryStore {
     pub fn open(root: &Path) -> Result<Self, String> {
-        let mut db=crate::client_storage::open(root)?;
+        let mut db = crate::client_storage::open(root)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS memory_settings(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memory_turns(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,message_id TEXT NOT NULL,scope TEXT NOT NULL,project TEXT NOT NULL,user_text TEXT NOT NULL,assistant_text TEXT NOT NULL DEFAULT '',tools TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'pending',created_at INTEGER NOT NULL,analyzed INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL DEFAULT '');
@@ -18,16 +18,40 @@ impl MemoryStore {
         CREATE TABLE IF NOT EXISTS memory_evidence(fact_id TEXT NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,turn_id TEXT NOT NULL REFERENCES memory_turns(id) ON DELETE CASCADE,quote TEXT NOT NULL,PRIMARY KEY(fact_id,turn_id));
         CREATE TABLE IF NOT EXISTS memory_suppressed(scope TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(scope,fingerprint));
         CREATE TABLE IF NOT EXISTS memory_ignored_turns(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS memory_summaries(turn_id TEXT PRIMARY KEY REFERENCES memory_turns(id) ON DELETE CASCADE,content TEXT NOT NULL,method TEXT NOT NULL,updated_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_revisions(fact_id TEXT NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,previous_id TEXT NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,PRIMARY KEY(fact_id,previous_id));
+        CREATE TABLE IF NOT EXISTS memory_scene_exclusions(turn_id TEXT NOT NULL REFERENCES memory_turns(id) ON DELETE CASCADE,fact_id TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(turn_id,fact_id));
         CREATE TABLE IF NOT EXISTS memory_vectors(id TEXT PRIMARY KEY REFERENCES memory_facts(id) ON DELETE CASCADE,version TEXT NOT NULL,embedding BLOB NOT NULL);
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_scene_search USING fts5(id UNINDEXED,terms,tokenize='unicode61');
-        CREATE TABLE IF NOT EXISTS memory_recall_log(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL,at INTEGER NOT NULL,facts INTEGER NOT NULL,estimated_tokens INTEGER NOT NULL,source_tokens INTEGER NOT NULL);").map_err(err)?;
-        crate::client_storage::migrate(root,&mut db,"memory-v1",&root.join("memory/memory.sqlite"),&[("settings","memory_settings"),("turns","memory_turns"),("facts","memory_facts"),("fact_search","memory_fact_search"),("evidence","memory_evidence"),("suppressed","memory_suppressed"),("ignored_turns","memory_ignored_turns"),("vectors","memory_vectors"),("scene_search","memory_scene_search"),("recall_log","memory_recall_log")],None)?;
+        CREATE TABLE IF NOT EXISTS memory_recall_log(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL,at INTEGER NOT NULL,facts INTEGER NOT NULL,estimated_tokens INTEGER NOT NULL,source_tokens INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_recall_entries(recall_id INTEGER NOT NULL REFERENCES memory_recall_log(id) ON DELETE CASCADE,source_id TEXT NOT NULL,kind TEXT NOT NULL);").map_err(err)?;
+        crate::client_storage::migrate(
+            root,
+            &mut db,
+            "memory-v1",
+            &root.join("memory/memory.sqlite"),
+            &[
+                ("settings", "memory_settings"),
+                ("turns", "memory_turns"),
+                ("facts", "memory_facts"),
+                ("fact_search", "memory_fact_search"),
+                ("evidence", "memory_evidence"),
+                ("suppressed", "memory_suppressed"),
+                ("ignored_turns", "memory_ignored_turns"),
+                ("vectors", "memory_vectors"),
+                ("scene_search", "memory_scene_search"),
+                ("recall_log", "memory_recall_log"),
+            ],
+            None,
+        )?;
         Ok(Self { db })
     }
     pub fn settings(&self) -> Result<Settings, String> {
         let raw: Option<String> = self
             .db
-            .query_row("SELECT body FROM memory_settings WHERE id=1", [], |r| r.get(0))
+            .query_row("SELECT body FROM memory_settings WHERE id=1", [], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(err)?;
         raw.map(|s| serde_json::from_str(&s).map_err(err))
@@ -43,7 +67,14 @@ impl MemoryStore {
         Ok(settings)
     }
     pub fn turn(&self, id: &str) -> Result<Option<Turn>, String> {
-        self.db.query_row("SELECT id,session_id,message_id,scope,project,user_text,assistant_text,tools,status,created_at,analyzed,detail FROM memory_turns WHERE id=?1",[id],Turn::row).optional().map_err(err)
+        self.db
+            .query_row(
+                &format!("SELECT {} FROM memory_turns WHERE id=?1", Turn::COLUMNS),
+                [id],
+                Turn::row,
+            )
+            .optional()
+            .map_err(err)
     }
     pub fn fact(&self, id: &str) -> Result<Option<Fact>, String> {
         self.db.query_row("SELECT id,scope,kind,content,priority,confidence,state,created_at,updated_at,last_used,uses,pinned FROM memory_facts WHERE id=?1",[id],Fact::row).optional().map_err(err)
@@ -81,6 +112,11 @@ impl MemoryStore {
         let global = candidate.global && global_preference(&quote);
         let scope = if global { "" } else { turn.scope.as_str() };
         let fp = fingerprint(&content);
+        if candidate.supersedes.len() > 4
+            || (!candidate.supersedes.is_empty() && !explicit_correction(&quote))
+        {
+            return Err("替换旧记忆需要明确的用户修正原话，每次最多替换 4 条".into());
+        }
         if self
             .db
             .query_row(
@@ -106,12 +142,33 @@ impl MemoryStore {
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // Inferred facts require review. Only directly quoted, persistent user preferences auto-activate.
         let trusted = automatic && explicit_preference(&quote) && content == quote;
-        tx.execute("INSERT INTO memory_facts(id,scope,kind,content,priority,confidence,state,created_at,updated_at,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9) ON CONFLICT(scope,fingerprint) DO UPDATE SET updated_at=excluded.updated_at",params![id,scope,candidate.kind,content,candidate.priority.clamp(0,100),if trusted{1.0}else{0.7},if trusted{"active"}else{"candidate"},time,fp]).map_err(err)?;
+        tx.execute("INSERT INTO memory_facts(id,scope,kind,content,priority,confidence,state,created_at,updated_at,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9) ON CONFLICT(scope,fingerprint) DO UPDATE SET updated_at=excluded.updated_at,state=CASE WHEN memory_facts.state='candidate' AND excluded.state='active' THEN 'active' ELSE memory_facts.state END,confidence=max(memory_facts.confidence,excluded.confidence)",params![id,scope,candidate.kind,content,candidate.priority.clamp(0,100),if trusted{1.0}else{0.7},if trusted{"active"}else{"candidate"},time,fp]).map_err(err)?;
+        for previous in &candidate.supersedes {
+            let previous = previous.trim_start_matches("fact:");
+            let valid: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_facts WHERE id=?1 AND scope=?2 AND id!=?3)",
+                    params![previous, scope, id],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if !valid {
+                return Err("只能替换同一范围内的其他记忆".into());
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO memory_revisions VALUES(?1,?2)",
+                params![id, previous],
+            )
+            .map_err(err)?;
+        }
+        // A disabled preference stays disabled. Only an active replacement retires old facts.
+        tx.execute("UPDATE memory_facts SET state='disabled',updated_at=?2 WHERE id IN(SELECT previous_id FROM memory_revisions WHERE fact_id=?1) AND EXISTS(SELECT 1 FROM memory_facts WHERE id=?1 AND state='active')",params![id,time]).map_err(err)?;
         tx.execute(
             "INSERT OR IGNORE INTO memory_evidence VALUES(?1,?2,?3)",
             params![id, turn_id, quote],
         )
         .map_err(err)?;
+        sync_scene_exclusions(&tx)?;
         tx.execute("DELETE FROM memory_fact_search WHERE id=?1", [&id])
             .map_err(err)?;
         tx.execute(
@@ -124,6 +181,8 @@ impl MemoryStore {
     }
     pub fn remove_fact(&mut self, id: &str) -> Result<(), String> {
         let tx = self.db.transaction().map_err(err)?;
+        // A deleted/disabled preference must not return through its old scene.
+        tx.execute("INSERT INTO memory_scene_exclusions SELECT turn_id,fact_id,'deleted' FROM memory_evidence WHERE fact_id=?1 ON CONFLICT(turn_id,fact_id) DO UPDATE SET reason='deleted'", [id]).map_err(err)?;
         tx.execute(
             "INSERT OR IGNORE INTO memory_suppressed SELECT scope,fingerprint FROM memory_facts WHERE id=?1",
             [id],
@@ -142,26 +201,29 @@ impl MemoryStore {
         state: Option<&str>,
         pinned: Option<bool>,
     ) -> Result<(), String> {
+        let tx = self.db.unchecked_transaction().map_err(err)?;
         if let Some(state) = state {
             if !["active", "disabled", "candidate"].contains(&state) {
                 return Err("记忆状态无效".into());
             }
-            self.db
-                .execute(
-                    "UPDATE memory_facts SET state=?2,updated_at=?3 WHERE id=?1",
-                    params![id, state, now()],
-                )
-                .map_err(err)?;
+            tx.execute(
+                "UPDATE memory_facts SET state=?2,updated_at=?3 WHERE id=?1",
+                params![id, state, now()],
+            )
+            .map_err(err)?;
+            if state == "active" {
+                tx.execute("UPDATE memory_facts SET state='disabled',updated_at=?2 WHERE id IN(SELECT previous_id FROM memory_revisions WHERE fact_id=?1)",params![id,now()]).map_err(err)?;
+            }
         }
         if let Some(pinned) = pinned {
-            self.db
-                .execute(
-                    "UPDATE memory_facts SET pinned=?2 WHERE id=?1",
-                    params![id, pinned],
-                )
-                .map_err(err)?;
+            tx.execute(
+                "UPDATE memory_facts SET pinned=?2 WHERE id=?1",
+                params![id, pinned],
+            )
+            .map_err(err)?;
         }
-        Ok(())
+        sync_scene_exclusions(&tx)?;
+        tx.commit().map_err(err)
     }
     pub fn remove_turn(&mut self, id: &str) -> Result<(), String> {
         let orphaned: Vec<String> = {
@@ -177,8 +239,11 @@ impl MemoryStore {
             self.remove_fact(&fact)?;
         }
         let tx = self.db.transaction().map_err(err)?;
-        tx.execute("INSERT OR IGNORE INTO memory_ignored_turns VALUES(?1)", [id])
-            .map_err(err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO memory_ignored_turns VALUES(?1)",
+            [id],
+        )
+        .map_err(err)?;
         tx.execute("DELETE FROM memory_scene_search WHERE id=?1", [id])
             .map_err(err)?;
         tx.execute("DELETE FROM memory_turns WHERE id=?1", [id])
@@ -219,4 +284,10 @@ impl MemoryStore {
         }
         Ok(json!({"facts":facts.len(),"turns":turns.len(),"applied":apply}))
     }
+}
+
+fn sync_scene_exclusions(db: &Connection) -> Result<(), String> {
+    db.execute("INSERT OR IGNORE INTO memory_scene_exclusions SELECT e.turn_id,e.fact_id,'disabled' FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact_id WHERE f.state='disabled'", []).map_err(err)?;
+    db.execute("DELETE FROM memory_scene_exclusions WHERE reason='disabled' AND fact_id IN(SELECT id FROM memory_facts WHERE state='active')", []).map_err(err)?;
+    Ok(())
 }

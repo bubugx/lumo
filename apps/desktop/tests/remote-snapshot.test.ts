@@ -96,7 +96,7 @@ test("queued task previews fit the encrypted snapshot without dropping identity 
   ).toEqual(Array.from({ length: 50 }, (_, i) => [`queued-${i}`, i]));
 });
 
-test("byte accounting handles JSON escapes, surrogate boundaries and removed sessions", () => {
+test("byte accounting handles JSON escapes, surrogate boundaries and oversized catalog strings", () => {
   const text = '😀"\\\n\u0000'.repeat(18000);
   const approval = {
     question: true,
@@ -126,7 +126,7 @@ test("byte accounting handles JSON escapes, surrogate boundaries and removed ses
     new TextEncoder().encode(JSON.stringify(result)).length,
   ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
   const selected = result.sessions.find((s) => s.id === "current")!;
-  expect(result.sessions.length).toBeLessThan(41);
+  expect(result.sessions.length).toBe(41);
   expect(selected.messages).toHaveLength(1);
   expect(selected.messages[0].approval).toEqual(approval);
   expect(selected.messages[0].blocks![0].id).toBe("selected");
@@ -139,4 +139,12 @@ test('verbose tool output does not collapse the selected conversation to a singl
  expect(result.sessions[0].messages).toHaveLength(25);
  expect(result.sessions[0].messages.map(m=>m.text)).toEqual(Array.from({length:25},(_,i)=>'Turn '+i));
  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(SNAPSHOT_BYTES+30);
+});
+
+test('a single reply with many short tool summaries fits without losing tool identities',()=>{
+ const messages=[{text:'working',blocks:Array.from({length:900},(_,i)=>({id:'b-'+i,text:'输出'.repeat(260),summary:{label:'运行工具',detail:'冗长命令参数'.repeat(100)}}))}];
+ const result=limitSnapshot({sessions:[{id:'current',messages}]},'current');
+ expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(SNAPSHOT_BYTES+30);
+ expect(result.sessions[0].messages[0].blocks).toHaveLength(900);
+ expect(result.sessions[0].messages[0].blocks.at(-1)?.id).toBe('b-899');
 });

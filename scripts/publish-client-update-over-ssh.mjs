@@ -1,0 +1,51 @@
+// Operator publication through an already authorized server SSH connection.
+// Reuses the same validation, immutable version rules and administrator audit
+// as the HTTP publisher, without changing accounts or issuing login sessions.
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { deploymentEnvironment, deploymentHost, deploymentAdmin } from './deployment-environment.mjs';
+import { validateClientRelease } from '../apps/server/src/client-updates.mjs';
+const environment = deploymentEnvironment();
+const origin = environment.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
+const metadata = JSON.parse(await readFile(resolve('apps/web/public/downloads/updates.json'), 'utf8'));
+const release = validateClientRelease({version:metadata.version,notes:metadata.notes,artifacts:metadata.artifacts.map(a=>({target:a.target,url:new URL(a.url,origin).href,signature:a.signature}))},true);
+const input = {release,checks:metadata.artifacts.map(a=>({target:a.target,bytes:a.bytes,sha256:a.sha256})),admin:deploymentAdmin(environment)};
+const worker = `
+import {randomUUID,createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {DatabaseSync} from 'node:sqlite';
+import {validateClientRelease} from './apps/server/src/client-updates.mjs';
+const input=${JSON.stringify(input)};
+const release=validateClientRelease(input.release,true);
+for(const artifact of release.artifacts){
+ const response=await fetch(artifact.url,{redirect:'error',signal:AbortSignal.timeout(120000)});
+ if(!response.ok)throw Error('Update artifact unavailable: '+artifact.target);
+ const bytes=Buffer.from(await response.arrayBuffer()),expected=input.checks.find(a=>a.target===artifact.target);
+ if(bytes.length!==expected.bytes||createHash('sha256').update(bytes).digest('hex')!==expected.sha256)throw Error('Update artifact checksum mismatch: '+artifact.target);
+}
+const db=new DatabaseSync(process.env.LUMO_SERVER_DB);
+db.exec('PRAGMA busy_timeout=10000; BEGIN IMMEDIATE');
+try{
+ const admin=db.prepare("SELECT id FROM users WHERE email=? AND role='admin'").get(input.admin.toLowerCase());
+ if(!admin)throw Error('Existing deployment administrator required');
+ let row=db.prepare('SELECT * FROM client_releases WHERE version=?').get(release.version);
+ if(row && (!isDeepStrictEqual(JSON.parse(row.artifacts),release.artifacts)||row.notes!==release.notes))throw Error('Immutable release conflict');
+ const audit=action=>db.prepare('INSERT INTO audit(actor,action,target,created) VALUES(?,?,?,?)').run(admin.id,action,release.version,Date.now());
+ if(!row){
+  const id=randomUUID();
+  db.prepare('INSERT INTO client_releases(id,version,notes,artifacts,created) VALUES(?,?,?,?,?)').run(id,release.version,release.notes,JSON.stringify(release.artifacts),Date.now());
+  audit('client_release_created');row={id,status:'draft'};
+ }
+ if(row.status!=='published'){
+  db.prepare("UPDATE client_releases SET status='published',published=COALESCE(published,?) WHERE id=?").run(Date.now(),row.id);
+  audit('client_release_published');
+ }
+ db.exec('COMMIT');console.log(JSON.stringify({published:true,version:release.version,targets:release.artifacts.map(a=>a.target)}));
+}catch(e){db.exec('ROLLBACK');throw e;}finally{db.close();}
+`;
+await new Promise((done,reject)=>{
+ const args=[...(environment.LUMO_SSH_CONTROL?['-S',environment.LUMO_SSH_CONTROL]:[]),deploymentHost(environment),'docker exec -i lumo-api-1 node --input-type=module -'];
+ const child=spawn('ssh',args,{env:environment,stdio:['pipe','inherit','inherit']});
+ child.stdin.on('error',reject);child.stdin.end(worker);child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('Remote publication exited '+code)));
+});

@@ -8,9 +8,10 @@ import { messageArtifacts } from "./message-artifacts";
 import { messageText } from "./message-text";
 import { flushScheduledNotifications } from "./schedule-notifications";
 export function nextOccurrence(
-  task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes">,
+  task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes" | "weekdays" | "monthDay">,
   after = Date.now(),
 ): number {
+  if (!Number.isFinite(after) || !["once", "daily", "weekdays", "weekly", "monthly", "interval"].includes(task.frequency)) return NaN;
   if (task.frequency === "once") return new Date(task.time).getTime();
   if (task.frequency === "interval")
     return Number.isFinite(task.intervalMinutes) && task.intervalMinutes >= 1
@@ -26,10 +27,22 @@ export function nextOccurrence(
     minutes > 59
   )
     return NaN;
+  if (task.frequency === "weekly" && (!task.weekdays?.length || task.weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6))) return NaN;
+  if (task.frequency === "monthly") {
+    if (!Number.isInteger(task.monthDay) || task.monthDay! < 1 || task.monthDay! > 31) return NaN;
+    // A missing day (e.g. February 31) runs on that month's last day.
+    const base = new Date(after);
+    for (let offset = 0; offset < 2; offset++) {
+      const next = new Date(base.getFullYear(), base.getMonth() + offset + 1, 0, hours, minutes);
+      next.setDate(Math.min(task.monthDay!, next.getDate()));
+      if (next.getTime() > after) return next.getTime();
+    }
+    return NaN;
+  }
   const next = new Date(after);
   next.setHours(hours, minutes, 0, 0);
   if (next.getTime() <= after) next.setDate(next.getDate() + 1);
-  while (task.frequency === "weekdays" && [0, 6].includes(next.getDay()))
+  while ((task.frequency === "weekdays" && [0, 6].includes(next.getDay())) || (task.frequency === "weekly" && !task.weekdays!.includes(next.getDay())))
     next.setDate(next.getDate() + 1);
   return next.getTime();
 }
@@ -164,6 +177,8 @@ const fields = [
   "frequency",
   "time",
   "intervalMinutes",
+  "weekdays",
+  "monthDay",
 ] as const;
 export async function saveScheduledTask(
   draft: ScheduledTask,
@@ -211,6 +226,8 @@ export async function saveScheduledTask(
   const timeChanged =
     !latest ||
     value.frequency !== latest.frequency ||
+    JSON.stringify(value.weekdays) !== JSON.stringify(latest.weekdays) ||
+    value.monthDay !== latest.monthDay ||
     (value.frequency === "interval"
       ? value.intervalMinutes !== latest.intervalMinutes
       : value.time !== latest.time);

@@ -1,3 +1,4 @@
+import { createNavigationSelector } from "./lib/navigation-sessions";
 import {
   pluginContributions,
   resolvePluginSurface,
@@ -57,7 +58,7 @@ import { SessionDialogs } from "./components/SessionDialogs";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
-import { desktop } from "./lib/bridge";
+import { desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser } from "./lib/browser-navigation";
 import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
 import { deviceCoordinator, devices } from "./lib/devices";
@@ -88,8 +89,10 @@ function selectChat(id: string) {
       activeWorkspace: t?.workspaceId || "",
       page: "workbench",
     });
-    void s.scan();
+    if (s.activeWorkspace !== t.workspaceId) void s.scan();
   }
+
+const navigationSessions = createNavigationSelector();
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [feedback, setFeedback] = useState(false);
@@ -109,7 +112,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     plugins: state.plugins,
     ready: state.ready,
     scan: state.scan,
-    sessions: state.sessions,
+    sessions: navigationSessions(state),
     sidebarCollapsed: state.sidebarCollapsed,
     sidebarWidth: state.sidebarWidth,
     tool: state.tool,
@@ -185,7 +188,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, []);
   // Keep the visible session sidebar outside the tool panel's resize range.
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
-  const navigationWidth = 84 + (sidebarVisible ? (s.sidebarWidth || 260) + 5 : 0);
+  const navigationWidth = 52 + (sidebarVisible ? (s.sidebarWidth || 260) : 0);
   const maxToolWidth = Math.max(240, viewportWidth - navigationWidth);
   const toolWidth = Math.min(s.toolWidth || 480, maxToolWidth);
   const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
@@ -258,6 +261,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         .init()
         .then(() => {
           initUsageMetrics();
+          void import("./lib/device-conversation").then(m => m.initDeviceConversations());
+          if (desktop) void import("./lib/device-tool-bridge").then(m => m.initDeviceToolBridge()).catch(e => useHub.getState().notify(errorText(e)));
           if (desktop)
             void devices
               .restore()
@@ -687,7 +692,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             onChange={(e) => setQuery(e.target.value)}
           />
           <div className="search-results">
-            {s.sessions
+            {useHub.getState().sessions
               .filter((t) => !t.archivedAt && !t.scheduleId)
               .filter((t) =>
                 `${t.name} ${t.messages.flatMap((m) => m.blocks.map((b) => b.text)).join(" ")}`

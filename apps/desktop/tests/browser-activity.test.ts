@@ -19,7 +19,7 @@ describe("Browser addresses", () => {
     );
     for (const url of [
       "",
-      "file:///etc/passwd",
+      "file://remote/etc/passwd",
       "ftp://example.com",
       "https://user:secret@example.com",
     ])

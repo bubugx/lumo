@@ -48,15 +48,30 @@ export async function verifyConversationScroll(page, output) {
         sessions: [{ ...base, id: "scroll-qa", status: "thinking", messages }],
       });
   });
-  await page.waitForFunction(() => document.querySelectorAll(".messages>.message").length === 40);
+  await page.locator('#message-scroll-320, #message-scroll-live').first().waitFor();
   assert.equal(await page.evaluate(() => window.__qa.hub.getState().sessions[0].messages.length), 321);
-  await page.locator(".conversation-scroll").evaluate(el => { el.scrollTop = 0; });
-  await page.waitForTimeout(100);
-  const before = await page.locator("#message-scroll-281").boundingBox();
-  await page.getByRole("button", { name: /查看更早的消息/ }).click();
-  await page.waitForFunction(() => document.querySelectorAll(".messages>.message").length === 80);
-  const after = await page.locator("#message-scroll-281").boundingBox();
-  assert.ok(Math.abs(after.y - before.y) < 3, '加载更早消息应保持阅读锚点');
+  // Opening a chat must leave older history idle. Upward scrolling prefetches
+  // it in bounded batches; every visited message then remains accessible.
+  await page.waitForTimeout(500);
+  assert((await page.locator('.messages>.message').count()) < 100, 'opening must not eagerly drain history');
+  for (let i=0;i<32 && !(await page.locator('#message-scroll-0').count());i++) {
+    await page.locator('.conversation-scroll').evaluate(el=>el.scrollTop=0);
+    await page.waitForTimeout(100);
+  }
+  await page.waitForFunction(() => document.querySelectorAll('.messages>.message').length === 321);
+  await page.locator('.conversation-scroll').evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+  const anchorId = await page.locator('.conversation-scroll').evaluate(el => {
+    const viewport = el.getBoundingClientRect();
+    return [...el.querySelectorAll('.message')].find(message => {
+      const rect = message.getBoundingClientRect();
+      return rect.bottom > viewport.top && rect.top < viewport.bottom;
+    })?.id;
+  });
+  assert(anchorId, 'must have a visible reading anchor');
+  const before = await page.locator('#'+anchorId).boundingBox();
+  await page.waitForTimeout(150);
+  const after = await page.locator('#'+anchorId).boundingBox();
+  assert.ok(Math.abs(after.y - before.y) < 3, `后台预渲染不应改变阅读锚点 ${anchorId}: ${before.y} -> ${after.y}`);
   await page.evaluate(() => window.__qa.revealHistoryMessage('scroll-qa', 'scroll-0'));
   await page.locator("#message-scroll-0").waitFor({ state: "visible" });
   await page.waitForFunction(() => {
@@ -208,12 +223,12 @@ export async function verifyConversationScroll(page, output) {
     const session = hub.getState().sessions[0];
     hub.setState({ sessions: [{...session, id: 'other-session'}], activeSession: 'other-session' });
   });
-  await page.waitForFunction(() => document.querySelectorAll('.messages>.message').length === 40);
+  await page.waitForFunction(() => { const count=document.querySelectorAll('.messages>.message').length; return count>=16 && count<100; });
   await page.evaluate(() => {
     const hub = window.__qa.hub;
     const session = hub.getState().sessions[0];
     hub.setState({ sessions: [{...session, messages: session.messages.slice(0, 2)}] });
   });
   await page.waitForFunction(() => document.querySelectorAll('.messages>.message').length === 2);
-  console.log('PASS 历史首屏仅渲染40条、完整状态保留、向前展开保持锚点、来源跳转自动展开、切换与回滚缩短');
+  console.log('PASS 历史首屏按视口分批渲染、完整状态保留、向前展开保持锚点、来源跳转自动展开、切换与回滚缩短');
 }

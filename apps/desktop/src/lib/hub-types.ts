@@ -72,7 +72,8 @@ export interface Hub extends Snapshot {
   pinSession: (id: string) => void;
   archiveSession: (id: string, archived?: boolean) => void;
   renameSession: (id: string, name: string) => void;
-  forkSession: (id: string) => Session | null;
+  forkSession: (id: string, range?: { fromMessageId?: string; toMessageId: string }) => Session | null;
+  removeMessages: (sessionId: string, messageIds: string[]) => void;
   save: () => Promise<void>;
   setPetEnabled: (enabled: boolean) => Promise<void>;
   installPlugin: () => Promise<void>;

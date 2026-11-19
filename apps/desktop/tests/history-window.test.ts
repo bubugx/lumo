@@ -5,9 +5,9 @@ const message = (text: string) => ({
 });
 it("keeps small conversations and bounds long histories without mutating them", () => {
   const messages = Array.from({ length: 100 }, () => message("small"));
-  expect(historyWindowStart(messages)).toBe(60);
-  expect(historyWindowStart(messages, 60)).toBe(20);
-  expect(historyWindowStart(messages, 20)).toBe(0);
+  expect(historyWindowStart(messages)).toBe(84);
+  expect(historyWindowStart(messages, 84)).toBe(68);
+  expect(historyWindowStart(messages, 16)).toBe(0);
   expect(messages).toHaveLength(100);
 });
 it("does not parse a giant older tool record to render the latest exchange", () => {

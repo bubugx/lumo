@@ -28,6 +28,7 @@ target/
 *.sqlite3-*
 .data/
 /.lumo/
+/exports/
 
 # Toolchains, QA artifacts, transfer indexes and caches.
 work/

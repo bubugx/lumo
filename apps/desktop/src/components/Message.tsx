@@ -1,3 +1,9 @@
+import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
+import { RichEditor } from "./RichEditor";
+import { deviceCoordinator } from "../lib/devices";
+import { RemoteDeviceSession } from "./DevicesSettings";
+import { Menu } from "./Select";
+import { Modal } from "./Modal";
 import { DesignReferences } from "./DesignReferences";
 import { MessageArtifacts } from "./MessageArtifacts";
 import { RequirementDelivery } from "./RequirementDelivery";
@@ -8,12 +14,9 @@ import {
   messageChangesReady,
 } from "../lib/sessions";
 import { Pencil, RotateCcw } from "lucide-react";
-import { artifactUrlTransform } from "../lib/file-preview";
-import { ArtifactLink } from "./ArtifactPreview";
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { MessageMarkdown } from "./MessageMarkdown";
 import { useHub } from "../lib/store";
 import { formatTime, errorText } from "../lib/bridge";
 import type { Message } from "../lib/types";
@@ -30,24 +33,16 @@ import { TaskCheckpoints } from "./TaskCheckpoints";
 const MessageText = memo(function MessageText({
   text,
   assistant,
+  remote = false,
 }: {
   text: string;
   assistant: boolean;
+  remote?: boolean;
 }) {
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={artifactUrlTransform}
-        components={{ a: ArtifactLink }}
-      >
-        {(assistant ? messageText(text) : text).replace(
-          /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
-          "",
-        )}
-      </ReactMarkdown>
-    </div>
-  );
+  return <MessageMarkdown remote={remote} text={(assistant ? messageText(text) : text).replace(
+    /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
+    "",
+  )}/>;
 });
 export const MessageView = memo(function MessageView({
   message,
@@ -56,6 +51,9 @@ export const MessageView = memo(function MessageView({
   message: Message;
   sessionId?: string;
 }) {
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const remoteTask = message.deviceExecution ? deviceCoordinator.runs.flatMap(r => r.tasks).find(t => t.id === message.deviceExecution!.taskId) : undefined;
+  const remoteView = remoteTask || message.deviceExecution;
   const m = useMemo(
     () =>
       message.teamRunId
@@ -71,6 +69,11 @@ export const MessageView = memo(function MessageView({
     [message],
   );
   const [allChanges, setAllChanges] = useState(false);
+  const [editingText, setEditingText] = useState<string | null>(null);
+  const [branching, setBranching] = useState(false);
+  const [branchStart, setBranchStart] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
   const getSession = (state: ReturnType<typeof useHub.getState>) =>
     sessionId
       ? state.sessions.find((t) => t.id === sessionId)
@@ -116,7 +119,7 @@ export const MessageView = memo(function MessageView({
   return (
     <article
       id={`message-${m.id}`}
-      className={`message ${m.role} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
+      className={`message ${m.role} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
     >
       <div className="message-avatar">
         {m.role === "user" ? (
@@ -132,6 +135,9 @@ export const MessageView = memo(function MessageView({
       <div className="message-main">
         <div className="message-heading">
           <strong>{m.name}</strong>
+          {m.deviceExecution && <UiButton className="plain message-device-badge" title="查看执行电脑的会话和审批" disabled={!remoteView?.sessionId} onClick={() => setRemoteOpen(true)}>电脑 · {m.deviceExecution.deviceName}</UiButton>}
+          {remoteTask?.status === 'uncertain' && <UiButton className="plain" onClick={() => void deviceCoordinator.reconcile(remoteTask.id).catch(e => s.notify(errorText(e)))}>核对任务</UiButton>}
+          {remoteOpen && remoteView && <RemoteDeviceSession task={remoteView} onClose={() => setRemoteOpen(false)} />}
           {role && <span className="message-agent-label">{agent?.name}</span>}
           {m.teamTaskTitle && (
             <span className="message-task-title">{m.teamTaskTitle}</span>
@@ -153,6 +159,9 @@ export const MessageView = memo(function MessageView({
           m.mentionIds?.some((id) => id.startsWith("design:")) && (
             <DesignReferences sessionId={ownerId} mentions={m.mentionIds} />
           )}
+        {m.mentionIds?.some(id => id.startsWith("directory:")) && <div className="message-attachments">
+          {m.mentionIds.filter(id => id.startsWith("directory:")).map(id => <span className="attachment-card" key={id} title={id.slice(10)}><FileText size={18} /><span>{id.slice(10).split(/[\\/]/).pop()}<small>文件夹引用</small></span></span>)}
+        </div>}
         {!!m.attachments?.length && (
           <div className="message-attachments">
             {m.attachments.map((a) => (
@@ -176,13 +185,32 @@ export const MessageView = memo(function MessageView({
             ))}
           </div>
         )}
-        {timeline.map((entry, index) =>
+        {editingText !== null ? <div className="message-inline-editor">
+          <ComposerSurface>
+            <RichEditor autoFocus label="编辑消息内容" value={editingText} onChange={value => setEditingText(value)}
+              placeholder="编辑这条消息…" onFiles={() => s.notify("请在底部输入框添加新附件；原消息附件会随本次编辑保留")}
+              onSubmit={() => {
+                if (disabled || !editingText.trim()) return;
+                void s.send(editingText, m.attachments, { sessionId: ownerId, editMessageId: m.id, mentionIds: m.mentionIds, contextIds: m.contextIds, commands: m.commands }).catch(e => s.notify(errorText(e)));
+                setEditingText(null);
+              }} />
+            <div className="composer-bottom">
+              <UiButton className="plain" onClick={() => setEditingText(null)}>取消</UiButton>
+              <span className="composer-spacer" />
+              <ComposerSendButton title="保存并重新发送" aria-label="保存并重新发送" disabled={disabled || !editingText.trim()} onClick={() => {
+                void s.send(editingText, m.attachments, { sessionId: ownerId, editMessageId: m.id, mentionIds: m.mentionIds, contextIds: m.contextIds, commands: m.commands }).catch(e => s.notify(errorText(e)));
+                setEditingText(null);
+              }} />
+            </div>
+          </ComposerSurface>
+        </div> : timeline.map((entry, index) =>
           entry.text ? (
             entry.blocks.map((b) => (
               <MessageText
                 key={b.id}
                 text={b.text}
                 assistant={m.role === "assistant"}
+                remote={!!m.deviceExecution}
               />
             ))
           ) : (
@@ -221,7 +249,7 @@ export const MessageView = memo(function MessageView({
             <i />
           </div>
         )}
-        {m.role === "assistant" && (
+        {m.role === "assistant" && !m.deviceExecution && (
           <MessageArtifacts
             message={m}
             sessionId={ownerId || sessionId || ""}
@@ -285,22 +313,16 @@ export const MessageView = memo(function MessageView({
             <UiButton aria-label="复制消息" title="复制消息" onClick={copy}>
               <Copy size={13} />
             </UiButton>
-            {failed && (
+            {session && !disabled && (
               <>
                 <UiButton
                   disabled={disabled}
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent("lumo:edit-message", {
-                        detail: { sessionId: session!.id, messageId: m.id },
-                      }),
-                    )
-                  }
+                  onClick={() => setEditingText(m.blocks.filter(b => b.type === "text").map(b => b.text).join("\n"))}
                 >
                   <Pencil size={13} />
                   编辑
                 </UiButton>
-                <UiButton
+                {failed && <UiButton
                   disabled={disabled}
                   onClick={() =>
                     void s.send(
@@ -321,9 +343,13 @@ export const MessageView = memo(function MessageView({
                 >
                   <RotateCcw size={13} />
                   重试
-                </UiButton>
+                </UiButton>}
               </>
             )}
+        {ownerId && <span className="message-more-actions"><Menu label="消息操作" items={[
+          { label: "从此处创建分支", onSelect: () => { setBranchStart(session?.messages[0]?.id || ""); setBranching(true); } },
+          ...(!disabled ? [{ label: "移除这条消息", danger: true, onSelect: () => setDeleting(true) }] : []),
+        ]} /></span>}
           </div>
         )}
         {m.role === "assistant" &&
@@ -351,8 +377,19 @@ export const MessageView = memo(function MessageView({
                   复制回复
                 </UiButton>
               )}
+        {ownerId && <span className="message-more-actions"><Menu label="消息操作" items={[
+          { label: "从此处创建分支", onSelect: () => { setBranchStart(session?.messages[0]?.id || ""); setBranching(true); } },
+          { label: "移除这条消息", disabled, danger: true, onSelect: () => setDeleting(true) },
+        ]} /></span>}
             </div>
           )}
+
+        {branching && session && <Modal title="创建会话分支" onClose={() => setBranching(false)}>
+          <p>选择起始消息，分支将包含从起点到当前消息的历史。</p>
+          <label>历史起点<select aria-label="分支历史起点" value={branchStart} onChange={e => setBranchStart(e.target.value)}>{session.messages.slice(0, session.messages.findIndex(item => item.id === m.id) + 1).map(item => <option key={item.id} value={item.id}>{item.name} · {item.blocks.filter(b => b.type === "text").map(b => b.text).join(" ").slice(0, 70) || "工具活动"}</option>)}</select></label>
+          <div className="form-actions"><UiButton className="secondary" onClick={() => setBranching(false)}>取消</UiButton><UiButton className="primary" onClick={() => { s.forkSession(ownerId!, { fromMessageId: branchStart, toMessageId: m.id }); setBranching(false); }}>创建分支</UiButton></div>
+        </Modal>}
+        {deleting && <Modal title="移除消息" onClose={() => setDeleting(false)}><p>从此会话中移除这条消息。后续发送将使用保留的历史重新建立上下文，项目文件会保留。</p><div className="form-actions"><UiButton className="secondary" onClick={() => setDeleting(false)}>取消</UiButton><UiButton className="primary danger" disabled={disabled} onClick={() => { s.removeMessages(ownerId!, [m.id]); setDeleting(false); }}>移除消息</UiButton></div></Modal>}
       </div>
     </article>
   );

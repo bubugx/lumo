@@ -54,7 +54,7 @@ async function host(name, index) {
 import{useHub,patchSession}from'./apps/desktop/src/lib/store';import{dispatchRemote,useRemote}from'./apps/desktop/src/lib/remote';
 let sent=0;useRemote.setState({approved:false});useHub.setState({sessions:[],activeSession:'local-task',page:'settings',workspaces:[{id:'project',name:${JSON.stringify(name + " 项目")},path:'/fixture'}],detections:[{id:'codex',installed:true}],save:async()=>{},send:async(text,files,options)=>{sent++;patchSession(options.sessionId,s=>({...s,status:'thinking',messages:[{id:'user',role:'user',name:'控制端',time:1,blocks:[{id:'u',type:'text',text}]},{id:'reply',role:'assistant',name:'Codex',time:2,status:'streaming',blocks:[{id:'answer',type:'text',text:'任务执行中'}]}]}));},approve:async(message,allow)=>{patchSession(message.sessionId,s=>({...s,status:allow?'thinking':'error',messages:s.messages.map(m=>({...m,approval:undefined,status:allow?'streaming':'error'}))}));},stop:async id=>{patchSession(id,s=>({...s,status:'idle',messages:s.messages.map(m=>m.role==='assistant'?{...m,status:'cancelled'}:m)}));}});
 export{useHub,dispatchRemote,useRemote};export const sentCount=()=>sent;
-export function finish(status='completed'){for(const s of useHub.getState().sessions)if(s.deviceTask&&!s.messages.some(m=>m.role==='assistant'&&m.status==='completed'))patchSession(s.id,current=>({...current,status:'idle',messages:current.messages.map(m=>m.role==='assistant'?{...m,status,approval:undefined,blocks:[{id:'answer',type:'text',text:${JSON.stringify(name)}+' 完整结果 '+ '产出'.repeat(2200)}]}:m)}));}
+export function finish(status='completed',result){for(const s of useHub.getState().sessions)if(s.deviceTask&&!s.messages.some(m=>m.role==='assistant'&&m.status==='completed'))patchSession(s.id,current=>({...current,status:'idle',messages:current.messages.map(m=>m.role==='assistant'?{...m,status,approval:undefined,blocks:[{id:'answer',type:'text',text:result||${JSON.stringify(name)}+' 完整结果 '+ '产出'.repeat(2200)}]}:m)}));}
 export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,current=>({...current,status:'approval',messages:current.messages.map(m=>m.role==='assistant'?{...m,sessionId:s.id,approval:{title:'执行测试命令',description:'仅隔离验收',question:false},status:'approval'}:m)}));}
 `,
       resolveDir: process.cwd(),
@@ -171,9 +171,9 @@ try {
   await host("工作电脑", 0);
   await host("家用电脑", 1);
   const receiverPair=(await api.inject({method:"POST",url:"/v1/pairings"})).json();
-  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import'./styles.css';import'./theme.css';
+  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import{useHub}from'./lib/store';import{initDeviceConversations,handleDeviceTool}from'./lib/device-conversation';import{Conversation}from'./components/Conversation';import'./styles.css';import'./theme.css';
 const memory=new Map();window.__deviceInvoke=async(command,args)=>{if(command==='remote_pair')return ${JSON.stringify(receiverPair)};if(['remote_connect','remote_send','remote_credentials','remote_disconnect','remote_revoke'].includes(command))return null;if(command==='device_controller_storage'){if(args.action==='read')return memory.get(args.key)||null;if(args.action==='write')memory.set(args.key,args.value);else memory.delete(args.key);return null;}throw Error('Unexpected native call '+command)};
-window.deviceQa={devices,deviceCoordinator,useRemote};createRoot(document.getElementById('root')).render(<main style={{padding:24,maxWidth:1000,margin:'0 auto'}}><DevicesSettings/><RemoteConsent/></main>);`;
+window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversations,handleDeviceTool};const root=createRoot(document.getElementById('root'));window.showDeviceConversation=()=>root.render(<main style={{height:'100vh',display:'flex',flexDirection:'column'}}><Conversation/></main>);root.render(<main style={{padding:24,maxWidth:1000,margin:'0 auto'}}><DevicesSettings/><RemoteConsent/></main>);`;
   await build({
     root: resolve("apps/desktop"),
     configFile: resolve("apps/desktop/vite.config.ts"),
@@ -260,14 +260,12 @@ window.deviceQa={devices,deviceCoordinator,useRemote};createRoot(document.getEle
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.getByRole('tab',{name:'多电脑协作',exact:true}).click();
     await page.locator('.device-local-pairing > summary').click();
     await page.getByRole('button',{name:'生成配对串',exact:true}).click();
     const code=await page.getByRole('textbox',{name:'这台电脑的配对串'}).inputValue();
     assert.equal(parsePairingLink(code).room,receiverPair.room);
     assert.equal(await page.locator('.remote-pair-card img').count(),0);
-    await page.getByText('手机扫码连接',{exact:true}).click();
-    await page.getByAltText('使用 Lumo 移动端扫描配对二维码').waitFor();
-    await page.getByText('手机扫码连接',{exact:true}).click();
     await page.evaluate(()=>window.deviceQa.useRemote.setState({pending:true,peer:'调度电脑',approved:false}));
     await page.getByRole('alertdialog',{name:'确认设备连接'}).waitFor();
     await page.getByRole('button',{name:'允许连接',exact:true}).click();
@@ -483,6 +481,60 @@ window.deviceQa={devices,deviceCoordinator,useRemote};createRoot(document.getEle
     await mobile.getByText("手机分配到工作电脑", { exact: true }).first().waitFor();
     assert.deepEqual(mobileErrors, []);
     await mobileContext.close();
+    if (process.env.LUMO_CONVERSATION_DEVICES_QA) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'light';
+        const {devices, useHub, initDeviceConversations} = window.deviceQa;
+        devices.setActive(true);
+        useHub.setState({ sessions: [], activeSession: '', activeWorkspace: 'local-project', page: 'chat', workspaces: [{id:'local-project',name:'家用电脑 项目',path:'/fixture'}], detections: [{id:'codex',installed:true}], save: async()=>{} });
+        const session = useHub.getState().newSession('single','local-project');
+        useHub.setState({ sessions: [{...session, agentId:'codex'}], activeSession: session.id });
+        initDeviceConversations();
+        window.showDeviceConversation();
+      });
+      await page.waitForFunction(() => window.deviceQa.devices.state.devices.every(d => d.status === 'connected'));
+      const firstCount = hosts[1].runtime.sentCount();
+      const editor = page.getByRole('textbox', {name:'任务输入',exact:true});
+      await editor.fill('@家用');
+      await page.getByRole('option', {name:/家用电脑.*派发到电脑/}).click();
+      await editor.press('End');
+      await editor.pressSequentially(' 在目标电脑检查构建并回传结果');
+      await page.getByRole('button', {name:'发送任务',exact:true}).click();
+      await wait(() => hosts[1].runtime.sentCount() === firstCount + 1);
+      const remoteSession = hosts[1].runtime.useHub.getState().sessions.find(s => s.deviceTask?.origin);
+      assert.ok(remoteSession.deviceTask.origin.sessionId);
+      assert.equal(remoteSession.deviceTask.origin.sessionName.includes('检查构建'), true);
+      assert.equal(hosts[1].runtime.useHub.getState().activeSession, 'local-task');
+      hosts[1].runtime.finish('completed','家用电脑已完成构建检查。结果：构建通过，关键测试通过；执行产物保留在家用电脑项目中。');
+      await page.waitForFunction(() => window.deviceQa.useHub.getState().sessions[0].messages.some(m => m.deviceExecution && m.status === 'completed'));
+      await page.locator('.message-device-badge').first().waitFor();
+      await page.getByRole('button', {name:/协作电脑/}).click();
+      await page.getByRole('checkbox').check();
+      await page.keyboard.press('Escape');
+      const toolRun = await page.evaluate(async () => {
+        const {useHub, handleDeviceTool, devices} = window.deviceQa;
+        const sessionId = useHub.getState().activeSession;
+        const listed = await handleDeviceTool(sessionId, 'device_list', {});
+        if (listed.length !== 1) throw Error('configured target missing');
+        return handleDeviceTool(sessionId, 'device_dispatch', {deviceId:devices.state.devices[0].id,instruction:'协调者分配的独立测试子任务'});
+      });
+      await wait(() => hosts[1].runtime.sentCount() === firstCount + 2);
+      hosts[1].runtime.finish('completed','家用电脑完整结果：独立测试子任务已完成，未发现新增失败。');
+      await page.waitForFunction(taskId => window.deviceQa.deviceCoordinator.runs.flatMap(r=>r.tasks).find(t=>t.id===taskId)?.status==='completed', toolRun.tasks[0].id);
+      const returned = await page.evaluate(async taskId => window.deviceQa.handleDeviceTool(window.deviceQa.useHub.getState().activeSession,'device_wait',{taskId}), toolRun.tasks[0].id);
+      assert.match(returned.task.result, /完整结果/);
+      await page.evaluate(() => {
+        const hub=window.deviceQa.useHub.getState();
+        hub.update({sessions:hub.sessions.map(s=>s.id===hub.activeSession?{...s,messages:[...s.messages,{id:'local-reply-fixture',role:'assistant',name:'Codex',time:Date.now(),status:'completed',blocks:[{id:'local-text',type:'text',text:'本机回复示例：已收到协作结果，可以继续当前任务。'}]}]}:s)});
+      });
+      assert.equal(await page.locator('#message-local-reply-fixture .message-device-badge').count(),0);
+      assert.equal(await page.locator('.message-device-badge').count(),2);
+      await page.locator('.conversation-scroll').evaluate(n=>n.scrollTop=0);
+      await page.screenshot({path:join(shots,'device-conversation-results.png'), fullPage:true});
+      assert.deepEqual(errors, []);
+      console.log('PASS conversation @ dispatch, remote source session, device badge, configured agent tool dispatch/wait, result return over encrypted relay');
+    }
   }
   if (nativeOnly || process.argv.includes("--native")) {
     if (nativeOnly)
@@ -609,7 +661,7 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
       engine:
         "Chrome production DevicesSettings + actual encrypted local relay + two independent production desktop stores/dispatchers; agent execution and native vault are fixtures",
       checks: [
-        "computer pairing generation, separate optional mobile QR, host confirmation dialog",
+        "computer pairing generation, desktop pairing has no mobile QR, host confirmation dialog",
         "paste computer pairing string, require host consent before access, and generated device names",
         "per-device projects and execution assignments",
         "parallel dispatch with same project ID on both computers",
@@ -624,6 +676,7 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
         "production mobile export dispatches both computers and aggregates results",
         "mobile reload restores coordination without resend",
         "mobile task opens exact target device conversation",
+        ...(process.env.LUMO_CONVERSATION_DEVICES_QA ? ["conversation @ suggestion selection and send button dispatch", "source identity persists on executing computer without stealing active session", "agent device_list/dispatch/wait returns actual remote results", "only remote collaboration messages show a device badge; local reply has none"] : []),
       ],
     };
     await writeFile(

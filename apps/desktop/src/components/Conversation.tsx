@@ -1,3 +1,5 @@
+import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
+import { DevicePicker, useConversationDevices } from "./DevicePicker";
 import { historyWindowStart } from "../lib/history-window";
 import { useMessageFocus } from "../lib/message-focus";
 import { DesignReferences } from "./DesignReferences";
@@ -5,14 +7,13 @@ import { lazyView } from "./lazy-view";
 import { sessionModeLocked } from "@lumo/protocol";
 import { Button as UiButton } from "@lumo/ui";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
-  ArrowUp,
   FileText,
   Loader2,
   Plus,
-  Square,
   X,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -76,6 +77,7 @@ export const Conversation = memo(function Conversation() {
   const session = useHub((state) =>
     state.sessions.find((t) => t.id === state.activeSession),
   );
+  const computers = useConversationDevices(session);
   const busy = !!session && ["thinking", "approval"].includes(session.status);
   const canSteer =
     session?.mode === "team" && session.teamRun?.status === "active";
@@ -85,6 +87,8 @@ export const Conversation = memo(function Conversation() {
   const [pendingDesignReferences, setPendingDesignReferences] = useState<
     string[]
   >([]);
+  const conversationRef = useRef<HTMLElement>(null);
+  const lastNativeDrop = useRef("");
   const designPaintStarts = useRef(new Map<string, number>());
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -131,8 +135,11 @@ export const Conversation = memo(function Conversation() {
       setImporting(true);
       try {
         const loaded: Attachment[] = [];
+        const directories: string[] = [];
         for (const input of inputs) {
           if (typeof input === "string") {
+            const entry = await call<{path:string; directory:boolean}>("inspect_attachment_path", {path:input});
+            if (entry.directory) { directories.push("directory:" + entry.path); continue; }
             loaded.push(
               await call<Attachment>("import_attachment_path", {
                 path: input,
@@ -159,6 +166,7 @@ export const Conversation = memo(function Conversation() {
           }
         }
         if (currentSessionRef.current !== targetSession) {s.notify("已切换会话，请在目标会话重新添加文件");return;}
+        if (directories.length) setMentionIds(ids => [...new Set([...ids, ...directories])]);
         setAttachments((prev) => {
           const merged = [...prev, ...loaded];
           if (
@@ -196,12 +204,14 @@ export const Conversation = memo(function Conversation() {
     if (!desktop) return;
     let disposed = false,
       unlisten: (() => void) | undefined;
-    void getCurrentWindow()
-      .onDragDropEvent((e) => {
+    const handleNativeDrop = (e: Parameters<Parameters<ReturnType<typeof getCurrentWindow>["onDragDropEvent"]>[0]>[0]) => {
         if (e.payload.type === "leave") { setFileDrop(false); return; }
-        const r = composerRef.current?.getBoundingClientRect();
+        // Wry reports macOS points and other platforms physical pixels. The
+        // event can be delivered by either the window target or its main
+        // WebView, so use the whole conversation surface as the drop zone.
+        const r = conversationRef.current?.getBoundingClientRect();
         const p = e.payload.position;
-        const d = window.devicePixelRatio;
+        const d = /Mac/i.test(navigator.platform) ? 1 : window.devicePixelRatio;
         const inside = !!(
           r &&
           p.x / d >= r.left &&
@@ -210,15 +220,25 @@ export const Conversation = memo(function Conversation() {
           p.y / d <= r.bottom
         );
         setFileDrop(e.payload.type !== "drop" && inside);
-        if (e.payload.type === "drop" && inside) {
+        if (e.payload.type === "drop" && inside && e.payload.paths.length) {
+          const signature = e.payload.paths.join("\u001f");
+          if (lastNativeDrop.current === signature) return;
+          lastNativeDrop.current = signature;
+          window.setTimeout(() => {
+            if (lastNativeDrop.current === signature) lastNativeDrop.current = "";
+          }, 400);
           attachmentsHandler.current(e.payload.paths);
           editorRef.current?.focus();
         }
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      });
+      };
+    void Promise.all([
+      getCurrentWindow().onDragDropEvent(handleNativeDrop),
+      getCurrentWebview().onDragDropEvent(handleNativeDrop),
+    ]).then((fns) => {
+      const cleanup = () => fns.forEach((fn) => fn());
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    }).catch(e => useHub.getState().notify(`无法监听文件拖入：${errorText(e)}`));
     return () => {
       disposed = true;
       unlisten?.();
@@ -360,47 +380,10 @@ export const Conversation = memo(function Conversation() {
       }
     };
     window.addEventListener("lumo:design-reference-ready", ready);
-    const edit = (e: Event) => {
-      const { sessionId, messageId } = (
-        e as CustomEvent<{ sessionId: string; messageId: string }>
-      ).detail;
-      const hub = useHub.getState();
-      const target = hub.sessions.find((t) => t.id === sessionId);
-      if (
-        !target ||
-        target.archivedAt ||
-        ["thinking", "approval"].includes(target.status) ||
-        target.teamRun?.status === "active" ||
-        target.execution?.status === "active"
-      )
-        return;
-      const message = target.messages.find(
-        (m) => m.id === messageId && m.role === "user",
-      );
-      if (!message) return;
-      if (
-        (draftRef.current.text.trim() || draftRef.current.attachments.length) &&
-        !window.confirm("用这条消息替换当前草稿？")
-      )
-        return;
-      hub.update({ activeSession: sessionId });
-      setText(
-        message.blocks
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("\n"),
-      );
-      setAttachments(message.attachments || []);
-      setMentionIds(message.mentionIds || []);
-      setCommands(message.commands || []);
-      editorRef.current?.focus();
-    };
-    window.addEventListener("lumo:edit-message", edit);
     window.addEventListener("lumo:compose", compose);
     return () => {
       window.removeEventListener("lumo:compose", compose);
       window.removeEventListener("lumo:design-reference-ready", ready);
-      window.removeEventListener("lumo:edit-message", edit);
     };
   }, []);
   const patch = (data: Partial<NonNullable<typeof session>>) => {
@@ -509,12 +492,33 @@ export const Conversation = memo(function Conversation() {
     void useHub.getState().send(value, loaded, {
       mentionIds: mentionIds.filter((id) => !id.startsWith("file:")),
       commands,
-    });
+    }).catch(e => s.notify(errorText(e)));
   };
   return (
     <section
       className={`conversation ${!session?.messages.length ? "is-empty" : ""}`}
+      ref={conversationRef}
+      onDragOverCapture={event => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setFileDrop(true);
+        }
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDrop(false);
+      }}
+      onDropCapture={event => {
+        const files = [...event.dataTransfer.files];
+        if (!files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setFileDrop(false);
+        attachmentsHandler.current(files);
+        editorRef.current?.focus();
+      }}
     >
+      {session?.deviceTask?.origin && <div className="device-source-banner">来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName} 的协作任务，结果会回传到来源会话。</div>}
       <div className="conversation-scroll" ref={scroll}>
         {session?.messages.length ? (
           <MessageHistory key={session.id} session={session} />
@@ -555,10 +559,7 @@ export const Conversation = memo(function Conversation() {
             <ArrowDown size={17} className="scroll-arrow" />
           </UiButton>
         )}
-        <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}
-          onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setFileDrop(true); } }}
-          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDrop(false); }}
-          onDropCapture={event => { const files = [...event.dataTransfer.files]; if (!files.length) return; event.preventDefault(); event.stopPropagation(); setFileDrop(false); attachmentsHandler.current(files); editorRef.current?.focus(); }}>
+        <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}>
           {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
           <ChangesSummary sessionId={session?.id} />
           <TaskTray session={session} />
@@ -617,7 +618,7 @@ export const Conversation = memo(function Conversation() {
               </UiButton>
             )}
           </div>
-          <div className="composer">
+          <ComposerSurface>
             {!!session?.contextIds?.length && (
               <div className="composer-contexts">
                 {session.contextIds.map((id) => {
@@ -688,6 +689,12 @@ export const Conversation = memo(function Conversation() {
                 )}
               </div>
             )}
+            {mentionIds.some(id => id.startsWith("directory:")) && <div className="composer-contexts">
+              {mentionIds.filter(id => id.startsWith("directory:")).map(id => <span className="attachment-file" key={id} title={id.slice(10)}>
+                <FileText size={14} />{id.slice(10).split(/[\\/]/).pop()}
+                <UiButton className="icon-button" aria-label="移除文件夹引用" onClick={() => setMentionIds(ids => ids.filter(value => value !== id))}><X size={12} /></UiButton>
+              </span>)}
+            </div>}
             {session && (
               <DesignReferences
                 sessionId={session.id}
@@ -705,11 +712,11 @@ export const Conversation = memo(function Conversation() {
               onChange={(v, ids) => {
                 setText(v);
                 setMentionIds((previous) => [
-                  ...previous.filter((id) => id.startsWith("design:")),
+                  ...previous.filter((id) => id.startsWith("design:") || id.startsWith("directory:")),
                   ...ids.filter((id) => !id.startsWith("design:")),
                 ]);
               }}
-              resources={s.resources
+              resources={[...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
                 .filter(
                   (r) =>
                     (r.kind === "skill" || r.kind === "rule") &&
@@ -722,7 +729,7 @@ export const Conversation = memo(function Conversation() {
                   name: r.name,
                   kind: r.kind,
                   description: r.kind === "skill" ? "引用技能" : "引用任务规则",
-                }))}
+                }))]}
               findFiles={findFiles}
               onAdd={(kind) =>
                 kind === "file" ? void pickFiles() : setContextKind(kind)
@@ -794,6 +801,7 @@ export const Conversation = memo(function Conversation() {
                   ).catch((e) => s.notify(errorText(e)));
                 }}
               />
+              {session && <DevicePicker session={session} patch={patch} disabled={busy} />}
               <span className="composer-spacer" />
               {session?.mode === "team" ? (
                 <MemberPicker
@@ -860,8 +868,8 @@ export const Conversation = memo(function Conversation() {
                   patch={patch}
                 />
               )}
-              <UiButton
-                className="send-button"
+              <ComposerSendButton
+                busy={busy}
                 title={busy ? "停止任务" : "发送任务"}
                 aria-label={busy ? "停止任务" : "发送任务"}
                 disabled={
@@ -871,15 +879,9 @@ export const Conversation = memo(function Conversation() {
                     pendingDesignReferences.length > 0)
                 }
                 onClick={() => (busy ? void s.stop() : void submit())}
-              >
-                {busy ? (
-                  <Square size={15} fill="currentColor" />
-                ) : (
-                  <ArrowUp size={19} />
-                )}
-              </UiButton>
+              />
             </div>
-          </div>
+          </ComposerSurface>
         </div>
         {!desktop && (
           <span className="preview-note">
@@ -936,27 +938,27 @@ const MessageHistory = memo(function MessageHistory({
       anchor.current = null;
     }
   }, [first]);
+  const earlierRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sentinel = earlierRef.current;
+    const node = sentinel?.closest<HTMLElement>(".conversation-scroll");
+    if (!sentinel || !node || first <= 0) return;
+    let scheduled = false;
+    const prepare = () => {
+      if (scheduled) return;
+      scheduled = true;
+      anchor.current = { node, height: node.scrollHeight, top: node.scrollTop };
+      setStart(historyWindowStart(session.messages, first, { messages: 12, characters: 256 * 1024 }));
+    };
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) prepare();
+    }, { root: node, rootMargin: `${Math.max(2400, node.clientHeight * 4)}px 0px 0px 0px` });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [first, session.id, session.messages.length]);
   return (
     <div className="messages">
-      {first > 0 && (
-        <UiButton
-          className="history-earlier"
-          onClick={(event) => {
-            const node = event.currentTarget.closest<HTMLElement>(
-              ".conversation-scroll",
-            );
-            if (node)
-              anchor.current = {
-                node,
-                height: node.scrollHeight,
-                top: node.scrollTop,
-              };
-            setStart(historyWindowStart(session.messages, first));
-          }}
-        >
-          查看更早的消息（{first} 条）
-        </UiButton>
-      )}
+      {first > 0 && <div ref={earlierRef} className="history-load-sentinel" aria-hidden="true" />}
       {session.messages.slice(first).map((message) => (
         <MessageView
           key={message.id}

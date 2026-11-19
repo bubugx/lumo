@@ -866,3 +866,26 @@ test("mobile team decisions require the exact pending question and explicit role
     expect.objectContaining({ id: "research" }),
   );
 });
+
+test('device dispatch retains source conversation identity and rejects reusing it for another origin', async () => {
+  useHub.setState({ workspaces: [{ id:'remote-project',name:'远程项目',path:'/tmp' } as any] });
+  const origin = { sessionId:'origin-session',userMessageId:'origin-message',sessionName:'来源对话',deviceName:'办公室电脑' };
+  const args = { taskId:'device-source-123',text:'远端独立核验',workspaceId:'remote-project',agentId:'codex',origin };
+  const { id } = await request('dispatch_device_task', args);
+  const session = useHub.getState().sessions.find(s => s.id === id)!;
+  expect(session.deviceTask?.origin).toEqual(origin);
+  await expect(request('dispatch_device_task', {...args,origin:{...origin,sessionId:'another-session'}})).rejects.toThrow('未重复派发');
+  await expect(request('dispatch_device_task', {...args,taskId:'invalid-source-123',origin:{...origin,deviceName:42}})).rejects.toThrow('来源会话信息');
+});
+
+test("mobile keeps every project conversation beyond the former snapshot cap under verbose histories", async () => {
+  const { id } = await request("new_session", {agentId:"codex"});
+  const base = useHub.getState().sessions.find(s => s.id === id)!;
+  useHub.setState({sessions:Array.from({length:140},(_,i)=>({...base,id:i===0?id:'project-chat-'+i,name:'项目会话 '+i,workspaceId:'shared-project',created:i,messages:[{id:'m-'+i,role:'assistant',name:'Agent',time:i,blocks:[{id:'b-'+i,type:'tool',text:'大段执行记录'.repeat(20000)},{id:'reply-'+i,type:'text',text:'当前答复'+i}]}] as any}))});
+  const snapshot=await request("snapshot",{sessionId:id});
+  expect(snapshot.sessions).toHaveLength(140);
+  expect(snapshot.sessions.every((s:any)=>s.workspaceId==='shared-project')).toBe(true);
+  expect(new TextEncoder().encode(JSON.stringify(snapshot)).length).toBeLessThan(384*1024+50);
+  const selected=await request("snapshot",{sessionId:'project-chat-139'});
+  expect(selected.sessions.find((s:any)=>s.id==='project-chat-139').messages.at(-1).text).toBe('当前答复139');
+});

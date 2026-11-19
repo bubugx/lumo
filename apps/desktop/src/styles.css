@@ -121,14 +121,14 @@ kbd {
 }
 .app-primary {display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;}
 .app-tools {display:flex;flex-shrink:0;height:100%;min-height:0;border-left:1px solid var(--border);}
-.app-tools .tool-slot {max-width:calc(100vw - 84px);}
+.app-tools .tool-slot {max-width:calc(100vw - 52px);}
 .tools-expanded .app-primary {max-width:var(--reserved-navigation-width,84px);}
 .tools-expanded .main-shell {display:none;}
 .tools-expanded .app-primary .resize-handle {display:none;}
 .tools-expanded .desktop-titlebar {padding:0;overflow:hidden;}
 .tools-expanded .titlebar-navigation {width:var(--reserved-navigation-width,84px) !important;min-width:var(--reserved-navigation-width,84px);padding:0;}
 .tools-expanded .desktop-titlebar > * {visibility:hidden;}
-.tools-expanded .navigation-rail {width:84px;align-items:center;}
+.tools-expanded .navigation-rail {width:52px;align-items:center;}
 .tools-expanded .navigation-rail > button {width:44px;}
 .app-primary .main-shell {min-width:0;}
 .app-primary .desktop-titlebar {overflow:hidden;}
@@ -3866,3 +3866,48 @@ html.is-dragging-float iframe {
 .composer-wrap.is-file-drop { outline:2px solid var(--link); outline-offset:3px; }
 .composer-drop-hint { position:absolute; inset:0; z-index:20; display:grid; place-items:center; border-radius:inherit; background:var(--surface); opacity:.94; color:var(--link); font-size:15px; pointer-events:none; }
 .browser-pixel-mirror { display:block; width:100%; height:100%; object-fit:contain; pointer-events:none; }
+
+/* Destructive primary actions need a solid, high-contrast treatment. */
+.lumo-button.primary.danger { background:#b42318; color:#fff !important; }
+.lumo-button.primary.danger:hover { background:#912018; }
+:root[data-theme="dark"] .lumo-button.primary.danger { background:#b42318; color:#fff !important; }
+
+.history-load-sentinel {height:1px;flex-shrink:0;}
+.message-inline-editor {width:100%;min-width:0;}
+.message-inline-editor textarea {width:100%;min-height:160px;max-height:60vh;resize:vertical;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;line-height:1.7;}
+.message-more-actions {display:flex;justify-content:flex-end;margin-top:4px;}
+.message-more-actions .icon-button {width:26px;height:24px;color:var(--muted);}
+
+.device-picker { width: min(330px, calc(100vw - 48px)); display: grid; gap: 10px; }
+.device-picker > p { margin: 0; font-size: 12px; line-height: 1.5; }
+.device-picker-item { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.device-picker-item > label { display: flex; gap: 7px; align-items: center; font-size: 13px; }
+.device-picker-item > label small { margin-left: auto; }
+.message-heading .message-device-badge { padding: 2px 7px; font-size: 11px; border-radius: 5px; background: var(--hover); }
+.device-source-banner { padding: 8px 14px; font-size: 12px; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--border); }
+
+/* Historical edits share the new-message composer, using the message column. */
+.message.user.is-editing { padding-left:0; }
+.message.user.is-editing .message-main { flex:1; width:100%; max-width:100%; }
+.message-inline-editor .composer { width:100%; }
+.message-inline-editor .rich-editor .tiptap { min-height:120px; max-height:50vh; }
+.user-message-actions, .assistant-message-actions { flex-wrap:nowrap; }
+.message-more-actions { display:inline-flex; align-items:center; margin:0; }
+
+.browser-local-file { width:100%; height:100%; overflow:auto; }
+.browser-local-file > .markdown { padding:24px; max-width:960px; margin:auto; }
+
+.message-inline-editor { --composer-edge:color-mix(in srgb, var(--text) 10%, var(--surface)); --composer-shadow:0 2px 5px #00000004,0 10px 32px #0000000b; }
+:root[data-theme="dark"] .message-inline-editor { --composer-edge:#ffffff18; --composer-shadow:0 2px 6px #00000018,0 12px 32px #00000030; }
+
+.mcp-inventory-error {font-size:12px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere;margin:6px 0 0;}
+.schedule-repeat-settings {display:flex;flex-direction:column;gap:8px;}
+.modal .schedule-repeat-settings label {margin-bottom:0;}
+.schedule-weekdays {display:flex;gap:6px;flex-wrap:wrap;margin:0;}
+.schedule-weekdays button {padding:6px 10px;background:var(--soft);color:var(--text);border:1px solid var(--border);border-radius:7px;}
+.schedule-weekdays button[aria-pressed="true"] {background:var(--text);color:var(--surface);}
+
+/* Retain visited history without laying out and painting every offscreen row. */
+.messages > .message:nth-last-child(n+17) { content-visibility:auto; contain-intrinsic-size:auto 180px; }
+.messages > .message.is-editing { content-visibility:visible; }
+.markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere;}

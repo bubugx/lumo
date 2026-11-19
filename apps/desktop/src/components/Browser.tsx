@@ -1,3 +1,6 @@
+import { ArtifactPreview } from "./ArtifactPreview";
+import { WorkspaceCode } from "./WorkspaceCode";
+import { previewKind } from "../lib/file-preview";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -34,11 +37,17 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const tabId = tab.browserId || tab.id;
   const [url, setUrl] = useState("");
   const [current, setCurrent] = useState("");
+  const [localFile, setLocalFile] = useState<{path:string;content:string} | null>(null);
+  const navigationId = useRef(0);
+  const localFileRef = useRef(localFile);
+  localFileRef.current = localFile;
   const [picking, setPicking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const [showAllSites, setShowAllSites] = useState(false);
   const navigating = useRef("");
+  const localPreview = useRef("");
+  const localSource = useRef<{source:string;url:string} | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const history = useRef<string[]>([]),
     index = useRef(-1);
@@ -47,7 +56,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   >([]);
   const notify = useHub((s) => s.notify);
   useEffect(() => {
-    if (!pixelMirror || !visible || !current) return;
+    if (!pixelMirror || !visible || !current || localFile) return;
     let disposed = false, timer: ReturnType<typeof setTimeout>;
     const capture = async () => {
       try {
@@ -60,7 +69,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     };
     void capture();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [pixelMirror, visible, current, tabId]);
+  }, [pixelMirror, visible, current, tabId, localFile]);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("lumo.browser-history") || "[]");
@@ -96,15 +105,17 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           if (mirrorRef.current) restoreToolTab(useToolDock.getState().tabs.find(t => t.id === tab.id) || tab);
           return;
         }
+        if (localFileRef.current) return;
         if (!/^https?:\/\//i.test(data.url)) return;
         navigating.current = data.url;
         setCurrent(data.url);
-        setUrl(data.url);
+        const displayUrl = localSource.current && data.url.startsWith(localSource.current.url.split("/").slice(0,4).join("/") + "/") ? localSource.current.source : data.url;
+        setUrl(displayUrl);
         useToolDock
           .getState()
           .patch(tab.id, {
-            url: data.url,
-            title: data.title || new URL(data.url).host,
+            url: displayUrl,
+            title: data.title || (displayUrl.startsWith("file:") ? decodeURIComponent(new URL(displayUrl).pathname.split("/").pop() || "本地文件") : new URL(data.url).host),
           });
         if (data.loading !== undefined) setLoading(data.loading);
       },
@@ -129,7 +140,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   }, [tabId]);
   useLayoutEffect(() => {
     if (!desktop || !host.current) return;
-    if (!visible) {
+    if (!visible || localFile) {
       void call("browser_layout", {
         tabId,
         bounds: { x: 0, y: 0, width: 0, height: 0 },
@@ -186,36 +197,68 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         visible: false,
       });
     };
-  }, [current, visible, mirror, notify, tabId]);
+  }, [current, visible, mirror, notify, tabId, localFile]);
   useEffect(
     () => () => {
       if (desktop) void call("browser_close", { tabId }).catch(() => {});
+      if (localPreview.current) void call("close_html_preview", { id: localPreview.current }).catch(() => {});
     },
     [tabId],
   );
-  const navigate = async (input = url) => {
+  const navigate = async (input = url, historyIndex?: number) => {
+    const requestId = ++navigationId.current;
     try {
-      const target = normalizeBrowserUrl(input);
-      if (navigating.current === target) return;
+      const requested = normalizeBrowserUrl(input);
+      let target = requested;
+      let file: {path:string;content:string} | null = null;
+      if (target.startsWith("file:")) {
+        if (!desktop) throw Error("本地文件请在客户端中打开");
+        const fileUrl = new URL(target);
+        let path = decodeURIComponent(fileUrl.pathname);
+        if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
+        const kind = previewKind(path);
+        const content = ["code", "markdown", "html"].includes(kind) ? await call<string>("read_preview_file", { cwd: "", path }) : "";
+        if (kind !== "html") {
+          file = {path, content};
+          localSource.current = null;
+          if (localPreview.current) void call("close_html_preview", {id:localPreview.current}).catch(() => {});
+          localPreview.current = "";
+        } else {
+        const preview = await call<{id:string;url:string}>("open_html_preview", { cwd: "", path, content });
+        const previous = localPreview.current;
+        localPreview.current = preview.id;
+        if (previous) void call("close_html_preview", { id: previous }).catch(() => {});
+        target = preview.url + fileUrl.hash;
+        localSource.current = { source: requested, url: preview.url };
+        }
+      } else if (!localSource.current || !target.startsWith(new URL(localSource.current.url).origin + "/")) {
+        localSource.current = null;
+      }
+      if (requestId !== navigationId.current) return;
+      setLocalFile(file);
+      if (navigating.current === target && !file) return;
       navigating.current = target;
-      setUrl(target);
+      setUrl(requested);
       setCurrent(target);
       useToolDock
         .getState()
-        .patch(tab.id, { url: target, title: new URL(target).host });
+        .patch(tab.id, { url: requested, title: requested.startsWith("file:") ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件") : new URL(target).host });
       setPicking(false);
-      history.current = [
-        ...history.current.slice(0, index.current + 1),
-        target,
-      ];
-      index.current = history.current.length - 1;
-      const entry = { url: target, title: new URL(target).host, visitedAt: Date.now() };
+      if (historyIndex !== undefined) index.current = historyIndex;
+      else {
+        history.current = [...history.current.slice(0, index.current + 1), requested];
+        index.current = history.current.length - 1;
+      }
+      const entry = { url: requested, title: requested.startsWith("file:") ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件") : new URL(target).host, visitedAt: Date.now() };
       setRecentSites((previous) => {
-        const next = [entry, ...previous.filter((item) => item.url !== target)].slice(0, 12);
+        const next = [entry, ...previous.filter((item) => item.url !== requested)].slice(0, 12);
         try { localStorage.setItem("lumo.browser-history", JSON.stringify(next)); } catch { /* storage unavailable */ }
         return next;
       });
-      if (desktop && host.current) {
+      if (file) {
+        setLoading(false);
+        await call("browser_layout", {tabId, bounds:{x:0,y:0,width:0,height:0},visible:false});
+      } else if (desktop && host.current) {
         const r = host.current.getBoundingClientRect();
         setLoading(true);
         await call("browser_open", {
@@ -236,6 +279,11 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   }, [tab.revision]);
   const action = async (action: "back" | "forward" | "reload" | "pick") => {
     try {
+      if (localFile) {
+        if (action === "reload") await navigate(current, index.current);
+        else if (action === "back" || action === "forward") { const next = index.current + (action === "back" ? -1 : 1); if (history.current[next]) await navigate(history.current[next], next); }
+        return;
+      }
       if (desktop) await call("browser_action", { action, tabId });
       else if (action === "reload") setRevision((r) => r + 1);
       else if (action === "back" || action === "forward") {
@@ -298,7 +346,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           title={desktop ? "选择并标注节点" : "节点选择请在桌面应用中使用"}
           aria-label="选择并标注节点"
           aria-pressed={picking}
-          disabled={!desktop || !current}
+          disabled={!desktop || !current || !!localFile}
           onClick={() => void action("pick")}
         >
           <MousePointer2 size={15} />
@@ -307,7 +355,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           aria-label="浏览器地址"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="输入网址"
+          placeholder="输入网址或本地文件路径"
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
@@ -337,7 +385,12 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         </div>
       )}
       <div ref={host} className="browser-surface">
-        {pixelMirror && current && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
+        {localFile && <div className="browser-local-file" key={localFile.path}>
+          {previewKind(localFile.path) === "code"
+            ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} />
+            : <ArtifactPreview cwd="" path={localFile.path} content={localFile.content} />}
+        </div>}
+        {pixelMirror && current && !localFile && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
         {!current && (
           <div className={`browser-start-page ${showAllSites ? "expanded" : ""}`}>
             {startTools}

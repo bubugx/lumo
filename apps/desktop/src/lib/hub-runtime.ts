@@ -1,4 +1,4 @@
-import { teamObjectiveContext } from "./team-context";
+import { teamObjectiveContext, teamTaskContext } from "./team-context";
 import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
 import {designReferenceInstructions} from "./design-reference";
 import { teamTargets } from "./team-targets";
@@ -210,7 +210,7 @@ export function createHubRuntime(get: () => Hub) {
     const origin = latest.messages.findIndex(
       (m) => m.id === team.userMessageId,
     );
-    const initialGuidance = latest.messages
+    const initialGuidance = retryTurns.has(sessionId) ? [] : latest.messages
       .slice(Math.max(0, origin + 1))
       .filter((m) => m.role === "user");
     await get().save();
@@ -250,7 +250,7 @@ export function createHubRuntime(get: () => Hub) {
     });
     // Close the handoff race: a supplement may have arrived after preparation.
     const included = new Set(initialGuidance.map((m) => m.id));
-    const pending = get().sessions.find((t) => t.id === sessionId)?.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user" && !included.has(m.id)) || [];
+    const pending = retryTurns.has(sessionId) ? [] : get().sessions.find((t) => t.id === sessionId)?.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user" && !included.has(m.id)) || [];
     for (const user of pending) {
       const latestView = await call<TeamView>("host_team_control", {commandId:"team-guide:"+user.id,id:team.id,sessionId,action:"guide",user});
       get().update({sessions:projectTeam(get().sessions,{kind:"team.state",sessionId,data:latestView as unknown as Record<string,unknown>})});
@@ -296,7 +296,7 @@ export function createHubRuntime(get: () => Hub) {
           id: role.id,
           name: role.name,
           identity: role.identity,
-          request: { ...prepared.request, prompt: teamObjectiveContext(prepared.session), resumeId: null, goal: null },
+          request: { ...prepared.request, instructions: prepared.request.instructions + (prepared.session.deviceTargets?.length ? "\n当前会话已启用协作电脑。分工前加载 devices 模块并用 device_list 读取实时设备能力，将合适的独立工作分配给在线电脑；用 device_wait 收集真实结果，复核后再确认整体完成。" : ""), prompt: teamObjectiveContext(prepared.session), resumeId: null, goal: null },
           message: prepared.message,
         };
   }
@@ -703,8 +703,13 @@ export function createHubRuntime(get: () => Hub) {
         retry: Boolean(retryId),
         queued: Boolean(queuedUser),
       };
+      // Large process logs belong in the durable transcript, not in each IPC
+      // preparation payload. Preserve full semantic history for checkpoints.
+      const largeHistory = session.messages.reduce((sum, m) => sum + m.blocks.reduce((n, b) => n + b.text.length, 0), 0) > 2 * 1024 * 1024;
+      if (largeHistory) await get().save();
       const plan = await call<import("@lumo/protocol/native-wire").SingleTurnPlan>(
-        "host_prepare_single", { input },
+        largeHistory ? "host_prepare_saved_single" : "host_prepare_single",
+        { input: largeHistory ? { ...input, session: { id: session.id, preparationUserId: session.messages.filter(m => m.role === "user").at(-1)?.id, ...(queuedUser ? { preparationMessage: queuedUser } : {}) } } : input },
       );
       return {
         session, cwd, runId: plan.request.runId,
@@ -713,7 +718,7 @@ export function createHubRuntime(get: () => Hub) {
         resumePrompt: plan.resumePrompt, contextRuns: plan.contextRuns,
       };
     }
-    const history = transcript(session.messages);
+    const history = team ? "" : transcript(session.messages);
     const last = session.messages.filter((m) => m.role === "user").at(-1)!;
     const objectiveIndex = team
       ? session.messages.findIndex(
@@ -744,7 +749,7 @@ export function createHubRuntime(get: () => Hub) {
     ]
       .filter(Boolean)
       .join("\n");
-    for (const id of userMessages.flatMap((m) => m.mentionIds || []))
+    for (const id of [...userMessages.flatMap((m) => m.mentionIds || []), ...(role?.mentionIds || [])])
       if (id.startsWith("resource:")) selectedIds.add(id.slice(9));
     const resources = s.resources.filter(
       (r) =>
@@ -862,7 +867,7 @@ export function createHubRuntime(get: () => Hub) {
           .find((m) => m.id === session.teamRun?.userMessageId)
           ?.blocks.map((b) => b.text)
           .join("\n") || userText;
-      prompt = `团队共享记录（包含已完成的产物和最新补充）：\n${history}\n\n群组当前目标：\n${objective}\n\n当前用户请求：\n${userText}\n\n你（${role!.name}）现在负责：${team.task.title}\n${team.task.instruction}\n遵循本次职责和任务依赖，最新用户补充优先。`;
+      prompt = `${teamObjectiveContext(session)}\n\n${teamTaskContext(session, team.task)}\n\n群组当前目标：\n${objective}\n\n当前用户请求：\n${userText}\n\n你（${role!.name}）现在负责：${team.task.title}\n${team.task.instruction}\n遵循本次职责和任务依赖，最新用户补充优先。`;
     }
     const expanded = expandCommand(userText, last.commands || []);
     const slash = userText.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];

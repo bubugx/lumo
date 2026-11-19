@@ -1,6 +1,13 @@
 import type { ConnectionState } from "./remote-types";
 
+export interface DeviceTaskOrigin {
+  sessionId: string;
+  userMessageId: string;
+  sessionName: string;
+  deviceName: string;
+}
 export interface DeviceAssignment {
+  origin?: DeviceTaskOrigin;
   deviceId: string;
   deviceName: string;
   workspaceId: string;
@@ -28,6 +35,7 @@ export interface CoordinationRun {
   tasks: DeviceTask[];
   summary?: DeviceTask;
   aggregate: boolean;
+  origin?: DeviceTaskOrigin;
 }
 export interface CoordinationTransport {
   snapshotFor(deviceId: string): ConnectionState | undefined;
@@ -189,15 +197,23 @@ export class DeviceCoordinator {
       this.restoring = undefined;
     }
   }
-  async start(
+  private originStarts: Promise<unknown> = Promise.resolve();
+  start(title: string, assignments: DeviceAssignment[], aggregate = true, origin?: DeviceTaskOrigin): Promise<CoordinationRun> {
+    if (!origin) return this.startRun(title, assignments, aggregate);
+    const job = this.originStarts.catch(() => {}).then(() => this.startRun(title, assignments, aggregate, origin));
+    this.originStarts = job;
+    return job;
+  }
+  private async startRun(
     title: string,
     assignments: DeviceAssignment[],
     aggregate = true,
+    origin?: DeviceTaskOrigin,
   ) {
     await this.restore();
     if (
       this.starting ||
-      this.runs.some((run) => tasksOf(run).some((task) => !terminal(task)))
+      this.runs.some((run) => !origin && tasksOf(run).some((task) => !terminal(task)))
     )
       throw new Error("已有协作任务未结束，请先查看执行状态");
     if (!title.trim() || !assignments.length || assignments.length > 20)
@@ -225,12 +241,18 @@ export class DeviceCoordinator {
       created: Date.now(),
       tasks: assignments.map((a) => ({
         ...a,
+        origin,
         id: this.uuid(),
         status: "dispatching",
       })),
       aggregate,
+      origin,
     };
     const previous = this.runs;
+    if (previous.length >= 20 && tasksOf(previous[previous.length - 1]).some(task => !terminal(task))) {
+      this.starting = false;
+      throw new Error("活跃协作记录已满，请等待任务结束");
+    }
     this.runs = [run, ...previous].slice(0, 20);
     try {
       await this.persist();
@@ -259,6 +281,7 @@ export class DeviceCoordinator {
           workspaceId: task.workspaceId,
           agentId: task.agentId,
           text: task.instruction,
+          ...(task.origin ? { origin: task.origin } : {}),
         },
       );
       if (!result || typeof result.id !== "string" || !result.id)

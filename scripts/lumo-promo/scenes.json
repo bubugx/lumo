@@ -1,0 +1,136 @@
+[
+  {
+    "id": "opening",
+    "duration": 5.2,
+    "label": "ONE WORKBENCH",
+    "voice": "Lumo，为减少切换而设计。把想法，交给你和你的 AI 团队。",
+    "captions": [
+      "Lumo，为减少切换而设计",
+      "把想法，交给你和你的 AI 团队。"
+    ]
+  },
+  {
+    "id": "agents",
+    "duration": 8.233333333333333,
+    "label": "AGENTS IN ONE PLACE",
+    "voice": "Codex、Claude Code、Gemini、OpenCode，统一接入。账号、模型、权限与多种 Agent 协议，在一个工作台集中管理。",
+    "captions": [
+      "Codex、Claude Code、Gemini、OpenCode，统一接入",
+      "账号、模型、权限与多种 Agent 协议",
+      "在一个工作台集中管理。"
+    ]
+  },
+  {
+    "id": "capabilities",
+    "duration": 7.5,
+    "label": "SKILLS / MCP / RULES",
+    "voice": "用 Skills 沉淀方法，用 MCP 连接工具；规则、知识库与插件按需组合，让每个 Agent 都能调用合适的能力。",
+    "captions": [
+      "用 Skills 沉淀方法，用 MCP 连接工具",
+      "规则、知识库与插件按需组合",
+      "让每个 Agent 都能调用合适的能力。"
+    ]
+  },
+  {
+    "id": "memory",
+    "duration": 8.233333333333333,
+    "label": "MEMORY THAT GROWS",
+    "voice": "会话记忆自动积累长期偏好和项目经验，按需召回，来源可查。结合反馈与复盘持续学习，让下一次工作更懂你。",
+    "captions": [
+      "会话记忆自动积累长期偏好和项目经验",
+      "按需召回，来源可查",
+      "结合反馈与复盘持续学习",
+      "让下一次工作更懂你。"
+    ]
+  },
+  {
+    "id": "workflow",
+    "duration": 7.333333333333333,
+    "label": "FROM TASK TO DELIVERY",
+    "voice": "一句话发起任务。产品、设计、工程与测试按职责协作，从执行到复核，进度与交接都有记录。",
+    "captions": [
+      "一句话发起任务",
+      "产品、设计、工程与测试按职责协作",
+      "从执行到复核，进度与交接都有记录。"
+    ]
+  },
+  {
+    "id": "requirements",
+    "duration": 6.766666666666667,
+    "label": "REQUIREMENTS SPACE",
+    "voice": "在需求空间，把目标写成文档，围绕段落讨论，关联会话、跟进状态，让验收从开始就清楚。",
+    "captions": [
+      "在需求空间，把目标写成文档",
+      "围绕段落讨论，关联会话、跟进状态",
+      "让验收从开始就清楚。"
+    ]
+  },
+  {
+    "id": "design",
+    "duration": 6.5,
+    "label": "DESIGN WITH AGENTS",
+    "voice": "Design 设计插件，让 Agent 读取和编辑设计稿，管理图层与设计系统，再用真实预览检查效果。",
+    "captions": [
+      "Design 设计插件，让 Agent 读取和编辑设计稿",
+      "管理图层与设计系统",
+      "再用真实预览检查效果。"
+    ]
+  },
+  {
+    "id": "ecosystem",
+    "duration": 8.466666666666667,
+    "label": "YOUR PLUGIN ECOSYSTEM",
+    "voice": "知识空间整理资料，部署空间连接运维，AgentPlay 回放执行，协作办公室呈现团队。还可生成和预览 Word、PPT 与 Excel。",
+    "captions": [
+      "知识空间整理资料，部署空间连接运维",
+      "AgentPlay 回放执行，协作办公室呈现团队",
+      "还可生成和预览 Word、PPT 与 Excel。"
+    ]
+  },
+  {
+    "id": "multiclient",
+    "duration": 7.266666666666667,
+    "label": "CONTROL FROM ANYWHERE",
+    "voice": "手机接入，多电脑分工。外部客户端也能通过授权 MCP 接口派发、查询和停止任务，让工作跨端继续。",
+    "captions": [
+      "手机接入，多电脑分工",
+      "外部客户端也能通过授权 MCP 接口",
+      "派发、查询和停止任务，让工作跨端继续。"
+    ]
+  },
+  {
+    "id": "notifications",
+    "duration": 10.3,
+    "label": "NOTIFY / COMMAND / DELIVER",
+    "voice": "定时任务按计划执行，结果送到微信、飞书、企微、钉钉、Slack、Telegram 和 QQ。开启聊天任务控制，还能在消息里派发任务、查询状态、接收结果。",
+    "captions": [
+      "定时任务按计划执行",
+      "结果送到微信、飞书、企微、钉钉",
+      "Slack、Telegram 和 QQ",
+      "开启聊天任务控制，还能在消息里",
+      "派发任务、查询状态、接收结果。"
+    ]
+  },
+  {
+    "id": "local",
+    "duration": 6.166666666666667,
+    "label": "LOCAL FIRST / YOUR CHOICE",
+    "voice": "本地优先，模型自选。会话与产物保存在自己的设备，工具和权限由你掌握。",
+    "captions": [
+      "本地优先，模型自选",
+      "会话与产物保存在自己的设备",
+      "工具和权限由你掌握。"
+    ]
+  },
+  {
+    "id": "closing",
+    "duration": 7.033333333333329,
+    "label": "MAKE IT REAL",
+    "voice": "从需求、设计，到开发与交付。Lumo，让能力汇聚，让经验积累，让想法成为现实。",
+    "captions": [
+      "从需求、设计，到开发与交付",
+      "Lumo，让能力汇聚，让经验积累",
+      "让想法成为现实。"
+    ]
+  }
+]

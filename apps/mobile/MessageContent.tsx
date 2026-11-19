@@ -21,18 +21,20 @@ function ProcessItem({
   sessionId,
   messageId,
   assistant = false,
+  messageStatus,
 }: {
   block: ToolBlock;
   sessionId: string;
   messageId: string;
   assistant?: boolean;
+  messageStatus?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState<ToolBlock>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation=useRef(0);
-  useEffect(() => {setFull(undefined);++generation.current;setBusy(false);return()=>{++generation.current;};}, [block.text, block.status]);
+  useEffect(() => {setFull(undefined);++generation.current;setBusy(false);setError("");return()=>{++generation.current;};}, [block.text, block.status, messageStatus]);
   const current = full || block,
     label = {...activityLabel(current), ...(block.summary || {})};
   const sections = open ? activityDetails(current) : [];
@@ -52,7 +54,7 @@ function ProcessItem({
       let offset = 0,
         text = "",
         page;
-      for(let index=0;index<64;index++) {
+      for(let index=0;index<256;index++) {
         page = await connection.request<{
           text: string;
           nextOffset: number | null;
@@ -62,7 +64,7 @@ function ProcessItem({
         if(page.nextOffset===null)break;
         if(!Number.isSafeInteger(page.nextOffset)||page.nextOffset<=offset)throw Error("内容读取中断，请重试");
         offset = page.nextOffset;
-        if(index===63)throw Error("内容较长，请在电脑端查看完整记录");
+        if(index===255)throw Error("内容较长，请在电脑端查看完整记录");
       }
       setFull({ ...block, text });
     } catch (error) {
@@ -71,11 +73,17 @@ function ProcessItem({
       if(stamp===generation.current)setBusy(false);
     }
   };
+  useEffect(() => {
+    // Text is conversation content, so hydrate completed replies automatically.
+    // Tool detail remains explicitly expandable to avoid fetching process logs.
+    if (!full && !busy && !error && block.type === "text" && messageStatus !== "thinking" && block.status !== "thinking" && block.text.endsWith("…[内容已截取]")) void expand(true);
+  }, [sessionId, messageId, block.id, block.text, block.status, messageStatus, full, busy, error]);
   if (block.type === "text")
     return (
       <View>
         <MarkdownMessage text={current.text} assistant={assistant} />
-        {!full && block.text.endsWith("…[内容已截取]") && (
+        {!!error && <Pressable accessibilityRole="button" onPress={() => void expand(true)}><Text style={styles.smallMuted}>{error} · 重试</Text></Pressable>}
+        {!full && !error && block.text.endsWith("…[内容已截取]") && (
           <Pressable accessibilityRole="button" onPress={() => void expand()}>
             <Text style={styles.smallMuted}>
               {busy ? "读取完整内容…" : "查看完整内容"}
@@ -151,7 +159,7 @@ export function MessageContent({
   return (
     <ArtifactScope message={message} sessionId={sessionId}><View>
       {!message.blocks?.length && (message.text.trim() || message.role!=="user") && <MarkdownMessage text={message.text || fallback} assistant={message.role === "assistant"} />}
-      {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id} assistant={message.role === "assistant"}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
+      {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id} assistant={message.role === "assistant"} messageStatus={message.status}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
       <MessageChanges message={message} sessionId={sessionId}/>
     </View></ArtifactScope>
   );

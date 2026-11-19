@@ -37,6 +37,9 @@ impl Previews {
             return Err("HTML 文件超过 4 MB，无法预览".into());
         }
         let file = crate::file_access::preview_path(cwd, path)?;
+        if let Some(project) = vite_project(&file, &content) {
+            return self.open_vite(project, &file).await;
+        }
         let root = std::fs::canonicalize(cwd).ok().filter(|root|file.starts_with(root))
             .unwrap_or_else(||file.parent().unwrap().to_path_buf());
         if !matches!(
@@ -85,11 +88,64 @@ impl Previews {
         entries.insert(token.clone(), task);
         Ok(json!({"id":token,"url":url.as_str()}))
     }
+    async fn open_vite(&self, project: PathBuf, file: &std::path::Path) -> Result<Value, String> {
+        // Run the installed Vite CLI directly: no shell, package scripts, install,
+        // or project mutation. The child belongs to this preview lease.
+        let cli = project.ancestors().map(|p| p.join("node_modules/vite/bin/vite.js"))
+            .find(|p| p.is_file()).ok_or("此源码页面需要 Vite；请先在项目中安装依赖后重试")?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e|e.to_string())?;
+        let port = listener.local_addr().map_err(|e|e.to_string())?.port();
+        drop(listener);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let base = format!("/{token}/");
+        let mut child = tokio::process::Command::new("node")
+            .arg(cli).arg(&project).args(["--host", "127.0.0.1", "--port", &port.to_string(), "--strictPort", "--base", &base])
+            .current_dir(&project).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .kill_on_drop(true).spawn().map_err(|e|format!("无法启动源码预览，请检查 Node.js：{e}"))?;
+        let relative = file.strip_prefix(&project).map_err(|e|e.to_string())?.to_string_lossy();
+        let mut url = reqwest::Url::parse(&format!("http://127.0.0.1:{port}")).map_err(|e|e.to_string())?;
+        url.set_path(&format!("{base}{relative}"));
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(1)).build().map_err(|e|e.to_string())?;
+        let mut ready = false;
+        for _ in 0..100 {
+            if let Some(status) = child.try_wait().map_err(|e|e.to_string())? {
+                return Err(format!("Vite 源码预览启动失败（{status}），请检查项目依赖与 vite.config"));
+            }
+            if let Ok(response) = client.get(url.clone()).send().await {
+                if response.status().is_success() { ready = true; break; }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if !ready { return Err("源码预览服务启动超时，请检查项目依赖后重试".into()); }
+        let task = tokio::spawn(async move { let _ = child.wait().await; });
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() >= 16 {
+            if let Some(id) = entries.keys().next().cloned() {
+                if let Some(old) = entries.remove(&id) { old.abort(); }
+            }
+        }
+        entries.insert(token.clone(), task);
+        Ok(json!({"id":token,"url":url.as_str()}))
+    }
     pub fn close(&self, id: &str) {
         if let Some(task) = self.0.lock().unwrap().remove(id) {
             task.abort();
         }
     }
+}
+// Source HTML is a program entry, not a compiled static site. Keep arbitrary
+// standalone HTML on the isolated read-only server, even inside a repository.
+fn vite_project(file: &std::path::Path, content: &str) -> Option<PathBuf> {
+    if !content.contains("type=\"module\"") && !content.contains("type='module'") { return None; }
+    let parent = file.parent()?;
+    let package: Value = serde_json::from_slice(&std::fs::read(parent.join("package.json")).ok()?).ok()?;
+    let vite = package.get("devDependencies").and_then(|d|d.get("vite"))
+        .or_else(||package.get("dependencies").and_then(|d|d.get("vite")));
+    if vite.is_none() { return None; }
+    // Compiled output uses /assets; only source entries need transformation.
+    if !(content.contains("/src/") || content.contains(".jsx") || content.contains(".tsx") || content.contains(".ts\"")) { return None; }
+    Some(parent.to_path_buf())
 }
 fn mime(path: &std::path::Path) -> Option<&'static str> {
     Some(
@@ -128,7 +184,7 @@ async fn serve(
     }
     if path
         .split(['/', '\\'])
-        .any(|p| p.starts_with('.') || p.contains(':'))
+        .any(|p| (p.starts_with('.') && p != ".lumo") || p.contains(':'))
     {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -241,6 +297,23 @@ mod tests {
             ),
             "const separator='/'; parts.join('/'); const route='/home';"
         );
+    }
+    #[tokio::test]
+    async fn session_artifacts_in_hidden_lumo_directory_are_previewable() {
+        let root = std::env::temp_dir().join(format!("lumo-hidden-preview-{}",uuid::Uuid::new_v4()));
+        let dir = root.join(".lumo/sessions/example/artifacts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<h1>artifact</h1>").unwrap();
+        std::fs::write(dir.join("style.css"), "body{color:red}").unwrap();
+        let previews = Previews::default();
+        let lease = previews.open(root.to_str().unwrap(), ".lumo/sessions/example/artifacts/index.html", "<h1>artifact</h1>".into()).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = lease["url"].as_str().unwrap();
+        assert_eq!(client.get(url).send().await.unwrap().status(), 200);
+        assert_eq!(client.get(url.replace("index.html", "style.css")).send().await.unwrap().status(), 200);
+        assert_eq!(client.get(url.replace("index.html", ".env")).send().await.unwrap().status(), 404);
+        previews.close(lease["id"].as_str().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn external_html_preview_uses_its_directory_without_a_workspace() {

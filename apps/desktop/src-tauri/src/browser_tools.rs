@@ -49,6 +49,7 @@ pub(crate) fn tools() -> Value {
         .extend(crate::terminal_tools::tools());
     items.as_array_mut().unwrap().extend(crate::office_tools::tools());
     items.as_array_mut().unwrap().extend(crate::computer_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::device_tools::tools());
     items
 }
 async fn handle(
@@ -79,7 +80,7 @@ async fn handle(
     let mut command = None;
     if matches!(
         request["method"].as_str(),
-        Some("terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key")
+        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key")
     ) {
         if request["callId"].is_null() {
             return Ok(Json(json!({"error":"工具写操作缺少请求标识"})));
@@ -147,6 +148,13 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name.starts_with("device_") {
+        let run = app.state::<crate::Hub>().runs.lock().await.get(session_run).cloned().ok_or("任务已结束")?;
+        if matches!(name, "device_dispatch" | "device_stop") {
+            run.authorize_host_operation("调度协作电脑", json!({"method":name,"args":args})).await?;
+        }
+        return crate::device_tools::dispatch(app, &run.request.session_id, name, args).await;
+    }
     if name.starts_with("terminal_") || name.starts_with("office_") || name.starts_with("computer_") {
         let run = app
             .state::<crate::Hub>()

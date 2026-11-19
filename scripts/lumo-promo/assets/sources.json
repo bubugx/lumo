@@ -1,0 +1,8 @@
+{
+  "design": "work/design-plugin-2026-11-12/screenshots/01-template.png",
+  "requirements": "work/deploy/requirements-rich-qa/screenshots/requirements-ai-workspace-dock.png",
+  "memory": "work/deploy/screenshots/memory-graph-dark.png",
+  "notifications": "work/notifications-2026-11-15/ui/settings-light.png",
+  "agentplay": "work/ui-followup-20261114/agentplay-dark.png",
+  "requirements-gantt": "work/requirements-layout-2026-11-15/chromium-gantt-1440.png"
+}

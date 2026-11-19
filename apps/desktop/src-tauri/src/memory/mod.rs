@@ -1,6 +1,7 @@
 //! Lumo adapter for TencentDB Agent Memory's layered, progressive-disclosure design.
 //! No cloud database, Python, host-specific OpenClaw runtime or raw tool-log duplication.
 mod api;
+mod consolidation;
 mod retrieval;
 mod runtime;
 mod store;
@@ -106,8 +107,11 @@ pub struct Turn {
     pub created_at: i64,
     pub analyzed: bool,
     pub detail: String,
+    pub summary: String,
+    pub summary_method: String,
 }
 impl Turn {
+    const COLUMNS: &'static str = "id,session_id,message_id,scope,project,user_text,assistant_text,tools,status,created_at,analyzed,detail,COALESCE((SELECT content FROM memory_summaries WHERE turn_id=memory_turns.id),''),COALESCE((SELECT method FROM memory_summaries WHERE turn_id=memory_turns.id),'')";
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -122,6 +126,8 @@ impl Turn {
             created_at: r.get(9)?,
             analyzed: r.get(10)?,
             detail: r.get(11)?,
+            summary: r.get(12)?,
+            summary_method: r.get(13)?,
         })
     }
 }
@@ -136,6 +142,8 @@ pub struct Candidate {
     pub global: bool,
     #[serde(default = "priority")]
     pub priority: i64,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
 }
 fn priority() -> i64 {
     70
@@ -186,6 +194,8 @@ fn explicit_preference(text: &str) -> bool {
             "我喜欢",
             "我习惯",
             "我偏好",
+            "长期使用",
+            "长期保持",
             "always ",
             "i prefer ",
             "remember that ",
@@ -193,6 +203,23 @@ fn explicit_preference(text: &str) -> bool {
         ]
         .iter()
         .any(|s| lower.contains(s))
+}
+fn explicit_correction(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "改为",
+        "改用",
+        "改成",
+        "不再",
+        "更正",
+        "纠正",
+        "instead",
+        "no longer",
+        "change my",
+        "replace my",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 fn global_preference(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -205,6 +232,11 @@ fn global_preference(text: &str) -> bool {
             "这个仓库",
             "this project",
             "this repo",
+            "项目",
+            "仓库",
+            "工程",
+            "project",
+            "repository",
         ]
         .iter()
         .any(|s| lower.contains(s)))

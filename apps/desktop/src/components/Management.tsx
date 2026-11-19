@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import { RichEditor } from "./RichEditor";
 import { ModelPicker } from "./ModelPicker";
 import { Avatar } from "./Avatar";
 import { version as clientVersion } from "../../package.json";
@@ -1221,7 +1222,7 @@ export function RoleForm({
   role: Role;
   onClose: () => void;
 }) {
-  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections,update:state.update,notify:state.notify})));
+  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections,resources:state.resources,update:state.update,notify:state.notify})));
   const [form, setForm] = useState(role);
   return (
     <Modal
@@ -1235,6 +1236,7 @@ export function RoleForm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (!form.identity.trim()) { s.notify("请填写角色身份与工作方式"); return; }
           if (form.profileId && s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp') {
             s.notify('当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。');
             return;
@@ -1288,13 +1290,18 @@ export function RoleForm({
         {s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp' && <p className="form-hint">Cursor / ACP 当前仅支持账号内模型。请选择 Agent 原生配置；自定义模型接口请使用 Codex 或 Claude Code。</p>}
         <label>
           预定义身份与工作方式
-          <UiTextarea
-            required
-            rows={10}
+          <div className="schedule-rich-editor"><RichEditor
+            label="角色身份与能力"
+            submitOnEnter={false}
             value={form.identity}
-            onChange={(e) => setForm({ ...form, identity: e.target.value })}
-            placeholder="这个成员擅长什么、如何与团队协作…"
-          />
+            onChange={(identity, ids) => setForm(v => ({...v, identity, mentionIds: [...new Set([...(v.mentionIds || []), ...ids])]}))}
+            onSubmit={() => {}}
+            onFiles={() => s.notify("请通过 @ 引用 Skill、知识库或项目资源")}
+            placeholder="定义角色，@ 引用 Skill、知识库等能力…"
+            resources={s.resources.map(r => ({id: "resource:" + r.id, name:r.name, kind:r.kind, description:"引用 " + r.kind}))}
+            commands={[]}
+          /></div>
+          {!!form.mentionIds?.length && <div className="schedule-references">{form.mentionIds.map(id => <span className="context-chip" key={id}>{s.resources.find(r => "resource:" + r.id === id)?.name || "资源已移除"}<UiButton type="button" aria-label="移除角色资源引用" onClick={() => setForm(v => ({...v, mentionIds: v.mentionIds?.filter(item => item !== id)}))}>×</UiButton></span>)}</div>}
         </label>
         <div className="modal-actions">
           {s.roles.some((r) => r.id === role.id) && (

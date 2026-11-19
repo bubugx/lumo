@@ -1,3 +1,7 @@
+import {verifyHeavyConversationPerformance} from "./lib/verify-heavy-conversation-performance.mjs";
+import {verifyConversationSwitchStability} from "./lib/verify-conversation-switch-stability.mjs";
+import {verifyCollaborationBatch} from "./lib/verify-collaboration-batch.mjs";
+import {verifyNovemberFixes} from "./lib/verify-november-fixes.mjs";
 import {verifyInteractionPerformance} from "./lib/verify-interaction-performance.mjs";
 import {verifyDesignReference} from "./lib/verify-design-reference.mjs";
 import {verifyConversationScroll} from "./lib/verify-conversation-scroll.mjs";
@@ -59,12 +63,14 @@ await build({
           return "\0qa-bridge";
         if (source === "@tauri-apps/api/event") return "\0qa-events";
         if (source === "@tauri-apps/api/window") return "\0qa-window";
+        if (source === "@tauri-apps/api/webview") return "\0qa-webview";
       },
       load(id) {
         if (id === "\0qa-events")
           return `export const listen=async()=>()=>{};export const emit=async()=>{};`;
+        if (id === "\0qa-webview") return `export const getCurrentWebview=()=>({onDragDropEvent:async fn=>{window.__qaNativeDrop=fn;return()=>{delete window.__qaNativeDrop;}}});`;
         if (id === "\0qa-window")
-          return `export const getCurrentWindow=()=>({onDragDropEvent:async()=>()=>{},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});`;
+          return `export const getCurrentWindow=()=>({onDragDropEvent:async fn=>{window.__qaNativeDrop=fn;return()=>{delete window.__qaNativeDrop;}},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});`;
         if (id !== "\0qa-bridge") return;
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
   const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
@@ -72,10 +78,16 @@ await build({
    window.__calls.push({command,args});
    if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
    if(command==='plugin_design'&&window.__qaDesign){if(args.action==='list')return [window.__qaDesign];if(args.action==='get')return window.__qaDesign;throw Error('Unexpected design action '+args.action);}
+   if(command==='mcp_inspect')throw Error('QA 离线服务：连接不可用');
+   if(command==='inspect_attachment_path')return {path:args.path,directory:args.path.endsWith('/folder')};
+   if(command==='import_attachment')return {id:crypto.randomUUID(),name:args.name,path:'/fixture/'+args.name,mime:'text/plain',size:10};
+   if(command==='import_attachment_path')return {id:crypto.randomUUID(),name:args.path.split('/').pop(),path:args.path,mime:'text/plain',size:10};
+   if(command==='list_session_artifacts')return args.paths.map(path=>({path}));
+   if(command==='search_workspace_files')return [{name:'方案.html',path:'.lumo/sessions/test/artifacts/方案.html',directory:false}];
    if(command==='load_state')return structuredClone(snapshot);
    if(command==='host_event_head')return 0;
    if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
-   if(command==='host_team_list'||command==='host_execution_list')return [];
+   if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels')return [];
    if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
    if(command==='claim_onboarding')return false;
    if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
@@ -111,8 +123,8 @@ await build({
             if (id.endsWith('/Management.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{roles:state.roles,agents:state.agents,detections:state.detections[^\n]*?\}\)\)\)/g, 'const s = useHub()');
           }
           if (id.endsWith('/CompanionScene.tsx')) code = code.replace('import { call, desktop } from "../lib/bridge";', 'import { call } from "../lib/bridge"; const desktop = false;').replace('renderer.render(scene, camera);', 'window.__perfFrames = (window.__perfFrames || 0) + 1; renderer.render(scene, camera);');
-          for (const name of ['App', 'Roles', 'RoleForm', 'SessionList']) {
-            const marker = name === 'App' ? '  const [feedback,' : name === 'Roles' ? '  const [query, setQuery] = useState("");\n  const [group,' : name === 'RoleForm' ? '  const [form, setForm] = useState(role);' : '  const [collapsed,';
+          for (const name of ['App', 'Conversation', 'Roles', 'RoleForm', 'SessionList']) {
+            const marker = name === 'App' ? '  const [feedback,' : name === 'Conversation' ? '  const s = useHub(' : name === 'Roles' ? '  const [query, setQuery] = useState("");\n  const [group,' : name === 'RoleForm' ? '  const [form, setForm] = useState(role);' : '  const [collapsed,';
             if (id.endsWith('/' + (name === 'Roles' || name === 'RoleForm' ? 'Management' : name) + '.tsx')) {
               code = code.replace(marker, `  window.__perfRenders ||= {}; window.__perfRenders.${name} = (window.__perfRenders.${name} || 0) + 1;\n` + marker);
             }
@@ -166,7 +178,19 @@ try {
       window.__qa.hub.getState().ready &&
       window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_INTERACTION_PERF) {
+  if (process.env.LUMO_SWITCH_STABILITY) {
+    await verifyConversationSwitchStability(page, screenshot, process.env.LUMO_SWITCH_STABILITY);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_HEAVY_PERF) {
+    await verifyHeavyConversationPerformance(page, screenshot, process.env.LUMO_HEAVY_PERF);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_BATCH_QA === "1") {
+    await verifyCollaborationBatch(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_NOVEMBER_FIXES_QA === "1") {
+    await verifyNovemberFixes(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_INTERACTION_PERF) {
     await verifyInteractionPerformance(page, resolve('work/interaction-performance'), process.env.LUMO_INTERACTION_PERF);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_RENDER_PROFILE === "1") {

@@ -303,6 +303,7 @@ async function legacy(input: SingleTurnPreparation) {
     sessions: [stored],
     detections: [{ id: input.agentId, installed: true }],
     update: vi.fn(),
+    save: vi.fn().mockResolvedValue(undefined),
   } as unknown as Hub;
   const runtime = createHubRuntime(() => hub);
   if (input.retry) runtime.retryTurns.set("thread", "u1");
@@ -366,6 +367,24 @@ describe("versioned native / renderer single-turn preparation parity", () => {
     expect(bridge.call).toHaveBeenCalledOnce();
     expect(bridge.call.mock.calls[0][0]).toBe("host_prepare_single");
     expect(bridge.call.mock.calls[0][1].input).toEqual(sample.input);
+  });
+  it("routes heavy histories through saved native preparation, including a not-yet-enqueued user", async () => {
+    for (const queued of [false, true]) {
+      const samples = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples;
+      const sample = structuredClone(queued ? samples.find((s: Sample) => s.name === "queued-turn") : samples[0]);
+      sample.input.session.messages.unshift(message("heavy", "assistant", "", {blocks:[{id:"log",type:"tool",text:"x".repeat(3*1024*1024)}]}));
+      bridge.native = true;
+      vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+      bridge.call.mockReset();
+      bridge.call.mockResolvedValue(sample.expected);
+      await legacy(sample.input);
+      expect(bridge.call).toHaveBeenCalledOnce();
+      const [command, args] = bridge.call.mock.calls[0];
+      expect(command).toBe("host_prepare_saved_single");
+      expect(args.input.session.messages).toBeUndefined();
+      expect(args.input.session.preparationUserId).toBe(sample.input.session.messages.at(-1).id);
+      expect(args.input.session.preparationMessage).toEqual(queued ? sample.input.session.messages.at(-1) : undefined);
+    }
   });
   it("propagates native validation failure instead of silently using a reduced fallback", async () => {
     const sample = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples[0];

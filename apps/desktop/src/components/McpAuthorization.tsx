@@ -1,4 +1,4 @@
-import { Button as UiButton, MessageFeedback } from "@lumo/ui";
+import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { List, RefreshCw } from "lucide-react";
@@ -47,6 +47,7 @@ export function McpAuthorization({
   useEffect(() => {
     let alive = true;
     setInventory(undefined);
+    setBusy(false);
     setError("");
     if (!desktop || !enabled) return;
     setBusy(true);
@@ -91,7 +92,7 @@ export function McpAuthorization({
                 : "已停用，尚未读取工具"}
         </span>
         <div className="mcp-inventory-actions">
-        <UiButton className="icon-button" title="查看工具列表" aria-label={`${name} 查看工具列表`} disabled={!inventory} onClick={() => setShowTools(true)}><List size={16} /></UiButton>
+        {inventory && <UiButton className="icon-button" title="查看工具列表" aria-label={`${name} 查看工具列表`} disabled={!inventory} onClick={() => setShowTools(true)}><List size={16} /></UiButton>}
         <UiButton
           className="icon-button"
           title="刷新工具"
@@ -118,7 +119,7 @@ export function McpAuthorization({
       )}
       {!!error && (
         <>
-          <MessageFeedback>{error}</MessageFeedback>
+          <p className="mcp-inventory-error" role="status">{error}</p>
           {!config.command && config.type !== "sse" && (
             <UiButton
               className="secondary"

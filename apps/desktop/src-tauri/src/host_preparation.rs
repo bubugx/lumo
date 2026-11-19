@@ -161,12 +161,8 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
     if input.time > 9_007_199_254_740_991
         || !std::path::Path::new(&input.cwd).is_absolute()
         || input.cwd.contains('\0')
-        || serde_json::to_vec(&input)
-            .map_err(|_| "任务准备格式无效")?
-            .len()
-            > 16 * 1024 * 1024
     {
-        return Err("任务准备的目录、时间或内容大小无效".into());
+        return Err("任务准备的工作目录或时间无效，请检查会话目录".into());
     }
     let messages = session["messages"].as_array().ok_or("会话缺少消息列表")?;
     let user = messages
@@ -177,6 +173,13 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
     // An external caller also supplies only the intended logical boundary.
     let last = &messages[user];
     let user_text = text(last);
+    if serde_json::to_vec(config).map_err(|_| "任务配置格式无效")?.len() > 16 * 1024 * 1024 {
+        return Err("任务配置超过 16 MB，请减少附加资源".into());
+    }
+    if user_text.len() > 4 * 1024 * 1024 {
+        return Err("本条消息超过 4 MB，请将大段资料作为附件导入".into());
+    }
+
     let workspace = array(config, "workspaces")
         .iter()
         .find(|w| w["id"] == session["workspaceId"]);
@@ -324,6 +327,12 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
     } else {
         format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。")
     };
+    // The transcript window must never truncate the current long request.
+    // Bound prior visible text separately; tool payloads are evidence, not prompt.
+    if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
+        let prior = transcript(&messages[..user]);
+        prompt = format!("对话上下文（较早内容可能已省略）：\n{prior}\n\n本次用户请求（完整）：\n{user_text}");
+    }
     if expanded != user_text {
         prompt = format!("{history}\n\n用户要求执行项目命令：\n{expanded}");
     }
@@ -408,4 +417,28 @@ pub async fn host_prepare_single(input: SingleTurnPreparation) -> Result<SingleT
     tauri::async_runtime::spawn_blocking(move || prepare(input))
         .await
         .map_err(|_| "任务准备线程未完成")?
+}
+
+/// Load heavy tool histories on the host instead of sending them through IPC.
+#[tauri::command]
+pub async fn host_prepare_saved_single(state: tauri::State<'_, crate::Hub>, mut input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
+    let _save = state.save_lock.lock().await;
+    let file = state.file.clone();
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = crate::host_snapshot::load(&file, &host)?;
+        let session_id = string(&input.session, "id");
+        let boundary = string(&input.session, "preparationUserId");
+        let mut session = array(&snapshot, "sessions").iter().find(|s| string(s,"id")==session_id).cloned().ok_or("会话不存在，请重试")?;
+        let messages = session["messages"].as_array_mut().ok_or("会话消息无效")?;
+        if input.queued && !messages.iter().any(|m| string(m,"id")==boundary) {
+            let message = &input.session["preparationMessage"];
+            if message["role"] != "user" || string(message,"id") != boundary { return Err("排队消息来源无效".into()); }
+            messages.push(message.clone());
+        }
+        let end = messages.iter().position(|m| string(m,"id")==boundary && m["role"]=="user").ok_or("当前消息尚未保存，请重试")?;
+        messages.truncate(end+1);
+        input.session = session;
+        prepare(input)
+    }).await.map_err(|_| "任务准备线程未完成")?
 }

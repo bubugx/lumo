@@ -12,6 +12,7 @@ type SessionActions = Pick<
   | "archiveSession"
   | "renameSession"
   | "forkSession"
+  | "removeMessages"
 >;
 export function sessionActions(
   get: () => Hub,
@@ -95,11 +96,21 @@ export function sessionActions(
         renamed: true,
       }));
     },
-    forkSession(id) {
+    removeMessages(id, messageIds) {
+      const s = get(), source = s.sessions.find(t => t.id === id);
+      if (!source || source.archivedAt || sessionBusy(source)) {
+        s.notify("请先停止任务并恢复会话，再移除消息");
+        return;
+      }
+      const removed = new Set(messageIds);
+      patchSession(id, t => ({ ...t, messages: t.messages.filter(m => !removed.has(m.id)), removedDeviceTaskIds: [...new Set([...(t.removedDeviceTaskIds || []), ...t.messages.filter(m => removed.has(m.id) && m.deviceExecution).map(m => m.deviceExecution!.taskId)])], nativeIds: {}, teamRun: undefined, execution: undefined, checkpointRestore: undefined }));
+    },
+    forkSession(id, range) {
       const s = get(),
         source = s.sessions.find((t) => t.id === id);
       if (!source) return null;
-      const fork = forkSessionSnapshot(source);
+      if (range && (!source.messages.some(m => m.id === range.toMessageId) || (range.fromMessageId && !source.messages.some(m => m.id === range.fromMessageId)))) return null;
+      const fork = forkSessionSnapshot(source, range);
       s.update({
         sessions: [fork, ...s.sessions],
         activeSession: fork.id,

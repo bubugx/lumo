@@ -154,3 +154,10 @@ describe("host team projections", () => {
     expect(states[0].status).toBe("completed");
   });
 });
+it('inserts a historical team replay beside its original user turn',()=>{
+ const user=(id:string)=>({id,role:'user' as const,name:'你',time:1,blocks:[]});
+ const view={...session,messages:[user('old'),user('later')],teamRun:{...team,userMessageId:'old'}};
+ const message={...assistant,id:'historical-reply',teamRunId:'team'};
+ const updated=projectTeam([view],{kind:'team.turn',sessionId:'s',data:{message}})[0];
+ expect(updated.messages.map(m=>m.id)).toEqual(['old','historical-reply','later']);
+});

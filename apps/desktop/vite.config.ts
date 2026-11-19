@@ -2,6 +2,8 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { unlink } from "node:fs/promises";
 import { resolve } from "node:path";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 export default defineConfig(({ mode }) => ({
   ...(mode === "production"
     ? {
@@ -13,7 +15,12 @@ export default defineConfig(({ mode }) => ({
       }
     : {}),
   envDir: "../..",
-  resolve: { dedupe: ["react", "react-dom"] },
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    // Its browser export uses document.createElement at module scope, which
+    // cannot run in a Worker. The standard entry decodes via a static table.
+    alias: { "decode-named-character-reference": require.resolve("decode-named-character-reference") },
+  },
   plugins: [
     react(),
     {

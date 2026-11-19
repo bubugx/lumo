@@ -63,6 +63,16 @@ fn fixture_path(relative: &str) -> String {
     )
 }
 #[test]
+fn large_tool_history_does_not_reject_a_normal_user_turn() {
+    let mut request = input();
+    let messages = request.session["messages"].as_array_mut().unwrap();
+    messages.insert(0, json!({"id":"heavy-tools","role":"assistant","name":"Agent","runId":"old-run","status":"completed","blocks":[{"id":"huge-output","type":"tool","text":"x".repeat(17*1024*1024)}]}));
+    let plan = prepare(request).unwrap();
+    assert!(!plan.request.prompt.contains(&"x".repeat(1000)));
+    assert!(plan.request.prompt.len() < 200_000);
+    assert!(plan.request.logical_turn.unwrap().before_ids.contains(&"heavy-tools".into()));
+}
+#[test]
 fn refuses_other_scheduler_ownership_and_removed_configuration() {
     for mode in [json!("team"), json!("unexpected")] {
         let mut input = input();
@@ -144,10 +154,8 @@ fn truncation_respects_utf16_budget_without_broken_unicode() {
     input.session["messages"][0]["blocks"][0]["text"] = json!("😀".repeat(16_001));
     let plan = prepare(input).unwrap();
     assert!(!plan.request.prompt.contains('\u{fffd}'));
-    assert_eq!(
-        plan.request.prompt.encode_utf16().count(),
-        32_000 + "对话上下文：\n\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。".encode_utf16().count()
-    );
+    assert!(plan.request.prompt.contains(&"😀".repeat(16_001)), "the current request must remain complete even beyond the history budget");
+    assert!(plan.request.prompt.contains("本次用户请求（完整）"));
 }
 
 #[test]

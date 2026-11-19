@@ -88,6 +88,7 @@ export interface Role {
   agentId: string;
   profileId: string;
   identity: string;
+  mentionIds?: string[];
   color: string;
   avatar?: string;
 }
@@ -157,6 +158,7 @@ export interface Approval {
 }
 export type PermissionMode = NativeWire.PermissionMode;
 export interface SendOptions {
+  editMessageId?: string;
   retryMessageId?: string;
   immediate?: boolean;
   queuedMessageId?: string;
@@ -178,7 +180,9 @@ export interface ScheduledTask {
   profileId: string;
   workspaceId: string;
   permissionMode: PermissionMode;
-  frequency: "once" | "daily" | "weekdays" | "interval";
+  frequency: "once" | "daily" | "weekdays" | "weekly" | "monthly" | "interval";
+  weekdays?: number[];
+  monthDay?: number;
   time: string;
   intervalMinutes: number;
   nextRun: number;
@@ -208,6 +212,7 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  deviceExecution?: { deviceId: string; deviceName: string; taskId: string; sessionId?: string; runId: string; userMessageId: string };
   retryOf?: string;
   hostQueued?: boolean;
   queueRevision?: number;
@@ -253,8 +258,11 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  removedDeviceTaskIds?: string[];
+  deviceTargets?: { deviceId: string; workspaceId: string; agentId: string }[];
   channelTask?: import("./channel-tasks").ChannelTask;
   deviceTask?: {
+    origin?: import("@lumo/protocol/coordination").DeviceTaskOrigin;
     id: string;
     text: string;
     agentId: string;

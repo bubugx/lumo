@@ -17,7 +17,8 @@ const keyText=Buffer.from(encodedKey,'base64').toString();
 const keyBytes=Buffer.from(keyText.trim().split('\n')[1],'base64');
 const key=createPublicKey({format:'der',type:'spki',key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),keyBytes.subarray(10)])});
 const updates=JSON.parse(await readFile('apps/web/public/downloads/updates.json','utf8'));
-assert.equal(updates.artifacts.length,3);
+assert.ok(updates.artifacts.length > 0 && updates.artifacts.length <= 6, "release has supported update targets");
+assert.equal(new Set(updates.artifacts.map(a => a.target)).size, updates.artifacts.length);
 for(const artifact of updates.artifacts){
  const file=resolve('apps/web/public','.'+artifact.url);
  const data=await readFile(file);

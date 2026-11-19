@@ -1,5 +1,6 @@
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
+import { rememberNavigation, restoreNavigation } from "./navigation-preference";
 import { teamTargets } from "./team-targets";
 import {asksForTeamwork} from './team-governance';
 import { migrateRoleCatalog } from "./role-catalog";
@@ -222,8 +223,9 @@ export const useHub = create<Hub>((set, get) => ({
         })),
       };
     set(data);
+    if ("activeSession" in data || "activeWorkspace" in data) rememberNavigation(get());
     // Workbench navigation is transient; it must not serialize a large history.
-    if (!Object.keys(data).some(key => Object.prototype.hasOwnProperty.call(initial, key))) return;
+    if (!Object.keys(data).some(key => key !== "activeSession" && key !== "activeWorkspace" && Object.prototype.hasOwnProperty.call(initial, key))) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(
       () =>
@@ -325,6 +327,8 @@ export const useHub = create<Hub>((set, get) => ({
             messages: s.messages,
           })),
         });
+      const navigation = restoreNavigation(get());
+      if (navigation) set(navigation);
       if (saved?.recoveryNotice) get().notify(saved.recoveryNotice);
     } catch (e) {
       get().notify(errorText(e));
@@ -610,22 +614,24 @@ export const useHub = create<Hub>((set, get) => ({
       s.notify("请先恢复归档会话再发送消息");
       return;
     }
+    if (session.messages.some(m => m.deviceExecution && ['thinking', 'approval'].includes(m.status || '')) && session.mode !== 'team') throw new Error('协作电脑仍在执行，请等待结果或先停止任务');
     const question=session.teamRun?.governance?.interaction;
-    if(question?.kind==='question' && !options.retryMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
+    if(question?.kind==='question' && !options.retryMessageId && !options.editMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
       await get().respondTeam(session.id,question.id,text,true);
       return;
     }
-    const retry = options.retryMessageId
+    const replayMessageId = options.editMessageId || options.retryMessageId;
+    const retry = replayMessageId
       ? session.messages.find(
-          (m) => m.id === options.retryMessageId && m.role === "user",
+          (m) => m.id === replayMessageId && m.role === "user",
         )
       : undefined;
-    if (options.retryMessageId) {
-      if (!retry || !failedUserMessage(session, retry.id))
+    if (replayMessageId) {
+      if (!retry || (!options.editMessageId && !failedUserMessage(session, retry.id)))
         throw new Error("此消息没有可重试的失败任务");
       if (sendJobs.has(session.id) || sessionBusy(session))
         throw new Error("请等待当前任务结束再重试");
-      text = retry.blocks
+      if (!options.editMessageId) text = retry.blocks
         .filter((b) => b.type === "text")
         .map((b) => b.text)
         .join("\n");
@@ -661,6 +667,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const steering =
+      !options.editMessageId &&
       session.mode === "team" &&
       !!session.teamRun &&
       (session.teamRun.status === "active" ||
@@ -683,6 +690,7 @@ export const useHub = create<Hub>((set, get) => ({
     if (
       mentionIds.some(
         (id) =>
+          !id.startsWith("device:") &&
           !id.startsWith("directory:") &&
           !id.startsWith("design:") &&
           !(id.startsWith("requirement:") && s.plugins.some(p=>p.id==="lumo.requirements"&&p.enabled)) &&
@@ -710,7 +718,27 @@ export const useHub = create<Hub>((set, get) => ({
       contextIds: options.contextIds || session.contextIds || [],
       commands: options.commands,
     };
-    if (retry?.hostQueued && nativeQueueAvailable()) {
+    const addressedDevices = mentionIds.filter(id => id.startsWith("device:")).map(id => id.slice(7));
+    if (addressedDevices.length) {
+      if (busy || steering || sessionBusy(session)) throw new Error("请等待当前任务结束后再派发电脑任务");
+      if (attachments.length) throw new Error("跨电脑派发暂不自动传输附件，请在任务中提供目标电脑可访问的文件位置");
+      if (retry) throw new Error("请发送一条新消息派发远程任务，以免重复执行原任务");
+      sendJobs.add(id);
+      try {
+        patchSession(id, t => ({ ...t, name: t.messages.length ? t.name : text.slice(0, 26), messages: [...t.messages, user], nativeIds: {} }));
+        await get().save();
+        const { dispatchConversationDevices } = await import("./device-conversation");
+        await dispatchConversationDevices(id, user.id, addressedDevices, text);
+      } catch (error) {
+        patchSession(id, t => ({ ...t, messages: [...t.messages, { id: uid(), role: "system", name: "Lumo", time: Date.now(), blocks: [{ id: uid(), type: "text", text: errorText(error) }] }] }));
+        throw error;
+      } finally {
+        sendJobs.delete(id);
+        await get().save();
+      }
+      return;
+    }
+    if (retry?.hostQueued && nativeQueueAvailable() && !options.editMessageId) {
       sendJobs.add(id);
       retryTurns.set(id, retry.id);
       try {
@@ -929,6 +957,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     cancellations.delete(id);
+    if (options.editMessageId) patchSession(id, t => ({ ...t, nativeIds: {}, teamRun: undefined, execution: undefined }));
     if (retry) retryTurns.set(id, retry.id);
     if (!steering) sendJobs.add(id);
     patchSession(id, (t) => ({
@@ -1448,6 +1477,8 @@ export const useHub = create<Hub>((set, get) => ({
       (t) => t.id === (sessionId || s.activeSession),
     );
     if (!session) return;
+    const { deviceCoordinator } = await import("./devices");
+    await Promise.all(deviceCoordinator.runs.filter(run => run.origin?.sessionId === session.id).flatMap(run => run.tasks).filter(task => task.sessionId && !["completed", "error"].includes(task.status)).map(task => deviceCoordinator.stop(task.id).catch(error => s.notify(errorText(error)))));
     if (session.execution?.status === "active") {
       await get().controlExecution(session.id, "pause");
       return;

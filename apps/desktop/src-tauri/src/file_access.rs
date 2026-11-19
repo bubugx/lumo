@@ -1,6 +1,42 @@
 //! Desktop viewer paths and session-scoped write authorization.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+/// Search unopened directories too, including session artifacts under .lumo.
+/// Never follow links outside the selected workspace or scan dependency trees.
+pub fn search_files(cwd: &str, query: &str) -> Result<Vec<Value>, String> {
+    let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
+    let query = query.trim().to_lowercase();
+    if query.is_empty() { return Ok(vec![]); }
+    let mut dirs = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+    let mut files = vec![];
+    let mut visited = 0;
+    while let Some((dir, depth)) = dirs.pop_front() {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue; };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 100_000 { break; }
+            let Ok(kind) = entry.file_type() else { continue; };
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if kind.is_symlink() { continue; }
+            if kind.is_dir() {
+                if depth < 32 && ![".git", "node_modules", "target", ".pnpm-store", ".runtime", "vendor"].contains(&name.as_str()) {
+                    dirs.push_back((path, depth + 1));
+                }
+            } else if kind.is_file() {
+                let relative = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                if relative.to_lowercase().contains(&query) {
+                    files.push(json!({"name":name,"path":relative,"directory":false}));
+                    if files.len() >= 200 { break; }
+                }
+            }
+        }
+        if visited > 100_000 || files.len() >= 200 { break; }
+    }
+    files.sort_by_key(|v| v["path"].as_str().unwrap_or("").to_lowercase());
+    Ok(files)
+}
 
 /// Viewing an explicitly opened local file does not grant write access.
 pub fn preview_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
@@ -77,6 +113,16 @@ pub fn write_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn searches_unexpanded_and_session_artifact_directories() {
+        let root = std::env::temp_dir().join(format!("lumo-search-{}",uuid::Uuid::new_v4()));
+        for dir in ["docs/nested", ".lumo/sessions/one/artifacts", "node_modules/pkg"] { std::fs::create_dir_all(root.join(dir)).unwrap(); }
+        for path in ["docs/nested/方案.html", ".lumo/sessions/one/artifacts/方案.html", "node_modules/pkg/方案.html"] { std::fs::write(root.join(path), "test").unwrap(); }
+        let results = super::search_files(root.to_str().unwrap(), "方案.html").unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().any(|r| r["path"].as_str().unwrap().starts_with(".lumo/")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use super::*;
     use serde_json::json;
     #[test]

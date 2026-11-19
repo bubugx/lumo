@@ -36,3 +36,10 @@ it('a completed guidance segment does not make an active CLI run part of the fin
  const messages=[{...message,id:'closed',runId:'live',status:'completed',segmentClosed:true},{...message,id:'active',runId:'live',status:'thinking'},{...message,id:'complete',runId:'done',status:'completed'},{...message,id:'failed',runId:'failed',status:'error'},{...message,id:'cancelled',runId:'cancelled',status:'cancelled'}] as Session['messages'];
  expect(terminalContextRuns(messages)).toEqual(['done','failed','cancelled']);
 });
+it('forks only the requested historical interval and never reuses native history',()=>{
+ const source={id:'source',workspaceId:'work',name:'历史',agentId:'codex',profileId:'',mode:'single',roleIds:[],status:'idle',created:1,nativeIds:{key:'old'},messages:['early','start','end','later'].map((id,i)=>({id,role:i%2?'assistant':'user',name:id,time:i,blocks:[{id:id+'-text',type:'text',text:id}]}))} as Session;
+ const fork=forkSessionSnapshot(source,{fromMessageId:'start',toMessageId:'end'});
+ expect(fork.messages.map(m=>m.blocks[0].text)).toEqual(['start','end']);
+ expect(fork.nativeIds).toEqual({});expect(source.messages).toHaveLength(4);
+ expect(fork.messages[0].id).not.toBe('start');
+});

@@ -35,6 +35,7 @@ fn candidate(content: &str, quote: &str, global: bool) -> Candidate {
         kind: "instruction".into(),
         global,
         priority: 80,
+        supersedes: vec![],
     }
 }
 fn finish(f: &Fixture, run: &str, text: &str) {
@@ -229,6 +230,299 @@ fn scene_uses_durable_events_not_tool_arguments() {
     assert!(s.scenes(&scope("/b"), "登录缓存").unwrap().is_empty());
 }
 #[test]
+fn completed_experience_is_consolidated_and_automatically_recalled_without_a_model() {
+    let f = Fixture::new();
+    begin(&f, "original", "/a", "排查 Redis 登录缓存过期问题");
+    finish(&f, "original", "已定位 Redis 缓存的过期时间未刷新。\n修复：每次登录刷新 TTL。\n验证：过期后再次登录测试通过。\n下一步：检查移动端。");
+    let s = f.store();
+    let turn = s.turn("original").unwrap().unwrap();
+    assert_eq!(turn.summary_method, "extractive");
+    assert!(turn.summary.contains("TTL"));
+    assert!(turn.summary.contains("下一步"));
+    assert!(s.settings().unwrap().extraction_profile_id.is_empty());
+    let next = begin(&f, "followup", "/a", "继续检查 Redis 登录缓存");
+    assert!(next.prompt.contains("turn:original"));
+    assert!(next.prompt.contains("TTL"));
+    assert!(tokens(next.prompt.split("本次任务：").next().unwrap()) <= 900);
+    let other = begin(&f, "other", "/b", "继续检查 Redis 登录缓存");
+    assert!(!other.prompt.contains("TTL"));
+    assert_eq!(
+        s.overview(&Filter::default()).unwrap()["stats"]["recalledScenes"],
+        1
+    );
+}
+#[test]
+fn missing_user_text_keeps_recall_but_never_collects_the_expanded_prompt() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "以后默认用中文回答");
+    let mut req = request("attachment", "/a");
+    req.prompt = "ATTACHMENT_AND_EXPANDED_HISTORY".into();
+    prepare(&f.0, &mut req, &json!({"sessions":[]})).unwrap();
+    assert!(req.prompt.contains("中文"));
+    assert!(req.mcp_servers.iter().any(|m| m["name"] == "lumo_memory"));
+    assert!(f.store().turn("attachment").unwrap().is_none());
+    assert!(!req.prompt.contains("sourceRunId="));
+}
+#[test]
+fn agent_summary_is_published_only_after_a_durable_success_and_is_readable() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "修复 Redis 登录缓存");
+    let summary = "Redis 经验：登录时刷新 TTL；登录、注销和过期测试已验证，移动端尚未验收。";
+    let call = json!({"id":1,"method":"tools/call","params":{"name":"memory_summarize","arguments":{"sourceRunId":"a","summary":summary}}});
+    assert_eq!(
+        api::test_rpc(&call, &f.0, &scope("/b"), "session")["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        api::test_rpc(&call, &f.0, &scope("/a"), "other")["result"]["isError"],
+        true
+    );
+    assert_ne!(
+        api::test_rpc(&call, &f.0, &scope("/a"), "session")["result"]["isError"],
+        true
+    );
+    assert!(f.store().scenes(&scope("/a"), "Redis").unwrap().is_empty());
+    finish(&f, "a", "已修复登录缓存并完成本机验证。");
+    assert_eq!(
+        f.store().turn("a").unwrap().unwrap().summary_method,
+        "agent"
+    );
+    let next = begin(&f, "b", "/a", "继续排查 Redis");
+    assert!(next.prompt.contains("移动端尚未验收"));
+    let read = api::test_rpc(
+        &json!({"id":2,"method":"tools/call","params":{"name":"memory_read","arguments":{"id":"turn:a"}}}),
+        &f.0,
+        &scope("/a"),
+        "session",
+    );
+    assert!(read.to_string().contains("TTL"));
+    assert_eq!(
+        api::test_rpc(&call, &f.0, &scope("/a"), "session")["result"]["isError"],
+        true
+    );
+}
+#[test]
+fn failed_run_discards_success_notes_and_stale_pending_writes_are_rejected() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "修复 Redis 缓存");
+    let s = f.store();
+    s.summarize(
+        "a",
+        &scope("/a"),
+        "session",
+        "Redis 缓存已经全部修复并且测试全部通过",
+    )
+    .unwrap();
+    let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
+    host.claim("a", "session", "agent.run", &json!({})).unwrap();
+    host.transition("a", "failed", &Value::Null).unwrap();
+    assert!(s
+        .summarize(
+            "a",
+            &scope("/a"),
+            "session",
+            "已结束任务不应继续接受记忆写入"
+        )
+        .is_err());
+    assert!(complete(&f.0, &host, "a").unwrap());
+    let turn = s.turn("a").unwrap().unwrap();
+    assert_eq!(turn.status, "failed");
+    assert_eq!(turn.summary_method, "extractive");
+    assert!(!turn.summary.contains("全部修复"));
+}
+#[test]
+fn explicit_correction_retires_old_preference_and_preserves_revision_sources() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "以后默认用中文回答");
+    let mut s = f.store();
+    let old = s.search(&scope("/a"), "中文", 1, None).unwrap()[0]
+        .id
+        .clone();
+    begin(&f, "b", "/a", "以后改为英文回答");
+    let mut new = candidate("以后改为英文回答", "以后改为英文回答", true);
+    new.supersedes = vec![old.clone()];
+    let id = s.remember("b", new, true).unwrap().unwrap();
+    assert_eq!(s.fact(&old).unwrap().unwrap().state, "disabled");
+    let recalled = s.recall(&scope("/a"), "回复偏好", "r").unwrap();
+    assert!(recalled.contains("英文"));
+    assert!(!recalled.contains("中文"));
+    assert_eq!(s.evidence(&old).unwrap().len(), 1);
+    assert_eq!(s.evidence(&id).unwrap().len(), 1);
+    begin(&f, "c", "/a", "以后默认用中文回答");
+    assert_eq!(s.fact(&old).unwrap().unwrap().state, "disabled");
+}
+#[test]
+fn inferred_correction_waits_for_review_and_cannot_replace_other_scopes() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "本项目以后默认用中文回答");
+    let mut s = f.store();
+    let old = s.search(&scope("/a"), "中文", 1, None).unwrap()[0]
+        .id
+        .clone();
+    begin(&f, "b", "/a", "本项目以后改为英文回答");
+    let mut new = candidate("项目交流语言为英文", "本项目以后改为英文回答", false);
+    new.supersedes = vec![old.clone()];
+    let id = s.remember("b", new, false).unwrap().unwrap();
+    assert_eq!(s.fact(&old).unwrap().unwrap().state, "active");
+    s.update(&id, Some("active"), None).unwrap();
+    assert_eq!(s.fact(&old).unwrap().unwrap().state, "disabled");
+    begin(&f, "c", "/b", "本项目以后改为中文回答");
+    let mut invalid = candidate("本项目以后改为中文回答", "本项目以后改为中文回答", false);
+    invalid.supersedes = vec![id.clone()];
+    assert!(s.remember("c", invalid, true).is_err());
+    assert_eq!(s.fact(&id).unwrap().unwrap().state, "active");
+}
+#[test]
+fn recovery_skips_unfinished_heads_and_backfills_local_summaries_once() {
+    let f = Fixture::new();
+    let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
+    let mut s = f.store();
+    for i in 0..105 {
+        s.db.execute("INSERT INTO memory_turns(id,session_id,message_id,scope,project,user_text,created_at) VALUES(?1,'s','m','scope','project','unfinished',0)", [format!("stale{i}")]).unwrap();
+    }
+    begin(&f, "last", "/a", "验证 Redis 缓存");
+    host.claim("last", "session", "agent.run", &json!({}))
+        .unwrap();
+    host.transition("last", "running", &Value::Null).unwrap();
+    host.transition("last", "succeeded", &Value::Null).unwrap();
+    assert_eq!(runtime::recover(&f.0, &host).unwrap(), 1);
+    s.db.execute("DELETE FROM memory_summaries WHERE turn_id='last'", [])
+        .unwrap();
+    assert_eq!(s.consolidate_missing().unwrap(), 1);
+    assert_eq!(s.consolidate_missing().unwrap(), 0);
+}
+#[test]
+fn exact_agent_preferences_promote_candidates_but_respect_user_disable() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "以后默认用中文回答");
+    let s = f.store();
+    let id = s.search(&scope("/a"), "中文", 1, None).unwrap()[0]
+        .id
+        .clone();
+    s.update(&id, Some("candidate"), None).unwrap();
+    let call = json!({"id":1,"method":"tools/call","params":{"name":"memory_remember","arguments":{"sourceRunId":"a","type":"instruction","content":"以后默认用中文回答","quote":"以后默认用中文回答","global":true}}});
+    assert!(api::test_rpc(&call, &f.0, &scope("/a"), "session")
+        .to_string()
+        .contains("active"));
+    s.update(&id, Some("disabled"), None).unwrap();
+    assert!(api::test_rpc(&call, &f.0, &scope("/a"), "session")
+        .to_string()
+        .contains("disabled"));
+}
+#[test]
+fn disabled_deleted_and_superseded_facts_do_not_return_through_old_scenes() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "以后默认用中文回答");
+    finish(&f, "a", "已经采用中文回复，之后保持这一偏好。");
+    let mut s = f.store();
+    let id = s.search(&scope("/a"), "中文", 1, None).unwrap()[0]
+        .id
+        .clone();
+    s.update(&id, Some("disabled"), None).unwrap();
+    assert!(s.scenes(&scope("/a"), "中文").unwrap().is_empty());
+    assert!(s
+        .recall(&scope("/a"), "中文", "disabled")
+        .unwrap()
+        .is_empty());
+    s.update(&id, Some("active"), None).unwrap();
+    assert_eq!(s.scenes(&scope("/a"), "中文").unwrap().len(), 1);
+    s.remove_fact(&id).unwrap();
+    assert!(s
+        .recall(&scope("/a"), "中文", "deleted")
+        .unwrap()
+        .is_empty());
+    s.db.execute("DELETE FROM memory_summaries", []).unwrap();
+    s.consolidate_missing().unwrap();
+    assert!(s
+        .recall(&scope("/a"), "中文", "backfilled")
+        .unwrap()
+        .is_empty());
+}
+#[test]
+fn staged_summary_recovers_when_a_crash_happens_after_the_status_update() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "修复 Redis 缓存");
+    let mut s = f.store();
+    s.summarize(
+        "a",
+        &scope("/a"),
+        "session",
+        "Redis 缓存经验：刷新 TTL，过期测试通过，移动端待核验。",
+    )
+    .unwrap();
+    s.db.execute(
+        "UPDATE memory_turns SET status='succeeded',assistant_text='真实完成输出' WHERE id='a'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(s.consolidate_missing().unwrap(), 1);
+    assert_eq!(s.turn("a").unwrap().unwrap().summary_method, "agent");
+    assert!(s
+        .recall(&scope("/a"), "Redis", "next")
+        .unwrap()
+        .contains("TTL"));
+    assert_eq!(s.consolidate_missing().unwrap(), 0);
+}
+#[test]
+fn facts_and_scenes_share_the_budget_at_every_supported_size() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "以后默认用中文回答。排查 Redis 登录缓存");
+    finish(
+        &f,
+        "a",
+        "修复 Redis 登录 TTL，并验证移动端。\n结果与风险：过期逻辑已通过测试，线上环境仍待验证。",
+    );
+    let s = f.store();
+    for budget in [128, 200, 300, 600, 900, 2000] {
+        let mut settings = s.settings().unwrap();
+        settings.recall_budget = budget;
+        s.set_settings(settings).unwrap();
+        let recalled = s
+            .recall(&scope("/a"), "Redis 中文", &format!("budget{budget}"))
+            .unwrap();
+        assert!(
+            tokens(&recalled) <= budget,
+            "budget={budget}: {}",
+            tokens(&recalled)
+        );
+    }
+}
+#[tokio::test]
+async fn analyzer_failure_is_attached_to_the_selected_source() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "项目缓存使用 Redis");
+    finish(&f, "a", "Redis 已配置。");
+    begin(&f, "b", "/a", "检查 SQLite 索引");
+    finish(&f, "b", "索引已检查。");
+    let s = f.store();
+    s.db.execute(
+        "UPDATE memory_turns SET created_at=CASE id WHEN 'a' THEN 1 ELSE 2 END",
+        [],
+    )
+    .unwrap();
+    let mut settings = s.settings().unwrap();
+    settings.extraction_profile_id = "deleted-profile".into();
+    s.set_settings(settings).unwrap();
+    assert!(runtime::analyze(f.0.clone(), json!({"profiles":[]}))
+        .await
+        .is_err());
+    assert!(!s.turn("a").unwrap().unwrap().detail.is_empty());
+    assert!(s.turn("b").unwrap().unwrap().detail.is_empty());
+    assert!(!s.turn("b").unwrap().unwrap().analyzed);
+}
+#[test]
+fn scene_queries_keep_english_z_names_and_ignore_generic_project_words() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "检查项目 zustand 状态存储");
+    finish(&f, "a", "已验证 zustand 订阅更新。");
+    let s = f.store();
+    assert_eq!(s.scenes(&scope("/a"), "zustand").unwrap().len(), 1);
+    assert!(s
+        .scenes(&scope("/a"), "请你继续检查项目")
+        .unwrap()
+        .is_empty());
+}
+#[test]
 fn prune_preserves_pinned_and_long_term_memories() {
     let f = Fixture::new();
     begin(&f, "a", "/a", "以后默认用中文回答");
@@ -245,7 +539,8 @@ fn prune_preserves_pinned_and_long_term_memories() {
     s.update(&id, None, Some(true)).unwrap();
     s.db.execute("UPDATE memory_facts SET created_at=1,updated_at=1", [])
         .unwrap();
-    s.db.execute("UPDATE memory_turns SET created_at=1", []).unwrap();
+    s.db.execute("UPDATE memory_turns SET created_at=1", [])
+        .unwrap();
     assert_eq!(s.prune(false).unwrap()["facts"], 0);
     s.update(&id, None, Some(false)).unwrap();
     assert_eq!(s.prune(false).unwrap()["facts"], 1);

@@ -1,9 +1,11 @@
 import type {Message} from './types';
 export interface MessageArtifact {path:string;name:string;extension:string}
 const deliverable = /\.(md|mdx|markdown|pdf|pptx?|docx?|xlsx?|csv|ods|odt|odp|html?|svg|png|jpe?g|webp|gif|avif|fig|sketch|design|mp4|webm|mov|mp3|wav|m4a|zip)$/i;
+const cache = new WeakMap<Message, MessageArtifact[]>();
 /** Use actual changed files and explicitly linked deliverables, never arbitrary prose paths. */
 export function messageArtifacts(message:Message):MessageArtifact[] {
   if(message.role!=='assistant')return [];
+  const cached=cache.get(message);if(cached)return cached;
   const files=new Map<string,MessageArtifact>();
   const add=(raw:string)=>{
     let path=raw.trim();
@@ -20,5 +22,5 @@ export function messageArtifacts(message:Message):MessageArtifact[] {
     if(block.type!=='text')continue;
     for(const link of block.text.matchAll(/(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g))add(link[1]||link[2]);
   }
-  return [...files.values()];
+  const result=[...files.values()];cache.set(message,result);return result;
 }

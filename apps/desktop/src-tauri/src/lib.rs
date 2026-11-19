@@ -17,6 +17,7 @@ mod data_home;
 mod data_paths;
 mod deployment;
 mod device_controller;
+mod device_tools;
 mod diagnostics;
 mod embeddings;
 mod engine;
@@ -132,6 +133,13 @@ fn import_attachment(state: State<Hub>, name: String, data: String, session_id: 
         .decode(data)
         .map_err(|_| "附件内容无效")?;
     attachments::save(&data_paths::attachment_root(&state.file, session_id.as_deref())?, &name, &bytes)
+}
+#[tauri::command]
+fn inspect_attachment_path(path: String) -> Result<Value, String> {
+    let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if !metadata.is_dir() && !metadata.is_file() { return Err("请选择文件或文件夹".into()); }
+    Ok(serde_json::json!({"path":path,"directory":metadata.is_dir()}))
 }
 #[tauri::command]
 fn import_attachment_path(state: State<Hub>, path: String, session_id: Option<String>) -> Result<Attachment, String> {
@@ -835,6 +843,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     }
     // Recall is bounded and local; failures must not prevent an unrelated Agent task.
     {
+        let started = std::time::Instant::now();
         let _save = state.save_lock.lock().await;
         let file = state.file.clone();
         let host = state.host.clone();
@@ -846,6 +855,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             Ok::<_, String>(next)
         })
         .await;
+        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok(_))));
         if let Ok(Ok(next)) = result {
             request = next;
         }
@@ -954,10 +964,12 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         let memory_host = app.state::<Hub>().host.clone();
         let memory_run = id.clone();
         if let Some(root) = memory_root {
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let completed = tauri::async_runtime::spawn_blocking(move || {
                 memory::complete(&root, &memory_host, &memory_run)
             })
             .await;
+            app.state::<diagnostics::Diagnostics>().outcome("memory_complete", started, matches!(completed, Ok(Ok(_))));
             let _ = app.emit("memory-changed", ());
         }
         let checkpoint_store = app.state::<Hub>().host.clone();
@@ -1448,6 +1460,10 @@ fn import_resource(state: State<Hub>, kind: String, path: String) -> Result<Reso
         content,
         enabled: false,
     })
+}
+#[tauri::command]
+async fn search_workspace_files(cwd: String, query: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || file_access::search_files(&cwd, &query)).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn search_project_files(cwd: String, query: String) -> Result<Vec<Value>, String> {
@@ -2449,7 +2465,9 @@ pub fn run() {
             notifications::notification_qq_recipient,
             notifications::wechat::notification_wechat_login_start,
             notifications::wechat::notification_wechat_login_poll,
+            device_tools::device_tool_reply,
             host_preparation::host_prepare_single,
+            host_preparation::host_prepare_saved_single,
             control_mcp::control_mcp_status,
             control_mcp::control_mcp_toggle,
             control_mcp::control_mcp_verify,
@@ -2473,10 +2491,12 @@ pub fn run() {
             browser::browser_action,
             browser::browser_external,
             import_attachment,
+            inspect_attachment_path,
             import_attachment_path,
             import_resource,
             pick_skill_sources,
             search_project_files,
+            search_workspace_files,
             agent_commands,
             mcp_connect,
             mcp_inspect,

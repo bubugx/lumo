@@ -195,7 +195,6 @@ function snapshot(history?: { sessionId: string; before: string }) {
         b.created - a.created,
     )
     .filter(session => !history || session.id === history.sessionId)
-    .slice(0, 100)
     .map((session) => ({
       id: session.id,
       deviceTask: session.deviceTask ? { id: session.deviceTask.id, error: session.deviceTask.error } : undefined,
@@ -333,7 +332,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
             size: file.size,
             mime: file.mime,
           })),
-          blocks: m.blocks.map((b) => ({
+          blocks: (session.id === selectedSession || history ? m.blocks : m.blocks.filter(b => b.type === "text")).map((b) => ({
             ...b,
             title: b.title?.slice(0, 200),
             summary: {
@@ -458,15 +457,17 @@ async function dispatchRemote(request: RemoteMessage) {
   if (request.method === "dispatch_device_task") {
     const { taskId, text, workspaceId, agentId } = args;
     if (typeof taskId !== "string" || !/^[a-zA-Z0-9_-]{10,80}$/.test(taskId) || typeof text !== "string" || !text.trim() || text.length > 20000 || typeof workspaceId !== "string" || typeof agentId !== "string" || !hub.workspaces.some(w=>w.id===workspaceId) || !hub.detections.some(a=>a.id===agentId&&a.installed)) throw new Error("协作任务、项目或执行器无效");
+    const origin = args.origin as import("@lumo/protocol/coordination").DeviceTaskOrigin | undefined;
+    if (origin && (![origin.sessionId, origin.userMessageId, origin.sessionName, origin.deviceName].every(v => typeof v === "string" && v.length > 0 && v.length <= 200))) throw new Error("来源会话信息无效");
     const existing = hub.sessions.find(session => session.deviceTask?.id === taskId);
     if (existing) {
       const task=existing.deviceTask!;
-      if(task.text!==text||task.agentId!==agentId||task.workspaceId!==workspaceId) throw new Error("协作任务标识已用于其他任务，未重复派发");
+      if(task.text!==text||task.agentId!==agentId||task.workspaceId!==workspaceId||JSON.stringify(task.origin)!==JSON.stringify(origin)) throw new Error("协作任务标识已用于其他任务，未重复派发");
       return {id: existing.id};
     }
     const session = hub.newSession("single", workspaceId, { activate: false });
     if(!session)throw new Error("无法创建协作会话");
-    patchSession(session.id, current=>({...current, name: text.slice(0,60), renamed: true, workspaceId, agentId, permissionMode:"ask", deviceTask:{id:taskId,text,workspaceId,agentId}}));
+    patchSession(session.id, current=>({...current, name: text.slice(0,60), renamed: true, workspaceId, agentId, permissionMode:"ask", deviceTask:{id:taskId,text,workspaceId,agentId,origin}}));
     // Persist the identity before dispatch. A reconnect can query it but must
     // never turn a lost acknowledgement into another agent execution.
     try { await useHub.getState().save(); }

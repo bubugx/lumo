@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  Monitor,
   BookOpen,
   FileCode2,
   FileImage,
@@ -70,6 +71,7 @@ export const RichEditor = forwardRef<
   {
     value: string;
     label?: string;
+    autoFocus?: boolean;
     submitOnEnter?: boolean;
     onChange: (value: string, mentionIds: string[]) => void;
     onSubmit: () => void;
@@ -86,6 +88,7 @@ export const RichEditor = forwardRef<
     {
       value,
       label = "任务输入",
+      autoFocus = false,
       submitOnEnter = true,
       onChange,
       onSubmit,
@@ -235,6 +238,8 @@ export const RichEditor = forwardRef<
     }, [selected]);
     const editorRef=useRef<ReturnType<typeof useEditor>>(null);
     const editor = useEditor({
+      shouldRerenderOnTransaction: false,
+      autofocus: autoFocus ? "end" : false,
       enableInputRules: false,
       extensions: [
         StarterKit.configure({
@@ -486,9 +491,9 @@ export const RichEditor = forwardRef<
                         ? "项目文件与目录"
                         : item.id.startsWith("command:")
                           ? "Agent 命令"
-                          : item.kind === "requirement" ? "需求文档" : item.kind === "knowledge" ? "知识库" : item.kind === "skill" ? "技能" : item.kind === "rule" ? "规则" : "成员";
+                          : item.kind === "device" ? "协作电脑" : item.kind === "requirement" ? "需求文档" : item.kind === "knowledge" ? "知识库" : item.kind === "skill" ? "技能" : item.kind === "rule" ? "规则" : "成员";
                   const currentGroup = group(r);
-                  const Icon = r.kind === "requirement" ? FileText : r.kind === "knowledge" ? BookOpen : r.kind === "skill" ? Sparkles : r.kind === "rule" ? ScrollText :
+                  const Icon = r.kind === "device" ? Monitor : r.kind === "requirement" ? FileText : r.kind === "knowledge" ? BookOpen : r.kind === "skill" ? Sparkles : r.kind === "rule" ? ScrollText :
                     r.id === "action:file"
                       ? Paperclip
                       : r.id === "action:skill"

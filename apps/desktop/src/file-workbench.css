@@ -57,3 +57,7 @@
 .spreadsheet-preview tr > th:first-child { position:sticky; left:0; z-index:1; min-width:42px; text-align:center; }
 .spreadsheet-preview thead th { position:sticky; top:0; z-index:2; text-align:center; }
 .spreadsheet-preview thead th:first-child { z-index:3; }
+
+.workspace-file-sidebar {flex-shrink:0;max-width:65%;min-width:0;}
+.workspace-file-sidebar.is-collapsed {padding:6px 2px;gap:0;}
+.workspace-files-toggle {align-self:flex-end;padding:4px;min-height:24px;}

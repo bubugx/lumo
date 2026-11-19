@@ -458,11 +458,11 @@ export function DevicesSettings() {
     </section>
   );
 }
-function RemoteDeviceSession({
+export function RemoteDeviceSession({
   task,
   onClose,
 }: {
-  task: DeviceTask;
+  task: Pick<DeviceTask, "deviceId" | "deviceName" | "sessionId">;
   onClose: () => void;
 }) {
   useSyncExternalStore(devices.subscribe, getDevices);
