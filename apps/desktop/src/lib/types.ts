@@ -218,6 +218,7 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  guidanceObjective?: string;
   deviceExecution?: { deviceId: string; deviceName: string; taskId: string; sessionId?: string; runId: string; userMessageId: string };
   retryOf?: string;
   hostQueued?: boolean;
@@ -247,6 +248,7 @@ export interface Message {
   agentFirstOutputAt?: number;
   agentLastOutputAt?: number;
   agentHealth?: { state: string; detail: string; at: number; idleMs: number };
+  agentConfiguration?: { model?: string; provider?: string; reasoningEffort?: string };
   /** Public text or tool progress; hidden scheduling output is tracked separately. */
   agentVisibleProgressAt?: number;
   segmentClosed?: boolean;
@@ -292,6 +294,7 @@ export interface Session {
   pinnedAt?: number;
   archivedAt?: number;
   renamed?: boolean;
+  titleStatus?: "pending" | "generated";
   forkedFrom?: string;
   workspaceId: string;
   directory?: string;

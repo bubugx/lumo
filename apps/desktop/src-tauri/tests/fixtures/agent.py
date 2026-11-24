@@ -24,8 +24,10 @@ def notify(method,params):send({'jsonrpc':'2.0','method':method,'params':params}
 def reply(v,result):send({'jsonrpc':'2.0','id':v['id'],'result':result})
 def output():
     text='allowed' if mode!='deny' else 'denied'
+    if mode=='title':text='<lumo-title>客户端架构评审</lumo-title>\n\n正常任务回复'
     if protocol=='codex':
-        notify('item/agentMessage/delta',{'itemId':'answer','delta':text})
+        for part in ([text[:5],text[5:17],text[17:]] if mode=='title' else [text]):
+            notify('item/agentMessage/delta',{'itemId':'answer','delta':part})
         notify('item/completed',{'item':{'id':'answer','type':'agentMessage','text':text}})
         if mode=='goal': notify('thread/goal/updated',{'goal':{'status':'complete','tokensUsed':123},'threadId':'codex1'})
         if mode=='usage':notify('thread/tokenUsage/updated',{'threadId':'codex1','tokenUsage':{'total':{'inputTokens':100,'outputTokens':20,'totalTokens':120,'cachedInputTokens':80}}})

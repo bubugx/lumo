@@ -17,6 +17,7 @@ export function collaborationSnapshot(session: Session | undefined, roles: Role[
       planning: run.governance ? {kind:run.governance.kind, complexity:run.governance.complexity, brief:run.governance.brief, reason:run.governance.reason, reviewerId:run.governance.reviewerId} : undefined,
       tasks: run.tasks.map(t => ({id:t.id, roleId:t.roleId, title:t.title, instruction:t.instruction, contextSources:t.contextSources, phase:t.phase, stage:t.stage, status:t.status, dependsOn:t.dependsOn, dependencyCount:t.dependencyCount, handoffFrom:t.handoffFrom, handoffCount:t.handoffCount, waitingReason:t.waitingReason, messageId:t.messageId})),
       timeline: run.timeline || [],
+      requirements:run.requirements || [],
       artifacts: run.governance?.artifacts || [],
       review: run.review ? { verdict: run.review.verdict, evidence: run.review.evidence, checks: run.review.checks } : undefined,
     } : null,
@@ -24,6 +25,7 @@ export function collaborationSnapshot(session: Session | undefined, roles: Role[
     messages: session.messages.filter(m => !run || m.teamRunId === run.id || m.id === run.userMessageId).map(m => ({
       id:m.id, roleId:m.roleId, role:m.role, name:m.name, taskId:m.teamTaskId, time:m.time,
       finishedAt:m.finishedAt, status:m.status, mentionIds:m.mentionIds || [], text:m.blocks.filter(b => b.type === "text").map(b => visibleTeamText(b.text)).join("\n"),
+      health:m.agentHealth, configuration:m.agentConfiguration,
       // Tool arguments, full command lines and thinking blocks stay in the conversation.
       tools:m.blocks.filter(b => b.type === "tool").map(t => ({id:t.id, name:t.title || "工具", status:t.status})),
     })),

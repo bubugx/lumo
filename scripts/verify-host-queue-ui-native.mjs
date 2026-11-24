@@ -23,7 +23,7 @@ const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',bo
 const until=async(fn,label)=>{for(let i=0;i<400;i++){const result=await fn();if(result)return result;await wait(40);}throw Error('等待超时：'+label+' / '+useHub.getState().notice)};
 const state=()=>useHub.getState(),chat=()=>state().sessions.find(s=>s.id==='ui-chat');
 const queued=id=>chat().queuedMessages?.find(m=>m.id===id);
-const text=m=>m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('');
+const text=m=>m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('').replaceAll('\\\\_', '_');
 const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='completed'&&text(m).includes('NATIVE_QUEUE_RESULT_'+task));
 (async()=>{try{
  // Keep the real store init/save/replay and App/TaskTray; isolate discovery and
@@ -57,12 +57,15 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  await until(()=>chat().messages.some(m=>m.role==='assistant'&&m.status==='thinking'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_HOLD')),'持续任务');
  await state().send('TASK_E');
  const pending=chat().queuedMessages[0];
- document.querySelector('.queue-task-text').click();await until(()=>document.querySelector('textarea[aria-label="编辑待执行任务"]'),'实际编辑待执行任务');
- const input=document.querySelector('textarea[aria-label="编辑待执行任务"]');
- Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'TASK_G');input.dispatchEvent(new Event('input',{bubbles:true}));
- input.closest('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
- await until(()=>queued(pending.id)?.blocks.some(b=>b.text==='TASK_G')&&!document.querySelector('textarea[aria-label="编辑待执行任务"]'),'保存编辑并释放租约');
- await wait(100);await state().sendQueued('ui-chat',pending.id,true);
+ document.querySelector('.queue-task-text').click();
+ await until(()=>!queued(pending.id)&&document.querySelector('[aria-label="任务输入"]')?.textContent.includes('TASK_E'),'移回主输入框编辑');
+ const input=document.querySelector('[aria-label="任务输入"]');input.focus();
+ const range=document.createRange();range.selectNodeContents(input);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+ document.execCommand('insertText',false,'TASK_G');
+ await until(()=>input.textContent==='TASK_G'&&!document.querySelector('.composer .send-button').disabled,'编辑草稿');
+ await wait(80);input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+ const edited=await until(()=>chat().queuedMessages?.find(m=>text(m)==='TASK_G'),'重新加入队列');
+ await state().sendQueued('ui-chat',edited.id,true);
  await until(()=>completed('TASK_G'),'编辑后的引导任务完成');
  const actualUsers=chat().messages.filter(m=>m.role==='user').map(text);
  check(actualUsers.join(',')==='TASK_A,TASK_B,TASK_HOLD,TASK_G','会话消息顺序错误或编辑内容未应用：'+actualUsers.join(','));
@@ -106,7 +109,10 @@ try{
  native=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
  let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native queue UI timeout')),90000))]).finally(()=>clearTimeout(timer));
  const turns=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(e=>e.kind==='turn');
- const evidence={...report,turns:turns.map(t=>({task:t.task,pid:t.pid})),checkedAt:new Date().toISOString()};
+ await writeFile(resolve(output,'last-report.json'),JSON.stringify({...report,turns:turns.map(t=>({task:t.task,prompt:t.prompt}))},null,2));
+ assert.equal(report.passed,true,JSON.stringify(report));
+ const guided=turns.find(t=>t.task==='TASK_G');assert(guided?.prompt.includes('原任务：')&&guided.prompt.includes('TASK_HOLD')&&guided.prompt.includes('不得将原任务缩减为只处理最新消息'),'native immediate resume lost original work');
+ const evidence={...report,guidanceObjectivePreserved:true,turns:turns.map(t=>({task:t.task,pid:t.pid})),checkedAt:new Date().toISOString()};
  await writeFile('work/agent-install-research/host-queue-ui-native-result.json',JSON.stringify(evidence,null,2));assert.equal(report.passed,true,JSON.stringify(report));
  assert.deepEqual(turns.map(t=>t.task),['TASK_A','TASK_B','TASK_HOLD','TASK_G','TASK_HOLD','TASK_RETRY','TASK_E','TASK_RETRY','TASK_C','TASK_G']);const retry=turns.filter(t=>t.task==='TASK_RETRY').at(-1);assert(!retry.prompt.includes('TASK_E'),'historical retry leaked later context');console.log('PASS',evidence);
 }finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}

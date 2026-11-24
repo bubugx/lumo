@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.team-console",
+  "name": "团队执行台",
+  "version": "0.1.0",
+  "minimumClientVersion": "0.1.44",
+  "description": "查看总调度、员工派工、任务流水线、模型连接、验收证据与最终交付。",
+  "permissions": [
+    "session.read"
+  ],
+  "entry": "index.js",
+  "panel": "panel.html",
+  "icon": "icon.svg",
+  "contributes": {
+    "tool": {
+      "id": "team-console",
+      "label": "团队执行台",
+      "description": "实际任务、依赖、模型健康与验收交付"
+    }
+  }
+}

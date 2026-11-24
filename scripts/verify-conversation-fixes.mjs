@@ -1,4 +1,7 @@
 import {verifyHeavyConversationPerformance} from "./lib/verify-heavy-conversation-performance.mjs";
+import {verifyNovember20Fixes} from "./lib/verify-november20-fixes.mjs";
+import {verifyLocalShapePerformance} from "./lib/verify-local-shape-performance.mjs";
+import {verifySessionTitles} from "./lib/verify-session-titles.mjs";
 import {verifyNovember19Fixes,verifySnapshotPerformance,verifyRoleDirectory,verifyBottomButton} from "./lib/verify-november19-fixes.mjs";
 import {verifyConversationSwitchStability} from "./lib/verify-conversation-switch-stability.mjs";
 import {verifyCollaborationBatch} from "./lib/verify-collaboration-batch.mjs";
@@ -10,6 +13,7 @@ import {profileConversationRender} from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { resolve, extname } from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -119,6 +123,8 @@ await build({
   }`;
       },
       transform(code, id) {
+        if (process.env.LUMO_STREAM_BASELINE && id === resolve("apps/desktop/src/components/MessageMarkdown.tsx"))
+          return readFileSync(process.env.LUMO_STREAM_BASELINE, "utf8");
         if (process.env.LUMO_INTERACTION_PERF) {
           if (process.env.LUMO_INTERACTION_PERF === 'before') {
             if (id.endsWith('/App.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{[\s\S]*?\}\)\)\);/, 'const s = useHub();');
@@ -136,7 +142,7 @@ await build({
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
+            `\nimport{useBrowserRequest}from'./lib/browser-navigation';import{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,browser:useBrowserRequest,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
           );
         return code;
       },
@@ -180,7 +186,16 @@ try {
       window.__qa.hub.getState().ready &&
       window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_BOTTOM_BUTTON_QA) {
+  if (process.env.LUMO_TITLE_QA) {
+    await verifySessionTitles(page,screenshot);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_LOCAL_SHAPE_PERF) {
+    await verifyLocalShapePerformance(page,screenshot,process.env.LUMO_LOCAL_SHAPE_PERF);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_NOV20_QA) {
+    await verifyNovember20Fixes(page,screenshot);
+    assert.deepEqual(errors,[]);
+  } else if (process.env.LUMO_BOTTOM_BUTTON_QA) {
     await verifyBottomButton(page);
     assert.deepEqual(errors,[]);
   } else if (process.env.LUMO_ROLE_DIRECTORY_QA) {
@@ -578,7 +593,7 @@ try {
   await editor().press("Enter");
   await page.waitForFunction(() =>
     window.__calls.some(
-      (c) => c.command === "steer_agent" && c.args.text === "目标即时引导",
+      (c) => c.command === "steer_agent" && c.args.text.includes("用户补充：\n目标即时引导"),
     ),
   );
   assert.equal(await page.getByLabel("待执行消息").count(), 0);

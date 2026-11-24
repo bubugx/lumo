@@ -4,7 +4,11 @@ const key = "lumo.workbench.navigation.v1";
 /** Keep navigation out of the large durable transcript IPC. A full save still
  * includes the current selection; this small override restores later clicks. */
 export function rememberNavigation(value: Navigation) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage may be unavailable. */ }
+  try {
+    // Callers pass the store structurally. Never serialize that object itself:
+    // it also contains every conversation and potentially hundreds of MB of logs.
+    localStorage.setItem(key, JSON.stringify({ activeSession: value.activeSession, activeWorkspace: value.activeWorkspace }));
+  } catch { /* Storage may be unavailable. */ }
 }
 export function restoreNavigation(state: Navigation & {
   sessions: { id: string; workspaceId: string }[];

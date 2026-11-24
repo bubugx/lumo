@@ -1,4 +1,6 @@
 import { availableRoles } from "./role-mode";
+import { applySessionTitle, sessionTitleInstructions } from "./session-title";
+import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
 import {designReferenceInstructions} from "./design-reference";
@@ -25,6 +27,7 @@ import {
 } from "./execution";
 import { emit } from "@tauri-apps/api/event";
 import { call, uid, desktop, errorText } from "./bridge";
+import { agentFailureText } from "./agent-health";
 import type {
   AgentEvent,
   Message,
@@ -776,7 +779,9 @@ export function createHubRuntime(get: () => Hub) {
     const selectedEffort = team ? role?.reasoningEffort : session.reasoningEffort;
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}`;
     const resumeId = retryId || team ? null : session.nativeIds[key] || null;
+    const titlePolicy = sessionTitleInstructions(session, role?.id);
     const instructions = [
+      ...(titlePolicy ? [titlePolicy] : []),
       sharedResourcePolicy.trim(),
       !hostExecution && session.execution?.status === "active"
         ? executionInstructions(session.execution)
@@ -889,6 +894,7 @@ export function createHubRuntime(get: () => Hub) {
       expanded === userText
     )
       prompt = userText;
+    if (last.guidanceObjective) prompt = taskGuidance(prompt.replace("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。", "以上是原任务与补充记录，继续处理尚未完成的工作。"), last.guidanceObjective);
     const request = {
       runId,
       sessionId,
@@ -928,10 +934,9 @@ export function createHubRuntime(get: () => Hub) {
       message,
       retryId,
       request,
-      resumePrompt:
-        !team && expanded !== userText
-          ? "用户要求执行项目命令：\n" + expanded
-          : userText,
+      resumePrompt: last.guidanceObjective
+        ? taskGuidance(!team && expanded !== userText ? "用户要求执行项目命令：\n" + expanded : userText, last.guidanceObjective)
+        : !team && expanded !== userText ? "用户要求执行项目命令：\n" + expanded : userText,
       contextRuns: terminalContextRuns(session.messages),
     };
   }
@@ -1124,6 +1129,11 @@ export function createHubRuntime(get: () => Hub) {
     let message =
       session && [...session.messages].reverse().find((m) => m.runId === runId);
     if (!session || !message) return;
+    if (kind === "session_title") {
+      const next = applySessionTitle(session, data.title);
+      if (next !== session) patchSession(session.id, current => applySessionTitle(current, data.title));
+      return;
+    }
     // Billing metadata remains valid even if cancellation/completion won the UI race.
     if (kind === "usage") {
       s.update({
@@ -1335,10 +1345,7 @@ export function createHubRuntime(get: () => Hub) {
             {
               id: uid(),
               type: "text",
-              text:
-                typeof data.error === "string"
-                  ? data.error
-                  : JSON.stringify(data.error),
+              text: agentFailureText(data.error),
             },
           ];
         if (
@@ -1388,6 +1395,9 @@ export function createHubRuntime(get: () => Hub) {
           ? { ...m, approval: undefined, status: "thinking" }
           : m,
       );
+    } else if (kind === "configuration") {
+      const configuration = Object.fromEntries(['model','provider','reasoningEffort'].flatMap(key=>typeof data[key]==='string'?[[key,data[key]]]:[]));
+      patchMessages(runId, m=>({...m,agentConfiguration:{...m.agentConfiguration,...configuration}}));
     } else if (kind === "health") {
       patchMessages(runId, (m) => ({ ...m, agentHealth: { state: String(data.state || "active"), detail: String(data.detail || ""), at: event.at ?? Date.now(), idleMs: Number(data.idleMs || 0) } }));
     } else if (kind === "status") {

@@ -29,6 +29,7 @@ export function sessionActions(
           ? workspaceId
           : "",
         name: mode === "team" ? "新的角色任务" : "新的任务",
+        titleStatus: "pending",
         agentId,
         ...remembered,
         profileId: s.profiles.some(p=>p.id===remembered.profileId) ? remembered.profileId : "",

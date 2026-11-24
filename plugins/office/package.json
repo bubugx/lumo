@@ -28,7 +28,8 @@
     "lucide-react": "^0.468.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "three": "^0.180.0"
+    "three": "^0.180.0",
+    "@lumo/team-view": "workspace:*"
   },
   "lumo": {
     "publisherId": "sfBTRy3PY3BEaVay6vAk7w",

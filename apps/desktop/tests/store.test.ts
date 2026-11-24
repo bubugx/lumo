@@ -91,6 +91,17 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
+  it('shows effective model and provider failure as readable text without replaying the turn',()=>{
+    useHub.setState({sessions:[{...session(),messages:[{id:'pending',role:'assistant',name:'统筹',runId:'r',blocks:[],status:'thinking',time:1}]}]});
+    handleEvent({sessionId:'task',runId:'r',kind:'configuration',data:{model:'native-model',reasoningEffort:'medium',provider:'local',secret:'NEVER EXPOSE'}});
+    handleEvent({sessionId:'task',runId:'r',kind:'health',at:1000,data:{state:'retrying',detail:'模型服务连接中断（HTTP 502）',idleMs:5000}});
+    const m=useHub.getState().sessions[0].messages[0];
+    expect(m.agentConfiguration).toEqual({model:'native-model',reasoningEffort:'medium',provider:'local'});
+    expect(m.agentHealth?.state).toBe('retrying');
+    handleEvent({sessionId:'task',runId:'r',kind:'done',data:{status:'error',error:{code:'model_connection_stalled',message:'模型服务连接失败（HTTP 502），请检查后继续。'}}});
+    expect(useHub.getState().sessions[0].messages[0].blocks.at(-1)?.text).toBe('模型服务连接失败（HTTP 502），请检查后继续。');
+    expect(mock.call.mock.calls.filter(([name])=>name==='run_agent')).toHaveLength(0);
+  });
   it("does not serialize the transcript for navigation but still persists content changes", async () => {
     vi.useFakeTimers();
     try {
@@ -1026,6 +1037,7 @@ it('queues messages during execution and dispatches them once in FIFO order', as
   await useHub.getState().send('second');
   await useHub.getState().send('third');
   expect(useHub.getState().sessions[0].queuedMessages?.map(m => m.blocks[0].text)).toEqual(['second','third']);
+  expect(useHub.getState().sessions[0].queuedMessages?.every(m => m.guidanceObjective === 'first')).toBe(true);
   expect(mock.call.mock.calls.filter(c => c[0] === 'run_agent')).toHaveLength(1);
   complete(first!, 'first reply');
   await running;
@@ -1033,6 +1045,22 @@ it('queues messages during execution and dispatches them once in FIFO order', as
   await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe('completed'));
   expect(useHub.getState().sessions[0].queuedMessages).toEqual([]);
   expect(useHub.getState().sessions[0].messages.map(m => m.role)).toEqual(['user','assistant','user','assistant','user','assistant']);
+  const followups = mock.call.mock.calls.filter(c => c[0] === 'run_agent').slice(1);
+  expect(followups.every(c => String(c[1].request.prompt).includes('原任务：\nfirst'))).toBe(true);
+});
+
+it('keeps new names neutral until the Agent summarizes the task and preserves manual names', async () => {
+ let request:Record<string,unknown>|undefined;
+ mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent')request=args.request;});
+ const job=useHub.getState().send('请帮我分析整个客户端架构并提出重构建议');
+ await vi.waitFor(()=>expect(request).toBeDefined());
+ expect(useHub.getState().sessions[0].name).not.toContain('/goal');
+ handleEvent({sessionId:'task',runId:String(request!.runId),kind:'session_title',data:{title:'客户端架构评审与重构'}});
+ expect(useHub.getState().sessions[0].name).toBe('客户端架构评审与重构');
+ useHub.getState().renameSession('task','我的架构评审');
+ handleEvent({sessionId:'task',runId:String(request!.runId),kind:'session_title',data:{title:'不应覆盖手动名称'}});
+ expect(useHub.getState().sessions[0].name).toBe('我的架构评审');
+ complete(request!,'完成');await job;
 });
 
 it('keeps guided output after the latest user message and preserves earlier segments', async () => {
@@ -1043,13 +1071,15 @@ it('keeps guided output after the latest user message and preserves earlier segm
   const event = (kind: string, data: Record<string,unknown>) => handleEvent({sessionId:'task',runId:String(request!.runId),kind,data});
   event('text', {id:'same',text:'earlier',delta:true});
   await useHub.getState().send('guide', [], {immediate:true});
-  expect(mock.call).toHaveBeenCalledWith('steer_agent', expect.objectContaining({text:'guide'}));
+  expect(mock.call).toHaveBeenCalledWith('steer_agent', expect.objectContaining({text:expect.stringContaining('用户补充：\nguide')}));
   event('text', {id:'same',text:'later',delta:true});
   event('tool', {id:'shell',name:'Bash',input:{command:'pwd'},output:'here',status:'idle'});
   complete(request!, 'end');
   await job;
   const messages = useHub.getState().sessions[0].messages;
   expect(messages.map(m => m.role)).toEqual(['user','assistant','user','assistant']);
+  expect(messages[2].guidanceObjective).toBe('first');
+  expect(messages[2].blocks[0].text).toBe('guide');
   expect(messages[1].blocks[0].text).toBe('earlier');
   expect(messages[3].blocks[0].text).toBe('later');
   expect(messages.filter(m => m.role === 'assistant').every(m => m.status === 'completed')).toBe(true);
@@ -1070,6 +1100,8 @@ it('falls back to interrupt and resume when native steering is unavailable', asy
   await vi.waitFor(() => expect(launches).toBe(2));
   await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe('completed'));
   expect(useHub.getState().sessions[0].messages.filter(m=>m.role==='user').map(m=>m.blocks[0].text)).toEqual(['first','guide']);
+  expect(String(request!.prompt)).toContain('原任务：\nfirst');
+  expect(String(request!.prompt)).toContain('不得将原任务缩减为只处理最新消息');
 });
 
 it('preserves output before more than 250 tool calls', async () => {

@@ -2,5 +2,5 @@
 export function messageText(text: string) {
   return text
     .replace(/(?:^|\n|\s+>\s*)\s*>?\s*Auto routed to [^\r\n]+/gi, "")
-    .trim();
+    .trimStart();
 }

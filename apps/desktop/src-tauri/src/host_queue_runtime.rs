@@ -17,6 +17,11 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::{Mutex, Notify};
 
+/// Explicit immediate sends supplement the current task, including on resume.
+pub(crate) fn guidance_prompt(text: &str, objective: &str) -> String {
+    format!("[执行中补充引导]\n继续完成正在执行的原任务及尚未完成的验收项。以下补充是当前工作的引导和追加要求；除非用户明确取消、替换目标或要求只做某项，不得将原任务缩减为只处理最新消息。有冲突时按用户明确的新要求调整，保留已完成的修改，已完成且验证通过的事项不要重复执行；根据实际进展完成剩余内容并报告整体进展。\n\n原任务：\n{objective}\n\n用户补充：\n{text}")
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedTurn {
@@ -888,6 +893,19 @@ fn control_prepared(
             value.spec.assistant["id"] = json!(uuid::Uuid::new_v4().to_string());
             value.spec.assistant["runId"] = json!(value.spec.request.run_id);
         }
+        if action == "send" && !value.spec.resume_prompt.starts_with("[执行中补充引导]") {
+            // This also covers a queued message promoted to immediate later.
+            let prior: Option<String> = tx.query_row(
+                "SELECT j.document FROM host_queue_jobs j JOIN host_queue q ON q.message_id=j.message_id WHERE q.session_id=?1 AND j.state='running' ORDER BY j.dispatch_sequence DESC LIMIT 1",
+                [session], |r| r.get(0),
+            ).optional().map_err(database)?;
+            if let Some(prior) = prior {
+                let prior: PreparedTurn = serde_json::from_str(&prior).map_err(database)?;
+                let objective = if prior.resume_prompt.is_empty() { &prior.request.prompt } else { &prior.resume_prompt };
+                value.spec.request.prompt = guidance_prompt(&value.spec.request.prompt, objective);
+                value.spec.resume_prompt = guidance_prompt(&value.spec.resume_prompt, objective);
+            }
+        }
         value.spec.predecessor = None;
         crate::checkpoints::turns::rebind(
             &mut value.spec.request,
@@ -1120,6 +1138,31 @@ mod tests {
             thread: Some("new-thread".into()),
             goal: None,
         }
+    }
+    #[test]
+    fn immediate_guidance_retains_original_work_across_native_resume() {
+        let f = Fixture::new();
+        let mut original = spec("one");
+        original.resume_prompt = "修复页面切换并验证导航、安全区".into();
+        add(&f.store, "one", original);
+        claimed(&f.store);
+        let next = add(&f.store, "two", spec("two"));
+        control(&f.store, "guide", "s", "send", Some("two"), Some(next.revision)).unwrap();
+        let updated = {
+            let mut db = f.store.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            job(&tx, "two").unwrap()
+        };
+        for prompt in [&updated.spec.request.prompt, &updated.spec.resume_prompt] {
+            assert!(prompt.contains("修复页面切换并验证导航、安全区"));
+            assert!(prompt.contains("不得将原任务缩减为只处理最新消息"));
+            assert!(prompt.contains("two"));
+        }
+        assert_eq!(updated.entry.message["blocks"][0]["text"], "two");
+        finish(&f.store, "one", outcome("interrupted", "页面切换已修复，导航待验证")).unwrap();
+        let resumed = claimed(&f.store);
+        assert!(resumed.spec.request.prompt.contains("原任务：\n修复页面切换"));
+        assert_eq!(resumed.spec.request.resume_id.as_deref(), Some("new-thread"));
     }
     #[test]
     fn claim_commits_turn_and_intent_together_and_hides_request_credentials() {

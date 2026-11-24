@@ -16,7 +16,7 @@ for await(const line of createInterface({input:process.stdin})){
  case 'thread/start':case 'thread/resume':log({kind:value.method,threadId:value.params.threadId});reply({thread:{id:'native-queue-thread'}});break;
  case 'turn/start':{
   const prompt=value.params.input.map(item=>item.text||'').join('\n');
-  const task=[...prompt.matchAll(/TASK_[A-Z_]+/g)].at(-1)?.[0]||'unknown';
+  const task=[...prompt.replaceAll('\\_', '_').matchAll(/TASK_[A-Z_]+/g)].at(-1)?.[0]||'unknown';
   const firstCrash=task==='TASK_CRASH'&&!readFileSync(process.env.LUMO_QA_QUEUE_LOG,'utf8').includes('\"task\":\"TASK_CRASH\"');
   const retryFailure=task==='TASK_RETRY'&&!readFileSync(process.env.LUMO_QA_QUEUE_LOG,'utf8').includes('\"task\":\"TASK_RETRY\"');
   turn++;active='turn-'+turn;log({kind:'turn',task,prompt});reply({turn:{id:active}});notify('turn/started',{turn:{id:active}});

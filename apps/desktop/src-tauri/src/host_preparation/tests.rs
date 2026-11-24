@@ -63,6 +63,27 @@ fn fixture_path(relative: &str) -> String {
     )
 }
 #[test]
+fn guidance_preserves_the_original_objective_in_both_prepared_prompts() {
+    let mut request = input();
+    let user = request.session["messages"].as_array_mut().unwrap().iter_mut().rev().find(|m|m["role"]=="user").unwrap();
+    user["guidanceObjective"] = json!("完成导航、安全区和页面切换全部修复");
+    let plan = prepare(request).unwrap();
+    for prompt in [&plan.request.prompt, &plan.resume_prompt] {
+        assert!(prompt.contains("原任务：\n完成导航、安全区和页面切换全部修复"));
+        assert!(prompt.contains("不得将原任务缩减为只处理最新消息"));
+        assert!(!prompt.contains("只处理最后一条用户请求"));
+    }
+}
+#[test]
+fn automatic_titles_are_requested_only_for_pending_unprotected_sessions() {
+    for (renamed, scheduled, expected) in [(false,false,true),(true,false,false),(false,true,false)] {
+        let mut request=input();request.session["titleStatus"]=json!("pending");
+        request.session["renamed"]=json!(renamed);
+        if scheduled {request.session["scheduleId"]=json!("scheduled");}
+        assert_eq!(prepare(request).unwrap().request.instructions.contains("[Lumo 会话自动标题]"),expected);
+    }
+}
+#[test]
 fn large_tool_history_does_not_reject_a_normal_user_turn() {
     let mut request = input();
     let messages = request.session["messages"].as_array_mut().unwrap();

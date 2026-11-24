@@ -56,6 +56,7 @@ impl Connection {
     }
 }
 pub struct Process {
+    title_stream: std::sync::Mutex<crate::session_title::Stream>,
     adapter: &'static dyn providers::ProviderAdapter,
     progress: std::sync::Mutex<health::Progress>,
     pub(crate) input_guard: std::sync::OnceLock<Arc<dyn context::InputGuard>>,
@@ -161,6 +162,11 @@ impl Process {
             .unwrap()
             .observe(kind, &data, std::time::Instant::now());
         let mut data = data;
+        if kind == "text" {
+            let title = self.title_stream.lock().unwrap().filter(&mut data);
+            if let Some(title) = title { self.emit("session_title", json!({"title":title})); }
+            if data["text"] == "" { return; }
+        }
         for secret in &self.secrets {
             redact(&mut data, secret);
         }
@@ -774,6 +780,7 @@ fn make_process(
         _cancel_guard: cancel_guard,
         done,
         permission_mode: Mutex::new(req.permission_mode),
+        title_stream: Default::default(),
         request: req,
         sink,
         secrets: connection.secrets.clone(),
@@ -811,15 +818,14 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
                 _=tick.tick()=>{
                     let approval = !p.approvals.lock().await.is_empty() || !p.host_approvals.lock().await.is_empty();
                     let at=std::time::Instant::now();
-                    let (snapshot,expired)={let progress=p.progress.lock().unwrap();(progress.snapshot(at,approval),progress.idle_expired(at,approval))};
+                    let (snapshot,failure)={let progress=p.progress.lock().unwrap();(progress.snapshot(at,approval),progress.timeout_error(at,approval))};
                     if snapshot["state"].as_str().unwrap_or("") != last_state || last_report.elapsed() >= Duration::from_secs(30) {
                         last_state=snapshot["state"].as_str().unwrap_or("").to_owned();last_report=at;
                         p.emit("health", snapshot);
                     }
-                    if expired {
-                        let detail="模型连续 15 分钟没有返回进展，当前轮次已停止；已保留文件和执行记录，请检查模型连接后继续，不会自动重跑写入。";
-                        p.emit("error",json!({"message":detail,"code":"model_idle_timeout"}));
-                        p.finish(json!({"status":"error","error":{"message":detail,"code":"model_idle_timeout"}}));
+                    if let Some(error) = failure {
+                        p.emit("error",error.clone());
+                        p.finish(json!({"status":"error","error":error}));
                         let _=p.cancel.send(true);
                     }
                 }

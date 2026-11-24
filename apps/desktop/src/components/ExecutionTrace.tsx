@@ -18,6 +18,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Message, ToolBlock } from "../lib/types";
+import {agentHealthLabel} from '../lib/agent-health';
 import {ToolImage,toolImagePath} from "./ToolImage";
 import {
   activityDetails,
@@ -57,13 +58,14 @@ export const ExecutionTrace = memo(function ExecutionTrace({
   const label = working
     ? message.status === "approval"
       ? "等待你的确认"
-      : "正在工作"
+      : agentHealthLabel(message) || "正在工作"
     : message.status === "cancelled"
       ? "已停止"
       : failed
         ? "执行记录"
         : "已完成";
-  if (!visible.length) return null;
+  const health = working ? message.agentHealth : undefined;
+  if (!visible.length && !health) return null;
   return (
     <div className={`execution-summary ${working ? "working" : ""}`}>
       <UiButton
@@ -86,7 +88,7 @@ export const ExecutionTrace = memo(function ExecutionTrace({
         </span>
         <ChevronRight size={12} className={open ? "rotated" : ""} />
       </UiButton>
-      {working && !open && currentLabel && (
+      {working && !open && currentLabel && !agentHealthLabel(message) && (
         <span className="execution-current">
           {currentLabel.kind === "log"
             ? message.agentReadyAt
@@ -119,7 +121,7 @@ export const ExecutionTrace = memo(function ExecutionTrace({
       )}
     </div>
   );
-},(before,after)=>before.active===after.active&&before.sessionId===after.sessionId&&before.message.status===after.message.status&&before.message.agentReadyAt===after.message.agentReadyAt&&before.message.time===after.message.time&&before.message.finishedAt===after.message.finishedAt&&before.blocks.length===after.blocks.length&&before.blocks.every((b,i)=>b===after.blocks[i]));
+},(before,after)=>before.active===after.active&&before.sessionId===after.sessionId&&before.message.status===after.message.status&&before.message.agentHealth===after.message.agentHealth&&before.message.agentConfiguration===after.message.agentConfiguration&&before.message.agentReadyAt===after.message.agentReadyAt&&before.message.time===after.message.time&&before.message.finishedAt===after.message.finishedAt&&before.blocks.length===after.blocks.length&&before.blocks.every((b,i)=>b===after.blocks[i]));
 
 function ExecutionItem({
   block,

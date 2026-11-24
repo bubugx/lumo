@@ -1,0 +1,16 @@
+{
+  "name": "@lumo/team-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./model.mjs": "./src/model.mjs",
+    "./pipeline.mjs": "./src/pipeline.mjs",
+    "./Pipeline.jsx": "./src/Pipeline.jsx"
+  },
+  "dependencies": {
+    "@lumo/ui": "workspace:*",
+    "lucide-react": "^0.468.0",
+    "react": "19.1.0"
+  }
+}

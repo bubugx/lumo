@@ -604,12 +604,13 @@ bound 返回 requirement（当前优先打开项）与 requirements（会话直�
 - `run.planning` 包含公开的 kind、complexity、brief、reason 和 reviewerId，供面板说明任务评估、全局工作简报和选人依据。
 - 任务仍含角色、标题、阶段、状态、dependsOn、handoffFrom、waitingReason 和 messageId；增加 stage 说明具体工作环节。dependencyCount / handoffCount 是完整关系数，数组有界投影省略关系时应明确提示。handoffFrom 包含宿主在派发时记录的实际结果输入来源，不额外构成调度依赖。run 仍含时间线、产物摘要与复核结果。
 - 时间线保存状态变更的时间与当时任务关系；可据 running 区间累计执行时间，重复 running 元数据不应重新计时。回放应截止于所选事件，不能把当前墙钟或未来完成时间带入过去。messages 的 time / finishedAt 可作为旧会话缺少事件时的还原依据；无法确认的时间应显示未知。
+- `run.requirements` 是宿主持有的逐项验收清单，`run.review.checks` 记录各项证据。`messages[].health={state,detail,at,idleMs}` 描述模型重连、工具等待和阶段交接等实际状态，`messages[].configuration={model?,provider?,reasoningEffort?}` 是 CLI 返回的有效配置元数据，不含地址、凭据或私有提示词。未返回时不猜测。
 
 messages 包含当前运行的公开文字输出、角色和 @ 身份、任务标识及时间，工具仅含名称/状态。凭据、角色提示词、思考块、工具参数和完整工具输出不在接口范围。宿主重新检查最新插件启用状态与权限，后台工具运行时无法调用。
 
 会话内容、成员或活动会话变化时发送 `collaboration.changed`，插件应合并并发刷新。`surface.changed` 的 visible=false 时应暂停渲染与回放。回放界面、时间还原、办公室场景和动画属于独立 `lumo.office` 插件，客户端不内置可视化依赖或入口。`session.read` 同时允许读取当前会话的执行正文，安装时应向用户说明。
 
-角色执行中的共享召回通过 `team_context` MCP 模块提供，不属于可视化面板 API。先 search/load，再用 tools_read 调用 `team_context_search({query?,taskId?,roleId?,offset?,limit?})` 或 `team_context_read({id,offset?,limit?})`。搜索每页最多 8 条，读取每页最多 6000 个 Unicode 字符，返回 revision、fingerprint 和 nextOffset。revisionScope=workflow 表明 revision 是工作流修订号，状态更新也会令其变化；记录内容是否变化以 fingerprint 为准。记录包含 objective、history、requirements、tasks、artifacts、outcome:N、guidance:N。宿主从当前活跃执行标识确定会话与团队，模型不能选择其他会话；任务结束后原执行凭据不能继续读取。
+角色执行中的共享召回通过 `team_context` MCP 模块提供，不属于可视化面板 API。先 search/load，再用 tools_read 调用 `team_context_search({query?,taskId?,roleId?,offset?,limit?})` 或 `team_context_read({id,offset?,limit?})`。搜索每页最多 8 条，读取每页最多 6000 个 Unicode 字符，返回 revision、fingerprint 和 nextOffset。revisionScope=workflow 表明 revision 是工作流修订号，状态更新也会令其变化；记录内容是否变化以 fingerprint 为准。记录包含 objective、roles、brief、history、requirements、tasks、artifacts、outcome:N、guidance:N。roles 提供可用员工的用户配置职责，仍不公开执行器配置或凭据。宿主从当前活跃执行标识确定会话与团队，模型不能选择其他会话；任务结束后原执行凭据不能继续读取。
 
 
 ## 共享文档编辑（客户端 0.1.30 起）

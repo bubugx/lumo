@@ -64,5 +64,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = fa
   const extending = !content && prefix?.remote === remote && text.startsWith(prefix.text);
   // The entire message is readable immediately. Parsing never delays navigation
   // or leaves a white hole while the worker formats tables, links and code.
-  return <div ref={container} className={`markdown ${content || extending ? "" : "markdown-pending"}`}>{content || (extending ? <>{prefix.content}<span className="markdown-pending">{text.slice(prefix.text.length)}</span></> : text)}</div>;
+  return <div ref={container} className="markdown">
+    <Fragment key="formatted">{content || (extending ? prefix.content : null)}</Fragment>
+    <span key="pending" className="markdown-pending">{content ? "" : extending ? text.slice(prefix.text.length) : text}</span>
+  </div>;
 });

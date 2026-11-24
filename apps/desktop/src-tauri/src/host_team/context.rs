@@ -179,7 +179,7 @@ fn guidance_text(m: &Value) -> String {
         .join("\n")
 }
 pub(super) fn record_count(value: &Workflow) -> usize {
-    5 + usize::from(value.governance.is_some()) + value.outcomes.len() + value.guidance.len()
+    6 + usize::from(value.governance.is_some()) + value.outcomes.len() + value.guidance.len()
 }
 struct Record<'a> {
     id: String,
@@ -192,6 +192,10 @@ struct Record<'a> {
 fn records(value: &Workflow) -> Vec<Record<'_>> {
     let context = value.spec.shared_context.as_ref();
     let mut records = vec![
+        Record {
+            id: "roles".into(), kind: "roles", title: "可用员工目录与完整职责".into(),task:None,role:None,
+            text:value.spec.members.iter().map(|m| format!("{} · {}\n{}",m.id,m.name,m.identity)).collect::<Vec<_>>().join("\n\n"),
+        },
         Record {
             id: "objective".into(),
             kind: "objective",

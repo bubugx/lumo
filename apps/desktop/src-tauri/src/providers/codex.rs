@@ -166,6 +166,7 @@ impl ProviderAdapter for Codex {
                 .as_str()
                 .ok_or("Codex 未返回 thread.id")?
                 .to_string();
+            p.emit("configuration", json!({"model":result["model"],"provider":result["modelProvider"],"reasoningEffort":r.reasoning_effort.as_ref().map(|s|json!(s)).unwrap_or_else(||result["reasoningEffort"].clone())}));
             p.bind_native_thread(&id).await?;
             let mut input = if r.action.is_none() {
                 crate::attachments::content("codex", &prompt, &r.attachments, None)?
@@ -361,6 +362,10 @@ impl ProviderAdapter for Codex {
                     if let Some(usage) = crate::agent_usage::codex_tokens(data) {
                         p.emit("usage", usage);
                     }
+                }
+                "thread/settings/updated" => {
+                    let settings = &data["threadSettings"];
+                    p.emit("configuration",json!({"model":settings["model"],"provider":settings["modelProviderId"],"reasoningEffort":settings["reasoningEffort"]}));
                 }
                 "account/rateLimits/updated" => {
                     p.emit("quota", crate::agent_usage::codex_limits(data))

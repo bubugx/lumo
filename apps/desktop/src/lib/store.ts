@@ -1,4 +1,6 @@
 import { availableRoles } from "./role-mode";
+import { wantsSessionTitle } from "./session-title";
+import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
 import { rememberNavigation, restoreNavigation } from "./navigation-preference";
@@ -223,10 +225,13 @@ export const useHub = create<Hub>((set, get) => ({
           nativeIds: {},
         })),
       };
+    const previousState = get();
+    const persist = Object.keys(data).some(key => key !== "activeSession" && key !== "activeWorkspace" &&
+      Object.prototype.hasOwnProperty.call(initial, key) && data[key as keyof Snapshot] !== previousState[key as keyof Snapshot]);
     set(data);
     if ("activeSession" in data || "activeWorkspace" in data) rememberNavigation(get());
     // Workbench navigation is transient; it must not serialize a large history.
-    if (!Object.keys(data).some(key => key !== "activeSession" && key !== "activeWorkspace" && Object.prototype.hasOwnProperty.call(initial, key))) return;
+    if (!persist) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(
       () =>
@@ -707,6 +712,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const id = session.id;
+    const priorUser = [...session.messages].reverse().find(m => m.role === "user");
     const user: Message = {
       id: retry?.id || options.queuedMessageId || uid(),
       role: "user",
@@ -717,7 +723,11 @@ export const useHub = create<Hub>((set, get) => ({
       mentionIds,
       contextIds: options.contextIds || session.contextIds || [],
       commands: options.commands,
+      guidanceObjective: retry?.guidanceObjective || session.queuedMessages?.find(m => m.id === options.queuedMessageId)?.guidanceObjective ||
+        (busy && !retry && !executionCommand ? priorUser?.guidanceObjective ||
+          priorUser?.blocks.filter(b => b.type === "text").map(b => b.text).join("\n") : undefined),
     };
+    if (wantsSessionTitle(session)) patchSession(id, current => ({ ...current, titleStatus: "pending" }));
     const addressedDevices = mentionIds.filter(id => id.startsWith("device:")).map(id => id.slice(7));
     if (addressedDevices.length) {
       if (busy || steering || sessionBusy(session)) throw new Error("请等待当前任务结束后再派发电脑任务");
@@ -725,7 +735,7 @@ export const useHub = create<Hub>((set, get) => ({
       if (retry) throw new Error("请发送一条新消息派发远程任务，以免重复执行原任务");
       sendJobs.add(id);
       try {
-        patchSession(id, t => ({ ...t, name: t.messages.length ? t.name : text.slice(0, 26), messages: [...t.messages, user], nativeIds: {} }));
+        patchSession(id, t => ({ ...t, messages: [...t.messages, user], nativeIds: {} }));
         await get().save();
         const { dispatchConversationDevices } = await import("./device-conversation");
         await dispatchConversationDevices(id, user.id, addressedDevices, text);
@@ -895,7 +905,7 @@ export const useHub = create<Hub>((set, get) => ({
           ],
         }));
         try {
-          await call("steer_agent", { runId: active.runId, text, attachments });
+          await call("steer_agent", { runId: active.runId, text: taskGuidance(text, user.guidanceObjective || "继续当前会话尚未完成的工作"), attachments });
           patchSession(id, (t) => ({
             ...t,
             queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
@@ -951,7 +961,7 @@ export const useHub = create<Hub>((set, get) => ({
         for (const result of stops)
           if (result.status === "rejected")
             get().notify(errorText(result.reason));
-        get().notify("已收到引导，正在中断当前执行并接续最新要求");
+        get().notify("已收到补充引导，正在接续原任务和追加要求");
       }
       await get().save();
       return;
@@ -962,16 +972,6 @@ export const useHub = create<Hub>((set, get) => ({
     if (!steering) sendJobs.add(id);
     patchSession(id, (t) => ({
       ...t,
-      name:
-        t.messages.length || t.scheduleId || t.renamed
-          ? t.name
-          : text
-              .trim()
-              .replace(/\\([_*`])/g, "$1")
-              .replace(/[*`]/g, "")
-              .slice(0, 26) ||
-            attachments[0]?.name ||
-            "新会话",
       messages: retry
         ? replaceFailedTurn(t.messages, user)
         : [...t.messages, user],

@@ -501,6 +501,18 @@ importers:
         specifier: ^1.5.1
         version: 1.5.1
 
+  packages/team-view:
+    dependencies:
+      '@lumo/ui':
+        specifier: workspace:*
+        version: link:../ui
+      lucide-react:
+        specifier: ^0.468.0
+        version: 0.468.0(react@19.1.0)
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+
   packages/ui:
     dependencies:
       '@radix-ui/react-select':
@@ -731,6 +743,9 @@ importers:
       '@lumo/plugin-build':
         specifier: workspace:*
         version: link:../../packages/plugin-build
+      '@lumo/team-view':
+        specifier: workspace:*
+        version: link:../../packages/team-view
       '@lumo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -785,6 +800,27 @@ importers:
       esbuild:
         specifier: ^0.28.1
         version: 0.28.2
+      lucide-react:
+        specifier: ^0.468.0
+        version: 0.468.0(react@19.1.0)
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+
+  plugins/team-console:
+    devDependencies:
+      '@lumo/plugin-build':
+        specifier: workspace:*
+        version: link:../../packages/plugin-build
+      '@lumo/team-view':
+        specifier: workspace:*
+        version: link:../../packages/team-view
+      '@lumo/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@19.1.0)

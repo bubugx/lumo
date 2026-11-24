@@ -59,6 +59,7 @@ fn automatic_development_selects_only_needed_stages_and_keeps_review_independent
 fn single_available_role_can_execute_and_self_check_without_claiming_independence() {
     let f = configured_fixture(true, true);
     let planning = launch(&f);
+    assert_eq!(planning.request.reasoning_effort.as_deref(),Some("medium"));
     finish_json(&f, &planning, json!({"state":"continue","tasks":[work("solo", "role0", "inspection", &[])],"requirements":[{"id":"r","description":"检查项目","taskIds":["solo"]}],"workflow":{"kind":"general","complexity":"simple","brief":"检查项目；保留现有文件，完成后如实自查。","managerId":"role0","reviewerId":"role0","reason":"只有一个可用角色，执行后如实自查"}}));
     let worker = launch(&f);
     assert_eq!(worker.attempt.task_id, "solo");
@@ -96,6 +97,7 @@ fn automatic_pipeline_recruits_later_specialist_with_shared_global_orientation()
         "workflow":{"kind":"general","complexity":"standard","brief":"业务背景：汇总城市销售。全局约定：城市名保持中文，金额按整数求和。","managerId":"role0","reviewerId":"role3","reason":"统计任务先由分析角色核算；按后续交付需要调入文档角色；质量角色独立复核"}}));
     let worker = launch(&f);
     assert_eq!(worker.attempt.task_id, "analysis");
+    assert_eq!(worker.request.reasoning_effort,None);
     assert_eq!(worker.request.resume_id, None);
     assert!(worker.request.prompt.contains("城市名保持中文"));
     assert!(worker.request.prompt.contains("全局工作简报 [brief]"));
@@ -118,6 +120,19 @@ fn automatic_pipeline_recruits_later_specialist_with_shared_global_orientation()
     let recalled = context::dispatch(&f.store,"session",&writer.attempt.run_id,"team_context_read",&json!({"id":"brief"})).unwrap();
     assert!(recalled["text"].as_str().unwrap().contains("文档注明输入和核算方法"));
     assert!(value.view()["teamRun"]["memberIds"].as_array().unwrap().iter().any(|id| id == "role2"));
+}
+
+#[test]
+fn explicit_role_effort_is_preserved_and_full_employee_roles_are_recallable() {
+    let f=Fixture::new();let mut s=spec();s.team.selection_mode=Some("auto".into());
+    s.members[0].request.reasoning_effort=Some("high".into());
+    s.members[1].identity=format!("{}唯一能力：跨区成本核算", "普通职责".repeat(60));
+    for member in &mut s.members { member.request.cwd=f.root.to_string_lossy().into_owned(); }
+    s.governance=Some(Policy{catalog:s.members.iter().map(|m|CatalogRole{id:m.id.clone(),name:m.name.clone(),identity:m.identity.clone()}).collect(),reviewer_id:"role3".into(),reason:"能力匹配".into(),expected_kind:None});
+    submit(&f.store,s).unwrap();let planning=launch(&f);
+    assert_eq!(planning.request.reasoning_effort.as_deref(),Some("high"));
+    let full=context::dispatch(&f.store,"session",&planning.attempt.run_id,"team_context_read",&json!({"id":"roles"})).unwrap();
+    assert!(full["text"].as_str().unwrap().contains("唯一能力：跨区成本核算"));
 }
 #[test]
 fn global_brief_is_bounded_and_invalid_complexity_does_not_schedule_work() {

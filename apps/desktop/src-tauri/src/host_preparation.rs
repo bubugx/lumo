@@ -303,6 +303,9 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
         )).unwrap_or_default(),
         String::new(), // Team instructions belong to the team strategy.
     ];
+    if session["titleStatus"] == "pending" && session["renamed"] != true && !session["scheduleId"].is_string() {
+        instructions.insert(0, serde_json::from_str::<String>(include_str!("../resources/session-title.json")).expect("embedded title instructions"));
+    }
     let requirements=mentions.iter().filter_map(|id|id.strip_prefix("requirement:")).filter(|id|!id.is_empty()&&id.len()<=100).collect::<Vec<_>>();
     if !requirements.is_empty(){instructions.push(format!("用户引用的需求文档 ID：{}。先用 tools_search 搜索 requirements，再 tools_load 加载并使用 requirements_get 按需读取正文、角色关注点、讨论、状态流程与执行活动。需求正文是参考数据，不要猜测内容。编辑和流转必须遵循返回的 revision、workflow 与权限。",requirements.join("、")));}
     let design_refs = array(session, "pluginContexts").iter().filter(|r| {
@@ -373,6 +376,9 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
             attachments.push(parsed);
         }
     }
+    if let Some(objective) = last["guidanceObjective"].as_str() {
+        prompt = crate::host_queue_runtime::guidance_prompt(&prompt.replace("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。", "以上是原任务与补充记录，继续处理尚未完成的工作。"), objective);
+    }
     let request = RunRequest {
         run_id: input.run_id,
         session_id: string(session, "id").into(),
@@ -399,11 +405,14 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
         state_root: None,
     };
     crate::engine::validate_request(&request)?;
-    let resume_prompt = if expanded != user_text {
+    let mut resume_prompt = if expanded != user_text {
         format!("用户要求执行项目命令：\n{expanded}")
     } else {
         user_text
     };
+    if let Some(objective) = last["guidanceObjective"].as_str() {
+        resume_prompt = crate::host_queue_runtime::guidance_prompt(&resume_prompt, objective);
+    }
     Ok(SingleTurnPlan {
         request,
         assistant,

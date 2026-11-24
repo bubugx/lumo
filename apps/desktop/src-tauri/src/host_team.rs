@@ -672,9 +672,10 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
         .spec
         .members
         .iter()
-        .map(|m| format!("{} · @{}：{}", m.id, m.name, m.identity.chars().take(240).collect::<String>()))
+        .map(|m| format!("{} · @{}：{}", m.id, m.name, m.identity.chars().take(120).collect::<String>()))
         .collect::<Vec<_>>()
         .join("\n");
+    let roles = format!("{roles}\n以上为职责摘要；确需区分相近角色时按需读取共享 roles 记录的完整职责，不反复查询已经明确的能力。\n");
     let all_tasks = &value.spec.team.tasks;
     let tasks = all_tasks.iter().enumerate()
         .filter(|(i,t)| *i >= all_tasks.len().saturating_sub(80) || t.status == "running" || t.status == "pending")
@@ -882,6 +883,12 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     // role's whole thread and appending all previous outputs grew context twice.
     // Durable artifacts, requirements and relevant handoffs remain authoritative.
     request.resume_id = None;
+    // Short control turns should not silently inherit an expensive CLI-wide
+    // xhigh default. Explicit role/session effort and execution/review stay intact.
+    if !value.spec.team.directed && request.reasoning_effort.is_none()
+        && ["plan", "coordinate", "deliver"].contains(&task.phase.as_str()) {
+        request.reasoning_effort = Some("medium".into());
+    }
     let shared = context::shared(&value, &task);
     let guidance_text = |m: &Value| {
         m["blocks"]

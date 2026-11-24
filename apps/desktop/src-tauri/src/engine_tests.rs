@@ -14,6 +14,17 @@ fn pool_test_lock() -> &'static Mutex<()> {
 }
 
 #[tokio::test]
+async fn agent_title_metadata_is_emitted_once_and_never_enters_visible_text() {
+    let (process, events) = peer("codex", "title", None).await;
+    let events = collect(&process, events, true).await;
+    let titles=events.iter().filter(|e|e.kind=="session_title").collect::<Vec<_>>();
+    assert_eq!(titles.len(),1);assert_eq!(titles[0].data["title"],"客户端架构评审");
+    let text=events.iter().filter(|e|e.kind=="text").filter_map(|e|e.data["text"].as_str()).collect::<Vec<_>>();
+    assert!(text.iter().any(|s|s.contains("正常任务回复")));
+    assert!(text.iter().all(|s|!s.contains("lumo-title")&&!s.contains("客户端架构评审")));
+}
+
+#[tokio::test]
 async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_events_separate() {
     let _pool = pool_test_lock().lock().await;
     let root = std::env::temp_dir().join(format!("lumo-pool-{}", uuid::Uuid::new_v4()));
@@ -2010,4 +2021,28 @@ async fn silent_model_watchdog_closes_the_turn_without_replaying_tools() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(!p.connection.alive());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn upstream_502_watchdog_reports_the_cause_and_never_replays_the_failed_turn() {
+    let root=std::env::temp_dir().join(format!("lumo-connection-test-{}",uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();let log=root.join("process.jsonl");
+    let fixture=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/connection-peer.mjs");
+    let request:RunRequest=serde_json::from_value(json!({"runId":"connection-test","sessionId":"connection-test","cwd":root,"prompt":"HOLD","agent":{"id":"connection-test","name":"connection-test","protocol":"codex","command":"node","args":[fixture],"env":{"LUMO_QA_CONNECTION_LOG":log}}})).unwrap();
+    let (tx,mut rx)=mpsc::unbounded_channel();
+    let p=launch_context(request,None,std::env::var("PATH").unwrap(),Arc::new(move|e|{let _=tx.send(e);}),None,false,None).await.unwrap();
+    execute(p.clone()).await.unwrap();
+    timeout(Duration::from_secs(5),async{while let Some(event)=rx.recv().await{if event.kind=="text"{break}}}).await.unwrap();
+    p.emit("notice",json!({"willRetry":true,"error":{"message":"Reconnecting... 1/5","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":502}}}}));
+    assert!(!p.checkpoint_safe(),"must not inject checkpoint steering while reconnecting");
+    p.progress.lock().unwrap().elapse_for_test(121);
+    let events=collect(&p,rx,false).await;
+    assert!(events.iter().any(|e|e.kind=="error"&&e.data["code"]=="model_connection_stalled"&&e.data["httpStatus"]==502));
+    assert_eq!(events.iter().filter(|e|e.kind=="done").count(),1);
+    assert_eq!(events.last().unwrap().data["error"]["httpStatus"],502);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!p.connection.alive());
+    let launches=std::fs::read_to_string(log).unwrap().lines().filter(|line|serde_json::from_str::<Value>(line).unwrap()["kind"]=="turn").count();
+    assert_eq!(launches,1,"watchdog replayed the turn");
+    let _=std::fs::remove_dir_all(root);
 }

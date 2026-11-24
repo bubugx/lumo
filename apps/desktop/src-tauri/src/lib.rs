@@ -53,6 +53,7 @@ mod menu;
 mod model_formats;
 mod model_gateway;
 mod model_selection;
+mod session_title;
 mod model_stream;
 mod network;
 mod notifications;

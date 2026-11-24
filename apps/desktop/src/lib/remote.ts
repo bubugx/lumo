@@ -468,7 +468,7 @@ async function dispatchRemote(request: RemoteMessage) {
     }
     const session = hub.newSession("single", workspaceId, { activate: false });
     if(!session)throw new Error("无法创建协作会话");
-    patchSession(session.id, current=>({...current, name: text.slice(0,60), renamed: true, workspaceId, agentId, permissionMode:"ask", deviceTask:{id:taskId,text,workspaceId,agentId,origin}}));
+    patchSession(session.id, current=>({...current, name: "新的协作任务", titleStatus: "pending", workspaceId, agentId, permissionMode:"ask", deviceTask:{id:taskId,text,workspaceId,agentId,origin}}));
     // Persist the identity before dispatch. A reconnect can query it but must
     // never turn a lost acknowledgement into another agent execution.
     try { await useHub.getState().save(); }

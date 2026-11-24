@@ -8,7 +8,8 @@ export async function verifyNovemberFixes(page, output) {
   const scroll=page.locator('.conversation-scroll');
   await page.locator('#message-nov-99').waitFor();
   assert.equal(await page.getByText(/查看更早的消息/).count(),0);
-  for(let i=0;i<4;i++) {
+  for(let i=0;i<16;i++) {
+    if(await page.locator('#message-nov-0').count()) break;
     await scroll.evaluate(e=>e.scrollTop=0);
     await page.waitForTimeout(150);
   }
@@ -31,7 +32,8 @@ export async function verifyNovemberFixes(page, output) {
   await message.getByRole('button',{name:'取消',exact:true}).click();
   await page.locator('#message-nov-3').getByRole('button',{name:'消息操作'}).click();
   await page.getByRole('menuitem',{name:'从此处创建分支'}).click();
-  await page.getByRole('combobox',{name:'分支历史起点'}).selectOption('nov-2');
+  await page.getByRole('combobox',{name:'分支历史起点'}).click();
+  await page.getByRole('option').filter({hasText:'历史 2'}).first().click();
   await page.getByRole('button',{name:'创建分支',exact:true}).click();
   await page.waitForFunction(()=>window.__qa.hub.getState().sessions[0].messages.length===2);
   const fork=await page.evaluate(()=>window.__qa.hub.getState().sessions[0]);
@@ -46,7 +48,7 @@ export async function verifyNovemberFixes(page, output) {
   await page.evaluate(({x,y})=>window.__qaNativeDrop({payload:{type:'drop',position:{x:x*(/Mac/i.test(navigator.platform)?1:devicePixelRatio),y:y*(/Mac/i.test(navigator.platform)?1:devicePixelRatio)},paths:['/fixture/导入资料.txt']}}),{x:box.x+30,y:box.y+30});
   await page.locator('.composer-attachments').getByTitle('导入资料.txt',{exact:true}).waitFor();
   await page.evaluate(({x,y})=>window.__qaNativeDrop({payload:{type:'drop',position:{x:x*(/Mac/i.test(navigator.platform)?1:devicePixelRatio),y:y*(/Mac/i.test(navigator.platform)?1:devicePixelRatio)},paths:['/fixture/folder']}}),{x:box.x+30,y:box.y+30});
-  await page.locator('.composer-contexts').getByTitle('/fixture/folder').waitFor();
+  await page.getByRole('textbox',{name:'任务输入',exact:true}).locator('[data-type="mention"][data-id="directory:/fixture/folder"]').waitFor();
   const importsBefore = await page.evaluate(() => window.__calls.filter(c => c.command === 'import_attachment_path').length);
   await page.evaluate(({x,y}) => {
     const payload = {type:'drop', position:{x:x*(/Mac/i.test(navigator.platform)?1:devicePixelRatio),y:y*(/Mac/i.test(navigator.platform)?1:devicePixelRatio)},paths:['/fixture/去重.txt']};

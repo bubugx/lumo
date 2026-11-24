@@ -17,3 +17,10 @@ it("tolerates unavailable storage", () => {
   expect(() => rememberNavigation({ activeSession: "", activeWorkspace: "" })).not.toThrow();
   expect(restoreNavigation({ activeSession: "", activeWorkspace: "", sessions: [], workspaces: [] })).toBeUndefined();
 });
+it("writes only navigation IDs when given the full store and never traverses histories", () => {
+  const setItem=vi.fn();vi.stubGlobal("localStorage",{setItem});
+  const store={activeSession:'chat',activeWorkspace:'project',get sessions(){throw Error('must not traverse history');},credential:'must not persist'};
+  rememberNavigation(store);
+  expect(setItem).toHaveBeenCalledOnce();
+  expect(JSON.parse(setItem.mock.calls[0][1])).toEqual({activeSession:'chat',activeWorkspace:'project'});
+});

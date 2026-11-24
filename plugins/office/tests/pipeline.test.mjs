@@ -46,4 +46,5 @@ test('old sessions use recorded message start and finish without invented timest
  const view={run:{tasks:[{...task('a'),status:'completed'}]},messages:[{taskId:'a',time:1000,finishedAt:4000}]};
  const time=timingFor(view,5000).get('a');assert.equal(time.elapsedMs,3000);assert.equal(time.startedAt,1000);assert.equal(time.endedAt,4000);
  assert.equal(pipelineSummary({run:{status:'complete',tasks:view.run.tasks}},new Map([['a',{startedAt:1000}]]),5000).elapsedMs,undefined,'a completed flow without a recorded end has no known duration');
+ assert.equal(pipelineSummary({run:{status:'complete',tasks:[...view.run.tasks,task('b')]}},new Map([['a',time],['b',{}]]),5000).elapsedMs,undefined,'a partial set of recorded endings cannot prove total flow duration');
 });

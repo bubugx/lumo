@@ -1,5 +1,5 @@
 import { Button, MessageFeedback } from "@lumo/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, FileText, Loader2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -22,6 +22,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { RevealFileButton } from "./RevealFileButton";
 import { Modal } from "./Modal";
+import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "./NotificationSettings.css";
 
 export default function ScheduleRunDetails({
@@ -51,6 +52,12 @@ export default function ScheduleRunDetails({
     session?.directory ||
     "";
   const [preview, setPreview] = useState(initialPath);
+  const previewSection = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!preview) return;
+    previewSection.current?.scrollIntoView({ block: "start" });
+    previewSection.current?.focus({ preventScroll: true });
+  }, [preview]);
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -227,7 +234,11 @@ export default function ScheduleRunDetails({
                         {children}
                       </a>
                     ) : (
-                      <a href={href} target="_blank" rel="noreferrer">
+                      <a href={href} target="_blank" rel="noreferrer" onClick={/^https?:\/\//i.test(href || "") ? (event) => {
+                        event.preventDefault();
+                        openWorkspaceBrowser(href!, undefined, s.activeSession);
+                        onClose();
+                      } : undefined}>
                         {children}
                       </a>
                     );
@@ -269,6 +280,8 @@ export default function ScheduleRunDetails({
         )}
         {preview && (
           <section
+            ref={previewSection}
+            tabIndex={-1}
             className="schedule-artifact-preview"
             aria-label="交付文件预览"
           >

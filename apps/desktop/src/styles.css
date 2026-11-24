@@ -3927,7 +3927,7 @@ html.is-dragging-float iframe {
 .schedule-weekdays button {padding:6px 10px;background:var(--soft);color:var(--text);border:1px solid var(--border);border-radius:7px;}
 .schedule-weekdays button[aria-pressed="true"] {background:var(--text);color:var(--surface);}
 
-/* Retain visited history without laying out and painting every offscreen row. */
-.messages > .message:nth-last-child(n+17) { content-visibility:auto; contain-intrinsic-size:auto 180px; }
-.messages > .message.is-editing { content-visibility:visible; }
+/* History is incrementally mounted near the viewport. Keep mounted messages
+   painted: WebKit's asynchronous fling can outrun content-visibility:auto and
+   expose unpainted rows even though their content is already loaded. */
 .markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere;}

@@ -2,7 +2,7 @@ import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { RichEditor } from "./RichEditor";
 import { deviceCoordinator } from "../lib/devices";
 import { RemoteDeviceSession } from "./DevicesSettings";
-import { Menu } from "./Select";
+import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { DesignReferences } from "./DesignReferences";
 import { MessageArtifacts } from "./MessageArtifacts";
@@ -24,6 +24,7 @@ import { AgentMark } from "./AgentMark";
 import { Avatar } from "./Avatar";
 import { activityLabel } from "../lib/activity";
 import { ExecutionTrace } from "./ExecutionTrace";
+import {AgentRunStatus} from './AgentRunStatus';
 import { visibleTeamText } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
@@ -203,7 +204,7 @@ export const MessageView = memo(function MessageView({
               }} />
             </div>
           </ComposerSurface>
-        </div> : timeline.map((entry, index) =>
+        </div> : <><AgentRunStatus message={m}/>{timeline.map((entry, index) =>
           entry.text ? (
             entry.blocks.map((b) => (
               <MessageText
@@ -222,7 +223,7 @@ export const MessageView = memo(function MessageView({
               sessionId={ownerId || ""}
             />
           ),
-        )}
+        )}</>}
         {m.status === "completed" &&
           !m.blocks.some((b) => b.type === "text") &&
           m.blocks.some((b) => activityLabel(b).kind === "compact") && (
@@ -386,7 +387,7 @@ export const MessageView = memo(function MessageView({
 
         {branching && session && <Modal title="创建会话分支" onClose={() => setBranching(false)}>
           <p>选择起始消息，分支将包含从起点到当前消息的历史。</p>
-          <label>历史起点<select aria-label="分支历史起点" value={branchStart} onChange={e => setBranchStart(e.target.value)}>{session.messages.slice(0, session.messages.findIndex(item => item.id === m.id) + 1).map(item => <option key={item.id} value={item.id}>{item.name} · {item.blocks.filter(b => b.type === "text").map(b => b.text).join(" ").slice(0, 70) || "工具活动"}</option>)}</select></label>
+          <label>历史起点<Select label="分支历史起点" value={branchStart} onValueChange={setBranchStart} options={session.messages.slice(0, session.messages.findIndex(item => item.id === m.id) + 1).map(item => ({value:item.id,label:`${item.name} · ${item.blocks.filter(b => b.type === "text").map(b => b.text).join(" ").slice(0, 70) || "工具活动"}`}))} /></label>
           <div className="form-actions"><UiButton className="secondary" onClick={() => setBranching(false)}>取消</UiButton><UiButton className="primary" onClick={() => { s.forkSession(ownerId!, { fromMessageId: branchStart, toMessageId: m.id }); setBranching(false); }}>创建分支</UiButton></div>
         </Modal>}
         {deleting && <Modal title="移除消息" onClose={() => setDeleting(false)}><p>从此会话中移除这条消息。后续发送将使用保留的历史重新建立上下文，项目文件会保留。</p><div className="form-actions"><UiButton className="secondary" onClick={() => setDeleting(false)}>取消</UiButton><UiButton className="primary danger" disabled={disabled} onClick={() => { s.removeMessages(ownerId!, [m.id]); setDeleting(false); }}>移除消息</UiButton></div></Modal>}
