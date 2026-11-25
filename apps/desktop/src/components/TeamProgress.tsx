@@ -13,7 +13,7 @@ export function TeamProgress({ session }: { session?: Session }) {
   const roles = useHub((state) => state.roles);
   const run = conversationTeamRun(session);
   if (!session || !run) return null;
-  const tasks = run.tasks.filter((t) => t.status !== "superseded");
+  const tasks = run.tasks.filter((t) => t.status !== "superseded" && t.phase === "work");
   return (
     <div className={`team-workflow ${run.status}`}>
       <div className="team-progress-summary" role="status">
@@ -28,7 +28,7 @@ export function TeamProgress({ session }: { session?: Session }) {
         <span>{teamRunLabels[run.status]}</span>
         <span className="team-progress-count">
           {tasks.filter((t) => t.status === "completed").length} /{" "}
-          {tasks.length}
+          {tasks.length}{!tasks.length && " · 尚未派工"}
         </span>
       </div>
       {run.status !== "complete" && (

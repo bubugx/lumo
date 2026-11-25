@@ -52,6 +52,12 @@ fn valid(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     store.validate_projection(snapshot)
 }
 pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
+    let mut snapshot=load_compact(file,store)?;
+    crate::transcript_payload::expand(file.parent().ok_or("会话目录不存在")?,&mut snapshot)?;
+    Ok(snapshot)
+}
+/// Public text and execution metadata are sufficient for memory and UI reads.
+pub fn load_compact(file: &Path, store: &HostStore) -> Result<Value,String> {
     load_profiled(file,store,|_,_|{})
 }
 pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::time::Instant)) -> Result<Value,String> {
@@ -64,6 +70,8 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
                 if changed {
                     crate::storage::save(file, &projected)?;
                 }
+                let mut projected=projected;
+                crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?,&mut projected)?;
                 return Ok(projected);
             }
             Err(error) => error.clone(),
@@ -120,7 +128,9 @@ pub fn save(file: &Path, store: &HostStore, snapshot: &Value) -> Result<(), Stri
             }
         }
     }
-    crate::storage::save(file, snapshot)
+    let mut projected=snapshot.clone();
+    crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?,&mut projected)?;
+    crate::storage::save(file, &projected)
 }
 pub fn recovery(file: &Path, store: &HostStore) -> Result<Checkpoint, String> {
     let snapshot = load(file, store)?;

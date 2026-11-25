@@ -567,6 +567,9 @@ export const Conversation = memo(function Conversation() {
         )}
         <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}>
           {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
+          {busy && !session?.messages.some(m => m.role === "assistant" && !m.segmentClosed && ["thinking", "approval"].includes(m.status || "")) && (
+            <p className="execution-current" role="status">正在准备执行上下文并连接 Agent…</p>
+          )}
           <ChangesSummary sessionId={session?.id} />
           <TaskTray session={session} />
           <TeamProgress session={session} />
@@ -716,7 +719,7 @@ export const Conversation = memo(function Conversation() {
                   ...ids.filter((id) => !id.startsWith("design:")),
                 ])]);
               }}
-              resources={[...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
+              resources={[{ id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
                 .filter(
                   (r) =>
                     (r.kind === "skill" || r.kind === "rule" || r.kind === "knowledge") &&

@@ -1,3 +1,4 @@
+import { requestsTeam } from "./team-mention";
 import type { Role, Session } from "./types";
 
 /** A saved workflow must belong to an actual request in this conversation. */
@@ -20,6 +21,7 @@ export function teamTaskKind(
   return "general";
 }
 export function asksForTeamwork(text: string) {
+  if (requestsTeam(text)) return true;
   if (
     /直接(?:回答|回复)|仅(?:由|让).{0,10}(?:回答|回复)|不要.{0,8}(?:其他角色|其他成员)/.test(
       text,

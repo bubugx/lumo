@@ -150,6 +150,9 @@ export interface TeamInteraction {
   roleIds:string[];draft?:{name:string;identity:string};requestedBy:string;
 }
 export interface ToolBlock {
+  textSource?: string;
+  textBytes?: number;
+  titleSource?: string;
   id: string;
   type: "text" | "thought" | "tool" | "plan" | "log";
   text: string;
@@ -218,6 +221,8 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  queuePending?: boolean;
+  teamRequested?: boolean;
   guidanceObjective?: string;
   deviceExecution?: { deviceId: string; deviceName: string; taskId: string; sessionId?: string; runId: string; userMessageId: string };
   retryOf?: string;

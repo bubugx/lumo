@@ -7,9 +7,11 @@ export function AgentRunStatus({message}:{message:Message}){
   const configuration=message.agentConfiguration;
   const active=['thinking','approval'].includes(message.status||'');
   const health=active&&agentHealthLabel(message)?message.agentHealth:undefined;
-  if(!configuration?.model&&!health)return null;
+  const awaiting = active && !message.blocks.some(b => b.type === 'text' && b.text.trim());
+  if(!configuration?.model&&!health&&!awaiting)return null;
   return <div className="agent-run-status">
     {configuration?.model&&<small className="execution-runtime-config">{configuration.model}{configuration.reasoningEffort?` · 思考深度 ${configuration.reasoningEffort}`:''}</small>}
+    {awaiting && !health && <p className="execution-current" role="status">{message.agentReadyAt ? "Agent 已连接，等待模型首段回复…" : "正在连接 Agent…"}</p>}
     {health&&<p className="execution-current" role="status">{health.detail}{health.idleMs>=1000?` · ${Math.floor(health.idleMs/1000)} 秒无新进展`:''}</p>}
   </div>;
 }

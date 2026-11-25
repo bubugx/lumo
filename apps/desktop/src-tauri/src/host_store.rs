@@ -564,7 +564,7 @@ impl HostStore {
         }
         let limit = limit.clamp(1, 1000);
         let mut query = db.prepare("SELECT sequence,command_id,session_id,kind,data,at FROM host_events WHERE sequence>?1 AND (?2 IS NULL OR session_id=?2) ORDER BY sequence LIMIT ?3").map_err(err)?;
-        let mut events = query
+        let rows = query
             .query_map(params![cursor as i64, session, limit as i64 + 1], |row| {
                 let raw: String = row.get(4)?;
                 let data = serde_json::from_str(&raw).map_err(|e| {
@@ -583,11 +583,22 @@ impl HostStore {
                     at: row.get::<_, i64>(5)? as u64,
                 })
             })
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
             .map_err(err)?;
-        let has_more = events.len() > limit;
-        events.truncate(limit);
+        // A count-only page can contain hundreds of multi-megabyte tool
+        // payloads. Bound transfer bytes too, retaining exact cursor order.
+        let mut events = Vec::new();
+        let mut bytes = 0usize;
+        let mut has_more = false;
+        for row in rows {
+            let event = row.map_err(err)?;
+            let size = serde_json::to_vec(&event).map_err(err)?.len();
+            if events.len() >= limit || (!events.is_empty() && bytes + size > 2 * 1024 * 1024) {
+                has_more = true;
+                break;
+            }
+            bytes += size;
+            events.push(event);
+        }
         Ok(Replay {
             next_cursor: events.last().map(|e| e.sequence).unwrap_or(cursor),
             events,
@@ -752,6 +763,18 @@ mod tests {
         );
         assert!(s.replay(u64::MAX, None, 1).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn replay_bounds_large_payload_pages_and_keeps_every_event_in_order() {
+        let (root,s)=store();s.claim("large","s","run",&json!({})).unwrap();
+        for i in 0..5 {s.append("large","tool",&json!({"index":i,"output":"x".repeat(900_000)})).unwrap();}
+        let mut cursor=0;let mut seen=vec![];let mut pages=0;
+        loop {let page=s.replay(cursor,None,200).unwrap();assert!(!page.events.is_empty());
+            assert!(serde_json::to_vec(&page.events).unwrap().len()<2*1024*1024);
+            for e in &page.events {assert!(e.sequence>cursor);if e.kind=="tool"{seen.push(e.data["index"].as_u64().unwrap());}}
+            cursor=page.next_cursor;pages+=1;if !page.has_more{break;}
+        }
+        assert_eq!(seen,vec![0,1,2,3,4]);assert!(pages>=3);std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn recovery_preserves_queued_and_never_reexecutes_running() {

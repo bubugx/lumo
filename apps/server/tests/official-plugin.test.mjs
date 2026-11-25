@@ -9,7 +9,7 @@ import { createApp } from '../src/app.mjs';
 import { database } from '../src/database.mjs';
 import { publishOfficialPlugin } from '../src/official-plugin.mjs';
 
-for (const [packageName,pluginId,pluginName] of [['@lumo-app/knowledge-studio','lumo.knowledge-studio','知识空间'],['@lumo-app/agentplay','lumo.agentplay','AgentPlay'],['@lumo-app/figma','lumo.figma','设计稿'],['@lumo-app/requirements','lumo.requirements','需求空间'],['@lumo-app/deploy','lumo.deploy','部署空间'],['@lumo-app/office','lumo.office','协作办公室']]) test(`${pluginName}: official releases require published npm metadata, verified payload and publisher ownership`, async () => {
+for (const [packageName,pluginId,pluginName] of [['@lumo-app/knowledge-studio','lumo.knowledge-studio','知识空间'],['@lumo-app/agentplay','lumo.agentplay','AgentPlay'],['@lumo-app/figma','lumo.figma','设计稿'],['@lumo-app/requirements','lumo.requirements','需求空间'],['@lumo-app/deploy','lumo.deploy','部署空间'],['@lumo-app/office','lumo.office','协作办公室'],['@lumo-app/team-console','lumo.team-console','团队执行台']]) test(`${pluginName}: official releases require published npm metadata, verified payload and publisher ownership`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lumo-official-'));
   const dbPath = join(dir, 'lumo.sqlite');
   const account = { email: 'test-admin', password: 'integration-test-pass' };
@@ -21,6 +21,11 @@ for (const [packageName,pluginId,pluginName] of [['@lumo-app/knowledge-studio','
     db.close();
     const manifest = { apiVersion: 1, id: pluginId, version: '0.1.2', name: pluginName, permissions: ['knowledge.read'], panel: 'panel.html' };
     if (pluginId === 'lumo.agentplay') manifest.permissions=['execution.read','execution.history','execution.projects','storage'];
+    if (pluginId === 'lumo.team-console') {
+      manifest.permissions=['session.read'];
+      manifest.contributes={tool:{id:'team-console',label:'团队执行台'}};
+      manifest.minimumClientVersion='0.1.45';
+    }
     if (pluginId === 'lumo.figma') {
       manifest.permissions=['figma.read','composer.write','storage','design.read','design.write'];
       manifest.contributes={tool:{id:'figma-design',label:'设计稿'}};

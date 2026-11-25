@@ -1,3 +1,4 @@
+import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
 import { messageArtifacts } from "./message-artifacts";
 import { teamActivities } from "./team-activity";
@@ -672,8 +673,9 @@ async function dispatchRemote(request: RemoteMessage) {
         Number(args.offset ?? 0) < 0
       )
         throw new Error("内容范围无效");
-      const block = message.blocks.find((b) => b.id === args.blockId);
-      if (!block) throw new Error("执行记录不存在");
+      const stored = message.blocks.find((b) => b.id === args.blockId);
+      if (!stored) throw new Error("执行记录不存在");
+      const block = await readTranscriptBlock(stored);
       const offset = Number(args.offset || 0),
         end = Math.min(block.text.length, offset + 32000);
       return {

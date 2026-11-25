@@ -497,3 +497,20 @@ fn nonexistent_or_outside_project_artifacts_cannot_be_published() {
     )
     .is_err());
 }
+
+#[test]
+fn observed_planning_formats_really_dispatch_workers_and_invalid_plans_do_not() {
+    for format in ["xml", "plan", "json"] {
+        let f=configured_fixture(true,false);
+        let planning=launch(&f);
+        let tasks=vec![work("spec","role1","requirements",&[]),work("build","role2","implementation",&["spec"])];
+        let p=json!({"workflow":{"kind":"development","complexity":"standard","brief":"交付可运行最小功能；先定义验收再实现。","managerId":"role0","reviewerId":"role3","reason":"规格与实现分工，独立审核"},"requirements":[{"id":"r","description":"运行实际功能","taskIds":["spec","build"]}],"tasks":tasks,"artifacts":[]});
+        let text=match format {"xml"=>format!("已安排执行。<workflow>{}</workflow><requirements>{}</requirements><tasks>{}</tasks><artifacts>[]</artifacts>",p["workflow"],p["requirements"],p["tasks"]),"plan"=>format!("已安排执行。<lumo-plan>{p}</lumo-plan>"),_=>format!("已安排执行。\n```json\n{p}\n```")};
+        finish(&f.store,"team",&planning.attempt.run_id,TurnResult{status:"succeeded".into(),text,thread:None,goal:None}).unwrap();
+        let worker=launch(&f);assert_eq!(worker.attempt.task_id,"spec");assert!(!worker.request.run_id.is_empty());
+        assert!(dispatch(&f.store,"team").unwrap().is_none());
+        finish_json(&f,&worker,json!({"state":"complete","tasks":[]}));
+        let next=launch(&f);assert_eq!(next.attempt.task_id,"build");
+        assert_ne!(get(&f.store,"team").unwrap().spec.team.status,"complete");
+    }
+}

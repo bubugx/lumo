@@ -44,21 +44,18 @@ fn tail(text: &str, budget: usize) -> String {
     text[start..].to_string()
 }
 fn visible_team(text: &str) -> String {
-    let mut result = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("<lumo-team>") {
-        result.push_str(rest[..start].trim_end());
-        let after = &rest[start + "<lumo-team>".len()..];
-        if let Some(end) = after.find("</lumo-team>") {
-            rest = &after[end + "</lumo-team>".len()..];
-        } else {
-            rest = "";
-            break;
+    let mut value=text.to_owned();
+    for tag in ["lumo-team","lumo-plan","workflow","requirements","tasks","artifacts","lumo-checkpoint"] {
+        let open=format!("<{tag}>");let close=format!("</{tag}>");
+        while let Some(start)=value.find(&open) {
+            let after=start+open.len();
+            let end=value[after..].find(&close).map(|end|after+end+close.len()).unwrap_or(value.len());
+            value.replace_range(start..end,"");
         }
     }
-    result.push_str(rest);
-    result.trim_end().to_string()
+    value.trim_end().to_owned()
 }
+
 fn transcript(messages: &[Value]) -> String {
     let parts: Vec<_> = messages
         .iter()
@@ -435,7 +432,7 @@ pub async fn host_prepare_saved_single(state: tauri::State<'_, crate::Hub>, mut 
     let file = state.file.clone();
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = crate::host_snapshot::load(&file, &host)?;
+        let snapshot = crate::host_snapshot::load_compact(&file, &host)?;
         let session_id = string(&input.session, "id");
         let boundary = string(&input.session, "preparationUserId");
         let mut session = array(&snapshot, "sessions").iter().find(|s| string(s,"id")==session_id).cloned().ok_or("会话不存在，请重试")?;
@@ -447,6 +444,7 @@ pub async fn host_prepare_saved_single(state: tauri::State<'_, crate::Hub>, mut 
         }
         let end = messages.iter().position(|m| string(m,"id")==boundary && m["role"]=="user").ok_or("当前消息尚未保存，请重试")?;
         messages.truncate(end+1);
+        crate::transcript_payload::expand_session(file.parent().ok_or("会话目录不存在")?,&mut session)?;
         input.session = session;
         prepare(input)
     }).await.map_err(|_| "任务准备线程未完成")?

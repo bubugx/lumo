@@ -79,6 +79,10 @@ for await(const line of createInterface({input:process.stdin})){
    }
    if(task==='C'&&(!existsSync(join(process.env.LUMO_QA_TEAM_PROJECT,'a.md'))||!existsSync(join(process.env.LUMO_QA_TEAM_PROJECT,'b.md'))))status='failed';
   }
+  if(task==='plan'&&['formatplan','formatxml','formatjson'].includes(caseName)){
+   const plan=JSON.parse(text.slice('<lumo-team>'.length,-'</lumo-team>'.length));delete plan.state;
+   text=caseName==='formatplan'?'<lumo-plan>'+JSON.stringify(plan)+'</lumo-plan>':caseName==='formatjson'?'```json\n'+JSON.stringify(plan)+'\n```':Object.entries(plan).map(([k,v])=>'<'+k+'>'+JSON.stringify(v)+'</'+k+'>').join('');
+  }
   timer=setTimeout(()=>{notify('item/agentMessage/delta',{itemId:(caseName==='normal'&&task==='plan'?'final-':'answer-')+turn,turnId:active,delta:'TEAM_RESULT_'+caseName+'_'+task+'\n'+text});log({kind:'done',caseName,task,status});notify('turn/completed',{turn:{id:active,status}});},delay);
   break;
  }

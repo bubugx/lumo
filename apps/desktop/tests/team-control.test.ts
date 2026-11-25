@@ -1,0 +1,71 @@
+import { describe, it, expect } from "vitest";
+import { visibleTeamText, visibleTeamBlocks } from "../src/lib/team-control";
+import { requestsTeam } from "../src/lib/team-mention";
+import { createSaveCoordinator } from "../src/lib/save-coordinator";
+
+describe("team output and invocation", () => {
+  it("keeps user-facing results while hiding each observed planning representation", () => {
+    for (const plan of [
+      '<lumo-team>{"state":"continue","tasks":[]}</lumo-team>',
+      '<lumo-plan>{"workflow":{},"tasks":[]}</lumo-plan>',
+      '<workflow>{"kind":"general"}</workflow><requirements>[]</requirements><tasks>[]</tasks>',
+      '```json\n{"workflow":{},"requirements":[],"tasks":[]}\n```',
+    ])
+      expect(visibleTeamText("已分配工作。\n" + plan + "\n将自动执行。")).toBe(
+        "已分配工作。\n\n将自动执行。",
+      );
+  });
+  it("hides split and unfinished controls without losing later replies or process blocks", () => {
+    const blocks = visibleTeamBlocks([
+      { id: "a", type: "text", text: "准备派工。<lumo-" },
+      { id: "tool", type: "tool", text: '{"status":"completed"}' },
+      {
+        id: "b",
+        type: "text",
+        text: 'team>{"tasks":[]}\n</lumo-team>已安排。',
+      },
+    ]);
+    // Providers normally keep a tag in one item; partial fragments across items
+    // cannot expose the scheduling body either.
+    expect(blocks.map((b) => b.text).join("")).not.toContain('"tasks"');
+    expect(blocks.find((b) => b.id === "tool")?.text).toContain("completed");
+    expect(visibleTeamText("正在准备<lumo-te")).toBe("正在准备");
+  });
+  it("only treats an explicit team mention as a command", () => {
+    expect(requestsTeam("@team 请完成开发")).toBe(true);
+    expect(requestsTeam("请 @team 完成开发")).toBe(true);
+    expect(requestsTeam("引用", ["team:auto"])).toBe(true);
+    for (const text of [
+      "mail@team.org",
+      "@teammate",
+      "`@team` 示例",
+      "```text\n@team\n```",
+    ])
+      expect(requestsTeam(text)).toBe(false);
+  });
+});
+it("releases earlier save callers while newer streaming snapshots continue saving", async () => {
+  const writes: (() => void)[] = [];
+  const flush = createSaveCoordinator(
+    () => new Promise<void>((resolve) => writes.push(resolve)),
+  );
+  let firstDone = false,
+    secondDone = false;
+  const first = flush().then(() => {
+    firstDone = true;
+  });
+  const second = flush().then(() => {
+    secondDone = true;
+  });
+  writes.shift()!();
+  await first;
+  expect(firstDone).toBe(true);
+  expect(secondDone).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const third = flush();
+  writes.shift()!();
+  await second;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  writes.shift()!();
+  await third;
+});

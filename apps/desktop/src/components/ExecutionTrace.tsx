@@ -1,5 +1,6 @@
 import { Button as UiButton } from "@lumo/ui";
-import { memo, useState } from "react";
+import { readTranscriptBlock } from "../lib/transcript-text";
+import { memo, useState, useEffect } from "react";
 import {
   BookOpen,
   Check,
@@ -133,9 +134,17 @@ function ExecutionItem({
   sessionId: string;
 }) {
   const [open,setOpen]=useState(false);
+  const [full, setFull] = useState<ToolBlock>();
+  const [readError, setReadError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setFull(undefined); setReadError("");
+    if (open && block.textSource) void readTranscriptBlock(block).then(value => { if (live) setFull(value); }).catch(error => { if (live) setReadError(String(error)); });
+    return () => { live = false; };
+  }, [open, block]);
   const imagePath = toolImagePath(block);
   const { label, detail, kind } = activityLabel(block);
-  const sections = activityDetails(block),
+  const sections = activityDetails(full || block),
     failed = activityFailed(block);
   if (imagePath) return <div className="execution-item image"><div className="execution-line"><Images size={14}/><span>已查看 1 张图像</span></div><ToolImage path={imagePath} sessionId={sessionId}/></div>;
   const Icon = {
@@ -178,6 +187,7 @@ function ExecutionItem({
         {summary}
       </summary>
       {open&&<div className="execution-output">
+        {block.textSource && !full && <p role="status">{readError || "正在读取完整执行记录…"}</p>}
         {sections.map((s, i) => (
           <section key={i}>
             <div className="execution-output-label">{s.label}</div>

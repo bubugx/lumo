@@ -94,7 +94,7 @@ export function TaskTray({ session }: { session?: Session }) {
                   className={`queued-message ${dragged === m.id ? "is-dragging" : ""}`}
                   key={m.id}
                   aria-label="待执行消息"
-                  draggable={!busy}
+                  draggable={!busy && !m.queuePending}
                   onDragStart={(e) => {
                     setDragged(m.id);
                     e.dataTransfer.setData("text/lumo-queue", m.id);
@@ -111,11 +111,13 @@ export function TaskTray({ session }: { session?: Session }) {
                 >
                   <GripVertical size={13} aria-hidden="true" />
                   <span className="queue-index">{i + 1}</span>
+                  {m.queuePending && <small role="status">正在入队…</small>}
+                  {m.teamRequested && <small>完成当前任务后启动团队</small>}
                   <UiButton
                     className="queue-task-text"
                     type="button"
                     title="移回输入框编辑"
-                    disabled={!!busy}
+                    disabled={!!busy || !!m.queuePending}
                     onClick={() => void edit(m)}
                   >
                     {messageText(m) ||
@@ -127,7 +129,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       className="icon-button"
                       type="button"
                       aria-label="上移任务"
-                      disabled={!!busy || i === 0}
+                      disabled={!!busy || !!m.queuePending || i === 0}
                       onClick={() => reorder(m.id, queued[i - 1].id)}
                     >
                       <ChevronUp size={13} />
@@ -136,7 +138,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       className="icon-button"
                       type="button"
                       aria-label="下移任务"
-                      disabled={!!busy || i === queued.length - 1}
+                      disabled={!!busy || !!m.queuePending || i === queued.length - 1}
                       onClick={() => reorder(m.id, queued[i + 1].id)}
                     >
                       <ChevronDown size={13} />
@@ -146,7 +148,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       type="button"
                       aria-label="编辑任务"
                       title="移回输入框编辑"
-                      disabled={!!busy}
+                      disabled={!!busy || !!m.queuePending}
                       onClick={() => void edit(m)}
                     >
                       <Pencil size={13} />
@@ -156,7 +158,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       type="button"
                       aria-label="立即发送"
                       title="立即发送为引导消息"
-                      disabled={!!busy}
+                      disabled={!!busy || !!m.queuePending}
                       onClick={() =>
                         void useHub
                           .getState()
@@ -169,7 +171,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       className="icon-button"
                       type="button"
                       aria-label="移除"
-                      disabled={!!busy}
+                      disabled={!!busy || !!m.queuePending}
                       onClick={() =>
                         void useHub.getState().removeQueued(session.id, m.id)
                       }

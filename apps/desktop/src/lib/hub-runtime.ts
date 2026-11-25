@@ -1365,6 +1365,15 @@ export function createHubRuntime(get: () => Hub) {
           blocks,
         };
       });
+      if (nativeScheduler()) {
+        const finished = get().sessions.find(t => t.id === session.id)?.messages.filter(m => m.runId === runId && m.blocks.some(b => b.type !== "text" && !b.textSource && b.text.length > 16384)) || [];
+        for (const original of finished) {
+          void call<Message>("archive_transcript_message", { message: original }).then(compacted => {
+            if (!compacted?.blocks) return;
+            patchSession(session.id, t => ({ ...t, messages: t.messages.map(m => m.id === original.id && m.blocks === original.blocks ? { ...m, blocks: compacted.blocks } : m) }));
+          }).catch(error => get().notify("执行记录保留原文，按需读取准备失败：" + errorText(error)));
+        }
+      }
       waiters.get(runId)?.(status);
       waiters.delete(runId);
       patchSession(session.id, (t) => ({

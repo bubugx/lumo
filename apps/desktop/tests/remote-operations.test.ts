@@ -889,3 +889,19 @@ test("mobile keeps every project conversation beyond the former snapshot cap und
   const selected=await request("snapshot",{sessionId:'project-chat-139'});
   expect(selected.sessions.find((s:any)=>s.id==='project-chat-139').messages.at(-1).text).toBe('当前答复139');
 });
+
+test('mobile detail reads the complete archived process record rather than its compact preview', async () => {
+  const session=useHub.getState().newSession()!;
+  const full='完整执行日志'.repeat(18000);
+  const hash='a'.repeat(64);
+  patchSession(session.id,s=>({...s,messages:[{id:'archived',name:'Agent',role:'assistant',time:1,status:'completed',blocks:[{id:'tool',type:'tool',text:'按需读取预览',textSource:hash,textBytes:full.length*3}]}]}));
+  mock.call.mockImplementation(async(command,args)=>command==='read_transcript_text'&&args.hash===hash?full:null);
+  let received='',offset=0;
+  for (;;) {
+    const page=await request('get_message',{sessionId:session.id,messageId:'archived',blockId:'tool',offset});
+    expect(page.text.length).toBeLessThanOrEqual(32000);received+=page.text;
+    if(page.nextOffset===null)break;offset=page.nextOffset;
+  }
+  expect(received).toBe(full);
+  expect(mock.call).toHaveBeenCalledWith('read_transcript_text',{hash});
+});

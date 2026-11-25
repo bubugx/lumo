@@ -57,7 +57,9 @@ export async function collectLogs(
   };
 }
 export function initDiagnostics() {
-  diagnostic("app_start", "frontend");
+  const surface = new URLSearchParams(location.search).has("pet") ? "frontend_pet" : "frontend_main";
+  diagnostic("app_start", surface);
+  window.addEventListener("pagehide", () => diagnostic("native_ok", surface + "_unload"));
   window.addEventListener("error", () => diagnostic("frontend_error"));
   window.addEventListener("unhandledrejection", () =>
     diagnostic("unhandled_rejection"),

@@ -27,6 +27,8 @@ export async function call<T>(
                   Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes,
                 ).json() as Promise<T>,
             )
+          : command === "archive_transcript_message"
+            ? await invoke<T>(command, await encodeSnapshot(args?.message))
           : command === "save_state"
             ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot))
             : await invoke<T>(command, args);

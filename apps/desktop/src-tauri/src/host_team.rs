@@ -4,6 +4,7 @@ pub(crate) mod context;
 pub mod governance;
 mod review;
 
+mod control;
 use crate::{
     host_execution::{Execution, TurnResult},
     host_queue::{database, event, now, valid},
@@ -570,12 +571,10 @@ struct Directive {
 /// Providers can emit an abandoned draft and then a corrected final message.
 /// Only the final control block is authoritative; never fall back to an older
 /// valid allocation when the final block is incomplete or invalid.
-fn control_block(text: &str) -> Result<&str, String> {
-    text.rsplit_once("<lumo-team>")
-        .and_then(|(_, rest)| rest.split_once("</lumo-team>"))
-        .map(|(raw, _)| raw)
-        .ok_or_else(|| "成员没有返回完整协作安排".into())
+fn control_block(text: &str) -> Result<Value, String> {
+    control::parse(text)
 }
+
 fn directive(
     text: &str,
     value: &Workflow,
@@ -590,7 +589,7 @@ fn directive(
     String,
 > {
     let raw = control_block(text)?;
-    let d: Directive = serde_json::from_str(raw).map_err(|_| "协作安排不是有效 JSON".to_owned())?;
+    let d: Directive = serde_json::from_value(raw).map_err(|_| "协作安排不是有效 JSON".to_owned())?;
     if !["continue", "complete", "waiting"].contains(&d.state.as_str()) || d.tasks.len() > 32 {
         return Err("协作安排状态或任务数量无效".into());
     }
@@ -711,12 +710,9 @@ fn tail(text: &str, max: usize) -> String {
     text.chars().skip(count.saturating_sub(max)).collect()
 }
 fn visible(text: &str) -> &str {
-    text.split("<lumo-team>")
-        .next()
-        .unwrap_or(text)
-        .split("<lumo-checkpoint>")
-        .next()
-        .unwrap_or(text)
+    let end=["<lumo-team>","<lumo-plan>","<workflow>","<lumo-checkpoint>","```json\n{\"workflow\"","```json\n{\n  \"workflow\""]
+        .iter().filter_map(|tag|text.find(tag)).min().unwrap_or(text.len());
+    &text[..end]
 }
 
 fn member_identity(request: &RunRequest) -> String {
@@ -1230,6 +1226,9 @@ pub fn finish(
                 v.spec.team.detail = Some("成员交付需要核验，管理者将安排修正后继续".into());
             } else {
                 v.stalled += 1;
+                if let Some(task)=v.spec.team.tasks.iter_mut().find(|t|t.id==task_copy.id) {
+                    task.status=if active && v.stalled<3 {"superseded"} else {"error"}.into();
+                }
                 v.spec.team.detail = Some(format!("{error}；自动修正团队流程，保留成员产物。"));
                 if active && v.stalled < 3 {
                     coordinator(&mut v, &task_copy.phase, format!("请修正：{error}"));

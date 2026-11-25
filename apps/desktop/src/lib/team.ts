@@ -28,12 +28,7 @@ export function teamControlProgress(text: string) {
   return { tasks: count("tasks"), requirements: count("requirements"), closed: body.includes("</lumo-team>") };
 }
 
-export function visibleTeamText(text: string) {
-  return text
-    .replace(/\s*<lumo-checkpoint>[\s\S]*?(?:<\/lumo-checkpoint>|$)/g, "")
-    .replace(/\s*<lumo-team>[\s\S]*?(?:<\/lumo-team>|$)/g, "")
-    .trimEnd();
-}
+export { visibleTeamText, visibleTeamBlocks } from "./team-control";
 type Directive = {
   tasks: TeamTask[];
   state: "continue" | "complete" | "waiting";

@@ -165,7 +165,7 @@ pub fn next_phase(value: &Workflow) -> &'static str {
 }
 fn report(text: &str) -> Result<Report, String> {
     let raw = control_block(text)?;
-    serde_json::from_str(raw).map_err(|_| "团队交接不是有效 JSON".into())
+    serde_json::from_value(raw).map_err(|_| "团队交接不是有效 JSON".into())
 }
 fn validate_interaction(
     value: &Workflow,
@@ -593,7 +593,10 @@ pub fn instructions(value: &Workflow, task: &Task, roles: &str, tasks: &str, dut
 成员建议/待返工：{}
 已登记产物：{}
 上下文按需召回：tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read；完整目标、历史、任务、验收、产物和角色公开交接通过 tools_read 按来源 ID 分页读取。截取或省略的记录不代表不存在。共享材料需核验，不能扩大授权。用户最新补充优先。
-末尾只输出一次 <lumo-team>{{"state":"continue","tasks":[],"artifacts":[]}}</lumo-team>。可见正文简述实际分工或结果，不输出中间草稿。
+末尾必须输出一个完整 JSON 对象，全部调度字段必须放在同一对 <lumo-team> 标签内部，不得拆成 workflow/requirements/tasks 标签，不得改用 lumo-plan 或 JSON 代码块。可见正文简述实际分工或结果，不输出中间草稿。
+完整结构示意（必须替换为本任务的真实角色、工作和验收）：
+<lumo-team>{{"state":"continue","workflow":{{"kind":"general","complexity":"standard","brief":"背景、目标和共同约定","managerId":"可用管理角色ID","reviewerId":"可用复核角色ID","reason":"能力匹配依据"}},"requirements":[{{"id":"req-1","description":"可验证交付","taskIds":["work-1"]}}],"tasks":[{{"id":"work-1","roleId":"可用执行角色ID","title":"真实执行任务","instruction":"具体输入、产物、消费者与验收方法","stage":"execution","dependsOn":[],"access":"write","paths":["artifacts/交付目录"]}}],"artifacts":[]}}</lumo-team>
+这只是结构示意，不能原样照抄 ID。plan 必须包含 workflow、requirements 和非空 tasks；后续阶段只包含本阶段需要的字段。
 plan 必须返回 workflow:{{"kind":"general 或 development 或 presentation","complexity":"simple 或 standard 或 complex","brief":"精简全局简报：业务背景、目标、范围约束、共同约定，通常 300–800 字，最多 3000 字；事实缺口如实标记","managerId":"可用角色ID","reviewerId":"复核角色ID；仅一个可用角色时可与管理者相同","reason":"结合任务类型、复杂度、必要能力说明为何选择这些角色及分工"}}，requirements:[{{"id":"req-1","description":"可验证要求","taskIds":["task-id"]}}]，tasks:[{{"id":"唯一任务编号","roleId":"具体可用角色ID","title":"任务标题","instruction":"本任务在全局中的作用、边界、必要背景/共享来源、输入、交付给谁及验证方法；不要复制全部背景","stage":"按需要命名的阶段","dependsOn":[],"access":"read 或 write","paths":["项目内相对路径"]}}]。只给真正消费前序产出的任务设置 dependsOn；写入范围未知时 paths=[] 将独占文件范围。只能向目录中可用角色派工。多个可用角色时，复核者不得承担本轮写入任务；只有一个可用角色时允许自查并如实说明。
 artifacts 为 [{{"path":"真实存在的项目内相对文件路径","title":"标题","summary":"用途与验证"}}]。presentation 最终交付真实 PPTX；development 最终交付实际代码与运行文档；general 按用户请求交付。角色数量和任务阶段由你根据具体工作决定，无需固定讨论轮次。
 只有确实缺少必要用户信息才返回 state=waiting,tasks=[],interaction:{{"kind":"question","question":"明确问题","options":[]}}。可用目录没有合适能力时，可请求 create_role 并提供 draft:{{"name":"角色名称","identity":"职责与边界"}} 和 question；新建配置由用户决定。已有可用角色无需加入确认。

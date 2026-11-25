@@ -25,7 +25,7 @@ import { Avatar } from "./Avatar";
 import { activityLabel } from "../lib/activity";
 import { ExecutionTrace } from "./ExecutionTrace";
 import {AgentRunStatus} from './AgentRunStatus';
-import { visibleTeamText } from "../lib/team";
+import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
 import { memo, useMemo, useState } from "react";
@@ -60,11 +60,7 @@ export const MessageView = memo(function MessageView({
       message.teamRunId
         ? {
             ...message,
-            blocks: message.blocks
-              .map((b) =>
-                b.type === "text" ? { ...b, text: visibleTeamText(b.text) } : b,
-              )
-              .filter((b) => b.type !== "text" || b.text),
+            blocks: visibleTeamBlocks(message.blocks),
           }
         : message,
     [message],

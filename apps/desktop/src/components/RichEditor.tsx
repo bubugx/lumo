@@ -494,7 +494,7 @@ export const RichEditor = forwardRef<
                         ? "项目文件与目录"
                         : item.id.startsWith("command:")
                           ? "Agent 命令"
-                          : item.kind === "device" ? "协作电脑" : item.kind === "requirement" ? "需求文档" : item.kind === "knowledge" ? "知识库" : item.kind === "skill" ? "技能" : item.kind === "rule" ? "规则" : "成员";
+                          : item.kind === "team" ? "团队协作" : item.kind === "device" ? "协作电脑" : item.kind === "requirement" ? "需求文档" : item.kind === "knowledge" ? "知识库" : item.kind === "skill" ? "技能" : item.kind === "rule" ? "规则" : "成员";
                   const currentGroup = group(r);
                   const Icon = r.kind === "device" ? Monitor : r.kind === "requirement" ? FileText : r.kind === "knowledge" ? BookOpen : r.kind === "skill" ? Sparkles : r.kind === "rule" ? ScrollText :
                     r.id === "action:file"

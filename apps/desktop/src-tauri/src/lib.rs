@@ -64,6 +64,7 @@ mod plugin_authorization;
 mod plugin_contract;
 mod plugin_surface;
 mod startup_payload;
+mod transcript_payload;
 mod requirements;
 mod requirements_workflow;
 mod client_storage;
@@ -376,9 +377,11 @@ async fn load_state(app: AppHandle, state: State<'_, Hub>) -> Result<Value, Stri
 #[tauri::command]
 async fn load_state_fast(app: AppHandle, view: tauri::Webview, state: State<'_, Hub>) -> Result<tauri::ipc::Response, String> {
     if !matches!(view.label(), "main"|"pet") {return Err("只有客户端能读取工作台状态".into());}
-    let snapshot=load_state(app.clone(), state).await?;
+    let root=state.file.parent().ok_or("会话目录不存在")?.to_owned();
+    let mut snapshot=load_state(app.clone(), state).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let phase_started=std::time::Instant::now();
+        transcript_payload::compact(&root, &mut snapshot)?;
         let bytes=startup_payload::encode(&snapshot)?;
         app.state::<diagnostics::Diagnostics>().phase("startup_encode", phase_started);
         Ok(tauri::ipc::Response::new(bytes))
@@ -868,7 +871,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         let host = state.host.clone();
         let memory_request = request.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
-            let snapshot = host_snapshot::load(&file, &host)?;
+            let snapshot = host_snapshot::load_compact(&file, &host)?;
             let mut next = memory_request;
             memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, &snapshot)?;
             Ok::<_, String>(next)
@@ -1068,11 +1071,13 @@ async fn host_event_snapshot(
     tauri::async_runtime::spawn_blocking(move || {
         let mut checkpoint = host_snapshot::recovery(&file, &host)?;
         pet_preferences::apply(&file, &mut checkpoint.snapshot)?;
-        if let Some(local) = local_snapshot {
+        if let Some(mut local) = local_snapshot {
+            transcript_payload::expand(file.parent().ok_or("会话目录不存在")?, &mut local)?;
             host_snapshot::valid_workspace(&local)?;
             let backup = file.with_extension(format!("recovery-ui-{}.json", uuid::Uuid::new_v4()));
             storage::save(&backup, &local)?;
         }
+        transcript_payload::compact(file.parent().ok_or("会话目录不存在")?, &mut checkpoint.snapshot)?;
         Ok(checkpoint)
     })
     .await
@@ -2568,6 +2573,9 @@ pub fn run() {
             claim_onboarding,
             save_state,
             save_state_fast,
+            transcript_payload::read_transcript_text,
+            transcript_payload::archive_transcript_message,
+            transcript_payload::transcript_digests,
             detect_agents,
             cli_catalog::cli_install_catalog,
             cli_install::cli_installations,

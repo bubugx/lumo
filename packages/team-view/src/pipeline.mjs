@@ -49,5 +49,6 @@ export function pipelineSummary(view,timings,clock=Date.now()){
  const tasks=(view.run?.tasks||[]).filter(t=>t.status!=='superseded'),values=[...timings.values()],starts=values.map(t=>t.startedAt).filter(t=>t!==undefined),ends=values.map(t=>t.endedAt).filter(t=>t!==undefined),start=starts.length?Math.min(...starts):undefined;
  const knownEnd=tasks.length>0&&tasks.every(t=>timings.get(t.id)?.endedAt!==undefined);
  const end=view.run?.status==='complete'?(knownEnd&&ends.length?Math.max(...ends):undefined):view.historical?view.asOf:clock;
- return {total:tasks.length,completed:tasks.filter(t=>t.status==='completed').length,running:tasks.filter(t=>t.status==='running').length,elapsedMs:start===undefined||end===undefined?undefined:Math.max(0,end-start)};
+ const work=tasks.filter(t=>t.phase==='work');
+ return {workTotal:work.length,workCompleted:work.filter(t=>t.status==='completed').length,planningOnly:work.length===0,total:tasks.length,completed:tasks.filter(t=>t.status==='completed').length,running:tasks.filter(t=>t.status==='running').length,elapsedMs:start===undefined||end===undefined?undefined:Math.max(0,end-start)};
 }

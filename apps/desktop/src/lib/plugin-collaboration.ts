@@ -24,7 +24,7 @@ export function collaborationSnapshot(session: Session | undefined, roles: Role[
     activities: run ? teamActivities(session, roles).map(({avatar, agentId, ...activity}) => activity) : [],
     messages: session.messages.filter(m => !run || m.teamRunId === run.id || m.id === run.userMessageId).map(m => ({
       id:m.id, roleId:m.roleId, role:m.role, name:m.name, taskId:m.teamTaskId, time:m.time,
-      finishedAt:m.finishedAt, status:m.status, mentionIds:m.mentionIds || [], text:m.blocks.filter(b => b.type === "text").map(b => visibleTeamText(b.text)).join("\n"),
+      finishedAt:m.finishedAt, status:m.status, mentionIds:m.mentionIds || [], text:visibleTeamText(m.blocks.filter(b => b.type === "text").map(b => b.text).join("\n")),
       health:m.agentHealth, configuration:m.agentConfiguration,
       // Tool arguments, full command lines and thinking blocks stay in the conversation.
       tools:m.blocks.filter(b => b.type === "tool").map(t => ({id:t.id, name:t.title || "工具", status:t.status})),

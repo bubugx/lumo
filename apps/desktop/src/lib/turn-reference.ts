@@ -1,3 +1,4 @@
+import { call, desktop } from "./bridge";
 import type { LogicalTurn } from "@lumo/protocol/native-wire";
 import type { Message } from "./types";
 
@@ -39,6 +40,7 @@ export async function turnDigest(value: unknown): Promise<string> {
     .join("");
 }
 
+const archivedDigests = new WeakMap<Message[], Map<string, Promise<{historyDigest:string;userDigest:string}>>>();
 export async function turnReference(
   messages: Message[],
   userId: string,
@@ -52,10 +54,22 @@ export async function turnReference(
   if (index < 0 || messages.length > 20_000 || !globalThis.crypto?.subtle)
     return null;
   const before = messages.slice(0, index);
-  const [historyDigest, userDigest] = await Promise.all([
-    turnDigest(before.map(turnMessage)),
-    turnDigest(turnMessage(messages[index])),
-  ]);
+  let historyDigest: string, userDigest: string;
+  if (desktop && [...before, messages[index]].some(m => m.blocks.some(b => b.textSource))) {
+    let byUser = archivedDigests.get(messages);
+    if (!byUser) { byUser = new Map(); archivedDigests.set(messages, byUser); }
+    let job = byUser.get(userId);
+    if (!job) {
+      job = call("transcript_digests", { messages: [...before, messages[index]] });
+      byUser.set(userId, job);
+      void job.catch(() => byUser!.delete(userId));
+    }
+    ({historyDigest, userDigest} = await job);
+  } else {
+    [historyDigest, userDigest] = await Promise.all([
+      turnDigest(before.map(turnMessage)), turnDigest(turnMessage(messages[index])),
+    ]);
+  }
   return {
     version: 1,
     kind,

@@ -1,3 +1,6 @@
+import { diagnostic } from "./diagnostics";
+import { requestsTeam, TEAM_MENTION } from "./team-mention";
+import { createSaveCoordinator } from "./save-coordinator";
 import { availableRoles } from "./role-mode";
 import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
@@ -60,8 +63,7 @@ import type {
 } from "./types";
 const scanResourceRoot = createResourceScanner(cwd => call<Resource[]>("scan_resources", { cwd }));
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let saveJob: Promise<void> | undefined;
-let saveAgain = false;
+const flushState = createSaveCoordinator(() => call("save_state", { snapshot: snapshot(useHub.getState()) }));
 let stopHostStream: (() => void) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
 /** Structural host mutations require a fully consumed and persisted projection.
@@ -87,7 +89,7 @@ async function ensureQueueMigration(sessionId: string): Promise<void> {
   const running = queueMigrations.get(sessionId);
   if (running) return running;
   const job: Promise<void> = migrateLegacyQueue({
-    session: () => useHub.getState().sessions.find((s) => s.id === sessionId),
+    session: () => { const s = useHub.getState().sessions.find(s => s.id === sessionId); return s && { ...s, queuedMessages: s.queuedMessages?.filter(m => !m.teamRequested && !m.queuePending) }; },
     refresh: () => call<QueueSnapshot>("host_queue_snapshot"),
     hydrate: (snapshot) =>
       useHub.getState().update({
@@ -246,18 +248,7 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async save() {
     clearTimeout(saveTimer);
-    saveAgain = true;
-    if (!saveJob) {
-      saveJob = (async () => {
-        do {
-          saveAgain = false;
-          await call("save_state", { snapshot: snapshot(get()) });
-        } while (saveAgain);
-      })().finally(() => {
-        saveJob = undefined;
-      });
-    }
-    await saveJob;
+    await flushState();
   },
   async setPetEnabled(enabled) {
     try {
@@ -303,6 +294,7 @@ export const useHub = create<Hub>((set, get) => ({
           })),
           sessions: saved.sessions.map((s) => ({
             ...s,
+            queuedMessages: s.queuedMessages?.map(m => m.queuePending ? { ...m, queuePending: false } : m),
             deviceTask: s.deviceTask && !s.messages.length ? { ...s.deviceTask, error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。" } : s.deviceTask,
             nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
             teamRun:
@@ -605,6 +597,7 @@ export const useHub = create<Hub>((set, get) => ({
     const s = get();
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const id = token.match(/\bid="([^"]+)"/)?.[1];
+      if (id === TEAM_MENTION) return "@team";
       return `@${s.roles.find((r) => r.id === id)?.name || token.match(/\blabel="([^"]*)"/)?.[1] || id || ""}`;
     });
     if (!text.trim() && !attachments.length) return;
@@ -619,6 +612,16 @@ export const useHub = create<Hub>((set, get) => ({
     if (session.archivedAt) {
       s.notify("请先恢复归档会话再发送消息");
       return;
+    }
+    const teamRequested = requestsTeam(text, options.mentionIds);
+    if (teamRequested && !availableRoles(s.roles, s.detections).length) throw Error("请先配置至少一个可用角色，再使用 @team");
+    if (teamRequested && session.execution && ["active", "paused", "blocked"].includes(session.execution.status))
+      throw Error("请先结束当前持续任务，再使用 @team 开启协作");
+    if (teamRequested && session.mode === "single" && !sessionBusy(session) && !sendJobs.has(session.id) && !session.queuedMessages?.length) {
+      // Explicit @team can promote an existing conversation; the dropdown's
+      // historical mode lock still protects accidental configuration changes.
+      get().update({ sessions: get().sessions.map(t => t.id === session!.id ? { ...t, mode: "team", nativeIds: {}, teamRun: undefined } : t) });
+      session = get().sessions.find(t => t.id === session!.id)!;
     }
     if (session.messages.some(m => m.deviceExecution && ['thinking', 'approval'].includes(m.status || '')) && session.mode !== 'team') throw new Error('协作电脑仍在执行，请等待结果或先停止任务');
     const question=session.teamRun?.governance?.interaction;
@@ -683,12 +686,12 @@ export const useHub = create<Hub>((set, get) => ({
     const busy =
       sendJobs.has(session.id) ||
       ["thinking", "approval"].includes(session.status) ||
-      (!retry && !!session.queuedMessages?.some((m) => m.hostQueued));
+      (!retry && !options.queuedMessageId && !!session.queuedMessages?.some((m) => m.hostQueued || m.queuePending || m.teamRequested));
     if (busy && executionCommand) {
       s.notify("请等待当前任务结束再创建持续任务");
       return;
     }
-    const mentionIds = [...new Set(options.mentionIds || [])];
+    const mentionIds = [...new Set(options.mentionIds || [])].filter(id => id !== TEAM_MENTION);
     if (mentionIds.some(id => id.startsWith("design:") && !session!.pluginContexts?.some(r => r.id === id.slice(7) && !!r.scope.projectId && s.plugins.some(p => p.id === r.pluginId && p.enabled)))) {
       s.notify("设计节点引用已失效或插件已停用，请重新选择");
       return;
@@ -746,6 +749,11 @@ export const useHub = create<Hub>((set, get) => ({
         sendJobs.delete(id);
         await get().save();
       }
+      return;
+    }
+    if (teamRequested && session.mode === "single") {
+      patchSession(id, t => ({ ...t, queuedMessages: [...(t.queuedMessages || []).filter(m => m.id !== user.id), { ...user, teamRequested: true }] }));
+      void get().save().catch(e => get().notify(errorText(e)));
       return;
     }
     if (retry?.hostQueued && nativeQueueAvailable() && !options.editMessageId) {
@@ -813,6 +821,12 @@ export const useHub = create<Hub>((set, get) => ({
       session.mode === "single" &&
       nativeQueueAvailable()
     ) {
+      const queueStarted = performance.now();
+      patchSession(id, t => ({ ...t, queuedMessages: [...(t.queuedMessages || []), { ...user, queuePending: true }] }));
+      // Paint acceptance before preparing context or waiting on native storage.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      diagnostic("native_ok", "queue_visible", performance.now() - queueStarted);
+      let committed = false;
       try {
         const prepared = await runtime.prepareMember(
           id,
@@ -823,6 +837,7 @@ export const useHub = create<Hub>((set, get) => ({
           false,
           user,
         );
+        diagnostic("native_ok", "queue_prepared", performance.now() - queueStarted);
         const predecessor = [...session.messages]
           .reverse()
           .find(
@@ -843,6 +858,7 @@ export const useHub = create<Hub>((set, get) => ({
             predecessor,
           },
         });
+        committed = true;
         get().update({
           sessions: projectQueue(get().sessions, {
             kind: "queue.enqueued",
@@ -850,10 +866,17 @@ export const useHub = create<Hub>((set, get) => ({
             data: { entry },
           }),
         });
+        diagnostic("native_ok", "queue_committed", performance.now() - queueStarted);
         if (options.immediate) await get().sendQueued(id, user.id, true);
         await get().save();
       } catch (error) {
-        get().notify(errorText(error));
+        if (committed) {
+          get().notify("消息已入队，后续同步尚未完成：" + errorText(error));
+          return;
+        }
+        patchSession(id, t => ({ ...t, queuedMessages: t.queuedMessages?.filter(m => m.id !== user.id) }));
+        get().notify("消息未能入队，内容已保留在会话中：" + errorText(error));
+        patchSession(id, t => ({ ...t, messages: [...t.messages, { ...user, status: "error" as const }] }));
       }
       return;
     }
@@ -1163,7 +1186,7 @@ export const useHub = create<Hub>((set, get) => ({
       ?.queuedMessages?.find((m) => m.id === messageId);
     if (!message) return;
     if (
-      !message.hostQueued &&
+      !message.hostQueued && !message.teamRequested && !message.queuePending &&
       nativeQueueAvailable() &&
       get().sessions.find((s) => s.id === sessionId)?.mode === "single"
     ) {
@@ -1193,6 +1216,12 @@ export const useHub = create<Hub>((set, get) => ({
         get().notify(errorText(error));
       }
       return;
+    }
+    if (message.queuePending) return;
+    if (message.teamRequested) {
+      const current = get().sessions.find(t => t.id === sessionId)!;
+      if (sessionBusy(current) || current.queuedMessages?.some(m => m.hostQueued)) return;
+      get().update({ sessions: get().sessions.map(t => t.id === sessionId ? { ...t, mode: "team", nativeIds: {}, teamRun: undefined, queuedMessages: t.queuedMessages } : t) });
     }
     pendingDeliveries.add(key);
     try {
@@ -1649,6 +1678,10 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async tickExecutions() {
     for (const session of get().sessions) {
+      if (session.queuedMessages?.[0]?.teamRequested && !sessionBusy(session) && !sendJobs.has(session.id)) {
+        void get().sendQueued(session.id, session.queuedMessages[0].id);
+        continue;
+      }
       const task = session.execution;
       if (
         !task ||

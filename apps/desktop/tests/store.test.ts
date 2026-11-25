@@ -1321,3 +1321,58 @@ it('loads a role-referenced disabled skill and knowledge scope without leaking t
  expect(calls[1][1].request.instructions).not.toContain('ROLE_ONLY_CAPABILITY');
  expect(calls[1][1].request.knowledgePaths).not.toContain('/fixture/.lumo/knowledge/role');
 });
+
+describe('@team and prompt queue acknowledgement', () => {
+  it('promotes an existing ordinary conversation and preserves its history', async () => {
+    const prior = { id:'old', role:'assistant' as const, name:'Agent', time:1, status:'completed' as const, blocks:[{id:'body',type:'text' as const,text:'已有结论'}] };
+    useHub.setState({sessions:[{...session(),messages:[{id:'old-user',role:'user',name:'你',time:0,blocks:[{id:'q',type:'text',text:'前一轮请求'}]},prior]}]});
+    mock.call.mockImplementation(async (command,args) => {
+      if(command==='run_agent') {
+        const request=args!.request;
+        const phase=String(request.instructions);
+        const control=phase.includes('作为协调者，分析用户需求')
+          ? {state:'continue',tasks:[{id:'do-work',roleId:'architect',title:'执行',instruction:'实际执行',dependsOn:[],access:'read',paths:[]}]}
+          : {state:'complete',tasks:[]};
+        complete(request,'真实结果\n<lumo-team>'+JSON.stringify(control)+'</lumo-team>');
+      }
+    });
+    await useHub.getState().send('@team 请一起完成这项工作');
+    const current=useHub.getState().sessions[0];
+    expect(current.mode).toBe('team');
+    expect(current.messages.slice(0,2)).toEqual([{id:'old-user',role:'user',name:'你',time:0,blocks:[{id:'q',type:'text',text:'前一轮请求'}]},prior]);
+    expect(current.teamRun).toBeDefined();
+    expect(current.messages.some(m=>m.role==='assistant'&&m.roleId)).toBe(true);
+  });
+  it('starts a queued @team request after the ordinary turn ends, without requeuing itself', async () => {
+    useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'previous',role:'assistant',runId:'old',name:'Agent',time:1,status:'thinking',blocks:[]}]}]});
+    await useHub.getState().send('@team 请一起完成后续任务');
+    expect(useHub.getState().sessions[0].mode).toBe('single');
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]?.teamRequested).toBe(true);
+    useHub.setState({sessions:useHub.getState().sessions.map(s=>({...s,status:'completed',messages:s.messages.map(m=>({...m,status:'completed'}))}))});
+    mock.call.mockImplementation(async(command,args)=>{
+      if(command==='run_agent')complete(args!.request,'结果\n<lumo-team>'+JSON.stringify({state:'complete',tasks:[]})+'</lumo-team>');
+    });
+    await useHub.getState().tickExecutions();
+    await vi.waitFor(()=>expect(useHub.getState().sessions[0].teamRun).toBeDefined());
+    await vi.waitFor(()=>expect(useHub.getState().sessions[0].status).not.toBe('thinking'));
+    expect(useHub.getState().sessions[0].mode).toBe('team');
+    expect(useHub.getState().sessions[0].queuedMessages).toHaveLength(0);
+  });
+  it('shows a submitted message immediately while native preparation is delayed', async () => {
+    vi.stubGlobal('window',{__TAURI_INTERNALS__:{}});
+    const running={id:'active',role:'assistant' as const,name:'Agent',runId:'active-run',time:1,status:'thinking' as const,blocks:[]};
+    useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'u',role:'user',name:'你',time:0,blocks:[{id:'t',type:'text',text:'原任务'}]},running]}]});
+    let release!: (value:unknown)=>void;
+    mock.call.mockImplementation(async(command,args)=>{
+      if(command==='host_prepare_single')return new Promise(resolve=>{release=resolve;});
+      if(command==='host_queue_schedule')return {messageId:args!.message.id,sessionId:'task',revision:0,ordinal:1,status:'queued',message:args!.message,createdAt:1,updatedAt:1};
+    });
+    const job=useHub.getState().send('执行时的补充');
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({queuePending:true});
+    await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
+    release({request:{},assistant:{},resumePrompt:'补充',contextRuns:[]});await job;
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]?.hostQueued).toBe(true);
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePending).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+});
