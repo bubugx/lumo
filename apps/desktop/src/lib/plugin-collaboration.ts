@@ -1,9 +1,10 @@
 import type { Role, Session } from './types';
 import { visibleTeamText } from './team';
 import { teamActivities } from './team-activity';
+import type { SessionDelivery } from './session-deliveries';
 
 /** Session-scoped projection: no credentials, provider configuration or role prompts. */
-export function collaborationSnapshot(session: Session | undefined, roles: Role[]) {
+export function collaborationSnapshot(session: Session | undefined, roles: Role[], resources: SessionDelivery[] = []) {
   if (!session || session.mode !== 'team') return null;
   const run = session.teamRun;
   const ids = new Set([...(run?.selectionMode === "auto" ? [] : session.roleIds), ...(run?.memberIds || []), ...(run?.tasks.map(t => t.roleId) || []), ...(run ? [run.coordinatorId] : [])]);
@@ -11,6 +12,7 @@ export function collaborationSnapshot(session: Session | undefined, roles: Role[
     version: 2,
     availableRoleCount: run?.availableRoleIds?.length || roles.length,
     session: { id: session.id, name: session.name },
+    resources,
     roles: [...ids].map(id => { const role = roles.find(r => r.id === id); return {id, name: role?.name || '已移除成员', color: role?.color || '#b8a3cd'}; }),
     run: run ? {
       id: run.id, status: run.status, coordinatorId: run.coordinatorId, detail: run.detail, selectionMode: run.selectionMode, context: run.context,

@@ -56,6 +56,7 @@ export function useConversationScroll(
     const el = scroll.current;
     if (!el) return;
     let readingAnchor: { element: HTMLElement; offset: number } | undefined;
+    let measuredHeight = el.scrollHeight, measuredViewport = el.clientHeight;
     const rememberAnchor = () => {
       if (follow.current) { readingAnchor = undefined; return; }
       const messages = el.querySelector(".messages")?.children;
@@ -73,6 +74,11 @@ export function useConversationScroll(
       if (element?.classList.contains("message")) readingAnchor = { element, offset: element.getBoundingClientRect().top - top };
     };
     const sync = () => {
+      const resized = el.scrollHeight !== measuredHeight || el.clientHeight !== measuredViewport;
+      measuredHeight = el.scrollHeight; measuredViewport = el.clientHeight;
+      // Native scroll notifications can precede ResizeObserver when Markdown
+      // grows. A layout change is not a request to leave follow mode.
+      if (resized && follow.current) { bottom(); return; }
       const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       if (activating.current) return;
       setAtBottom(near);
@@ -89,6 +95,12 @@ export function useConversationScroll(
         frame.current = requestAnimationFrame(sync);
       }
     };
+    const touch = () => { activating.current = false; follow.current = false; cancelAnimationFrame(frame.current); };
+    const keyboard = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target?.closest("input,textarea,[contenteditable=true]")) return;
+      if (["ArrowUp", "PageUp", "Home"].includes(e.key)) touch();
+    };
     const resize = new ResizeObserver(() => {
       // Worker formatting and offscreen layout can change heights above the
       // reader. Preserve the visible message, also on WebViews without native
@@ -101,6 +113,7 @@ export function useConversationScroll(
       // exposes one frame at the old scroll offset after cards/Markdown resize.
       if (follow.current) bottom();
       else sync();
+      measuredHeight = el.scrollHeight; measuredViewport = el.clientHeight;
     });
     const observe = () => {
       resize.disconnect();
@@ -115,12 +128,16 @@ export function useConversationScroll(
     mutation.observe(el, { childList: true });
     el.addEventListener("scroll", sync, { passive: true });
     el.addEventListener("wheel", wheel, { passive: true });
+    el.addEventListener("touchstart", touch, { passive: true });
+    el.addEventListener("keydown", keyboard);
     return () => {
       resize.disconnect();
       mutation.disconnect();
       cancelAnimationFrame(frame.current);
       el.removeEventListener("scroll", sync);
       el.removeEventListener("wheel", wheel);
+      el.removeEventListener("touchstart", touch);
+      el.removeEventListener("keydown", keyboard);
     };
   }, [sessionId]);
   useEffect(() => {

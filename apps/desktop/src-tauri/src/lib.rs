@@ -70,6 +70,7 @@ mod requirements_workflow;
 mod client_storage;
 mod plugin_execution;
 mod plugin_tools;
+mod session_deliveries;
 mod plugin_tool_runtime;
 mod tool_catalog;
 mod project_apps;
@@ -2674,6 +2675,7 @@ pub fn run() {
             plugin_api::plugin_storage,
             plugin_api::plugin_database,
             plugin_api::plugin_requirements,
+            session_deliveries::session_deliveries,
             deployment::plugin_deploy,
             document_editor::plugin_editor,
             plugin_api::plugin_knowledge,

@@ -7,6 +7,12 @@ mod transport;
 use serde_json::{json, Value};
 use std::path::Path;
 pub const READ_ACTIONS: &[&str] = &["catalog", "context", "job", "history"];
+pub(crate) fn deliveries(root:&Path,plugin:&str,session:&str)->Result<Vec<Value>,String>{
+    let db=store::database(root,plugin)?;
+    let mut q=db.prepare("SELECT id,action,status,created,finished,exit_code FROM deployment_jobs WHERE plugin=?1 AND session=?2 ORDER BY created DESC LIMIT 100").map_err(|e|e.to_string())?;
+    let rows=q.query_map(rusqlite::params![plugin,session],|r|Ok(json!({"kind":"deployment","id":r.get::<_,String>(0)?,"title":format!("部署任务 · {}",r.get::<_,String>(1)?),"status":r.get::<_,String>(2)?,"createdAt":r.get::<_,i64>(3)?,"updatedAt":r.get::<_,Option<i64>>(4)?.unwrap_or(r.get::<_,i64>(3)?),"exitCode":r.get::<_,Option<i32>>(5)?,"association":"session"}))).map_err(|e|e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
 pub fn permission(action: &str) -> &'static str {
     if READ_ACTIONS.contains(&action) {
         "deploy.read"

@@ -6,7 +6,7 @@ import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { DesignReferences } from "./DesignReferences";
 import { MessageArtifacts } from "./MessageArtifacts";
-import { RequirementDelivery } from "./RequirementDelivery";
+import { MessagePluginDeliveries } from "./MessagePluginDeliveries";
 import { Button as UiButton } from "@lumo/ui";
 import {
   failedUserMessage,
@@ -35,12 +35,14 @@ const MessageText = memo(function MessageText({
   text,
   assistant,
   remote = false,
+  streaming = false,
 }: {
   text: string;
   assistant: boolean;
   remote?: boolean;
+  streaming?: boolean;
 }) {
-  return <MessageMarkdown remote={remote} text={(assistant ? messageText(text) : text).replace(
+  return <MessageMarkdown remote={remote} streaming={streaming} text={(assistant ? messageText(text) : text).replace(
     /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
     "",
   )}/>;
@@ -208,6 +210,7 @@ export const MessageView = memo(function MessageView({
                 text={b.text}
                 assistant={m.role === "assistant"}
                 remote={!!m.deviceExecution}
+                streaming={m.status === "thinking"}
               />
             ))
           ) : (
@@ -247,13 +250,13 @@ export const MessageView = memo(function MessageView({
           </div>
         )}
         {m.role === "assistant" && !m.deviceExecution && (
-          <MessageArtifacts
+          <MessagePluginDeliveries
             message={m}
             sessionId={ownerId || sessionId || ""}
           />
         )}
         {m.role === "assistant" && (
-          <RequirementDelivery
+          <MessageArtifacts
             message={m}
             sessionId={ownerId || sessionId || ""}
           />

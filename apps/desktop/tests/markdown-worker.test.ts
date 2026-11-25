@@ -64,3 +64,17 @@ it('bounds inactive parse history and keeps complete text readable if workers fa
  cache.subscribe('new message',()=>{});vi.runOnlyPendingTimers();workers[0].onerror?.();expect(cache.read('new message')).toBeUndefined();
  cache.subscribe('complete fallback',()=>{});vi.runOnlyPendingTimers();expect(workers).toHaveLength(1);
 });
+
+it('publishes a completed prefix to the current stream without appending an unformatted table tail',()=>{
+ vi.useFakeTimers();vi.stubGlobal('Worker',FakeWorker);
+ const cache=new MarkdownCache();const prefix='| 检查项 | 状态 |\n| --- | --- |\n| A | 已验证 |\n';
+ const leave=cache.subscribe(prefix,()=>{});vi.runOnlyPendingTimers();leave();
+ const notify=vi.fn();cache.subscribe(prefix+'| B | 执行中',notify);
+ workers[0].finish();
+ expect(notify).toHaveBeenCalledOnce();
+ expect(cache.readLatest(prefix+'| B | 执行中')?.text).toBe(prefix);
+ expect(cache.readLatest('unrelated')).toBeUndefined();
+ vi.runOnlyPendingTimers();workers[0].finish();
+ expect(cache.readLatest(prefix+'| B | 执行中')?.text).toBe(prefix+'| B | 执行中');
+ workers[0].onerror?.();expect(cache.readLatest(prefix+'| B | 执行中')).toBeUndefined();
+});

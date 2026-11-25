@@ -325,3 +325,21 @@ test("failed design persistence retracts the pending reference and surfaces the 
     expect.objectContaining({ error: expect.stringContaining("disk failed") }),
   );
 });
+
+describe('plugin record navigation',()=>{
+ test('reads only the selected original record and bypasses transcript persistence',async()=>{
+  const {usePluginResourceFocus}=await import('../src/lib/session-deliveries');const f=fixture();
+  const resource={key:'test.plugin:design:a',pluginId:'test.plugin',kind:'design',id:'a',title:'原稿'};
+  usePluginResourceFocus.setState({pluginId:'test.plugin',sessionId:'session',key:resource.key,revision:4});
+  f.call.mockResolvedValue({resources:[resource],errors:[]} as never);
+  await expect(f.dispatcher.invoke('resource.read',{id:'arbitrary-other'})).resolves.toMatchObject({id:'a',focusRevision:4});
+  expect(f.dependencies.syncState).not.toHaveBeenCalled();
+  f.call.mockResolvedValue({resources:[],errors:[]} as never);
+  await expect(f.dispatcher.invoke('resource.read')).rejects.toThrow('解除关联');
+ });
+ test('navigation rejects background calls and changed conversations',async()=>{
+  const f=fixture(true);await expect(f.dispatcher.invoke('collaboration.openResource',{key:'any'})).rejects.toThrow('交互面板');expect(f.call).not.toHaveBeenCalled();
+  const other=fixture();other.call.mockImplementation(async()=>{other.setState({...other.state(),activeSession:'other'});return {resources:[],errors:[]}as never});
+  await expect(other.dispatcher.invoke('collaboration.openResource',{key:'any'})).rejects.toThrow('会话已切换');
+ });
+});

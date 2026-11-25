@@ -508,6 +508,24 @@ function App() {
       report(e);
     }
   }
+  useEffect(() => {
+    let live = true, handled = 0, generation = 0;
+    const focus = async () => {
+      const current = ++generation;
+      try {
+        const resource = await lumo.invoke("resource.read");
+        if (!live || current !== generation || !resource || resource.kind !== "requirement" || resource.focusRevision === handled) return;
+        const latest = await api("get", { id: resource.id });
+        if (!live || current !== generation) return;
+        request.current++;
+        setDoc(latest);
+        handled = resource.focusRevision;
+      } catch (e) { if (live && current === generation) report(e); }
+    };
+    void focus();
+    const off = lumo.on("resource.changed", () => void focus());
+    return () => { live = false; off(); };
+  }, []);
   async function startCreate() {
     setSaving(true);
     try {

@@ -1,5 +1,6 @@
 import { diagnostic } from "../lib/diagnostics";
 import { useDesignFocus } from "../lib/design-focus";
+import { usePluginResourceFocus, useSessionDeliveries } from "../lib/session-deliveries";
 import { Channel } from "@tauri-apps/api/core";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import { pluginDocument } from "../lib/plugins/sandbox";
@@ -512,6 +513,14 @@ export function PluginHost({
       if (!runtimeOnly && request.pluginId === plugin.id)
         connection.send({ event: "artifact.changed" });
     });
+    const unsubscribeResource = usePluginResourceFocus.subscribe((request) => {
+      if (!runtimeOnly && request.pluginId === plugin.id)
+        connection.send({ event: "resource.changed" });
+    });
+    const unsubscribeDeliveries = useSessionDeliveries.subscribe(() => {
+      if (!runtimeOnly && plugin.manifest.permissions.includes("session.read"))
+        connection.send({ event: "collaboration.changed" });
+    });
     const requirementsChanged = () =>
       connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
@@ -523,6 +532,8 @@ export function PluginHost({
       dispatcher.dispose();
       unsubscribe();
       unsubscribeArtifact();
+      unsubscribeResource();
+      unsubscribeDeliveries();
       unsubscribeDesignFocus();
       window.removeEventListener(
         "lumo:requirements-change",

@@ -285,6 +285,20 @@ function Studio() {
     read();const off=lumo.on("designReference.changed",read);
     return()=>{disposed=true;off();};
   }, []);
+  useEffect(() => {
+    let disposed=false, handled=0, generation=0;
+    const read=()=>{const current=++generation;return safe(async()=>{
+      const resource=await lumo.invoke("resource.read");
+      if(disposed||current!==generation||!resource||resource.kind!=="design"||resource.focusRevision===handled)return;
+      if(pending.current||dirtyRef.current||failed.current||editing.current||pointer.current)throw Error("请先完成当前设计的保存，再打开会话设计稿");
+      const value=await api("get",{projectId:resource.id});
+      if(disposed||current!==generation)return;
+      if(pending.current||dirtyRef.current||failed.current||editing.current||pointer.current)throw Error("当前设计尚未保存，暂未切换项目");
+      accept(value,false);setPage(value.pageIds.includes(resource.nodeId)?resource.nodeId:value.pageIds[0]);setSelection([]);setTab("layers");handled=resource.focusRevision;
+    });};
+    read();const off=lumo.on("resource.changed",read);
+    return()=>{disposed=true;off();};
+  }, []);
   const home = async () => {
     if (pending.current || dirty || failed.current) {
       setError("请先完成当前修改并核对保存结果，再返回项目管理台");

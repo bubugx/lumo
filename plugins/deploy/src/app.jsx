@@ -190,6 +190,23 @@ function App() {
       clearInterval(t);
     };
   }, [selectedJob?.id]);
+  useEffect(() => {
+    let live = true, handled = 0, generation = 0;
+    const focus = async () => {
+      const current = ++generation;
+      try {
+        const resource = await window.lumo.invoke("resource.read");
+        if (!live || current !== generation || !resource || resource.kind !== "deployment" || resource.focusRevision === handled) return;
+        const job = await invoke("job", { id: resource.id });
+        if (!live || current !== generation) return;
+        setPage("history"); setSelectedJob(job); handled = resource.focusRevision;
+      } catch (e) { if (live && current === generation) message(e.message || String(e), "error"); }
+    };
+    void focus();
+    const off = window.lumo.on("resource.changed", () => void focus());
+    const context = window.lumo.on("context.changed", () => { setSelectedJob(null); void refresh(); });
+    return () => { live = false; off(); context(); };
+  }, []);
   const act = async (fn) => {
     if (busy) return;
     setBusy(true);

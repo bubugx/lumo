@@ -8,6 +8,7 @@ const invalidations = new Set([
   "requirements.changed",
   "designReference.changed",
   "artifact.changed",
+  "resource.changed",
 ]);
 /** Streaming updates invalidate a projection; only the latest invalidation of
  * each kind is needed. Replies and streamed payloads always bypass this queue. */

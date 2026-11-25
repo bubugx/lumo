@@ -450,6 +450,7 @@ kbd {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overflow-anchor: none;
   display: flex;
   flex-direction: column;
   isolation: isolate;
@@ -3931,3 +3932,5 @@ html.is-dragging-float iframe {
    painted: WebKit's asynchronous fling can outrun content-visibility:auto and
    expose unpainted rows even though their content is already loaded. */
 .markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere;}
+/* A growing row must not redistribute every previously visible column. */
+.markdown.is-streaming table { table-layout: fixed; }

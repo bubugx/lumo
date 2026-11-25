@@ -1,6 +1,7 @@
 import type { Root } from "hast";
 
-type Entry = { id: number; text: string; tree?: Root; failed?: boolean; bytes: number; listeners: Set<() => void> };
+type Parsed = { text: string; tree: Root };
+type Entry = { id: number; text: string; tree?: Root; parsed?: Parsed; failed?: boolean; bytes: number; listeners: Set<() => void> };
 let scrollingUntil = 0;
 if (typeof window !== "undefined") {
   const scrolling = (event: Event) => {
@@ -21,6 +22,15 @@ export class MarkdownCache {
   private unavailable = false;
   constructor(private limit = 12 * 1024 * 1024, private maxEntries = 128) {}
   read = (text: string) => this.entries.get(text)?.tree;
+  readLatest = (text: string): Parsed | undefined => {
+    if (this.unavailable || this.entries.get(text)?.failed) return undefined;
+    const exact = this.entries.get(text)?.parsed;
+    if (exact) return exact;
+    let latest: Parsed | undefined;
+    for (const entry of this.entries.values())
+      if (entry.parsed && (!latest || entry.text.length > latest.text.length) && text.startsWith(entry.text)) latest = entry.parsed;
+    return latest;
+  };
   subscribe(text: string, listener: () => void) {
     let entry = this.entries.get(text);
     if (!entry) {
@@ -72,9 +82,15 @@ export class MarkdownCache {
             if (remaining > 0) { setTimeout(publish, remaining); return; }
             this.active = undefined;
             current.tree = data.tree;
+            if (data.tree) current.parsed = { text: current.text, tree: data.tree };
             current.failed = data.failed;
             current.bytes = data.bytes || current.bytes;
             for (const listener of current.listeners) listener();
+            // A parse can finish after another token has arrived. Wake the
+            // current revision too, so continuous output never starves rendering.
+            if (current.tree) for (const entry of this.entries.values())
+              if (entry !== current && entry.listeners.size && entry.text.startsWith(current.text))
+                for (const listener of entry.listeners) listener();
             this.trim();
             this.schedule();
           };
@@ -92,6 +108,7 @@ export class MarkdownCache {
     this.worker?.terminate();
     this.worker = undefined;
     this.trim();
+    for (const entry of this.entries.values()) for (const listener of entry.listeners) listener();
     // Keep the complete readable plain text if a WebView cannot start workers.
   }
 }

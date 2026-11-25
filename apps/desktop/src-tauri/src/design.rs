@@ -835,6 +835,13 @@ pub(crate) fn owned_grants(root: &Path, session: &str) -> Result<Vec<Value>, Str
         .map_err(|e| e.to_string())?;
     rows.map(|row| { let (plugin,project,reference,raw)=row.map_err(|e|e.to_string())?; let doc:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?; Ok(json!({"id":reference,"pluginId":plugin,"label":doc["name"],"scope":{"projectId":project,"fileKey":project,"nodeId":"document","access":"write"},"dataKey":"agent-owned"})) }).collect()
 }
+pub(crate) fn deliveries(root:&Path,plugin:&str,session:&str,saved:&Value)->Result<Vec<Value>,String>{
+    let db=db(root)?;
+    let mut q=db.prepare("SELECT p.id,p.revision,json_extract(p.document,'$.name'),json_extract(p.document,'$.pageIds[0]'),json_extract(p.document,'$.updatedAt'),json_extract(p.document,'$.createdAt') FROM design_projects p WHERE p.plugin=?1 AND (EXISTS(SELECT 1 FROM design_agent_projects a WHERE a.plugin=p.plugin AND a.project=p.id AND a.session=?2) OR p.id IN (SELECT json_extract(value,'$.scope.projectId') FROM json_each(?3) WHERE json_extract(value,'$.pluginId')=?1)) ORDER BY p.rowid DESC LIMIT 100").map_err(|e|e.to_string())?;
+    let rows=q.query_map(rusqlite::params![plugin,session,saved["pluginContexts"].as_array().map(|a|json!(a)).unwrap_or(json!([])).to_string()],|r|Ok(json!({"kind":"design","id":r.get::<_,String>(0)?,"revision":r.get::<_,i64>(1)?,"title":r.get::<_,Option<String>>(2)?,"nodeId":r.get::<_,Option<String>>(3)?,"updatedAt":r.get::<_,Option<i64>>(4)?,"createdAt":r.get::<_,Option<i64>>(5)?,"association":"session"}))).map_err(|e|e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
+
 fn dispatch_as(
     root: &Path,
     plugin: &str,

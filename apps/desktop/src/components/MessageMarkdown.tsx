@@ -37,7 +37,7 @@ export function renderParsedMarkdown(tree: Root, remote: boolean): ReactNode {
   return content;
 }
 
-export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = false }: { text: string; remote?: boolean }) {
+export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = false, streaming = false }: { text: string; remote?: boolean; streaming?: boolean }) {
   const container = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -52,20 +52,17 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = fa
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const tree = useSyncExternalStore(
+  const parsed = useSyncExternalStore(
     useMemo(() => (listener: () => void) => visible ? markdownCache.subscribe(text, listener) : () => {}, [text, visible]),
-    () => markdownCache.read(text),
+    () => markdownCache.readLatest(text),
     () => undefined,
   );
-  const content = useMemo(() => tree ? renderParsedMarkdown(tree, remote) : null, [tree, remote]);
-  const previous = useRef<{text: string; remote: boolean; content: ReactNode} | undefined>(undefined);
-  if (content) previous.current = {text, remote, content};
-  const prefix = previous.current;
-  const extending = !content && prefix?.remote === remote && text.startsWith(prefix.text);
-  // The entire message is readable immediately. Parsing never delays navigation
-  // or leaves a white hole while the worker formats tables, links and code.
-  return <div ref={container} className="markdown">
-    <Fragment key="formatted">{content || (extending ? prefix.content : null)}</Fragment>
-    <span key="pending" className="markdown-pending">{content ? "" : extending ? text.slice(prefix.text.length) : text}</span>
+  const content = useMemo(() => parsed ? renderParsedMarkdown(parsed.tree, remote) : null, [parsed, remote]);
+  // Retain the latest parsed revision while the worker catches up. Appending
+  // raw table/code tails and replacing them a frame later changes height twice
+  // per token. The first unparsed text remains readable if workers are absent.
+  return <div ref={container} className={`markdown${streaming ? " is-streaming" : ""}`}>
+    <Fragment key="formatted">{content}</Fragment>
+    <span key="pending" className="markdown-pending">{content ? "" : text}</span>
   </div>;
 });

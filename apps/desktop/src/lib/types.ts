@@ -358,6 +358,7 @@ export interface Plugin {
     panel?: string;
     entry?: string;
     contributes?: {
+      resourceNavigation?: boolean;
       sidebar?: PluginContribution;
       tool?: PluginContribution;
       agentTools?: {

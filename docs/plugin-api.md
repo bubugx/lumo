@@ -595,7 +595,7 @@ bound 返回 requirement（当前优先打开项）与 requirements（会话直�
 
 ## 协作可视化插件接口
 
-`collaboration.snapshot` 需要 `session.read`，仅允许交互面板读取当前活动角色会话；普通单人会话或未选会话返回 null。当前返回 `{version:2,availableRoleCount,session:{id,name},roles,run,activities,messages}`。版本 2 保留版本 1 的原有字段，并增加自动选角和上下文来源信息：
+`collaboration.snapshot` 需要 `session.read`，仅允许交互面板读取当前活动角色会话；普通单人会话或未选会话返回 null。当前返回 `{version:2,availableRoleCount,session:{id,name},roles,run,activities,messages,resources}`。版本 2 保留版本 1 的原有字段，并增加自动选角和上下文来源信息：
 
 - `availableRoleCount` 是本次可用目录的数量；`roles` 仅含实际参与者的 id/name/color，不能把整个目录当成在执行的成员。
 - `run.selectionMode='auto'` 表示自动选角；旧会话缺少此字段时保留原来的成员语义。
@@ -607,6 +607,10 @@ bound 返回 requirement（当前优先打开项）与 requirements（会话直�
 - `run.requirements` 是宿主持有的逐项验收清单，`run.review.checks` 记录各项证据。`messages[].health={state,detail,at,idleMs}` 描述模型重连、工具等待和阶段交接等实际状态，`messages[].configuration={model?,provider?,reasoningEffort?}` 是 CLI 返回的有效配置元数据，不含地址、凭据或私有提示词。未返回时不猜测。
 
 messages 包含当前运行的公开文字输出、角色和 @ 身份、任务标识及时间，工具仅含名称/状态。凭据、角色提示词、思考块、工具参数和完整工具输出不在接口范围。宿主重新检查最新插件启用状态与权限，后台工具运行时无法调用。
+
+从客户端 0.1.47 起，`resources` 提供当前会话的真实插件成果元数据：`key/pluginId/pluginName/kind/id/title`，以及适用的需求编号、状态、revision、documentRevision、更新时间和 association（session/project）。需求来自真实会话/项目关联，设计来自会话引用或 Agent 新建项目的所有权，部署仅限当前会话任务；归档、解除关联、停用或撤权后不再展示。记录不包含正文、图层树、部署脚本、完整输出或凭据。此字段表示最新文档，回放时应明确标注“当前最新内容”，不得冒充历史版本。
+
+可视化面板用 `collaboration.openResource({key})` 打开准确的原始文档或任务。需要 `session.read`，仅允许用户交互面板调用；宿主按当前会话重新查询记录，不接受模型自报的任意 ID，也不改变需求绑定或部署环境。支持精确定位的目标插件应声明 `contributes.resourceNavigation: true`。旧插件未声明时显示更新提示，不把默认页当作准确定位。目标插件通过 `resource.read` 读取用户点击的导航请求，返回自己的当前会话资源与 `focusRevision`，无请求时为 null；该读取要求对应的 requirements.read、design.read 或 deploy.read。监听 `resource.changed` 处理同一插件内连续定位，首次挂载也应读取。异步加载须丢弃过期定位；设计有未保存修改时应保留修改并说明原因。API 仅导航，不写入业务内容、不导入副本、不触发部署执行。
 
 会话内容、成员或活动会话变化时发送 `collaboration.changed`，插件应合并并发刷新。`surface.changed` 的 visible=false 时应暂停渲染与回放。回放界面、时间还原、办公室场景和动画属于独立 `lumo.office` 插件，客户端不内置可视化依赖或入口。`session.read` 同时允许读取当前会话的执行正文，安装时应向用户说明。
 

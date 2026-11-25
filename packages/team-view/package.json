@@ -6,7 +6,8 @@
   "exports": {
     "./model.mjs": "./src/model.mjs",
     "./pipeline.mjs": "./src/pipeline.mjs",
-    "./Pipeline.jsx": "./src/Pipeline.jsx"
+    "./Pipeline.jsx": "./src/Pipeline.jsx",
+    "./ResourceDeliveries.jsx": "./src/ResourceDeliveries.jsx"
   },
   "dependencies": {
     "@lumo/ui": "workspace:*",

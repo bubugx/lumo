@@ -75,5 +75,6 @@ export const editor = {
 /** Current team only; requires session.read and an interactive surface. */
 export const collaboration = {
   snapshot: () => invoke('collaboration.snapshot'),
+  openResource: key => invoke('collaboration.openResource', { key }),
   onChanged: (callback) => on('collaboration.changed', callback),
 };

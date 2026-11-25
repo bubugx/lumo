@@ -49,6 +49,7 @@ import { Menu, Select } from "./Select";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
 import { TeamPreparation, TeamProgress } from "./TeamProgress";
+import { SessionDeliveries } from "./SessionDeliveries";
 const RoleForm = lazyView(() =>
   import("./Management").then((m) => ({ default: m.RoleForm })),
 );
@@ -525,6 +526,7 @@ export const Conversation = memo(function Conversation() {
       }}
     >
       {session?.deviceTask?.origin && <div className="device-source-banner">来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName} 的协作任务，结果会回传到来源会话。</div>}
+      <SessionDeliveries session={session} />
       <div className="conversation-scroll" ref={scroll}>
         {session?.messages.length ? (
           <MessageHistory key={session.id} session={session} />

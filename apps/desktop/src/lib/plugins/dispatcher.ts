@@ -5,6 +5,8 @@ import { preparePluginDraft } from "../plugin-composer";
 import { collaborationSnapshot } from "../plugin-collaboration";
 import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
 import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
+import { refreshSessionDeliveries, usePluginResourceFocus, type DeliverySnapshot } from "../session-deliveries";
+import { openSessionDelivery } from "../delivery-navigation";
 
 export interface PluginDispatcherDependencies {
   getState: () => Hub;
@@ -80,6 +82,8 @@ export class PluginDispatcher {
       method !== "designReference.read" &&
       method !== "context.read" &&
       method !== "collaboration.snapshot" &&
+      method !== "collaboration.openResource" &&
+      method !== "resource.read" &&
       method !== "composer.write" &&
       method !== "agent.attachContext" &&
       !persistedRead
@@ -167,13 +171,36 @@ export class PluginDispatcher {
         cwd: workspace.path,
         path: String(args.path || ""),
       });
+    } else if (method === "collaboration.openResource" || method === "resource.read") {
+      if (this.runtimeOnly) throw Error("成果导航仅供交互面板使用");
+      if (method === "collaboration.openResource" ? !permissions.includes("session.read") :
+        !["requirements.read", "design.read", "deploy.read"].some((p) => permissions.includes(p)))
+        throw Error("插件缺少成果读取权限");
+      const focus = usePluginResourceFocus.getState();
+      const sessionId = state.activeSession || "";
+      if (method === "resource.read" && (focus.sessionId !== sessionId || focus.pluginId !== this.pluginId)) return null;
+      const snapshot = await this.dependencies.call<DeliverySnapshot>("session_deliveries", { sessionId });
+      this.assertActive();
+      if (this.dependencies.getState().activeSession !== sessionId) throw Error("会话已切换，请重新打开");
+      const resource = snapshot.resources.find((r) => r.key === (method === "resource.read" ? focus.key : args.key) &&
+        (method !== "resource.read" || r.pluginId === this.pluginId));
+      if (!resource) throw Error("关联内容已移除、解除关联或插件已停用，请刷新");
+      if (method === "resource.read") return { ...resource, focusRevision: focus.revision };
+      openSessionDelivery(resource, sessionId);
+      result = { opened: true };
     } else if (method === "collaboration.snapshot") {
       if (!permissions.includes("session.read"))
         throw Error("插件缺少 session.read 权限");
       if (this.runtimeOnly) throw Error("协作快照仅供交互面板读取");
+      const session = state.sessions.find((s) => s.id === state.activeSession);
+      const deliveries = session ? await refreshSessionDeliveries(session.id,
+        () => this.dependencies.call<DeliverySnapshot>("session_deliveries", { sessionId: session.id }), 3000) : undefined;
+      this.assertActive();
+      if (this.dependencies.getState().activeSession !== state.activeSession) throw Error("会话已切换，请刷新");
       result = collaborationSnapshot(
-        state.sessions.find((s) => s.id === state.activeSession),
+        session,
         state.roles,
+        deliveries?.resources,
       );
     } else if (method === "designReference.read") {
       if (!permissions.includes("design.read"))

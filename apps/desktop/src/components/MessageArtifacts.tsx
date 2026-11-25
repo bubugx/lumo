@@ -33,7 +33,7 @@ export function MessageArtifacts({message,sessionId}:{message:Message;sessionId:
   const artifacts=desktop?(cached || (loaded?.key===key?loaded.files:[])):candidates;
   if(!artifacts.length||message.status==='thinking')return null;
   return <section className="message-artifacts" aria-label="交付产物">
-    <div className="message-artifacts-heading">交付产物 <span>{artifacts.length}</span></div>
+    <div className="message-artifacts-heading">文件产物 <span>{artifacts.length}</span></div>
     {(expanded?artifacts:artifacts.slice(0,5)).map(file=>{const Icon=/^(PPT|PPTX|ODP)$/.test(file.extension)?Presentation:/^(XLSX?|CSV|ODS)$/.test(file.extension)?Table2:/^(PNG|JPE?G|WEBP|SVG|GIF|AVIF|FIG|SKETCH|DESIGN)$/.test(file.extension)?Image:file.extension==='ZIP'?FileArchive:FileText;
       return <Button key={file.path} className="message-artifact-card" title={file.path} onClick={()=>openArtifact(file.path,false,sessionId)}><span className="message-artifact-icon"><Icon size={22}/></span><span className="message-artifact-name">{file.name}<small>{file.extension}</small></span><ArrowUpRight size={15}/></Button>;
     })}
