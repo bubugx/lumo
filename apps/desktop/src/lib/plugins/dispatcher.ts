@@ -1,6 +1,7 @@
 import { useDesignFocus } from "../design-focus";
 import type { Hub } from "../hub-types";
-import type { Resource } from "../types";
+import type { Attachment, Resource } from "../types";
+import { wholeFileReference } from "../text-references";
 import { preparePluginDraft } from "../plugin-composer";
 import { collaborationSnapshot } from "../plugin-collaboration";
 import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
@@ -68,6 +69,7 @@ export class PluginDispatcher {
       "storage.get",
       "artifact.read",
       "artifact.reveal",
+      "artifact.reference",
       "storage.list",
       "storage.stats",
       "requirements.list",
@@ -118,7 +120,7 @@ export class PluginDispatcher {
         args: { ...args, ...job },
       });
       this.dependencies.completeJob(job);
-    } else if (method === "artifact.read" || method === "artifact.reveal") {
+    } else if (method === "artifact.read" || method === "artifact.reveal" || method === "artifact.reference") {
       if (this.runtimeOnly) throw Error("交付文件仅供用户打开的交互面板读取");
       const request = usePluginArtifact.getState();
       if (
@@ -133,6 +135,8 @@ export class PluginDispatcher {
       )
         throw Error("此插件没有当前交付文件的读取授权");
       const session = state.sessions.find((s) => s.id === request.sessionId);
+      if (method === "artifact.reference" && (!permissions.includes("composer.write") || !session || session.archivedAt))
+        throw Error("此设计稿无法添加到当前会话");
       const cwd =
         state.workspaces.find((w) => w.id === session?.workspaceId)?.path ||
         session?.directory;
@@ -149,14 +153,27 @@ export class PluginDispatcher {
         { cwd, path: request.path },
       );
       this.assertActive();
-      if (
+      const outdated = () =>
         usePluginArtifact.getState().revision !== request.revision ||
-        this.dependencies.getState().activeSession !== request.sessionId
-      )
-        return null;
+        this.dependencies.getState().activeSession !== request.sessionId ||
+        !this.dependencies.getState().plugins.some(plugin => plugin.id === this.pluginId && plugin.enabled);
+      if (outdated()) return null;
+      const name = request.path.split(/[\\/]/).pop() || request.path;
+      if (method === "artifact.reference") {
+        const attachment = await this.dependencies.call<Attachment>("import_attachment", {
+          name, data: file.data, sessionId: request.sessionId,
+        });
+        this.assertActive();
+        if (outdated()) return null;
+        const reference = wholeFileReference(crypto.randomUUID(), request.sessionId, request.path, attachment);
+        this.dependencies.emit("lumo:compose", {
+          text: "", mode: "append", sessionId: request.sessionId, attachments: [], textReferences: [reference],
+        });
+        return { ok: true };
+      }
       result = {
         ...request,
-        name: request.path.split(/[\\/]/).pop(),
+        name,
         data: file.data,
       };
     } else if (method === "workspace.read") {
@@ -196,10 +213,11 @@ export class PluginDispatcher {
       const deliveries = session ? await refreshSessionDeliveries(session.id,
         () => this.dependencies.call<DeliverySnapshot>("session_deliveries", { sessionId: session.id }), 3000) : undefined;
       this.assertActive();
-      if (this.dependencies.getState().activeSession !== state.activeSession) throw Error("会话已切换，请刷新");
+      const latest = this.dependencies.getState();
+      if (latest.activeSession !== state.activeSession) throw Error("会话已切换，请刷新");
       result = collaborationSnapshot(
-        session,
-        state.roles,
+        latest.sessions.find((s) => s.id === latest.activeSession),
+        latest.roles,
         deliveries?.resources,
       );
     } else if (method === "designReference.read") {
@@ -287,6 +305,8 @@ export class PluginDispatcher {
     } else if (method === "composer.write") {
       if (!permissions.includes("composer.write"))
         throw new Error("插件缺少 composer.write 权限");
+      if (!state.activeSession || !state.sessions.some(s => s.id === state.activeSession && !s.archivedAt))
+        throw Error("请先打开要添加内容的会话");
       const draft = await preparePluginDraft(
         {
           ...args,
@@ -304,7 +324,7 @@ export class PluginDispatcher {
         },
         state.activeSession,
         (name, data) =>
-          this.dependencies.call("import_attachment", { name, data }),
+          this.dependencies.call("import_attachment", { name, data, sessionId: state.activeSession }),
       );
       const latest = this.dependencies.getState();
       if (latest.activeSession !== draft.sessionId)

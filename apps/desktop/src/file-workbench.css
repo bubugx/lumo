@@ -23,10 +23,10 @@
 .artifact-markdown table { border-collapse:collapse; width:100%; }
 .artifact-markdown td,.artifact-markdown th { padding:7px; border:1px solid var(--border); }
 .artifact-html { border:0; flex:1; width:100%; min-height:0; background:#fff; }
-.artifact-image { flex:1; min-height:0; overflow:auto; display:flex; align-items:center; justify-content:center; padding:12px; }
-.artifact-image img { max-width:100%; max-height:100%; object-fit:contain; }
+.artifact-image { position:relative; flex:1; min-height:0; overflow:auto; display:flex; align-items:center; justify-content:center; padding:12px; }
+.artifact-image > img { max-width:100%; max-height:100%; object-fit:contain; }
 .artifact-media { width:100%; max-height:100%; margin:auto; }
-.pdf-preview { flex:1; min-height:0; overflow:auto; background:var(--soft); }
+.pdf-preview { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; background:var(--soft); }
 .preview-pagination { display:flex; justify-content:center; gap:14px; padding:9px; position:sticky; top:0; z-index:1; background:var(--surface); border-bottom:1px solid var(--border); font-size:11px; align-items:center; }
 .preview-pagination button { background:var(--hover); color:var(--text); border:0; border-radius:5px; padding:5px 8px; cursor:pointer; }
 .preview-pagination button:disabled { opacity:.4; cursor:default; }
@@ -61,3 +61,33 @@
 .workspace-file-sidebar {flex-shrink:0;max-width:65%;min-width:0;}
 .workspace-file-sidebar.is-collapsed {padding:6px 2px;gap:0;}
 .workspace-files-toggle {align-self:flex-end;padding:4px;min-height:24px;}
+
+.artifact-image-brush { position:absolute; top:10px; right:10px; display:inline-flex; align-items:center; gap:6px; }
+
+.file-reference-surface { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; overflow:hidden; }
+.file-reference-surface :is(.artifact-markdown, .office-preview, .spreadsheet-scroll, .pdf-text-layer) {
+  user-select:text;
+  -webkit-user-select:text;
+}
+.file-reference-menu .menu-item { justify-content:flex-start; gap:8px; }
+.pdf-sheet { position:relative; margin-inline:auto; --scale-round-x:1px; --scale-round-y:1px; }
+.pdf-sheet canvas { width:100%; height:100%; }
+.pdf-text-layer { position:absolute; inset:0; overflow:clip; line-height:1; text-size-adjust:none; -webkit-text-size-adjust:none; transform-origin:0 0; }
+.pdf-text-layer[data-main-rotation="90"] { transform:rotate(90deg) translateY(-100%); }
+.pdf-text-layer[data-main-rotation="180"] { transform:rotate(180deg) translate(-100%, -100%); }
+.pdf-text-layer[data-main-rotation="270"] { transform:rotate(270deg) translateX(-100%); }
+.pdf-text-layer :is(span, br) {
+  position:absolute;
+  color:transparent;
+  white-space:pre;
+  cursor:text;
+  transform-origin:0 0;
+  user-select:text;
+  -webkit-user-select:text;
+}
+.pdf-text-layer span:not(.markedContent) {
+  font-size:calc(var(--total-scale-factor) * var(--font-height, 0) * var(--min-font-size, 1));
+  transform:rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+.pdf-text-layer .markedContent { display:contents; }
+.pdf-text-layer ::selection { color:transparent; background:var(--selection); }

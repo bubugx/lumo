@@ -32,7 +32,7 @@ Playwright WebKit 在本机建立页面时停滞，因此没有以它宣称通�
 
 ## 版本与证据
 
-桌面修复版为 0.1.47。配套本地插件为需求空间 0.2.3、Design 0.3.6、部署空间 0.1.3、协作办公室 0.4.3、团队执行台 0.1.2，最低客户端均为 0.1.47，以免旧宿主缺少导航 API。此处记录本地实现与验证，不代表已部署服务器或发布 npm。
+桌面修复版为 0.1.47。配套本地插件为需求空间 0.2.3、Design 0.3.6、部署空间 0.1.3、协作办公室 0.4.3、团队执行台 0.1.2，最低客户端均为 0.1.47，以免旧宿主缺少导航 API。此处保留实现阶段的本地验证记录。后续按用户指令已重新构建三个平台并完成服务器、自动更新及配套插件发布，见 [0.1.47 发布验收](client-release-0.1.47-2026-11-26.md)。
 
 证据目录：`work/session-deliveries-2026-11-25/`，含 `ui-result.json`、`metadata.json`、`streaming-layout-result.json`、`baseline/streaming-layout-samples.json`、`native-stream/result.json`、原始视频抽帧及需求/部署/执行台截图。最终检查数量、安装包和插件打包信息汇总于 `result.json`。
 
@@ -42,6 +42,6 @@ Playwright WebKit 在本机建立页面时停滞，因此没有以它宣称通�
 - Rust 全量 725 passed、40 ignored（包含交互 QA 入口）；0 failed。
 - 最终端到端包含 8 项检查，生产组件及实际插件 UI 对接真实 Rust/SQLite，未出现页面运行时错误；捕获的插件错误提示也纳入检查。
 - macOS Apple Silicon 0.1.47 生产安装包已生成；codesign 校验和更新包不可变内容、签名、签名版本及篡改拒绝检查通过。此为现有 ad hoc 应用签名及 Ed25519 更新签名，本轮没有 Apple 公证。
-- 安装包：`work/artifacts/Lumo-0.1.47-mac-arm64.zip`，19245344 字节，SHA-256 `f5dcdd1145144f61bd02ed797d4d6e8f4c394cd051e5fc5799ca635666601eaf`。
+- 安装包：`work/artifacts/Lumo-0.1.47-mac-arm64.zip`，19245344 字节，SHA-256 `dc5f84da3e58b86e8dc096b1289c90c5cc7e6b92d07042d5c7c30d8c3db52316`。
 - 配套五个插件 tgz 已本地打包并校验包内清单与 SHA-512，位于 `work/session-deliveries-2026-11-25/packages/`。它们依赖新宿主精确定位 API，应配套更新。
-- 最终 `result.json` 为 `passed: true`。本轮未部署服务器、发布 npm 或替换用户当前安装；线上仍是上一轮发布的桌面 0.1.46、office 0.4.2、team-console 0.1.1。
+- 最终 `result.json` 为 `passed: true`。本地实现验收时尚未发布。后续用户授权发布已完成：线上桌面 0.1.47、office 0.4.3、team-console 0.1.2，配套需求、设计和部署插件也已更新；最终公网哈希以发布验收及 work/deploy/release-0.1.47/result.json 为准。

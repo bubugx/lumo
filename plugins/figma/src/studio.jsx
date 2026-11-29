@@ -1,3 +1,4 @@
+import { VisualAnnotation } from "@lumo/ui/visual-annotation";
 import { Empty } from "@lumo/ui";
 import { MessageNotice } from "@lumo/ui";
 import { MessageFeedback } from "@lumo/ui";
@@ -10,6 +11,7 @@ import { marqueeNodes, worldMatrix, localPoint, penPath, pathHandles, movePathHa
 import { pathBox, pathString } from "./geometry.js";
 import { textLines } from "./text-layout.js";
 import { previewDesign } from "./preview.js";
+import { AgentConstruction, constructionTargets } from "./AgentConstruction.jsx";
 import { importSvg } from "./import-svg.js";
 import { TokenPanel, TokenEditor, ResourcePanel } from "./library.jsx";
 import {
@@ -60,6 +62,7 @@ import {
   AlertCircle,
   Ellipsis,
   PenTool,
+  Pencil,
   Search,
 } from "lucide-react";
 import {
@@ -132,6 +135,7 @@ function Studio() {
     [page, setPage] = useState(""),
     [selection, setSelection] = useState([]),
     [agentPicking, setAgentPicking] = useState(false),
+    [annotation, setAnnotation] = useState(null),
     [agentHover, setAgentHover] = useState(null),
     [agentAttaching, setAgentAttaching] = useState(false),
     [tool, setTool] = useState("select"),
@@ -153,6 +157,9 @@ function Studio() {
     [svgSource, setSvgSource] = useState("");
   const docRef = useRef(doc),
     canvas = useRef(null),
+    sceneSvg = useRef(null),
+    currentPageRef = useRef(page),
+    surfaceVisible = useRef(true),
     fileInput = useRef(null),
     tokensInput = useRef(null),
     assetInput = useRef(null),
@@ -164,6 +171,7 @@ function Studio() {
     pointer = useRef(null),
     clipboard = useRef(null);
   dirtyRef.current = dirty;
+  currentPageRef.current = page;
   const projectList = useRef(null), projectListJob = useRef(null);
   const attaching = useRef(false);
   const penRef = useRef([]);
@@ -195,6 +203,15 @@ function Studio() {
       setError(e.message || String(e));
       return null;
     }
+  };
+  const [deliveryMenu, setDeliveryMenu] = useState(null);
+  const addDelivery = () => {
+    setDeliveryMenu(null);
+    void safe(async () => {
+      const result = await lumo.invoke("artifact.reference");
+      if (!result?.ok) throw Error("请在原会话中重新打开交付设计稿");
+      setNotice("已添加到会话");
+    });
   };
   const open = async (id) =>
     safe(async () => {
@@ -315,44 +332,52 @@ function Studio() {
     setModal("");
     await safe(loadList);
   };
+  useEffect(() => lumo.on("surface.changed", ({ visible }) => {
+    surfaceVisible.current = visible;
+    if (!visible) {
+      setAgentEdits(null);
+      setAnnotation(null);
+    }
+  }), []);
   useEffect(() => {
     if (!doc) return;
     let stopped = false;
+    let reading = false;
     const timer = setInterval(async () => {
       if (
+        reading ||
         pending.current ||
         pointer.current ||
         editing.current ||
-        document.hidden
+        !surfaceVisible.current
       )
         return;
+      reading = true;
       try {
-        const fresh = await api("get", { projectId: doc.id });
+        const fresh = await api("get", { projectId: doc.id, knownRevision: docRef.current.revision });
         if (
-          !stopped &&
+          fresh && !stopped && surfaceVisible.current &&
+          !pending.current && !pointer.current && !editing.current &&
           docRef.current?.id === fresh.id &&
           fresh.revision > docRef.current.revision
         ) {
+          const activePage = currentPageRef.current;
+          const previous = docRef.current;
+          const targets = constructionTargets(fresh, previous, activePage);
+          if (targets.length && !previous.nodes[activePage]?.children.length)
+            fit(null, fresh, activePage);
           accept(fresh);
-          if (
-            fresh.lastEdit?.source === "agent" &&
-            fresh.lastEdit.revision === fresh.revision
-          ) {
-            setAgentEdits({
-              revision: fresh.revision,
-              ids: (fresh.lastEdit.nodeIds || [])
-                .filter(
-                  (id) => fresh.nodes[id] && fresh.nodes[id].type !== "PAGE",
-                )
-                .slice(0, 12),
-            });
-          }
+          setAgentEdits(targets.length ? {
+            projectId: fresh.id, page: activePage, revision: fresh.revision, targets,
+          } : null);
           setNotice("已同步 Agent 或另一窗口的设计修改");
         }
       } catch (e) {
         if (!stopped) setError(e.message);
+      } finally {
+        reading = false;
       }
-    }, 1800);
+    }, 950);
     return () => {
       stopped = true;
       clearInterval(timer);
@@ -360,9 +385,14 @@ function Studio() {
   }, [doc?.id]);
   useEffect(() => {
     if (!agentEdits) return;
-    const timer = setTimeout(() => setAgentEdits(null), 2200);
+    const timer = setTimeout(() => setAgentEdits(null), 3800);
     return () => clearTimeout(timer);
   }, [agentEdits]);
+  useEffect(() => {
+    setAgentEdits(null);
+    setAnnotation(null);
+  }, [doc?.id, page]);
+  useEffect(() => lumo.on("context.changed", () => setAnnotation(null)), []);
   const mutate = async (operations, action = "apply", retry = false) => {
     if (!docRef.current || pending.current) return null;
     if (failed.current && !retry) {
@@ -412,9 +442,12 @@ function Studio() {
   const update = (id, props) => mutate([{ op: "update", id, props }]);
   const selected = doc?.nodes[selection[0]],
     currentPage = doc?.nodes[page];
-  const fit = (target) => {
-    if (!doc || !canvas.current) return;
-    const b = target && doc.nodes[target.nodeId] && doc.nodes[target.nodeId].type !== "PAGE" ? {...absolutePosition(doc,target.nodeId),width:Math.max(1,doc.nodes[target.nodeId].width),height:Math.max(1,doc.nodes[target.nodeId].height)} : bounds(doc, page),
+  const fit = (target, document = doc, pageId = page) => {
+    if (!document || !canvas.current) return;
+    const node = document.nodes[target?.nodeId];
+    const b = node && node.type !== "PAGE"
+        ? { ...absolutePosition(document, node.id), width: Math.max(1, node.width), height: Math.max(1, node.height) }
+        : bounds(document, pageId),
       r = canvas.current.getBoundingClientRect(),
       z = Math.max(
         0.05,
@@ -604,6 +637,7 @@ function Studio() {
   };
   useEffect(() => {
     const key = (e) => {
+      if (annotation) return;
       if (agentPicking && !modal) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -693,7 +727,7 @@ function Studio() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [doc, page, selection, modal, agentPicking]);
+  }, [doc, page, selection, modal, agentPicking, annotation]);
   useEffect(()=>{
     const copy=e=>{
       if(inputTarget(e) || modal || !docRef.current || !selection.length)return;
@@ -801,6 +835,32 @@ function Studio() {
         setBusy(false);
       }
     });
+  const startAnnotation = () => {
+    if (annotation) { setAnnotation(null); return; }
+    if (pending.current || dirty || failed.current || pointer.current || penRef.current.length) {
+      setError("请先完成当前编辑，再圈画设计稿");
+      return;
+    }
+    const svg = sceneSvg.current;
+    if (!svg || !canvas.current) return;
+    const { width, height } = svg.getBoundingClientRect();
+    if (width < 1 || height < 1) return;
+    const snapshot = svg.cloneNode(true);
+    snapshot.querySelectorAll(".selection-outline, [data-resize-node], [data-agent-pick-outline], .vector-handles, .pen-preview, .marquee-selection").forEach(node => node.remove());
+    snapshot.setAttribute("width", Math.ceil(width));
+    snapshot.setAttribute("height", Math.ceil(height));
+    snapshot.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const background = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    background.setAttribute("width", "100%");
+    background.setAttribute("height", "100%");
+    background.setAttribute("fill", getComputedStyle(canvas.current).backgroundColor);
+    snapshot.prepend(background);
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(snapshot)], { type: "image/svg+xml;charset=utf-8" }));
+    setAgentPicking(false);
+    setAgentHover(null);
+    setAnnotation(url);
+  };
+  useEffect(() => () => { if (annotation) URL.revokeObjectURL(annotation); }, [annotation]);
   const startAgentPicker = () => {
     if (agentPicking) {
       setAgentPicking(false);
@@ -1289,6 +1349,7 @@ function Studio() {
         </div>
         <div className="header-actions">
           {delivery?.projectId === doc?.id && <Button icon={FolderOpen} label="在文件夹中显示" onClick={()=>safe(()=>lumo.invoke("artifact.reveal"))}/>} 
+          {delivery?.projectId === doc?.id && delivery && <Button icon={FilePlus2} label="将设计稿添加到会话" onClick={addDelivery} />}
           <Button
             icon={Upload}
             label="导入设计稿"
@@ -1300,9 +1361,11 @@ function Studio() {
                 icon={MousePointer2}
                 label={agentPicking ? "取消选择 · Esc" : "选择页面或节点加入对话"}
                 active={agentPicking}
-                disabled={agentAttaching}
+                disabled={agentAttaching || !!annotation}
                 onClick={startAgentPicker}
               />
+              <Button icon={Pencil} label="圈画设计稿并提问" active={!!annotation}
+                aria-pressed={!!annotation} disabled={agentAttaching} onClick={startAnnotation} />
               <Button
                 icon={Download}
                 label="导出设计稿"
@@ -1577,8 +1640,12 @@ function Studio() {
                           />
                         </div>
                       </div>
-              {!currentPage?.children.length && (
-                        <Empty size="compact" title="暂无图层" description="按 F 添加画框。" />
+                      {!currentPage?.children.length && (
+                        <div className="layers-empty">
+                          <Button icon={Frame} label="添加画框 · F" onClick={() => insert("FRAME")}>
+                            添加画框 <kbd>F</kbd>
+                          </Button>
+                        </div>
                       )}
                     </section>
                   </>
@@ -1605,6 +1672,14 @@ function Studio() {
               ref={canvas}
               tabIndex={0}
               aria-label="设计画布"
+              onContextMenu={(event) => {
+                if (!delivery || delivery.projectId !== doc.id || agentPicking || annotation) return;
+                event.preventDefault();
+                setDeliveryMenu({
+                  left: Math.max(8, Math.min(event.clientX, window.innerWidth - 180)),
+                  top: Math.max(8, Math.min(event.clientY, window.innerHeight - 42)),
+                });
+              }}
               onPointerDownCapture={(e) => {
                 if (!agentPicking || !e.target.closest(".scene-svg")) return;
                 e.preventDefault();
@@ -1654,11 +1729,24 @@ function Studio() {
                   importDesign(e.dataTransfer.files[0]);
               }}
             >
+              {deliveryMenu && delivery?.projectId === doc.id && (
+                <div className="delivery-context-menu" role="menu" aria-label="交付设计稿操作" style={deliveryMenu}
+                  onPointerDown={event => event.stopPropagation()}
+                  onBlur={() => setDeliveryMenu(null)}
+                  onKeyDown={event => {
+                    if (event.key !== "Escape") return;
+                    event.stopPropagation();
+                    setDeliveryMenu(null);
+                    canvas.current?.focus();
+                  }}>
+                  <UiButton role="menuitem" autoFocus onClick={addDelivery}>将设计稿添加到会话</UiButton>
+                </div>
+              )}
               {agentPicking && <div className="agent-pick-banner" role="status" onPointerDown={e=>e.stopPropagation()}>
                 <MousePointer2 size={14}/><span>点击页面空白或节点，加入 Agent 对话</span><Button icon={X} label="取消选择 · Esc" onClick={startAgentPicker}/>
               </div>}
               {agentPicking && agentHover === page && <div className="agent-pick-page" aria-label={`选择页面 ${currentPage.name}`} />}
-              <svg width="100%" height="100%" className="scene-svg">
+              <svg width="100%" height="100%" className="scene-svg" ref={sceneSvg}>
                 <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
                   {currentPage?.children.map(shape)}
                   {gesture?.mode==="marquee" && <rect className="marquee-selection" aria-label="框选区域" x={Math.min(gesture.p.x,gesture.end.x)} y={Math.min(gesture.p.y,gesture.end.y)} width={Math.abs(gesture.end.x-gesture.p.x)} height={Math.abs(gesture.end.y-gesture.p.y)} fill="var(--design-selection)" fillOpacity="0.1" stroke="var(--design-selection)" strokeWidth={1/zoom} pointerEvents="none" />}
@@ -1669,75 +1757,17 @@ function Studio() {
                       <circle cx={p.x} cy={p.y} r={4/zoom} fill={i===0 ? "var(--design-selection)" : "white"} stroke="var(--design-selection)" strokeWidth={1/zoom}/>
                     </g>)}
                   </g>}
-                  {agentEdits && (
-                    <g
-                      key={agentEdits.revision}
-                      className="agent-construction"
-                      pointerEvents="none"
-                      aria-label="Agent 已写入设计修改"
-                    >
-                      {agentEdits.ids.map((id) => {
-                        const n = doc.nodes[id],
-                          p = absolutePosition(doc, id);
-                        let parent = n;
-                        while (parent?.parentId)
-                          parent = doc.nodes[parent.parentId];
-                        if (parent?.id !== page) return null;
-                        return (
-                          <g key={id} transform={`translate(${p.x} ${p.y})`}>
-                            <rect
-                              className="agent-outline"
-                              width={n.width}
-                              height={n.height}
-                              rx={2 / zoom}
-                              fill="none"
-                              stroke="var(--design-selection)"
-                              strokeWidth={2 / zoom}
-                            />
-                          </g>
-                        );
-                      })}
-                      {agentEdits.ids[0] &&
-                        (() => {
-                          const p = absolutePosition(doc, agentEdits.ids[0]);
-                          return (
-                            <g
-                              className="agent-cursor"
-                              transform={`translate(${p.x} ${p.y}) scale(${1 / zoom})`}
-                            >
-                              <path
-                                d="M0 0 L0 19 L5 14 L9 22 L13 20 L9 12 L17 12 Z"
-                                fill="var(--design-selection)"
-                                stroke="white"
-                              />
-                              <rect
-                                x="18"
-                                y="17"
-                                width="46"
-                                height="20"
-                                rx="5"
-                                fill="var(--design-selection)"
-                              />
-                              <text x="25" y="31" fill="white" fontSize="11">
-                                Agent
-                              </text>
-                            </g>
-                          );
-                        })()}
-                    </g>
-                  )}
                 </g>
               </svg>
-              {!currentPage?.children.length && (
-                <div className="canvas-empty"><Empty title="这里是你的新画布" description="按 F 创建画框，或拖入设计文件。">
-                  <UiButton
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => insert("FRAME")}
-                  >
-                    添加画框
-                  </UiButton>
-                </Empty></div>
+              {agentEdits?.projectId === doc.id && agentEdits.page === page && agentEdits.revision === doc.revision && (
+                <AgentConstruction key={agentEdits.revision} targets={agentEdits.targets} pan={pan} zoom={zoom} scene={sceneSvg} />
               )}
+              {annotation && <VisualAnnotation source={annotation} onClose={() => setAnnotation(null)}
+                onAttach={async data => {
+                  await lumo.invoke("composer.write", { mode: "append", files: [{ name: "设计稿标注.png", data }] });
+                  setAnnotation(null);
+                  setNotice("已将标注图加入会话草稿");
+                }} />}
               <div
                 className="canvas-bottom"
                 onPointerDown={(e) => e.stopPropagation()}

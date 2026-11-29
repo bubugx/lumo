@@ -364,7 +364,7 @@ impl HostStore {
         session: &str,
         user: Value,
         restart: bool,
-    ) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    ) -> Result<(Workflow, Vec<StoredEvent>, bool), String> {
         if user["role"] != "user"
             || user["id"]
                 .as_str()
@@ -389,9 +389,12 @@ impl HostStore {
             if old != &user {
                 return Err("引导消息标识已用于不同内容".into());
             }
-            return Ok((value, vec![]));
+            return Ok((value, vec![], true));
         }
-        if value.cleared || value.spec.execution.status != "active" {
+        if value.cleared || value.spec.execution.status == "complete" {
+            return Ok((value, vec![], false));
+        }
+        if value.spec.execution.status != "active" {
             return Err("持续任务当前没有执行，请先恢复任务。".into());
         }
         if value.guidance.len() >= 100 {
@@ -416,7 +419,7 @@ impl HostStore {
             at: time,
         });
         tx.commit().map_err(database)?;
-        Ok((value, events))
+        Ok((value, events, true))
     }
     pub fn execution_permission(
         &self,
@@ -451,13 +454,18 @@ impl HostStore {
         Ok(events)
     }
     pub(crate) fn execution_result(&self, run: &str) -> Result<Option<TurnResult>, String> {
-        let Some(receipt) = self.get(run)? else {
+        Self::execution_result_in(&self.connection()?, run)
+    }
+    /// Queue dispatch already owns a transaction. Read the receipt and output
+    /// from that snapshot instead of repeatedly opening independent readers.
+    pub(crate) fn execution_result_in(db: &rusqlite::Connection, run: &str) -> Result<Option<TurnResult>, String> {
+        let status: Option<String> = db.query_row("SELECT status FROM host_commands WHERE command_id=?1", [run], |r| r.get(0)).optional().map_err(database)?;
+        let Some(status) = status else {
             return Ok(None);
         };
-        if ["accepted", "running"].contains(&receipt.status.as_str()) {
+        if ["accepted", "running"].contains(&status.as_str()) {
             return Ok(None);
         }
-        let db = self.connection()?;
         let mut query=db.prepare("SELECT kind,data FROM host_events WHERE command_id=?1 AND kind IN ('agent.text','agent.session','agent.goal','agent.done') ORDER BY sequence").map_err(database)?;
         let rows = query
             .query_map([run], |r| {
@@ -466,7 +474,7 @@ impl HostStore {
             .map_err(database)?;
         let mut output: Vec<(String, String)> = vec![];
         let mut result = TurnResult {
-            status: receipt.status,
+            status,
             thread: None,
             goal: None,
             text: String::new(),
@@ -576,6 +584,7 @@ fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
     value.run_id = None;
     value.spec.execution.iterations += 1;
     if value.restart_requested {
+        value.prior_text = tail(&result.text, 32000);
         value.restart_requested = false;
         value.spec.execution.next_run = None;
         return value;
@@ -953,27 +962,30 @@ pub async fn host_execution_guide(
     id: String,
     session_id: String,
     user: Value,
-) -> Result<(), String> {
+) -> Result<Option<Value>, String> {
     let store = state.host.clone();
     let key = id.clone();
     let session = session_id.clone();
     let message = user.clone();
     // Persist before steering. A lost IPC response can safely retry the same
     // message ID without delivering it to the CLI twice.
-    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, events, accepted) = tauri::async_runtime::spawn_blocking(move || {
         store.execution_guide(&key, &session, message, true)
     })
     .await
     .map_err(database)??;
+    if !accepted {
+        return Ok(Some(value.view()));
+    }
     if events.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     publish(&app, events);
     if let Some(run) = value.run_id {
         crate::stop_agent(app.state::<crate::Hub>(), run).await?;
     }
     start(app, id);
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1178,15 +1190,31 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn guidance_arriving_after_completion_can_be_sent_as_a_new_turn() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let revision = value.revision;
+        let finished = advance(value, result("succeeded", "<lumo-goal>complete</lumo-goal>"));
+        store.execution_update(revision, finished, None).unwrap();
+        let user = json!({"id":"late","role":"user","blocks":[{"type":"text","text":"新的补充"}]});
+        let (finished, events, accepted) = store.execution_guide("goal", "s", user, true).unwrap();
+        assert!(!accepted);
+        assert!(events.is_empty());
+        assert_eq!(finished.view()["lifecycle"], "complete");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn guidance_and_future_permissions_are_durable_and_do_not_restart_twice() {
         let (root, store) = store();
         let (mut value, _) = store.execution_submit(spec()).unwrap();
         value.run_id = Some("first".into());
         store.execution_update(value.revision, value, None).unwrap();
         let user = json!({"id":"u","role":"user","blocks":[{"type":"text","text":"最新要求"}]});
-        let (value, events) = store
+        let (value, events, accepted) = store
             .execution_guide("goal", "s", user.clone(), true)
             .unwrap();
+        assert!(accepted);
         assert_eq!(events.last().unwrap().kind, "execution.guidance");
         assert!(value.restart_requested);
         assert!(store

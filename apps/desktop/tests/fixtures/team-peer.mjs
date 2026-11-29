@@ -1,5 +1,6 @@
 // Actual stdio fixture for the host team scheduler; no remote model requests.
 import {createInterface} from 'node:readline';
+import {visualWork} from './team-visual-work.mjs';
 import {spawn} from 'node:child_process';
 import {appendFileSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -23,7 +24,7 @@ async function verifyRecall(){
   log({kind:'context-recall',verified:true,recordId:record.id,revision:page.revision});
  }finally{lines.close();child.kill()}
 }
-const directive=(tasks=[],state='continue')=>`<lumo-team>${JSON.stringify({state,tasks,workflow:{kind:'general',complexity:'standard',brief:'按用户原始目标完成交付，尊重文件边界和依赖，所有结论以真实验证为准。',managerId:'role0',reviewerId:'role3',reason:'产品统筹，另一个成员独立核验'},requirements:tasks.map(task=>({id:'req-'+task.id,description:task.instruction,taskIds:[task.id]}))})}</lumo-team>`;
+const directive=(tasks=[],state='continue')=>`<lumo-team>${JSON.stringify({state,tasks,workflow:{kind:caseName==='visual'?'development':'general',complexity:'standard',brief:'按用户原始目标完成交付，尊重文件边界和依赖，所有结论以真实验证为准。',managerId:'role0',reviewerId:'role3',reason:'产品统筹，另一个成员独立核验'},requirements:tasks.map(task=>({id:'req-'+task.id,description:task.instruction,taskIds:[task.id]}))})}</lumo-team>`;
 const work=(id,role,access,paths,dependsOn,instruction)=>({id,roleId:role,title:id,instruction,access,paths,dependsOn});
 log({kind:'spawn'});
 for await(const line of createInterface({input:process.stdin})){
@@ -44,7 +45,14 @@ for await(const line of createInterface({input:process.stdin})){
   notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'TEAM_BEGIN_'+caseName+'_'+task+'\n'});
   let text='',delay=80,status='completed';
   if(process.env.LUMO_QA_ROLE_CONTEXT==='1'&&caseName==='normal'&&task==='C')await verifyRecall();
-  if(task==='plan'){
+  if(caseName==='visual'&&task==='plan'){
+   const stage=(id,role,tag,deps,paths,marker)=>({...work(id,role,'write',paths,deps,'TEAM_TASK_'+marker),stage:tag});
+   text=directive([stage('design','role1','visual_design',[],['visual-design.json','visual-design.svg'],'DESIGN'),stage('contract','role0','technical_review',['design'],['contract.md'],'CONTRACT'),stage('ui','role2','ui_implementation',['contract'],['visual-index.html','VISUAL-RUN.md'],'UI'),stage('visual','role1','visual_review',['ui'],['visual-report.json','visual-desktop.png','visual-mobile.png'],'VISUAL')]);
+  }else if(caseName==='visual'&&['DESIGN','CONTRACT','UI','VISUAL'].includes(task)){
+   text=await visualWork(task,prompt,process.env.LUMO_QA_TEAM_PROJECT);
+  }else if(caseName==='visual'&&task==='deliver'){
+   text='<lumo-team>'+JSON.stringify({state:'complete',tasks:[],artifacts:[{path:'visual-index.html',title:'Actual interface',summary:'Saved design baseline implemented and browser verified'},{path:'VISUAL-RUN.md',title:'Run instructions',summary:'Actual entry and design source'}]})+'</lumo-team>';
+  }else if(task==='plan'){
    // A provider may abandon a partially streamed control block, then publish
    // a corrected final item. The scheduler must not retry the old draft.
    if(caseName==='normal')notify('item/agentMessage/delta',{itemId:'answer-'+turn,turnId:active,delta:'<lumo-team>{"requirements":[{\n'});

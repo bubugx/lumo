@@ -368,7 +368,7 @@ describe("versioned native / renderer single-turn preparation parity", () => {
     expect(bridge.call.mock.calls[0][0]).toBe("host_prepare_single");
     expect(bridge.call.mock.calls[0][1].input).toEqual(sample.input);
   });
-  it("routes heavy histories through saved native preparation, including a not-yet-enqueued user", async () => {
+  it("routes heavy histories through binary native preparation with the live user boundary", async () => {
     for (const queued of [false, true]) {
       const samples = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples;
       const sample = structuredClone(queued ? samples.find((s: Sample) => s.name === "queued-turn") : samples[0]);
@@ -380,10 +380,9 @@ describe("versioned native / renderer single-turn preparation parity", () => {
       await legacy(sample.input);
       expect(bridge.call).toHaveBeenCalledOnce();
       const [command, args] = bridge.call.mock.calls[0];
-      expect(command).toBe("host_prepare_saved_single");
-      expect(args.input.session.messages).toBeUndefined();
-      expect(args.input.session.preparationUserId).toBe(sample.input.session.messages.at(-1).id);
-      expect(args.input.session.preparationMessage).toEqual(queued ? sample.input.session.messages.at(-1) : undefined);
+      expect(command).toBe("host_prepare_single_fast");
+      expect(args.input.session.messages).toEqual(sample.input.session.messages);
+      expect(args.input.queued).toBe(queued);
     }
   });
   it("propagates native validation failure instead of silently using a reduced fallback", async () => {

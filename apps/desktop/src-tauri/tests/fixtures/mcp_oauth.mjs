@@ -7,8 +7,11 @@ const server=createServer(async(req,res)=>{try{
  const reply=(value,code=200,headers={})=>{const data=JSON.stringify(value);res.writeHead(code,{'Content-Type':'application/json',...headers});res.end(data);};
  if(req.method==='GET'){
   const q=url.searchParams;
-  if(url.pathname.startsWith('/.well-known/oauth-protected-resource'))return reply({resource:base+'/mcp',authorization_servers:[base]});
-  if(url.pathname.startsWith('/.well-known/oauth-authorization-server'))return reply({issuer:base,authorization_endpoint:base+'/authorize',token_endpoint:base+'/token',registration_endpoint:base+'/register',code_challenge_methods_supported:['S256']});
+  if(url.pathname==='/metrics') return reply({registrations:state.registrations||0});
+  if(url.pathname.startsWith('/.well-known/oauth-protected-resource'))return reply({resource:base+'/mcp',authorization_servers:[base+'/gateway']});
+  if(url.pathname==='/.well-known/oauth-authorization-server/gateway')return reply({issuer:base+'/tenant'});
+  if(url.pathname==='/tenant/.well-known/openid-configuration')return reply({issuer:base+'/tenant/',authorization_endpoint:base+'/authorize',token_endpoint:base+'/token',registration_endpoint:base+'/register',code_challenge_methods_supported:['S256']});
+  if(url.pathname==='/.well-known/oauth-authorization-server/foreign')return reply({issuer:'https://other.example.test/tenant'});
   if(url.pathname==='/authorize'){
    assert.equal(q.get('code_challenge_method'),'S256');assert.equal(q.get('resource'),base+'/mcp');state.challenge=q.get('code_challenge');
    return reply({},302,{Location:q.get('redirect_uri')+'?'+new URLSearchParams({code:'fixture-code',state:q.get('state')})});
@@ -20,6 +23,8 @@ const server=createServer(async(req,res)=>{try{
  }
  let body='';for await(const chunk of req)body+=chunk;
  if(url.pathname==='/register'){
+  state.registrations=(state.registrations||0)+1;
+  if(state.registrations>1)return reply({},429);
   const v=JSON.parse(body);assert.equal(v.token_endpoint_auth_method,'none');assert(v.redirect_uris[0].startsWith('http://127.0.0.1:'));return reply({client_id:'fixture-client'});
  }
  if(url.pathname==='/token'){

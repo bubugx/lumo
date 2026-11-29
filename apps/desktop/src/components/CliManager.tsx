@@ -1,8 +1,9 @@
+import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, Download, ExternalLink, Loader2, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Check, Download, ExternalLink, Loader2, Search, Trash2, X } from "lucide-react";
 
 import { call, errorText, uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -149,7 +150,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
       </>}
       {taskId && <InstallationProgress taskId={taskId}/>}
       {error && <MessageFeedback>{error}</MessageFeedback>}
-      <footer><UiButton className="text-button" disabled={!!busy} onClick={()=>void refresh().catch(e=>setError(errorText(e)))}><RefreshCw size={14}/>刷新安装状态</UiButton><span>关闭窗口后安装继续，可再次打开查看进度。</span></footer>
+      <footer><RefreshButton className="text-button" disabled={!!busy} onRefresh={() => refresh().catch(e => setError(errorText(e)))}>刷新安装状态</RefreshButton><span>关闭窗口后安装继续，可再次打开查看进度。</span></footer>
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>;
 }

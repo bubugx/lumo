@@ -4,6 +4,7 @@ export interface PluginDraft {
   mode: "append" | "replace";
   sessionId: string;
   attachments: Attachment[];
+  textReferences?: import("./text-references").DraftReference[];
   mentionIds?: string[];
   pendingReferenceId?: string;
   referenceStartedAt?: number;

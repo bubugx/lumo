@@ -6,3 +6,45 @@ test('console distinguishes upstream failure, task wait and verified acceptance'
  const view=consoleView(snapshot,1000);assert.equal(view.alerts.length,2);assert.equal(view.alerts[0].detail,'HTTP 502');assert.equal(view.alerts[1].detail,'真实文件未通过');assert.equal(view.summary.completed,0);assert.equal(view.checks[0].passed,false);assert.equal(view.latest.get('plan').configuration.reasoningEffort,'medium');
  assert.equal(consoleView(null).tasks.length,0);
 });
+
+test('one card per role keeps opposite directions and attributes only owned deliveries', async () => {
+  const { roleNetwork } = await import('../src/role-network.mjs');
+  const tasks = [
+    { id: 'plan', roleId: 'lead', phase: 'plan', status: 'completed' },
+    { id: 'draft', roleId: 'writer', phase: 'work', status: 'completed', handoffFrom: ['plan'] },
+    { id: 'revise', roleId: 'writer', phase: 'work', status: 'running', handoffFrom: ['plan'], dependsOn: ['draft', 'plan'] },
+    { id: 'review', roleId: 'lead', phase: 'review', status: 'pending', handoffFrom: ['draft'] },
+    { id: 'old', roleId: 'lead', phase: 'work', status: 'superseded' },
+  ];
+  const view = {
+    roles: [{ id: 'lead' }, { id: 'writer' }, { id: 'waiting' }],
+    run: {
+      coordinatorId: 'lead',
+      artifacts: [{ path: 'draft.md', taskId: 'draft' }, { path: 'unattributed.md' }],
+      tasks,
+    },
+    resources: [
+      { key: 'owned', createdByRoleId: 'writer' },
+      { key: 'shared' },
+    ],
+    messages: [{ taskId: 'revise', health: { state: 'retrying' } }],
+  };
+  const graph = roleNetwork(view, consoleView(view));
+  assert.equal(graph.nodes.length, 3);
+  assert.deepEqual(graph.roles.get('lead').tasks.map(task => task.id), ['plan', 'review', 'old']);
+  assert.equal(graph.roles.get('lead').total, 2);
+  assert.equal(graph.roles.get('waiting').total, 0);
+  assert.deepEqual(graph.roles.get('writer').artifacts.map(item => item.path), ['draft.md']);
+  assert.deepEqual(graph.roles.get('writer').resources.map(item => item.key), ['owned']);
+  assert.equal(graph.edges.length, 2);
+  const outgoing = graph.edges.find(edge => edge.from === 'lead');
+  const incoming = graph.edges.find(edge => edge.to === 'lead');
+  assert.equal(outgoing.kind, 'assignment');
+  assert.equal(outgoing.taskIds.size, 2);
+  assert.equal(outgoing.flowing, false);
+  assert.equal(incoming.kind, 'handoff');
+  assert.notEqual(outgoing.path, incoming.path);
+  const revised = roleNetwork({ ...view, messages: [] }, consoleView({ ...view, messages: [] }));
+  assert.equal(revised.edges.find(edge => edge.from === 'lead').flowing, true);
+  assert.deepEqual(revised.nodes.map(({ x, y }) => [x, y]), graph.nodes.map(({ x, y }) => [x, y]));
+});

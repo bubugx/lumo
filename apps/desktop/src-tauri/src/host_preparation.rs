@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -57,10 +57,10 @@ fn visible_team(text: &str) -> String {
 }
 
 fn transcript(messages: &[Value]) -> String {
-    let parts: Vec<_> = messages
-        .iter()
-        .filter(|m| m["role"] != "system")
-        .map(|m| {
+    let mut parts = Vec::new();
+    let mut remaining = 32_000;
+    for m in messages.iter().rev().filter(|m| m["role"] != "system") {
+        let part = {
             let body = array(m, "blocks")
                 .iter()
                 .filter(|b| b["type"] == "text")
@@ -90,9 +90,19 @@ fn transcript(messages: &[Value]) -> String {
                     )
                 }
             )
-        })
-        .collect();
-    tail(&parts.join("\n\n"), 32_000)
+        };
+        let separator = usize::from(!parts.is_empty()) * 2;
+        let part = if separator > 0 { format!("{part}\n\n") } else { part };
+        let clipped = tail(&part, remaining);
+        remaining -= clipped.encode_utf16().count();
+        let full = clipped.len() == part.len();
+        parts.push(clipped);
+        if !full || remaining == 0 {
+            break;
+        }
+    }
+    parts.reverse();
+    parts.concat()
 }
 fn context_runs(messages: &[Value]) -> Vec<String> {
     let active: HashSet<_> = messages
@@ -116,15 +126,22 @@ fn reference(
     assistant: &str,
     key: &str,
     queued: bool,
+    root: Option<&Path>,
 ) -> Result<Option<LogicalTurn>, String> {
     if messages.len() > 20_000 {
         return Ok(None);
     }
     let before = &messages[..user];
-    let semantic = before
-        .iter()
-        .map(crate::checkpoints::turns::semantic)
-        .collect::<Result<Vec<_>, _>>()?;
+    let semantic = |message: &Value| {
+        if let Some(root) = root {
+            if array(message, "blocks").iter().any(|block| block["textSource"].is_string() || block["titleSource"].is_string()) {
+                let mut expanded = message.clone();
+                crate::transcript_payload::expand_message(root, &mut expanded)?;
+                return crate::checkpoints::turns::semantic(&expanded);
+            }
+        }
+        crate::checkpoints::turns::semantic(message)
+    };
     let reference = LogicalTurn {
         version: 1,
         kind: if queued { "queue" } else { "single" }.into(),
@@ -132,16 +149,18 @@ fn reference(
         assistant_message_id: assistant.into(),
         native_key: key.into(),
         before_ids: before.iter().map(|m| string(m, "id").to_string()).collect(),
-        history_digest: host_store::fingerprint(&json!(semantic)),
-        user_digest: host_store::fingerprint(&crate::checkpoints::turns::semantic(
-            &messages[user],
-        )?),
+        history_digest: crate::checkpoints::turns::history_digest(before, semantic)?,
+        user_digest: host_store::fingerprint(&semantic(&messages[user])?),
     };
     crate::checkpoints::turns::validate(&reference)?;
     Ok(Some(reference))
 }
 
 pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
+    prepare_with_history(input, None)
+}
+
+fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Result<SingleTurnPlan, String> {
     let config = &input.configuration;
     let session = &input.session;
     if session["mode"] != "single" || session.get("execution").is_some_and(|e| !e.is_null()) {
@@ -220,7 +239,7 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
             .unwrap_or(json!("auto")),
     )
     .map_err(|_| "会话权限配置无效")?;
-    let selected = resources::select(config, workspace, last, &user_text)?;
+    let selected = resources::select(config, workspace, last, &user_text);
     let mut key = format!(
         "{}{}/{}/",
         agent.id,
@@ -320,27 +339,32 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
             (*units <= 100_000).then_some(c)
         })
         .collect();
-    let history = transcript(messages);
-    let expanded = commands::expand(&user_text, array(last, "commands"));
-    let mut prompt = if resume_id.is_some() {
-        user_text.clone()
-    } else {
-        format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。")
-    };
+    let blocks = array(last, "blocks").iter().filter(|block| block["type"] == "text");
+    let body = blocks.clone().filter(|block| !block["textReference"].is_object())
+        .map(|block| string(block, "text")).collect::<Vec<_>>().join("\n");
+    let expanded = commands::expand(&body, array(last, "commands"));
+    let command_expanded = expanded != body;
+    let expanded_request = std::iter::once(expanded.as_str())
+        .chain(blocks.filter(|block| block["textReference"].is_object()).map(|block| string(block, "text")))
+        .collect::<Vec<_>>().join("\n");
+    let mut prompt = user_text.clone();
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
     if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
         let prior = transcript(&messages[..user]);
         prompt = format!("对话上下文（较早内容可能已省略）：\n{prior}\n\n本次用户请求（完整）：\n{user_text}");
+    } else if resume_id.is_none() {
+        let history = transcript(messages);
+        prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
-    if expanded != user_text {
-        prompt = format!("{history}\n\n用户要求执行项目命令：\n{expanded}");
+    if command_expanded {
+        prompt = format!("{}\n\n用户要求执行项目命令：\n{expanded_request}", transcript(messages));
     }
-    if agent.protocol == "claude" && user_text.trim().starts_with('/') && expanded == user_text {
+    if agent.protocol == "claude" && body.trim().starts_with('/') && !command_expanded {
         prompt = user_text.clone();
     }
     let action = if agent.protocol == "codex" {
-        commands::action(&user_text)
+        commands::action(&body)
     } else {
         None
     };
@@ -397,13 +421,13 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
             optional(session, "nativeModel")
         },
         reasoning_effort: optional(session, "reasoningEffort"),
-        logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued)?,
+        logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued, root)?,
         goal: None,
         state_root: None,
     };
     crate::engine::validate_request(&request)?;
-    let mut resume_prompt = if expanded != user_text {
-        format!("用户要求执行项目命令：\n{expanded}")
+    let mut resume_prompt = if command_expanded {
+        format!("用户要求执行项目命令：\n{expanded_request}")
     } else {
         user_text
     };
@@ -419,33 +443,28 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
 }
 
 #[tauri::command]
-pub async fn host_prepare_single(input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
-    tauri::async_runtime::spawn_blocking(move || prepare(input))
+pub async fn host_prepare_single(state: tauri::State<'_, crate::Hub>, input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
+    let file = state.file.clone();
+    tauri::async_runtime::spawn_blocking(move || prepare_with_history(input, file.parent()))
         .await
         .map_err(|_| "任务准备线程未完成")?
 }
 
-/// Load heavy tool histories on the host instead of sending them through IPC.
+/// Large histories arrive as bytes serialized off the renderer's UI thread.
 #[tauri::command]
-pub async fn host_prepare_saved_single(state: tauri::State<'_, crate::Hub>, mut input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
-    let _save = state.save_lock.lock().await;
+pub async fn host_prepare_single_fast(
+    state: tauri::State<'_, crate::Hub>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<SingleTurnPlan, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("任务准备需要二进制数据".into());
+    };
+    let bytes = bytes.clone();
     let file = state.file.clone();
-    let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = crate::host_snapshot::load_compact(&file, &host)?;
-        let session_id = string(&input.session, "id");
-        let boundary = string(&input.session, "preparationUserId");
-        let mut session = array(&snapshot, "sessions").iter().find(|s| string(s,"id")==session_id).cloned().ok_or("会话不存在，请重试")?;
-        let messages = session["messages"].as_array_mut().ok_or("会话消息无效")?;
-        if input.queued && !messages.iter().any(|m| string(m,"id")==boundary) {
-            let message = &input.session["preparationMessage"];
-            if message["role"] != "user" || string(message,"id") != boundary { return Err("排队消息来源无效".into()); }
-            messages.push(message.clone());
-        }
-        let end = messages.iter().position(|m| string(m,"id")==boundary && m["role"]=="user").ok_or("当前消息尚未保存，请重试")?;
-        messages.truncate(end+1);
-        crate::transcript_payload::expand_session(file.parent().ok_or("会话目录不存在")?,&mut session)?;
-        input.session = session;
-        prepare(input)
-    }).await.map_err(|_| "任务准备线程未完成")?
+        let input = serde_json::from_slice(&bytes).map_err(|_| "任务准备数据无效")?;
+        prepare_with_history(input, file.parent())
+    })
+    .await
+    .map_err(|_| "任务准备线程未完成")?
 }

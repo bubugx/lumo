@@ -862,6 +862,20 @@ fn dispatch_as(
     }
     let id = text(args, "projectId")?;
     if action == "get" {
+        if let Some(known) = args["knownRevision"].as_i64() {
+            let raw = db
+                .query_row(
+                    "SELECT CASE WHEN revision > ?3 THEN document END FROM design_projects WHERE plugin=?1 AND id=?2",
+                    params![plugin, id, known],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or("设计项目不存在")?;
+            return raw.map_or(Ok(Value::Null), |raw| {
+                serde_json::from_str(&raw).map_err(|e| e.to_string())
+            });
+        }
         return load(&db, plugin, id);
     }
     let command = text(args, "commandId")?;

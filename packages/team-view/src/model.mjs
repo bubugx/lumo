@@ -1,4 +1,4 @@
-export const labels = {pending:'等待任务',running:'专注工作',completed:'已完成',error:'需要帮助',cancelled:'已暂停',superseded:'已调整',idle:'休息中',active:'协作中',paused:'已暂停',waiting:'等待补充',complete:'已完成',plan:'规划',work:'执行',review:'评审',coordinate:'交流',deliver:'交付'};
+export const labels = {visual_design:'视觉设计',ui_implementation:'界面实现',visual_review:'视觉验收',pending:'等待任务',running:'专注工作',completed:'已完成',error:'需要帮助',cancelled:'已暂停',superseded:'已调整',idle:'休息中',active:'协作中',paused:'已暂停',waiting:'等待补充',complete:'已完成',plan:'规划',work:'执行',review:'评审',coordinate:'交流',deliver:'交付'};
 export const colors = ['#e2b77e','#a6bdb0','#bcaace','#e1a8a1','#9db9cf','#d0c184'];
 export const kindLabels={general:'综合任务',development:'开发任务',presentation:'演示文稿'};
 export const complexityLabels={simple:'简单',standard:'常规',complex:'复杂'};

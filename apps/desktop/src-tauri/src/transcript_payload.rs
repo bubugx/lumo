@@ -182,17 +182,6 @@ pub fn expand_message(root: &Path, message: &mut Value) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn expand_session(root: &Path, session: &mut Value) -> Result<(), String> {
-    for m in session
-        .get_mut("messages")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        expand_message(root, m)?;
-    }
-    Ok(())
-}
 pub fn expand(root: &Path, snapshot: &mut Value) -> Result<(), String> {
     for s in snapshot
         .get_mut("sessions")

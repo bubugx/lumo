@@ -1,3 +1,4 @@
+import { messageBody } from "./text-references";
 import { availableRoles } from "./role-mode";
 import { applySessionTitle, sessionTitleInstructions } from "./session-title";
 import { taskGuidance } from "./task-guidance";
@@ -158,25 +159,23 @@ export function createHubRuntime(get: () => Hub) {
     if (!roles.length) throw Error("请先创建角色并配置可用的 Agent");
     const coordinator = nominateTeam(roles).manager;
     mentions = mentions.filter((id) => roles.some((r) => r.id === id));
-    const userText =
-      session.messages
-        .find((m) => m.id === userMessageId)
-        ?.blocks.map((b) => b.text)
-        .join("\n") || "";
+    const user = session.messages.find(m => m.id === userMessageId);
+    const userText = user ? messageBody(user) : "";
+    const teamRequested = asksForTeamwork(userText);
     mentions = teamTargets(roles, mentions, userText);
     const teamRun: TeamRun = {
       id: uid(),
       userMessageId,
-      coordinatorId: mentions.length&&asksForTeamwork(userText)?mentions[0]:coordinator.id,
+      coordinatorId: mentions.length&&teamRequested?mentions[0]:coordinator.id,
       status: "active",
       revision: 0,
       selectionMode: "auto",
       availableRoleIds: roles.map(r => r.id),
-      directed: mentions.length > 0&&!asksForTeamwork(userText),
-      tasks: (asksForTeamwork(userText)?[]:mentions).map((roleId) => ({
+      directed: mentions.length > 0&&!teamRequested,
+      tasks: (teamRequested?[]:mentions).map((roleId) => ({
         id: `assigned-${uid()}`,
         title: `处理当前指派`,
-        instruction: userText,
+        instruction: user?.blocks.map(block => block.text).join("\n") || "",
         roleId,
         phase: "work",
         access: "write",
@@ -715,13 +714,16 @@ export function createHubRuntime(get: () => Hub) {
         retry: Boolean(retryId),
         queued: Boolean(queuedUser),
       };
-      // Large process logs belong in the durable transcript, not in each IPC
-      // preparation payload. Preserve full semantic history for checkpoints.
-      const largeHistory = session.messages.reduce((sum, m) => sum + m.blocks.reduce((n, b) => n + b.text.length, 0), 0) > 2 * 1024 * 1024;
-      if (largeHistory) await get().save();
+      // Serialize a large conversation off the UI thread. Preparation uses
+      // the live message boundary and never waits for a whole-workspace save.
+      let historySize = 0;
+      for (const message of session.messages) {
+        for (const block of message.blocks) historySize += block.text.length;
+        if (historySize > 2 * 1024 * 1024) break;
+      }
       const plan = await call<import("@lumo/protocol/native-wire").SingleTurnPlan>(
-        largeHistory ? "host_prepare_saved_single" : "host_prepare_single",
-        { input: largeHistory ? { ...input, session: { id: session.id, preparationUserId: session.messages.filter(m => m.role === "user").at(-1)?.id, ...(queuedUser ? { preparationMessage: queuedUser } : {}) } } : input },
+        historySize > 2 * 1024 * 1024 ? "host_prepare_single_fast" : "host_prepare_single",
+        { input },
       );
       return {
         session, cwd, runId: plan.request.runId,
@@ -816,7 +818,7 @@ export function createHubRuntime(get: () => Hub) {
       ...resources
         .filter(
           (r) =>
-            r.kind !== "knowledge" &&
+            r.kind !== "knowledge" && r.kind !== "mcp" &&
             (r.kind === "rule" || r.kind === "map" || selectedIds.has(r.id)),
         )
         .map(
@@ -832,18 +834,21 @@ export function createHubRuntime(get: () => Hub) {
     ]
       .join("\n\n")
       .slice(0, 100000);
-    let mcpServers: unknown[] = [];
+    const mcpServers = [];
     for (const r of resources.filter((r) => r.kind === "mcp")) {
+      let document: unknown;
       try {
-        const v = JSON.parse(r.content);
-        mcpServers.push(
-          ...Object.entries(v.mcpServers || v).map(([name, server]) => ({
-            name,
-            ...(server as object),
-          })),
-        );
+        document = JSON.parse(r.content);
       } catch {
-        throw new Error(`MCP 配置不是有效 JSON：${r.path}`);
+        continue;
+      }
+      if (!document || typeof document !== "object" || Array.isArray(document)) continue;
+      const servers = "mcpServers" in document ? document.mcpServers : document;
+      if (!servers || typeof servers !== "object" || Array.isArray(servers)) continue;
+      for (const [name, server] of Object.entries(servers)) {
+        if (server && typeof server === "object" && !Array.isArray(server)) {
+          mcpServers.push({ name, ...server });
+        }
       }
     }
     const runId = uid();
@@ -883,15 +888,18 @@ export function createHubRuntime(get: () => Hub) {
           .join("\n") || userText;
       prompt = `${teamObjectiveContext(session)}\n\n${teamTaskContext(session, team.task)}\n\n当前任务目标：\n${objective}\n\n当前用户请求：\n${userText}\n\n你（${role!.name}）现在负责：${team.task.title}\n${team.task.instruction}\n遵循本次职责和任务依赖，最新用户补充优先。`;
     }
-    const expanded = expandCommand(userText, last.commands || []);
-    const slash = userText.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
-    if (!team && expanded !== userText)
-      prompt = `${history}\n\n用户要求执行项目命令：\n${expanded}`;
+    const body = messageBody(last);
+    const references = last.blocks.filter(block => block.textReference).map(block => block.text);
+    const expanded = expandCommand(body, last.commands || []);
+    const expandedRequest = [expanded, ...references].join("\n");
+    const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
+    if (!team && expanded !== body)
+      prompt = `${history}\n\n用户要求执行项目命令：\n${expandedRequest}`;
     if (
       !team &&
       agent.protocol === "claude" &&
-      /^\//.test(userText.trim()) &&
-      expanded === userText
+      /^\//.test(body.trim()) &&
+      expanded === body
     )
       prompt = userText;
     if (last.guidanceObjective) prompt = taskGuidance(prompt.replace("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。", "以上是原任务与补充记录，继续处理尚未完成的工作。"), last.guidanceObjective);
@@ -935,8 +943,8 @@ export function createHubRuntime(get: () => Hub) {
       retryId,
       request,
       resumePrompt: last.guidanceObjective
-        ? taskGuidance(!team && expanded !== userText ? "用户要求执行项目命令：\n" + expanded : userText, last.guidanceObjective)
-        : !team && expanded !== userText ? "用户要求执行项目命令：\n" + expanded : userText,
+        ? taskGuidance(!team && expanded !== body ? "用户要求执行项目命令：\n" + expandedRequest : userText, last.guidanceObjective)
+        : !team && expanded !== body ? "用户要求执行项目命令：\n" + expandedRequest : userText,
       contextRuns: terminalContextRuns(session.messages),
     };
   }
@@ -1591,12 +1599,15 @@ export function createHubRuntime(get: () => Hub) {
   async function setSessionPermission(
     sessionId: string,
     mode: import("./types").PermissionMode,
+    { rememberDefault = true } = {},
   ) {
     const session = get().sessions.find((s) => s.id === sessionId);
     if (!session) {
       if (sessionId) return;
-      get().update({ defaultPermissionMode: mode });
-      await get().save();
+      if (rememberDefault) {
+        get().update({ defaultPermissionMode: mode });
+        await get().save();
+      }
       return;
     }
     if (desktop) await call("set_session_permission", { sessionId, mode });
@@ -1605,7 +1616,7 @@ export function createHubRuntime(get: () => Hub) {
       permissionMode: mode,
       nativeIds: {},
     }));
-    get().update({ defaultPermissionMode: mode });
+    if (rememberDefault) get().update({ defaultPermissionMode: mode });
     await get().save();
     if (sessionBusy(session))
       get().notify("审批模式已切换；运行中 Agent 的沙箱权限从下一轮任务生效。");

@@ -75,7 +75,7 @@ export const RichEditor = forwardRef<
     submitOnEnter?: boolean;
     onChange: (value: string, mentionIds: string[]) => void;
     onSubmit: () => void;
-    onFiles: (files: File[]) => void;
+    onFiles?: (files: File[]) => void;
     placeholder: string;
     members?: Role[];
     findFiles?: (query: string) => Promise<MentionCandidate[]>;
@@ -256,6 +256,10 @@ export const RichEditor = forwardRef<
             {
               char: "@",
               pluginKey: referenceKey.current,
+              allow: () => {
+                const { onAdd, members, resources, findFiles } = handlers.current;
+                return !!(onAdd || members.length || resources.length || findFiles);
+              },
               items: async ({ query }) => [
                 ...[
                   {
@@ -321,6 +325,7 @@ export const RichEditor = forwardRef<
               char: "/",
               pluginKey: commandKey.current,
               startOfLine: false,
+              allow: () => !!(handlers.current.commands.length || handlers.current.resources.length),
               items: ({ query }) =>
                 [...handlers.current.commands,...handlers.current.resources].filter((c) =>
                   `${c.name} ${c.description||""}`.toLowerCase().includes(query.toLowerCase()),
@@ -421,17 +426,21 @@ export const RichEditor = forwardRef<
           return false;
         },
         handlePaste: (_view, event) => {
+          const { onFiles } = handlers.current;
+          if (!onFiles) return false;
           const files = [...(event.clipboardData?.files || [])];
           if (!files.length) return false;
           event.preventDefault();
-          handlers.current.onFiles(files);
+          onFiles(files);
           return true;
         },
         handleDrop: (_view, event) => {
+          const { onFiles } = handlers.current;
+          if (!onFiles) return false;
           const files = [...(event.dataTransfer?.files || [])];
           if (!files.length) return false;
           event.preventDefault();
-          handlers.current.onFiles(files);
+          onFiles(files);
           return true;
         },
       },

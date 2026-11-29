@@ -319,8 +319,10 @@ pub(crate) fn mutate_on(
             }
             let mut message = entry.message.clone();
             if let Mutation::Edit { text, .. } = &mutation {
-                message["blocks"] =
-                    json!([{"id":uuid::Uuid::new_v4().to_string(),"type":"text","text":text}]);
+                let mut blocks = vec![json!({"id":uuid::Uuid::new_v4().to_string(),"type":"text","text":text})];
+                blocks.extend(message["blocks"].as_array().into_iter().flatten()
+                    .filter(|block| block["textReference"].is_object()).cloned());
+                message["blocks"] = Value::Array(blocks);
                 validate_message(&message, id)?;
                 (message, "queued", entry.revision + 1, Some("queue.updated"))
             } else {
@@ -366,12 +368,16 @@ pub(crate) fn mutate_on(
                 return Err("此运行标识已存在，请重新准备任务".into());
             }
             tx.execute(
-                "INSERT INTO host_queue_jobs(message_id,document) VALUES(?1,?2)",
-                params![id, document],
+                "INSERT INTO host_queue_jobs(message_id,document,priority) VALUES(?1,?2,?3)",
+                params![id, document, i64::from(spec.immediate)],
             )
             .map_err(database)?;
         }
         tx.execute("INSERT INTO host_queue_sessions(session_id,paused) VALUES(?1,0) ON CONFLICT(session_id) DO NOTHING",[session]).map_err(database)?;
+        if spec.immediate && previous.is_none() {
+            tx.execute("UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1",[session]).map_err(database)?;
+            records.push(event(&tx, command, session, "queue.resumed", json!({"paused":false}), time)?);
+        }
         if spec.require_confirmation && previous.is_none() {
             tx.execute("INSERT INTO host_queue_imports(session_id,message_id,migration_version,message,position,created_at) SELECT session_id,message_id,1,message,position,created_at FROM host_queue WHERE message_id=?1 ON CONFLICT DO NOTHING",[id]).map_err(database)?;
             let reason = "旧版待执行任务已迁移并保留，请确认后点击发送继续";

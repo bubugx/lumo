@@ -1,6 +1,8 @@
 //! Typed, permission-bound native app tools. Desktop automation never evaluates agent scripts.
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod screenshot;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -138,14 +140,25 @@ pub async fn dispatch(
     {
         return Err("文本无效或超过 20000 字".into());
     }
-    run.authorize_host_operation("操作电脑应用", json!({"tool":method,"input":args}))
-        .await?;
+    #[cfg(target_os = "macos")]
+    if action == "screenshot" {
+        screenshot::check_permission()?;
+        run.authorize_screen_capture().await?;
+    }
+    if action != "screenshot" {
+        #[cfg(target_os = "macos")]
+        if ["snapshot", "click", "fill", "key"].contains(&action) {
+            macos::check_permission()?;
+        }
+        run.authorize_host_operation("操作电脑应用", json!({"tool":method,"input":args})).await?;
+    }
     let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
-    if *run.done.borrow() {
+    if *run.done.borrow() || *run.cancel.borrow() {
         return Err("任务已结束".into());
     }
+    #[cfg(target_os = "macos")]
     if action == "screenshot" {
-        return screenshot().await;
+        return screenshot::screenshot().await;
     }
     let mut result = script(&request).await?;
     #[cfg(target_os = "macos")]
@@ -205,25 +218,4 @@ pub async fn dispatch(
             .retain(|k, _| !k.starts_with(&format!("{key}:")));
     }
     Ok(result)
-}
-#[cfg(target_os = "macos")]
-async fn screenshot() -> Result<Value, String> {
-    use base64::Engine;
-    let path = std::env::temp_dir().join(format!("lumo-screen-{}.png", uuid::Uuid::new_v4()));
-    let result=async {
-        let output=tokio::time::timeout(Duration::from_secs(10),tokio::process::Command::new("/usr/sbin/screencapture").args(["-x","-m"]).arg(&path).kill_on_drop(true).output()).await.map_err(|_|"屏幕截图超时")?.map_err(|_|"无法调用系统截图")?;
-        if !output.status.success(){return Err("无法读取屏幕，请在系统设置 → 隐私与安全性 → 屏幕录制中允许 Lumo，然后重试。".to_string());}
-        let data=tokio::fs::read(&path).await.map_err(|_|"系统未返回截图")?;
-        let bytes=tauri::async_runtime::spawn_blocking(move||{
-            let image=image::load_from_memory(&data).map_err(|_|"无法读取截图")?.thumbnail(1600,1200);
-            let mut out=std::io::Cursor::new(Vec::new());image.write_to(&mut out,image::ImageFormat::Png).map_err(|_|"无法编码截图")?;Ok::<_,String>(out.into_inner())
-        }).await.map_err(|_|"截图处理失败")??;
-        Ok(json!({"image":{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(bytes)},"captured":true}))
-    }.await;
-    let _ = tokio::fs::remove_file(path).await;
-    result
-}
-#[cfg(not(target_os = "macos"))]
-async fn screenshot() -> Result<Value, String> {
-    Err("当前系统不支持内置截图".into())
 }

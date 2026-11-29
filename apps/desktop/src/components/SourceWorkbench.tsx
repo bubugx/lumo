@@ -11,6 +11,7 @@ import { useToolDock } from "../lib/tool-dock";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { RevealFileButton } from "./RevealFileButton";
+import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 
 export function SourceWorkbench({ tab }: { tab: ToolTab }) {
   const session = useHub((s) => s.sessions.find((t) => t.id === tab.sessionId));
@@ -35,6 +36,9 @@ export function SourceWorkbench({ tab }: { tab: ToolTab }) {
       attachmentId: selected.id,
     });
   }, [selected?.id, session?.id]);
+  const fileReference = selected && session
+    ? { cwd: "", path: selected.name, sessionId: session.id, readAsset }
+    : undefined;
   useEffect(() => {
     const update = () =>
       setDark(document.documentElement.dataset.theme === "dark");
@@ -70,7 +74,8 @@ export function SourceWorkbench({ tab }: { tab: ToolTab }) {
           <>
             <header>
               <div className="source-viewer-title"><strong title={selected.name}>{selected.name}</strong>
-              <RevealFileButton sessionId={session?.id} attachmentId={selected.id}/></div>
+              <RevealFileButton sessionId={session?.id} attachmentId={selected.id}/>
+              <FileReferenceButton target={fileReference} /></div>
               <small>
                 {(selected.size / 1024).toFixed(1)} KB · {selected.mime}
               </small>
@@ -84,15 +89,11 @@ export function SourceWorkbench({ tab }: { tab: ToolTab }) {
                 正在读取来源…
               </p>
             ) : kind === "code" ? (
-              <WorkspaceCode path={selected.name} value={text} dark={dark} />
+              <WorkspaceCode path={selected.name} value={text} dark={dark} fileReference={fileReference} />
             ) : (
-              <ArtifactPreview
-                key={selected.id}
-                cwd=""
-                path={selected.name}
-                content={text}
-                readAsset={readAsset}
-              />
+              <FileReferenceMenu target={fileReference} key={selected.id}>
+                <ArtifactPreview cwd="" path={selected.name} content={text} readAsset={readAsset} fileReferenceEnabled={!!fileReference} />
+              </FileReferenceMenu>
             )}
           </>
         ) : (

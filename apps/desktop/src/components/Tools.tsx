@@ -1,3 +1,4 @@
+import { SideChat } from "./SideChat";
 import { pluginContributions } from "../lib/plugin-surfaces";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -82,7 +83,7 @@ export function ToolPanel({
     }
     if (hub.tool)
       hub.update({
-        tool: ["plugin", "sources", "forge"].includes(active.kind)
+        tool: ["plugin", "sources", "forge", "side-chat"].includes(active.kind)
           ? "files"
           : (active.kind as "browser" | "files" | "terminal" | "activity"),
         pluginId: active.pluginId || "",
@@ -137,7 +138,7 @@ export function ToolPanel({
   }, [sessionId, workspace]);
   const sync = (tab: ToolTab) =>
     useHub.getState().update({
-      tool: ["plugin", "sources", "forge"].includes(tab.kind)
+      tool: ["plugin", "sources", "forge", "side-chat"].includes(tab.kind)
         ? "files"
         : (tab.kind as "browser" | "files" | "terminal" | "activity"),
       pluginId: tab.pluginId || "",
@@ -187,7 +188,7 @@ export function ToolPanel({
     }
     if (
       selected?.kind === kind ||
-      (["sources", "forge"].includes(selected?.kind || "") && kind === "files")
+      (["sources", "forge", "side-chat"].includes(selected?.kind || "") && kind === "files")
     )
       return;
     const prior = dock.tabs
@@ -498,6 +499,13 @@ export function ToolPanel({
                   >
                     <Plus size={13} />
                   </UiButton>
+                  <UiButton
+                    className="icon-button"
+                    aria-label={`关闭 ${tab.title}`}
+                    onClick={() => close(tab)}
+                  >
+                    <X size={13} />
+                  </UiButton>
                 </header>
               )}
               <ToolSurface
@@ -520,6 +528,8 @@ export function ToolPanel({
                     sessionId={tab.sessionId || sessionId}
                     visible={visible}
                   />
+                ) : tab.kind === "side-chat" ? (
+                  <SideChat tab={tab} visible={visible} />
                 ) : tab.kind === "sources" ? (
                   <SourceWorkbench tab={tab} />
                 ) : tab.kind === "activity" ? (

@@ -1,3 +1,4 @@
+import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { GraphCanvas } from "./GraphCanvas";
@@ -12,7 +13,6 @@ import {
   List,
   Loader2,
   Pin,
-  RefreshCw,
   Settings2,
   Trash2,
   X,
@@ -177,14 +177,7 @@ export function MemorySettings() {
             <Settings2 size={15} />
             记忆设置
           </UiButton>
-          <UiButton
-            className="icon-button"
-            aria-label="刷新记忆"
-            disabled={loading}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={16} />
-          </UiButton>
+          <RefreshButton title="刷新记忆" size={16} loading={loading} onRefresh={load} />
         </div>
       </div>
       {error && (

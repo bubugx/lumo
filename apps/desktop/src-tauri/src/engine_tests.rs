@@ -1176,7 +1176,16 @@ async fn configured_peer(
         state_root: None,
         logical_turn: None,
         project_file: None,
-        mcp_servers: vec![],
+        mcp_servers: if mode == "mcp-unavailable" {
+            vec![
+                json!({"name":"missing","command":root.join("missing-mcp-executable")}),
+                json!({"name":"invalid","url":"not-a-url"}),
+                json!({"name":"offline","url":"http://127.0.0.1:1/mcp"}),
+                json!({"name":"healthy","command":"python3"}),
+            ]
+        } else {
+            vec![]
+        },
         knowledge_paths: vec![],
         attachments: if mode == "attachments" {
             let root = std::env::temp_dir().join(format!("lumo-peer-{}", uuid::Uuid::new_v4()));
@@ -1915,6 +1924,22 @@ async fn codex_resume_requests_metadata_and_preserves_the_native_thread() {
     let events = collect(&p, rx, true).await;
     assert_eq!(*p.thread.lock().await, "retained-thread");
     assert_eq!(events.last().unwrap().data["status"], "completed");
+}
+
+#[tokio::test]
+async fn mcp_unavailable_keeps_healthy_servers_and_completes_agent_turn() {
+    for protocol in ["codex", "acp", "zcode"] {
+        let (process, events) = peer(protocol, "mcp-unavailable", None).await;
+        let events = collect(&process, events, true).await;
+        assert_eq!(events.last().unwrap().data["status"], "completed", "{protocol}");
+        let notices = events.iter().filter(|event| event.kind == "notice")
+            .filter_map(|event| event.data["message"].as_str())
+            .collect::<Vec<_>>().join("\n");
+        assert!(notices.contains("missing") && notices.contains("invalid"), "{protocol}");
+        if protocol != "codex" {
+            assert!(notices.contains("offline"), "{protocol}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+import { RefreshButton } from "./RefreshButton";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
@@ -9,7 +10,7 @@ import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
-import { memo, useState, useEffect, lazy, Suspense } from "react";
+import { memo, useState, useEffect, useMemo, lazy, Suspense } from "react";
 const MemorySettings = lazy(() => import("./MemorySettings").then(m => ({ default: m.MemorySettings })));
 const NotificationSettings = lazy(() => import("./NotificationSettings").then(m => ({ default: m.NotificationSettings })));
 import { open } from "@tauri-apps/plugin-dialog";
@@ -564,6 +565,17 @@ export const Roles = memo(function Roles() {
     </>
   );
 });
+function serviceEntries(content: string): [string, Record<string, unknown>][] {
+  try {
+    const document = JSON.parse(content);
+    const entries = Object.entries(document?.mcpServers ?? document ?? {});
+    return entries.filter((entry): entry is [string, Record<string, unknown>] =>
+      !!entry[0].trim() && !!entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]),
+    );
+  } catch {
+    return [];
+  }
+}
 function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
   const s = useHub(useShallow(state=>({resources:state.resources,libraryRoot:state.libraryRoot,workspaces:state.workspaces,update:state.update,scan:state.scan,notify:state.notify}))),
     [editing, setEditing] = useState<Resource | null>(null),
@@ -577,7 +589,14 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
     rule: "规则",
     knowledge: "知识库",
   }[kind];
-  const resources = s.resources.filter((r) => r.kind === kind && matchesSearch(query, r.name, r.path));
+  const resources = useMemo(() => s.resources
+    .filter(resource => resource.kind === kind)
+    .map(resource => {
+      const servers = kind === "mcp" ? serviceEntries(resource.content) : [];
+      const label = servers.length === 1 ? servers[0][0] : resource.name;
+      return { resource, servers, label };
+    }), [s.resources, kind])
+    .filter(({ resource, servers, label }) => matchesSearch(query, label, resource.path, ...servers.map(([name]) => name)));
   const rootFor = (r: Resource) =>
     [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
       .filter(Boolean)
@@ -592,6 +611,20 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
       await call("create_resource", { kind, name, content });
     }
     await s.scan();
+    if (editing && kind === "mcp") {
+      const hub = useHub.getState();
+      const servers = serviceEntries(content);
+      const original = serviceEntries(editing.content);
+      hub.update({
+        resources: hub.resources.map(resource => {
+          if (resource.id !== editing.id) return resource;
+          const filename = editing.path.split(/[\\/]/).at(-1)?.replace(/\.json$/i, "");
+          const label = servers.length === 1 ? name
+            : original.length === 1 ? filename || resource.name : resource.name;
+          return { ...resource, content, name: label };
+        }),
+      });
+    }
     setEditing(null);
     setCreating(false);
   };
@@ -658,13 +691,7 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
             : "全局资源适用于所有会话，项目资源按关联项目加载。"
         }
       >
-        <UiButton
-          className="secondary"
-          onClick={() => void s.scan()}
-          title="刷新资源"
-        >
-          <RefreshCw size={14} />
-        </UiButton>
+        <RefreshButton className="secondary" title="刷新资源" onRefresh={() => s.scan()} />
         {kind !== "mcp" && (
           <UiButton
             className="secondary"
@@ -691,7 +718,7 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
       </Heading>
       <ManagementSearch value={query} onChange={setQuery} label={`搜索${title}`} />
       <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
-        {resources.map((r) => (
+        {resources.map(({ resource: r, servers, label }) => (
           <section
             key={r.id}
             className={kind === "mcp" ? "mcp-card" : "resource-item"}
@@ -705,11 +732,11 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
                 </span>
               )}
               <div>
-                <strong>{r.name}</strong>
+                <strong title={label}>{label}</strong>
               </div>
               <UiButton
                 className={`toggle ${r.enabled ? "on" : ""}`}
-                aria-label={`${r.enabled ? "停用" : "启用"} ${r.name}`}
+                aria-label={`${r.enabled ? "停用" : "启用"} ${label}`}
                 aria-pressed={r.enabled}
                 onClick={() =>
                   s.update({
@@ -729,40 +756,29 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
               >
                 编辑
               </UiButton>
-              <UiButton className="secondary" aria-label={`移除 ${r.name}`} onClick={() => setRemoving(r)}>移除</UiButton>
+              <UiButton className="secondary" aria-label={`移除 ${label}`} onClick={() => setRemoving(r)}>移除</UiButton>
             </article>
-            {kind === "mcp" &&
-              (() => {
-                try {
-                  const v = JSON.parse(r.content);
-                  return Object.entries(v.mcpServers || {}).map(
-                    ([name, config]) => (
-                      <div className="mcp-server" key={name}>
-                        <div>
-                          {name !== r.name && <strong>{name}</strong>}
-                          <span>
-                            {String(
-                              (config as { url?: string; command?: string })
-                                .url ||
-                                (config as { command?: string }).command ||
-                                "",
-                            )}
-                          </span>
-                        </div>
-                        <McpAuthorization
-                          name={name}
-                          config={config as Record<string, unknown>}
-                          enabled={r.enabled}
-                        />
-                      </div>
-                    ),
-                  );
-                } catch {
+            {kind === "mcp" && (
+              <div
+                className="mcp-card-servers"
+                role={servers.length > 1 ? "region" : undefined}
+                aria-label={servers.length > 1 ? `${label} 的服务` : undefined}
+                tabIndex={servers.length > 1 ? 0 : undefined}
+              >
+                {servers.length ? servers.map(([name, config]) => {
+                  const endpoint = String(config.url || config.command || "");
                   return (
-                    <p className="form-error">MCP JSON 无效，请编辑配置</p>
+                    <div className="mcp-server" key={name}>
+                      <div className="mcp-server-address" title={endpoint ? `${name} · ${endpoint}` : name}>
+                        {servers.length > 1 && <strong>{name}</strong>}
+                        <span>{endpoint || "尚未设置服务地址"}</span>
+                      </div>
+                      <McpAuthorization name={name} config={config} enabled={r.enabled} />
+                    </div>
                   );
-                }
-              })()}
+                }) : <p className="mcp-unconfigured">尚未配置服务，请编辑配置</p>}
+              </div>
+            )}
           </section>
         ))}
       </div>

@@ -31,7 +31,9 @@ export async function call<T>(
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
           : command === "save_state"
             ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot))
-            : await invoke<T>(command, args);
+            : command === "host_prepare_single_fast"
+              ? await invoke<T>(command, await encodeSnapshot(args?.input))
+              : await invoke<T>(command, args);
       if (
         !quietCommands.has(command) &&
         !(command === "plugin_tool_runtime" && args?.action === "claim")

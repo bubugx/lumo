@@ -5,6 +5,7 @@ import {mkdir,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir,homedir} from 'node:os';
 import {resolve,join} from 'node:path';
 import assert from 'node:assert/strict';
+import {PNG} from 'pngjs';
 const output=resolve('work/deploy/host-queue-ui-native');
 await rm(join(homedir(),'.lumo/instances/studio.lumo.qa.host-queue-ui'),{recursive:true,force:true});
 const temp=await mkdtemp(join(tmpdir(),'lumo-queue-ui-'));
@@ -15,6 +16,7 @@ const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-O
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const endpoint=`http://127.0.0.1:${server.address().port}`;
 const agent={id:'codex',name:'队列界面验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/queue-peer.mjs')],protocol:'codex',env:{LUMO_QA_QUEUE_LOG:log,LUMO_QA_QUEUE_PROJECT:project},description:'本地协议验收',color:'#777'};
+const pixels=new PNG({width:4,height:3});pixels.data.fill(240);const imageData=PNG.sync.write(pixels).toString('base64');
 const source=`
 import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
@@ -55,6 +57,7 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  await until(()=>completed('TASK_B'),'队列继续执行');
  void state().send('TASK_HOLD');
  await until(()=>chat().messages.some(m=>m.role==='assistant'&&m.status==='thinking'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_HOLD')),'持续任务');
+ state().update({sessions:state().sessions.map(s=>s.id==='ui-chat'?{...s,messages:s.messages.map(m=>m.role==='assistant'&&m.status==='thinking'?{...m,blocks:[...m.blocks,{id:'large-active-log',type:'tool',text:'x'.repeat(3*1024*1024),status:'completed'}]}:m)}:s)});
  await state().send('TASK_E');
  const pending=chat().queuedMessages[0];
  document.querySelector('.queue-task-text').click();
@@ -64,8 +67,8 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  document.execCommand('insertText',false,'TASK_G');
  await until(()=>input.textContent==='TASK_G'&&!document.querySelector('.composer .send-button').disabled,'编辑草稿');
  await wait(80);input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
- const edited=await until(()=>chat().queuedMessages?.find(m=>text(m)==='TASK_G'),'重新加入队列');
- await state().sendQueued('ui-chat',edited.id,true);
+ const edited=await until(()=>chat().queuedMessages?.find(m=>text(m)==='TASK_G'&&m.hostQueued&&!m.queuePending),'编辑内容提交到宿主队列');
+ document.querySelector('.queue-task-actions [aria-label="立即发送"]').click();
  await until(()=>completed('TASK_G'),'编辑后的引导任务完成');
  const actualUsers=chat().messages.filter(m=>m.role==='user').map(text);
  check(actualUsers.join(',')==='TASK_A,TASK_B,TASK_HOLD,TASK_G','会话消息顺序错误或编辑内容未应用：'+actualUsers.join(','));
@@ -93,13 +96,30 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  const nativeLegacy=(await call('host_queue_snapshot')).entries.filter(e=>e.sessionId===legacy.id);
  check(nativeLegacy.length===2&&nativeLegacy.every(e=>e.status==='queued'),'旧队列未完整迁移或未经确认自动执行');
  check(state().sessions.find(s=>s.id===legacy.id).queuedMessages.every(m=>m.hostQueued&&m.time>=123),'迁移丢失消息元数据');
- await state().sendQueued(legacy.id,'legacy-0');
+ await until(()=>document.querySelector('.queue-resume'),'暂停队列继续按钮');
+ check(document.querySelector('.queue-pause-notice').textContent.includes('队列已暂停'),'暂停状态没有独立提示');
+ document.querySelector('.queue-resume').click();
  await until(async()=>(await call('host_queue_snapshot')).entries.filter(e=>e.sessionId===legacy.id).every(e=>e.status==='completed'),'显式确认之后宿主完成迁移队列');
  await state().save();
+ // Click the actual message cards, then read through the saved session-scoped
+ // native source endpoint. A thumbnail data URL is deliberately absent.
+ const image=await call('import_attachment',{sessionId:'ui-chat',name:'click-preview.png',data:${JSON.stringify(imageData)}});
+ const note=await call('import_attachment',{sessionId:'ui-chat',name:'click-preview.md',data:btoa('# CLICK_NATIVE_SOURCE_OK')});
+ delete image.preview;
+ state().update({activeSession:'ui-chat',activeWorkspace:'project',sessions:state().sessions.map(s=>s.id==='ui-chat'?{...s,messages:[...s.messages,{id:'preview-message',role:'user',name:'你',time:Date.now(),blocks:[{id:'preview-text',type:'text',text:'附件点击验收'}],attachments:[image,note]}]}:s)});
+ await state().save();
+ await until(()=>document.querySelector('[aria-label="预览附件 click-preview.png"]'),'图片卡片入口');
+ document.querySelector('[aria-label="预览附件 click-preview.png"]').click();
+ await until(()=>[...document.querySelectorAll('.source-viewer img')].some(i=>i.complete&&i.naturalWidth>0),'原生来源图片解码');
+ check(document.querySelector('.source-viewer')?.textContent.includes('click-preview.png'),'图片没有关联到正确来源');
+ document.querySelector('[aria-label="预览附件 click-preview.md"]').click();
+ await until(()=>document.querySelector('.source-viewer')?.textContent.includes('CLICK_NATIVE_SOURCE_OK'),'文件卡片读取并渲染真实 Markdown');
+ await post('/progress',{phase:'attachment-preview',image:true,markdown:true,thumbnailRequired:false});
  const logs=await call('collect_client_logs',{start:Date.now()-600000,end:Date.now()});
- const preparations=logs.text.split('\\n').filter(Boolean).map(line=>JSON.parse(line)).filter(r=>r.event==='native_ok'&&r.operation==='host_prepare_single').map(r=>({durationMs:r.durationMs}));
+ const preparations=logs.text.split('\\n').filter(Boolean).map(line=>JSON.parse(line)).filter(r=>r.event==='native_ok'&&['host_prepare_single','host_prepare_single_fast'].includes(r.operation)).map(r=>({operation:r.operation,durationMs:r.durationMs}));
+ check(preparations.some(r=>r.operation==='host_prepare_single_fast'),'长会话没有走二进制准备入口');
  check(preparations.length>=5,'普通回话和队列没有走共享原生准备');
- await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
+ await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
 try{

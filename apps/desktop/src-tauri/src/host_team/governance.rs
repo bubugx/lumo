@@ -340,12 +340,12 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
     };
     if required
         .iter()
-        .any(|stage| !tasks.iter().any(|t| t.stage == *stage))
+        .any(|stage| !tasks.iter().any(|t| super::visual::stage_is(t, stage)))
     {
         return Err(format!("流程缺少必要分工：{}", required.join("、")));
     }
     if !(value.spec.members.len() == 1 && p.kind == "general") && tasks.iter().any(|t| {
-        t.role_id == p.reviewer_id && ["implementation", "integration"].contains(&t.stage.as_str())
+        t.role_id == p.reviewer_id && ["implementation", "ui_implementation", "integration"].contains(&t.stage.as_str())
     }) {
         return Err("独立复核者不能同时承担本次实现或产物整合".into());
     }
@@ -366,9 +366,9 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
         _ => &[],
     };
     for (stage, dependencies) in gates {
-        for t in tasks.iter().filter(|t| t.stage == *stage) {
+        for t in tasks.iter().filter(|t| super::visual::stage_is(t, stage)) {
             for dependency in *dependencies {
-                for prior in tasks.iter().filter(|p| p.stage == *dependency) {
+                for prior in tasks.iter().filter(|p| super::visual::stage_is(p, dependency)) {
                     if !predecessor(tasks, t, &prior.id) {
                         return Err(format!("{} 必须在全部 {} 交付之后执行", stage, dependency));
                     }
@@ -385,7 +385,7 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
         if technical.len() < 2
             || tasks
                 .iter()
-                .filter(|t| ["architecture", "implementation"].contains(&t.stage.as_str()))
+                .filter(|t| ["architecture", "implementation", "ui_implementation"].contains(&t.stage.as_str()))
                 .any(|t| !technical.contains(&t.role_id))
         {
             return Err("技术评审需要架构与开发角色共同参与，并在全部意见汇总后开始开发".into());
@@ -398,7 +398,7 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
     {
         let authors: Vec<_> = tasks
             .iter()
-            .filter(|w| ["implementation", "integration"].contains(&w.stage.as_str()))
+            .filter(|w| ["implementation", "ui_implementation", "integration"].contains(&w.stage.as_str()))
             .collect();
         if authors.iter().any(|a| a.role_id == t.role_id) {
             return Err("测试与审核角色应独立于实现或整合角色，缺少成员时请先申请补充".into());
@@ -469,6 +469,7 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
             .workflow
             .ok_or("规划需说明任务类型、管理者、独立复核者及推选依据")?;
         validate_pipeline(value, &tasks, &p)?;
+        super::visual::validate(value, &tasks)?;
         value.spec.team.coordinator_id = p.manager_id;
         let g = value.governance.as_mut().unwrap();
         g.kind = p.kind;
@@ -502,6 +503,7 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
         }
         value.last_review = receipt;
     } else if task.phase == "coordinate" {
+        super::visual::validate(value, &tasks)?;
         if tasks.is_empty()
             && !value.governance.as_ref().unwrap().proposals.is_empty()
             && value
@@ -523,6 +525,9 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
         g.proposals.clear();
         g.coordinated_through = through;
     } else if task.phase == "deliver" {
+        if !value.tasks_settled() || !value.governance.as_ref().unwrap().proposals.is_empty() {
+            return Err("成员仍有未完成任务或待处理的建议，需收齐回执并处理后才能交付".into());
+        }
         if state != "complete"
             || !tasks.is_empty()
             || visible(text).trim().is_empty()

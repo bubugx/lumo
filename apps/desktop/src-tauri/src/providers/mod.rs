@@ -27,6 +27,47 @@ pub(super) type EventFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(super) type ProviderFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub(super) type ContextForkFuture =
     Pin<Box<dyn Future<Output = Result<super::context::PreparedFork, String>> + Send>>;
+
+async fn start_with_optional_mcp<F>(
+    p: &Process,
+    mut params: Value,
+    mut start: impl FnMut(Value) -> F,
+) -> Result<Value, String>
+where
+    F: Future<Output = Result<Value, String>>,
+{
+    loop {
+        let error = match start(params.clone()).await {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        let Ok(response) = serde_json::from_str::<Value>(&error) else {
+            return Err(error);
+        };
+        let Some(servers) = params["mcpServers"].as_array_mut() else {
+            return Err(error);
+        };
+        let message = response["message"].as_str().unwrap_or_default().to_lowercase();
+        let mcp_error = message.contains("mcp");
+        let server_name = response["data"]["mcpServer"].as_str().or_else(|| {
+            response["data"]["serverName"].as_str().filter(|_| mcp_error)
+        });
+        let Some(index) = servers.iter().position(|server| {
+            let name = server["name"].as_str().unwrap_or_default();
+            let lower_name = name.to_lowercase();
+            server_name == Some(name)
+                || (!name.is_empty() && mcp_error && [
+                    format!("\"{lower_name}\""),
+                    format!("'{lower_name}'"),
+                    format!("[{lower_name}]"),
+                ].iter().any(|named| message.contains(named)))
+        }) else {
+            return Err(error);
+        };
+        let server = servers.remove(index);
+        p.emit("notice", json!({"message":crate::mcp::unavailable(&server, "当前 Agent 无法连接此服务")}));
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Capabilities {

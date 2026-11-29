@@ -1,3 +1,4 @@
+import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useId, useState } from "react";
@@ -8,7 +9,6 @@ import {
   FolderOpen,
   Loader2,
   Plug,
-  RefreshCw,
   Sparkles,
 } from "lucide-react";
 import { useHub } from "../lib/store";
@@ -174,14 +174,12 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
           <FolderOpen size={14} />
           选择目录
         </UiButton>
-        <UiButton
-          className="icon-button"
+        <RefreshButton
           title="重新扫描配置"
-          disabled={importing || loading || !current}
-          onClick={() => setRevision((n) => n + 1)}
-        >
-          <RefreshCw size={14} />
-        </UiButton>
+          loading={loading}
+          disabled={importing || !current}
+          onRefresh={() => setRevision((n) => n + 1)}
+        />
       </div>
       {preview && (
         <p className="import-source-path" title={preview.directory}>

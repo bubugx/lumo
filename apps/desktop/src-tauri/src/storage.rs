@@ -79,23 +79,27 @@ fn resource_label(path: &Path, kind: &str, content: &str) -> String {
         }
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let imported = stem.strip_prefix("import-").and_then(|s| {
+    if kind == "mcp" {
+        if let Some(name) = single_mcp_name(content) {
+            return name;
+        }
+    }
+    if let Some((name, _)) = stem.strip_prefix("import-").and_then(|s| {
         s.rsplit_once('-')
             .filter(|(_, hash)| hash.len() == 10 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
-    });
-    if let Some((name, _)) = imported {
-        if kind == "mcp" {
-            if let Ok(value) = serde_json::from_str::<Value>(content) {
-                if let Some(servers) = value["mcpServers"].as_object() {
-                    if servers.len() == 1 {
-                        return servers.keys().next().unwrap().clone();
-                    }
-                }
-            }
-        }
+    }) {
         return name.into();
     }
     stem.into()
+}
+fn single_mcp_name(content: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(content).ok()?;
+    let servers = value.get("mcpServers").unwrap_or(&value).as_object()?;
+    if servers.len() != 1 {
+        return None;
+    }
+    let (name, config) = servers.iter().next()?;
+    (!name.trim().is_empty() && config.is_object()).then(|| name.clone())
 }
 pub fn scan(cwd: &str) -> Vec<Resource> {
     let mut result = Vec::new();
@@ -114,7 +118,11 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
             if let Ok(content) = read_text(&path) {
                 result.push(Resource {
                     id: path.to_string_lossy().into(),
-                    name: file.into(),
+                    name: if file.ends_with("mcp.json") {
+                        single_mcp_name(&content).unwrap_or_else(|| file.into())
+                    } else {
+                        file.into()
+                    },
                     kind: if file.ends_with(".md") {
                         "rule"
                     } else if file.contains("map.json") {
@@ -437,6 +445,20 @@ pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), Stri
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_title_follows_the_saved_server_name() {
+        let path = Path::new("old-name.json");
+        assert_eq!(
+            resource_label(path, "mcp", r#"{"mcpServers":{"new-name":{"command":"node"}}}"#),
+            "new-name"
+        );
+        assert_eq!(
+            resource_label(path, "mcp", r#"{"mcpServers":{"a":{},"b":{}}}"#),
+            "old-name"
+        );
+    }
+
+
     use super::*;
     #[test]
     fn rejects_traversal_and_symlinks() {

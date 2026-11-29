@@ -73,13 +73,16 @@ fn children(element: &CFType, name: &str) -> Vec<CFType> {
 fn identity(element: &CFType) -> Value {
     json!({"role":string(element,"AXRole"),"name":string(element,"AXTitle"),"description":string(element,"AXDescription")})
 }
-pub fn execute(pid: i32, request: &Value) -> Result<Value, String> {
-    if !unsafe { AXIsProcessTrusted() } {
-        return Err(
-            "需要辅助功能权限：请在系统设置 → 隐私与安全性 → 辅助功能中启用 Lumo，然后重试。"
-                .into(),
-        );
+pub(super) fn check_permission() -> Result<(), String> {
+    if unsafe { AXIsProcessTrusted() } {
+        Ok(())
+    } else {
+        Err("需要辅助功能权限：请在系统设置 → 隐私与安全性 → 辅助功能中启用 Lumo，然后重试。".into())
     }
+}
+
+pub fn execute(pid: i32, request: &Value) -> Result<Value, String> {
+    check_permission()?;
     let pointer = unsafe { AXUIElementCreateApplication(pid) };
     if pointer.is_null() {
         return Err("应用已退出".into());

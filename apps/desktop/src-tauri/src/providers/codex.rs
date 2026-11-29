@@ -117,8 +117,7 @@ impl ProviderAdapter for Codex {
             if !r.mcp_servers.is_empty() {
                 let mut config = params["config"].as_object().cloned().unwrap_or_default();
                 let mut mcp = serde_json::Map::new();
-                for server in crate::mcp::normalize(&r.mcp_servers, "codex", None)? {
-                    let mut s = server.clone();
+                for mut s in crate::mcp::normalize(&r.mcp_servers, "codex", None, |_| {}) {
                     let name = s["name"].as_str().unwrap_or("resource").to_string();
                     s.as_object_mut().map(|o| {
                         o.remove("name");

@@ -67,7 +67,7 @@ export interface Hub extends Snapshot {
     action: "pause" | "resume" | "clear",
   ) => Promise<void>;
   tickExecutions: () => Promise<void>;
-  approve: (message: Message, allow: boolean, answer?: string) => Promise<void>;
+  approve: (message: Message, allow: boolean, answer?: string, allowScreenCaptureForRun?: boolean) => Promise<void>;
   removeSession: (id: string) => void;
   pinSession: (id: string) => void;
   archiveSession: (id: string, archived?: boolean) => void;

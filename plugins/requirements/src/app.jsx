@@ -964,7 +964,8 @@ function Detail({
         class: "lde-prose requirement-prose",
       },
     },
-    onUpdate: () => {
+    onUpdate: ({ editor }) => {
+      if (!editor.isEditable) return;
       setDirty(true);
       setDraftTick((v) => v + 1);
     },

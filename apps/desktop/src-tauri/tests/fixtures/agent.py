@@ -46,6 +46,12 @@ def output():
         send({'jsonrpc':'2.0','id':prompt_id,'result':{'stopReason':'end_turn'}})
 for line in sys.stdin:
     v=json.loads(line);method=v.get('method');kind=v.get('type')
+    if mode=='mcp-unavailable' and method in ('session/new','session/load','session/create','session/resume'):
+        names={server['name'] for server in v['params']['mcpServers']}
+        if 'offline' in names:
+            send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32001,'message':'MCP server "offline" could not connect','data':{'mcpServer':'offline'}}})
+            continue
+        assert names=={'healthy'}
     if mode.startswith('quota-'):assert method not in ('thread/start','thread/resume','turn/start','session/prompt')
     if mode=='attachments' and (method in ('turn/start','session/prompt','session/send') or kind=='user'):
         assert 'PIPE_ATTACHMENT_OK' in json.dumps(v)
@@ -74,6 +80,10 @@ for line in sys.stdin:
         reply(v,{'goal':{'status':'active','tokensUsed':0}})
         notify('thread/goal/updated',{'goal':{'status':'active','tokensUsed':0},'threadId':'codex1'})
     elif method in ('thread/start','thread/resume'):
+        if mode=='mcp-unavailable':
+            servers=v['params']['config']['mcp_servers']
+            assert set(servers)=={'healthy','offline'}
+            assert all(s['required'] is False and s['startup_timeout_sec']==5 for s in servers.values())
         if mode.startswith('resume-'):
             assert method=='thread/resume' and v['params']['threadId']=='retained-thread'
             if not v['params'].get('excludeTurns'):

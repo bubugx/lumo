@@ -5,6 +5,7 @@ import { LanguageDescription, HighlightStyle, syntaxHighlighting } from "@codemi
 import { tags } from "@lezer/highlight";
 import { languages } from "@codemirror/language-data";
 import { unifiedMergeView } from "@codemirror/merge";
+import { FileReferenceMenu, type FileReferenceTarget } from "./FileReferenceMenu";
 import "../workspace-code.css";
 
 export function WorkspaceCode({
@@ -13,12 +14,14 @@ export function WorkspaceCode({
   original,
   onChange,
   dark,
+  fileReference,
 }: {
   path: string;
   value: string;
   original?: string;
   onChange?: (value: string) => void;
   dark: boolean;
+  fileReference?: FileReferenceTarget;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | undefined>(undefined);
@@ -125,9 +128,17 @@ export function WorkspaceCode({
       });
   }, [value]);
   const language = LanguageDescription.matchFilename(languages, path)?.name || "纯文本";
-  return <div className="workspace-code-shell" data-color-mode={dark ? "dark" : "light"}>
+  const selectedCode = () => {
+    const state = view.current?.state;
+    return state?.selection.ranges
+      .filter(range => !range.empty)
+      .map(range => state.sliceDoc(range.from, range.to))
+      .join("\n") || "";
+  };
+  const code = <div className="workspace-code-shell" data-color-mode={dark ? "dark" : "light"}>
     <div className="workspace-code-breadcrumb" title={path}>{path.split(/[\\/]/).join("  ›  ")}</div>
     <div ref={host} className="workspace-code" />
     <div className="workspace-code-status"><span>{original !== undefined ? "差异 · 只读" : onChange ? "可编辑" : "只读"}</span><span>{value.split("\n").length} 行</span><span>UTF-8</span><span>{language}</span></div>
   </div>;
+  return fileReference ? <FileReferenceMenu target={fileReference} getSelection={selectedCode}>{code}</FileReferenceMenu> : code;
 }

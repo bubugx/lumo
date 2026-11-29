@@ -96,7 +96,7 @@ impl ProviderAdapter for Claude {
             cmd.arg("--dangerously-skip-permissions");
         }
         if !req.mcp_servers.is_empty() {
-            let servers = crate::mcp::normalize(&req.mcp_servers, "claude", None)?;
+            let servers = crate::mcp::normalize(&req.mcp_servers, "claude", None, |_| {});
             let config: serde_json::Map<String, Value> = servers
                 .into_iter()
                 .map(|mut s| {

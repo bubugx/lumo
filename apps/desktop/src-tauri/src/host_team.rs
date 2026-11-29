@@ -3,6 +3,7 @@
 pub(crate) mod context;
 pub mod governance;
 mod review;
+mod visual;
 
 mod control;
 use crate::{
@@ -133,6 +134,13 @@ pub struct Workflow {
     pub cleared: bool,
 }
 impl Workflow {
+    fn tasks_settled(&self) -> bool {
+        self.active.is_empty()
+            && self.spec.team.tasks.iter().all(|task| {
+                matches!(task.status.as_str(), "completed" | "superseded")
+            })
+    }
+
     fn waiting_reason(&self, task: &Task) -> Option<String> {
         if task.status != "pending" {
             return None;
@@ -665,7 +673,9 @@ fn management_pacing(phase: &str) -> &'static str {
 pub fn instructions(value: &Workflow, task: &Task) -> String {
     if task.phase == "work" && value.governance.is_some() && !value.spec.team.directed {
         let requirements = value.requirements.iter().filter(|r| r.task_ids.contains(&task.id)).collect::<Vec<_>>();
-        return format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先输出真实结果、产物、验证证据和未解决问题。可提交建议但只有管理者能决定派工。末尾可附 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
+        let mut instruction = format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先输出真实结果、产物、验证证据和未解决问题。可提交建议但只有管理者能决定派工。末尾可附 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
+        instruction.push_str(visual::task_instructions(task));
+        return instruction;
     }
     let roles = value
         .spec
@@ -692,9 +702,10 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
     }
     if value.governance.is_some() {
         return format!(
-            "{}{}",
+            "{}{}{}",
             governance::instructions(value, task, &roles, &tasks, &duty),
-            management_pacing(&task.phase)
+            management_pacing(&task.phase),
+            visual::management(value, task)
         );
     }
     let coverage_prompt = if task.phase == "plan" {
@@ -846,9 +857,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     let task = if let Some(t) = ready {
         t
     } else if value.active.is_empty() {
-        if value.spec.team.tasks.iter().any(|t| t.status == "pending") {
+        if !value.tasks_settled() {
             value.spec.team.status = "waiting".into();
-            value.spec.team.detail = Some("前置任务尚未完成，请检查任务清单后继续".into());
+            value.spec.team.detail = Some("任务清单中仍有未完成事项，请检查失败项与前置依赖后继续".into());
             sync_execution(&mut value);
             let events = save(&tx, &mut value, None)?;
             tx.commit().map_err(database)?;
@@ -1192,14 +1203,7 @@ pub fn finish(
     {
         // A named reply never authorizes another role or a coordinator review.
         // Ignore unsolicited control blocks emitted from an older native thread.
-        if active
-            && !v
-                .spec
-                .team
-                .tasks
-                .iter()
-                .any(|task| ["pending", "running"].contains(&task.status.as_str()))
-        {
+        if active && v.tasks_settled() {
             v.spec.team.status = "complete".into();
             v.spec.team.detail = None;
         }
@@ -1299,12 +1303,7 @@ pub fn finish(
                         Some(reason.unwrap_or("团队需要补充信息，请回复后继续".into()));
                 } else if active
                     && state == "complete"
-                    && !v
-                        .spec
-                        .team
-                        .tasks
-                        .iter()
-                        .any(|t| ["pending", "running"].contains(&t.status.as_str()))
+                    && v.tasks_settled()
                     && task_copy.phase == "review"
                 {
                     v.spec.team.status = "complete".into();
@@ -1501,15 +1500,15 @@ pub fn control(
                 }
                 return Ok((v, vec![]));
             }
-            let mut instruction = m["blocks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut targets = addressed_members(&v.spec.members, &m, &instruction);
-            if !targets.is_empty() && governance::asks_for_teamwork(&instruction) {
+            let blocks = m["blocks"].as_array().into_iter().flatten();
+            let body = blocks.clone()
+                .filter(|block| !block["textReference"].is_object())
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>().join("\n");
+            let mut instruction = blocks.filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>().join("\n");
+            let mut targets = addressed_members(&v.spec.members, &m, &body);
+            if !targets.is_empty() && governance::asks_for_teamwork(&body) {
                 v.spec.team.coordinator_id = targets[0].clone();
                 if let Some(g) = &mut v.governance {
                     if g.reviewer_id == targets[0] {

@@ -5,7 +5,6 @@ import {
   ChevronRight,
   File,
   Folder,
-  RefreshCw,
   Save,
 } from "lucide-react";
 import { call, errorText } from "../lib/bridge";
@@ -15,6 +14,8 @@ import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { RevealFileButton } from "./RevealFileButton";
+import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
+import { RefreshButton } from "./RefreshButton";
 import "../file-workbench.css";
 import {useToolDock,type ToolTab} from "../lib/tool-dock";
 
@@ -59,6 +60,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const [listError,setListError] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
   const [dark, setDark] = useState(
     document.documentElement.dataset.theme === "dark",
   );
@@ -69,27 +71,46 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const kind = previewKind(selected);
   const text = ["code", "markdown", "html"].includes(kind);
   const previewable = kind !== "code";
+  const fileReference = selected && sessionId ? { cwd, path: selected, sessionId } : undefined;
 
   async function directory(path: string) {
     const entries = await call<Entry[]>("list_workspace_files", { cwd, path });
     setTree((t) => ({ ...t, [path]: entries }));
   }
-  const refreshing=useRef(false);
-  async function refresh() {
-    if(refreshing.current||!visible||!cwd)return;
-    refreshing.current=true;
+  const refreshing = useRef<Promise<void> | null>(null);
+  function refresh() {
+    if (!visible || !cwd) return;
+    if (refreshing.current) return refreshing.current;
     setListError("");
-    try {
-      const result = await call<{ files: Changed[]; branch: string }>(
-        "git_changes",
-        { cwd },
-      );
-      setChanges(result.files);
-      setBranch(result.branch || "");
-      await Promise.all(["", ...expanded].map(directory));
-    } catch (e) {
-      setListError(errorText(e));
-    } finally {refreshing.current=false;}
+    refreshing.current = call<{ files: Changed[]; branch: string }>("git_changes", { cwd })
+      .then(async result => {
+        setChanges(result.files);
+        setBranch(result.branch || "");
+        await Promise.all(["", ...expanded].map(directory));
+      })
+      .catch(e => setListError(errorText(e)))
+      .finally(() => { refreshing.current = null; });
+    return refreshing.current;
+  }
+  async function reloadFile() {
+    if (!selected || saving) return;
+    if (dirty && !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？")) return;
+    const current = ++revision.current;
+    if (text) {
+      const [working, base] = await Promise.allSettled([
+        call<string>("read_preview_file", { cwd, path: selected }),
+        call<string>("git_file_original", { cwd, path: selected }),
+      ]);
+      if (revision.current !== current) return;
+      if (working.status === "rejected" && !(base.status === "fulfilled" && base.value)) throw working.reason;
+      const value = working.status === "fulfilled" ? working.value : "";
+      setSaved(value);
+      if (stateRef.current.content === content) setContent(value);
+      setOriginal(base.status === "fulfilled" ? base.value : "");
+      if (working.status === "rejected") setView("diff");
+    }
+    setError("");
+    setPreviewVersion(version => version + 1);
   }
   async function open(path: string, force = false, asDiff = false) {
     if (
@@ -260,6 +281,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             </div>
           )}
           {selected && <RevealFileButton cwd={cwd} path={selected} />}
+          {!loading && !error && <FileReferenceButton target={fileReference} />}
           {text && selected && (
             <UiButton
               className="icon-button"
@@ -290,16 +312,11 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
               <Save size={14} />
             </UiButton>
           )}
-          <UiButton
-            className="icon-button"
+          <RefreshButton
             title="刷新文件与变更"
-            onClick={() => {
-              void refresh();
-              if (selected) void open(selected);
-            }}
-          >
-            <RefreshCw size={14} />
-          </UiButton>
+            disabled={loading || saving}
+            onRefresh={() => Promise.all([refresh(), reloadFile()])}
+          />
         </div>
         {error ? (
           <div className="tool-empty" role="alert">
@@ -316,12 +333,9 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             <span>从右侧文件列表打开代码、差异或任务产物</span>
           </div>
         ) : view === "preview" ? (
-          <ArtifactPreview
-            key={selected}
-            cwd={cwd}
-            path={selected}
-            content={content}
-          />
+          <FileReferenceMenu target={fileReference} key={selected}>
+            <ArtifactPreview cwd={cwd} path={selected} content={content} revision={previewVersion} fileReferenceEnabled={!!fileReference} />
+          </FileReferenceMenu>
         ) : (
           <WorkspaceCode
             path={selected}
@@ -329,6 +343,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             original={view === "diff" ? original : undefined}
             onChange={view === "code" && editable ? setContent : undefined}
             dark={dark}
+            fileReference={fileReference}
           />
         )}
       </section>

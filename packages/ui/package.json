@@ -8,6 +8,7 @@
     "./plugin-icon": "./plugin-icon.jsx",
     "./dom": "./dom.js",
     "./style.css": "./style.css",
+    "./visual-annotation": "./visual-annotation.tsx",
     "./select": "./select.jsx"
   },
   "peerDependencies": {

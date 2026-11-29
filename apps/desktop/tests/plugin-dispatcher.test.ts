@@ -239,6 +239,20 @@ describe("explicit delivery file grants", () => {
     });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
   });
+  test("a design reference sends the granted file to the active draft", async () => {
+    const f = delivery();
+    await expect(f.dispatcher.invoke("artifact.reference")).rejects.toThrow("无法添加");
+    expect(f.call).not.toHaveBeenCalled();
+    f.state().plugins[0].manifest.permissions.push("composer.write");
+    const attachment = { id: "attachment", name: "screen.design", mime: "application/json", size: 2, path: "/project/screen.design" };
+    f.call.mockResolvedValueOnce({ data: "e30=" } as never).mockResolvedValueOnce(attachment as never);
+    await expect(f.dispatcher.invoke("artifact.reference", { path: "ignored" })).resolves.toEqual({ ok: true });
+    expect(f.call).toHaveBeenLastCalledWith("import_attachment", { sessionId: "session", name: "screen.design", data: "e30=" });
+    expect(f.dependencies.emit).toHaveBeenCalledWith("lumo:compose", expect.objectContaining({
+      sessionId: "session",
+      textReferences: [expect.objectContaining({ source: "exports/screen.design", attachment })],
+    }));
+  });
 });
 
 test("persisted plugin reads do not wait for transcript saves during streaming", async () => {

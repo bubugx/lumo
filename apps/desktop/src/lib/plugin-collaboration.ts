@@ -7,6 +7,8 @@ import type { SessionDelivery } from './session-deliveries';
 export function collaborationSnapshot(session: Session | undefined, roles: Role[], resources: SessionDelivery[] = []) {
   if (!session || session.mode !== 'team') return null;
   const run = session.teamRun;
+  const nextRun = session.execution?.kind === 'loop' && session.execution.status === 'active'
+    ? session.execution.nextRun : undefined;
   const ids = new Set([...(run?.selectionMode === "auto" ? [] : session.roleIds), ...(run?.memberIds || []), ...(run?.tasks.map(t => t.roleId) || []), ...(run ? [run.coordinatorId] : [])]);
   return {
     version: 2,
@@ -15,7 +17,7 @@ export function collaborationSnapshot(session: Session | undefined, roles: Role[
     resources,
     roles: [...ids].map(id => { const role = roles.find(r => r.id === id); return {id, name: role?.name || '已移除成员', color: role?.color || '#b8a3cd'}; }),
     run: run ? {
-      id: run.id, status: run.status, coordinatorId: run.coordinatorId, detail: run.detail, selectionMode: run.selectionMode, context: run.context,
+      id: run.id, status: run.status, coordinatorId: run.coordinatorId, detail: run.detail, selectionMode: run.selectionMode, context: run.context, nextRun,
       planning: run.governance ? {kind:run.governance.kind, complexity:run.governance.complexity, brief:run.governance.brief, reason:run.governance.reason, reviewerId:run.governance.reviewerId} : undefined,
       tasks: run.tasks.map(t => ({id:t.id, roleId:t.roleId, title:t.title, instruction:t.instruction, contextSources:t.contextSources, phase:t.phase, stage:t.stage, status:t.status, dependsOn:t.dependsOn, dependencyCount:t.dependencyCount, handoffFrom:t.handoffFrom, handoffCount:t.handoffCount, waitingReason:t.waitingReason, messageId:t.messageId})),
       timeline: run.timeline || [],

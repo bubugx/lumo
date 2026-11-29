@@ -30,22 +30,26 @@ pub(super) fn excerpt(text: &str, limit: usize) -> String {
 fn selected<'a>(value: &'a Workflow, task: &Task) -> Vec<(usize, &'a Outcome)> {
     let dependencies: HashSet<_> = task.depends_on.iter().map(String::as_str).collect();
     let management = task.phase != "work";
+    let designs = super::visual::design_ancestors(value, task);
+    let latest_design: HashSet<_> = designs.iter().filter_map(|id| value.outcomes.iter().enumerate().rev().find(|(_,o)|o.task_id==*id&&o.succeeded&&!o.checkpoint).map(|(i,_)|i)).collect();
     let mut items: Vec<_> = value
         .outcomes
         .iter()
         .enumerate()
-        .filter(|(_, o)| {
-            management || dependencies.contains(o.task_id.as_str()) || o.task_id == task.id
+        .filter(|(i, o)| {
+            management || dependencies.contains(o.task_id.as_str()) || o.task_id == task.id || latest_design.contains(i)
         })
         .collect();
     items.sort_by_key(|(index, o)| {
         (
             if o.task_id == task.id {
                 0
-            } else if dependencies.contains(o.task_id.as_str()) {
+            } else if designs.contains(&o.task_id) {
                 1
-            } else {
+            } else if dependencies.contains(o.task_id.as_str()) {
                 2
+            } else {
+                3
             },
             std::cmp::Reverse(*index),
         )
@@ -85,6 +89,7 @@ fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
         20000
     };
     let mut parts = Vec::new();
+    let designs = super::visual::design_ancestors(value, task);
     for (i, o) in selected(value, task) {
         if remaining < 300 {
             break;
@@ -102,7 +107,7 @@ fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
             },
             excerpt(
                 super::visible(&o.text),
-                remaining.saturating_sub(180).min(4000)
+                remaining.saturating_sub(180).min(if designs.contains(&o.task_id) {1800} else {4000})
             )
         );
         remaining = remaining.saturating_sub(part.chars().count());

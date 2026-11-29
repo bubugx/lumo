@@ -65,6 +65,9 @@ export function nominateTeam(roles: Role[]) {
 export const teamStageLabels: Record<string, string> = {
   research: "资料搜集",
   design: "设计",
+  visual_design: "视觉设计基线",
+  ui_implementation: "界面实现",
+  visual_review: "视觉验收",
   integration: "整合制作",
   validation: "产物验证",
   requirements: "需求梳理",

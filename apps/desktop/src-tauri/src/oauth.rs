@@ -50,22 +50,35 @@ fn random() -> String {
     )
 }
 fn client(url: &str) -> Result<Client, String> {
-    crate::network::builder(&checked(url)?)
+    crate::network::builder(&transport_url(url)?)
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())
 }
-fn checked(url: &str) -> Result<Url, String> {
-    let u = Url::parse(url).map_err(|_| "OAuth URL 无效")?;
-    if u.scheme() != "https"
-        && !(u.scheme() == "http"
-            && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
-    {
+pub(crate) fn transport_url(value: &str) -> Result<Url, String> {
+    let url = Url::parse(value).map_err(|_| "MCP URL 无效")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("MCP 服务地址需要 HTTP 或 HTTPS".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err("MCP URL 不能包含登录凭据或片段".into());
+    }
+    Ok(url)
+}
+
+fn supports_oauth(url: &Url) -> bool {
+    url.scheme() == "https" || crate::network::is_loopback(url)
+}
+
+fn checked(value: &str) -> Result<Url, String> {
+    let url = transport_url(value)?;
+    if !supports_oauth(&url) {
         return Err("OAuth 端点需要 HTTPS（本机回调除外）".into());
     }
-    Ok(u)
+    Ok(url)
 }
+
 fn account(server: &Value) -> String {
     format!(
         "mcp:{}",
@@ -129,18 +142,69 @@ async fn discover(c: &Client, server: &Value, challenge: &str) -> Result<(Value,
     if declared.origin() != url.origin() {
         return Err("OAuth resource 与 MCP 服务来源不匹配".into());
     }
-    let issuer = resource["authorization_servers"][0]
-        .as_str()
+    let issuers = resource["authorization_servers"]
+        .as_array()
+        .filter(|values| !values.is_empty())
         .ok_or("资源未声明 OAuth 授权服务器")?;
-    let issuer_url = checked(issuer)?;
-    let auth = match metadata(c, &well_known(&issuer_url, "oauth-authorization-server")).await {
-        Ok(v) => v,
-        Err(_) => metadata(c, &well_known(&issuer_url, "openid-configuration")).await?,
-    };
-    if auth["issuer"].as_str().map(|s| s.trim_end_matches('/'))
-        != Some(issuer.trim_end_matches('/'))
-    {
-        return Err("OAuth issuer 与发现地址不匹配".into());
+    let mut error = "资源未声明有效的 OAuth 授权服务器".into();
+    for issuer in issuers.iter().filter_map(Value::as_str).take(8) {
+        match discover_issuer(c, issuer).await {
+            Ok(auth) => return Ok((auth, resource_id)),
+            Err(reason) => error = reason,
+        }
+    }
+    Err(error)
+}
+
+async fn issuer_metadata(c: &Client, issuer: &Url) -> Result<Value, String> {
+    match metadata(c, &well_known(issuer, "oauth-authorization-server")).await {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let mut oidc = issuer.clone();
+            let path = format!(
+                "{}/.well-known/openid-configuration",
+                issuer.path().trim_end_matches('/')
+            );
+            oidc.set_path(&path);
+            match metadata(c, oidc.as_str()).await {
+                Ok(value) => Ok(value),
+                Err(error) if issuer.path() == "/" => Err(error),
+                Err(_) => metadata(c, &well_known(issuer, "openid-configuration")).await,
+            }
+        }
+    }
+}
+
+fn metadata_issuer(value: &Value) -> Result<Url, String> {
+    checked(value["issuer"].as_str().ok_or("OAuth 元数据缺少 issuer")?)
+}
+
+fn same_issuer(first: &Url, second: &Url) -> bool {
+    first.query().is_none()
+        && second.query().is_none()
+        && first.origin() == second.origin()
+        && first.path().trim_end_matches('/') == second.path().trim_end_matches('/')
+}
+
+async fn discover_issuer(c: &Client, issuer: &str) -> Result<Value, String> {
+    let expected = checked(issuer)?;
+    if expected.query().is_some() {
+        return Err("OAuth issuer 不能包含查询参数".into());
+    }
+    let mut auth = issuer_metadata(c, &expected).await?;
+    let declared = metadata_issuer(&auth)?;
+    if !same_issuer(&expected, &declared) {
+        if expected.origin() != declared.origin() || declared.query().is_some() {
+            return Err("OAuth issuer 与服务声明不一致，请检查授权服务器配置".into());
+        }
+        // A gateway may advertise an issuer alias. Use only metadata
+        // retrieved from the canonical issuer's own discovery endpoint.
+        auth = issuer_metadata(c, &declared)
+            .await
+            .map_err(|_| "OAuth 无法验证发行者的标准地址".to_string())?;
+        if !same_issuer(&declared, &metadata_issuer(&auth)?) {
+            return Err("OAuth issuer 与服务声明不一致，请检查授权服务器配置".into());
+        }
     }
     if !auth["code_challenge_methods_supported"]
         .as_array()
@@ -148,22 +212,78 @@ async fn discover(c: &Client, server: &Value, challenge: &str) -> Result<(Value,
     {
         return Err("OAuth 服务未声明 PKCE S256 支持".into());
     }
-    Ok((auth, resource_id))
+    Ok(auth)
 }
+
+async fn read_callback(
+    mut stream: tokio::net::TcpStream,
+    expected: String,
+) -> Option<Result<String, String>> {
+    let mut bytes = Vec::new();
+    let mut buf = [0; 1024];
+    while !bytes.contains(&b'\n') {
+        let count = stream.read(&mut buf).await.ok()?;
+        if count == 0 || bytes.len() + count > 8192 {
+            return None;
+        }
+        bytes.extend_from_slice(&buf[..count]);
+    }
+    let request = String::from_utf8_lossy(&bytes);
+    let mut request_line = request.lines().next()?.split_whitespace();
+    if request_line.next()? != "GET" {
+        return None;
+    }
+    let target = request_line.next()?.strip_prefix('/')?;
+    let url = Url::parse(&format!("http://127.0.0.1/{target}")).ok()?;
+    if url.path() != "/callback" {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return None;
+    }
+    let pairs = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    let result = if pairs.get("state").is_some_and(|state| state == &expected) {
+        Some(if pairs.contains_key("error") {
+            Err("用户取消了 OAuth 授权".into())
+        } else {
+            pairs
+                .get("code")
+                .filter(|code| !code.is_empty())
+                .map(ToString::to_string)
+                .ok_or_else(|| "OAuth 回调缺少 code".into())
+        })
+    } else {
+        None
+    };
+    let body = if matches!(result, Some(Ok(_))) {
+        "Authorization received. You can return to Lumo."
+    } else {
+        "Authorization was not accepted. Return to Lumo to retry."
+    };
+    let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = stream.write_all(answer.as_bytes()).await;
+    result
+}
+
 async fn callback(listener: TcpListener, expected: &str) -> Result<String, String> {
-    tokio::time::timeout(Duration::from_secs(180),async{
- loop{let(mut stream,_)=listener.accept().await.map_err(|e|e.to_string())?;let mut bytes=vec![0;8192];let n=tokio::time::timeout(Duration::from_secs(5),stream.read(&mut bytes)).await.map_err(|_|"OAuth 回调读取超时")?.map_err(|e|e.to_string())?;
- let request=String::from_utf8_lossy(&bytes[..n]);let target=request.lines().next().and_then(|l|l.split_whitespace().nth(1)).unwrap_or("/");
- let u=Url::parse(&format!("http://127.0.0.1{target}")).map_err(|_|"OAuth 回调无效")?;
- if u.path()!="/callback"{let _=stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;continue}
- let pairs=u.query_pairs().collect::<std::collections::HashMap<_,_>>();
- let valid=pairs.get("state").is_some_and(|s|s==expected);
- let code=pairs.get("code").map(|s|s.to_string());let denied=pairs.contains_key("error");
- let body=if valid&&!denied&&code.is_some(){"Authorization received. You can return to Lumo."}else{"Authorization was not accepted. Return to Lumo to retry."};
- let answer=format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());let _=stream.write_all(answer.as_bytes()).await;
- if !valid{continue}if denied{return Err("用户取消了 OAuth 授权".into())}return code.ok_or("OAuth 回调缺少 code".into())
- }
- }).await.map_err(|_|"OAuth 授权超时，请重新连接")?
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                stream = listener.accept(), if connections.len() < 16 => {
+                    let (stream, _) = stream.map_err(|e| e.to_string())?;
+                    connections.spawn(tokio::time::timeout(Duration::from_secs(5), read_callback(stream, expected.to_owned())));
+                }
+                complete = connections.join_next(), if !connections.is_empty() => {
+                    if let Some(Ok(Ok(Some(result)))) = complete {
+                        return result;
+                    }
+                }
+            }
+        }
+    }).await.map_err(|_| "OAuth 授权超时，请重新连接")?
 }
 async fn exchange(
     c: &Client,
@@ -216,6 +336,18 @@ fn save_token(root: &Path, id: &str, mut token: Value, previous: &Value) -> Resu
     Ok(token)
 }
 async fn stored_token(root: &Path, c: &Client, server: &Value) -> Result<Option<Value>, String> {
+    read_or_refresh_token(root, c, server, false).await
+}
+async fn read_or_refresh_token(
+    root: &Path,
+    c: &Client,
+    server: &Value,
+    fail_if_expired: bool,
+) -> Result<Option<Value>, String> {
+    let url = transport_url(server["url"].as_str().ok_or("缺少 MCP 服务地址")?)?;
+    if !supports_oauth(&url) {
+        return Ok(None);
+    }
     let id = account(server);
     let Some(mut token) =
         token_read(root, &id).and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -252,6 +384,9 @@ async fn stored_token(root: &Path, c: &Client, server: &Value) -> Result<Option<
             token = save_token(root, &id, next, &token)?;
             return Ok(Some(token));
         }
+    }
+    if fail_if_expired {
+        return Err("OAuth 授权已过期，请重新连接".into());
     }
     Ok(None)
 }
@@ -350,8 +485,9 @@ async fn post(
     token: Option<&str>,
     session: Option<&str>,
 ) -> Result<Response, String> {
+    let url = transport_url(server["url"].as_str().ok_or("缺少 MCP 服务地址")?)?;
     let mut req = c
-        .post(checked(server["url"].as_str().ok_or("MCP 缺少 url")?)?)
+        .post(url)
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", "2025-03-26");
     if let Some(h) = server["headers"]
@@ -434,11 +570,23 @@ pub async fn connect<F: Fn(String) -> Result<(), String>>(
     server: &Value,
     open: F,
 ) -> Result<Value, String> {
+    connect_inner(root, server, Some(open)).await
+}
+
+pub async fn inspect(root: &Path, server: &Value) -> Result<Value, String> {
+    connect_inner::<fn(String) -> Result<(), String>>(root, server, None).await
+}
+
+async fn connect_inner<F: Fn(String) -> Result<(), String>>(
+    root: &Path,
+    server: &Value,
+    open: Option<F>,
+) -> Result<Value, String> {
     if server["command"].is_string() {
         return Err("本地 stdio 服务在 Agent 启动时连接；此按钮用于远程 HTTP 服务".into());
     }
     if server["type"] == "sse" {
-        return inventory_sse::inventory(root,server).await;
+        return inventory_sse::inventory(root, server).await;
     }
     let c = client(server["url"].as_str().ok_or("缺少 MCP 服务地址")?)?;
     let mut token = stored_token(root, &c, server).await?;
@@ -452,6 +600,10 @@ pub async fn connect<F: Fn(String) -> Result<(), String>>(
     )
     .await?;
     if response.status() == 401 {
+        if !supports_oauth(response.url()) {
+            return Err("此 HTTP 服务要求身份验证。请检查已配置的请求头，或使用 HTTPS 服务地址进行 OAuth 授权。".into());
+        }
+        let open = open.ok_or("此服务需要授权，请点击连接 / 授权")?;
         let challenge = response
             .headers()
             .get("www-authenticate")
@@ -487,42 +639,83 @@ pub async fn connect<F: Fn(String) -> Result<(), String>>(
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
     for page in 0..32 {
-        let params = cursor.as_ref().map_or(json!({}), |value|json!({"cursor":value}));
-        let response = post(&c,server,&json!({"jsonrpc":"2.0","id":page+2,"method":"tools/list","params":params}),access,session.as_deref()).await?;
+        let params = cursor
+            .as_ref()
+            .map_or(json!({}), |value| json!({"cursor":value}));
+        let response = post(
+            &c,
+            server,
+            &json!({"jsonrpc":"2.0","id":page+2,"method":"tools/list","params":params}),
+            access,
+            session.as_deref(),
+        )
+        .await?;
         let value = rpc_value(response).await?;
         let result = &value["result"];
         let list = result["tools"].as_array().ok_or("MCP 未返回工具列表")?;
-        tools.extend(list.iter().map(|tool|json!({"name":tool["name"],"description":tool["description"]})));
-        if tools.len() > 5000 { return Err("MCP 工具数量超过 5000，请精简服务".into()); }
+        tools.extend(
+            list.iter()
+                .map(|tool| json!({"name":tool["name"],"description":tool["description"]})),
+        );
+        if tools.len() > 5000 {
+            return Err("MCP 工具数量超过 5000，请精简服务".into());
+        }
         cursor = result["nextCursor"].as_str().map(str::to_owned);
-        let Some(next) = &cursor else { return Ok(json!({"tools":tools.len(),"toolList":tools,"authenticated":token.is_some()})); };
-        if !seen.insert(next.clone()) { return Err("MCP 工具分页游标重复".into()); }
+        let Some(next) = &cursor else {
+            return Ok(
+                json!({"tools":tools.len(),"toolList":tools,"authenticated":token.is_some()}),
+            );
+        };
+        if !seen.insert(next.clone()) {
+            return Err("MCP 工具分页游标重复".into());
+        }
     }
     Err("MCP 工具分页超过读取上限".into())
 }
-pub async fn inject(root: &Path, servers: &mut [Value]) -> Result<(), String> {
-    for server in servers {
-        if let Some(url) = server["url"].as_str() {
-            let c = client(url)?;
-            if let Some(token) = stored_token(root, &c, server).await? {
-                let mut headers = server["headers"]
-                    .as_object()
-                    .or_else(|| server["http_headers"].as_object())
-                    .cloned()
-                    .unwrap_or_default();
-                headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
-                headers.insert(
-                    "Authorization".into(),
-                    json!(format!(
-                        "Bearer {}",
-                        token["access_token"].as_str().unwrap_or("")
-                    )),
-                );
-                server["headers"] = Value::Object(headers);
+pub async fn inject(root: &Path, servers: &mut Vec<Value>) -> Vec<String> {
+    let mut accounts = std::collections::HashMap::new();
+    for server in servers.iter().filter(|server| server["url"].is_string()) {
+        accounts.entry(account(server)).or_insert(server);
+    }
+    let results = futures_util::future::join_all(accounts.into_iter().map(|(id, server)| async move {
+        let token = match client(server["url"].as_str().unwrap_or_default()) {
+            Ok(client) => tokio::time::timeout(
+                Duration::from_secs(4),
+                read_or_refresh_token(root, &client, server, true),
+            )
+            .await
+            .map_err(|_| "OAuth 刷新超时")
+            .and_then(|result| result.map_err(|_| "OAuth 授权暂不可用")),
+            Err(_) => Err("服务地址无效"),
+        };
+        (id, token)
+    })).await.into_iter().collect::<std::collections::HashMap<_, _>>();
+    let mut skipped = Vec::new();
+    servers.retain_mut(|server| {
+        if !server["url"].is_string() {
+            return true;
+        }
+        let result = &results[&account(server)];
+        let headers = server["headers"].as_object().or_else(|| server["http_headers"].as_object());
+        match result {
+            Ok(Some(token)) => {
+                if let Some(access) = token["access_token"].as_str() {
+                    let mut headers = headers.cloned().unwrap_or_default();
+                    headers.retain(|key, _| !key.eq_ignore_ascii_case("authorization"));
+                    headers.insert("Authorization".into(), json!(format!("Bearer {access}")));
+                    server["headers"] = Value::Object(headers);
+                }
+                true
+            }
+            Ok(None) => true,
+            Err(_) if headers.is_some_and(|headers| headers.keys().any(|key| key.eq_ignore_ascii_case("authorization"))) => true,
+            Err(reason) => {
+                skipped.push(crate::mcp::unavailable(server, reason));
+                false
             }
         }
-    }
-    Ok(())
+    });
+    skipped
 }
 #[cfg(test)]
 mod tests;

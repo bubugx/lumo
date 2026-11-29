@@ -150,6 +150,7 @@ export interface TeamInteraction {
   roleIds:string[];draft?:{name:string;identity:string};requestedBy:string;
 }
 export interface ToolBlock {
+  textReference?: Omit<import("./text-references").TextReference, "id" | "text">;
   textSource?: string;
   textBytes?: number;
   titleSource?: string;
@@ -167,6 +168,7 @@ export interface Approval {
 }
 export type PermissionMode = NativeWire.PermissionMode;
 export interface SendOptions {
+  textReferences?: import("./text-references").TextReference[];
   editMessageId?: string;
   retryMessageId?: string;
   immediate?: boolean;
@@ -237,6 +239,7 @@ export interface Message {
     deletions?: number;
   }[];
   id: string;
+  sendError?: string;
   role: "user" | "assistant" | "system";
   name: string;
   agentId?: string;

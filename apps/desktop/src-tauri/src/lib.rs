@@ -793,6 +793,17 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         return Err("任务 ID 已存在".into());
     }
     engine::validate_request(&request)?;
+    let mut skipped_mcp = Vec::new();
+    request.mcp_servers.retain(|server| {
+        let reserved = matches!(
+            server["name"].as_str(),
+            Some("lumo_tools" | "lumo_browser" | "lumo_plugins" | "lumo_memory" | "lumo_knowledge")
+        );
+        if reserved {
+            skipped_mcp.push(mcp::unavailable(server, "此名称由 Lumo 内置工具使用"));
+        }
+        !reserved
+    });
     let activity_store = state.host.clone();
     let activity_request = request.clone();
     let (activity, native_context) = tauri::async_runtime::spawn_blocking(move || {
@@ -903,11 +914,11 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         &request.session_id,
         &mut request.mcp_servers,
     )?;
-    oauth::inject(
+    skipped_mcp.extend(oauth::inject(
         state.file.parent().ok_or("应用目录不存在")?,
         &mut request.mcp_servers,
     )
-    .await?;
+    .await);
     checkpoint_request.state_root = request.state_root.clone();
     let _lifecycle = state.lifecycle.lock().await;
     state
@@ -970,6 +981,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         .set(std::sync::Arc::new(host_authority::Gate(app.clone())));
     let id = p.request.run_id.clone();
     state.runs.lock().await.insert(id.clone(), p.clone());
+    engine::report_skipped_mcp(&p, skipped_mcp);
     tauri::async_runtime::spawn(async move {
         let mut done = p.done.subscribe();
         if let Err(e) = engine::execute(p.clone()).await {
@@ -1171,6 +1183,7 @@ async fn respond_approval(
     id: String,
     allow: bool,
     answer: Option<String>,
+    allow_screen_capture_for_run: Option<bool>,
 ) -> Result<(), String> {
     let p = state
         .runs
@@ -1179,7 +1192,7 @@ async fn respond_approval(
         .get(&run_id)
         .cloned()
         .ok_or("任务已结束")?;
-    p.approve(&id, allow, answer).await
+    p.approve_with_screen_capture_scope(&id, allow, answer, allow_screen_capture_for_run.unwrap_or(false)).await
 }
 #[tauri::command]
 fn save_model_key(state: State<Hub>, profile_id: String, key: String) -> Result<(), String> {
@@ -1594,7 +1607,7 @@ async fn mcp_inspect(state: State<'_, Hub>, server: Value) -> Result<Value, Stri
     if server["command"].is_string() {
         return mcp::inventory(server, cli_install::managed_path(root, &state.path)).await;
     }
-    oauth::connect(root,&server,|_|Err("此服务需要授权，请点击连接 / 授权".into())).await
+    oauth::inspect(root, &server).await
 }
 #[tauri::command]
 async fn mcp_connect(
@@ -2507,7 +2520,7 @@ pub fn run() {
             notifications::wechat::notification_wechat_login_poll,
             device_tools::device_tool_reply,
             host_preparation::host_prepare_single,
-            host_preparation::host_prepare_saved_single,
+            host_preparation::host_prepare_single_fast,
             control_mcp::control_mcp_status,
             control_mcp::control_mcp_toggle,
             control_mcp::control_mcp_verify,

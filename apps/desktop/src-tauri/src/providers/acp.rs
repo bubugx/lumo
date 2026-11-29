@@ -72,7 +72,8 @@ impl ProviderAdapter for Acp {
                 &r.mcp_servers,
                 "acp",
                 Some(&init["agentCapabilities"]["mcpCapabilities"]),
-            )?;
+                |message| p.emit("notice", json!({"message":message})),
+            );
             let mut params = json!({"cwd":r.cwd,"mcpServers":mcp});
             let method = if let Some(id) = &r.resume_id {
                 if init["agentCapabilities"]["loadSession"] != true {
@@ -83,7 +84,9 @@ impl ProviderAdapter for Acp {
             } else {
                 "session/new"
             };
-            let result = acp_session(&p, &init, method, params).await?;
+            let result = start_with_optional_mcp(&p, params, |params| {
+                acp_session(&p, &init, method, params)
+            }).await?;
             if let (Some(expected), Some(actual)) =
                 (r.resume_id.as_deref(), result["sessionId"].as_str())
             {

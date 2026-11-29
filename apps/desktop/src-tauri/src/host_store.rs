@@ -192,6 +192,7 @@ impl HostStore {
                 command_id TEXT NOT NULL REFERENCES host_commands(command_id),
                 session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS host_events_session ON host_events(session_id, sequence);
+            CREATE INDEX IF NOT EXISTS host_events_command ON host_events(command_id, sequence);
             CREATE TABLE IF NOT EXISTS host_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
             INSERT OR IGNORE INTO host_meta(key,value) VALUES ('retained_after',0);
             INSERT OR IGNORE INTO host_meta(key,value) VALUES ('session_revision',0);

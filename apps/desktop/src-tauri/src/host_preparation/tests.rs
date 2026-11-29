@@ -123,8 +123,12 @@ fn validates_metadata_mcp_and_native_capabilities_without_launching() {
     assert!(prepare(bad).is_err());
     for content in ["not-json", "[]", "{\"mcpServers\":{\"bad\":null}}"] {
         let mut bad = input();
-        bad.configuration["resources"] = json!([{"id":"mcp","kind":"mcp","path":fixture_path("/project/mcp.json"),"enabled":true,"content":content}]);
-        assert!(prepare(bad).unwrap_err().contains("MCP"));
+        bad.configuration["resources"] = json!([
+            {"id":"mcp","kind":"mcp","path":fixture_path("/project/mcp.json"),"enabled":true,"content":content},
+            {"id":"healthy","kind":"mcp","path":fixture_path("/project/healthy.json"),"enabled":true,"content":r#"{"mcpServers":{"invalid":false,"healthy":{"command":"node"}}}"#}
+        ]);
+        let plan = prepare(bad).unwrap();
+        assert_eq!(plan.request.mcp_servers, vec![json!({"name":"healthy","command":"node"})]);
     }
     let mut bad = input();
     bad.agent_id = "cursor".into();

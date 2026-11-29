@@ -64,3 +64,70 @@ input.lumo-slider:disabled{opacity:.45;cursor:default}
 .lumo-select-option-copy{display:flex;flex-direction:column;min-width:0;gap:3px}
 .lumo-select-option-description{font-size:12px;line-height:1.5;color:var(--text-secondary,#70757c);white-space:normal;max-width:420px}
 .lumo-loading-overlay{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--surface,#fff) 84%,transparent);border-radius:inherit;color:var(--text-secondary,var(--text,#34383e))}.lumo-loading-overlay-content{display:flex;align-items:center;justify-content:center;gap:10px;padding:18px;font-size:13px}
+
+.lumo-visual-annotation {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-width: 0;
+  outline: none;
+  color: var(--text, #242c38);
+  background: var(--canvas-bg, var(--soft, #eef0f4));
+  overflow: hidden;
+}
+.lumo-visual-annotation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  background: var(--surface, #fff);
+  border-bottom: 1px solid var(--border, #dce0e6);
+  font-size: 12px;
+}
+.lumo-visual-annotation-toolbar > span { margin-inline: 4px; }
+.lumo-visual-annotation-toolbar > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 7px;
+  border: 1px solid var(--border, #dce0e6);
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.lumo-visual-annotation-toolbar > button:hover:not(:disabled) { background: var(--soft, #eef0f4); }
+.lumo-visual-annotation-toolbar > button:disabled { opacity: .45; cursor: default; }
+.lumo-visual-annotation-toolbar > .lumo-visual-annotation-submit {
+  border-color: transparent;
+  color: white;
+  background: var(--design-selection, #515ad5);
+}
+.lumo-visual-annotation-toolbar > .lumo-visual-annotation-submit:hover:not(:disabled) { background: #484fc2; }
+.lumo-visual-annotation-error { grid-row: 2; text-align: center; padding: 4px 8px; font-size: 12px; }
+.lumo-visual-annotation-viewport {
+  grid-row: 3;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.lumo-visual-annotation-stage { position: relative; background: white; }
+.lumo-visual-annotation-stage > img, .lumo-visual-annotation-ink {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+.lumo-visual-annotation-stage > img { pointer-events: none; }
+.lumo-visual-annotation-ink { touch-action: none; cursor: crosshair; }

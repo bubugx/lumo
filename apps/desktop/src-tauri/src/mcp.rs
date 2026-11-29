@@ -66,91 +66,149 @@ pub fn normalize(
     servers: &[Value],
     protocol: &str,
     capabilities: Option<&Value>,
-) -> Result<Vec<Value>, String> {
-    let mut names = std::collections::HashSet::new();
+    mut skipped: impl FnMut(String),
+) -> Vec<Value> {
     servers
         .iter()
-        .map(|source| {
-            let name = source["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("MCP 服务需要 name")?;
-            if !names.insert(name.to_string()) {
-                return Err(format!("MCP 服务重名：{name}"));
+        .filter_map(|source| match normalize_server(source, protocol, capabilities) {
+            Ok(server) => Some(server),
+            Err(_) => {
+                skipped(unavailable(source, "配置无效或当前 Agent 不支持此传输"));
+                None
             }
-            let kind = source["type"]
-                .as_str()
-                .unwrap_or(if source["command"].is_string() {
-                    "stdio"
-                } else {
-                    "http"
-                });
-            if !["stdio", "http", "sse"].contains(&kind) {
-                return Err(format!("不支持的 MCP 传输：{name}/{kind}"));
-            }
-            let mut result = json!({"name":name});
-            if kind == "stdio" {
-                let command = source["command"]
-                    .as_str()
-                    .filter(|c| !c.is_empty())
-                    .ok_or_else(|| format!("MCP {name} 缺少 command"))?;
-                let args = source.get("args").cloned().unwrap_or(json!([]));
-                if !args
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(Value::is_string))
-                {
-                    return Err(format!("MCP {name} 的 args 必须是字符串数组"));
-                }
-                let env = source.get("env").cloned().unwrap_or(json!({}));
-                let pairs = string_pairs(&env, name)?;
-                result["command"] = json!(command);
-                result["args"] = args;
-                result["env"] = if protocol == "acp" {
-                    Value::Array(pairs)
-                } else {
-                    env
-                };
-                if protocol == "claude" {
-                    result["type"] = json!("stdio");
-                }
-            } else {
-                let url = source["url"]
-                    .as_str()
-                    .ok_or_else(|| format!("MCP {name} 缺少 url"))?;
-                let parsed =
-                    reqwest::Url::parse(url).map_err(|_| format!("MCP {name} URL 无效"))?;
-                if !["http", "https"].contains(&parsed.scheme()) {
-                    return Err(format!("MCP {name} 仅支持 HTTP(S)"));
-                }
-                if protocol == "codex" && kind == "sse" {
-                    return Err(format!(
-                        "Codex 不支持旧版 SSE MCP：{name}，请使用 Streamable HTTP"
-                    ));
-                }
-                if protocol == "acp" && !capabilities.is_some_and(|c| c[kind] == true) {
-                    return Err(format!("该 ACP Agent 未声明支持 {kind} MCP：{name}"));
-                }
-                result["url"] = json!(url);
-                let headers = source
-                    .get("headers")
-                    .or_else(|| source.get("http_headers"))
-                    .cloned()
-                    .unwrap_or(json!({}));
-                let pairs = string_pairs(&headers, name)?;
-                if protocol == "codex" {
-                    result["http_headers"] = headers;
-                } else {
-                    result["type"] = json!(kind);
-                    result["headers"] = if protocol == "acp" {
-                        Value::Array(pairs)
-                    } else {
-                        headers
-                    };
-                }
-            }
-            Ok(result)
         })
         .collect()
+}
+
+pub fn unavailable(server: &Value, reason: &str) -> String {
+    let name = server["name"].as_str().filter(|name| !name.trim().is_empty());
+    match name {
+        Some(name) => format!("已跳过 MCP {name}：{reason}"),
+        None => format!("已跳过一项 MCP：{reason}"),
+    }
+}
+
+pub fn filter_launch(servers: &mut Vec<Value>, protocol: &str, cwd: &str, path: &str) -> Vec<String> {
+    let mut names = std::collections::HashSet::new();
+    let mut skipped = Vec::new();
+    let capabilities = json!({"http":true,"sse":true});
+    servers.retain(|server| {
+        let reason = if normalize_server(server, protocol, Some(&capabilities)).is_err() {
+            "配置无效或当前 Agent 不支持此传输"
+        } else if !command_available(server, cwd, path) {
+            "找不到启动程序"
+        } else if !names.insert(server["name"].as_str().unwrap_or_default().to_owned()) {
+            "服务名称重复"
+        } else {
+            return true;
+        };
+        skipped.push(unavailable(server, reason));
+        false
+    });
+    skipped
+}
+
+fn command_available(server: &Value, cwd: &str, path: &str) -> bool {
+    let Some(command) = server["command"].as_str() else {
+        return true;
+    };
+    if matches!(server["type"].as_str(), Some("http" | "sse")) {
+        return true;
+    }
+    let program = std::path::Path::new(command);
+    if program.is_relative() && program.file_name() != Some(program.as_os_str()) {
+        crate::executable_candidate(&std::path::Path::new(cwd).join(program)).is_some()
+    } else {
+        let path = server["env"]["PATH"].as_str().unwrap_or(path);
+        crate::resolve_command(command, path).is_some()
+    }
+}
+
+fn normalize_server(
+    source: &Value,
+    protocol: &str,
+    capabilities: Option<&Value>,
+) -> Result<Value, String> {
+    let name = source["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("MCP 服务需要 name")?;
+    if protocol == "codex"
+        && !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err("Codex MCP 服务名称仅支持字母、数字、下划线和连字符".into());
+    }
+    let kind = source["type"]
+        .as_str()
+        .unwrap_or(if source["command"].is_string() {
+            "stdio"
+        } else {
+            "http"
+        });
+    if !["stdio", "http", "sse"].contains(&kind) {
+        return Err(format!("不支持的 MCP 传输：{name}/{kind}"));
+    }
+    let mut result = json!({"name":name});
+    if protocol == "codex" {
+        result["required"] = json!(false);
+        result["startup_timeout_sec"] = json!(5);
+    }
+    if kind == "stdio" {
+        let command = source["command"]
+            .as_str()
+            .filter(|c| !c.trim().is_empty())
+            .ok_or_else(|| format!("MCP {name} 缺少 command"))?;
+        let args = source.get("args").cloned().unwrap_or(json!([]));
+        if !args
+            .as_array()
+            .is_some_and(|a| a.iter().all(Value::is_string))
+        {
+            return Err(format!("MCP {name} 的 args 必须是字符串数组"));
+        }
+        let env = source.get("env").cloned().unwrap_or(json!({}));
+        let pairs = string_pairs(&env, name)?;
+        result["command"] = json!(command);
+        result["args"] = args;
+        result["env"] = if protocol == "acp" {
+            Value::Array(pairs)
+        } else {
+            env
+        };
+        if protocol == "claude" {
+            result["type"] = json!("stdio");
+        }
+    } else {
+        let url = source["url"]
+            .as_str()
+            .ok_or_else(|| format!("MCP {name} 缺少 url"))?;
+        crate::oauth::transport_url(url)?;
+        if protocol == "codex" && kind == "sse" {
+            return Err(format!(
+                "Codex 不支持旧版 SSE MCP：{name}，请使用 Streamable HTTP"
+            ));
+        }
+        if protocol == "acp" && !capabilities.is_some_and(|c| c[kind] == true) {
+            return Err(format!("该 ACP Agent 未声明支持 {kind} MCP：{name}"));
+        }
+        result["url"] = json!(url);
+        let headers = source
+            .get("headers")
+            .or_else(|| source.get("http_headers"))
+            .cloned()
+            .unwrap_or(json!({}));
+        let pairs = string_pairs(&headers, name)?;
+        if protocol == "codex" {
+            result["http_headers"] = headers;
+        } else {
+            result["type"] = json!(kind);
+            result["headers"] = if protocol == "acp" {
+                Value::Array(pairs)
+            } else {
+                headers
+            };
+        }
+    }
+    Ok(result)
 }
 fn string_pairs(value: &Value, name: &str) -> Result<Vec<Value>, String> {
     let object = value
@@ -176,20 +234,22 @@ mod tests {
             json!({"name":"files","command":"npx","args":["server"],"env":{"ROOT":"/tmp"}}),
             json!({"name":"remote","url":"https://example.com/mcp","headers":{"Authorization":"Bearer test"}}),
         ];
-        let acp = normalize(&source, "acp", Some(&json!({"http":true}))).unwrap();
+        let acp = normalize(&source, "acp", Some(&json!({"http":true})), |_| {});
         assert_eq!(acp[0]["env"][0], json!({"name":"ROOT","value":"/tmp"}));
         assert_eq!(acp[1]["type"], "http");
         assert_eq!(
-            normalize(&source, "codex", None).unwrap()[1]["http_headers"]["Authorization"],
+            normalize(&source, "codex", None, |_| {})[1]["http_headers"]["Authorization"],
             "Bearer test"
         );
-        assert!(normalize(&source, "acp", None).is_err());
-        assert!(normalize(
-            &[json!({"name":"bad","command":"x","env":{"N":4}})],
-            "claude",
-            None
-        )
-        .is_err());
+        let mut skipped = Vec::new();
+        let available = normalize(&source, "acp", None, |message| skipped.push(message));
+        assert_eq!(available.len(), 1);
+        assert!(skipped[0].contains("remote"));
+        let mut source = source;
+        source.push(json!({"name":"bad","command":"x","env":{"N":4}}));
+        let available = normalize(&source, "claude", None, |message| skipped.push(message));
+        assert_eq!(available.len(), 2);
+        assert!(skipped[1].contains("bad"));
     }
 }
 

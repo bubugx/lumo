@@ -1,3 +1,4 @@
+import { SessionDeliveries } from "./SessionDeliveries";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useMemo, useRef } from "react";
 import {
@@ -202,6 +203,7 @@ export function ActivityFloat() {
           </UiButton>
         )}
       </section>
+      <SessionDeliveries session={page === "workbench" ? session : undefined} />
       <section>
         <header>
           <span>后台进程</span>

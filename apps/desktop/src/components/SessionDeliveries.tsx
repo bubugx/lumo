@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowUpRight, FileText, Layers, Server, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ArrowUpRight, FileText, Layers, Server } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -7,6 +7,7 @@ import { openSessionDelivery } from "../lib/delivery-navigation";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import { refreshSessionDeliveries, useSessionDeliveries, type DeliverySnapshot, type SessionDelivery } from "../lib/session-deliveries";
 import type { Session } from "../lib/types";
+import { RefreshButton } from "./RefreshButton";
 import "../session-deliveries.css";
 
 const kinds = { requirement: "需求文档", design: "设计稿", deployment: "部署记录" };
@@ -27,36 +28,41 @@ export function DeliveryCard({ resource, sessionId }: { resource: SessionDeliver
 export function SessionDeliveries({ session }: { session?: Session }) {
   const plugins = useHub((s) => s.plugins);
   const snapshot = useSessionDeliveries((s) => session ? s.sessions[session.id] : undefined);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ id: string; text: string }>();
   const [expanded, setExpanded] = useState(false);
   const id = session?.id;
   const signature = plugins.filter((p) => p.enabled).map((p) => p.id + p.manifest.version + p.manifest.permissions.join(",")).join("|");
   const status = session?.status;
   const context = session?.pluginContexts;
   useEffect(() => setExpanded(false), [id]);
+  const read = useCallback(() => {
+    if (!desktop || !id) return Promise.resolve();
+    return refreshSessionDeliveries(id, async () => {
+      await syncPluginState(useHub.getState());
+      return call<DeliverySnapshot>("session_deliveries", { sessionId: id });
+    }).then(
+      () => { if (useHub.getState().activeSession === id) setFailure(undefined); },
+      error => { if (useHub.getState().activeSession === id) setFailure({ id, text: errorText(error) }); },
+    );
+  }, [id]);
   useEffect(() => {
-    let live = true;
-    setError("");
     if (!desktop || !id) return;
     const refresh = () => {
-      if (document.hidden) return;
-      void refreshSessionDeliveries(id, async () => {
-        await syncPluginState(useHub.getState());
-        return call<DeliverySnapshot>("session_deliveries", { sessionId: id });
-      }).then(() => { if (live) setError(""); }).catch((e) => { if (live) setError(errorText(e)); });
+      if (!document.hidden) void read();
     };
     refresh();
     const timer = setInterval(refresh, status === "thinking" || status === "approval" ? 3000 : 12000);
     window.addEventListener("lumo:requirements-change", refresh);
     window.addEventListener("lumo:deliveries-change", refresh);
     document.addEventListener("visibilitychange", refresh);
-    return () => { live = false; clearInterval(timer); window.removeEventListener("lumo:requirements-change", refresh); window.removeEventListener("lumo:deliveries-change", refresh); document.removeEventListener("visibilitychange", refresh); };
-  }, [id, status, signature, context]);
+    return () => { clearInterval(timer); window.removeEventListener("lumo:requirements-change", refresh); window.removeEventListener("lumo:deliveries-change", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [id, status, signature, context, read]);
+  const error = failure?.id === id ? failure?.text : "";
   const resources = snapshot?.resources.filter((r) => plugins.some((p) => p.id === r.pluginId && p.enabled)) || [];
   if (!id || (!resources.length && !error && !snapshot?.errors.length)) return null;
   return <section className="session-deliveries" aria-label="会话成果">
-    <header><strong>会话成果 <span>{resources.length}</span></strong><small>打开插件中的最新内容</small>
-      <Button aria-label="刷新会话成果" title="刷新会话成果" onClick={() => window.dispatchEvent(new Event("lumo:deliveries-change"))}><RefreshCw size={13} /></Button>
+    <header><strong>会话成果 <span>{resources.length}</span></strong>
+      <RefreshButton key={id} className="" title="刷新会话成果" size={13} onRefresh={read} />
     </header>
     <div className="session-deliveries-list">{(expanded ? resources : resources.slice(0, 3)).map((r) => <DeliveryCard key={r.key} resource={r} sessionId={id} />)}</div>
     {resources.length > 3 && <Button className="changes-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : `查看全部 ${resources.length} 项成果`}</Button>}

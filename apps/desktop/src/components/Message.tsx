@@ -1,3 +1,5 @@
+import { messageBody, messageReferences } from "../lib/text-references";
+import { TextReferences } from "./TextReferences";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { RichEditor } from "./RichEditor";
 import { deviceCoordinator } from "../lib/devices";
@@ -28,6 +30,7 @@ import {AgentRunStatus} from './AgentRunStatus';
 import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
+import { openSources } from "../lib/tool-resources";
 import { memo, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
@@ -105,9 +108,10 @@ export const MessageView = memo(function MessageView({
       .catch((e) => s.notify(errorText(e)));
   // Text stays in the timeline when later tool calls arrive. Only contiguous
   // process blocks are grouped; a response is never moved into a collapsed trace.
+  const references = m.role === "user" ? messageReferences(m) : [];
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
   for (const block of m.blocks) {
-    if (m.role === "user" && block.type === "text" && !block.text.trim())
+    if (m.role === "user" && block.type === "text" && (block.textReference || !block.text.trim()))
       continue;
     const text = block.type === "text";
     const last = timeline.at(-1);
@@ -164,11 +168,11 @@ export const MessageView = memo(function MessageView({
         {!!m.attachments?.length && (
           <div className="message-attachments">
             {m.attachments.map((a) => (
-              <div className="attachment-card" key={a.id} title={a.path}>
+              <UiButton className="attachment-card attachment-preview" key={a.id} title={`预览 ${a.name}`}
+                aria-label={`预览附件 ${a.name}`} disabled={!ownerId || !!m.deviceExecution}
+                onClick={() => ownerId && openSources(ownerId, a.id)}>
                 {a.preview ? (
-                  <a href={a.preview} target="_blank" rel="noreferrer">
-                    <img src={a.preview} alt={a.name} />
-                  </a>
+                  <img src={a.preview} alt="" />
                 ) : (
                   <FileText size={23} />
                 )}
@@ -180,10 +184,11 @@ export const MessageView = memo(function MessageView({
                       : `${(a.size / 1024 / 1024).toFixed(1)} MB`}
                   </small>
                 </span>
-              </div>
+              </UiButton>
             ))}
           </div>
         )}
+        <TextReferences references={references} />
         {editingText !== null ? <div className="message-inline-editor">
           <ComposerSurface>
             <RichEditor autoFocus label="编辑消息内容" value={editingText} onChange={value => setEditingText(value)}
@@ -299,7 +304,7 @@ export const MessageView = memo(function MessageView({
         {m.approval && <ApprovalCard key={m.approval.id} message={m} />}
         {m.status === "error" && (
           <div className="message-error">
-            执行遇到问题，请检查上方信息后重试。
+            {m.sendError || "执行遇到问题，请检查上方信息后重试。"}
           </div>
         )}
         {m.role === "user" && (
@@ -317,7 +322,7 @@ export const MessageView = memo(function MessageView({
               <>
                 <UiButton
                   disabled={disabled}
-                  onClick={() => setEditingText(m.blocks.filter(b => b.type === "text").map(b => b.text).join("\n"))}
+                  onClick={() => setEditingText(messageBody(m))}
                 >
                   <Pencil size={13} />
                   编辑

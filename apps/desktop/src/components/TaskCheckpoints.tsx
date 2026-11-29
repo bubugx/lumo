@@ -1,3 +1,4 @@
+import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -204,14 +205,12 @@ export function TaskCheckpoints({
           <div className="modal-header">
             <Dialog.Title>文件检查点</Dialog.Title>
             <div>
-              <UiButton
-                className="icon-button"
-                disabled={loading}
-                aria-label="刷新检查点"
-                onClick={() => refresh((value) => value + 1)}
-              >
-                <RefreshCw size={15} />
-              </UiButton>
+              <RefreshButton
+                title="刷新检查点"
+                size={15}
+                loading={loading}
+                onRefresh={() => refresh((value) => value + 1)}
+              />
               <Dialog.Close asChild>
                 <UiButton className="icon-button" aria-label="关闭检查点">
                   <X size={17} />

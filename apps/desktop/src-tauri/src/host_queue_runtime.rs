@@ -35,6 +35,8 @@ pub struct PreparedTurn {
     pub predecessor: Option<String>,
     #[serde(default)]
     pub allow_failure: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immediate: bool,
     /// Imported renderer-owned queues never run without explicit confirmation.
     #[serde(default)]
     pub require_confirmation: bool,
@@ -194,6 +196,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     // Outcomes already included in the prepared transcript must never replace
     // a newer native thread/context. Compare unseen queue dispatches with the
     // external predecessor's terminal event before selecting a continuation.
+    let context_runs: HashSet<_> = next.spec.context_runs.iter().map(String::as_str).collect();
     let mut latest = None;
     let mut predecessor_sequence = 0;
     // Ordinary work may finish after admission (for example while a queue is
@@ -202,7 +205,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     let external_runs = if next.spec.replay {
         vec![]
     } else {
-        let mut query = tx.prepare("SELECT c.command_id,COALESCE(MAX(e.sequence),0) FROM host_commands c JOIN host_events e ON e.command_id=c.command_id WHERE c.session_id=?1 AND c.kind='agent.run' AND c.status NOT IN ('accepted','running') AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j WHERE j.run_id=c.command_id) GROUP BY c.command_id ORDER BY MAX(e.sequence)").map_err(database)?;
+        let mut query = tx.prepare("SELECT c.command_id,(SELECT MAX(e.sequence) FROM host_events e WHERE e.command_id=c.command_id) AS sequence FROM host_commands c WHERE c.session_id=?1 AND c.kind='agent.run' AND c.status NOT IN ('accepted','running') AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j WHERE j.run_id=c.command_id) AND sequence IS NOT NULL ORDER BY sequence").map_err(database)?;
         let rows = query
             .query_map([session], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -211,18 +214,20 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(database)?
             .into_iter()
-            .filter(|(id, _)| !next.spec.context_runs.contains(id))
+            .filter(|(id, _)| !context_runs.contains(id.as_str()))
             .collect::<Vec<_>>()
     };
     if let Some(run) =
         next.spec.predecessor.as_deref().filter(|id| {
-            !next.spec.replay && !next.spec.context_runs.iter().any(|known| known == id)
+            !next.spec.replay && !context_runs.contains(id)
         })
     {
-        let predecessor = store.get(run)?;
+        let predecessor: Option<(String, String)> = tx.query_row(
+            "SELECT session_id,kind FROM host_commands WHERE command_id=?1", [run],
+            |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(database)?;
         if predecessor
             .as_ref()
-            .is_some_and(|r| r.session_id != session || r.kind != "agent.run")
+            .is_some_and(|(owner, kind)| owner != session || kind != "agent.run")
         {
             return Err("前序运行不属于当前会话任务，未继续执行".into());
         }
@@ -236,7 +241,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
             }
             return Ok(Step::Wait);
         }
-        let Some(outcome) = result(store, run)? else {
+        let Some(outcome) = HostStore::execution_result_in(&tx, run)? else {
             return Ok(Step::Wait);
         };
         predecessor_sequence = tx
@@ -252,7 +257,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
         .last()
         .filter(|(_, sequence)| *sequence > predecessor_sequence)
     {
-        if let Some(outcome) = result(store, run)? {
+        if let Some(outcome) = HostStore::execution_result_in(&tx, run)? {
             predecessor_sequence = *sequence;
             latest = Some((false, outcome));
         }
@@ -279,7 +284,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
             }
             if run
                 .as_ref()
-                .is_some_and(|id| next.spec.context_runs.contains(id))
+                .is_some_and(|id| context_runs.contains(id.as_str()))
             {
                 continue;
             }
@@ -332,7 +337,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
                 for (run, raw, message, document) in values {
                     if run
                         .as_ref()
-                        .is_some_and(|id| next.spec.context_runs.contains(id))
+                        .is_some_and(|id| context_runs.contains(id.as_str()))
                     {
                         continue;
                     }
@@ -365,11 +370,11 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
                 }
                 for run in ordinary {
                     if !included.insert(run.to_owned())
-                        || next.spec.context_runs.iter().any(|known| known == run)
+                        || context_runs.contains(run)
                     {
                         continue;
                     }
-                    if let Some(outcome) = result(store, run)? {
+                    if let Some(outcome) = HostStore::execution_result_in(&tx, run)? {
                         if let Some(prompt) =
                             crate::checkpoints::context::continuation_prompt(&tx, run, session)?
                         {
@@ -545,7 +550,41 @@ pub struct Runtime {
     workers: Mutex<HashSet<String>>,
     pub changed: Notify,
 }
-fn fail_worker(store: &HostStore, session: &str) -> Result<Vec<StoredEvent>, String> {
+// Retry reads and rolled-back transactions, never an already committed CLI launch.
+fn storage_busy(error: &str) -> bool {
+    error.contains("database is locked") || error.contains("database is busy")
+}
+fn retry_storage<T>(mut action: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    match action() {
+        Err(error) if storage_busy(&error) => {
+            std::thread::sleep(Duration::from_millis(120));
+            action()
+        }
+        result => result,
+    }
+}
+fn worker_failure(error: &str) -> Value {
+    let (stage, source) = error.split_once('|').unwrap_or(("scheduler", error));
+    let stage = match stage {
+        "interrupt" | "cancelled" | "running" | "result" | "finish" | "claim" | "baseline" | "after_launch" => stage,
+        _ => "scheduler",
+    };
+    // Public events contain only an allowlisted diagnosis, never arbitrary
+    // errors which could include prompts, paths or provider credentials.
+    let (code, detail) = if storage_busy(source) {
+        ("storage_busy", "本地任务存储持续被占用")
+    } else if source.contains("完整性") || source.contains("前序任务输入不属于") {
+        ("context_integrity", "前序任务上下文校验未通过")
+    } else if source.contains("轮次") || source.contains("当前用户消息") || source.contains("前序运行不属于") {
+        ("message_boundary", "任务与会话消息的关联未通过校验")
+    } else if source.contains("存储") {
+        ("storage", "本地任务记录读写失败")
+    } else {
+        ("scheduler", "本地队列调度未完成")
+    };
+    json!({"code":code,"stage":stage,"reason":format!("{detail}。任务已暂停并保留，请检查结果后继续；如再次出现，请导出诊断日志（{stage}/{code}）。")})
+}
+fn fail_worker(store: &HostStore, session: &str, error: &str) -> Result<Vec<StoredEvent>, String> {
     let mut records = vec![];
     for value in running(store, Some(session))? {
         records.extend(finish(
@@ -563,13 +602,14 @@ fn fail_worker(store: &HostStore, session: &str) -> Result<Vec<StoredEvent>, Str
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
-    let reason = "队列调度异常，任务已暂停并保留；请检查执行结果后手动继续";
+    let diagnosis = worker_failure(error);
+    let reason = diagnosis["reason"].as_str().unwrap();
     pause(&tx, session, reason)?;
     records.extend(receipt(
         &tx,
         session,
         "queue.paused",
-        json!({"reason":reason}),
+        json!({"reason":reason,"diagnostic":diagnosis}),
     )?);
     tx.commit().map_err(database)?;
     Ok(records)
@@ -581,8 +621,16 @@ pub fn start(app: AppHandle, session: String) {
             runtime.changed.notify_waiters();
             return;
         }
+        let started = Instant::now();
         let ended = drive(&app, &session).await;
-        if ended.is_err() {
+        if let Err(error) = &ended {
+            let diagnosis = worker_failure(error);
+            app.state::<crate::diagnostics::Diagnostics>().outcome(
+                &format!("queue_{}_{}", diagnosis["stage"].as_str().unwrap(), diagnosis["code"].as_str().unwrap()),
+                started,
+                false,
+            );
+            let failure = error.clone();
             let runs = app
                 .state::<crate::Hub>()
                 .runs
@@ -597,7 +645,7 @@ pub fn start(app: AppHandle, session: String) {
             }
             let db = app.state::<crate::Hub>().host.clone();
             let key = session.clone();
-            match tauri::async_runtime::spawn_blocking(move || fail_worker(&db, &key)).await {
+            match tauri::async_runtime::spawn_blocking(move || retry_storage(|| fail_worker(&db, &key, &failure))).await {
                 Ok(Ok(records)) => host_execution::publish(&app, records),
                 _ => eprintln!("队列持久化失败，已停止当前会话执行；重启后将按中断任务恢复"),
             }
@@ -636,9 +684,9 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         changed.as_mut().enable();
         let db = store.clone();
         let key = session.to_owned();
-        let interrupt=tauri::async_runtime::spawn_blocking(move||{
-            db.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0) OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[key],|r|r.get::<_,bool>(0)).map_err(database)
-        }).await.map_err(database)??;
+        let interrupt=tauri::async_runtime::spawn_blocking(move||retry_storage(||{
+            db.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0) OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[&key],|r|r.get::<_,bool>(0)).map_err(database)
+        }).map_err(|e|format!("interrupt|{e}"))).await.map_err(database)??;
         if interrupt {
             // Also covers stop arriving while run_agent is still registering
             // its child: repeat until the actual process becomes stoppable.
@@ -658,9 +706,9 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         if !interrupt {
             let db = store.clone();
             let key = session.to_owned();
-            let cancelled = tauri::async_runtime::spawn_blocking(move || {
+            let cancelled = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
                 crate::host_authority::cancelled_runs(&db.connection()?, &key)
-            })
+            }).map_err(|e| format!("cancelled|{e}")))
             .await
             .map_err(database)??;
             for run in cancelled {
@@ -669,13 +717,13 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }
         let db = store.clone();
         let key = session.to_owned();
-        let active = tauri::async_runtime::spawn_blocking(move || running(&db, Some(&key)))
+        let active = tauri::async_runtime::spawn_blocking(move || retry_storage(|| running(&db, Some(&key))).map_err(|e| format!("running|{e}")))
             .await
             .map_err(database)??;
         for value in active {
             let db = store.clone();
             let run = value.run.clone().ok_or("队列运行意图缺少标识")?;
-            let outcome = tauri::async_runtime::spawn_blocking(move || result(&db, &run))
+            let outcome = tauri::async_runtime::spawn_blocking(move || retry_storage(|| result(&db, &run)).map_err(|e| format!("result|{e}")))
                 .await
                 .map_err(database)??;
             if let Some(outcome) = outcome {
@@ -692,7 +740,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 let db = store.clone();
                 let id = value.entry.message_id;
                 let records =
-                    tauri::async_runtime::spawn_blocking(move || finish(&db, &id, outcome))
+                    tauri::async_runtime::spawn_blocking(move || retry_storage(|| finish(&db, &id, outcome.clone())).map_err(|e| format!("finish|{e}")))
                         .await
                         .map_err(database)??;
                 host_execution::publish(app, records);
@@ -715,7 +763,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }
         let db = store.clone();
         let key = session.to_owned();
-        let next = tauri::async_runtime::spawn_blocking(move || claim_next(&db, &key))
+        let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)).map_err(|e| format!("claim|{e}")))
             .await
             .map_err(database)??;
         match next {
@@ -734,14 +782,14 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 let db = store.clone();
                 let id = value.entry.message_id.clone();
                 let baseline = value.baseline.clone();
-                tauri::async_runtime::spawn_blocking(move || {
+                tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
                     db.connection()?
                         .execute(
                             "UPDATE host_queue_jobs SET baseline=?2 WHERE message_id=?1",
-                            params![id, baseline.map(|v| v.to_string())],
+                            params![id, baseline.as_ref().map(|v| v.to_string())],
                         )
                         .map_err(database)
-                })
+                }).map_err(|e| format!("baseline|{e}")))
                 .await
                 .map_err(database)??;
                 let run = value.spec.request.run_id.clone();
@@ -754,11 +802,11 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 }
                 let db = store.clone();
                 let key = session.to_owned();
-                let stopped = tauri::async_runtime::spawn_blocking(move || {
+                let stopped = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
                     let mut db = db.connection()?;
                     let tx = db.transaction().map_err(database)?;
                     paused(&tx, &key)
-                })
+                }).map_err(|e| format!("after_launch|{e}")))
                 .await
                 .map_err(database)??;
                 if stopped {
@@ -983,7 +1031,7 @@ pub async fn host_queue_control(
     .map_err(database)??;
     let fresh = !events.is_empty();
     host_execution::publish(&app, events);
-    if fresh && ["pause", "send"].contains(&action.as_str()) {
+    if fresh && action == "pause" {
         let runs = state
             .runs
             .lock()
@@ -1139,6 +1187,20 @@ mod tests {
             goal: None,
         }
     }
+    #[test]
+    fn immediate_admission_is_prioritized_in_the_enqueue_transaction() {
+        let f = Fixture::new();
+        add(&f.store, "first", spec("first"));
+        let first = claimed(&f.store);
+        add(&f.store, "waiting", spec("waiting"));
+        let mut guide = spec("immediate");
+        guide.immediate = true;
+        guide.allow_failure = true;
+        add(&f.store, "immediate", guide);
+        finish(&f.store, &first.entry.message_id, outcome("interrupted", "partial work")).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "immediate");
+    }
+
     #[test]
     fn immediate_guidance_retains_original_work_across_native_resume() {
         let f = Fixture::new();
@@ -1687,7 +1749,7 @@ mod tests {
         add(&f.store, "one", spec("one"));
         claimed(&f.store);
         add(&f.store, "two", spec("two"));
-        let records = fail_worker(&f.store, "s").unwrap();
+        let records = fail_worker(&f.store, "s", "claim|local scheduler failure").unwrap();
         assert_eq!(records.last().unwrap().kind, "queue.paused");
         assert!(running(&f.store, Some("s")).unwrap().is_empty());
         assert!(matches!(
@@ -1700,6 +1762,38 @@ mod tests {
             entry_query(&tx, "one").unwrap().unwrap().status,
             "interrupted"
         );
+    }
+
+    #[test]
+    fn brief_storage_contention_retries_without_duplicate_dispatch() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let db = f.store.connection().unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let store = f.store.clone();
+        let worker = std::thread::spawn(move || retry_storage(|| claim_next(&store, "s")));
+        // Exceed the connection's busy timeout so the bounded retry is exercised.
+        std::thread::sleep(Duration::from_millis(5100));
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(worker.join().unwrap().unwrap(), Step::Launch(..)));
+        assert_eq!(running(&f.store, Some("s")).unwrap().len(), 1);
+        assert_eq!(f.store.replay(0, None, 100).unwrap().events.iter().filter(|e| e.kind == "queue.turn").count(), 1);
+    }
+
+    #[test]
+    fn diagnostic_is_actionable_without_exposing_raw_errors_or_bypassing_integrity() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let records = fail_worker(&f.store, "s", "claim|前序任务输入记录完整性校验失败 PRIVATE_TOKEN /private/path").unwrap();
+        let event = records.last().unwrap();
+        assert_eq!(event.data["diagnostic"]["stage"], "claim");
+        assert_eq!(event.data["diagnostic"]["code"], "context_integrity");
+        assert!(!event.data.to_string().contains("PRIVATE_TOKEN"));
+        assert!(!event.data.to_string().contains("/private/path"));
+        let mut attempts = 0;
+        assert!(retry_storage::<()>(|| { attempts += 1; Err("完整性校验失败".into()) }).is_err());
+        assert_eq!(attempts, 1);
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Paused(_)));
     }
 
     #[test]

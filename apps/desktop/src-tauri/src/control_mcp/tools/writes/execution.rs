@@ -180,6 +180,7 @@ pub fn submit(
         context_runs: prepared.context_runs,
         predecessor,
         allow_failure: false,
+        immediate: false,
         require_confirmation: false,
         replay: false,
     };

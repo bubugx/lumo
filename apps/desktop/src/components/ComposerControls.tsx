@@ -12,6 +12,7 @@ import {
   Sparkles,
   BookOpen,
   FileText,
+  X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Popover } from "./Popover";
@@ -195,6 +196,32 @@ export function RoleDirectory({
   );
 }
 import { knowledgeExtensions } from "./KnowledgeLibrary";
+export function ComposerContexts({
+  ids,
+  resources,
+  onRemove,
+}: {
+  ids: string[];
+  resources: Resource[];
+  onRemove: (id: string) => void;
+}) {
+  if (!ids.length) return null;
+  return (
+    <div className="composer-contexts">
+      {ids.map((id) => {
+        const resource = resources.find((item) => item.id === id);
+        return (
+          <span className="context-chip" key={id} title={resource?.path}>
+            {resource?.name || "资源已移除"}
+            <UiButton type="button" title={`移除引用 ${resource?.name || id}`} onClick={() => onRemove(id)}>
+              <X size={12} />
+            </UiButton>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 export type ContextKind = "skill" | "rule" | "knowledge";
 export const contextLabels = {
   skill: "Skill",
@@ -203,11 +230,13 @@ export const contextLabels = {
 };
 export function ContextPicker({
   kind,
+  workspaceId,
   selected,
   onChange,
   onClose,
 }: {
   kind: ContextKind;
+  workspaceId?: string;
   selected: string[];
   onChange: (ids: string[]) => void;
   onClose: () => void;
@@ -227,7 +256,7 @@ export function ContextPicker({
   const session = useHub((state) =>
     state.sessions.find((t) => t.id === state.activeSession),
   );
-  const root = s.workspaces.find((w) => w.id === session?.workspaceId)?.path;
+  const root = s.workspaces.find((w) => w.id === (workspaceId ?? session?.workspaceId))?.path;
   const resources = s.resources.filter(
     (r) =>
       r.kind === kind &&

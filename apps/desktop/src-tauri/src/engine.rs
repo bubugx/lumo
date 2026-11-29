@@ -87,6 +87,9 @@ pub struct Process {
     pub done: watch::Sender<bool>,
     pub approvals: Mutex<HashMap<String, Value>>,
     host_approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    #[cfg(target_os = "macos")]
+    screen_capture_approval: Mutex<()>,
+    screen_capture_allowed: AtomicBool,
     pub thread: Mutex<String>,
     pub turn: Mutex<String>,
 }
@@ -283,6 +286,17 @@ impl Process {
         }
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    pub async fn authorize_screen_capture(&self) -> Result<(), String> {
+        let _request = self.screen_capture_approval.lock().await;
+        if *self.done.borrow() || *self.cancel.borrow() {
+            return Err("任务已停止".into());
+        }
+        if self.screen_capture_allowed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.authorize_host_operation("读取当前电脑屏幕", json!({"tool":"computer_screenshot"})).await
+    }
     pub async fn authorize_host_operation(&self, title: &str, input: Value) -> Result<(), String> {
         if *self.done.borrow() || *self.cancel.borrow() {
             return Err("任务已停止".into());
@@ -318,7 +332,27 @@ impl Process {
         allow: bool,
         answer: Option<String>,
     ) -> Result<(), String> {
-        let host_sender = self.host_approvals.lock().await.remove(id);
+        self.approve_with_screen_capture_scope(id, allow, answer, false).await
+    }
+    pub async fn approve_with_screen_capture_scope(
+        &self,
+        id: &str,
+        allow: bool,
+        answer: Option<String>,
+        allow_screen_capture_for_run: bool,
+    ) -> Result<(), String> {
+        let host_sender = {
+            let mut waiting = self.host_approvals.lock().await;
+            if allow && allow_screen_capture_for_run {
+                let capture = self.approvals.lock().await.get(id).is_some_and(|record|
+                    record["method"] == "lumo/terminal" && record["params"]["tool"] == "computer_screenshot");
+                if !capture || !waiting.contains_key(id) || *self.done.borrow() || *self.cancel.borrow() {
+                    return Err("此操作无法授权本次任务继续截图".into());
+                }
+                self.screen_capture_allowed.store(true, Ordering::Release);
+            }
+            waiting.remove(id)
+        };
         if let Some(sender) = host_sender {
             self.approvals.lock().await.remove(id);
             let _ = sender.send(allow);
@@ -486,6 +520,11 @@ async fn launch_with_sink(
 ) -> Result<Arc<Process>, String> {
     launch_context(req, key, path, sink, None, false, None).await
 }
+pub(crate) fn report_skipped_mcp(process: &Process, messages: Vec<String>) {
+    if !messages.is_empty() {
+        process.emit("notice", json!({"message": messages.join("\n")}));
+    }
+}
 async fn launch_context(
     mut req: RunRequest,
     key: Option<String>,
@@ -530,6 +569,12 @@ async fn launch_context(
         return Err("账号实例缺少宿主配置目录".into());
     }
     let adapter = providers::adapter(&req.agent.protocol)?;
+    let skipped_mcp = crate::mcp::filter_launch(
+        &mut req.mcp_servers,
+        &req.agent.protocol,
+        &req.cwd,
+        req.agent.env.get("PATH").map(String::as_str).unwrap_or(&path),
+    );
     let prepared = req
         .state_root
         .as_ref()
@@ -561,6 +606,7 @@ async fn launch_context(
             }
             let process =
                 make_process(req, sink, connection, Some(thread), adapter, native_context);
+            report_skipped_mcp(&process, skipped_mcp);
             supervise_turn(process.clone(), pool_key);
             return Ok(process);
         }
@@ -690,6 +736,7 @@ async fn launch_context(
         pid,
     });
     let proc = make_process(req, sink, connection.clone(), None, adapter, native_context);
+    report_skipped_mcp(&proc, skipped_mcp);
     let link = connection.clone();
     let mut reader = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
@@ -798,6 +845,9 @@ fn make_process(
         claude_message: Mutex::new(String::new()),
         approvals: Mutex::new(HashMap::new()),
         host_approvals: Mutex::new(HashMap::new()),
+        #[cfg(target_os = "macos")]
+        screen_capture_approval: Mutex::new(()),
+        screen_capture_allowed: AtomicBool::new(false),
         thread: Mutex::new(String::new()),
         turn: Mutex::new(String::new()),
     });

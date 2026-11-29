@@ -12,6 +12,7 @@ const assets={
   'report.pdf':(await readFile('apps/desktop/src-tauri/tests/fixtures/knowledge/documents/codes.pdf')).toString('base64'),
   'document.docx':(await readFile('apps/desktop/src-tauri/tests/fixtures/knowledge/documents/service.docx')).toString('base64'),
   'slides.pptx':(await readFile('apps/desktop/tests/fixtures/preview.pptx')).toString('base64'),
+  'sample.png':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
 };
 const files={'example.ts':'export const answer: number = 42;\n','README.md':'# Artifact preview\n\nThis document is rendered locally.\n','page.html':'<h1>Local HTML preview</h1>'};
 const snapshot={version:1,agentStateVersion:1,agents:[],roles:[],profiles:[],resources:[],sessions:[{id:'qa',name:'验收会话',mode:'single',agentId:'codex',workspaceId:'project',created:1,permissionMode:'auto',nativeIds:{},roleIds:[],messages:[],status:'thinking'}],plugins:[{id:manifest.id,enabled:true,manifest:{...manifest,version:'0.1.2',contributes:{...manifest.contributes,tool:{id:'legacy',label:'知识空间'}}},panelHtml:'<h1>knowledge</h1>',script:''}],workspaces:[{id:'project',name:'QA',path:'/qa'}],activeSession:'qa',activeWorkspace:'project',tool:'files',toolWidth:800,page:'workbench'};
@@ -31,7 +32,11 @@ await build({ root:resolve('apps/desktop'), configFile:resolve('apps/desktop/vit
    if(command==='write_workspace_file'){files[args.path]=args.content;window.__qaSaved=args;return;}
    if(command==='git_changes')return {repository:true,branch:'main',files:[{path:'example.ts',status:'M'}]};
    if(command==='git_file_original')return args.path==='example.ts'?'export const answer: number = 1;\\n':'';
-   if(['read_workspace_asset','read_preview_asset'].includes(command))return {data:assets[args.path]};
+   if(['read_workspace_asset','read_preview_asset'].includes(command))return {data:assets[args.path] || btoa(files[args.path])};
+   if(command==='import_attachment'){
+     window.__qaImported=args;
+     return {id:crypto.randomUUID(),name:args.name,mime:'image/png',size:atob(args.data).length,path:args.name};
+   }
    if(command==='marketplace_catalog'){await new Promise(r=>setTimeout(r,600));if(window.__qaCatalogFail)throw Error('network unavailable');return {plugins:[{id:manifest.id,version:manifest.version,manifest,official:true,author:'Lumo',packageName:'@lumo-app/knowledge-studio'}]};}
    if(command==='marketplace_install')return {id:manifest.id,manifest,enabled:false,panelHtml:'<h1>knowledge</h1>',script:''};
    return null;
@@ -62,6 +67,39 @@ try {
  await page.mouse.move(side.x+15,side.y+95);await page.mouse.down();await page.mouse.move(side.x+side.width-15,side.y+400,{steps:12});await page.mouse.up();
  assert.equal(await page.evaluate(()=>window.getSelection()?.toString()),'');
  console.log('PASS sidebar labels reject double-click and drag selection');
+ await page.evaluate(() => {
+   const hub = window.__qa.hub.getState();
+   const [chat] = hub.sessions;
+   hub.update({sessions: [chat, {...chat, id:'qa-sort', name:'排序验收会话', status:'idle'}]});
+ });
+ const firstChat = page.locator('.chat-open').filter({has:page.getByText('验收会话',{exact:true})});
+ const secondChat = page.locator('.chat-open').filter({has:page.getByText('排序验收会话',{exact:true})});
+ await secondChat.waitFor();
+ await page.mouse.move(0, 0);
+ const initial = await firstChat.boundingBox();
+ await firstChat.hover();
+ assert.deepEqual(await firstChat.boundingBox(), initial);
+ assert.equal(await firstChat.evaluate(el => getComputedStyle(el).cursor), 'pointer');
+ const handle = page.getByRole('button',{name:'排序 验收会话',exact:true});
+ const start = await handle.boundingBox();
+ const end = await secondChat.boundingBox();
+ await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+ await page.mouse.down();
+ await page.mouse.move(end.x + 24, end.y + end.height - 3,{steps:8});
+ await page.locator('.sidebar-sort-preview').waitFor();
+ await page.locator('.sidebar-drop-after').waitFor();
+ await page.mouse.up();
+ await page.locator('.sidebar-sort-preview').waitFor({state:'detached'});
+ assert.ok((await firstChat.boundingBox()).y > (await secondChat.boundingBox()).y);
+ await firstChat.hover();
+ await handle.click();
+ await page.getByRole('menuitem',{name:'上移'}).click();
+ assert.ok((await firstChat.boundingBox()).y < (await secondChat.boundingBox()).y);
+ await page.evaluate(() => {
+   const hub = window.__qa.hub.getState();
+   hub.update({sessions:hub.sessions.filter(chat => chat.id !== 'qa-sort')});
+ });
+ console.log('PASS stable hover geometry, drag preview and move menu');
  assert.equal(await page.locator('.tool-tabs').getByText('知识空间',{exact:true}).count(),0);
  assert.equal(await page.locator('.tool-tabs').getByText('变更',{exact:true}).count(),0);
  await page.locator('.tool-pane:not([hidden]) .workspace-file-row').filter({hasText:'example.ts'}).click();await page.locator('.cm-line').filter({hasText:'export const answer'}).waitFor();
@@ -75,6 +113,84 @@ try {
  await page.locator('.tool-pane:not([hidden]) .workspace-file-row').filter({hasText:'slides.pptx'}).click();await page.getByText('Lumo artifact preview',{exact:true}).waitFor();
  await page.locator('.tool-pane:not([hidden]) .workspace-file-row').filter({hasText:'page.html'}).click();await page.frameLocator('iframe.artifact-html').getByRole('heading',{name:'Local HTML preview'}).waitFor();
  console.log('PASS local Markdown, PDF, DOCX, PPTX and sandboxed HTML previews');
+ const openFile = path => page.locator('.tool-pane:not([hidden]) .workspace-file-row').filter({hasText:path}).click();
+ const addSelection = () => page.getByRole('menuitem',{name:'将所选内容添加到会话',exact:true}).click();
+ const chips = page.locator('.composer .text-reference-chip');
+ await openFile('README.md');
+ const heading = page.getByRole('heading',{name:'Artifact preview',exact:true});
+ await heading.dblclick({position:{x:22,y:12}});
+ await heading.click({button:'right',position:{x:22,y:12}});
+ await addSelection();
+ await chips.filter({hasText:'README.md · 片段'}).waitFor();
+ await openFile('example.ts');
+ const code = page.getByRole('textbox',{name:'文件代码'});
+ await code.click();
+ await page.keyboard.press('ControlOrMeta+A');
+ await code.locator('.cm-line').first().click({button:'right'});
+ await addSelection();
+ await chips.filter({hasText:'example.ts · 片段'}).waitFor();
+ await openFile('report.pdf');
+ const pdfText = page.locator('.pdf-text-layer span').first();
+ await pdfText.waitFor();
+ await page.waitForFunction(() => {
+   const el = document.querySelector('.pdf-text-layer span');
+   const bounds = el?.getBoundingClientRect();
+   return bounds?.width > 100 && document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2) === el;
+ });
+ const pdfLine = await pdfText.boundingBox();
+ const pdfY = pdfLine.y + pdfLine.height / 2;
+ await page.mouse.move(pdfLine.x + pdfLine.width * .25, pdfY);
+ await page.mouse.down();
+ await page.mouse.move(pdfLine.x + pdfLine.width * .77, pdfY, {steps:10});
+ await page.mouse.up();
+ assert.ok((await page.evaluate(() => window.getSelection().toString())).length > 4);
+ await page.mouse.click(pdfLine.x + pdfLine.width / 2, pdfY, {button:'right'});
+ await addSelection();
+ await chips.filter({hasText:'report.pdf · 片段'}).waitFor();
+ await openFile('page.html');
+ const pageHeading = page.frameLocator('.artifact-html').getByRole('heading',{name:'Local HTML preview'});
+ await pageHeading.waitFor();
+ await pageHeading.evaluate(el => {
+   const range = document.createRange();
+   range.selectNodeContents(el);
+   window.getSelection().removeAllRanges();
+   window.getSelection().addRange(range);
+ });
+ await pageHeading.click({button:'right', position:{x:20,y:18}});
+ await addSelection();
+ await chips.filter({hasText:'page.html · 片段'}).waitFor();
+ await openFile('sample.png');
+ const image = page.locator('.artifact-image img');
+ await image.waitFor();
+ await image.click({button:'right'});
+ await page.getByRole('menuitem',{name:'将文件添加到会话',exact:true}).click();
+ await chips.filter({hasText:'sample.png'}).waitFor();
+ assert.equal(await page.evaluate(() => window.__qaImported.name),'sample.png');
+ const referencePositions = await chips.evaluateAll(elements => elements.map(el => el.getBoundingClientRect().top));
+ assert.ok(new Set(referencePositions).size < referencePositions.length);
+ assert.ok(new Set(referencePositions).size > 1);
+ const removeImage = chips.filter({hasText:'sample.png'}).getByRole('button',{name:'移除引用 sample.png'});
+ assert.equal(await removeImage.evaluate(el => getComputedStyle(el).opacity), '1');
+ await removeImage.click();
+ assert.equal(await chips.filter({hasText:'sample.png'}).count(),0);
+ while (await chips.count()) await page.locator('.composer .text-reference-remove').first().click();
+ const reload = page.getByRole('button',{name:'刷新文件与变更',exact:true});
+ const imageSource = await image.getAttribute('src');
+ await reload.click();
+ assert.equal(await reload.getAttribute('aria-busy'),'true');
+ assert.equal(await reload.locator('.refresh-button-icon').evaluate(el => getComputedStyle(el).animationName),'spin');
+ await page.waitForFunction(src => {
+   const image = document.querySelector('.artifact-image img');
+   return image?.getAttribute('src') && image.getAttribute('src') !== src;
+ },imageSource);
+ await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件与变更"]')?.getAttribute('aria-busy') === 'false');
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await reload.click();
+ assert.equal(await reload.getAttribute('aria-busy'),'true');
+ assert.equal(await reload.locator('.refresh-button-icon').evaluate(el => getComputedStyle(el).animationName),'none');
+ await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件与变更"]')?.getAttribute('aria-busy') === 'false');
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ console.log('PASS selected Markdown, code, PDF and HTML, whole image, wrapping references and binary refresh');
  await page.locator('.tool-pane:not([hidden]) .workspace-file-row').filter({hasText:'example.ts'}).click();await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');await page.locator('.tool-pane:not([hidden]) .cm-editor').waitFor();
  await page.getByRole('button',{name:'新建标签页',exact:true}).click();assert.equal(await page.getByRole('textbox',{name:'浏览器地址'}).inputValue(),'');
  await page.getByRole('button',{name:'终端',exact:true}).click();await page.locator('.xterm-rows').waitFor();
@@ -87,9 +203,9 @@ try {
  console.log('PASS permission picker remains usable while an Agent is running');
  await page.evaluate(()=>{const h=window.__qa.hub;const t=h.getState().sessions[0];h.setState({send:async(...args)=>{window.__qaRetried=args;}});h.getState().update({sessions:[{...t,status:'error',messages:[{id:'failed-user',role:'user',status:'error',name:'你',time:Date.now(),blocks:[{id:'body',type:'text',text:'失败消息原文'}],attachments:[{id:'attachment',name:'original.txt',path:'/qa/original.txt',size:20,mime:'text/plain'}]}]}]});navigator.clipboard.writeText=async text=>{window.__qaCopied=text;};});
  const user=page.locator('#message-failed-user');await user.locator('.markdown').dblclick();assert.ok((await page.evaluate(()=>window.getSelection()?.toString())).length>0);await page.evaluate(()=>window.getSelection()?.removeAllRanges());await user.getByRole('button',{name:'复制消息',exact:true}).click();assert.equal(await page.evaluate(()=>window.__qaCopied),'失败消息原文');assert.ok(await user.locator('.user-message-actions time').innerText());
- await user.getByRole('button',{name:'编辑',exact:true}).click();await page.locator('.tiptap').filter({hasText:'失败消息原文'}).waitFor();await page.locator('.composer-attachments [title="original.txt"]').waitFor();
+ await user.getByRole('button',{name:'编辑',exact:true}).click();await page.locator('.tiptap').filter({hasText:'失败消息原文'}).waitFor();await user.getByRole('button',{name:'预览附件 original.txt'}).waitFor();
  await user.getByRole('button',{name:'重试',exact:true}).click();await page.waitForFunction(()=>!!window.__qaRetried);assert.equal((await page.evaluate(()=>window.__qaRetried))[0],'失败消息原文');assert.equal((await page.evaluate(()=>window.__qaRetried))[1][0].name,'original.txt');
- await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({sessions:h.getState().sessions.map(t=>({...t,status:'thinking'}))});});assert.equal(await user.getByRole('button',{name:'重试',exact:true}).isDisabled(),true);
+ await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({sessions:h.getState().sessions.map(t=>({...t,status:'thinking'}))});});await user.getByRole('button',{name:'重试',exact:true}).waitFor({state:'hidden'});
  const title=page.locator('.header-title');await title.dblclick();assert.equal(await title.evaluate(el=>getComputedStyle(el).textDecorationLine),'none');
  await page.screenshot({path:resolve('work/deploy/screenshots/message-actions-desktop.png')});console.log('PASS user timestamp/copy, failed-turn edit with attachments, direct retry, busy guard and title double click');
  await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({roles:[{id:'architect',name:'架构师',avatar:'preset:shield'}],sessions:h.getState().sessions.map(t=>({...t,mode:'team',status:'completed',teamRun:{id:'qa-team',userMessageId:'failed-user',status:'complete',coordinatorId:'architect',tasks:[{id:'qa-task',title:'处理当前指派',instruction:'task',roleId:'architect',status:'completed',dependsOn:[],paths:[],access:'read',phase:'work',messageId:'failed-user'}]}}))});});

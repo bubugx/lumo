@@ -1,4 +1,4 @@
-import {framesFor} from './model.mjs';
+import {framesFor, labels} from './model.mjs';
 
 const terminal=new Set(['completed','error','cancelled','superseded']);
 const timestamp=value=>Number.isFinite(value)?value:undefined;
@@ -45,10 +45,51 @@ export function taskGraph(view){
  const positions=new Map(nodes.map(n=>[n.id,n]));
  return {nodes,cyclic,missing,width:Math.max(width+pad*2,pad*2+columns.length*width+Math.max(0,columns.length-1)*gapX),height:canvasHeight,edges:visible.map(edge=>{const a=positions.get(edge.from),b=positions.get(edge.to),x=a.x+width,y=a.y+height/2,endX=b.x,endY=b.y+height/2,mid=x+(endX-x)/2,long=longEdges.indexOf(edge),path=long<0?`M ${x} ${y} H ${mid} V ${endY} H ${endX-8}`:`M ${x} ${y} H ${x+20} V ${pad+long%12*12} H ${endX-20} V ${endY} H ${endX-8}`;return {...edge,id:edge.from+'→'+edge.to,path,targetStatus:b.status}})};
 }
-export function pipelineSummary(view,timings,clock=Date.now()){
- const tasks=(view.run?.tasks||[]).filter(t=>t.status!=='superseded'),values=[...timings.values()],starts=values.map(t=>t.startedAt).filter(t=>t!==undefined),ends=values.map(t=>t.endedAt).filter(t=>t!==undefined),start=starts.length?Math.min(...starts):undefined;
- const knownEnd=tasks.length>0&&tasks.every(t=>timings.get(t.id)?.endedAt!==undefined);
- const end=view.run?.status==='complete'?(knownEnd&&ends.length?Math.max(...ends):undefined):view.historical?view.asOf:clock;
- const work=tasks.filter(t=>t.phase==='work');
- return {workTotal:work.length,workCompleted:work.filter(t=>t.status==='completed').length,planningOnly:work.length===0,total:tasks.length,completed:tasks.filter(t=>t.status==='completed').length,running:tasks.filter(t=>t.status==='running').length,elapsedMs:start===undefined||end===undefined?undefined:Math.max(0,end-start)};
+const phaseLabels = {
+  plan: '正在规划分工',
+  work: '成员执行中',
+  coordinate: '正在汇总交付',
+  review: '正在复核交付',
+  deliver: '正在交付结果',
+};
+
+export function pipelineSummary(view, timings, clock = Date.now()) {
+  const run = view.run;
+  const tasks = (run?.tasks || []).filter(task => task.status !== 'superseded');
+  const work = tasks.filter(task => task.phase === 'work');
+  const completed = tasks.filter(task => task.status === 'completed').length;
+  const running = tasks.filter(task => task.status === 'running');
+  const allCompleted = completed === tasks.length;
+  const awaitingNextRun = run?.status === 'active' && Number.isFinite(run.nextRun) && allCompleted;
+  const complete = !view.historical && allCompleted && (run?.status === 'complete' || awaitingNextRun);
+  const current = running[0] || tasks.find(task => task.status === 'pending');
+  const phase = awaitingNextRun ? '本轮完成 · 等待下一轮'
+    : run?.status === 'active' ? phaseLabels[current?.phase] || (work.length ? '正在确认后续阶段' : '正在准备分工')
+    : labels[run?.status] || '等待开工';
+
+  // Dispatch can add tasks after every known task has finished. Show the
+  // transition state in this gap and reserve 100% for the host's terminal state.
+  const percent = complete ? 100
+    : !allCompleted ? Math.floor(completed * 100 / tasks.length)
+    : undefined;
+  const values = [...timings.values()];
+  const starts = values.map(t => t.startedAt).filter(t => t !== undefined);
+  const ends = values.map(t => t.endedAt).filter(t => t !== undefined);
+  const start = starts.length ? Math.min(...starts) : undefined;
+  const knownEnd = tasks.length > 0 && tasks.every(task => timings.get(task.id)?.endedAt !== undefined);
+  const end = view.historical ? view.asOf
+    : (run?.status === 'complete' || awaitingNextRun) ? (knownEnd ? Math.max(...ends) : undefined)
+    : clock;
+  return {
+    workTotal: work.length,
+    workCompleted: work.filter(task => task.status === 'completed').length,
+    planningOnly: work.length === 0,
+    total: tasks.length,
+    completed,
+    running: running.length,
+    percent,
+    phase,
+    awaitingNextRun,
+    elapsedMs: start === undefined || end === undefined ? undefined : Math.max(0, end - start),
+  };
 }

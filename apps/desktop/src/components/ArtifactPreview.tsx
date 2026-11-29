@@ -1,3 +1,7 @@
+import { VisualAnnotation } from "@lumo/ui/visual-annotation";
+import { Pencil } from "lucide-react";
+import { attachVisualAnnotation } from "../lib/visual-annotation";
+import { useHub } from "../lib/store";
 import { Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -71,6 +75,29 @@ export function ArtifactLink({
     </a>
   );
 }
+function ImagePreview({ url, path }: { url: string; path: string }) {
+  const sessionId = useHub(s => s.activeSession);
+  const [annotation, setAnnotation] = useState<string | null>(null);
+  useEffect(() => setAnnotation(null), [sessionId, url]);
+  return (
+    <div className="artifact-image">
+      <img src={url} alt={path} />
+      {desktop && sessionId && url && (
+        <UiButton className="artifact-image-brush" title="圈画图片并提问" onClick={() => setAnnotation(sessionId)}>
+          <Pencil size={14} />圈画提问
+        </UiButton>
+      )}
+      {annotation && annotation === sessionId && (
+        <VisualAnnotation source={url} onClose={() => setAnnotation(null)}
+          onAttach={async data => {
+            await attachVisualAnnotation(annotation, "图片标注.png", data);
+            setAnnotation(null);
+          }} />
+      )}
+    </div>
+  );
+}
+
 function PDFPreview({ data }: { data: Uint8Array }) {
   const host = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1),
@@ -79,6 +106,7 @@ function PDFPreview({ data }: { data: Uint8Array }) {
   const pdf = useRef<import("pdfjs-dist").PDFDocumentProxy | undefined>(
     undefined,
   );
+  const textLayerClass = useRef<typeof import("pdfjs-dist").TextLayer>(undefined);
   const [ready, setReady] = useState(0);
   useEffect(() => {
     let active = true;
@@ -94,6 +122,7 @@ function PDFPreview({ data }: { data: Uint8Array }) {
       const document = await loading.promise;
       if (!active) return;
       pdf.current = document;
+      textLayerClass.current = library.TextLayer;
       setCount(document.numPages);
       setPage(1);
       setReady((r) => r + 1);
@@ -107,40 +136,62 @@ function PDFPreview({ data }: { data: Uint8Array }) {
   useEffect(() => {
     if (!host.current || !pdf.current) return;
     let active = true;
+    let generation = 0;
     let task: import("pdfjs-dist").RenderTask | undefined;
+    let textLayer: import("pdfjs-dist").TextLayer | undefined;
     const render = async () => {
+      const version = ++generation;
       task?.cancel();
-      const document = pdf.current;
-      if (!document || !host.current) return;
-      const source = await document.getPage(page);
-      if (!active || !host.current) return;
-      const width = Math.max(200, host.current.clientWidth - 24);
+      textLayer?.cancel();
+      const pdfDocument = pdf.current;
+      const TextLayer = textLayerClass.current;
+      if (!pdfDocument || !host.current || !TextLayer) return;
+      const source = await pdfDocument.getPage(page);
+      if (!active || generation !== version || !host.current) return;
+      const width = host.current.clientWidth - 24;
+      if (width <= 0) return;
       const scale = Math.min(2, devicePixelRatio || 1);
-      const viewport = source.getViewport({
-        scale: (width / source.getViewport({ scale: 1 }).width) * scale,
-      });
-      const canvas = documentElementCanvas();
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      canvas.style.width = `${viewport.width / scale}px`;
-      canvas.style.height = `${viewport.height / scale}px`;
-      canvas.setAttribute("aria-label", `PDF 第 ${page} 页`);
-      host.current.replaceChildren(canvas);
-      task = source.render({ canvas, viewport });
+      const pageScale = width / source.getViewport({ scale: 1 }).width;
+      const viewport = source.getViewport({ scale: pageScale });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width * scale;
+      canvas.height = viewport.height * scale;
+      const sheet = document.createElement("div");
+      sheet.className = "pdf-sheet";
+      sheet.style.width = `${viewport.width}px`;
+      sheet.style.height = `${viewport.height}px`;
+      sheet.style.setProperty("--total-scale-factor", String(viewport.scale * viewport.userUnit));
+      const text = document.createElement("div");
+      text.className = "pdf-text-layer";
+      canvas.setAttribute("aria-hidden", "true");
+      sheet.setAttribute("aria-label", `PDF 第 ${page} 页`);
+      sheet.append(canvas, text);
+      host.current.replaceChildren(sheet);
+      task = source.render({ canvas, viewport, transform: [scale, 0, 0, scale, 0, 0] });
+      textLayer = new TextLayer({ container: text, viewport, textContentSource: source.streamTextContent() });
+      // A document with unreadable text still has a usable visual preview.
+      void textLayer.render().catch(() => {});
       await task.promise;
     };
+    let width = host.current.clientWidth;
     const run = () =>
       void render().catch((e) => {
         if (active && e.name !== "RenderingCancelledException")
           setError(errorText(e));
       });
-    const resize = new ResizeObserver(run);
+    const resize = new ResizeObserver(() => {
+      const nextWidth = host.current?.clientWidth;
+      if (nextWidth === undefined || nextWidth === width) return;
+      width = nextWidth;
+      run();
+    });
     resize.observe(host.current);
     run();
     return () => {
       active = false;
       resize.disconnect();
       task?.cancel();
+      textLayer?.cancel();
     };
   }, [ready, page]);
   return (
@@ -161,19 +212,38 @@ function PDFPreview({ data }: { data: Uint8Array }) {
     </div>
   );
 }
-function documentElementCanvas() {
-  return document.createElement("canvas");
-}
+const previewContextMenuScript = `<script>
+  let lumoPointerSelection = "";
+  window.addEventListener("pointerdown", event => {
+    lumoPointerSelection = event.button === 2 || (event.button === 0 && event.ctrlKey)
+      ? window.getSelection()?.toString() || "" : "";
+  }, true);
+  window.addEventListener("contextmenu", event => {
+    if (!event.isTrusted || window.parent === window) return;
+    event.preventDefault();
+    window.parent.postMessage({
+      type: "lumo:html-preview-context-menu",
+      x: event.clientX,
+      y: event.clientY,
+      selection: (lumoPointerSelection || window.getSelection()?.toString() || "").slice(0, 50000)
+    }, "*");
+    lumoPointerSelection = "";
+  });
+</script>`;
+
 function HTMLPreview({
   cwd,
   path,
   content,
+  fileReferenceEnabled,
 }: {
   cwd: string;
   path: string;
   content: string;
+  fileReferenceEnabled: boolean;
 }) {
   const localSite = desktop && (!!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
+  const html = fileReferenceEnabled ? content + previewContextMenuScript : content;
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
   useEffect(() => {
@@ -185,7 +255,7 @@ function HTMLPreview({
     void call<{ url: string; id: string }>("open_html_preview", {
       cwd,
       path,
-      content,
+      content: html,
     })
       .then((value) => {
         id = value.id;
@@ -199,7 +269,7 @@ function HTMLPreview({
       active = false;
       if (id) void call("close_html_preview", { id }).catch(() => {});
     };
-  }, [cwd, path, content, localSite]);
+  }, [cwd, path, html, localSite]);
   if (error)
     return (
       <div className="tool-empty" role="alert">
@@ -223,7 +293,7 @@ function HTMLPreview({
       {...(localSite
         ? { src: preview!.url }
         : {
-            srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: 'unsafe-inline' 'unsafe-eval';style-src https: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${content}`,
+            srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: 'unsafe-inline' 'unsafe-eval';style-src https: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${html}`,
           })}
     />
   );
@@ -233,11 +303,15 @@ export function ArtifactPreview({
   path,
   content,
   readAsset,
+  revision = 0,
+  fileReferenceEnabled = false,
 }: {
   cwd: string;
   path: string;
   content: string;
   readAsset?: () => Promise<{ data: string }>;
+  revision?: number;
+  fileReferenceEnabled?: boolean;
 }) {
   const kind = previewKind(path);
   const [data, setData] = useState<Uint8Array>(),
@@ -272,7 +346,7 @@ export function ArtifactPreview({
       active = false;
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [cwd, path, kind, readAsset]);
+  }, [cwd, path, kind, readAsset, revision]);
   useEffect(() => {
     if (!data || !host.current || !["docx", "pptx"].includes(kind)) return;
     let active = true;
@@ -364,7 +438,7 @@ export function ArtifactPreview({
       </article>
     );
   if (kind === "html")
-    return <HTMLPreview cwd={cwd} path={path} content={content} />;
+    return <HTMLPreview key={revision} cwd={cwd} path={path} content={content} fileReferenceEnabled={fileReferenceEnabled} />;
   if (kind === "unsupported")
     return (
       <div className="tool-empty">
@@ -387,12 +461,7 @@ export function ArtifactPreview({
         <SpreadsheetPreview data={data} />
       </Suspense>
     );
-  if (kind === "image")
-    return (
-      <div className="artifact-image">
-        <img src={url} alt={path} />
-      </div>
-    );
+  if (kind === "image") return <ImagePreview url={url} path={path} />;
   if (kind === "video")
     return <video className="artifact-media" src={url} controls />;
   if (kind === "audio")

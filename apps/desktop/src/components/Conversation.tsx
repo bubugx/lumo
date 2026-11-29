@@ -1,8 +1,10 @@
 import { availableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
+import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
+import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
 import { historyWindowStart } from "../lib/history-window";
-import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import { rememberAgentSelection } from "../lib/agent-selection";
 import { useMessageFocus } from "../lib/message-focus";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
@@ -10,15 +12,11 @@ import { sessionModeLocked } from "@lumo/protocol";
 import { Button as UiButton } from "@lumo/ui";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
-  FileText,
-  Loader2,
-  Plus,
   X,
 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
@@ -28,28 +26,27 @@ import { useConversationScroll } from "../lib/use-conversation-scroll";
 import { ChangesSummary } from "./ActivityFloat";
 import { Companion } from "./Companion";
 import {
-  ContextPicker,
+  ComposerContexts,
   RoleDirectory,
-  PermissionPicker,
   type ContextKind,
 } from "./ComposerControls";
 import { ExecutionForm } from "./ExecutionBar";
 import { MessageView } from "./Message";
-import { ModelPicker } from "./ModelPicker";
+import { MessageSelection } from "./MessageSelection";
+import { TextReferences } from "./TextReferences";
+import type { DraftReference, TextReference } from "../lib/text-references";
 import { ProjectGitInfo } from "./ProjectGitInfo";
 import { ProjectOpenMenu } from "./ProjectOpenMenu";
-import { ProviderInstancePicker } from "./ProviderAccounts";
 import { QuickStarts } from "./QuickStarts";
 import {
   RichEditor,
   type MentionCandidate,
   type RichEditorHandle,
 } from "./RichEditor";
-import { Menu, Select } from "./Select";
+import { Select } from "./Select";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
 import { TeamPreparation, TeamProgress } from "./TeamProgress";
-import { SessionDeliveries } from "./SessionDeliveries";
 const RoleForm = lazyView(() =>
   import("./Management").then((m) => ({ default: m.RoleForm })),
 );
@@ -117,12 +114,34 @@ export const Conversation = memo(function Conversation() {
     null,
   );
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [importing, setImporting] = useState(false);
   const [fileDrop, setFileDrop] = useState(false);
   const editorRef = useRef<RichEditorHandle>(null);
+  const { attachments, setAttachments, importing: importingAttachments, addAttachments, pickFiles } =
+    useComposerAttachments(session?.id, editorRef, s.notify);
+  const [importingMentions, setImportingMentions] = useState(false);
+  const importing = importingAttachments || importingMentions;
   const composerRef = useRef<HTMLDivElement>(null);
-  const importQueue = useRef(Promise.resolve());
+  const [referenceDrafts, setReferenceDrafts] = useState<Record<string, DraftReference[]>>({});
+  const referenceSession = session?.id || "";
+  const references = referenceDrafts[referenceSession] || [];
+  const hasAttachments = attachments.length > 0 || references.some(reference => reference.attachment);
+  const addReference = useCallback((reference: DraftReference) => {
+    setReferenceDrafts(drafts => ({
+      ...drafts,
+      [reference.sessionId]: [...(drafts[reference.sessionId] || []), reference],
+    }));
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }, []);
+  const removeReferences = (sessionId: string, ids: string[]) => {
+    setReferenceDrafts(drafts => {
+      if (!drafts[sessionId]) return drafts;
+      const next = { ...drafts };
+      const remaining = next[sessionId].filter(reference => !ids.includes(reference.id));
+      if (remaining.length) next[sessionId] = remaining;
+      else delete next[sessionId];
+      return next;
+    });
+  };
   const draftRef = useRef({ text, attachments });
   draftRef.current = { text, attachments };
   useEffect(() => {
@@ -130,64 +149,6 @@ export const Conversation = memo(function Conversation() {
     setExecutionForm(null);
     setContextKind(null);
   }, [s.page, session?.id]);
-  const currentSessionRef = useRef(session?.id);
-  currentSessionRef.current = session?.id;
-  const addAttachments = (inputs: (File | string)[]) => {
-    const targetSession = session?.id;
-    importQueue.current = importQueue.current.then(async () => {
-      setImporting(true);
-      try {
-        const loaded: Attachment[] = [];
-        const directories: string[] = [];
-        for (const input of inputs) {
-          if (typeof input === "string") {
-            const entry = await call<{path:string; directory:boolean}>("inspect_attachment_path", {path:input});
-            if (entry.directory) { directories.push("directory:" + entry.path); continue; }
-            loaded.push(
-              await call<Attachment>("import_attachment_path", {
-                path: input,
-                sessionId: session?.id,
-              }),
-            );
-          } else {
-            if (input.size > 20 * 1024 * 1024)
-              throw new Error("单个附件不能超过 20 MB");
-            const data = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () =>
-                resolve(String(reader.result).split(",")[1]);
-              reader.onerror = () => reject(new Error("无法读取文件"));
-              reader.readAsDataURL(input);
-            });
-            loaded.push(
-              await call<Attachment>("import_attachment", {
-                name: input.name,
-                data,
-                sessionId: session?.id,
-              }),
-            );
-          }
-        }
-        if (currentSessionRef.current !== targetSession) {s.notify("已切换会话，请在目标会话重新添加文件");return;}
-        for (const id of [...new Set(directories)]) editorRef.current?.insertMention(id, id.slice(10).split(/[\\/]/).pop() || id.slice(10));
-        setAttachments((prev) => {
-          const merged = [...prev, ...loaded];
-          if (
-            merged.length > 12 ||
-            merged.reduce((n, a) => n + a.size, 0) > 50 * 1024 * 1024
-          ) {
-            s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
-            return prev;
-          }
-          return merged;
-        });
-      } catch (e) {
-        s.notify(errorText(e));
-      } finally {
-        setImporting(false);
-      }
-    });
-  };
   const attachmentsHandler = useRef(addAttachments);
   attachmentsHandler.current = addAttachments;
   useEffect(() => {
@@ -247,18 +208,6 @@ export const Conversation = memo(function Conversation() {
       unlisten?.();
     };
   }, []);
-  const pickFiles = async () => {
-    try {
-      const paths = await open({
-        title: "添加文件或图片",
-        multiple: true,
-        directory: false,
-      });
-      if (paths) addAttachments(Array.isArray(paths) ? paths : [paths]);
-    } catch (e) {
-      s.notify(errorText(e));
-    }
-  };
   const pickFilesRef = useRef(pickFiles);
   pickFilesRef.current = pickFiles;
   useEffect(() => {
@@ -348,12 +297,15 @@ export const Conversation = memo(function Conversation() {
         return;
       }
       if (!draft || draft.sessionId !== useHub.getState().activeSession) return;
-      setText((previous) =>
-        draft.mode === "append" && previous.trim()
-          ? `${previous}\n\n${draft.text}`
-          : draft.text,
-      );
+      if (draft.mode === "replace" || draft.text) {
+        setText((previous) =>
+          draft.mode === "append" && previous.trim()
+            ? `${previous}\n\n${draft.text}`
+            : draft.text,
+        );
+      }
       setAttachments((previous) => [...previous, ...draft.attachments]);
+      draft.textReferences?.forEach(addReference);
       if (draft.pendingReferenceId && draft.referenceStartedAt !== undefined)
         designPaintStarts.current.set(
           draft.pendingReferenceId,
@@ -388,7 +340,7 @@ export const Conversation = memo(function Conversation() {
       window.removeEventListener("lumo:compose", compose);
       window.removeEventListener("lumo:design-reference-ready", ready);
     };
-  }, []);
+  }, [addReference]);
   const patch = (data: Partial<NonNullable<typeof session>>) => {
     if (
       busy &&
@@ -424,7 +376,7 @@ export const Conversation = memo(function Conversation() {
   const submit = async (override?: string) => {
     const input = override ?? text;
     if (
-      (!input.trim() && !attachments.length) ||
+      (!input.trim() && !hasAttachments) ||
       importing ||
       pendingDesignReferences.length
     )
@@ -469,13 +421,13 @@ export const Conversation = memo(function Conversation() {
         agentId: agent.id,
         profileId: "",
       }));
-    let loaded = attachments;
+    let loaded = [...attachments, ...references.flatMap(reference => reference.attachment ? [reference.attachment] : [])];
     const fileIds = mentionIds.filter((id) => id.startsWith("file:"));
     if (fileIds.length) {
-      setImporting(true);
+      setImportingMentions(true);
       try {
         loaded = [
-          ...attachments,
+          ...loaded,
           ...(await Promise.all(
             fileIds.map((id) =>
               call<Attachment>("import_attachment_path", {
@@ -489,17 +441,33 @@ export const Conversation = memo(function Conversation() {
         s.notify(errorText(e));
         return;
       } finally {
-        setImporting(false);
+        setImportingMentions(false);
       }
     }
+    if (loaded.length > 12 || loaded.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024) {
+      s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
+      return;
+    }
     const value = input;
+    const sentReferenceIds = references.map(reference => reference.id);
+    removeReferences(referenceSession, sentReferenceIds);
     setText("");
     setAttachments([]);
     setMentionIds([]);
     void useHub.getState().send(value, loaded, {
       mentionIds: mentionIds.filter((id) => !id.startsWith("file:")),
       commands,
-    }).catch(e => s.notify(errorText(e)));
+      sessionId: session?.id,
+      textReferences: references,
+    }).catch(e => {
+      references.forEach(reference => {
+        setReferenceDrafts(drafts => ({
+          ...drafts,
+          [reference.sessionId]: [...(drafts[reference.sessionId] || []), reference],
+        }));
+      });
+      s.notify(errorText(e));
+    });
   };
   return (
     <section
@@ -526,10 +494,9 @@ export const Conversation = memo(function Conversation() {
       }}
     >
       {session?.deviceTask?.origin && <div className="device-source-banner">来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName} 的协作任务，结果会回传到来源会话。</div>}
-      <SessionDeliveries session={session} />
       <div className="conversation-scroll" ref={scroll}>
         {session?.messages.length ? (
-          <MessageHistory key={session.id} session={session} />
+          <MessageHistory key={session.id} session={session} onReference={addReference} />
         ) : (
           <div className="welcome">
             <div className="welcome-mascot">
@@ -630,76 +597,24 @@ export const Conversation = memo(function Conversation() {
             )}
           </div>
           <ComposerSurface>
-            {!!session?.contextIds?.length && (
-              <div className="composer-contexts">
-                {session.contextIds.map((id) => {
-                  const r = s.resources.find((r) => r.id === id);
-                  return (
-                    <span className="context-chip" key={id} title={r?.path}>
-                      {r?.name || "资源已移除"}
-                      <UiButton
-                        title={`移除引用 ${r?.name || id}`}
-                        onClick={() =>
-                          patch({
-                            contextIds: session.contextIds!.filter(
-                              (x) => x !== id,
-                            ),
-                            nativeIds: {},
-                          })
-                        }
-                      >
-                        <X size={12} />
-                      </UiButton>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-            {(attachments.length > 0 || importing) && (
-              <div className="composer-attachments">
-                {attachments.map((a) => (
-                  <div
-                    key={a.id}
-                    className={`attachment-card ${a.preview ? "attachment-image" : ""}`}
-                    title={a.name}
-                  >
-                    {a.preview ? (
-                      <img src={a.preview} alt={a.name} />
-                    ) : (
-                      <FileText size={23} />
-                    )}
-                    {!a.preview && (
-                      <span>
-                        {a.name}
-                        <small>
-                          {a.mime.startsWith("image/")
-                            ? "图片"
-                            : `${Math.ceil(a.size / 1024)} KB`}
-                        </small>
-                      </span>
-                    )}
-                    <UiButton
-                      className="icon-button"
-                      aria-label={`移除附件 ${a.name}`}
-                      title={`移除附件 ${a.name}`}
-                      onClick={() =>
-                        setAttachments((prev) =>
-                          prev.filter((x) => x.id !== a.id),
-                        )
-                      }
-                    >
-                      <X size={12} />
-                    </UiButton>
-                  </div>
-                ))}
-                {importing && (
-                  <span className="attachment-loading">
-                    <Loader2 className="spin" size={15} />
-                    正在添加…
-                  </span>
-                )}
-              </div>
-            )}
+            <TextReferences
+              key={referenceSession}
+              references={references}
+              onRemove={ids => removeReferences(referenceSession, ids)}
+            />
+            <ComposerContexts
+              ids={session?.contextIds || []}
+              resources={s.resources}
+              onRemove={(id) => patch({
+                contextIds: session?.contextIds?.filter((item) => item !== id),
+                nativeIds: {},
+              })}
+            />
+            <ComposerAttachments
+              attachments={attachments}
+              importing={importing}
+              onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
+            />
             {session && (
               <DesignReferences
                 sessionId={session.id}
@@ -760,128 +675,48 @@ export const Conversation = memo(function Conversation() {
                   : "随心输入，开始一个任务…"
               }
             />
-            <div className="composer-bottom">
-              <div className="composer-add">
-                <Menu
-                  label="添加内容"
-                  trigger={<Plus size={19} />}
-                  items={[
-                    {
-                      label: "添加文件或图片",
-                      onSelect: () => void pickFiles(),
-                    },
-                    {
-                      label: "添加 Skill",
-                      onSelect: () => setContextKind("skill"),
-                    },
-                    {
-                      label: "添加文件引导",
-                      onSelect: () => setContextKind("rule"),
-                    },
-                    {
-                      label: "添加知识库",
-                      onSelect: () => setContextKind("knowledge"),
-                    },
-                  ]}
-                />
-                {contextKind && (
-                  <ContextPicker
-                    kind={contextKind}
-                    selected={session?.contextIds || []}
-                    onChange={(contextIds) =>
-                      patch({ contextIds, nativeIds: {} })
-                    }
-                    onClose={() => setContextKind(null)}
-                  />
-                )}
-              </div>
-              <PermissionPicker
-                value={
-                  session?.permissionMode || s.defaultPermissionMode || "auto"
-                }
-                onChange={(permissionMode) => {
-                  void setSessionPermission(
-                    session?.id || "",
-                    permissionMode,
-                  ).catch((e) => s.notify(errorText(e)));
-                }}
-              />
-              {session && <DevicePicker session={session} patch={patch} disabled={busy} />}
-              <span className="composer-spacer" />
-              {session?.mode === "team" ? (
+            <ConversationComposerToolbar
+              session={session}
+              agent={agent}
+              installed={installed}
+              permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
+              onPermissionChange={(mode) => {
+                void setSessionPermission(session?.id || "", mode).catch((e) => s.notify(errorText(e)));
+              }}
+              onPickFiles={() => void pickFiles()}
+              contextKind={contextKind}
+              onContextKindChange={setContextKind}
+              patch={patch}
+              onLeaveAgent={() => { if (session) rememberAgentSelection(session); }}
+              device={session && <DevicePicker session={session} patch={patch} disabled={busy} />}
+              team={session?.mode === "team" ? (
                 <RoleDirectory
                   session={session}
                   disabled={busy}
-                  onEdit={(r) =>
-                    setEditing(
-                      r || {
-                        id: uid(),
-                        name: "",
-                        agentId: agent?.id || "",
-                        profileId: "",
-                        identity: "",
-                        color: "#7b7b7b",
-                      },
-                    )
-                  }
+                  onEdit={(r) => setEditing(r || {
+                    id: uid(),
+                    name: "",
+                    agentId: agent?.id || "",
+                    profileId: "",
+                    identity: "",
+                    color: "#7b7b7b",
+                  })}
                 />
-              ) : (
-                <Select
-                  label="选择 Agent"
-                  value={agent?.id || ""}
-                  options={installed.map((a) => ({
-                    value: a.id,
-                    label: a.name,
-                  }))}
-                  placeholder="无可用 Agent"
-                  onValueChange={(v) =>
-                    { if (session) rememberAgentSelection(session); patch({
-                      agentId: v,
-                      ...agentSelection(v),
-                      nativeIds: {},
-                    }); }
-                  }
-                />
-              )}
-              {session?.mode !== "team" && (
-                <ProviderInstancePicker
-                  agent={agent}
-                  value={session?.providerInstanceId}
-                  disabled={false}
-                  onChange={(providerInstanceId) =>
-                    patch({
-                      providerInstanceId,
-                      nativeModel: undefined,
-                      reasoningEffort: undefined,
-                    })
-                  }
-                />
-              )}
-              {session?.mode !== "team" && (
-                <ModelPicker
-                  agent={
-                    agent
-                      ? { ...agent, instanceId: session?.providerInstanceId }
-                      : undefined
-                  }
-                  session={session}
-                  disabled={false}
-                  patch={patch}
-                />
-              )}
+              ) : undefined}
+            >
               <ComposerSendButton
                 busy={busy}
                 title={busy ? "停止任务" : "发送任务"}
                 aria-label={busy ? "停止任务" : "发送任务"}
                 disabled={
                   !busy &&
-                  ((!text.trim() && !attachments.length) ||
+                  ((!text.trim() && !hasAttachments) ||
                     importing ||
                     pendingDesignReferences.length > 0)
                 }
                 onClick={() => (busy ? void s.stop() : void submit())}
               />
-            </div>
+            </ConversationComposerToolbar>
           </ComposerSurface>
         </div>
         {!desktop && (
@@ -908,8 +743,10 @@ export const Conversation = memo(function Conversation() {
 // Scroll-position UI and composer keystrokes must not reconcile every message.
 const MessageHistory = memo(function MessageHistory({
   session,
+  onReference,
 }: {
   session: Session;
+  onReference: (reference: TextReference) => void;
 }) {
   const [start, setStart] = useState(() =>
     historyWindowStart(session.messages),
@@ -940,6 +777,7 @@ const MessageHistory = memo(function MessageHistory({
     }
   }, [first]);
   const earlierRef = useRef<HTMLDivElement>(null);
+  const messageList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const sentinel = earlierRef.current;
     const node = sentinel?.closest<HTMLElement>(".conversation-scroll");
@@ -958,7 +796,8 @@ const MessageHistory = memo(function MessageHistory({
     return () => observer.disconnect();
   }, [first, session.id, session.messages.length]);
   return (
-    <div className="messages">
+    <div className="messages" ref={messageList}>
+      <MessageSelection host={messageList} sessionId={session.id} onReference={onReference} />
       {first > 0 && <div ref={earlierRef} className="history-load-sentinel" aria-hidden="true" />}
       {session.messages.slice(first).map((message) => (
         <MessageView

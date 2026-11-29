@@ -8,7 +8,7 @@ export type ToolKind =
   | "plugin"
   | "sources"
   | "forge"
- ;
+  | "side-chat";
 export interface ToolTab {
   id: string;
   kind: ToolKind;
@@ -25,6 +25,8 @@ export interface ToolTab {
   shell?: boolean;
   terminalId?: string;
   attachmentId?: string;
+  textReferences?: import("./text-references").TextReference[];
+  sideSessionId?: string;
 }
 const names: Record<ToolKind, string> = {
   browser: "新标签页",
@@ -34,6 +36,7 @@ const names: Record<ToolKind, string> = {
   plugin: "插件",
   sources: "来源",
   forge: "代码托管",
+  "side-chat": "侧边聊天",
 };
 export const useToolDock = create<{
   context: string;

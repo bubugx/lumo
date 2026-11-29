@@ -445,32 +445,9 @@
     border-radius: 6px;
     background: color-mix(in srgb, var(--surface, #fff) 90%, transparent);
   }
-  .canvas-empty {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 15px;
-    pointer-events: none;
-    color: var(--design-muted);
-    text-align: center;
-  }
-  .canvas-empty strong {
-    color: var(--text, #242c38);
-    font-size: 15px;
-  }
-  .canvas-empty p {
-    font-size: 11px;
-    margin: 0;
-  }
-  .canvas-empty > button {
-    pointer-events: auto;
-    background: var(--surface, #fff);
-    border: 1px solid var(--border, #e1e4e9);
-    padding: 8px 15px;
-  }
+  .layers-empty { padding: 4px 10px; }
+  .layers-empty > button { width: 100%; justify-content: flex-start; color: var(--design-muted); }
+  .layers-empty kbd { margin-left: auto; font: inherit; }
   .inspector {
     width: var(--inspector-width);
     flex-shrink: 0;
@@ -1093,13 +1070,6 @@
     .template-options > button {
       padding: 13px;
     }
-    .canvas-empty {
-      padding: 12px;
-    }
-    .canvas-empty p {
-      max-width: 150px;
-      line-height: 1.7;
-    }
   }
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -1498,30 +1468,11 @@
     color: var(--design-muted);
     text-align: center;
   }
-  .agent-construction {
-    animation: agent-receipt 2.2s ease both;
-  }
-  .agent-outline {
-    stroke-dasharray: 8 4;
-    animation: agent-dash 1s linear infinite;
-  }
-  @keyframes agent-receipt {
-    0% {
-      opacity: 0;
-    }
-    15%,
-    75% {
-      opacity: 1;
-    }
-    100% {
-      opacity: 0;
-    }
-  }
-  @keyframes agent-dash {
-    to {
-      stroke-dashoffset: -24;
-    }
-  }
+  .agent-construction { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+  .agent-outline { opacity: 0; fill: var(--agent-ink); fill-opacity: .06; stroke: var(--agent-ink); stroke-width: 1.5; stroke-dasharray: 1; }
+  .agent-flight { opacity: 0; }
+  .agent-flight-arrow, .agent-flight-label { fill: var(--agent-ink); filter: drop-shadow(0 1px 3px #10142b55); }
+  .agent-flight-pulse { stroke: var(--agent-ink); opacity: 0; }
   @media (max-width: 740px) {
     .studio-toolbar {
       gap: 2px;
@@ -1540,13 +1491,8 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .agent-construction {
-      animation: none;
-    }
-    .agent-outline {
-      animation: none;
-      stroke-dasharray: none;
-    }
+    .agent-flight { display: none; }
+    .agent-outline { stroke-dasharray: none; }
   }
   /* Shared Design controls, used by every panel and dialog. */
   .studio-brand { min-width: 0; margin-right: 10px; }
@@ -1593,6 +1539,18 @@
   .canvas-selection-actions > button, .canvas-pen-actions > button { white-space: nowrap; }
   .canvas-pen-actions { bottom: 118px; }
   .design-canvas.tool-VECTOR { cursor: crosshair; }
+  .delivery-context-menu {
+    position: fixed;
+    z-index: 30;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 5px 18px #0002;
+  }
+  .delivery-context-menu button { padding: 6px 9px; }
+  .delivery-context-menu button:hover { background: var(--hover); }
   .design-canvas.agent-picking, .design-canvas.agent-picking .scene-svg * { cursor: crosshair; }
   .agent-pick-banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 7px; padding: 5px 7px 5px 10px; border-radius: 7px; background: var(--surface, #fff); color: var(--text, #242c38); box-shadow: 0 2px 12px #0002; max-width: calc(100% - 20px); font-size: 11px; }
   .agent-pick-banner > span { min-width: 0; }

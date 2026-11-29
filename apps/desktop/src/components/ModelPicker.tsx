@@ -32,7 +32,7 @@ export function ModelPicker({
   variant = "compact",
 }: {
   agent?: Agent;
-  session?: Pick<Session, "profileId" | "nativeModel" | "reasoningEffort"> & {
+  session?: Partial<Pick<Session, "profileId" | "nativeModel" | "reasoningEffort">> & {
     workspaceId?: string;
   };
   disabled: boolean;

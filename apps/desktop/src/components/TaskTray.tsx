@@ -8,15 +8,15 @@ import {
   Pencil,
   Send,
   Trash2,
+  AlertCircle,
+  Play,
+  Loader2,
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import type { Message, Session } from "../lib/types";
 import { ExecutionBar } from "./ExecutionBar";
-const messageText = (message: Message) =>
-  message.blocks
-    .filter((b) => b.type === "text")
-    .map((b) => b.text || "")
-    .join("\n");
+import { errorText } from "../lib/bridge";
+import { messageBody, messageReferences } from "../lib/text-references";
 export function TaskTray({ session }: { session?: Session }) {
   const [expanded, setExpanded] = useState(true);
   const [dragged, setDragged] = useState("");
@@ -39,32 +39,46 @@ export function TaskTray({ session }: { session?: Session }) {
   };
   const edit = async (message: Message) => {
     setBusy(message.id);
-    const extracted = await useHub
-      .getState()
-      .takeQueued(session.id, message.id);
-    if (extracted) {
-      // Restore to this conversation before delivering the draft; switching
-      // conversations during IPC must not silently discard a removed task.
-      useHub
+    try {
+      const extracted = await useHub
         .getState()
-        .update({
+        .takeQueued(session.id, message.id);
+      if (extracted) {
+        // Restore to this conversation before delivering the draft; switching
+        // conversations during IPC must not silently discard a removed task.
+        useHub.getState().update({
           activeSession: session.id,
           activeWorkspace: session.workspaceId,
           page: "workbench",
         });
-      window.dispatchEvent(
-        new CustomEvent("lumo:compose", {
-          detail: {
-            text: messageText(extracted),
-            mode: "append",
-            sessionId: session.id,
-            attachments: extracted.attachments || [],
-            mentionIds: extracted.mentionIds || [],
-          },
-        }),
-      );
+        window.dispatchEvent(
+          new CustomEvent("lumo:compose", {
+            detail: {
+              text: messageBody(extracted),
+              mode: "append",
+              sessionId: session.id,
+              attachments: extracted.attachments || [],
+              mentionIds: extracted.mentionIds || [],
+              textReferences: messageReferences(extracted),
+            },
+          }),
+        );
+      }
+    } catch (error) {
+      useHub.getState().notify(errorText(error));
+    } finally {
+      setBusy("");
     }
-    setBusy("");
+  };
+  const send = async (message: Message, immediate: boolean) => {
+    setBusy(message.id);
+    try {
+      await useHub.getState().sendQueued(session.id, message.id, immediate);
+    } catch (error) {
+      useHub.getState().notify(errorText(error));
+    } finally {
+      setBusy("");
+    }
   };
   return (
     <div className="task-tray" aria-label="目标与任务队列">
@@ -72,9 +86,28 @@ export function TaskTray({ session }: { session?: Session }) {
       {!!queued.length && (
         <section className="queue-tray" aria-label="待执行任务队列">
           {session.queuePaused && (
-            <p role="status">
-              {session.queueDetail || "队列已暂停，可点击任务旁的发送按钮继续"}
-            </p>
+            <div className="queue-pause-notice" role="status">
+              <AlertCircle size={15} />
+              <div>
+                <strong>队列已暂停</strong>
+                <p>
+                  {session.queueDetail ||
+                    "待执行任务已保留，检查当前结果后可继续。"}
+                </p>
+              </div>
+              <UiButton
+                className="queue-resume"
+                disabled={!!busy || !!queued[0]?.queuePending}
+                onClick={() => void send(queued[0], false)}
+              >
+                {busy ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <Play size={13} />
+                )}
+                继续队列
+              </UiButton>
+            </div>
           )}
           <UiButton
             className="queue-tray-heading"
@@ -120,7 +153,7 @@ export function TaskTray({ session }: { session?: Session }) {
                     disabled={!!busy || !!m.queuePending}
                     onClick={() => void edit(m)}
                   >
-                    {messageText(m) ||
+                    {messageBody(m) ||
                       m.attachments?.map((a) => a.name).join("、") ||
                       "附件任务"}
                   </UiButton>
@@ -138,7 +171,9 @@ export function TaskTray({ session }: { session?: Session }) {
                       className="icon-button"
                       type="button"
                       aria-label="下移任务"
-                      disabled={!!busy || !!m.queuePending || i === queued.length - 1}
+                      disabled={
+                        !!busy || !!m.queuePending || i === queued.length - 1
+                      }
                       onClick={() => reorder(m.id, queued[i + 1].id)}
                     >
                       <ChevronDown size={13} />
@@ -159,11 +194,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       aria-label="立即发送"
                       title="立即发送为引导消息"
                       disabled={!!busy || !!m.queuePending}
-                      onClick={() =>
-                        void useHub
-                          .getState()
-                          .sendQueued(session.id, m.id, true)
-                      }
+                      onClick={() => void send(m, true)}
                     >
                       <Send size={13} />
                     </UiButton>

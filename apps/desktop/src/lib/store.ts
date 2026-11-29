@@ -1,3 +1,4 @@
+import { messageBody, messageReferences, referenceBlock } from "./text-references";
 import { diagnostic } from "./diagnostics";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
 import { createSaveCoordinator } from "./save-coordinator";
@@ -82,6 +83,12 @@ const queueLeases = new Map<
   string,
   { owner: string; timer: ReturnType<typeof setInterval> }
 >();
+function lastMessage(messages: Message[], predicate: (message: Message) => boolean) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (predicate(messages[index])) return messages[index];
+  }
+}
+
 const queueMigrations = new Map<string, Promise<void>>();
 const runtime = createHubRuntime(() => useHub.getState());
 async function ensureQueueMigration(sessionId: string): Promise<void> {
@@ -624,9 +631,10 @@ export const useHub = create<Hub>((set, get) => ({
       session = get().sessions.find(t => t.id === session!.id)!;
     }
     if (session.messages.some(m => m.deviceExecution && ['thinking', 'approval'].includes(m.status || '')) && session.mode !== 'team') throw new Error('协作电脑仍在执行，请等待结果或先停止任务');
+    let references = options.textReferences || [];
     const question=session.teamRun?.governance?.interaction;
     if(question?.kind==='question' && !options.retryMessageId && !options.editMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
-      await get().respondTeam(session.id,question.id,text,true);
+      await get().respondTeam(session.id,question.id,[text, ...references.map(reference => referenceBlock(reference).text)].join("\n\n"),true);
       return;
     }
     const replayMessageId = options.editMessageId || options.retryMessageId;
@@ -640,10 +648,8 @@ export const useHub = create<Hub>((set, get) => ({
         throw new Error("此消息没有可重试的失败任务");
       if (sendJobs.has(session.id) || sessionBusy(session))
         throw new Error("请等待当前任务结束再重试");
-      if (!options.editMessageId) text = retry.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
+      if (!options.editMessageId) text = messageBody(retry);
+      references = options.textReferences || messageReferences(retry);
       attachments = retry.attachments || [];
       options = {
         ...options,
@@ -715,12 +721,14 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const id = session.id;
-    const priorUser = [...session.messages].reverse().find(m => m.role === "user");
+    const priorUser = busy && !retry && !executionCommand
+      ? lastMessage(session.messages, m => m.role === "user")
+      : undefined;
     const user: Message = {
       id: retry?.id || options.queuedMessageId || uid(),
       role: "user",
       name: "你",
-      blocks: [{ id: uid(), type: "text", text }],
+      blocks: [{ id: uid(), type: "text", text }, ...references.map(referenceBlock)],
       time: retry?.time || Date.now(),
       attachments,
       mentionIds,
@@ -730,6 +738,7 @@ export const useHub = create<Hub>((set, get) => ({
         (busy && !retry && !executionCommand ? priorUser?.guidanceObjective ||
           priorUser?.blocks.filter(b => b.type === "text").map(b => b.text).join("\n") : undefined),
     };
+    const requestText = user.blocks.map(block => block.text).join("\n\n");
     if (wantsSessionTitle(session)) patchSession(id, current => ({ ...current, titleStatus: "pending" }));
     const addressedDevices = mentionIds.filter(id => id.startsWith("device:")).map(id => id.slice(7));
     if (addressedDevices.length) {
@@ -741,7 +750,7 @@ export const useHub = create<Hub>((set, get) => ({
         patchSession(id, t => ({ ...t, messages: [...t.messages, user], nativeIds: {} }));
         await get().save();
         const { dispatchConversationDevices } = await import("./device-conversation");
-        await dispatchConversationDevices(id, user.id, addressedDevices, text);
+        await dispatchConversationDevices(id, user.id, addressedDevices, requestText);
       } catch (error) {
         patchSession(id, t => ({ ...t, messages: [...t.messages, { id: uid(), role: "system", name: "Lumo", time: Date.now(), blocks: [{ id: uid(), type: "text", text: errorText(error) }] }] }));
         throw error;
@@ -792,21 +801,30 @@ export const useHub = create<Hub>((set, get) => ({
     ) {
       patchSession(id, (t) => ({
         ...t,
-        messages: [...t.messages, user],
+        messages: retry ? replaceFailedTurn(t.messages, user) : [...t.messages, user],
         queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
       }));
       try {
-        await call("host_execution_guide", {
+        const finished = await call<ExecutionView | null>("host_execution_guide", {
           id: session.execution.id,
           sessionId: id,
           user,
         });
-        await get().save();
+        if (finished) {
+          get().update({ sessions: projectExecution(get().sessions, {
+            kind: "execution.state",
+            sessionId: id,
+            data: finished as unknown as Record<string, unknown>,
+          }) });
+          patchSession(id, t => ({ ...t, messages: t.messages.filter(m => m.id !== user.id) }));
+          await get().send(text, attachments, { ...options, sessionId: id, retryMessageId: undefined,
+            queuedMessageId: user.id, textReferences: references });
+        }
       } catch (error) {
         patchSession(id, (t) => ({
           ...t,
           messages: t.messages.map((m) =>
-            m.id === user.id ? { ...m, status: "error" as const } : m,
+            m.id === user.id ? { ...m, status: "error" as const, sendError: errorText(error) } : m,
           ),
         }));
         get().notify(errorText(error));
@@ -826,7 +844,6 @@ export const useHub = create<Hub>((set, get) => ({
       // Paint acceptance before preparing context or waiting on native storage.
       await new Promise(resolve => setTimeout(resolve, 0));
       diagnostic("native_ok", "queue_visible", performance.now() - queueStarted);
-      let committed = false;
       try {
         const prepared = await runtime.prepareMember(
           id,
@@ -838,11 +855,9 @@ export const useHub = create<Hub>((set, get) => ({
           user,
         );
         diagnostic("native_ok", "queue_prepared", performance.now() - queueStarted);
-        const predecessor = [...session.messages]
-          .reverse()
-          .find(
+        const predecessor = lastMessage(session.messages,
             (m) =>
-              m.runId &&
+              !!m.runId &&
               !m.segmentClosed &&
               ["thinking", "approval"].includes(m.status || ""),
           )?.runId;
@@ -856,9 +871,10 @@ export const useHub = create<Hub>((set, get) => ({
             resumePrompt: prepared.resumePrompt,
             contextRuns: prepared.contextRuns,
             predecessor,
+            immediate: options.immediate || undefined,
+            allowFailure: options.immediate || undefined,
           },
         });
-        committed = true;
         get().update({
           sessions: projectQueue(get().sessions, {
             kind: "queue.enqueued",
@@ -867,16 +883,11 @@ export const useHub = create<Hub>((set, get) => ({
           }),
         });
         diagnostic("native_ok", "queue_committed", performance.now() - queueStarted);
-        if (options.immediate) await get().sendQueued(id, user.id, true);
-        await get().save();
+        // The queue receipt is durable and the projection schedules a save.
       } catch (error) {
-        if (committed) {
-          get().notify("消息已入队，后续同步尚未完成：" + errorText(error));
-          return;
-        }
         patchSession(id, t => ({ ...t, queuedMessages: t.queuedMessages?.filter(m => m.id !== user.id) }));
         get().notify("消息未能入队，内容已保留在会话中：" + errorText(error));
-        patchSession(id, t => ({ ...t, messages: [...t.messages, { ...user, status: "error" as const }] }));
+        patchSession(id, t => ({ ...t, messages: [...t.messages, { ...user, status: "error" as const, sendError: errorText(error) }] }));
       }
       return;
     }
@@ -885,11 +896,9 @@ export const useHub = create<Hub>((set, get) => ({
         options.immediate ||
         (session.execution?.kind === "goal" &&
           session.execution.status === "active");
-      const active = [...session.messages]
-        .reverse()
-        .find(
-          (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
-        );
+      const active = lastMessage(session.messages,
+        (m) => !!m.runId && !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
+      );
       if (
         immediate &&
         active &&
@@ -898,7 +907,9 @@ export const useHub = create<Hub>((set, get) => ({
         // Reserve the user turn before IPC: an adapter may stream its response
         // before the turn/steer promise resolves.
         const continuationId = uid();
-        const before = session.messages;
+        const interrupted = new Map(session.messages
+          .filter(m => m.runId === active.runId && !m.segmentClosed)
+          .map(m => [m.id, m]));
         patchSession(id, (t) => ({
           ...t,
           messages: [
@@ -928,7 +939,7 @@ export const useHub = create<Hub>((set, get) => ({
           ],
         }));
         try {
-          await call("steer_agent", { runId: active.runId, text: taskGuidance(text, user.guidanceObjective || "继续当前会话尚未完成的工作"), attachments });
+          await call("steer_agent", { runId: active.runId, text: taskGuidance(requestText, user.guidanceObjective || "继续当前会话尚未完成的工作"), attachments });
           patchSession(id, (t) => ({
             ...t,
             queuedMessages: t.queuedMessages?.filter((m) => m.id !== user.id),
@@ -938,16 +949,18 @@ export const useHub = create<Hub>((set, get) => ({
             .catch((e) => get().notify(errorText(e)));
           return;
         } catch {
-          patchSession(id, (t) => ({
-            ...t,
-            messages: t.messages
+          patchSession(id, (t) => {
+            const completed = t.messages.some(message => message.id === continuationId && message.finishedAt);
+            return { ...t, messages: t.messages
               .filter(
                 (m) =>
                   m.id !== user.id &&
                   (m.id !== continuationId || m.blocks.length > 0),
               )
-              .map((m) => before.find((old) => old.id === m.id) || m),
-          }));
+              .map((m) => interrupted.has(m.id) && m.segmentClosed && !completed
+                ? { ...m, status: interrupted.get(m.id)!.status, segmentClosed: false, finishedAt: undefined, approval: interrupted.get(m.id)!.approval }
+                : m) };
+          });
           /* An unavailable live turn falls back to interrupt + resume. */
         }
       }
@@ -1063,7 +1076,7 @@ export const useHub = create<Hub>((set, get) => ({
             ...(targets.length ? targets : [t.teamRun.coordinatorId]).map(roleId => ({
               id: `lumo-${uid()}`,
               title: targets.length ? "处理指定成员的补充任务" : "根据最新补充调整分工",
-              instruction: text,
+              instruction: requestText,
               roleId,
               phase: targets.length ? "work" as const : "plan" as const,
               access: "read" as const,
@@ -1226,16 +1239,14 @@ export const useHub = create<Hub>((set, get) => ({
     pendingDeliveries.add(key);
     try {
       await get().send(
-        message.blocks
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("\n"),
+        messageBody(message),
         message.attachments,
         {
           sessionId,
           mentionIds: message.mentionIds,
           contextIds: message.contextIds,
           commands: message.commands,
+          textReferences: messageReferences(message),
           queuedMessageId: message.id,
           immediate,
         },
@@ -1347,7 +1358,7 @@ export const useHub = create<Hub>((set, get) => ({
         try {
           const user = {
             ...message,
-            blocks: [{ id: uid(), type: "text" as const, text }],
+            blocks: [{ id: uid(), type: "text" as const, text }, ...message.blocks.filter(block => block.textReference)],
           };
           const prepared = await runtime.prepareMember(
             sessionId,
@@ -1399,7 +1410,7 @@ export const useHub = create<Hub>((set, get) => ({
       ...t,
       queuedMessages: t.queuedMessages?.map((m) =>
         m.id === messageId
-          ? { ...m, blocks: [{ id: uid(), type: "text" as const, text }] }
+          ? { ...m, blocks: [{ id: uid(), type: "text" as const, text }, ...m.blocks.filter(block => block.textReference)] }
           : m,
       ),
     }));
@@ -1704,7 +1715,7 @@ export const useHub = create<Hub>((set, get) => ({
       });
     }
   },
-  async approve(message, allow, answer) {
+  async approve(message, allow, answer, allowScreenCaptureForRun) {
     if (!message.approval || !message.runId) return;
     try {
       await call("respond_approval", {
@@ -1712,6 +1723,7 @@ export const useHub = create<Hub>((set, get) => ({
         id: message.approval.id,
         allow,
         answer,
+        allowScreenCaptureForRun,
       });
       patchMessages(message.runId, (m) => ({
         ...m,

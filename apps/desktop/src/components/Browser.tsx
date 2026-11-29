@@ -1,8 +1,12 @@
+import { VisualAnnotation } from "@lumo/ui/visual-annotation";
+import { attachVisualAnnotation } from "../lib/visual-annotation";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { WorkspaceCode } from "./WorkspaceCode";
-import { previewKind } from "../lib/file-preview";
+import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
+import { RefreshButton } from "./RefreshButton";
+import { artifactPath, previewKind } from "../lib/file-preview";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,7 +14,7 @@ import {
   Globe,
   Loader2,
   MousePointer2,
-  RefreshCw,
+  Pencil,
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -29,6 +33,18 @@ export type BrowserReference = {
   annotation?: string;
   bounds: { x: number; y: number; width: number; height: number };
 };
+const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
+const nativeOperations = new Map<string, Promise<unknown>>();
+
+function browserOperation<T>(tabId: string, operation: () => Promise<T>): Promise<T> {
+  const next = (nativeOperations.get(tabId) || Promise.resolve()).catch(() => {}).then(operation);
+  nativeOperations.set(tabId, next);
+  void next.finally(() => {
+    if (nativeOperations.get(tabId) === next) nativeOperations.delete(tabId);
+  }).catch(() => {});
+  return next;
+}
+
 export function Browser({ visible, tab, startTools, mirror = false, surfaceSize = { width: 960, height: 640 } }: { visible: boolean; tab: ToolTab; startTools?: ReactNode; mirror?: boolean; surfaceSize?: { width: number; height: number } }) {
   const pixelMirror = mirror && desktop && /Mac/i.test(navigator.platform);
   const mirrorImage = useRef<HTMLImageElement>(null);
@@ -39,15 +55,25 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const [current, setCurrent] = useState("");
   const [localFile, setLocalFile] = useState<{path:string;content:string} | null>(null);
   const navigationId = useRef(0);
+  const refreshLayout = useRef<() => void>(() => {});
   const localFileRef = useRef(localFile);
   localFileRef.current = localFile;
   const [picking, setPicking] = useState(false);
+  const activeSession = useHub(s => s.activeSession);
+  const [annotation, setAnnotation] = useState<{ source: string; sessionId: string } | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const annotationGeneration = useRef(0);
+  const captureSupported = desktop && /Mac/i.test(navigator.platform);
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const [showAllSites, setShowAllSites] = useState(false);
   const navigating = useRef("");
   const localPreview = useRef("");
   const localSource = useRef<{source:string;url:string} | null>(null);
+  const filePath = localFile?.path || (localSource.current ? artifactPath(localSource.current.source.split("#")[0]) : null);
+  const fileReference = filePath && (tab.sessionId || activeSession)
+    ? { cwd: "", path: filePath, sessionId: tab.sessionId || activeSession }
+    : undefined;
   const host = useRef<HTMLDivElement>(null);
   const history = useRef<string[]>([]),
     index = useRef(-1);
@@ -55,8 +81,13 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     Array<{ url: string; title: string; visitedAt: number }>
   >([]);
   const notify = useHub((s) => s.notify);
+  useLayoutEffect(() => {
+    setAnnotation(null);
+    setCapturing(false);
+    return () => { annotationGeneration.current++; };
+  }, [current, visible, activeSession, tabId]);
   useEffect(() => {
-    if (!pixelMirror || !visible || !current || localFile) return;
+    if (!pixelMirror || !visible || !current || localFile || annotation) return;
     let disposed = false, timer: ReturnType<typeof setTimeout>;
     const capture = async () => {
       try {
@@ -69,7 +100,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     };
     void capture();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [pixelMirror, visible, current, tabId, localFile]);
+  }, [pixelMirror, visible, current, tabId, localFile, annotation]);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("lumo.browser-history") || "[]");
@@ -138,14 +169,22 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       unsubscribers.forEach((off) => off());
     };
   }, [tabId]);
+  const setNativeLayout = useCallback((bounds: typeof hiddenBounds, visible: boolean, mirror = false) =>
+    browserOperation(tabId, () => call("browser_layout", { tabId, bounds, visible, mirror })), [tabId]);
   useLayoutEffect(() => {
-    if (!desktop || !host.current) return;
-    if (!visible || localFile) {
-      void call("browser_layout", {
-        tabId,
-        bounds: { x: 0, y: 0, width: 0, height: 0 },
-        visible: false,
-      }).catch(() => {});
+    if (!desktop) return;
+    return () => {
+      ++navigationId.current;
+      void browserOperation(tabId, () => call("browser_close", { tabId })).catch(() => {});
+      if (localPreview.current) void call("close_html_preview", { id: localPreview.current }).catch(() => {});
+      localPreview.current = "";
+      navigating.current = "";
+    };
+  }, [tabId]);
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!desktop || !element || !visible || localFile || !current || annotation) {
+      if (desktop) void setNativeLayout(hiddenBounds, false).catch(() => {});
       return;
     }
     let frame = 0;
@@ -153,58 +192,45 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const rect = host.current?.getBoundingClientRect();
-        if (!rect) return;
-        const blocked = !!document.querySelector(
-          ".modal-shade, [data-radix-popper-content-wrapper]",
-        );
-        const layout = {
-          tabId,
-          bounds: {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-          },
-          mirror,
-          visible:
-            visible &&
-            !!current &&
-            !blocked &&
-            rect.width > 0 &&
-            rect.height > 0,
-        };
-        const signature = JSON.stringify(layout);
+        const rect = element.getBoundingClientRect();
+        const pane = element.closest(".tool-pane")?.getBoundingClientRect() || rect;
+        const left = Math.max(rect.left, pane.left, 0);
+        const top = Math.max(rect.top, pane.top, 0);
+        const right = Math.min(rect.right, pane.right, window.innerWidth);
+        const bottom = Math.min(rect.bottom, pane.bottom, window.innerHeight);
+        const blocked = !!document.querySelector(".modal-shade, [data-radix-popper-content-wrapper]");
+        const bounds = { x: left, y: top, width: right - left, height: bottom - top };
+        const show = element.isConnected && !blocked && bounds.width > 0 && bounds.height > 0;
+        const signature = show ? JSON.stringify(bounds) : "hidden";
         if (signature === lastLayout) return;
         lastLayout = signature;
-        void call("browser_layout", layout).catch((e) => notify(errorText(e)));
+        void setNativeLayout(show ? bounds : hiddenBounds, show, mirror).catch(e => notify(errorText(e)));
       });
     };
+    refreshLayout.current = () => { lastLayout = ""; update(); };
     const observer = new ResizeObserver(update);
-    observer.observe(host.current);
-    const mutations = new MutationObserver(update);
+    observer.observe(element);
+    const shell = element.closest(".app-shell");
+    if (shell) observer.observe(shell);
+    const overlay = ".modal-shade, [data-radix-popper-content-wrapper]";
+    const mutations = new MutationObserver(records => {
+      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node instanceof Element && (node.matches(overlay) || node.querySelector(overlay))))) update();
+    });
     mutations.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
     update();
     return () => {
+      refreshLayout.current = () => {};
       cancelAnimationFrame(frame);
       observer.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize", update);
-      void call("browser_layout", {
-        tabId,
-        bounds: { x: 0, y: 0, width: 0, height: 0 },
-        visible: false,
-      });
+      window.removeEventListener("scroll", update, true);
+      void setNativeLayout(hiddenBounds, false).catch(() => {});
     };
-  }, [current, visible, mirror, notify, tabId, localFile]);
-  useEffect(
-    () => () => {
-      if (desktop) void call("browser_close", { tabId }).catch(() => {});
-      if (localPreview.current) void call("close_html_preview", { id: localPreview.current }).catch(() => {});
-    },
-    [tabId],
-  );
+  }, [current, visible, mirror, notify, localFile, annotation, setNativeLayout]);
   const navigate = async (input = url, historyIndex?: number) => {
     const requestId = ++navigationId.current;
     try {
@@ -218,6 +244,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
         const kind = previewKind(path);
         const content = ["code", "markdown", "html"].includes(kind) ? await call<string>("read_preview_file", { cwd: "", path }) : "";
+        if (requestId !== navigationId.current) return;
         if (kind !== "html") {
           file = {path, content};
           localSource.current = null;
@@ -225,6 +252,10 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           localPreview.current = "";
         } else {
         const preview = await call<{id:string;url:string}>("open_html_preview", { cwd: "", path, content });
+        if (requestId !== navigationId.current) {
+          void call("close_html_preview", { id: preview.id }).catch(() => {});
+          return;
+        }
         const previous = localPreview.current;
         localPreview.current = preview.id;
         if (previous) void call("close_html_preview", { id: previous }).catch(() => {});
@@ -257,18 +288,28 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       });
       if (file) {
         setLoading(false);
-        await call("browser_layout", {tabId, bounds:{x:0,y:0,width:0,height:0},visible:false});
+        await setNativeLayout(hiddenBounds, false);
       } else if (desktop && host.current) {
         const r = host.current.getBoundingClientRect();
         setLoading(true);
-        await call("browser_open", {
-          tabId,
-          url: target,
-          bounds: { x: Math.max(0, r.x), y: Math.max(0, r.y), width: mirror ? surfaceSize.width : r.width, height: mirror ? surfaceSize.height : r.height },
-          mirror,
+        await browserOperation(tabId, () => {
+          if (requestId !== navigationId.current) return Promise.resolve();
+          return call("browser_open", {
+            tabId,
+            url: target,
+            bounds: {
+              x: 0, y: 0,
+              width: mirror || !r.width ? surfaceSize.width : r.width,
+              height: mirror || !r.height ? surfaceSize.height : r.height,
+            },
+            mirror,
+            visible: false,
+          });
         });
+        if (requestId === navigationId.current) refreshLayout.current();
       }
     } catch (e) {
+      if (requestId !== navigationId.current) return;
       navigating.current = "";
       setLoading(false);
       notify(errorText(e));
@@ -284,6 +325,10 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         else if (action === "back" || action === "forward") { const next = index.current + (action === "back" ? -1 : 1); if (history.current[next]) await navigate(history.current[next], next); }
         return;
       }
+      if (action === "reload" && localSource.current) {
+        await navigate(localSource.current.source, index.current);
+        return;
+      }
       if (desktop) await call("browser_action", { action, tabId });
       else if (action === "reload") setRevision((r) => r + 1);
       else if (action === "back" || action === "forward") {
@@ -296,6 +341,27 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       }
     } catch (e) {
       notify(errorText(e));
+    }
+  };
+  const startAnnotation = async () => {
+    if (capturing || !activeSession) return;
+    if (annotation) { setAnnotation(null); return; }
+    const generation = ++annotationGeneration.current;
+    setCapturing(true);
+    try {
+      if (picking) await call("browser_action", { action: "pick", tabId });
+      const source = await call<string | null>("browser_snapshot", { tabId });
+      if (generation !== annotationGeneration.current) return;
+      if (!source) throw Error("无法截取当前网页，请稍后重试");
+      await setNativeLayout(hiddenBounds, false, mirror);
+      if (generation === annotationGeneration.current)
+        setAnnotation({ source, sessionId: activeSession });
+      else
+        refreshLayout.current();
+    } catch (error) {
+      if (generation === annotationGeneration.current) notify(errorText(error));
+    } finally {
+      if (generation === annotationGeneration.current) setCapturing(false);
     }
   };
   return (
@@ -326,19 +392,16 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           >
             <ArrowRight size={15} />
           </UiButton>
-          <UiButton
-            type="button"
-            className="icon-button"
+          <RefreshButton
             title="刷新网页"
             disabled={!current}
-            onClick={() => void action("reload")}
-          >
-            {loading ? (
-              <Loader2 size={15} className="spin" />
-            ) : (
-              <RefreshCw size={15} />
-            )}
-          </UiButton>
+            loading={loading}
+            size={15}
+            onRefresh={async () => {
+              await action("reload");
+              if (localFile) setRevision(value => value + 1);
+            }}
+          />
         </div>
         <UiButton
           type="button"
@@ -346,10 +409,21 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           title={desktop ? "选择并标注节点" : "节点选择请在桌面应用中使用"}
           aria-label="选择并标注节点"
           aria-pressed={picking}
-          disabled={!desktop || !current || !!localFile}
+          disabled={!desktop || !current || !!localFile || !!annotation || capturing}
           onClick={() => void action("pick")}
         >
           <MousePointer2 size={15} />
+        </UiButton>
+        <UiButton
+          type="button"
+          className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
+          title={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
+          aria-label="圈画网页并提问"
+          aria-pressed={!!annotation}
+          disabled={!captureSupported || !current || !!localFile || loading || capturing || !activeSession}
+          onClick={() => void startAnnotation()}
+        >
+          {capturing ? <Loader2 size={15} className="spin" /> : <Pencil size={15} />}
         </UiButton>
         <UiInput
           aria-label="浏览器地址"
@@ -360,6 +434,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           autoCorrect="off"
           spellCheck={false}
         />
+        <FileReferenceButton target={fileReference} />
         <UiButton
           type="button"
           className="icon-button"
@@ -385,10 +460,15 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         </div>
       )}
       <div ref={host} className="browser-surface">
+        {annotation && <VisualAnnotation source={annotation.source} onClose={() => setAnnotation(null)}
+          onAttach={async data => {
+            await attachVisualAnnotation(annotation.sessionId, "网页标注.png", data);
+            setAnnotation(null);
+          }} />}
         {localFile && <div className="browser-local-file" key={localFile.path}>
           {previewKind(localFile.path) === "code"
-            ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} />
-            : <ArtifactPreview cwd="" path={localFile.path} content={localFile.content} />}
+            ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} fileReference={fileReference} />
+            : <FileReferenceMenu target={fileReference}><ArtifactPreview cwd="" path={localFile.path} content={localFile.content} revision={revision} /></FileReferenceMenu>}
         </div>}
         {pixelMirror && current && !localFile && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
         {!current && (

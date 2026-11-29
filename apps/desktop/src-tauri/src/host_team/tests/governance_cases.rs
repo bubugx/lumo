@@ -312,6 +312,28 @@ fn presentation_pipeline_is_parallel_then_integrates_and_independently_reviews_b
     let delivery = launch(&f);
     assert!(delivery.request.prompt.contains("你的阶段：deliver"));
     std::fs::write(f.root.join("slides.pptx"), b"test artifact").unwrap();
+    let reply = "最终交付\n<lumo-team>{\"state\":\"complete\",\"tasks\":[],\"artifacts\":[{\"path\":\"slides.pptx\",\"title\":\"最终演示文稿\"}]}</lumo-team>";
+    let mut outstanding = get(&f.store, "team").unwrap();
+    let attempt = outstanding.active.pop().unwrap();
+    let delivery_task = outstanding.spec.team.tasks.last_mut().unwrap();
+    delivery_task.status = "completed".into();
+    let delivery_task = delivery_task.clone();
+    for status in ["pending", "running", "error", "cancelled"] {
+        let task = outstanding.spec.team.tasks.iter_mut().find(|t| t.id == "check").unwrap();
+        task.status = status.into();
+        assert!(governance::finish(&mut outstanding, &delivery_task, reply, true)
+            .unwrap_err().contains("未完成任务"));
+    }
+    outstanding.spec.team.tasks.iter_mut().find(|t| t.id == "check").unwrap().status = "completed".into();
+    outstanding.active.push(attempt);
+    assert!(governance::finish(&mut outstanding, &delivery_task, reply, true)
+        .unwrap_err().contains("收齐回执"));
+    outstanding.active.clear();
+    outstanding.governance.as_mut().unwrap().proposals.push(json!({"taskId":"check","issue":"还有未处理的检查结果"}));
+    assert!(governance::finish(&mut outstanding, &delivery_task, reply, true)
+        .unwrap_err().contains("待处理的建议"));
+    assert_eq!(outstanding.spec.team.status, "active");
+    assert!(outstanding.governance.unwrap().final_artifacts.is_empty());
     finish_json(
         &f,
         &delivery,
@@ -513,4 +535,76 @@ fn observed_planning_formats_really_dispatch_workers_and_invalid_plans_do_not() 
         let next=launch(&f);assert_eq!(next.attempt.task_id,"build");
         assert_ne!(get(&f.store,"team").unwrap().spec.team.status,"complete");
     }
+}
+
+#[test]
+fn automatic_ui_work_rejects_missing_design_or_visual_verification() {
+    for (with_design, with_review, self_review) in [(false,true,false),(true,false,false),(true,true,true)] {
+        let f=configured_fixture(true,false);
+        let mut tasks=vec![work("screen","role2","ui_implementation",if with_design { &["design"] } else { &[] })];
+        if with_design { tasks.insert(0,work("design","role1","visual_design",&[])); }
+        if with_review { tasks.push(work("visual-check",if self_review {"role2"} else {"role1"},"visual_review",&["screen"])); }
+        plan(&f,tasks,"development");
+        let value=get(&f.store,"team").unwrap();
+        assert!(!value.spec.team.tasks.iter().any(|t|t.id=="screen"),"invalid UI graph must not become executable");
+        let repair=launch(&f);
+        assert!(repair.request.prompt.contains(if !with_design {"设计基线"} else if !with_review {"视觉验收任务"} else {"其他角色"}));
+    }
+}
+
+fn next_worker(f:&Fixture,id:&str)->Launch {
+    for _ in 0..8 {
+        let next=launch(f);
+        if next.attempt.task_id==id { return next; }
+        let value=get(&f.store,"team").unwrap();
+        let task=value.spec.team.tasks.iter().find(|t|t.id==next.attempt.task_id).unwrap();
+        assert_eq!(task.phase,"coordinate","unexpected task while awaiting {id}");
+        finish_json(f,&next,json!({"state":"continue","tasks":[]}));
+    }
+    panic!("worker not dispatched: {id}");
+}
+#[test]
+fn visual_baseline_survives_an_intermediate_handoff_and_reaches_actual_ui_review() {
+    let f=configured_fixture(true,false);
+    plan(&f,vec![
+        work("design","role1","visual_design",&[]),
+        work("contract","role0","technical_review",&["design"]),
+        work("screen","role2","ui_implementation",&["contract"]),
+        work("visual-check","role1","visual_review",&["screen"]),
+    ],"development");
+    let design=next_worker(&f,"design");
+    assert!(design.request.prompt.contains("设计创作"));
+    assert!(design.request.prompt.contains("design_document") || design.request.prompt.contains("Design 插件"));
+    finish(&f.store,"team",&design.attempt.run_id,TurnResult{status:"succeeded".into(),text:"DESIGN_BASELINE: use 8px spacing, 16px title, blue action token; open the saved Design reference before implementation.".into(),thread:None,goal:None}).unwrap();
+    let contract=next_worker(&f,"contract");
+    finish_json(&f,&contract,json!({"state":"continue","tasks":[]}));
+    let screen=next_worker(&f,"screen");
+    assert!(screen.request.prompt.contains("DESIGN_BASELINE"));
+    assert!(screen.request.prompt.contains("design_preview"));
+    let value=get(&f.store,"team").unwrap();
+    let design_record=value.outcomes.iter().position(|o|o.task_id=="design"&&o.succeeded).unwrap();
+    let source=format!("outcome:{design_record}");
+    let task=value.spec.team.tasks.iter().find(|t|t.id=="screen").unwrap();
+    assert!(task.context_sources.contains(&source),"transitive design input must be attributable");
+    let recalled=context::dispatch(&f.store,"session",&screen.attempt.run_id,"team_context_read",&json!({"id":source})).unwrap();
+    assert!(recalled["text"].as_str().unwrap().contains("DESIGN_BASELINE"));
+    finish_json(&f,&screen,json!({"state":"continue","tasks":[]}));
+    let visual=next_worker(&f,"visual-check");
+    assert!(visual.request.prompt.contains("DESIGN_BASELINE"));
+    assert!(visual.request.prompt.contains("实际浏览器/客户端"));
+    assert!(visual.request.prompt.contains("不能替代画面验收"));
+    let final_state=get(&f.store,"team").unwrap();
+    assert_ne!(final_state.spec.team.tasks.iter().find(|t|t.id=="visual-check").unwrap().role_id,final_state.spec.team.tasks.iter().find(|t|t.id=="screen").unwrap().role_id);
+}
+
+#[test]
+fn new_ui_work_after_initial_delivery_is_checked_during_coordination_too() {
+    let f=configured_fixture(true,false);
+    plan(&f,vec![work("backend","role1","implementation",&[])],"development");
+    let backend=next_worker(&f,"backend");
+    finish_json(&f,&backend,json!({"state":"continue","tasks":[]}));
+    let manager=launch(&f);
+    finish_json(&f,&manager,json!({"state":"continue","tasks":[work("unreviewed-screen","role2","ui_implementation",&[])]}));
+    assert!(!get(&f.store,"team").unwrap().spec.team.tasks.iter().any(|t|t.id=="unreviewed-screen"));
+    assert!(launch(&f).request.prompt.contains("设计基线"));
 }

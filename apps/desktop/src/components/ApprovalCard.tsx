@@ -15,7 +15,7 @@ type Question = {
 };
 export function ApprovalCard({ message }: { message: Message }) {
   const approval = message.approval!;
-  const s = useHub();
+  const approve = useHub(s => s.approve);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -33,12 +33,12 @@ export function ApprovalCard({ message }: { message: Message }) {
         ),
       }))
     : [{ id: "answer", title: approval.title, options: [] }];
-  const respond = async (allow: boolean) => {
+  const respond = async (allow: boolean, allowScreenCaptureForRun = false) => {
     if (sending) return;
     setSending(true);
     setError("");
     try {
-      await s.approve(
+      await approve(
         message,
         allow,
         approval.question
@@ -54,6 +54,7 @@ export function ApprovalCard({ message }: { message: Message }) {
               ),
             )
           : undefined,
+        allowScreenCaptureForRun,
       );
     } catch (error) {
       setError(errorText(error));
@@ -133,6 +134,11 @@ export function ApprovalCard({ message }: { message: Message }) {
         >
           {approval.question ? "取消" : "拒绝"}
         </UiButton>
+        {!approval.question && input.tool === "computer_screenshot" && (
+          <UiButton className="secondary" disabled={sending} onClick={() => void respond(true, true)}>
+            本次任务允许截图
+          </UiButton>
+        )}
         <UiButton
           className="primary"
           disabled={

@@ -19,16 +19,21 @@ const endpoint='http://127.0.0.1:'+server.address().port;
 const frameQA=String.raw`
 ;(async()=>{try{
  const wait=async(fn)=>{for(let i=0;i<250;i++){if(fn())return;await new Promise(r=>setTimeout(r,80));}throw Error('Design delivery UI timeout: '+document.body.innerText.slice(-1200));};
- if(lumo.isRuntime){const result=await toolHandlers.get('guidance')({},{});if(result.skill!=='lumo-design-delivery'||!result.content.includes('five critique dimensions')||!result.content.includes('design_preview'))throw Error('Bundled Skill is not actually readable');parent.postMessage({guidanceQA:true},'*');return;}
+ if(lumo.isRuntime){const result=await toolHandlers.get('guidance')({},{});if(result.skill!=='lumo-design-delivery'||!result.content.includes('five critique dimensions')||!result.content.includes('design_preview'))throw Error('Bundled Skill is not actually readable');await lumo.invoke('qa.result',{guidanceQA:true});return;}
  await wait(()=>document.body.innerText.includes('已打开 delivery.design'));
  if(!document.querySelector('[aria-label="在文件夹中显示"] svg'))throw Error('Missing delivery reveal icon');
  const projects=await lumo.invoke('design.list');if(projects.length!==1)throw Error('Existing exported project duplicated');
  if(document.querySelector('.design-studio')?.dataset.projectId!==projects[0].id)throw Error('Opened management console rather than target project');
  if(projects[0].pageCount>1 && !document.querySelector('[data-node-id]'))throw Error('Real document nodes were not rendered');
+ const canvas=document.querySelector('.design-canvas');
+ canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:280,clientY:180}));
+ await wait(()=>document.querySelector('.delivery-context-menu [role=menuitem]'));
+ document.querySelector('.delivery-context-menu [role=menuitem]').click();
+ await wait(()=>document.body.innerText.includes('已添加到会话'));
  await lumo.invoke('artifact.reveal');
- parent.postMessage({deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','bundled design_guidance returns actual Skill content','delivery FolderOpen icon and native Finder reveal']}},'*');
-}catch(e){parent.postMessage({deliveryQA:{passed:false,error:String(e.message||e)+' '+String(e.stack||'')}},'*');}})();`;
-const source=`import React from'react';import{createRoot}from'react-dom/client';import{PluginHost}from'./components/PluginHost';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{openArtifact}from'./lib/file-preview';import{RevealFileButton}from'./components/RevealFileButton';import{call}from'./lib/bridge';import'./theme.css';import'./styles.css';
+ await lumo.invoke('qa.result',{deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','bundled design_guidance returns actual Skill content','delivery FolderOpen icon and native Finder reveal','design canvas context menu attached original file to the draft']}});
+}catch(e){await lumo.invoke('qa.result',{deliveryQA:{passed:false,error:String(e.message||e)+' '+String(e.stack||'')}});}})();`;
+const source=`import React from'react';import{createRoot}from'react-dom/client';import{PluginHost}from'./components/PluginHost';import{PluginDispatcher}from'./lib/plugins/dispatcher';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{openArtifact}from'./lib/file-preview';import{RevealFileButton}from'./components/RevealFileButton';import{call}from'./lib/bridge';import'./theme.css';import'./styles.css';
 (async()=>{const report=body=>fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify(body)});try{
  const plugin=await call('install_plugin',{directory:${JSON.stringify(installDirectory)}});plugin.enabled=true;
  if(${install}){let saved=false;for(let i=0;i<20;i++){const previous=await call('load_state');if(!previous)throw Error('Missing actual workspace');try{await call('save_state',{snapshot:{...previous,plugins:[...(previous.plugins||[]).filter(p=>p.id!==plugin.id),plugin]}});saved=true;break;}catch(e){if(!String(e).includes('投影落后'))throw e;await new Promise(r=>setTimeout(r,100));}}if(!saved)throw Error('Workspace is changing continuously; plugin files prepared but metadata activation postponed');const maintenance=await call('maintain_storage');await report({passed:true,checks:['native install_plugin and existing workspace preserved','unified storage retention executed'],version:plugin.manifest.version,maintenance});return;}
@@ -42,8 +47,21 @@ const source=`import React from'react';import{createRoot}from'react-dom/client';
  let panelSaveCount=0;const originalSave=useHub.getState().save;useHub.setState({save:async()=>{panelSaveCount++;await originalSave();}});
  const started=performance.now();openArtifact('delivery.design');
  if(useHub.getState().pluginId!==plugin.id)throw Error('Artifact did not route to plugin');
- let guidance=false,delivery=null;window.addEventListener('message',async e=>{if(e.data?.guidanceQA)guidance=true;if(e.data?.deliveryQA)delivery={...e.data.deliveryQA,clickToCanvasMs:Math.round(performance.now()-started),fixtureBytes:${fixtureBytes},transcriptBytes:${transcriptBytes},panelSaveCount};if(delivery?.passed===false||guidance&&delivery)await report(delivery);});
- createRoot(document.getElementById('root')).render(<><div style={{position:'absolute',right:0,zIndex:99}}><RevealFileButton cwd={${JSON.stringify(output)}} path="brief.md"/></div><PluginHost plugin={{...plugin,script:plugin.script+${JSON.stringify(frameQA)}}}/><PluginHost hidden runtimeOnly plugin={{...plugin,script:plugin.script+${JSON.stringify(frameQA)}}}/></>);
+ let draftReference;window.addEventListener('lumo:compose',e=>{draftReference=e.detail?.textReferences?.[0];});
+ let guidance=false,delivery=null;
+ const invoke=PluginDispatcher.prototype.invoke;
+ PluginDispatcher.prototype.invoke=async function(method,args){
+   if(method!=='qa.result')return invoke.call(this,method,args);
+   if(args.guidanceQA) guidance=true;
+   if(args.deliveryQA) delivery={...args.deliveryQA,clickToCanvasMs:Math.round(performance.now()-started),fixtureBytes:${fixtureBytes},transcriptBytes:${transcriptBytes},panelSaveCount};
+   if(delivery?.passed===false||guidance&&delivery){
+     if(delivery.passed&&!(draftReference?.file?.name==='delivery.design'&&draftReference?.attachment?.size>0&&draftReference.sessionId===session.id))await report({passed:false,error:'Design draft is missing the original attachment'});
+     else await report(delivery);
+   }
+   return null;
+ };
+ const testedPlugin={...plugin,assetsDeferred:false,script:plugin.script+${JSON.stringify(frameQA)}};
+ createRoot(document.getElementById('root')).render(<main style={{height:'100%',position:'relative'}}><div style={{position:'absolute',right:0,zIndex:99}}><RevealFileButton cwd={${JSON.stringify(output)}} path="brief.md"/></div><PluginHost plugin={testedPlugin}/><PluginHost hidden runtimeOnly plugin={testedPlugin}/></main>);
 }catch(e){await report({passed:false,error:String(e.message||e)+' '+String(e.stack||'')});}})();`;
 let native;
 try{

@@ -137,7 +137,7 @@ pub(super) fn select(
     workspace: Option<&Value>,
     last: &Value,
     prompt: &str,
-) -> Result<Selected, String> {
+) -> Selected {
     let mut ids: HashSet<_> = array(last, "contextIds")
         .iter()
         .filter_map(Value::as_str)
@@ -175,7 +175,7 @@ pub(super) fn select(
         resources
             .iter()
             .filter(|r| {
-                r["kind"] != "knowledge"
+                r["kind"] != "knowledge" && r["kind"] != "mcp"
                     && (r["kind"] == "rule" || r["kind"] == "map" || ids.contains(string(r, "id")))
             })
             .map(|r| {
@@ -202,25 +202,22 @@ pub(super) fn select(
     });
     let mut mcp_servers = Vec::new();
     for resource in resources.iter().filter(|r| r["kind"] == "mcp") {
-        let value: Value = serde_json::from_str(string(resource, "content"))
-            .map_err(|_| format!("MCP 配置不是有效 JSON：{}", string(resource, "path")))?;
-        let servers = value
-            .get("mcpServers")
-            .unwrap_or(&value)
-            .as_object()
-            .ok_or_else(|| format!("MCP 配置需要服务器对象：{}", string(resource, "path")))?;
+        let Ok(value) = serde_json::from_str::<Value>(string(resource, "content")) else {
+            continue;
+        };
+        let Some(servers) = value.get("mcpServers").unwrap_or(&value).as_object() else {
+            continue;
+        };
         for (name, server) in servers {
-            let mut server = server
-                .as_object()
-                .cloned()
-                .ok_or_else(|| format!("MCP 服务器 {name} 配置无效"))?;
-            server.entry("name").or_insert(json!(name));
-            mcp_servers.push(Value::Object(server));
+            if let Some(mut server) = server.as_object().cloned() {
+                server.entry("name").or_insert(json!(name));
+                mcp_servers.push(Value::Object(server));
+            }
         }
     }
-    Ok(Selected {
+    Selected {
         instructions,
         knowledge_paths,
         mcp_servers,
-    })
+    }
 }

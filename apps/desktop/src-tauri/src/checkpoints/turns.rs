@@ -146,6 +146,25 @@ pub(crate) fn semantic(message: &Value) -> Result<Value, String> {
     ]))
 }
 
+// Semantic records contain only arrays and scalar values. Hash the same
+// canonical JSON as v1, one message at a time, to bound peak memory.
+pub(crate) fn history_digest(
+    messages: &[Value],
+    mut record: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"[");
+    for (index, message) in messages.iter().enumerate() {
+        if index != 0 {
+            digest.update(b",");
+        }
+        serde_json::to_writer(&mut digest, &record(message)?).map_err(|e| e.to_string())?;
+    }
+    digest.update(b"]");
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 /// Match host-generated IDs and the actual queued user message after edit CAS.
 /// The prior history digest stays immutable. A still-streaming predecessor
 /// cannot be silently relabelled as the previously prepared history.

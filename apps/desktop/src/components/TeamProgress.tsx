@@ -14,10 +14,17 @@ export function TeamProgress({ session }: { session?: Session }) {
   const run = conversationTeamRun(session);
   if (!session || !run) return null;
   const tasks = run.tasks.filter((t) => t.status !== "superseded" && t.phase === "work");
+  const active = run.status === "active";
+  const awaitingNextRun = active && session.execution?.kind === "loop" &&
+    session.execution.status === "active" && session.execution.nextRun != null;
+  const current = run.tasks.find((t) => t.status === "running") ||
+    run.tasks.find((t) => t.status === "pending");
+  const label = awaitingNextRun ? "等待下一轮"
+    : active && current ? teamPhases[current.phase] : teamRunLabels[run.status];
   return (
     <div className={`team-workflow ${run.status}`}>
       <div className="team-progress-summary" role="status">
-        {run.status === "active" ? (
+        {active && !awaitingNextRun ? (
           <Loader2 size={14} className="spin" aria-hidden="true" />
         ) : run.status === "complete" ? (
           <Check size={14} aria-hidden="true" />
@@ -25,10 +32,9 @@ export function TeamProgress({ session }: { session?: Session }) {
           <Workflow size={14} aria-hidden="true" />
         )}
         <strong>团队协作</strong>
-        <span>{teamRunLabels[run.status]}</span>
+        <span>{label}</span>
         <span className="team-progress-count">
-          {tasks.filter((t) => t.status === "completed").length} /{" "}
-          {tasks.length}{!tasks.length && " · 尚未派工"}
+          {tasks.length ? `成员任务 ${tasks.filter((t) => t.status === "completed").length} / ${tasks.length}` : "尚未派工"}
         </span>
       </div>
       {run.status !== "complete" && (
@@ -49,7 +55,7 @@ export function TeamProgress({ session }: { session?: Session }) {
           {run.status === "active" ? <Pause size={14} /> : <Play size={14} />}
         </UiButton>
       )}
-      {run.status === "active" && (
+      {active && !awaitingNextRun && (
         <TeamLiveStatus session={session} roles={roles} />
       )}
     </div>
@@ -112,6 +118,7 @@ export function TeamPreparation({ session }: { session?: Session }) {
   );
   const visible =
     run?.status === "active" &&
+    !(session?.execution?.kind === "loop" && session.execution.status === "active" && session.execution.nextRun != null) &&
     !message?.blocks.some((b) =>
       ["text", "thought", "tool", "plan"].includes(b.type),
     );

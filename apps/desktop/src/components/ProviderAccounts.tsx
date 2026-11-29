@@ -1,6 +1,7 @@
+import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useState } from "react";
-import { Loader2, LogIn, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { Loader2, LogIn, Plus, Save, Trash2, X } from "lucide-react";
 import { call, errorText, uid } from "../lib/bridge";
 import {
   instanceAgent,
@@ -243,14 +244,9 @@ export function ProviderAccounts({
                     )}
                     登录此账号
                   </UiButton>
-                  <UiButton
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() => void read()}
-                  >
-                    <RefreshCw size={14} />
+                  <RefreshButton className="secondary" disabled={busy} onRefresh={read}>
                     检查登录
-                  </UiButton>
+                  </RefreshButton>
                   <UiButton
                     className="text-button danger"
                     disabled={busy}

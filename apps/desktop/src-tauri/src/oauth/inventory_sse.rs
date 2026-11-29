@@ -56,7 +56,7 @@ pub(super) async fn inventory(root: &Path, server: &Value) -> Result<Value, Stri
         .map_err(|_| "MCP 工具读取超时".to_string())?
 }
 async fn run(root: &Path, server: &Value) -> Result<Value, String> {
-    let url = checked(server["url"].as_str().ok_or("缺少 MCP 服务地址")?)?;
+    let url = transport_url(server["url"].as_str().ok_or("缺少 MCP 服务地址")?)?;
     let c = client(url.as_str())?;
     let token = stored_token(root, &c, server).await?;
     let access = token.as_ref().and_then(|t| t["access_token"].as_str());

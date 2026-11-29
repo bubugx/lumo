@@ -102,6 +102,7 @@ pub async fn browser_open(
     bounds: Bounds,
     tab_id: Option<String>,
     mirror: Option<bool>,
+    visible: Option<bool>,
 ) -> Result<(), String> {
     let url = http_url(&url)?;
     let view_label = label(tab_id.as_deref())?;
@@ -121,7 +122,7 @@ pub async fn browser_open(
         let download_tab = tab_id.clone();
         let nav_label = view_label.clone();
         let page_label = view_label.clone();
-        let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url))
+        let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url)).focused(false)
   .initialization_script(include_str!("browser-mirror.js")).initialization_script(include_str!("browser-picker.js")).initialization_script(include_str!("browser-tools.js"))
   .on_download(move|view,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));if let Ok(url)=view.url(){event(&download_app,"browser-state",&download_tab,json!({"url":url.as_str(),"loading":false}));}}false})
   .on_navigation(move|url|{
@@ -137,12 +138,12 @@ pub async fn browser_open(
             .ok_or("主窗口不存在")?
             .add_child(
                 view,
-                LogicalPosition::new(bounds.x, bounds.y),
+                LogicalPosition::new(-bounds.width.max(1.) - 1., 0.),
                 LogicalSize::new(bounds.width.max(1.), bounds.height.max(1.)),
             )
             .map_err(|e| e.to_string())?;
     }
-    browser_layout(app, bounds, true, tab_id, mirror)
+    browser_layout(app, bounds, visible.unwrap_or(true), tab_id, mirror)
 }
 #[tauri::command]
 pub fn browser_layout(
@@ -167,12 +168,18 @@ pub fn browser_layout(
                 "window.__lumoMirror=false"
             });
         }
-        if visible && bounds.width > 0. && bounds.height > 0. {
+        let viewport = app.get_window("main").ok_or("主窗口不存在")?;
+        let size = viewport.inner_size().map_err(|e| e.to_string())?
+            .to_logical::<f64>(viewport.scale_factor().map_err(|e| e.to_string())?);
+        let x = bounds.x.max(0.);
+        let y = bounds.y.max(0.);
+        let width = (bounds.x + bounds.width).min(size.width) - x;
+        let height = (bounds.y + bounds.height).min(size.height) - y;
+        if visible && width > 0. && height > 0. {
             #[cfg(target_os = "macos")]
             if mirror {
                 // Preserve both dimensions and page zoom; the host paints a clipped pixel mirror.
-                crate::plugin_surface::stack_surface(&app, &view, false)?;
-                return Ok(());
+                return park_browser(&app, &view);
             }
             let zoom = {
                 let mut sizes = viewports().lock().unwrap();
@@ -180,22 +187,34 @@ pub fn browser_layout(
                 else { sizes.insert(id.clone(), bounds.width); 1. }
             };
             view.set_zoom(zoom).map_err(|e| e.to_string())?;
-            view.set_position(LogicalPosition::new(bounds.x, bounds.y))
-                .map_err(|e| e.to_string())?;
-            view.set_size(LogicalSize::new(bounds.width, bounds.height))
-                .map_err(|e| e.to_string())?;
+            view.set_bounds(tauri::Rect {
+                position: LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(width, height).into(),
+            }).map_err(|e| e.to_string())?;
             view.show().map_err(|e| e.to_string())?;
             #[cfg(target_os = "macos")]
             crate::plugin_surface::stack_surface(&app, &view, true)?;
         } else {
             #[cfg(target_os = "macos")]
-            crate::plugin_surface::stack_surface(&app, &view, false)?;
+            park_browser(&app, &view)?;
             #[cfg(not(target_os = "macos"))]
             view.hide().map_err(|e| e.to_string())?;
         }
     }
     Ok(())
 }
+#[cfg(target_os = "macos")]
+fn park_browser(app: &AppHandle, view: &tauri::Webview) -> Result<(), String> {
+    // Keep WebKit rendering for snapshots without leaving an interactive
+    // native surface over the workbench.
+    let scale = app.get_window("main").ok_or("主窗口不存在")?.scale_factor()
+        .map_err(|e| e.to_string())?;
+    let width = view.bounds().map_err(|e| e.to_string())?.size.to_logical::<f64>(scale).width;
+    view.set_position(LogicalPosition::new(-width - 1., 0.))
+        .map_err(|e| e.to_string())?;
+    crate::plugin_surface::stack_surface(app, view, false)
+}
+
 #[tauri::command]
 pub async fn browser_snapshot(app: AppHandle, view: tauri::Webview, tab_id: Option<String>) -> Result<Option<String>, String> {
     if view.label() != "main" { return Err("仅主工作台可读取浏览器画面".into()); }
@@ -209,6 +228,7 @@ pub fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(), Strin
     mirrors().lock().unwrap().remove(&id);
     viewports().lock().unwrap().remove(&id);
     if let Some(view) = app.get_webview(&id) {
+        let _ = view.hide();
         view.close().map_err(|e| e.to_string())?;
     }
     Ok(())

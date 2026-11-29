@@ -1,10 +1,23 @@
 import { Button as UiButton } from "@lumo/ui";
-import { memo, useMemo, useState } from "react";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
+import { createPortal } from "react-dom";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import {
   Archive,
   ChevronDown,
   ChevronRight,
   FolderClosed,
+  GripVertical,
   Loader2,
   Pin,
   PinOff,
@@ -20,6 +33,163 @@ import { projectGroups } from "@lumo/protocol/project-groups";
 import { sessionBusy } from "../lib/sessions";
 
 const activity = (s: Session) => s.messages.at(-1)?.time || s.created;
+
+const orderKey = "lumo.sidebar-order.v1";
+type Orders = Record<string, string[]>;
+
+function readOrders(): Orders {
+  try {
+    const value = JSON.parse(localStorage.getItem(orderKey) || "{}");
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        ([, ids]) =>
+          Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+      ),
+    ) as Orders;
+  } catch {
+    return {};
+  }
+}
+
+function manualOrder<T>(
+  items: T[],
+  getId: (item: T) => string,
+  order?: string[],
+) {
+  if (!order?.length) return items;
+  const positions = new Map(order.map((id, index) => [id, index]));
+  return [...items].sort(
+    (a, b) =>
+      (positions.get(getId(a)) ?? order.length) -
+      (positions.get(getId(b)) ?? order.length),
+  );
+}
+
+type SortTarget = { id: string; scope: string; after: boolean };
+type SortGesture = {
+  source: HTMLElement;
+  scope: string;
+  id: string;
+  pointer: number;
+  x: number;
+  y: number;
+  offsetY: number;
+  started: boolean;
+};
+
+const SortContext = createContext<{
+  source: HTMLElement | null;
+  target: SortTarget | null;
+  move: (scope: string, source: string, target: string, after: boolean) => void;
+}>({ source: null, target: null, move: () => {} });
+
+function SortableRow({
+  id,
+  scope,
+  label,
+  order,
+  children,
+}: {
+  id: string;
+  scope: string;
+  label: string;
+  order: string[];
+  children: ReactNode;
+}) {
+  const { source, target, move } = useContext(SortContext);
+  const row = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const edge =
+    target?.id === id && target.scope === scope
+      ? target.after
+        ? " sidebar-drop-after"
+        : " sidebar-drop-before"
+      : "";
+  const index = order.indexOf(id);
+  const above = order[index - 1];
+  const below = order[index + 1];
+  return (
+    <div
+      ref={row}
+      className={`sidebar-sort-row${edge}${source && source === row.current ? " sidebar-sort-source" : ""}`}
+      data-sort-id={id}
+      data-sort-scope={scope}
+      data-sort-label={label}
+    >
+      {children}
+      <Dropdown.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <Dropdown.Trigger asChild>
+          <UiButton
+            className="icon-button sidebar-sort-handle"
+            aria-label={`排序 ${label}`}
+            onPointerDown={(event) => {
+              // Keep Radix from opening on pointerdown while a drag is pending.
+              if (event.button === 0) event.preventDefault();
+            }}
+            onClick={() => setMenuOpen(true)}
+            onKeyDown={(event) => {
+              if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key))
+                return;
+              event.preventDefault();
+              const down = event.key === "ArrowDown";
+              const neighbor = down ? below : above;
+              if (neighbor) move(scope, id, neighbor, down);
+            }}
+          >
+            <GripVertical size={13} />
+          </UiButton>
+        </Dropdown.Trigger>
+        <Dropdown.Portal>
+          <Dropdown.Content className="menu-content" align="start" sideOffset={4}>
+            <Dropdown.Item className="menu-item" disabled={!above} onSelect={() => move(scope, id, above, false)}>上移</Dropdown.Item>
+            <Dropdown.Item className="menu-item" disabled={!below} onSelect={() => move(scope, id, below, true)}>下移</Dropdown.Item>
+          </Dropdown.Content>
+        </Dropdown.Portal>
+      </Dropdown.Root>
+    </div>
+  );
+}
+
+function dropTarget(
+  list: HTMLElement,
+  gesture: SortGesture,
+): SortTarget | null {
+  const bounds = list.getBoundingClientRect();
+  if (
+    gesture.x < bounds.left ||
+    gesture.x > bounds.right ||
+    gesture.y < bounds.top ||
+    gesture.y > bounds.bottom
+  )
+    return null;
+  const rows = list.querySelectorAll<HTMLElement>("[data-sort-scope]");
+  let closest: SortTarget | null = null;
+  let distance = Infinity;
+  for (const row of rows) {
+    const { sortId: id, sortScope: scope } = row.dataset;
+    if (!id || scope !== gesture.scope) continue;
+    const rect = row.getBoundingClientRect();
+    const extent = row.parentElement?.classList.contains("project-group")
+      ? row.parentElement.getBoundingClientRect()
+      : rect;
+    if (gesture.y >= extent.top && gesture.y <= extent.bottom)
+      return id === gesture.id
+        ? null
+        : { id, scope, after: gesture.y > rect.top + rect.height / 2 };
+    const gap = Math.min(
+      Math.abs(gesture.y - extent.top),
+      Math.abs(gesture.y - extent.bottom),
+    );
+    if (gap < distance) {
+      closest =
+        id === gesture.id
+          ? null
+          : { id, scope, after: gesture.y > extent.bottom };
+      distance = gap;
+    }
+  }
+  return distance <= 24 ? closest : null;
+}
 
 export const SessionList = memo(function SessionList({
   sessions,
@@ -37,135 +207,405 @@ export const SessionList = memo(function SessionList({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [showAll, setShowAll] = useState<string[]>([]);
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const [orders, setOrders] = useState(readOrders);
+  const listRef = useRef<HTMLDivElement>(null);
+  const gesture = useRef<SortGesture | null>(null);
+  const dragFrame = useRef(0);
+  const ghost = useRef<HTMLDivElement>(null);
+  const suppressClick = useRef(false);
+  const [source, setSource] = useState<HTMLElement | null>(null);
+  const [target, setTarget] = useState<SortTarget | null>(null);
+  useEffect(() => () => cancelAnimationFrame(dragFrame.current), []);
+  const saveOrder = (scope: string, order: string[]) => {
+    const next = { ...orders, [scope]: order };
+    setOrders(next);
+    try {
+      localStorage.setItem(orderKey, JSON.stringify(next));
+    } catch {
+      /* storage unavailable */
+    }
+  };
   const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId);
-  const pinned = visible
-    .filter((t) => t.pinnedAt)
-    .sort((a, b) => b.pinnedAt! - a.pinnedAt!);
-  const {groups: projects, unassigned: unassigned} = projectGroups(workspaces, visible, sessionBusy, activity);
-  const recent = unassigned.filter(t=>!t.pinnedAt);
-  const workspaceById = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace])), [workspaces]);
-  const row = (session: Session) => <SessionRow key={session.id} session={session} project={workspaceById.get(session.workspaceId)} active={activeId === session.id} onSelect={onSelect} />;
+  const pinned = manualOrder(
+    visible.filter((t) => t.pinnedAt).sort((a, b) => b.pinnedAt! - a.pinnedAt!),
+    (chat) => chat.id,
+    orders.pinnedChats,
+  );
+  const { groups: projects, unassigned: unassigned } = projectGroups(
+    workspaces,
+    visible,
+    sessionBusy,
+    activity,
+  );
+  const sortedProjects = [
+    ...manualOrder(
+      projects.filter(({ workspace }) => workspace.pinnedAt),
+      (p) => p.workspace.id,
+      orders.pinnedProjects,
+    ),
+    ...manualOrder(
+      projects.filter(({ workspace }) => !workspace.pinnedAt),
+      (p) => p.workspace.id,
+      orders.projects,
+    ),
+  ];
+  const projectOrders = {
+    pinnedProjects: sortedProjects
+      .filter(({ workspace }) => workspace.pinnedAt)
+      .map((p) => p.workspace.id),
+    projects: sortedProjects
+      .filter(({ workspace }) => !workspace.pinnedAt)
+      .map((p) => p.workspace.id),
+  };
+  const recent = manualOrder(
+    unassigned.filter((t) => !t.pinnedAt),
+    (chat) => chat.id,
+    orders.recentChats,
+  );
+  const workspaceById = useMemo(
+    () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
+    [workspaces],
+  );
+  const row = (session: Session) => (
+    <SessionRow
+      key={session.id}
+      session={session}
+      project={workspaceById.get(session.workspaceId)}
+      active={activeId === session.id}
+      onSelect={onSelect}
+    />
+  );
+  const orderForScope = (scope: string) => {
+    if (scope === "pinnedProjects" || scope === "projects")
+      return projectOrders[scope];
+    if (scope === "pinnedChats") return pinned.map((chat) => chat.id);
+    if (scope === "recentChats") return recent.map((chat) => chat.id);
+    const chats =
+      projects.find((project) => "workspace:" + project.workspace.id === scope)
+        ?.sessions || [];
+    return manualOrder(
+      chats.filter((chat) => !chat.pinnedAt),
+      (chat) => chat.id,
+      orders[scope],
+    ).map((chat) => chat.id);
+  };
+  const move = (
+    scope: string,
+    sourceId: string,
+    targetId: string,
+    after: boolean,
+  ) => {
+    const order = orderForScope(scope);
+    if (
+      sourceId === targetId ||
+      !order.includes(sourceId) ||
+      !order.includes(targetId)
+    )
+      return;
+    const next = order.filter((id) => id !== sourceId);
+    next.splice(next.indexOf(targetId) + Number(after), 0, sourceId);
+    if (next.some((id, index) => id !== order[index])) saveOrder(scope, next);
+  };
+  const paintTarget = (list: HTMLElement, current: SortGesture) => {
+    const next = dropTarget(list, current);
+    setTarget((previous) =>
+      previous?.id === next?.id &&
+      previous?.scope === next?.scope &&
+      previous?.after === next?.after
+        ? previous
+        : next,
+    );
+  };
+  const updateDrag = () => {
+    dragFrame.current = 0;
+    const list = listRef.current;
+    const current = gesture.current;
+    if (!list || !current?.started) return;
+    const { left, right, top, bottom } = list.getBoundingClientRect();
+    const preview = ghost.current;
+    if (preview) {
+      const y = Math.max(4, Math.min(current.y - current.offsetY, window.innerHeight - preview.offsetHeight - 4));
+      preview.style.transform = `translate3d(0, ${y}px, 0)`;
+      preview.toggleAttribute("data-outside", current.x < left || current.x > right || current.y < top || current.y > bottom);
+    }
+    paintTarget(list, current);
+    if (
+      current.x < left ||
+      current.x > right ||
+      current.y < top ||
+      current.y > bottom
+    )
+      return;
+    const movement =
+      current.y < top + 32 ? -9 : current.y > bottom - 32 ? 9 : 0;
+    if (!movement) return;
+    const previous = list.scrollTop;
+    list.scrollTop += movement;
+    if (list.scrollTop !== previous)
+      dragFrame.current = requestAnimationFrame(updateDrag);
+  };
+  const stopDrag = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const current = gesture.current;
+    if (!current || event.pointerId !== current.pointer) return;
+    gesture.current = null;
+    cancelAnimationFrame(dragFrame.current);
+    dragFrame.current = 0;
+    if (!current.started) return;
+    setSource(null);
+    setTarget(null);
+    if (commit) {
+      current.x = event.clientX;
+      current.y = event.clientY;
+      const destination = dropTarget(event.currentTarget, current);
+      if (destination)
+        move(destination.scope, current.id, destination.id, destination.after);
+    }
+  };
   return (
-    <div className="chat-list">
-      {!!pinned.length && (
-        <section aria-label="固定会话">
-          <div className="list-caption">
-            <Pin size={12} />
-            固定
-          </div>
-          {pinned.map(row)}
-        </section>
-      )}
-      {(projects.length > 0 || workspaces.length > 0) && (
-        <section className="project-section" aria-label="项目会话">
-          <div className="project-section-title">
-            <UiButton
-              className="list-caption project-section-toggle"
-              aria-expanded={projectsOpen}
-              onClick={() => setProjectsOpen((v) => !v)}
-            >
-              项目{" "}
-              {projectsOpen ? (
-                <ChevronDown size={13} />
-              ) : (
-                <ChevronRight size={13} />
-              )}
-            </UiButton>
-            <UiButton
-              className="icon-button project-add"
-              aria-label="添加项目"
-              title="添加项目"
-              onClick={onAddProject}
-            >
-              <Plus size={14} />
-            </UiButton>
-          </div>
-          {projectsOpen &&
-            projects.map(({ workspace: w, sessions: chats }) => {
-              const open = !collapsed.includes(w.id);
-              const all = showAll.includes(w.id);
-              chats = chats.filter(t=>!t.pinnedAt);
-              return (
-                <section
-                  key={w.id}
-                  className="project-group"
-                  aria-label={`${w.name} 的会话`}
-                >
-                  <ProjectContext project={w}><div className="project-heading-row">
-
-                    <UiButton
-                      className="project-heading"
-                      title={w.path}
-                      aria-expanded={open}
-                      onClick={() =>
-                        setCollapsed((ids) =>
-                          open
-                            ? [...ids, w.id]
-                            : ids.filter((id) => id !== w.id),
-                        )
-                      }
+    <SortContext.Provider value={{ source, target, move }}>
+      <div
+        className={`chat-list${source ? " sidebar-sorting" : ""}`}
+        ref={listRef}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          suppressClick.current = false;
+          const dragHandle = (event.target as Element).closest(
+            ".project-heading, .chat-open, .sidebar-sort-handle",
+          );
+          const row = dragHandle?.closest<HTMLElement>(".sidebar-sort-row");
+          if (!row) return;
+          gesture.current = {
+            source: row,
+            scope: row.dataset.sortScope!,
+            id: row.dataset.sortId!,
+            pointer: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            offsetY: event.clientY - row.getBoundingClientRect().top,
+            started: false,
+          };
+        }}
+        onPointerMove={(event) => {
+          const current = gesture.current;
+          if (!current || current.pointer !== event.pointerId) return;
+          if (!event.buttons && event.pointerType === "mouse") {
+            stopDrag(event, false);
+            return;
+          }
+          if (!current.started) {
+            if (
+              Math.hypot(event.clientX - current.x, event.clientY - current.y) <
+              5
+            )
+              return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            current.started = true;
+            suppressClick.current = true;
+            setSource(current.source);
+          }
+          current.x = event.clientX;
+          current.y = event.clientY;
+          if (!dragFrame.current)
+            dragFrame.current = requestAnimationFrame(updateDrag);
+        }}
+        onPointerUp={(event) => stopDrag(event, true)}
+        onPointerCancel={(event) => stopDrag(event, false)}
+        onLostPointerCapture={(event) => stopDrag(event, false)}
+        onPointerLeave={(event) => {
+          if (!gesture.current?.started) stopDrag(event, false);
+        }}
+        onClickCapture={(event) => {
+          if (!suppressClick.current || event.detail === 0) return;
+          suppressClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      >
+        {!!pinned.length && (
+          <section aria-label="固定会话">
+            <div className="list-caption">
+              <Pin size={12} />
+              固定
+            </div>
+            {pinned.map((chat) => (
+              <SortableRow
+                key={chat.id}
+                id={chat.id}
+                scope="pinnedChats"
+                label={chat.name}
+                order={orderForScope("pinnedChats")}
+              >
+                {row(chat)}
+              </SortableRow>
+            ))}
+          </section>
+        )}
+        {(projects.length > 0 || workspaces.length > 0) && (
+          <section className="project-section" aria-label="项目会话">
+            <div className="project-section-title">
+              <UiButton
+                className="list-caption project-section-toggle"
+                aria-expanded={projectsOpen}
+                onClick={() => setProjectsOpen((v) => !v)}
+              >
+                项目{" "}
+                {projectsOpen ? (
+                  <ChevronDown size={13} />
+                ) : (
+                  <ChevronRight size={13} />
+                )}
+              </UiButton>
+              <UiButton
+                className="icon-button project-add"
+                aria-label="添加项目"
+                title="添加项目"
+                onClick={onAddProject}
+              >
+                <Plus size={14} />
+              </UiButton>
+            </div>
+            {projectsOpen &&
+              sortedProjects.map(({ workspace: w, sessions: chats }) => {
+                const open = !collapsed.includes(w.id);
+                const all = showAll.includes(w.id);
+                const projectScope = w.pinnedAt ? "pinnedProjects" : "projects";
+                const chatScope = "workspace:" + w.id;
+                chats = manualOrder(
+                  chats.filter((t) => !t.pinnedAt),
+                  (t) => t.id,
+                  orders[chatScope],
+                );
+                const chatOrder = chats.map((t) => t.id);
+                return (
+                  <section
+                    key={w.id}
+                    className="project-group"
+                    aria-label={`${w.name} 的会话`}
+                  >
+                    <SortableRow
+                      id={w.id}
+                      scope={projectScope}
+                      label={w.name}
+                      order={projectOrders[projectScope]}
                     >
-                      <FolderClosed size={16} />
-                      <span>{w.name}</span>{w.pinnedAt && <Pin size={12} />}
-                    </UiButton>
-                    <UiButton
-                      className="icon-button project-new-chat"
-                      title="在项目中新建会话"
-                      aria-label={`在 ${w.name} 中新建会话`}
-                      onClick={() => {
-                        useHub.getState().newSession("single", w.id);
-                        void useHub.getState().scan();
-                      }}
-                    >
-                      <Plus size={14} />
-                    </UiButton>
-                  </div></ProjectContext>
-                  {open && (
-                    <div className="project-chats">
-                      {(all ? chats : chats.slice(0, 5)).map(row)}
-                      {chats.length > 5 && (
-                        <UiButton
-                          className="project-show-more"
-                          onClick={() =>
-                            setShowAll((ids) =>
-                              all
-                                ? ids.filter((id) => id !== w.id)
-                                : [...ids, w.id],
-                            )
-                          }
-                        >
-                          {all ? "收起" : "展开显示"}
-                        </UiButton>
-                      )}
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-        </section>
+                      <ProjectContext project={w}>
+                        <div className="project-heading-row">
+                          <UiButton
+                            className="project-heading"
+                            aria-expanded={open}
+                            onClick={() =>
+                              setCollapsed((ids) =>
+                                open
+                                  ? [...ids, w.id]
+                                  : ids.filter((id) => id !== w.id),
+                              )
+                            }
+                          >
+                            <FolderClosed size={16} />
+                            <span>{w.name}</span>
+                            {w.pinnedAt && <Pin size={12} />}
+                          </UiButton>
+                          <UiButton
+                            className="icon-button project-new-chat"
+                            title="在项目中新建会话"
+                            aria-label={`在 ${w.name} 中新建会话`}
+                            onClick={() => {
+                              useHub.getState().newSession("single", w.id);
+                              void useHub.getState().scan();
+                            }}
+                          >
+                            <Plus size={14} />
+                          </UiButton>
+                        </div>
+                      </ProjectContext>
+                    </SortableRow>
+                    {open && (
+                      <div className="project-chats">
+                        {(all ? chats : chats.slice(0, 5)).map((chat) => (
+                          <SortableRow
+                            key={chat.id}
+                            id={chat.id}
+                            scope={chatScope}
+                            label={chat.name}
+                            order={chatOrder}
+                          >
+                            {row(chat)}
+                          </SortableRow>
+                        ))}
+                        {chats.length > 5 && (
+                          <UiButton
+                            className="project-show-more"
+                            onClick={() =>
+                              setShowAll((ids) =>
+                                all
+                                  ? ids.filter((id) => id !== w.id)
+                                  : [...ids, w.id],
+                              )
+                            }
+                          >
+                            {all ? "收起" : "展开显示"}
+                          </UiButton>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+          </section>
+        )}
+        {recent.length > 0 && (
+          <section aria-label="最近会话">
+            <div className="list-caption">最近</div>
+            {recent.map((chat) => (
+              <SortableRow
+                key={chat.id}
+                id={chat.id}
+                scope="recentChats"
+                label={chat.name}
+                order={orderForScope("recentChats")}
+              >
+                {row(chat)}
+              </SortableRow>
+            ))}
+          </section>
+        )}
+      </div>
+      {source && createPortal(
+        <div
+          ref={ghost}
+          className="sidebar-sort-preview"
+          aria-hidden="true"
+          style={{
+            left: source.getBoundingClientRect().left + 18,
+            width: source.offsetWidth - 18,
+            transform: `translate3d(0, ${(gesture.current?.y ?? 0) - (gesture.current?.offsetY ?? 0)}px, 0)`,
+          }}
+        >
+          <GripVertical size={13} />
+          <span>{source.dataset.sortLabel}</span>
+        </div>,
+        document.body,
       )}
-      {recent.length > 0 && (
-        <section aria-label="最近会话">
-          <div className="list-caption">最近</div>
-          {recent.map(row)}
-        </section>
-      )}
-    </div>
+    </SortContext.Provider>
   );
 });
 
-const SessionRow = memo(function SessionRow({session: t, project, active, onSelect}: {
-  session: Session; project?: Workspace; active: boolean; onSelect: (id: string) => void;
+const SessionRow = memo(function SessionRow({
+  session: t,
+  project,
+  active,
+  onSelect,
+}: {
+  session: Session;
+  project?: Workspace;
+  active: boolean;
+  onSelect: (id: string) => void;
 }) {
   return (
-    <SessionContext
-      session={t}
-      project={project}
-    >
+    <SessionContext session={t} project={project}>
       <div className={`chat-item ${active ? "active" : ""}`}>
         <UiButton
           className="chat-open"
-          title={t.name}
           aria-current={active ? "page" : undefined}
           onClick={() => onSelect(t.id)}
         >

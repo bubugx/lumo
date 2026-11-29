@@ -119,7 +119,8 @@ pub(super) async fn execute(p: Arc<Process>, prompt: String) -> Result<(), Strin
         &r.mcp_servers,
         "acp",
         Some(&json!({"http":true,"sse":true})),
-    )?;
+        |_| {},
+    );
     let mut params =
         json!({"workspace":{"workspacePath":r.cwd,"workspaceKey":r.cwd},"mcpServers":mcp});
     let method = if let Some(id) = &r.resume_id {
@@ -130,7 +131,7 @@ pub(super) async fn execute(p: Arc<Process>, prompt: String) -> Result<(), Strin
         params["titleGenerationEnabled"] = json!(false);
         "session/create"
     };
-    let snapshot = p.rpc(method, params).await?;
+    let snapshot = start_with_optional_mcp(&p, params, |params| p.rpc(method, params)).await?;
     if snapshot["protocol"]["name"] != "ZCode Protocol" || snapshot["protocol"]["version"] != 1 {
         return Err("ZCode 需要支持 ZCode Protocol v1 的 app-server 版本".into());
     }

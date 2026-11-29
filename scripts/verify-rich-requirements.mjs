@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';i
 export async function verifyRichRequirements({page,rpc,mcp,screens,pass}){
 await page.evaluate(()=>{window.__qa.hub.getState().update({page:'plugin',pluginSurface:'sidebar',pluginId:'lumo.requirements',tool:null})});let f=page.locator('iframe[title="需求空间"]:visible').contentFrame();await f.getByRole('heading',{name:'需求空间',exact:true}).waitFor();
 // Focus ownership: the search shell owns its single border, and tags hug their text.
-for(const theme of ['light','dark']){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);const search=f.getByRole('textbox',{name:'搜索需求',exact:true});await search.focus();const style=await search.evaluate(e=>{const s=getComputedStyle(e),p=getComputedStyle(e.parentElement);return {border:s.borderWidth,outline:s.outlineStyle,shadow:s.boxShadow,shell:p.borderWidth}});assert.deepEqual(style,{border:'0px',outline:'none',shadow:'none',shell:'1px'});assert.equal(await f.locator('.list-label').evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');const tag=f.locator('.req-table-row > .status').first();if(await tag.count()){const size=await tag.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);return {tag:e.getBoundingClientRect().width,text:r.getBoundingClientRect().width}});assert.ok(size.tag<=size.text+30,JSON.stringify(size));}}
+for(const theme of ['light','dark']){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);const search=f.getByRole('textbox',{name:'搜索需求',exact:true});await search.focus();const style=await search.evaluate(e=>{const s=getComputedStyle(e),p=getComputedStyle(e.parentElement);return {border:s.borderWidth,outline:s.outlineStyle,shadow:s.boxShadow,shell:p.borderWidth}});assert.deepEqual(style,{border:'0px',outline:'none',shadow:'none',shell:'1px'});if(await f.locator('.list-label').count())assert.equal(await f.locator('.list-label').evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');const tag=f.locator('.req-table-row > .status').first();if(await tag.count()){const size=await tag.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);return {tag:e.getBoundingClientRect().width,text:r.getBoundingClientRect().width}});assert.ok(size.tag<=size.text+30,JSON.stringify(size));}}
 await page.evaluate(()=>document.documentElement.dataset.theme='light');pass('搜索框仅外层聚焦边框、无标题列表重复分隔线、状态标签随内容收缩');
 const empty=await mcp('create',{title:'空正文对齐验收',sessionIds:[],projectIds:[],commandId:randomUUID()});await f.getByRole('button',{name:/空正文对齐验收/}).click();await f.locator('.document-empty').waitFor();const emptyAlign=await f.locator('.detail').evaluate(e=>({title:e.querySelector('.document-heading h1').getBoundingClientRect().x,page:e.querySelector('.document-page').getBoundingClientRect().x,body:e.querySelector('.lde-prose').getBoundingClientRect().x,empty:e.querySelector('.document-empty').getBoundingClientRect().x}));assert.ok(Math.abs(emptyAlign.title-emptyAlign.page)<1&&Math.abs(emptyAlign.body-emptyAlign.empty)<1&&Math.abs(emptyAlign.body-emptyAlign.title-32)<1,JSON.stringify(emptyAlign));await page.screenshot({path:resolve(screens,'requirements-empty-alignment.png')});await f.getByRole('button',{name:'返回需求列表'}).click();pass('需求标题对齐编辑器整体左边缘，正文和空正文提示共用独立内容边距');
 let d=await mcp('create',{title:'迭代计划与角色协作',text:'请评审登录需求。',sessionIds:[],projectIds:['p'],commandId:randomUUID()});await f.getByRole('button',{name:/迭代计划与角色协作/}).click();await f.getByRole('heading',{name:'迭代计划与角色协作',exact:true}).waitFor();
@@ -55,4 +55,28 @@ await f.getByRole('textbox',{name:'搜索需求',exact:true}).fill('需求');awa
 await f.getByRole('button',{name:'管理分组 交付验收分组',exact:true}).click();await f.getByRole('button',{name:'删除分组',exact:true}).click();const confirmation=f.getByRole('dialog',{name:'删除分组',exact:true});await confirmation.getByRole('button',{name:'取消',exact:true}).waitFor();const cancelStyle=await confirmation.getByRole('button',{name:'取消',exact:true}).evaluate(e=>({color:getComputedStyle(e).color,background:getComputedStyle(e).backgroundColor}));assert.notEqual(cancelStyle.color,cancelStyle.background);await confirmation.getByRole('button',{name:'删除分组',exact:true}).click();await f.getByRole('dialog').waitFor({state:'hidden'});assert.equal((await mcp('get',{id:d.id})).tags.includes('交付验收分组'),false);assert.equal((await mcp('get',{id:d.id})).title,'迭代计划与角色协作');pass('明确新建分组入口、空分组持久化、管理需求归属、原子重命名和删除保留文档');
 // In-chat references are metadata-only; bodies are fetched on demand by the Agent.
 await page.evaluate(()=>{window.__qa.hub.getState().update({page:'workbench',tool:null,activeSession:'a'})});const composer=page.locator('.composer .tiptap, .composer-editor .tiptap, [data-placeholder="发送消息"]');const all=page.locator('.tiptap[contenteditable="true"]');await all.first().fill('@迭代计划');await page.getByRole('option').filter({hasText:'迭代计划与角色协作'}).waitFor();await page.getByRole('option').filter({hasText:'迭代计划与角色协作'}).click();assert.match(await all.first().innerText(),/迭代计划与角色协作/);pass('主会话 @搜索并选择需求引用');
+}
+
+export async function verifyAgentMarkdown({page,f,mcp,screens,pass}) {
+const markdownBody = [
+  '# 开发范围',
+  '',
+  '交付 **检查清单**。',
+  '',
+  '- [x] 提交验收',
+  '',
+  '| 项目 | 状态 |',
+  '| --- | --- |',
+  '| 登录 | 通过 |',
+].join('\n');
+await mcp('create',{title:'Agent Markdown 排版验收',text:markdownBody,sessionIds:[],projectIds:[],commandId:randomUUID()});
+await f.getByRole('button',{name:/Agent Markdown 排版验收/}).click();
+const prose=f.locator('.requirement-prose');
+await prose.getByRole('heading',{name:'开发范围',exact:true}).waitFor();
+assert.equal(await prose.locator('strong').textContent(),'检查清单');
+assert.equal(await prose.locator('table th').count(),2);
+assert.equal(await prose.locator('li[data-type="taskItem"][data-checked="true"]').count(),1);
+await page.screenshot({path:resolve(screens,'requirements-agent-markdown.png')});
+await f.getByRole('button',{name:'返回需求列表'}).click();
+pass('Agent 工具按富文本渲染 Markdown 标题、加粗、任务列表及表格');
 }

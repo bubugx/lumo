@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 #[path = "requirements_groups.rs"]
 mod groups;
+#[path = "requirements_markdown.rs"]
+mod markdown;
 
 pub const READ_ACTIONS: &[&str] = &["list", "get", "bound", "targets", "groups"];
 pub fn permission(action: &str) -> &'static str {
@@ -34,6 +36,18 @@ pub(crate) fn database(root:&Path,plugin:&str)->Result<Connection,String>{
 fn load(db:&Connection,plugin:&str,id:&str)->Result<Value,String>{
     let s:Option<String>=db.query_row("SELECT doc FROM requirement_documents WHERE plugin=?1 AND id=?2",params![plugin,id],|r|r.get(0)).optional().map_err(err)?;
     let mut doc:Value=serde_json::from_str(&s.ok_or("需求不存在或已被移除")?).map_err(err)?;
+    if doc.get("documentFormat").is_none() {
+        if let Some(source) = markdown::legacy_source(&doc["document"]) {
+            if let Ok(document) = markdown::document(&source) {
+                if let Ok(plain_text) = document_text(&document) {
+                    doc["document"] = document;
+                    doc["plainText"] = json!(plain_text);
+                    doc["documentFormat"] = json!("tiptap");
+                    reanchor(&mut doc);
+                }
+            }
+        }
+    }
     doc["associations"]=associations(db,plugin,id)?;
     doc["workflow"]=crate::requirements_workflow::workflow(&doc);
     doc["mentions"]=mentions(&doc);
@@ -106,7 +120,20 @@ pub fn document_text(doc:&Value)->Result<String,String>{
 }
 fn plain_document(s:&str)->Value { json!({"type":"doc","content":s.split('\n').map(|line|if line.is_empty(){json!({"type":"paragraph"})}else{json!({"type":"paragraph","content":[{"type":"text","text":line}]})}).collect::<Vec<_>>()}) }
 fn content(args:&Value)->Result<Value,String>{
-    let doc=if args["document"].is_object(){args["document"].clone()}else{plain_document(args["text"].as_str().unwrap_or(""))};document_text(&doc)?;Ok(doc)
+    let document = if args["document"].is_object() {
+        args["document"].clone()
+    } else if let Some(source) = args["markdown"].as_str() {
+        markdown::document(source)?
+    } else {
+        let source = args["text"].as_str().unwrap_or("");
+        if markdown::looks_like_markdown(source) {
+            markdown::document(source)?
+        } else {
+            plain_document(source)
+        }
+    };
+    document_text(&document)?;
+    Ok(document)
 }
 fn utf16_slice(s:&str,from:usize,to:usize)->Result<String,String>{let u=s.encode_utf16().collect::<Vec<_>>();if from>to||to>u.len(){return Err("评论选区已过期，请重新选择文字".into());}String::from_utf16(&u[from..to]).map_err(|_|"选区不能截断字符".into())}
 fn anchor(doc:&Value,a:&Value)->Result<Value,String>{
@@ -170,7 +197,7 @@ pub fn execute(root:&Path,plugin:&str,action:&str,args:&Value,session:&str,actor
     }
     let mut doc=if action=="create"{
         let title=text(args,"title",160)?.trim();let document=content(args)?;let plaintext=document_text(&document)?;let number:i64=tx.query_row("SELECT COUNT(*)+1 FROM requirement_documents WHERE plugin=?1",[plugin],|r|r.get(0)).map_err(err)?;
-        json!({"id":uuid::Uuid::new_v4().to_string(),"number":format!("REQ-{number:04}"),"title":title,"document":document,"plainText":plaintext,"status":"draft","priority":args["priority"].as_str().unwrap_or("normal"),"revision":1,"documentRevision":1,"createdAt":now(),"updatedAt":now(),"archived":false,"comments":[],"activity":[]})
+        json!({"id":uuid::Uuid::new_v4().to_string(),"number":format!("REQ-{number:04}"),"title":title,"document":document,"documentFormat":"tiptap","plainText":plaintext,"status":"draft","priority":args["priority"].as_str().unwrap_or("normal"),"revision":1,"documentRevision":1,"createdAt":now(),"updatedAt":now(),"archived":false,"comments":[],"activity":[]})
     }else{load(&tx,plugin,text(args,"id",100)?)?};
     if action!="create"{
         let expected=args["expectedRevision"].as_i64().ok_or("请先读取需求，再传 expectedRevision 防止覆盖他人修改")?;
@@ -182,7 +209,14 @@ pub fn execute(root:&Path,plugin:&str,action:&str,args:&Value,session:&str,actor
         "edit"=>{
             crate::requirements_workflow::edit(&mut doc,args)?;
             if args["title"].is_string(){doc["title"]=json!(text(args,"title",160)?.trim());}
-            if args["document"].is_object()||args["text"].is_string(){let d=content(args)?;doc["plainText"]=json!(document_text(&d)?);doc["document"]=d;doc["documentRevision"]=json!(doc["documentRevision"].as_i64().unwrap_or(1)+1);reanchor(&mut doc);}
+            if args["document"].is_object() || args["markdown"].is_string() || args["text"].is_string() {
+                let document = content(args)?;
+                doc["plainText"] = json!(document_text(&document)?);
+                doc["document"] = document;
+                doc["documentFormat"] = json!("tiptap");
+                doc["documentRevision"] = json!(doc["documentRevision"].as_i64().unwrap_or(1) + 1);
+                reanchor(&mut doc);
+            }
             if let Some(p)=args["priority"].as_str(){if !["low","normal","high","urgent"].contains(&p){return Err("优先级无效".into());}doc["priority"]=json!(p);}
             event(&mut doc,"edited","更新需求文档",&actor,session,Value::Null);
         }
@@ -254,6 +288,44 @@ mod tests{
  use super::*;
  fn setup()->std::path::PathBuf{let p=std::env::temp_dir().join(format!("lumo-requirements-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&p).unwrap();p}
  fn run(p:&Path,a:&str,args:Value)->Result<Value,String>{execute(p,"lumo.requirements",a,&args,"session-a",json!({"name":"产品经理","source":"agent"}))}
+ #[test]
+ fn agent_markdown_write_and_legacy_read_use_rich_document_nodes() {
+   let root = setup();
+   let source = "# 需求基线\n\n正文 **关键内容**。\n\n## 范围\n\n- [x] 完成第一项\n- [ ] 检查第二项\n\n| 项目 | 结果 |\n| --- | --- |\n| 验收 | 通过 |\n\n```js\nconst value = 42;\n```";
+   let create = json!({"title":"需求基线","text":source,"commandId":"create"});
+   let doc = run(&root, "create", create.clone()).unwrap();
+   let nodes = doc["document"]["content"].as_array().unwrap();
+   assert_eq!(nodes.iter().map(|node| node["type"].as_str().unwrap()).collect::<Vec<_>>(),
+       ["heading", "paragraph", "heading", "taskList", "table", "codeBlock"]);
+   assert_eq!(nodes[1]["content"][1]["marks"][0]["type"], "bold");
+   assert_eq!(nodes[3]["content"][0]["attrs"]["checked"], true);
+   assert_eq!(nodes[4]["content"][0]["content"][0]["type"], "tableHeader");
+   assert_eq!(nodes[5]["attrs"]["language"], "js");
+   assert_eq!(run(&root, "create", create).unwrap(), doc);
+   let id = &doc["id"];
+   let mut legacy = doc.clone();
+   legacy.as_object_mut().unwrap().remove("documentFormat");
+   legacy["document"] = plain_document(source);
+   legacy["plainText"] = json!(document_text(&legacy["document"]).unwrap());
+   let at = source.find("检查第二项").unwrap();
+   let from = source[..at].encode_utf16().count();
+   let quote = json!({"from":from,"to":from+5,"quote":"检查第二项","documentRevision":1});
+   legacy["comments"] = json!([{"id":"legacy-comment","anchor":quote}]);
+   let db = database(&root, "lumo.requirements").unwrap();
+   db.execute("UPDATE requirement_documents SET doc=? WHERE id=?", params![legacy.to_string(), id.as_str()]).unwrap();
+   let restored = run(&root, "get", json!({"id":id})).unwrap();
+   assert_eq!(restored["document"], doc["document"]);
+   assert_eq!(restored["revision"], 1);
+   let anchor = &restored["comments"][0]["anchor"];
+   assert_eq!(anchor["detached"], false);
+   let plain = restored["plainText"].as_str().unwrap();
+   assert_eq!(utf16_slice(plain, anchor["from"].as_u64().unwrap() as usize, anchor["to"].as_u64().unwrap() as usize).unwrap(), "检查第二项");
+   let edited = run(&root, "edit", json!({"id":id,"expectedRevision":1,"commandId":"edit","markdown":"**修订** [参考](https://example.test)"})).unwrap();
+   assert_eq!(edited["documentRevision"], 2);
+   assert_eq!(edited["document"]["content"][0]["content"][0]["marks"][0]["type"], "bold");
+   drop(db);
+   std::fs::remove_dir_all(root).unwrap();
+ }
  #[test]fn custom_workflow_roles_schedule_and_invalid_edit_rollback(){let p=setup();let mut flow=crate::requirements_workflow::default_workflow();flow["states"].as_array_mut().unwrap().push(json!({"id":"review","label":"需求评审"}));flow["transitions"].as_array_mut().unwrap().extend([json!({"from":"draft","to":"review"}),json!({"from":"review","to":"draft"})]);let d=run(&p,"create",json!({"title":"丰富文档","commandId":"create","document":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"请"},{"type":"roleMention","attrs":{"id":"product","label":"产品经理"}}]},{"type":"columns","content":[{"type":"column","content":[{"type":"paragraph","content":[{"type":"text","text":"左栏"}]}]},{"type":"column","content":[{"type":"paragraph"}]}]}]},"tags":["看板","看板"],"assigneeIds":["product"],"plannedStart":100,"plannedEnd":200,"workflow":flow})).unwrap();assert_eq!(d["tags"],json!(["看板"]));assert_eq!(d["mentions"][0]["roleId"],"product");let id=&d["id"];assert!(run(&p,"edit",json!({"id":id,"commandId":"bad","expectedRevision":1,"plannedEnd":50})).is_err());assert_eq!(run(&p,"get",json!({"id":id})).unwrap()["revision"],1);let c=run(&p,"comment",json!({"id":id,"commandId":"comment","expectedRevision":1,"body":"请 @[测试工程师](role:qa) 复核","kind":"review"})).unwrap();assert_eq!(c["mentions"][1]["roleId"],"qa");let r=run(&p,"status",json!({"id":id,"commandId":"review","expectedRevision":2,"status":"review","note":"资料齐全"})).unwrap();assert_eq!(r["status"],"review");assert!(run(&p,"status",json!({"id":id,"commandId":"skip","expectedRevision":3,"status":"done","note":"跳过"})).is_err());assert_eq!(run(&p,"status",json!({"id":id,"commandId":"back","expectedRevision":3,"status":"draft","note":"补充场景"})).unwrap()["status"],"draft");std::fs::remove_dir_all(p).unwrap();}
  #[test]fn lifecycle_comments_binding_and_durable_idempotency(){let p=setup();let d=run(&p,"create",json!({"title":"测试需求","text":"第一段\n😀必须支持登录","commandId":"create"})).unwrap();assert_eq!(d,run(&p,"create",json!({"title":"测试需求","text":"第一段\n😀必须支持登录","commandId":"create"})).unwrap());assert!(run(&p,"create",json!({"title":"不同","commandId":"create"})).is_err());let id=&d["id"];assert_eq!(run(&p,"bound",json!({})).unwrap()["requirement"]["id"],*id);let c=run(&p,"comment",json!({"id":id,"commandId":"comment","expectedRevision":1,"documentRevision":1,"body":"增加验收条件","anchor":{"from":6,"to":12,"quote":"必须支持登录"},"kind":"review"})).unwrap();assert_eq!(c["comments"][0]["anchor"]["quote"],"必须支持登录");assert!(run(&p,"edit",json!({"id":id,"commandId":"stale","expectedRevision":1,"text":"覆盖"})).is_err());let e=run(&p,"edit",json!({"id":id,"commandId":"edit","expectedRevision":2,"text":"新增\n第一段\n😀必须支持登录"})).unwrap();assert_eq!(e["comments"][0]["anchor"]["from"],9);let mut rev=3;for (i,status) in ["ready","developing","testing","done"].iter().enumerate(){let s=run(&p,"status",json!({"id":id,"commandId":format!("status-{i}"),"expectedRevision":rev,"status":status,"note":"实际验证通过"})).unwrap();rev+=1;assert_eq!(s["status"],*status);}assert_eq!(run(&p,"list",json!({"query":"登录"})).unwrap()["total"],1);assert!(run(&p,"status",json!({"id":id,"expectedRevision":rev,"commandId":"skip","status":"draft","note":"跳跃"})).is_err());std::fs::remove_dir_all(p).unwrap();}
  #[test]fn missing_or_ambiguous_quotes_detach_without_wrong_anchor(){let p=setup();let d=run(&p,"create",json!({"title":"评论测试","text":"一句话","commandId":"c"})).unwrap();let c=run(&p,"comment",json!({"id":d["id"],"commandId":"a","expectedRevision":1,"documentRevision":1,"body":"讨论","anchor":{"from":0,"to":3,"quote":"一句话"}})).unwrap();let e=run(&p,"edit",json!({"id":d["id"],"commandId":"e","expectedRevision":2,"text":"完全不同"})).unwrap();assert_eq!(e["comments"][0]["anchor"]["detached"],true);assert_eq!(e["comments"][0]["anchor"]["quote"],c["comments"][0]["anchor"]["quote"]);std::fs::remove_dir_all(p).unwrap();}

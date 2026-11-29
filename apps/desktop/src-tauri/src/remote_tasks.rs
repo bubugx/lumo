@@ -125,6 +125,7 @@ pub(crate) fn submit(
         context_runs: plan.context_runs,
         predecessor: None,
         allow_failure: false,
+        immediate: false,
         require_confirmation: false,
         replay: false,
     };
@@ -330,6 +331,7 @@ pub async fn dispatch(
                     str_arg(&args, "approvalId")?.into(),
                     args["allow"].as_bool().ok_or("审批结果无效")?,
                     args["answer"].as_str().map(str::to_owned),
+                    None,
                 )
                 .await?;
             }
