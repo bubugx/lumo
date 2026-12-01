@@ -50,9 +50,16 @@ it('passes the role native model and effort to actual prepared member requests a
  const task={id:'t',title:'设计',instruction:'在画布设计',roleId:'lead',phase:'work',access:'write',paths:[],dependsOn:[],status:'pending'} as TeamTask;
  const prepare=()=>runtime.prepareMember('s','cursor','',hub.roles[0] as Role,{generation:'g',task,instructions:''},true);
  const first=await prepare();expect(first.request.nativeModel).toBe('native-design');expect(first.request.reasoningEffort).toBe('high');
+ expect(first.request.instructions).toContain('你的身份：设计师\n设计与预览复核');
+ expect(first.request.instructions).toContain('先打磨一个真实核心画面');
  expect(first.message.nativeKey).toContain('/model:native-design');
  hub.roles[0].nativeModel='native-review';
  const second=await prepare();expect(second.request.nativeModel).toBe('native-review');expect(second.message.nativeKey).not.toBe(first.message.nativeKey);
+ hub.sessions[0].mode='single';
+ hub.sessions[0].messages[0].mentionIds=['lead'];
+ const direct=await runtime.prepareMember('s','cursor','',hub.roles[0] as Role);
+ expect(direct.request.instructions).toContain('用户本条消息通过 @ 指派给：设计师');
+ expect(direct.request.instructions).toContain('先打磨一个真实核心画面');
 });
 
 it('starts with an empty roster, admits available library roles and skips unrelated invalid configurations',async()=>{
@@ -67,6 +74,7 @@ it('starts with an empty roster, admits available library roles and skips unrela
  expect(spec.team.detail).toBeUndefined();
  expect(spec.sharedContext.objective).toBe('组织团队一起开发系统');
  expect(spec.members[0].request.prompt).toBe('');
+ expect(spec.members[0].request.instructions).toContain('以下指导适用于本轮涉及产品界面的工作');
  expect(spec.members[0].request.resumeId).toBe(null);
  expect(spec.governance.reviewerId).toBe('');
 });

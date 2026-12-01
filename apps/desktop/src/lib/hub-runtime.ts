@@ -782,6 +782,7 @@ export function createHubRuntime(get: () => Hub) {
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}`;
     const resumeId = retryId || team ? null : session.nativeIds[key] || null;
     const titlePolicy = sessionTitleInstructions(session, role?.id);
+    const designQuality = role ? designQualityInstructions(role, resources) : "";
     const instructions = [
       ...(titlePolicy ? [titlePolicy] : []),
       sharedResourcePolicy.trim(),
@@ -794,7 +795,7 @@ export function createHubRuntime(get: () => Hub) {
       role
         ? `你的身份：${role.name}\n${role.identity}`
         : "你是 Lumo 工作台中的编程助手。完成用户任务，说明实际改动和验证结果。",
-      ...(role && designQualityInstructions(role.id, resources) ? [designQualityInstructions(role.id, resources)] : []),
+      ...(designQuality ? [designQuality] : []),
       last.mentionIds?.filter((id) => id.startsWith("directory:")).length
         ? `用户引用的项目目录（按需读取）：${last.mentionIds
             .filter((id) => id.startsWith("directory:"))

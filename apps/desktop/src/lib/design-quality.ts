@@ -1,25 +1,93 @@
-const designers = new Set([
-  "design-partner",
-  "design-explorer",
-  "design-planner",
-  "design-engineer",
-  "visual-reviewer",
-  "ios-designer",
+import type { Role } from "./types";
+
+// Adapted for Lumo from Unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
+// https://github.com/heydamir/unslop/tree/620163eedb3529d9cd23a3994ed8d287d06f760d
+const interfaceQuality = [
+  "界面设计、实现与验收",
+  "以用户最新指示、参考图和现有产品规范为准。先读真实内容、组件、令牌和关键流程。有现成页面就打开实际界面，记录需要调整的区域、可见现象和影响。局部打磨沿用现有布局、品牌、密度和交互。比如只要求提亮外围灰色，就在原有中性色阶内调整，保留外围、侧栏、内容区的底色层次和原有圆角，沿用原来的面板衔接方式。",
+  "新页面从用户要完成的任务、最重要的内容和产品特有的细节确定方向。用真实内容或明确标注的代表性样例排版。工作台把颜色留给主操作、选中、焦点和有含义的状态，让文件差异、结果或数据本身成为视觉重点。营销页需要视觉时，优先展示真实产品界面、产物或与产品直接相关的素材。品牌和既定设计可以使用有明确用途的视觉效果。",
+  "按需逐项检查间距与对齐、色彩层次、图标、文案、排版、布局、组件细节、素材和动效。复用同类组件与语义令牌，用间距和底色组织内容，用产品术语命名操作并说明失败后的下一步。优先修复没有信息价值的装饰，例如紫蓝渐变、发光或模糊色团、装饰性徽章和编号、表情图标、等权卡片堆叠、空泛宣传语和无意义的循环动画。保留承载任务、品牌或状态含义的内容。",
+  "按分工查看修改后的真实页面或渲染稿。优先复查核心任务和相关的长短内容、窄屏、明暗主题及加载、空、错误、选中状态，验证键盘焦点、触控和必要的操作反馈。能修复就复查修复结果，评审给出页面或组件位置、复现状态、用户影响和具体修法。记录实际验证范围和缺失证据。",
+].join("\n");
+
+const focusByRole = new Map([
+  [
+    "visual-reviewer",
+    "先独立查看画面并实际操作，按影响排序记录有证据的问题。在授权范围内修复，并用同一窗口尺寸和状态对比前后截图，复测受影响的交互。",
+  ],
+  [
+    "design-planner",
+    "实现前用代表性画面核对主次操作、信息密度、关键状态和窄屏阅读顺序，将视觉偏差写成工程师能复验的验收条件。",
+  ],
+  [
+    "design-partner",
+    "先盘点现有组件与令牌。用语义明确的表面、文本、强调、选中和反馈令牌说明组件何时适用，用真实样例展示差异。",
+  ],
+  [
+    "design-explorer",
+    "用同一份内容和任务比较方向。让方案在信息结构、密度或关键操作上有实质差异，先验证一个核心画面，再扩展其余页面和状态。",
+  ],
+  [
+    "design-engineer",
+    "沿用确认的组件、字体、圆角和交互语义。按照真实数据复验长内容、换行、滚动、焦点和异步反馈，并说明与参考稿的可验证偏差。",
+  ],
+  [
+    "motion-designer",
+    "说明触发条件、反馈目标和结束状态。验证真实加载、选择或拖放流程、交互中断和减少动效设置，避免位置跳动和无意义的循环。",
+  ],
+  [
+    "ios-designer",
+    "核对平台导航、安全区域、动态字体、键盘遮挡和触控反馈。报告证据来自真机、模拟器还是设计稿。",
+  ],
+  [
+    "designer",
+    "依据受众、任务和现有产品语言决定阅读顺序、密度和主操作。先打磨一个真实核心画面及其关键状态，再扩展其余页面。",
+  ],
 ]);
 
-/** Runtime guidance reaches existing roles without replacing custom identities. */
+const roleAliases = new Map([
+  ["界面质量工程师", "visual-reviewer"],
+  ["界面实现工程师", "design-engineer"],
+  ["动效设计师", "motion-designer"],
+  ["设计师", "designer"],
+  ["视觉设计师", "designer"],
+  ["界面设计师", "designer"],
+  ["交互设计师", "designer"],
+  ["ui设计师", "designer"],
+  ["ux设计师", "designer"],
+  ["ui/ux设计师", "designer"],
+]);
+
+const designDelivery =
+  "任务要求制作或评审 Design 稿时，打开已授权的项目，加载设计模块并读取 design_guidance。使用 design_preview 查看实际渲染，制作时先打磨核心画面再扩展。工具缺失时使用手头可核验的设计规范并说明证据限制。设计稿附可编辑节点、令牌、版本和预览。界面代码任务按原分工交付实现和运行证据。";
+
+/** Append task-scoped guidance to the role's existing identity. */
 export function designQualityInstructions(
-  roleId: string,
+  role: Pick<Role, "id" | "name">,
   resources: { kind: string; name: string; path: string }[],
 ) {
-  if (!designers.has(roleId)) return "";
+  const name = role.name.toLowerCase().replace(/\s+/g, "");
+  const focus =
+    focusByRole.get(role.id) ?? focusByRole.get(roleAliases.get(name) ?? "");
+  if (!focus && role.id !== "builder" && role.id !== "reviewer") return "";
+
   const skills = resources.filter(
-    (r) =>
-      r.kind === "skill" &&
-      /web-design-engineer|ui-ux-pro-max|design-system/.test(
-        r.name + " " + r.path,
+    (resource) =>
+      resource.kind === "skill" &&
+      /(?:^|[\s/])(?:unslop|web-design-engineer|ui-ux-pro-max|design-system)(?:$|[\s/])/i.test(
+        resource.name + " " + resource.path,
       ),
   );
-  return `以下设计稿流程仅适用于本轮明确要求的设计稿制作或视觉评审。若任务是界面代码实现，采用相关视觉标准并验证真实页面，按原任务交付代码和运行证据，不改交设计稿。
-设计质量流程：先读取真实需求、用户参考和已有设计令牌，用简短 Design Read 说明受众、视觉方向、信息密度及品牌约束。创建或选定 Design 项目后重新加载设计模块，读取 design_guidance 提供的 lumo-design-delivery Skill；如果工具不可用则明确说明并继续使用可用设计规范，不虚构已加载。先精修一个核心页面并查看真实 design_preview，再扩展页面与状态，不能用画框数量或无溢出诊断替代审美验收。按方向一致性、视觉层级、细节工艺、功能与跨页一致性记录具体问题及修正；独立视觉评审必须看图，不只相信设计师自评。不默认套粗重侧栏、等权卡片和大留白。交付可编辑节点、令牌、预览、版本及改进记录，尊重用户既有风格与任务范围。${skills.length ? `\n本次已启用且可读取的设计 Skills（先按需读取 SKILL.md，使用相关方法）：\n${skills.map((s) => s.name + ": " + s.path).join("\n")}` : "\n未发现已启用的外部设计 Skill；使用 Design 内置交付 Skill，不宣称已安装 web-design-engineer 或 ui-ux-pro-max。"}`;
+  return [
+    "以下指导适用于本轮涉及产品界面的工作。按用户最新要求、角色自定义职责和本次分工执行。",
+    interfaceQuality,
+    focus,
+    focus ? designDelivery : "",
+    skills.length
+      ? "有相应设计 Skill 时按需读取相关方法，以下是本轮可用路径：\n" +
+        skills.map(({ name, path }) => name + ": " + path).join("\n")
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

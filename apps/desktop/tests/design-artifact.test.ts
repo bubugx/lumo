@@ -66,16 +66,21 @@ test("ordinary documents and explicit diffs retain file viewer behavior", () => 
   });
   expect(usePluginArtifact.getState().revision).toBe(0);
 });
-test("designer guidance uses actual available skill paths and leaves other identities unchanged", () => {
-  expect(designQualityInstructions("engineer", [])).toBe("");
-  expect(designQualityInstructions("design-engineer", [])).toContain(
-    "未发现已启用的外部",
+test("design guidance uses scoped role instructions and lists only available design skills", () => {
+  expect(designQualityInstructions({ id: "qa-lead", name: "质量负责人" }, [])).toBe("");
+  expect(designQualityInstructions({ id: "design-engineer", name: "界面实现工程师" }, [])).toContain(
+    "交付实现和运行证据",
   );
-  const prompt = designQualityInstructions("visual-reviewer", [
+  const prompt = designQualityInstructions({ id: "visual-reviewer", name: "界面质量工程师" }, [
     { kind: "skill", name: "web-design-engineer", path: "/enabled/SKILL.md" },
+    { kind: "skill", name: "Unslop", path: "/enabled/unslop/SKILL.md" },
+    { kind: "skill", name: "unslop-experiment", path: "/enabled/unslop-experiment/SKILL.md" },
     { kind: "rule", name: "design-system", path: "/rule.md" },
   ]);
   expect(prompt).toContain("/enabled/SKILL.md");
+  expect(prompt).toContain("/enabled/unslop/SKILL.md");
+  expect(prompt).not.toContain("/enabled/unslop-experiment/SKILL.md");
   expect(prompt).not.toContain("/rule.md");
   expect(prompt).toContain("design_preview");
+  expect(prompt).toContain("对比前后截图");
 });
