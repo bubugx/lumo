@@ -88,6 +88,43 @@ impl Previews {
         entries.insert(token.clone(), task);
         Ok(json!({"id":token,"url":url.as_str()}))
     }
+    pub async fn open_media(&self, cwd: &str, path: &str) -> Result<Value, String> {
+        let file = crate::file_access::preview_path(cwd, path)?;
+        let mime = match file.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+            "pdf" => "application/pdf",
+            "jpg" | "jpeg" => "image/jpeg",
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "avif" => "image/avif",
+            "bmp" => "image/bmp",
+            "mp4" => "video/mp4",
+            "mov" => "video/quicktime",
+            "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "ogg" => "audio/ogg",
+            "wav" => "audio/wav",
+            _ => return Err("此格式不支持流式预览".into()),
+        };
+        if !tokio::fs::metadata(&file).await.map_err(|e| e.to_string())?.is_file() {
+            return Err("请选择文件".into());
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+        let origin = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let route = format!("/{id}");
+        let router = Router::new().route(&route, get(media_response)).with_state((file, mime));
+        let task = tokio::spawn(async move { let _ = axum::serve(listener, router).await; });
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() >= 16 {
+            if let Some(key) = entries.keys().next().cloned() {
+                if let Some(old) = entries.remove(&key) { old.abort(); }
+            }
+        }
+        entries.insert(id.clone(), task);
+        Ok(json!({"id":id,"url":format!("{origin}{route}")}))
+    }
     async fn open_vite(&self, project: PathBuf, file: &std::path::Path) -> Result<Value, String> {
         // Run the installed Vite CLI directly: no shell, package scripts, install,
         // or project mutation. The child belongs to this preview lease.
@@ -134,6 +171,62 @@ impl Previews {
         }
     }
 }
+fn media_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    if size == 0 { return None; }
+    let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
+    if start.is_empty() {
+        let length = end.parse::<u64>().ok()?.min(size);
+        return (length > 0).then_some((size - length, size - 1));
+    }
+    let start = start.parse::<u64>().ok()?;
+    let end = if end.is_empty() { size - 1 } else { end.parse::<u64>().ok()?.min(size - 1) };
+    (start <= end).then_some((start, end))
+}
+
+async fn media_response(State((path, mime)): State<(PathBuf, &'static str)>, headers: HeaderMap) -> Response {
+    use axum::{body::{Body, Bytes}, http::header};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+    if tokio::fs::canonicalize(&path).await.ok().as_ref() != Some(&path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(metadata) = file.metadata().await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let size = metadata.len();
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Accept-Ranges, Content-Length, Content-Range");
+    let (start, count) = if let Some(range) = headers.get(header::RANGE) {
+        let Some((start, end)) = range.to_str().ok().and_then(|value| media_range(value, size)) else {
+            return response.status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Body::empty()).unwrap();
+        };
+        response = response.status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        (start, end - start + 1)
+    } else { (0, size) };
+    if file.seek(SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let stream = futures_util::stream::try_unfold(file.take(count), |mut file| async {
+        let mut buffer = vec![0; 64 * 1024];
+        let read = file.read(&mut buffer).await?;
+        buffer.truncate(read);
+        Ok::<_, std::io::Error>((read > 0).then_some((Bytes::from(buffer), file)))
+    });
+    response.header(header::CONTENT_LENGTH, count)
+        .body(Body::from_stream(stream)).unwrap()
+}
+
 // Source HTML is a program entry, not a compiled static site. Keep arbitrary
 // standalone HTML on the isolated read-only server, even inside a repository.
 fn vite_project(file: &std::path::Path, content: &str) -> Option<PathBuf> {
@@ -297,6 +390,27 @@ mod tests {
             ),
             "const separator='/'; parts.join('/'); const route='/home';"
         );
+    }
+    #[tokio::test]
+    async fn large_media_is_served_in_ranges_with_a_single_file_lease() {
+        use std::io::{Seek, SeekFrom, Write};
+        let root = std::env::temp_dir().join(format!("lumo-range-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut file = std::fs::File::create(root.join("large.pdf")).unwrap();
+        file.seek(SeekFrom::Start(56 * 1024 * 1024)).unwrap();
+        file.write_all(b"tail").unwrap();
+        let previews = Previews::default();
+        let lease = previews.open_media(root.to_str().unwrap(), "large.pdf").await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = lease["url"].as_str().unwrap();
+        let response = client.get(url).header("Range", "bytes=-4").send().await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-type"], "application/pdf");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"tail");
+        assert_eq!(client.get(format!("{url}/other")).send().await.unwrap().status(), 404);
+        assert_eq!(client.get(url).header("Range", "bytes=9999999999-").send().await.unwrap().status(), 416);
+        previews.close(lease["id"].as_str().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn session_artifacts_in_hidden_lumo_directory_are_previewable() {

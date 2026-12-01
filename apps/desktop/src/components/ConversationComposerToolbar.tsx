@@ -39,7 +39,7 @@ export function ConversationComposerToolbar({
   children: ReactNode;
 }) {
   return (
-    <div className="composer-bottom">
+    <div className="composer-bottom conversation-toolbar">
       <div className="composer-add">
         <Menu
           label="添加内容"
@@ -62,37 +62,39 @@ export function ConversationComposerToolbar({
         )}
       </div>
       <PermissionPicker value={permission} onChange={onPermissionChange} disabled={disabled} />
-      {device}
-      <span className="composer-spacer" />
-      {team ?? (
-        <>
-          <Select
-            label="选择 Agent"
-            value={agent?.id || ""}
-            disabled={disabled}
-            options={installed.map(({ id, name }) => ({ value: id, label: name }))}
-            placeholder="无可用 Agent"
-            onValueChange={(agentId) => {
-              onLeaveAgent?.();
-              patch({ agentId, ...agentSelection(agentId), nativeIds: {} });
-            }}
-          />
-          <ProviderInstancePicker
-            agent={agent}
-            value={session?.providerInstanceId}
-            disabled={disabled}
-            onChange={(providerInstanceId) =>
-              patch({ providerInstanceId, nativeModel: undefined, reasoningEffort: undefined })
-            }
-          />
-          <ModelPicker
-            agent={agent ? { ...agent, instanceId: session?.providerInstanceId } : undefined}
-            session={session}
-            disabled={disabled}
-            patch={patch}
-          />
-        </>
-      )}
+      <div className="conversation-toolbar-settings">
+        {device}
+        <span className="composer-spacer" />
+        {team ?? (
+          <>
+            <Select
+              label="选择 Agent"
+              value={agent?.id || ""}
+              disabled={disabled}
+              options={installed.map(({ id, name }) => ({ value: id, label: name }))}
+              placeholder="无可用 Agent"
+              onValueChange={(agentId) => {
+                onLeaveAgent?.();
+                patch({ agentId, ...agentSelection(agentId), nativeIds: {} });
+              }}
+            />
+            <ProviderInstancePicker
+              agent={agent}
+              value={session?.providerInstanceId}
+              disabled={disabled}
+              onChange={(providerInstanceId) =>
+                patch({ providerInstanceId, nativeModel: undefined, reasoningEffort: undefined })
+              }
+            />
+            <ModelPicker
+              agent={agent ? { ...agent, instanceId: session?.providerInstanceId } : undefined}
+              session={session}
+              disabled={disabled}
+              patch={patch}
+            />
+          </>
+        )}
+      </div>
       {children}
     </div>
   );

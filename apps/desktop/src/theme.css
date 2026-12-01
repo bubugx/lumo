@@ -2,42 +2,55 @@
 
 :root {
   --surface: var(--lumo-surface);
-  --soft: var(--lumo-canvas);
-  --rail: var(--lumo-rail);
-  --hover: var(--lumo-hover);
-  --border: var(--lumo-border);
-  --input-border: #d5d5d5;
-  --subtle: #999999;
-  --muted: #808080;
-  --text-secondary: var(--lumo-secondary);
-  --text: var(--lumo-text);
-  --strong: var(--lumo-strong);
+  --soft: #fafafa;
+  --rail: #f2f2f2;
+  --hover: #f3f3f3;
+  --border: #e8e8e8;
+  --input-border: #d6d6d6;
+  --subtle: #737373;
+  --muted: #666666;
+  --text-secondary: #565656;
+  --text: #272727;
+  --strong: #292929;
   --on-strong: #ffffff;
-  --selection: #dddddd;
-  --accent: #606060;
-  --accent-soft: #ececec;
+  --selection: #e5e5e5;
+  --selection-text: #242424;
+  --accent: #555555;
+  --accent-soft: #ededed;
   --on-accent: #ffffff;
   --custom-accent: #7769b2;
   --custom-on-accent: #ffffff;
   --link: #3f6484;
+  --workbench-light-chrome: #f5f5f5;
+  --workbench-chrome: var(--rail);
+  --workbench-toolbar: var(--soft);
+  --workbench-selection: var(--accent-soft);
 }
+
+:root:not([data-theme="dark"]):not([data-custom-theme="true"]) {
+  --workbench-chrome: var(--workbench-light-chrome);
+  --workbench-toolbar: #f8f8f8;
+  --workbench-selection: #f0f0f0;
+}
+
 :root[data-theme="dark"] {
-  --surface: #202124;
-  --soft: #191a1d;
-  --rail: #111216;
-  --hover: #2c2d31;
-  --border: #36373c;
-  --input-border: #4a4b52;
-  --subtle: #92949d;
-  --muted: #a2a4ad;
-  --text-secondary: #c2c4cc;
-  --text: #ececf0;
-  --strong: #e4e4eb;
-  --on-strong: #1e1f23;
-  --selection: #484b57;
-  --accent: #c4c6d0;
-  --accent-soft: #35363d;
-  --on-accent: #1c1d21;
+  --surface: #242424;
+  --soft: #202020;
+  --rail: #1c1c1c;
+  --hover: #303030;
+  --border: #3c3c3c;
+  --input-border: #555555;
+  --subtle: #a5a5a5;
+  --muted: #b3b3b3;
+  --text-secondary: #c8c8c8;
+  --text: #eeeeee;
+  --strong: #e9e9e9;
+  --on-strong: #202020;
+  --selection: #515151;
+  --selection-text: #ffffff;
+  --accent: #e1e1e1;
+  --accent-soft: #383838;
+  --on-accent: #202020;
   --link: #9cbde2;
 }
 :root[data-custom-theme="true"] {
@@ -47,6 +60,7 @@
   --soft: color-mix(in srgb, var(--custom-accent) 4%, var(--surface));
   --rail: color-mix(in srgb, var(--custom-accent) 11%, var(--surface));
   --selection: color-mix(in srgb, var(--custom-accent) 24%, var(--surface));
+  --selection-text: var(--text);
   --link: color-mix(in srgb, var(--custom-accent) 80%, var(--text));
 }
 :root {
@@ -56,6 +70,14 @@
 }
 ::selection {
   background: var(--selection);
+  color: var(--selection-text);
+}
+::highlight(lumo-file-reference) {
+  background: var(--selection);
+  color: var(--selection-text);
+}
+.pdf-text-layer ::highlight(lumo-file-reference) {
+  color: transparent;
 }
 a {
   color: var(--link);
@@ -231,11 +253,11 @@ a {
   overflow: hidden;
   border-radius: 7px;
   background: #fff;
-  border: 1px solid #ddd;
+  border: 1px solid #e8e8e8;
 }
 .theme-preview > i {
   width: 26%;
-  background: #ededed;
+  background: var(--workbench-light-chrome);
 }
 .theme-preview > span {
   display: flex;
@@ -248,7 +270,7 @@ a {
   display: block;
   height: 5px;
   width: 75%;
-  background: #dadada;
+  background: #e5e5e5;
   border-radius: 3px;
 }
 .theme-preview b:nth-child(2) {
@@ -258,33 +280,30 @@ a {
   margin-top: auto;
   width: 100%;
   height: 16px;
-  border: 1px solid #e5e5e5;
+  border: 1px solid #d6d6d6;
   background: transparent;
 }
 .preview-dark {
-  background: #242529;
-  border-color: #393a40;
+  background: #242424;
+  border-color: #3c3c3c;
 }
 .preview-dark > i {
-  background: #16171a;
+  background: #1c1c1c;
 }
 .preview-dark b {
-  background: #55565f;
+  background: #515151;
 }
 .preview-dark b:last-child {
-  border-color: #45464e;
+  border-color: #555555;
 }
 .preview-system {
-  background: linear-gradient(90deg, #fff 50%, #242529 50%);
-}
-.preview-system > i {
-  background: #eaeaea;
+  background: linear-gradient(90deg, #fff 50%, #242424 50%);
 }
 .preview-system b {
-  background: #a4a4ae;
+  background: #a5a5a5;
 }
 .preview-system b:last-child {
-  border-color: #a4a4ae;
+  border-color: #a5a5a5;
 }
 .preview-custom {
   background: var(--surface);

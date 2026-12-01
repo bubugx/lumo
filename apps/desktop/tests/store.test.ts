@@ -1358,21 +1358,26 @@ describe('@team and prompt queue acknowledgement', () => {
     expect(useHub.getState().sessions[0].mode).toBe('team');
     expect(useHub.getState().sessions[0].queuedMessages).toHaveLength(0);
   });
-  it('shows a submitted message immediately while native preparation is delayed', async () => {
+  it('acknowledges the durable queue before native preparation finishes', async () => {
     vi.stubGlobal('window',{__TAURI_INTERNALS__:{}});
     const running={id:'active',role:'assistant' as const,name:'Agent',runId:'active-run',time:1,status:'thinking' as const,blocks:[]};
     useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'u',role:'user',name:'你',time:0,blocks:[{id:'t',type:'text',text:'原任务'}]},running]}]});
     let release!: (value:unknown)=>void;
     mock.call.mockImplementation(async(command,args)=>{
       if(command==='host_prepare_single')return new Promise(resolve=>{release=resolve;});
-      if(command==='host_queue_schedule')return {messageId:args!.message.id,sessionId:'task',revision:0,ordinal:1,status:'queued',message:args!.message,createdAt:1,updatedAt:1};
+      if(command==='host_queue_enqueue'||command==='host_queue_schedule') {
+        const preparing=command==='host_queue_enqueue';
+        return {messageId:args!.message.id,sessionId:'task',revision:preparing?0:1,ordinal:1,status:'queued',message:args!.message,createdAt:1,updatedAt:1,preparing};
+      }
     });
     const job=useHub.getState().send('执行时的补充');
     expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({queuePending:true});
-    await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
-    release({request:{},assistant:{},resumePrompt:'补充',contextRuns:[]});await job;
-    expect(useHub.getState().sessions[0].queuedMessages?.[0]?.hostQueued).toBe(true);
+    await job;
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({hostQueued:true,queuePreparing:true});
     expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePending).toBeUndefined();
+    await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
+    release({request:{},assistant:{},resumePrompt:'补充',contextRuns:[]});
+    await vi.waitFor(()=>expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePreparing).toBe(false));
     vi.unstubAllGlobals();
   });
 });

@@ -1,6 +1,6 @@
 import { call } from "./bridge";
 import { portableHTML } from "./portable-html";
-import { messageArtifacts } from "./message-artifacts";
+import { messageArtifacts, runMessageArtifacts } from "./message-artifacts";
 import type { Session } from "./types";
 
 // Read only explicitly delivered/changed files from this message, never a phone-supplied workspace path.
@@ -18,6 +18,7 @@ export class RemoteArtifacts {
     messageId: string,
     path: string,
     offset: number,
+    format?: unknown,
   ) {
     const message = session.messages.find((m) => m.id === messageId);
     if (
@@ -25,6 +26,7 @@ export class RemoteArtifacts {
       message.role !== "assistant" ||
       !(
         messageArtifacts(message).some((file) => file.path === path) ||
+        runMessageArtifacts(message, session, cwd)?.some((file) => file.path === path) ||
         message.fileChanges?.some(
           (file) =>
             file.path === path &&
@@ -35,10 +37,15 @@ export class RemoteArtifacts {
       throw Error("此文件不属于当前消息产物");
     if (
       !Number.isSafeInteger(offset) ||
-      offset < 0 ||
-      offset > 72 * 1024 * 1024
+      offset < 0
     )
       throw Error("产物范围无效");
+    if (format === "text" || format === "binary" || format === "metadata") {
+      const page = await call<{ data: string; bytes: number; revision?: string; nextOffset: number | null }>(
+        "read_preview_page", { cwd, path, offset, workspaceOnly: true, text: format === "text" },
+      );
+      return format === "metadata" ? { bytes: page.bytes } : page;
+    }
     const key = JSON.stringify([session.id, messageId, cwd, path]);
     for (const [key, file] of this.files)
       if (file.expires < Date.now()) this.files.delete(key);

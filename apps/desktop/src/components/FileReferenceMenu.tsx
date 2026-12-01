@@ -16,6 +16,8 @@ export type FileReferenceTarget = {
   readAsset?: () => Promise<{ data: string }>;
 };
 
+const selectionHighlight = "lumo-file-reference";
+
 async function addFileReference(target: FileReferenceTarget, selection = "") {
   const { sessionId, cwd, path, readAsset } = target;
   const currentSession = () => {
@@ -81,11 +83,33 @@ export function FileReferenceMenu({
 }) {
   const trigger = useRef<HTMLDivElement>(null);
   const frameSelection = useRef<string | undefined>(undefined);
-  const pointerSelection = useRef("");
+  const pointerSelection = useRef<{ text: string; range?: Range }>(undefined);
+  const highlight = useRef<Highlight | undefined>(undefined);
+  const fallbackFrame = useRef(0);
+  const highlightedFrame = useRef<{ element: HTMLIFrameElement; origin: string }>(undefined);
   const [open, setOpen] = useState(false);
-  useScopeDismiss(() => setOpen(false));
-  useEffect(() => setOpen(false), [target?.path]);
   const [selection, setSelection] = useState("");
+  const clearHighlight = () => {
+    cancelAnimationFrame(fallbackFrame.current);
+    if (highlight.current && CSS.highlights?.get(selectionHighlight) === highlight.current)
+      CSS.highlights.delete(selectionHighlight);
+    highlight.current = undefined;
+    const frame = highlightedFrame.current;
+    highlightedFrame.current = undefined;
+    frame?.element.contentWindow?.postMessage(
+      { type: "lumo:clear-html-preview-selection" },
+      frame.origin === "null" ? "*" : frame.origin,
+    );
+  };
+  const changeOpen = (next: boolean) => {
+    if (!next) clearHighlight();
+    setOpen(next);
+  };
+  useScopeDismiss(() => changeOpen(false));
+  useEffect(() => {
+    setOpen(false);
+    return clearHighlight;
+  }, [target?.sessionId, target?.path]);
   useEffect(() => {
     if (!target?.sessionId || !/\.html?$/i.test(target.path)) return;
     const receive = (event: MessageEvent) => {
@@ -99,6 +123,8 @@ export function FileReferenceMenu({
       const rect = frame.getBoundingClientRect();
       if (data.x < 0 || data.y < 0 || data.x > frame.clientWidth || data.y > frame.clientHeight) return;
       if (rect.width === 0 || rect.height === 0) return;
+      if (highlightedFrame.current?.element !== frame) clearHighlight();
+      highlightedFrame.current = { element: frame, origin };
       frameSelection.current = data.selection.slice(0, 50000).trim();
       surface.dispatchEvent(new MouseEvent("contextmenu", {
         bubbles: true,
@@ -112,14 +138,15 @@ export function FileReferenceMenu({
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [target?.sessionId, target?.path]);
-  const readSelection = () => {
-    if (frameSelection.current !== undefined) return frameSelection.current;
-    const range = window.getSelection();
-    if (range && trigger.current?.contains(range.anchorNode) && trigger.current?.contains(range.focusNode)) {
-      const text = range.toString().trim();
-      if (text) return text;
+  const readSelection = (): { text: string; range?: Range } => {
+    if (frameSelection.current !== undefined) return { text: frameSelection.current };
+    const selected = window.getSelection();
+    if (selected?.rangeCount && !selected.isCollapsed &&
+      trigger.current?.contains(selected.anchorNode) && trigger.current.contains(selected.focusNode)) {
+      const text = selected.toString().trim();
+      if (text) return { text, range: selected.getRangeAt(0).cloneRange() };
     }
-    return getSelection?.().trim() || "";
+    return { text: getSelection?.().trim() || "" };
   };
   const add = (text?: string) => {
     if (!target) return;
@@ -127,7 +154,7 @@ export function FileReferenceMenu({
     void addFileReference(target, text).catch(error => useHub.getState().notify(errorText(error)));
   };
   return (
-    <Context.Root modal={false} open={open} onOpenChange={setOpen}>
+    <Context.Root modal={false} open={open} onOpenChange={changeOpen}>
       <Context.Trigger asChild disabled={!target?.sessionId}>
         <div
           className="file-reference-surface"
@@ -135,15 +162,36 @@ export function FileReferenceMenu({
           tabIndex={target ? 0 : undefined}
           aria-label={target ? "文件预览" : undefined}
           onPointerDownCapture={event => {
-            pointerSelection.current = event.button === 2 || (event.button === 0 && event.ctrlKey) ? readSelection() : "";
+            pointerSelection.current = event.button === 2 || (event.button === 0 && event.ctrlKey) ? readSelection() : undefined;
+          }}
+          onMouseDownCapture={event => {
+            if (target?.sessionId && (event.button === 2 || (event.button === 0 && event.ctrlKey)) && pointerSelection.current?.text)
+              event.preventDefault();
           }}
           onContextMenuCapture={() => {
-            setSelection(frameSelection.current ?? (pointerSelection.current || readSelection()));
-            pointerSelection.current = "";
+            if (!target?.sessionId) return;
+            const selected = frameSelection.current === undefined && pointerSelection.current?.text
+              ? pointerSelection.current
+              : readSelection();
+            pointerSelection.current = undefined;
+            if (frameSelection.current === undefined) clearHighlight();
+            if (selected.range && CSS.highlights && typeof Highlight !== "undefined") {
+              highlight.current = new Highlight(selected.range);
+              CSS.highlights.set(selectionHighlight, highlight.current);
+            } else if (selected.range) {
+              const range = selected.range;
+              fallbackFrame.current = requestAnimationFrame(() => {
+                const current = window.getSelection();
+                if (current?.isCollapsed && trigger.current?.contains(range.commonAncestorContainer))
+                  current.addRange(range);
+              });
+            }
+            setSelection(selected.text);
           }}
           onKeyDown={event => {
             if (!target?.sessionId || (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
             event.preventDefault();
+            pointerSelection.current = undefined;
             const bounds = (document.activeElement || event.currentTarget).getBoundingClientRect();
             event.currentTarget.dispatchEvent(new MouseEvent("contextmenu", {
               bubbles: true,

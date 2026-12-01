@@ -610,7 +610,7 @@ const SessionRow = memo(function SessionRow({
           onClick={() => onSelect(t.id)}
         >
           <span className="chat-name">{t.name}</span>
-          {t.status === "approval" ? (
+          {t.status === "approval" || t.messages.some(m => m.status === "approval" && m.approval) ? (
             <ShieldAlert
               size={14}
               className="session-approval"

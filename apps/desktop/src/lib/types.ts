@@ -173,6 +173,7 @@ export interface SendOptions {
   retryMessageId?: string;
   immediate?: boolean;
   queuedMessageId?: string;
+  clientMessageId?: string;
   commands?: import("./commands").AgentCommand[];
   sessionId?: string;
   mentionIds?: string[];
@@ -224,6 +225,8 @@ export interface ScheduledTask {
 }
 export interface Message {
   queuePending?: boolean;
+  queuePreparing?: boolean;
+  queuePreparation?: { predecessor?: string; immediate?: boolean };
   teamRequested?: boolean;
   guidanceObjective?: string;
   deviceExecution?: { deviceId: string; deviceName: string; taskId: string; sessionId?: string; runId: string; userMessageId: string };

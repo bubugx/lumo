@@ -14,6 +14,7 @@ import {
   failedUserMessage,
   sessionBusy,
   messageChangesReady,
+  deliverySegments,
 } from "../lib/sessions";
 import { Pencil, RotateCcw } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
@@ -80,11 +81,14 @@ export const MessageView = memo(function MessageView({
     sessionId
       ? state.sessions.find((t) => t.id === sessionId)
       : state.sessions.find((t) => t.messages.some((item) => item.id === m.id));
-  const { changesReady, ownerId, failed, disabled, agent, role } = useHub(
+  const { changesReady, showArtifacts, ownerId, failed, disabled, agent, role } = useHub(
     useShallow((state) => {
       const session = getSession(state);
       return {
         changesReady: messageChangesReady(m, session),
+        showArtifacts: m.role === "assistant" &&
+          (m.status === undefined || messageChangesReady(m)) &&
+          (deliverySegments(m, session)?.at(-1)?.id ?? m.id) === m.id,
         ownerId: session?.id,
         failed:
           !!session && m.role === "user" && failedUserMessage(session, m.id),
@@ -260,7 +264,7 @@ export const MessageView = memo(function MessageView({
             sessionId={ownerId || sessionId || ""}
           />
         )}
-        {m.role === "assistant" && (
+        {showArtifacts && (
           <MessageArtifacts
             message={m}
             sessionId={ownerId || sessionId || ""}

@@ -81,7 +81,7 @@ function ImagePreview({ url, path }: { url: string; path: string }) {
   useEffect(() => setAnnotation(null), [sessionId, url]);
   return (
     <div className="artifact-image">
-      <img src={url} alt={path} />
+      <img crossOrigin="anonymous" src={url} alt={path} />
       {desktop && sessionId && url && (
         <UiButton className="artifact-image-brush" title="圈画图片并提问" onClick={() => setAnnotation(sessionId)}>
           <Pencil size={14} />圈画提问
@@ -98,7 +98,7 @@ function ImagePreview({ url, path }: { url: string; path: string }) {
   );
 }
 
-function PDFPreview({ data }: { data: Uint8Array }) {
+function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1),
     [count, setCount] = useState(0),
@@ -116,9 +116,9 @@ function PDFPreview({ data }: { data: Uint8Array }) {
       library.GlobalWorkerOptions.workerSrc = (
         await import("pdfjs-dist/build/pdf.worker.min.mjs?url")
       ).default;
-      loading = library.getDocument({
-        data: data.slice(),
-      });
+      loading = library.getDocument(url
+        ? { url, disableStream: true, disableAutoFetch: true, rangeChunkSize: 256 * 1024 }
+        : { data: data!.slice() });
       const document = await loading.promise;
       if (!active) return;
       pdf.current = document;
@@ -132,7 +132,7 @@ function PDFPreview({ data }: { data: Uint8Array }) {
       pdf.current = undefined;
       void loading?.destroy();
     };
-  }, [data]);
+  }, [data, url]);
   useEffect(() => {
     if (!host.current || !pdf.current) return;
     let active = true;
@@ -212,22 +212,46 @@ function PDFPreview({ data }: { data: Uint8Array }) {
     </div>
   );
 }
-const previewContextMenuScript = `<script>
-  let lumoPointerSelection = "";
+const previewContextMenuScript = `<style>
+  ::selection { background: #e5e5e5; color: #242424; }
+  ::highlight(lumo-file-reference) { background: #e5e5e5; color: #242424; }
+</style><script>
+  let lumoPointerSelection;
+  const readLumoSelection = () => {
+    const selection = window.getSelection();
+    return selection?.rangeCount && !selection.isCollapsed
+      ? { text: selection.toString(), range: selection.getRangeAt(0).cloneRange() }
+      : undefined;
+  };
+  const clearLumoHighlight = () => CSS.highlights?.delete("lumo-file-reference");
   window.addEventListener("pointerdown", event => {
     lumoPointerSelection = event.button === 2 || (event.button === 0 && event.ctrlKey)
-      ? window.getSelection()?.toString() || "" : "";
+      ? readLumoSelection() : undefined;
+  }, true);
+  window.addEventListener("mousedown", event => {
+    if (lumoPointerSelection && (event.button === 2 || (event.button === 0 && event.ctrlKey)))
+      event.preventDefault();
   }, true);
   window.addEventListener("contextmenu", event => {
     if (!event.isTrusted || window.parent === window) return;
     event.preventDefault();
+    const selected = lumoPointerSelection || readLumoSelection();
+    clearLumoHighlight();
+    if (selected && CSS.highlights && typeof Highlight !== "undefined")
+      CSS.highlights.set("lumo-file-reference", new Highlight(selected.range));
+    else if (selected && window.getSelection()?.isCollapsed)
+      window.getSelection().addRange(selected.range);
     window.parent.postMessage({
       type: "lumo:html-preview-context-menu",
       x: event.clientX,
       y: event.clientY,
-      selection: (lumoPointerSelection || window.getSelection()?.toString() || "").slice(0, 50000)
+      selection: (selected?.text || "").slice(0, 50000)
     }, "*");
-    lumoPointerSelection = "";
+    lumoPointerSelection = undefined;
+  });
+  window.addEventListener("message", event => {
+    if (event.source === window.parent && event.data?.type === "lumo:clear-html-preview-selection")
+      clearLumoHighlight();
   });
 </script>`;
 
@@ -325,6 +349,18 @@ export function ArtifactPreview({
     setUrl("");
     setError("");
     if (["code", "markdown", "html", "unsupported"].includes(kind)) return;
+    if (desktop && !readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)) {
+      let id = "";
+      void call<{ id: string; url: string }>("open_media_preview", { cwd, path }).then(value => {
+        id = value.id;
+        if (active) setUrl(value.url);
+        else void call("close_html_preview", { id });
+      }).catch(reason => { if (active) setError(errorText(reason)); });
+      return () => {
+        active = false;
+        if (id) void call("close_html_preview", { id });
+      };
+    }
     void (
       readAsset
         ? readAsset()
@@ -409,7 +445,9 @@ export function ArtifactPreview({
   if (error)
     return (
       <div className="tool-empty" role="alert">
-        无法预览此文件：{error}
+        <span>无法预览此文件：{error}</span>
+        {!readAsset && desktop && <UiButton onClick={() => void call("open_preview_in_system", { cwd, path })
+          .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
       </div>
     );
   if (kind === "markdown")
@@ -444,21 +482,23 @@ export function ArtifactPreview({
       <div className="tool-empty">
         此格式暂不支持内嵌预览。旧版 .ppt / .doc 请另存为 .pptx / .docx；旧版
         .xls 请另存为 .xlsx 后查看。
+        {!readAsset && desktop && <UiButton onClick={() => void call("open_preview_in_system", { cwd, path })
+          .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
       </div>
     );
-  if (!data)
+  if (!data && !url)
     return (
       <div className="tool-empty" role="status">
         正在加载文件预览…
       </div>
     );
-  if (kind === "pdf") return <PDFPreview data={data} />;
+  if (kind === "pdf") return <PDFPreview data={data} url={url || undefined} />;
   if (kind === "xlsx")
     return (
       <Suspense
         fallback={<div className="tool-empty">正在加载表格查看器…</div>}
       >
-        <SpreadsheetPreview data={data} />
+        <SpreadsheetPreview data={data!} />
       </Suspense>
     );
   if (kind === "image") return <ImagePreview url={url} path={path} />;

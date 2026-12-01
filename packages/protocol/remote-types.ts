@@ -23,13 +23,28 @@ export type MobileAttachment = {
   size: number;
   mime: string;
 };
+export type RemoteModelOptions = {
+  native: { id: string; name: string }[];
+  profiles: { id: string; name: string }[];
+  error?: string;
+};
+export type RemoteAgentSelection = {
+  agentId: string;
+  providerInstanceId?: string;
+  nativeModel?: string;
+  profileId?: string;
+};
 export type MobileSession = {
   deviceTask?: { id: string; error?: string };
   providerInstanceId?: string;
+  nativeModel?: string;
+  profileId?: string;
   pinnedAt?: number;
   archivedAt?: number;
   roleIds?: string[];
   busy?: boolean;
+  permissionMode?: import("./native-wire").PermissionMode;
+  pendingApprovals?: { messageId: string; approval: RemoteApproval }[];
   queuePaused?: boolean;
   queueDetail?: string;
   queueCount?: number;
@@ -98,16 +113,16 @@ export type MobileSession = {
     fileChangeCount?: number;
     artifacts?: {path:string;name:string;extension:string}[];
     attachments?: MobileAttachment[];
-    approval?: {
-      type?: string;
-      command?: string;
-      title?: string;
-      description?: string;
-      questions?: unknown[];
-      question?: boolean;
-      input?: { command?: string | string[]; questions?: unknown[] };
-    };
+    approval?: RemoteApproval;
   }[];
+};
+export type RemoteApproval = {
+  id?: string;
+  title?: string;
+  description?: string;
+  command?: string;
+  question?: boolean;
+  input?: { command?: string | string[]; questions?: unknown[] };
 };
 export type Snapshot = {
   providerInstances?: { id: string; agentId: string; name: string }[];

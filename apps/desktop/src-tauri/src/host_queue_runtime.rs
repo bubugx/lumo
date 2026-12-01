@@ -159,7 +159,13 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     if active {
         return Ok(Step::Wait);
     }
-    let id:Option<String>=tx.query_row("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending' ORDER BY j.priority DESC,q.position LIMIT 1",[session],|r|r.get(0)).optional().map_err(database)?;
+    let id:Option<String>=tx.query_row("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending' AND NOT EXISTS (
+            SELECT 1 FROM host_queue earlier LEFT JOIN host_queue_jobs job ON job.message_id=earlier.message_id
+            WHERE earlier.session_id=q.session_id AND earlier.status='queued'
+            AND earlier.position<q.position AND job.message_id IS NULL
+            AND json_extract(earlier.message,'$.queuePreparation') IS NOT NULL
+            AND j.priority=0
+        ) ORDER BY j.priority DESC,q.position LIMIT 1",[session],|r|r.get(0)).optional().map_err(database)?;
     let Some(id) = id else { return Ok(Step::Idle) };
     let lease: i64 = tx
         .query_row(
@@ -533,7 +539,12 @@ fn sessions(store: &HostStore) -> Result<Vec<String>, String> {
     values
 }
 fn needs_worker(store: &HostStore, session: &str) -> Result<bool, String> {
-    store.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0)=0 AND EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON q.message_id=j.message_id WHERE q.session_id=?1 AND q.status IN ('queued','running'))",[session],|r|r.get(0)).map_err(database)
+    store.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0)=0 AND EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON q.message_id=j.message_id WHERE q.session_id=?1 AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (
+        SELECT 1 FROM host_queue earlier LEFT JOIN host_queue_jobs job ON job.message_id=earlier.message_id
+        WHERE earlier.session_id=q.session_id AND earlier.status='queued' AND earlier.position<q.position
+        AND job.message_id IS NULL AND json_extract(earlier.message,'$.queuePreparation') IS NOT NULL
+        AND j.priority=0
+    ))))",[session],|r|r.get(0)).map_err(database)
 }
 fn tail(value: &str, max: usize) -> String {
     value

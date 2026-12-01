@@ -1412,6 +1412,12 @@ export function createHubRuntime(get: () => Hub) {
           ? { ...m, approval: undefined, status: "thinking" }
           : m,
       );
+      patchSession(session.id, current => ({
+        ...current,
+        status: current.status === "approval" && !current.messages.some(m => m.approval)
+          ? "thinking"
+          : current.status,
+      }));
     } else if (kind === "configuration") {
       const configuration = Object.fromEntries(['model','provider','reasoningEffort'].flatMap(key=>typeof data[key]==='string'?[[key,data[key]]]:[]));
       patchMessages(runId, m=>({...m,agentConfiguration:{...m.agentConfiguration,...configuration}}));

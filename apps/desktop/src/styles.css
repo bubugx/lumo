@@ -60,7 +60,7 @@ button:disabled {
 }
 button:focus-visible,
 [role="separator"]:focus-visible {
-  outline: 2px solid var(--muted);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 input,
@@ -132,7 +132,11 @@ kbd {
 .tools-expanded .navigation-rail > button {width:44px;}
 .app-primary .main-shell {min-width:0;}
 .app-primary .desktop-titlebar {overflow:hidden;}
-.app-tools .dock-header {height:48px;flex-shrink:0;background:var(--rail);}
+.app-tools .dock-header {
+  height: 48px;
+  flex-shrink: 0;
+  background: var(--workbench-chrome);
+}
 .browser-start-page .browser-tools {width:100%;}
 .browser-tools h3 {font-size:13px;font-weight:500;margin:0 0 14px;color:var(--text);}
 .browser-tool-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
@@ -142,7 +146,7 @@ kbd {
 .browser-tool-grid button span {min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .browser-start-page {justify-content:flex-start !important;align-items:stretch !important;text-align:left !important;gap:28px !important;padding:32px 24px !important;background:var(--soft);}
 .desktop-titlebar {
-  background: var(--rail);
+  background: var(--workbench-chrome);
   height: 48px;
   min-height: 48px;
   display: flex;
@@ -165,7 +169,7 @@ kbd {
   min-width: 218px;
 }
 .app-body {
-  background: var(--rail);
+  background: var(--workbench-chrome);
   display: flex;
   flex: 1;
   min-height: 0;
@@ -310,9 +314,12 @@ kbd {
   margin: 1px 0;
   min-width: 0;
 }
-.chat-item:hover,
+.chat-item:hover {
+  background: var(--hover);
+}
 .chat-item.active {
-  background: var(--border);
+  background: var(--workbench-selection);
+  color: var(--accent);
 }
 .chat-open {
   flex: 1;
@@ -407,7 +414,7 @@ kbd {
 .titlebar-navigation {border-right:1px solid var(--border);height:18px;}
 .header-tools .icon-button {width:28px;height:28px;border-radius:6px;background:transparent;}
 .header-tools .icon-button:hover {background:var(--border);}
-.header-tools .icon-button.selected {background:var(--border);color:var(--text);box-shadow:inset 0 0 0 1px var(--input-border);}
+.header-tools .icon-button.selected {background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 1px var(--input-border);}
 .header-tools {
   flex-shrink: 0;
   margin-left: auto;
@@ -455,7 +462,14 @@ kbd {
   flex-direction: column;
   isolation: isolate;
   background: var(--surface);
-  will-change: scroll-position;
+}
+.conversation-content {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.conversation.is-empty .conversation-content {
+  flex: 1 0 auto;
+  display: flex;
 }
 .welcome {
   margin: auto;
@@ -1758,7 +1772,8 @@ kbd {
 }
 .select-item[data-highlighted],
 .menu-item[data-highlighted] {
-  background: var(--hover);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .select-item[data-disabled],
 .menu-item[data-disabled] {
@@ -2016,7 +2031,7 @@ html.is-dragging-float iframe {
   margin-bottom: -8px;
   border: 1px solid var(--border);
   border-bottom: 0;
-  background: var(--soft);
+  background: var(--workbench-toolbar);
   border-radius: 16px 16px 0 0;
   color: var(--muted);
   font-size: 11px;
@@ -2132,7 +2147,7 @@ html.is-dragging-float iframe {
 .navigation-rail {
   width: 52px;
   flex: 0 0 52px;
-  background: var(--rail);
+  background: var(--workbench-chrome);
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -2152,7 +2167,7 @@ html.is-dragging-float iframe {
   color: var(--text);
 }
 .navigation-rail > button.active {
-  background: var(--surface);
+  background: var(--workbench-selection);
   color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--border), 0 2px 5px #00000008;
 }
@@ -2160,7 +2175,6 @@ html.is-dragging-float iframe {
   flex: 1;
 }
 .sidebar {
-  background: var(--soft);
   border: 0;
   border-radius: 16px 0 0 0;
 }
@@ -3424,7 +3438,7 @@ html.is-dragging-float iframe {
 .tool-history summary small { margin-left: 8px; color: var(--muted); }
 
 /* Goal and pending work stay with the composer instead of scrolling away. */
-.task-tray { position: relative; flex-shrink: 0; margin: 0 12px; border: 1px solid var(--border); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--soft); overflow: hidden; }
+.task-tray { position: relative; flex-shrink: 0; margin: 0 12px; border: 1px solid var(--border); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--workbench-toolbar); overflow: hidden; }
 .task-tray .execution-mode-bar { border: 0; border-radius: 0; height: 38px; padding: 0 10px; }
 .task-tray .execution-mode-summary strong { white-space: nowrap; flex-shrink: 0; }
 .task-tray .execution-mode-summary > span { text-align: left; }
@@ -3476,7 +3490,7 @@ html.is-dragging-float iframe {
 .dock-header {display:flex;align-items:center;gap:6px;min-height:48px;padding:5px 8px;border-bottom:1px solid var(--border);background:var(--surface);position:relative;z-index:2;}
 .dock-tabs {display:flex;align-items:center;gap:4px;min-width:0;flex:1;overflow-x:auto;scrollbar-width:thin;order:1;}
 .dock-tab {display:flex;align-items:center;flex:0 0 auto;max-width:210px;min-width:110px;border:1px solid transparent;border-radius:10px;color:var(--muted);}
-.dock-tab.active {background:var(--surface);color:var(--text);border-color:var(--border);box-shadow:0 2px 5px #00000005;}
+.dock-tab.active {background:var(--surface);color:var(--accent);border-color:var(--input-border);box-shadow:0 2px 5px #00000005;}
 .dock-tab [role=tab] {display:flex;align-items:center;gap:7px;padding:9px 4px 9px 10px;min-width:0;flex:1;text-align:left;color:inherit;font-size:12px;}
 .dock-tab [role=tab] svg {flex-shrink:0;}
 .dock-tab [role=tab] span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
@@ -4100,4 +4114,18 @@ html.is-dragging-float iframe {
 @media (prefers-reduced-motion: reduce) {
   .refresh-button[aria-busy="true"] { background:var(--hover); }
   .refresh-button[aria-busy="true"] .refresh-button-icon { animation:none; }
+}
+
+/* The submit/stop control stays on the right even in a narrow split pane. */
+.composer { container-type: inline-size; }
+.composer-bottom.conversation-toolbar { flex-wrap: nowrap; }
+.conversation-toolbar > :is(.send-button, .composer-add, .permission-trigger) { flex-shrink: 0; }
+.conversation-toolbar-settings { display: flex; flex: 1; align-items: center; gap: 3px; min-width: 0; }
+.conversation-toolbar-settings :is(.select-trigger, .model-picker, .model-settings-trigger, .model-picker-trigger, .members-button) { flex-shrink: 1; min-width: 0; }
+.conversation-toolbar-settings :is(.select-trigger, .model-settings-trigger, .members-button) { max-width: 100%; }
+.conversation-toolbar-settings svg { flex-shrink: 0; }
+@container (max-width: 315px) {
+  .conversation-toolbar .permission-trigger > span { display: none; }
+  .conversation-toolbar .permission-trigger { padding-inline: 5px; }
+  .conversation-toolbar .select-trigger, .conversation-toolbar .model-settings-trigger { gap: 4px; padding-inline: 4px; }
 }

@@ -20,6 +20,7 @@ export type QueueEntry = {
   message: Message;
   createdAt: number;
   updatedAt: number;
+  preparing?: boolean;
 };
 export type QueueSnapshot = {
   cursor: number;
@@ -80,6 +81,7 @@ export function projectQueue(
     const user: Message = {
       ...entry.message,
       hostQueued: true,
+      queuePreparing: !!entry.preparing,
       queueRevision: entry.revision,
       queueOrdinal: entry.ordinal,
     };

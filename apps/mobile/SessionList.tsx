@@ -106,7 +106,10 @@ export function SessionList({
       {all.map((group) => (
         <View key={group.workspace.id}>
           <Text style={styles.sessionGroup}>{group.workspace.name}</Text>
-          {group.sessions.map((session) => (
+          {group.sessions.map((session) => {
+            const approval = session.status === "approval" || !!session.pendingApprovals?.length;
+            const running = !approval && (!!session.busy || session.status === "thinking");
+            return (
             <Pressable
               key={session.id}
               accessibilityRole="button"
@@ -133,11 +136,18 @@ export function SessionList({
                 {session.pinnedAt ? "置顶 · " : ""}
                 {session.name}
               </Text>
+              {(approval || running) && (
+                <Text accessibilityLabel={approval ? "等待授权" : "正在执行"} style={{
+                  fontSize: 11, color: approval ? "#875513" : colors.secondary,
+                  backgroundColor: approval ? "#fbf1e2" : colors.rail, borderRadius: 5,
+                  paddingHorizontal: 6, paddingVertical: 3,
+                }}>{approval ? "待授权" : "执行中"}</Text>
+              )}
               {session.id === selected && (
                 <Ionicons name="checkmark" size={18} color={colors.accent} />
               )}
             </Pressable>
-          ))}
+          ); })}
         </View>
       ))}
       {!sessions.length && <Text style={styles.empty}>{empty}</Text>}

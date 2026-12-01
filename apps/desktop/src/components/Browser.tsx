@@ -1,3 +1,4 @@
+import { PagedFilePreview } from "./PagedFilePreview";
 import { VisualAnnotation } from "@lumo/ui/visual-annotation";
 import { attachVisualAnnotation } from "../lib/visual-annotation";
 import { ArtifactPreview } from "./ArtifactPreview";
@@ -53,7 +54,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const tabId = tab.browserId || tab.id;
   const [url, setUrl] = useState("");
   const [current, setCurrent] = useState("");
-  const [localFile, setLocalFile] = useState<{path:string;content:string} | null>(null);
+  const [localFile, setLocalFile] = useState<{path:string;content:string;paged?:boolean} | null>(null);
   const navigationId = useRef(0);
   const refreshLayout = useRef<() => void>(() => {});
   const localFileRef = useRef(localFile);
@@ -236,17 +237,20 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     try {
       const requested = normalizeBrowserUrl(input);
       let target = requested;
-      let file: {path:string;content:string} | null = null;
+      let file: {path:string;content:string;paged?:boolean} | null = null;
       if (target.startsWith("file:")) {
         if (!desktop) throw Error("本地文件请在客户端中打开");
         const fileUrl = new URL(target);
         let path = decodeURIComponent(fileUrl.pathname);
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
         const kind = previewKind(path);
-        const content = ["code", "markdown", "html"].includes(kind) ? await call<string>("read_preview_file", { cwd: "", path }) : "";
+        const text = ["code", "markdown", "html"].includes(kind);
+        const size = text ? await call<number>("read_preview_size", { cwd: "", path }).catch(() => 0) : 0;
+        const paged = size > (kind === "html" ? 3.5 : 4) * 1024 * 1024;
+        const content = text && !paged ? await call<string>("read_preview_file", { cwd: "", path }) : "";
         if (requestId !== navigationId.current) return;
-        if (kind !== "html") {
-          file = {path, content};
+        if (kind !== "html" || paged) {
+          file = {path, content, paged};
           localSource.current = null;
           if (localPreview.current) void call("close_html_preview", {id:localPreview.current}).catch(() => {});
           localPreview.current = "";
@@ -466,7 +470,9 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             setAnnotation(null);
           }} />}
         {localFile && <div className="browser-local-file" key={localFile.path}>
-          {previewKind(localFile.path) === "code"
+          {localFile.paged
+            ? <FileReferenceMenu target={fileReference}><PagedFilePreview cwd="" path={localFile.path} key={revision} /></FileReferenceMenu>
+            : previewKind(localFile.path) === "code"
             ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} fileReference={fileReference} />
             : <FileReferenceMenu target={fileReference}><ArtifactPreview cwd="" path={localFile.path} content={localFile.content} revision={revision} /></FileReferenceMenu>}
         </div>}

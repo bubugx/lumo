@@ -20,6 +20,7 @@ const historyIndexes = new WeakMap<
   Session["messages"],
   {
     activeRuns: Set<string>;
+    assistantRuns: Map<string, Session["messages"]>;
     failedTurns: Set<string>;
     lastUser?: string;
   }
@@ -28,10 +29,16 @@ function historyIndex(messages: Session["messages"]) {
   const cached = historyIndexes.get(messages);
   if (cached) return cached;
   const activeRuns = new Set<string>();
+  const assistantRuns = new Map<string, Session["messages"]>();
   const failedTurns = new Set<string>();
   let lastUser: string | undefined;
   for (const message of messages) {
     if (message.role === "user") lastUser = message.id;
+    if (message.role === "assistant" && message.runId) {
+      const segments = assistantRuns.get(message.runId);
+      if (segments) segments.push(message);
+      else assistantRuns.set(message.runId, [message]);
+    }
     if (lastUser && ["error", "cancelled"].includes(message.status || "")) failedTurns.add(lastUser);
     if (
       message.runId &&
@@ -40,9 +47,14 @@ function historyIndex(messages: Session["messages"]) {
     )
       activeRuns.add(message.runId);
   }
-  const index = { activeRuns, failedTurns, lastUser };
+  const index = { activeRuns, assistantRuns, failedTurns, lastUser };
   historyIndexes.set(messages, index);
   return index;
+}
+
+export function deliverySegments(message: Session["messages"][number], session?: Session) {
+  if (!session || !message.runId) return undefined;
+  return historyIndex(session.messages).assistantRuns.get(message.runId);
 }
 
 export function messageChangesReady(

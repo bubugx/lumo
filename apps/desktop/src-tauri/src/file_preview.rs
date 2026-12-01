@@ -1,43 +1,166 @@
 use base64::Engine;
 use serde_json::{json, Value};
+use std::io::Read;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+
+const PREVIEW_LIMIT: usize = 50 * 1024 * 1024;
+const PREVIEW_LIMIT_ERROR: &str = "文件超过 50 MiB，请使用系统应用打开";
+
+pub fn text(cwd: &str, path: &str) -> Result<String, String> {
+    let path = crate::file_access::preview_path(cwd, path)?;
+    let bytes = preview_bytes(&path)?;
+    String::from_utf8(bytes).map_err(|_| "文件不是有效的 UTF-8 文本".into())
+}
+
+fn preview_bytes(file: &std::path::Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(file).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("请选择文件".into());
+    }
+    if metadata.len() > PREVIEW_LIMIT as u64 {
+        return Err(PREVIEW_LIMIT_ERROR.into());
+    }
+    let input = std::fs::File::open(file).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    input.take(PREVIEW_LIMIT as u64 + 1).read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > PREVIEW_LIMIT {
+        return Err(PREVIEW_LIMIT_ERROR.into());
+    }
+    Ok(bytes)
+}
+
+pub fn file_page(file: &std::path::Path, offset: u64, text: bool) -> Result<Value, String> {
+    use std::io::{Seek, SeekFrom};
+    let mut input = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let metadata = input.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || offset > metadata.len() {
+        return Err("文件读取位置无效".into());
+    }
+    let total = metadata.len();
+    let modified = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| format!("{}:{}", time.as_secs(), time.subsec_nanos()));
+    input.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let mut buffer = Vec::new();
+    input.take(144 * 1024).read_to_end(&mut buffer).map_err(|e| e.to_string())?;
+    let mut end = offset + buffer.len() as u64;
+    let data = if text {
+        if let Err(error) = std::str::from_utf8(&buffer) {
+            if error.error_len().is_none() && end < total {
+                buffer.truncate(error.valid_up_to());
+                end = offset + buffer.len() as u64;
+            }
+        }
+        Value::String(String::from_utf8_lossy(&buffer).into_owned())
+    } else {
+        Value::String(base64::engine::general_purpose::STANDARD.encode(buffer))
+    };
+    Ok(json!({"data":data,"bytes":total,"revision": modified,"offset":offset,
+        "nextOffset":if end < total && end > offset {Some(end)} else {None}}))
+}
+
+pub fn preview_size(cwd: &str, path: &str) -> Result<u64, String> {
+    let metadata = std::fs::metadata(crate::file_access::preview_path(cwd, path)?)
+        .map_err(|e| e.to_string())?;
+    if !metadata.is_file() { return Err("请选择文件".into()); }
+    Ok(metadata.len())
+}
+
+pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value, String> {
+    let file = crate::storage::within(&cwd, &path)?;
+    let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
+    let relative = file.strip_prefix(&root).map_err(|e| e.to_string())?;
+    let mut child = Command::new("git")
+        .args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"])
+        .arg(relative).current_dir(&root)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("无法读取 Git 差异")?;
+    let mut remaining = offset;
+    let mut scratch = [0u8; 8192];
+    while remaining > 0 {
+        let count = remaining.min(scratch.len());
+        let read = stdout.read(&mut scratch[..count]).await.map_err(|e| e.to_string())?;
+        if read == 0 { break; }
+        remaining -= read;
+    }
+    let mut bytes = Vec::new();
+    stdout.take(48 * 1024 + 1).read_to_end(&mut bytes).await.map_err(|e| e.to_string())?;
+    let more = bytes.len() > 48 * 1024;
+    if more {
+        bytes.truncate(48 * 1024);
+        if let Some(index) = bytes.iter().rposition(|byte| *byte == b'\n') { bytes.truncate(index + 1); }
+        let _ = child.kill().await;
+    } else if !child.wait().await.map_err(|e| e.to_string())?.success() {
+        return Err("无法读取当前工作区的 Git 差异".into());
+    }
+    if bytes.is_empty() && file.is_file() {
+        let tracked = Command::new("git")
+            .args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--"])
+            .arg(relative).current_dir(&root)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().await.map_err(|error| error.to_string())?;
+        if !tracked.success() {
+            let page = file_page(&file, offset as u64, true)?;
+            let data = page["data"].as_str().unwrap_or_default();
+            if data.contains('\0') {
+                return Ok(json!({"text":"二进制文件已添加","nextOffset":null}));
+            }
+            let mut diff = if offset == 0 { format!("新增文件 {}\n", relative.display()) } else { String::new() };
+            for line in data.split_inclusive('\n') {
+                diff.push('+');
+                diff.push_str(line);
+            }
+            return Ok(json!({"text":diff,"nextOffset":page["nextOffset"]}));
+        }
+    }
+    let next = more.then_some(offset + bytes.len());
+    Ok(json!({"text":String::from_utf8_lossy(&bytes),"nextOffset":next}))
+}
 
 pub fn asset(cwd: &str, path: &str) -> Result<Value, String> {
     let file = crate::storage::within(cwd, path)?;
     asset_file(&file)
 }
 pub fn preview_asset(cwd: &str, path: &str) -> Result<Value, String> {
-    asset_file(&crate::file_access::preview_path(cwd, path)?)
+    let file = crate::file_access::preview_path(cwd, path)?;
+    if office_file(&file) {
+        let input = std::fs::File::open(&file).map_err(|error| error.to_string())?;
+        validate_office(input)?;
+        let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+        return encoded_asset(bytes);
+    }
+    asset_file(&file)
+}
+fn office_file(file: &std::path::Path) -> bool {
+    matches!(
+        file.extension().and_then(|ext| ext.to_str()).map(str::to_lowercase).as_deref(),
+        Some("pptx" | "docx" | "xlsx")
+    )
+}
+fn validate_office(input: impl std::io::Read + std::io::Seek) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(input).map_err(|_| "Office 文件格式无效")?;
+    if zip.len() > 10000 { return Err("Office 文件包含过多条目".into()); }
+    let mut expanded = 0u64;
+    let mut compressed = 0u64;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index).map_err(|error| error.to_string())?;
+        expanded = expanded.saturating_add(entry.size());
+        compressed = compressed.saturating_add(entry.compressed_size());
+        if expanded > 200 * 1024 * 1024 || compressed > 200 * 1024 * 1024 || entry.size() > 100 * 1024 * 1024 {
+            return Err("Office 文件的解压开销超出内嵌渲染能力".into());
+        }
+    }
+    Ok(())
+}
+fn encoded_asset(bytes: Vec<u8>) -> Result<Value, String> {
+    Ok(json!({"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"bytes":bytes.len()}))
 }
 fn asset_file(file: &std::path::Path) -> Result<Value, String> {
-    let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
-    if size > 50 * 1024 * 1024 {
-        return Err("文件超过 50 MB，请使用系统应用打开".into());
-    }
-    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-    if matches!(
-        file.extension()
-            .and_then(|v| v.to_str())
-            .map(str::to_lowercase)
-            .as_deref(),
-        Some("pptx" | "docx" | "xlsx")
-    ) {
-        let zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
-            .map_err(|_| "Office 文件格式无效")?;
-        if zip.len() > 10000 {
-            return Err("Office 文件包含过多条目".into());
-        }
-        let mut zip = zip;
-        let mut expanded = 0u64;
-        for index in 0..zip.len() {
-            let entry = zip.by_index(index).map_err(|e| e.to_string())?;
-            expanded = expanded.saturating_add(entry.size());
-            if expanded > 200 * 1024 * 1024 || entry.size() > 50 * 1024 * 1024 {
-                return Err("Office 文件解压后过大，无法预览".into());
-            }
-        }
-    }
-    Ok(json!({"data":base64::engine::general_purpose::STANDARD.encode(bytes),"bytes":size}))
+    let bytes = preview_bytes(file)?;
+    if office_file(file) { validate_office(std::io::Cursor::new(&bytes))?; }
+    encoded_asset(bytes)
 }
 
 pub async fn original(cwd: String, path: String) -> Result<String, String> {
@@ -58,24 +181,91 @@ pub async fn original(cwd: String, path: String) -> Result<String, String> {
         .map_err(|_| "文件不在仓库内")?
         .to_string_lossy()
         .replace('\\', "/");
-    let output = Command::new("git")
+    let mut child = Command::new("git")
         .args(["show", &format!("HEAD:{relative}")])
         .current_dir(base)
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout.take(PREVIEW_LIMIT as u64 + 1).read_to_end(&mut bytes).await
+            .map_err(|error| error.to_string())?;
+    }
+    if bytes.len() > PREVIEW_LIMIT {
+        let _ = child.kill().await;
+        return Err("原始文件超过 50 MiB".into());
+    }
+    if !child.wait().await.map_err(|error| error.to_string())?.success() {
         return Ok(String::new());
     }
-    if output.stdout.len() > 2 * 1024 * 1024 {
-        return Err("原始文件超过 2 MiB".into());
-    }
-    String::from_utf8(output.stdout).map_err(|_| "二进制文件不支持代码差异预览".into())
+    String::from_utf8(bytes).map_err(|_| "二进制文件不支持代码差异预览".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_utf8_preview_uses_the_viewer_limit() {
+        let root = std::env::temp_dir().join(format!("lumo-text-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("report.md");
+        let content = "工作进展\n".repeat(200_000);
+        assert!(content.len() > 2 * 1024 * 1024);
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(text(root.to_str().unwrap(), "report.md").unwrap(), content);
+        assert!(crate::storage::read_text(&path).is_err());
+        std::fs::File::options().write(true).open(&path).unwrap()
+            .set_len(PREVIEW_LIMIT as u64 + 1).unwrap();
+        assert_eq!(text(root.to_str().unwrap(), "report.md").unwrap_err(), PREVIEW_LIMIT_ERROR);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn diff_reads_tracked_edits_and_new_files() {
+        let root = std::env::temp_dir().join(format!("lumo-diff-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        let tracked = "tracked[1].txt";
+        std::fs::write(root.join(tracked), "old\n").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "."],
+            vec!["-c", "user.email=qa@example.test", "-c", "user.name=QA", "commit", "-qm", "base"],
+        ] {
+            assert!(Command::new("git").args(args).current_dir(&root).status().await.unwrap().success());
+        }
+        std::fs::write(root.join(tracked), "changed\n").unwrap();
+        std::fs::write(root.join("new.vue"), "<template/>\n").unwrap();
+        let edit = git_diff(cwd.clone(), tracked.into(), 0).await.unwrap();
+        assert!(edit["text"].as_str().unwrap().contains("-old\n+changed"));
+        let addition = git_diff(cwd.clone(), "new.vue".into(), 0).await.unwrap();
+        assert!(addition["text"].as_str().unwrap().contains("+<template/>"));
+        assert!(git_diff(cwd, "../outside.txt".into(), 0).await.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ranges_read_beyond_fifty_mib_and_keep_utf8_boundaries() {
+        use std::io::{Seek, SeekFrom, Write};
+        let root = std::env::temp_dir().join(format!("lumo-page-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("large.txt");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(&vec![b'x'; 144 * 1024 - 1]).unwrap();
+        file.write_all("你好".as_bytes()).unwrap();
+        file.seek(SeekFrom::Start(56 * 1024 * 1024)).unwrap();
+        file.write_all(b"end").unwrap();
+        let first = file_page(&path, 0, true).unwrap();
+        assert_eq!(first["nextOffset"], 144 * 1024 - 1);
+        let second = file_page(&path, first["nextOffset"].as_u64().unwrap(), true).unwrap();
+        assert!(second["data"].as_str().unwrap().starts_with("你好"));
+        let tail = file_page(&path, 56 * 1024 * 1024, true).unwrap();
+        assert_eq!(tail["data"], "end");
+        assert_eq!(tail["nextOffset"], Value::Null);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn previews_only_recorded_chat_images_with_real_pixels() {
         let root = std::env::temp_dir().join(format!("lumo-tool-image-{}", uuid::Uuid::new_v4()));

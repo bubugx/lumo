@@ -21,6 +21,8 @@ pub struct QueueEntry {
     pub message: Value,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub preparing: bool,
 }
 pub(crate) fn now() -> u64 {
     SystemTime::now()
@@ -78,7 +80,7 @@ fn validate_message(message: &Value, message_id: &str) -> Result<(), String> {
     Ok(())
 }
 const COLUMNS: &str =
-    "message_id,session_id,revision,status,message,created_at,updated_at,position";
+    "message_id,session_id,revision,status,message,created_at,updated_at,position, (json_extract(message,'$.queuePreparation') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_queue_jobs WHERE host_queue_jobs.message_id=host_queue.message_id))";
 fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
     let raw: String = row.get(4)?;
     Ok(QueueEntry {
@@ -92,6 +94,7 @@ fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
         })?,
         created_at: row.get::<_, i64>(5)? as u64,
         updated_at: row.get::<_, i64>(6)? as u64,
+        preparing: row.get(8)?,
     })
 }
 pub(crate) fn entry_query(tx: &Transaction<'_>, id: &str) -> Result<Option<QueueEntry>, String> {
@@ -363,6 +366,9 @@ pub(crate) fn mutate_on(
             return Err("此队列消息已有执行配置，请使用编辑操作修改".into());
         }
         if previous.is_none() {
+            if before.as_ref().is_some_and(|entry| entry.preparing) {
+                tx.execute("UPDATE host_queue SET revision=revision+1, updated_at=?2 WHERE message_id=?1", params![id,time as i64]).map_err(database)?;
+            }
             let used: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1) OR EXISTS(SELECT 1 FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1)",[&spec.request.run_id],|r|r.get(0)).map_err(database)?;
             if used {
                 return Err("此运行标识已存在，请重新准备任务".into());
@@ -423,6 +429,7 @@ pub(crate) fn mutate_on(
         }
     }
     let entry = entry_query(&tx, id)?.ok_or("队列事务丢失消息")?;
+    let event_kind = event_kind.or_else(|| (before.as_ref().is_some_and(|entry| entry.preparing) && !entry.preparing && entry.status == "queued").then_some("queue.updated"));
     if let Some(kind) = event_kind {
         records.push(event(
             &tx,
@@ -545,17 +552,19 @@ pub async fn host_queue_remove(
     message_id: String,
     revision: u64,
 ) -> Result<QueueEntry, String> {
-    execute(
-        app,
+    let entry = execute(
+        app.clone(),
         state,
         command_id,
-        session_id,
+        session_id.clone(),
         Mutation::Remove {
             message_id,
             revision,
         },
     )
-    .await
+    .await?;
+    crate::host_queue_runtime::start(app, session_id);
+    Ok(entry)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -599,8 +608,10 @@ fn reorder(store: &HostStore, command: &str, session: &str, order: Vec<QueueOrde
 #[tauri::command]
 pub async fn host_queue_reorder(app: AppHandle, state: State<'_, crate::Hub>, command_id:String, session_id:String, order:Vec<QueueOrder>) -> Result<Vec<QueueEntry>,String> {
     let store = state.host.clone();
-    let (entries,events) = tauri::async_runtime::spawn_blocking(move||reorder(&store,&command_id,&session_id,order)).await.map_err(database)??;
+    let key = session_id.clone();
+    let (entries,events) = tauri::async_runtime::spawn_blocking(move||reorder(&store,&command_id,&key,order)).await.map_err(database)??;
     host_execution::publish(&app, events);
+    crate::host_queue_runtime::start(app, session_id);
     Ok(entries)
 }
 

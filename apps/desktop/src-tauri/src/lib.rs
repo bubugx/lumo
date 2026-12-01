@@ -1739,6 +1739,18 @@ async fn open_html_preview(
     state.open(&cwd, &path, content).await
 }
 #[tauri::command]
+async fn open_media_preview(view: tauri::Webview, state: State<'_, html_preview::Previews>, cwd: String, path: String) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以打开文件预览".into()); }
+    state.open_media(&cwd, &path).await
+}
+#[tauri::command]
+async fn open_preview_in_system(view: tauri::Webview, cwd: String, path: String) -> Result<(), String> {
+    if view.label() != "main" { return Err("只有客户端可以打开文件".into()); }
+    let file = file_access::preview_path(&cwd, &path)?;
+    if !file.is_file() { return Err("文件不存在或无法打开".into()); }
+    tauri_plugin_opener::open_path(file, None::<&str>).map_err(|error| error.to_string())
+}
+#[tauri::command]
 fn close_html_preview(state: State<'_, html_preview::Previews>, id: String) {
     state.close(&id);
 }
@@ -1771,17 +1783,38 @@ async fn git_file_original(view: tauri::Webview, cwd: String, path: String) -> R
     file_preview::original(cwd, path).await
 }
 #[tauri::command]
-fn list_session_artifacts(cwd:String, session_id:String, run_id:Option<String>, paths:Vec<String>) -> Result<Vec<Value>,String> {
-    data_paths::list_artifacts(&cwd,&session_id,run_id.as_deref(),&paths)
+async fn list_session_artifacts(cwd: String, session_id: String, run_id: Option<String>, paths: Vec<String>) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        data_paths::list_artifacts(&cwd, &session_id, run_id.as_deref(), &paths)
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn read_workspace_file(cwd: String, path: String) -> Result<String, String> {
     storage::read_text(&storage::within(&cwd, &path)?)
 }
 #[tauri::command]
+async fn read_preview_size(view: tauri::Webview, cwd: String, path: String) -> Result<u64, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    tauri::async_runtime::spawn_blocking(move || file_preview::preview_size(&cwd, &path))
+        .await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn read_preview_page(view: tauri::Webview, cwd: String, path: String, offset: u64, workspace_only: bool, text: bool) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = if workspace_only { storage::within(&cwd, &path)? } else { file_access::preview_path(&cwd, &path)? };
+        file_preview::file_page(&file, offset, text)
+    }).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn read_workspace_diff(view: tauri::Webview, cwd: String, path: String, offset: usize) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    file_preview::git_diff(cwd, path, offset).await
+}
+#[tauri::command]
 async fn read_preview_file(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
-    tauri::async_runtime::spawn_blocking(move || storage::read_text(&file_access::preview_path(&cwd,&path)?)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || file_preview::text(&cwd, &path)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn read_preview_asset(view: tauri::Webview, cwd: String, path: String) -> Result<Value, String> {
@@ -2649,6 +2682,9 @@ pub fn run() {
             scan_resources,
             read_workspace_file,
             read_preview_file,
+            read_preview_size,
+            read_preview_page,
+            read_workspace_diff,
             read_preview_asset,
             file_preview_access,
             list_session_artifacts,
@@ -2656,6 +2692,8 @@ pub fn run() {
             reveal_workspace_file,
             reveal_chat_attachment,
             open_html_preview,
+            open_media_preview,
+            open_preview_in_system,
             close_html_preview,
             read_chat_attachment,
             read_tool_image,

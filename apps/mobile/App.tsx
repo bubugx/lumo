@@ -1,3 +1,7 @@
+import type { PermissionMode } from "@lumo/protocol/native-wire";
+import { ProjectGit } from "./ProjectGit";
+import type { RemoteAgentSelection, RemoteModelOptions, Snapshot } from "@lumo/protocol/remote-types";
+import * as Crypto from "expo-crypto";
 import { visibleAssistantText } from "@lumo/protocol/message-text";
 import { LinearGradient } from "expo-linear-gradient";
 import {SessionList, SessionFilters, filterSessions, type SessionFilter} from "./SessionList";
@@ -80,6 +84,7 @@ function Mobile() {
   const [picker, setPickerState] = useState<
     | "agent"
     | "account"
+    | "model"
     | "workspace"
     | "mode"
     | "members"
@@ -87,6 +92,7 @@ function Mobile() {
     | "sessions"
     | "projects"
     | "device"
+    | "permission"
     | "more"
     | null
   >(null);
@@ -169,6 +175,7 @@ function Mobile() {
     historyAnchor.current = null;
     scrollPosition.current = { y: 0, height: 0 };
     setShowLatest(false);
+    setSendError("");
   }, [sessionId, state.activeDeviceId]);
   const [scanning, setScanning] = useState(false);
   const incomingLink = useRef<string | null>(null);
@@ -179,9 +186,16 @@ function Mobile() {
   const composerInput = useRef<TextInput>(null);
   const [agent, setAgent] = useState("");
   const [providerInstanceId, setProviderInstanceId] = useState("");
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState<RemoteModelOptions>();
+  const [modelError, setModelError] = useState("");
+  const pendingSend = useRef<{ key: string; id: string } | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "archived">("all");
+  const [draftPermission, setDraftPermission] = useState<PermissionMode>("ask");
   const [mode, setMode] = useState<"single" | "team">("single");
   const [members, setMembers] = useState<string[] | undefined>();
   const [files, setFiles] = useState<MobileAttachment[]>([]);
@@ -202,6 +216,8 @@ function Mobile() {
       setSourceMessageId("");
       setAgent("");
       setProviderInstanceId("");
+      setModel("");
+      pendingSend.current = null;
       setWorkspace("");
       setMembers(undefined);
       setMode("single");
@@ -394,8 +410,46 @@ function Mobile() {
     [];
   const managed = state.snapshot.sessions.find((s) => s.id === manageId);
   const connected = state.status === "connected";
+  const activePermission = current?.permissionMode || draftPermission;
+  const permissions = [
+    { id: "ask", name: "请求批准", detail: "按 Agent 的严格审批模式执行" },
+    { id: "auto", name: "自动审批", detail: "常规项目操作自动通过，越界操作请求批准" },
+    { id: "full", name: "完全访问", detail: "允许 Agent 自主操作文件和网络" },
+  ] as const;
+  const pendingApprovals = current?.pendingApprovals ?? current?.messages.flatMap(message =>
+    message.approval && message.status === "approval" ? [{ messageId: message.id, approval: message.approval }] : [],
+  ) ?? [];
+  const selectedPermission = permissions.find(item => item.id === activePermission)?.name;
   const agentId = current?.agentId || agent || state.snapshot.agents[0]?.id;
-  const workspaceId = current?.workspaceId || workspace;
+  const workspaceId = current?.workspaceId ?? workspace;
+  const accountId = current ? current.providerInstanceId || "" : providerInstanceId;
+  const selectedModel = current
+    ? current.profileId ? "custom:" + current.profileId : current.nativeModel ? "native:" + current.nativeModel : ""
+    : model;
+  const canConfigureAgent = !!state.snapshot.capabilities?.includes("session_agent");
+  const agentSettingsDisabled = busy || !connected || !!current?.archivedAt;
+  useEffect(() => {
+    if (picker !== "model" || !agentId || !connected) return;
+    let active = true;
+    setModels(undefined);
+    setModelError("");
+    void connection.request<RemoteModelOptions>("agent_models", {
+      agentId, providerInstanceId: accountId, workspaceId, sessionId: current?.id,
+    }).then(result => {
+      if (active) {
+        setModels(result);
+        setModelError(result.error || "");
+      }
+    }, error => {
+      if (active) setModelError(error.message);
+    });
+    return () => { active = false; };
+  }, [picker, agentId, accountId, workspaceId, current?.id, connected, state.activeDeviceId]);
+  const modelName = selectedModel.startsWith("native:")
+    ? models?.native.find(item => item.id === selectedModel.slice(7))?.name || selectedModel.slice(7)
+    : selectedModel.startsWith("custom:")
+      ? models?.profiles.find(item => item.id === selectedModel.slice(7))?.name || "自定义模型"
+      : "跟随 CLI 默认";
   const run = async (fn: () => Promise<unknown>) => {
     if (requestInFlight.current) return;
     requestInFlight.current = true;
@@ -408,6 +462,43 @@ function Mobile() {
       requestInFlight.current = false;
       setBusy(false);
     }
+  };
+  const selectAgentSettings = (nextAgent: string, nextAccount: string, nextModel: string) => {
+    if (!current) {
+      setAgent(nextAgent);
+      setProviderInstanceId(nextAccount);
+      setModel(nextModel);
+      setPicker(null);
+      return;
+    }
+    if (!canConfigureAgent) {
+      warn("请先更新电脑端 Lumo，再切换会话的 Agent 或模型。");
+      return;
+    }
+    void run(async () => {
+      const selection: RemoteAgentSelection = {
+        agentId: nextAgent,
+        providerInstanceId: nextAccount,
+        nativeModel: nextModel.startsWith("native:") ? nextModel.slice(7) : undefined,
+        profileId: nextModel.startsWith("custom:") ? nextModel.slice(7) : undefined,
+      };
+      const snapshot = await connection.request<Snapshot>("set_session_agent", { ...selection, sessionId: current.id });
+      connection.update({ snapshot });
+      setPicker(null);
+    });
+  };
+  const forkConversation = (session: MobileSession) => {
+    if (!requireFeature("session_branch")) return;
+    void run(async () => {
+      const result = await connection.request<{ id: string; snapshot: Snapshot }>("fork_session", { sessionId: session.id });
+      clearFiles();
+      setDraft("");
+      followMessages.current = true;
+      connection.update({ snapshot: result.snapshot });
+      setSessionId(result.id);
+      setTab("new");
+      setPicker(null);
+    });
   };
   const clearFiles = () => {
     for (const file of files)
@@ -505,10 +596,12 @@ function Mobile() {
       }
     });
   const newConversation = () => {
+    if (requestInFlight.current) return;
     clearFiles();
     setSessionId("");
     setTab("new");
     setDraft("");
+    pendingSend.current = null;
     setSourceMessageId("");
     setPicker(null);
   };
@@ -538,28 +631,45 @@ function Mobile() {
   const submit = () =>
     void run(async () => {
       if (!draft.trim() && !files.length) return;
-      let id = sessionId;
-      if (!id) {
-        const result = await connection.request<{ id: string }>("new_session", {
-          agentId: agent || state.snapshot.agents[0]?.id,
-          providerInstanceId: providerInstanceId || undefined,
-          workspaceId: workspace,
-          mode,
-          roleIds: members,
+      setSending(true);
+      setSendError("");
+      try {
+        let id = sessionId;
+        if (!id) {
+          const result = await connection.request<{ id: string }>("new_session", {
+            agentId: agent || state.snapshot.agents[0]?.id,
+            providerInstanceId: providerInstanceId || undefined,
+            ...(model.startsWith("native:") ? { nativeModel: model.slice(7) } : {}),
+            ...(model.startsWith("custom:") ? { profileId: model.slice(7) } : {}),
+            workspaceId: workspace,
+            mode,
+            permissionMode: draftPermission,
+            roleIds: members,
+          });
+          id = result.id;
+          setSessionId(id);
+        }
+        followMessages.current = true;
+        const attachmentIds = files.map(file => file.id);
+        const key = JSON.stringify([state.activeDeviceId, id, draft, sourceMessageId, attachmentIds]);
+        if (pendingSend.current?.key !== key)
+          pendingSend.current = { key, id: Crypto.randomUUID() };
+        await connection.request("send_message", {
+          sessionId: id,
+          ...(state.snapshot.capabilities?.includes("send_receipt") ? { clientMessageId: pendingSend.current.id } : {}),
+          text: draft,
+          sourceMessageId: sourceMessageId || undefined,
+          attachmentIds,
         });
-        id = result.id;
-        setSessionId(id);
+        pendingSend.current = null;
+        clearFiles();
+        setDraft("");
+        setTab("new");
+      } catch (error) {
+        setSendError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setSending(false);
       }
-      followMessages.current = true;
-      await connection.request("send_message", {
-        sessionId: id,
-        text: draft,
-        sourceMessageId: sourceMessageId || undefined,
-        attachmentIds: files.map((file) => file.id),
-      });
-      clearFiles();
-      setDraft("");
-      setTab("new");
     });
   const copyMessage = (sessionId: string, messageId: string, assistant: boolean) => {
     // Safari requires clipboard.write during the gesture, before network awaits.
@@ -988,9 +1098,6 @@ function Mobile() {
                           )}
                         </View>
                       )}
-                      {m.approval && (
-                        <ApprovalRemote sessionId={current.id} message={m} />
-                      )}
                     </View>
                   ))}
                 </>
@@ -1039,6 +1146,15 @@ function Mobile() {
               </Pressable>
             )}
             </View>
+            {current && pendingApprovals.length > 0 && (
+              <ScrollView style={{ maxHeight: Math.min(285, layoutHeight * 0.32), flexGrow: 0 }}
+                contentContainerStyle={{ paddingHorizontal: pagePadding, paddingBottom: 6 }} keyboardShouldPersistTaps="handled">
+                {pendingApprovals.map(({ messageId, approval }) => (
+                  <ApprovalRemote key={messageId + ":" + (approval.id || "")} sessionId={current.id}
+                    messageId={messageId} approval={approval} />
+                ))}
+              </ScrollView>
+            )}
             {(connected || current) && <Glass style={styles.composerDock}>
             {current && ["thinking", "approval"].includes(current.status) && (
               <View style={styles.liveRow}>
@@ -1128,7 +1244,7 @@ function Mobile() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="选择 Agent"
-                    disabled={!!current}
+                    disabled={agentSettingsDisabled}
                     onPress={() => setPicker("agent")}
                     style={styles.contextButton}
                   >
@@ -1141,14 +1257,21 @@ function Mobile() {
                       {state.snapshot.agents.find((a) => a.id === agentId)
                         ?.name || "选择 Agent"}
                     </Text>
-                    {!current && (
-                      <Ionicons
-                        name="chevron-down"
-                        size={12}
-                        color={colors.muted}
-                      />
-                    )}
+                    <Ionicons name="chevron-down" size={12} color={colors.muted} />
                   </Pressable>
+                  {canConfigureAgent && agentId && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="选择模型"
+                      disabled={agentSettingsDisabled}
+                      onPress={() => setPicker("model")}
+                      style={styles.contextButton}
+                    >
+                      <Ionicons name="options-outline" size={15} color={colors.muted} />
+                      <Text numberOfLines={1} style={styles.contextText}>{modelName}</Text>
+                      <Ionicons name="chevron-down" size={12} color={colors.muted} />
+                    </Pressable>
+                  )}
                   {(state.snapshot.providerInstances?.some(
                     (item) => item.agentId === agentId,
                   ) ||
@@ -1156,7 +1279,7 @@ function Mobile() {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="选择账号实例"
-                      disabled={!!current}
+                      disabled={agentSettingsDisabled}
                       onPress={() => setPicker("account")}
                       style={styles.contextButton}
                     >
@@ -1164,19 +1287,22 @@ function Mobile() {
                         {state.snapshot.providerInstances?.find(
                           (item) =>
                             item.id ===
-                            (current?.providerInstanceId || providerInstanceId),
+                            accountId,
                         )?.name ||
                           (current?.providerInstanceId
                             ? "账号已移除"
                             : "默认账号")}
                       </Text>
-                      {!current && (
-                        <Ionicons
-                          name="chevron-down"
-                          size={12}
-                          color={colors.muted}
-                        />
-                      )}
+                      <Ionicons name="chevron-down" size={12} color={colors.muted} />
+                    </Pressable>
+                  )}
+                  {state.snapshot.capabilities?.includes("session_permission") && (
+                    <Pressable accessibilityRole="button" accessibilityLabel={`访问权限 · ${selectedPermission}`}
+                      disabled={!connected || !!current?.archivedAt}
+                      onPress={() => setPicker("permission")} style={styles.contextButton}>
+                      <Ionicons name="shield-outline" size={15} color={colors.secondary} />
+                      <Text numberOfLines={1} style={styles.contextText}>{selectedPermission}</Text>
+                      <Ionicons name="chevron-down" size={12} color={colors.muted} />
                     </Pressable>
                   )}
                   <Pressable
@@ -1243,6 +1369,16 @@ function Mobile() {
                     ))}
                   </View>
                 )}
+                {!!(sendError || (!connected && state.error)) && (
+                  <View style={{ paddingHorizontal: 8, paddingBottom: 5 }}>
+                    <Text accessibilityRole="alert" style={styles.smallMuted}>{sendError || state.error}</Text>
+                    {!connected && state.pairing && (
+                      <Pressable accessibilityRole="button" onPress={() => void run(() => connection.connect())}>
+                        <Text style={[styles.smallMuted, { color: colors.accent, paddingVertical: 6 }]}>重新连接</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                )}
                 {!!uploading && (
                   <Text
                     accessibilityLiveRegion="polite"
@@ -1282,7 +1418,7 @@ function Mobile() {
                     placeholderTextColor={colors.muted}
                     multiline
                     underlineColorAndroid="transparent"
-                    editable={!current?.archivedAt}
+                    editable={!current?.archivedAt && !sending}
                     style={[
                       styles.composerInput,
                       Platform.OS === "web" &&
@@ -1318,7 +1454,10 @@ function Mobile() {
                       },
                     ]}
                   >
-                    <Ionicons name="arrow-up" size={20} color="white" />
+                    {sending
+                      ? <ActivityIndicator size="small" color="white" accessibilityLabel="等待电脑接收消息" />
+                      : <Ionicons name="arrow-up" size={20} color="white" />}
+
                   </Pressable>
                 </View>
               </Glass>
@@ -1439,8 +1578,10 @@ function Mobile() {
                         {
                           agent: "选择 Agent",
                           account: "选择账号实例",
+                          model: "选择模型",
                           workspace: "选择项目",
                           mode: "会话模式",
+                          permission: "访问权限",
                           members: "角色目录",
                           manage: "会话管理",
                           sessions: "Lumo",
@@ -1464,6 +1605,16 @@ function Mobile() {
                 <ScrollView keyboardShouldPersistTaps="handled" style={presentedPicker === "sessions" ? {flex:1} : undefined}>
                   {presentedPicker === "more" ? (
                     <View>
+                      {current?.workspaceId && state.snapshot.capabilities?.includes("project_git") && (
+                        <ProjectGit sessionId={current.id} deviceId={state.activeDeviceId} />
+                      )}
+                      {state.snapshot.capabilities?.includes("session_permission") && !current?.archivedAt && (
+                        <Pressable accessibilityRole="button" style={styles.sheetOption} onPress={() => setPicker("permission")}>
+                          <Ionicons name="shield-outline" size={20} color={colors.secondary} />
+                          <Text style={styles.sheetOptionText}>访问权限</Text>
+                          <Text style={styles.smallMuted}>{selectedPermission}</Text>
+                        </Pressable>
+                      )}
                       <Pressable
                         accessibilityRole="button"
                         style={styles.sheetOption}
@@ -1491,6 +1642,18 @@ function Mobile() {
                         />
                         <Text style={styles.sheetOptionText}>设置</Text>
                       </Pressable>
+                      {current && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="基于当前会话创建分支"
+                          disabled={!connected || busy}
+                          style={styles.sheetOption}
+                          onPress={() => forkConversation(current)}
+                        >
+                          <Ionicons name="git-branch-outline" size={20} color={colors.secondary} />
+                          <Text style={styles.sheetOptionText}>基于当前会话创建分支</Text>
+                        </Pressable>
+                      )}
                       {current && (
                         <Pressable
                           accessibilityRole="button"
@@ -1563,6 +1726,27 @@ function Mobile() {
                             );
                         }}
                       />
+                    </View>
+                  ) : presentedPicker === "permission" ? (
+                    <View>
+                      {permissions.map(item => (
+                        <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: item.id === activePermission }}
+                          style={styles.sheetOption} onPress={() => {
+                            if (!current) { setDraftPermission(item.id); setPicker(null); return; }
+                            void run(async () => {
+                              const snapshot = await connection.request<Snapshot>("set_session_permission", { sessionId: current.id, mode: item.id });
+                              connection.update({ snapshot });
+                              setPicker(null);
+                            });
+                          }}>
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <Text style={styles.sheetOptionText}>{item.name}</Text>
+                            <Text style={styles.smallMuted}>{item.detail}</Text>
+                          </View>
+                          {item.id === activePermission && <Ionicons name="checkmark" size={18} color={colors.secondary} />}
+                        </Pressable>
+                      ))}
+                      {!!current?.busy && <Text style={[styles.smallMuted, { padding: 12 }]}>运行中的 Agent 沙箱配置从下一轮生效。</Text>}
                     </View>
                   ) : presentedPicker === "mode" ? (
                     <View style={{ gap: 12 }}>
@@ -1719,10 +1903,7 @@ function Mobile() {
                         key={item.id}
                         accessibilityRole="button"
                         style={styles.sheetOption}
-                        onPress={() => {
-                          setProviderInstanceId(item.id);
-                          setPicker(null);
-                        }}
+                        onPress={() => selectAgentSettings(agentId, item.id, item.id === accountId ? selectedModel : "")}
                       >
                         <Ionicons
                           name="person-outline"
@@ -1730,7 +1911,7 @@ function Mobile() {
                           color={colors.accent}
                         />
                         <Text style={styles.sheetOptionText}>{item.name}</Text>
-                        {providerInstanceId === item.id && (
+                        {accountId === item.id && (
                           <Ionicons
                             name="checkmark"
                             size={19}
@@ -1739,17 +1920,34 @@ function Mobile() {
                         )}
                       </Pressable>
                     ))
+                  ) : presentedPicker === "model" ? (
+                    <>
+                      {([{ id: "", name: "跟随 CLI 默认" },
+                        ...(models?.native || []).map(item => ({ id: "native:" + item.id, name: item.name })),
+                        ...(models?.profiles || []).map(item => ({ id: "custom:" + item.id, name: item.name })),
+                      ]).map(item => (
+                        <Pressable
+                          key={item.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: selectedModel === item.id }}
+                          style={styles.sheetOption}
+                          onPress={() => selectAgentSettings(agentId, accountId, item.id)}
+                        >
+                          <Text style={styles.sheetOptionText}>{item.name}</Text>
+                          {selectedModel === item.id && <Ionicons name="checkmark" size={19} color={colors.accent} />}
+                        </Pressable>
+                      ))}
+                      {modelError ? <Text accessibilityRole="alert" style={styles.empty}>{modelError}</Text>
+                        : !models ? <ActivityIndicator accessibilityLabel="正在读取模型" color={colors.accent} />
+                        : !models.native.length && !models.profiles.length ? <Text style={styles.empty}>当前 Agent 使用 CLI 默认模型。</Text> : null}
+                    </>
                   ) : presentedPicker === "agent" ? (
                     state.snapshot.agents.length ? (
                       state.snapshot.agents.map((a) => (
                         <Pressable
                           key={a.id}
                           accessibilityRole="button"
-                          onPress={() => {
-                            setAgent(a.id);
-                            setProviderInstanceId("");
-                            setPicker(null);
-                          }}
+                          onPress={() => selectAgentSettings(a.id, a.id === agentId ? accountId : "", a.id === agentId ? selectedModel : "")}
                           style={styles.sheetOption}
                         >
                           <Ionicons

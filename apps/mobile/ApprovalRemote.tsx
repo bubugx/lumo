@@ -1,17 +1,19 @@
 import React, { useState } from "react";
 import { View, Text, TextInput, Pressable } from "react-native";
-import { connection, type MobileSession } from "./connection";
+import type { RemoteApproval } from "@lumo/protocol/remote-types";
+import { connection } from "./connection";
 import { Glass, Action } from "./MobileControls";
 import { colors, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 export function ApprovalRemote({
   sessionId,
-  message,
+  messageId,
+  approval,
 }: {
   sessionId: string;
-  message: MobileSession["messages"][number];
+  messageId: string;
+  approval: RemoteApproval;
 }) {
-  const approval = message.approval!;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const raw = Array.isArray(approval.input?.questions)
@@ -31,7 +33,8 @@ export function ApprovalRemote({
     try {
       await connection.request("respond_approval", {
         sessionId,
-        messageId: message.id,
+        messageId,
+        approvalId: approval.id,
         allow,
         answer: approval.question ? JSON.stringify(answers) : undefined,
       });
@@ -41,13 +44,13 @@ export function ApprovalRemote({
       setBusy(false);
     }
   };
-  const command = approval.input?.command;
+  const command = approval.command || approval.input?.command;
   return (
     <Glass style={styles.approval}>
       <Text style={styles.approvalTitle}>
         {approval.question
           ? "需要你补充信息"
-          : approval.title || "需要你的确认"}
+          : approval.title?.includes("/request") ? "授权 Agent 操作" : approval.title || "需要你的确认"}
       </Text>
       {approval.question ? (
         questions.map((q) => (
@@ -79,11 +82,13 @@ export function ApprovalRemote({
           </View>
         ))
       ) : (
-        <Text style={styles.approvalBody}>
-          {approval.description ||
-            (Array.isArray(command) ? command.join(" ") : command) ||
-            "Agent 请求执行下一步操作"}
-        </Text>
+        <View style={{ gap: 6 }}>
+          {!!approval.description && <Text selectable style={styles.approvalBody}>{approval.description}</Text>}
+          {!!command && <Text selectable style={[styles.approvalBody, { fontFamily: "monospace" }]}>
+            {Array.isArray(command) ? command.join(" ") : command}
+          </Text>}
+          {!approval.description && !command && <Text style={styles.approvalBody}>Agent 未提供操作目标。</Text>}
+        </View>
       )}
       <View style={styles.inlineActions}>
         <Action

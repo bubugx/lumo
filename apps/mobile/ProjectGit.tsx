@@ -1,0 +1,40 @@
+import React, { useEffect, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import Ionicons from "./MobileIcon";
+import { connection } from "./connection";
+import { colors } from "./mobile-theme";
+import { styles } from "./mobile-styles";
+
+type GitInfo = { repository: boolean; branch?: string; worktree?: string };
+export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceId?: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [info, setInfo] = useState<GitInfo>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    setInfo(undefined);
+    setError("");
+    connection.request<GitInfo>("get_project_git", { sessionId }).then(
+      value => { if (active) setInfo(value); },
+      reason => { if (active) setError(String(reason.message || reason)); },
+    );
+    return () => { active = false; };
+  }, [expanded, deviceId, sessionId]);
+  return (
+    <View>
+      <Pressable accessibilityRole="button" accessibilityLabel="项目 Git" accessibilityState={{ expanded }} style={styles.sheetOption}
+        onPress={() => setExpanded(value => !value)}>
+        <Ionicons name="git-branch-outline" size={20} color={colors.secondary} />
+        <Text style={styles.sheetOptionText}>项目 Git</Text>
+        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
+      </Pressable>
+      {expanded && <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
+        <Text selectable style={styles.smallMuted}>
+          {error || (info ? info.repository ? `分支 · ${info.branch || "未知"}` : "当前项目未使用 Git" : "正在读取 Git 信息…")}
+        </Text>
+        {!!info?.worktree && <Text selectable style={styles.smallMuted}>工作树 · {info.worktree}</Text>}
+      </View>}
+    </View>
+  );
+}

@@ -1,6 +1,7 @@
+import { approvalDetails } from "@lumo/protocol/approval-details";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
-import { messageArtifacts } from "./message-artifacts";
+import { runMessageArtifacts } from "./message-artifacts";
 import { teamActivities } from "./team-activity";
 import { projectTeam, type TeamView } from "./host-team";
 import { activityLabel, toolImagePath } from "@lumo/protocol/activity";
@@ -15,7 +16,9 @@ import {
   type RemoteMessage,
 } from "@lumo/protocol";
 import { call, desktop, errorText, uid } from "./bridge";
-import { useHub, patchSession } from "./store";
+import { useHub, patchSession, setSessionPermission } from "./store";
+import { discoverModels } from "./agent-models";
+import type { RemoteAgentSelection } from "@lumo/protocol/remote-types";
 import { instanceAgent } from "./provider-instances";
 import { limitSnapshot } from "./remoteSnapshot";
 import { assertCurrentService } from "./service";
@@ -38,6 +41,7 @@ export type RemoteConfig = {
 
 function createRemote(channel: "desktop" | "mobile") {
 const media = new RemoteMedia();
+const sendReceipts = new Map<string, Promise<{ ok: true }>>();
 const artifacts = new RemoteArtifacts();
 const uploads = new RemoteUploads((name,data)=>call("import_attachment",{name,data}));
 const useRemote = create<{
@@ -105,6 +109,7 @@ async function remoteStart(config: RemoteConfig) {
   seen.clear();
   if (!samePair) {
     uploads.reset();
+    sendReceipts.clear();
     media.reset(); artifacts.reset();
   }
   try {
@@ -135,6 +140,7 @@ async function remoteStart(config: RemoteConfig) {
 }
 async function remoteClose(revoke = true) {
   stopped = true;
+  sendReceipts.clear();
   connectionId = "";
   clearTimeout(reconnectTimer);
   reconnectTimer = undefined;
@@ -184,6 +190,28 @@ async function send(value: unknown) {
     packet: encryptPacket(config.key, config.room, value, random),
   });
 }
+function permissionMode(value: unknown) {
+  return value === "ask" || value === "auto" || value === "full" ? value : undefined;
+}
+function remoteApproval(approval: NonNullable<import("./types").Message["approval"]>) {
+  const details = approvalDetails(approval.title, approval.input);
+  const input = approval.input as { questions?: Record<string, unknown>[] } | undefined;
+  return {
+    id: approval.id,
+    title: (approval.question ? approval.title : details.title).slice(0, 256),
+    description: details.description.slice(0, 3000),
+    command: details.command.slice(0, 3000),
+    question: approval.question,
+    input: approval.question && Array.isArray(input?.questions) ? {
+      questions: input.questions.filter(q => q && typeof q === "object").slice(0, 8).map(q => ({
+        id: String(q.id ?? q.question ?? q.header ?? "").slice(0, 512),
+        question: String(q.question ?? q.header ?? "").slice(0, 500),
+        options: (Array.isArray(q.options) ? q.options : []).slice(0, 10)
+          .map(option => typeof option === "string" ? option.slice(0, 120) : { label: String(option?.label ?? "").slice(0, 120) }),
+      })),
+    } : undefined,
+  };
+}
 function snapshot(history?: { sessionId: string; before: string }) {
   const hub = useHub.getState();
   const sessions = hub.sessions
@@ -201,11 +229,18 @@ function snapshot(history?: { sessionId: string; before: string }) {
       id: session.id,
       deviceTask: session.deviceTask ? { id: session.deviceTask.id, error: session.deviceTask.error } : undefined,
       name: session.name.slice(0, 200),
-      status: session.status,
+      status: session.messages.some(m => m.status === "approval" && m.approval) ? "approval" : session.status,
       mode: session.mode,
+      permissionMode: session.permissionMode || hub.defaultPermissionMode || "ask",
+      pendingApprovals: session.id === selectedSession && !history
+        ? session.messages.filter(m => m.approval && m.runId && m.status === "approval")
+            .slice(-16).map(m => ({ messageId: m.id, approval: remoteApproval(m.approval!) }))
+        : undefined,
       modeLocked: sessionModeLocked(session),
       agentId: session.agentId,
       providerInstanceId: session.providerInstanceId,
+      nativeModel: session.nativeModel,
+      profileId: session.profileId,
       workspaceId: session.workspaceId,
       created: session.created,
       pinnedAt: session.pinnedAt,
@@ -326,7 +361,11 @@ function snapshot(history?: { sessionId: string; before: string }) {
           fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
             ?.slice(0, 10)
             .map((f) => ({ ...f, path: f.path.slice(0, 1024) })),
-          artifacts: messageChangesReady(m, session) ? messageArtifacts(m).slice(0, 30) : undefined,
+          artifacts: messageChangesReady(m, session) ? runMessageArtifacts(
+            m,
+            session,
+            hub.workspaces.find(workspace => workspace.id === session.workspaceId)?.path || session.directory,
+          )?.slice(0, 30) : undefined,
           fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
           attachments: m.attachments?.map((file) => ({
             id: file.id,
@@ -352,10 +391,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
             .map((b) => b.text || "")
             .join("\n")
             .slice(0, 4000),
-          approval:
-            m.approval && JSON.stringify(m.approval).length <= 16000
-              ? { ...m.approval }
-              : undefined,
+          approval: m.approval && m.status === "approval" && session.id === selectedSession && !history ? remoteApproval(m.approval) : undefined,
         })),
     }));
   return limitSnapshot(
@@ -398,6 +434,14 @@ function snapshot(history?: { sessionId: string; before: string }) {
         "file_changes",
         "message_artifacts",
         "provider_instances",
+        "session_agent",
+        "session_permission",
+        "project_git",
+        "file_diff",
+        "artifact_pages",
+        "session_branch",
+        "send_receipt",
+        "desktop_ping",
         "host_queue",
         "host_team",
       ],
@@ -438,10 +482,38 @@ function validateRoles(value: unknown, fallback: string[]) {
     throw new Error("群聊成员不可用，请重新选择");
   return value as string[];
 }
+function remoteAgent(
+  hub: ReturnType<typeof useHub.getState>,
+  agentId: unknown,
+  instanceId: unknown,
+) {
+  const agent = hub.agents.find(item => item.id === agentId);
+  if (!agent || !hub.detections.some(item => item.id === agentId && item.installed))
+    throw Error("Agent 不可用，请重新选择");
+  if (instanceId !== undefined && typeof instanceId !== "string")
+    throw Error("账号实例无效，请重新选择账号。");
+  return instanceAgent(agent, hub.providerInstances, instanceId || undefined);
+}
+
+function remoteAgentSelection(
+  hub: ReturnType<typeof useHub.getState>,
+  args: Record<string, unknown>,
+): RemoteAgentSelection {
+  const agent = remoteAgent(hub, args.agentId, args.providerInstanceId);
+  const { nativeModel, profileId } = args;
+  if (nativeModel !== undefined && (typeof nativeModel !== "string" || nativeModel.length > 200 || /[\u0000-\u001f]/.test(nativeModel)))
+    throw Error("模型无效，请重新选择");
+  if (profileId !== undefined && (typeof profileId !== "string" || (profileId && !hub.profiles.some(profile => profile.id === profileId))))
+    throw Error("自定义模型不可用，请重新选择");
+  if (nativeModel && profileId) throw Error("请选择一个模型");
+  return { agentId: agent.id, providerInstanceId: agent.instanceId || undefined, nativeModel: nativeModel || undefined, profileId: profileId || "" };
+}
+
 async function dispatchRemote(request: RemoteMessage) {
   if (!useRemote.getState().approved) throw new Error("请在桌面端确认连接");
   const hub = useHub.getState();
   const args = request.args || {};
+  if (request.method === "desktop_ping") return { ok: true };
   if (request.method === "find_device_task") {
     if (typeof args.taskId !== "string") throw new Error("协作任务标识无效");
     const existing = hub.sessions.find(session => session.deviceTask?.id === args.taskId);
@@ -529,26 +601,24 @@ async function dispatchRemote(request: RemoteMessage) {
       snapshot: snapshot(),
     };
   }
+  if (request.method === "agent_models") {
+    const agent = remoteAgent(hub, args.agentId, args.providerInstanceId);
+    const session = hub.sessions.find(item => item.id === args.sessionId);
+    const workspaceId = session?.workspaceId || args.workspaceId;
+    const cwd = hub.workspaces.find(workspace => workspace.id === workspaceId)?.path || session?.directory;
+    const models = await discoverModels(agent, cwd).then(
+      native => ({ native, error: undefined }),
+      () => ({ native: [], error: "无法读取 Agent 的模型列表，可继续使用 CLI 默认模型或选择自定义模型。" }),
+    );
+    return {
+      error: models.error,
+      native: models.native.filter(model => model.id.length <= 200).slice(0, 250)
+        .map(({ id, name }) => ({ id, name: name.slice(0, 200) })),
+      profiles: hub.profiles.slice(0, 100).map(({ id, name }) => ({ id, name: name.slice(0, 200) })),
+    };
+  }
   if (request.method === "new_session") {
-    if (
-      args.providerInstanceId !== undefined &&
-      typeof args.providerInstanceId !== "string"
-    )
-      throw new Error("账号实例无效，请重新选择账号。");
-    const requestedInstance =
-      typeof args.providerInstanceId === "string"
-        ? args.providerInstanceId
-        : undefined;
-    if (requestedInstance) {
-      const agent = hub.agents.find((item) => item.id === args.agentId);
-      if (!agent) throw new Error("请选择对应 Agent");
-      instanceAgent(agent, hub.providerInstances, requestedInstance);
-    }
-    if (
-      args.agentId &&
-      !hub.detections.some((a) => a.id === args.agentId && a.installed)
-    )
-      throw new Error("Agent 不可用");
+    const selection = args.agentId ? remoteAgentSelection(hub, args) : undefined;
     if (
       args.workspaceId &&
       !hub.workspaces.some((w) => w.id === args.workspaceId)
@@ -568,17 +638,53 @@ async function dispatchRemote(request: RemoteMessage) {
     if (!session) throw new Error("无法创建会话");
     patchSession(session.id, (s) => ({
       ...s,
-      agentId: typeof args.agentId === "string" ? args.agentId : s.agentId,
-      providerInstanceId: requestedInstance,
+      ...selection,
       workspaceId: typeof args.workspaceId === "string" ? args.workspaceId : "",
-      permissionMode: "ask",
+      permissionMode: permissionMode(args.permissionMode) || "ask",
       roleIds,
     }));
     selectedSession = session.id;
+    await useHub.getState().save();
     return { id: session.id };
   }
   const session = hub.sessions.find((s) => s.id === args.sessionId);
   if (!session) throw new Error("会话不存在");
+  if (request.method === "set_session_permission") {
+    if (session.archivedAt) throw Error("请先恢复归档会话");
+    const mode = permissionMode(args.mode);
+    if (!mode) throw Error("访问权限无效");
+    await setSessionPermission(session.id, mode, { rememberDefault: false });
+    return snapshot();
+  }
+  if (request.method === "get_project_git") {
+    const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path;
+    return cwd ? call("project_git_info", { cwd }) : { repository: false };
+  }
+  if (request.method === "set_session_agent") {
+    if (session.archivedAt) throw Error("请先恢复归档会话");
+    const selection = remoteAgentSelection(hub, args);
+    const changed =
+      session.agentId !== selection.agentId ||
+      (session.providerInstanceId || undefined) !== selection.providerInstanceId ||
+      (session.nativeModel || undefined) !== selection.nativeModel ||
+      (session.profileId || "") !== selection.profileId;
+    if (!changed) return snapshot();
+    patchSession(session.id, current => ({
+      ...current,
+      ...selection,
+      reasoningEffort: undefined,
+      nativeIds: {},
+    }));
+    await useHub.getState().save();
+    return snapshot();
+  }
+  if (request.method === "fork_session") {
+    const fork = hub.forkSession(session.id);
+    if (!fork) throw Error("无法创建会话分支");
+    selectedSession = fork.id;
+    await useHub.getState().save();
+    return { id: fork.id, snapshot: snapshot() };
+  }
   if (request.method === "manage_session") {
     if (typeof args.name === "string") {
       if (!args.name.trim() || args.name.trim().length > 120)
@@ -622,7 +728,7 @@ async function dispatchRemote(request: RemoteMessage) {
     if (typeof args.messageId !== "string" || typeof args.path !== "string") throw Error("产物请求无效");
     const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path || session.directory || await call<string>("session_directory", {id:session.id});
     if (!cwd) throw Error("此会话缺少文件工作目录");
-    return artifacts.page(session, cwd, args.messageId, args.path, Number(args.offset ?? 0));
+    return artifacts.page(session, cwd, args.messageId, args.path, Number(args.offset ?? 0), args.format);
   }
   if (request.method === "get_message_image") {
     const message = session.messages.find((m) => m.id === args.messageId);
@@ -648,6 +754,16 @@ async function dispatchRemote(request: RemoteMessage) {
       Number(args.offset ?? 0),
       () => hub.save(),
     );
+  }
+  if (request.method === "get_message_diff") {
+    const message = session.messages.find(m => m.id === args.messageId);
+    const file = message?.fileChanges?.find(file => file.path === args.path);
+    if (!message || !file || !messageChangesReady(message, session)) throw Error("此变更不属于当前消息");
+    const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path || session.directory;
+    if (!cwd) throw Error("此会话缺少文件工作目录");
+    const offset = Number(args.offset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw Error("变更范围无效");
+    return call("read_workspace_diff", { cwd, path: file.path, offset });
   }
   if (request.method === "get_message_changes") {
     const message = session.messages.find((m) => m.id === args.messageId);
@@ -770,6 +886,16 @@ async function dispatchRemote(request: RemoteMessage) {
   }
   if (request.method === "send_message") {
     if (session.archivedAt) throw new Error("请先恢复归档会话");
+    const suppliedId = args.clientMessageId;
+    if (suppliedId !== undefined && (typeof suppliedId !== "string" || !/^[a-f0-9-]{36}$/i.test(suppliedId)))
+      throw Error("消息标识无效");
+    const clientMessageId = typeof suppliedId === "string" ? suppliedId : uid();
+    const key = session.id + "/" + clientMessageId;
+    const existing = sendReceipts.get(key);
+    if (existing) return existing;
+    if (session.messages.some(message => message.id === clientMessageId && message.role === "user") ||
+        session.queuedMessages?.some(message => message.id === clientMessageId && !message.queuePending))
+      return { ok: true };
     const original = args.sourceMessageId
       ? session.messages.find(
           (m) => m.id === args.sourceMessageId && m.role === "user",
@@ -793,7 +919,7 @@ async function dispatchRemote(request: RemoteMessage) {
       args.text.length > 100000
     )
       throw new Error("任务内容应为 1–100000 字");
-    void hub
+    const sent = hub
       .send(
         args.retry && original
           ? original.blocks
@@ -804,6 +930,7 @@ async function dispatchRemote(request: RemoteMessage) {
         files,
         {
           sessionId: session.id,
+          clientMessageId,
           ...(args.immediate === true ? { immediate: true } : {}),
           ...(args.retry && original ? { retryMessageId: original.id } : {}),
           ...(original
@@ -814,9 +941,34 @@ async function dispatchRemote(request: RemoteMessage) {
               }
             : {}),
         },
-      )
-      .catch((e) => useHub.getState().notify(errorText(e)));
-    return { ok: true };
+      );
+    // A running Agent can take minutes. Acknowledge when the turn is visible
+    // or durably queued, and surface errors before that point to the composer.
+    const receipt = new Promise<{ ok: true }>((resolve, reject) => {
+      const accepted = (current: ReturnType<typeof useHub.getState>) => {
+        const live = current.sessions.find(item => item.id === session.id);
+        if (!(live?.messages.some(message => message.id === clientMessageId) ||
+            live?.queuedMessages?.some(message => message.id === clientMessageId && !message.queuePending))) return;
+        unsubscribe();
+        resolve({ ok: true });
+      };
+      const unsubscribe = useHub.subscribe(accepted);
+      accepted(useHub.getState());
+      sent.then(() => {
+        unsubscribe();
+        resolve({ ok: true });
+      }, error => {
+        unsubscribe();
+        reject(error);
+      });
+    });
+    sendReceipts.set(key, receipt);
+    void receipt.then(() => {
+      if (sendReceipts.size > 256) sendReceipts.delete(sendReceipts.keys().next().value!);
+    }, () => {
+      if (sendReceipts.get(key) === receipt) sendReceipts.delete(key);
+    });
+    return receipt;
   }
   if (request.method === "stop_run") {
     await hub.stop(session.id);
@@ -824,7 +976,7 @@ async function dispatchRemote(request: RemoteMessage) {
   }
   if (request.method === "respond_approval") {
     const message = session.messages.find(
-      (m) => m.id === args.messageId && m.approval,
+      (m) => m.id === args.messageId && m.approval && (!args.approvalId || m.approval.id === args.approvalId),
     );
     if (!message) throw new Error("审批已过期");
     if (typeof args.allow !== "boolean") throw new Error("审批结果无效");

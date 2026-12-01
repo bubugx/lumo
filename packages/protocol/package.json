@@ -16,6 +16,7 @@
     },
     "./native-wire": "./native-wire.ts",
     "./message-text": "./message-text.ts",
+    "./approval-details": "./approval-details.ts",
     "./activity": "./activity.ts",
     "./remote-types": "./remote-types.ts",
     "./device-channel": "./device-channel.ts",

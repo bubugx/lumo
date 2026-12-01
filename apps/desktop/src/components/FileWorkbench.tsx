@@ -1,3 +1,4 @@
+import { PagedFilePreview } from "./PagedFilePreview";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -51,6 +52,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     return () => { active = false; clearTimeout(timer); };
   }, [cwd, filter, list]);
 
+  const [paged, setPaged] = useState(false);
   const [selected, setSelected] = useState("");
   const [content, setContent] = useState("");
   const [saved, setSaved] = useState("");
@@ -96,7 +98,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     if (!selected || saving) return;
     if (dirty && !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？")) return;
     const current = ++revision.current;
-    if (text) {
+    if (text && !paged) {
       const [working, base] = await Promise.allSettled([
         call<string>("read_preview_file", { cwd, path: selected }),
         call<string>("git_file_original", { cwd, path: selected }),
@@ -123,6 +125,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     setError("");
     setLoading(true);
     setSelected(path);
+    setPaged(false);
     const nextKind = previewKind(path);
     const isText = ["code", "markdown", "html"].includes(nextKind);
     setView(
@@ -133,6 +136,12 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     setOriginal("");
     try {
       if (isText) {
+        const size = await call<number>("read_preview_size", { cwd, path }).catch(() => 0);
+        if (revision.current !== current) return;
+        if (size > (nextKind === "html" ? 3.5 : 4) * 1024 * 1024) {
+          setPaged(true);
+          return;
+        }
         const [working, base] = await Promise.allSettled([
           call<string>("read_preview_file", { cwd, path }),
           call<string>("git_file_original", { cwd, path }),
@@ -254,7 +263,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
               role="group"
               aria-label="文件显示方式"
             >
-              {text && (
+              {text && !paged && (
                 <UiButton
                   aria-pressed={view === "code"}
                   onClick={() => setView("code")}
@@ -262,7 +271,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
                   代码
                 </UiButton>
               )}
-              {text && (
+              {text && !paged && (
                 <UiButton
                   aria-pressed={view === "diff"}
                   onClick={() => setView("diff")}
@@ -270,7 +279,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
                   差异
                 </UiButton>
               )}
-              {previewable && (
+              {previewable && !paged && (
                 <UiButton
                   aria-pressed={view === "preview"}
                   onClick={() => setView("preview")}
@@ -282,7 +291,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
           )}
           {selected && <RevealFileButton cwd={cwd} path={selected} />}
           {!loading && !error && <FileReferenceButton target={fileReference} />}
-          {text && selected && (
+          {text && !paged && selected && (
             <UiButton
               className="icon-button"
               title={editable ? "保存文件" : "只读查看；编辑工作区外文件请将当前会话设为完全访问"}
@@ -332,6 +341,10 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             <strong>选择文件查看</strong>
             <span>从右侧文件列表打开代码、差异或任务产物</span>
           </div>
+        ) : paged ? (
+          <FileReferenceMenu target={fileReference} key={selected}>
+            <PagedFilePreview cwd={cwd} path={selected} key={previewVersion} />
+          </FileReferenceMenu>
         ) : view === "preview" ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <ArtifactPreview cwd={cwd} path={selected} content={content} revision={previewVersion} fileReferenceEnabled={!!fileReference} />

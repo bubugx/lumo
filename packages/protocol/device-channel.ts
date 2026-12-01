@@ -51,6 +51,7 @@ export class DeviceChannel {
   private active = true;
   private stopped = false;
   private lastPong = 0;
+  private probing = false;
   private clearTimers() {
     clearTimeout(this.retry);
     this.retry = undefined;
@@ -73,10 +74,10 @@ export class DeviceChannel {
     this.active = active;
     if (!active) {
       this.clearTimers();
-      this.socket?.close();
+      if (this.socket && this.socket.readyState < 2) this.socket.close();
       return;
     }
-    if (this.state.pairing && !this.stopped)
+    if (this.state.pairing && !this.stopped && (!this.socket || this.socket.readyState > 1))
       void this.connect().catch(() => this.retryLater());
   }
 
@@ -118,11 +119,7 @@ export class DeviceChannel {
     const previous = this.socket;
     this.socket = undefined;
     previous?.close();
-    this.pending.forEach((p) => {
-      clearTimeout(p.timer);
-      p.reject(new Error("连接已重置"));
-    });
-    this.pending.clear();
+    this.rejectPending("连接已重置");
     this.seen.clear();
     this.update({
       status: "connecting",
@@ -147,11 +144,15 @@ export class DeviceChannel {
       this.heartbeat = setInterval(() => {
         if (this.socket !== socket) return;
         if (Date.now() - this.lastPong > 50000) {
-          socket.close();
+          this.recover(socket);
           return;
         }
-        if (socket.readyState === 1)
-          socket.send(JSON.stringify({ type: "ping" }));
+        if (socket.readyState === 1) {
+          try { socket.send(JSON.stringify({ type: "ping" })); }
+          catch { this.recover(socket); return; }
+        }
+        if (this.state.status === "connected" && this.state.snapshot.capabilities?.includes("desktop_ping"))
+          this.probe(socket);
       }, 20000);
       socket.send(
         JSON.stringify({
@@ -178,11 +179,10 @@ export class DeviceChannel {
           hello();
         }
         if (data.type === "peer_connected") hello();
-        if (data.type === "peer_disconnected")
-          this.update({
-            status: "waiting",
-            error: "桌面暂时离线，等待重新连接。",
-          });
+        if (data.type === "peer_disconnected") {
+          this.update({ status: "waiting", error: "桌面暂时离线，等待重新连接。" });
+          this.rejectPending("桌面暂时离线，草稿可在重连后重试");
+        }
         if (data.type !== "packet") return;
         if (this.seen.has(data.payload.nonce)) return;
         const message = decryptPacket(
@@ -240,11 +240,7 @@ export class DeviceChannel {
       if (this.socket === socket) {
         this.clearTimers();
         this.socket = undefined;
-        this.pending.forEach((p) => {
-          clearTimeout(p.timer);
-          p.reject(new Error("桌面连接已断开"));
-        });
-        this.pending.clear();
+        this.rejectPending("桌面连接已断开");
         const permanent =
           event.code === 1008 ||
           event.code === 4001 ||
@@ -262,6 +258,38 @@ export class DeviceChannel {
       }
     };
   }
+  private rejectPending(message: string) {
+    for (const request of this.pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(new Error(message));
+    }
+    this.pending.clear();
+  }
+
+  private recover(socket: DeviceSocket) {
+    if (this.socket !== socket) return;
+    this.socket = undefined;
+    this.clearTimers();
+    socket.close();
+    this.update({ status: "offline", error: "桌面连接中断，正在自动重连…" });
+    this.rejectPending("桌面连接中断，请在重连后重试");
+    this.retryLater();
+  }
+
+  private probe(socket: DeviceSocket) {
+    if (this.probing || this.socket !== socket || this.state.status !== "connected") return;
+    this.probing = true;
+    const ping = this.state.snapshot.capabilities?.includes("desktop_ping");
+    const check = ping
+      ? this.request("desktop_ping", {}, 8000)
+      : this.request<Snapshot>("snapshot", {}, 8000).then(snapshot => {
+          if (this.socket === socket) this.update({ snapshot });
+        });
+    void check.catch(() => this.recover(socket)).finally(() => {
+      this.probing = false;
+    });
+  }
+
   send(value: unknown) {
     const { pairing } = this.state;
     if (!pairing || this.socket?.readyState !== 1)
@@ -278,15 +306,18 @@ export class DeviceChannel {
   request<T = any>(
     method: string,
     args: Record<string, unknown> = {},
+    timeout = 30000,
   ): Promise<T> {
     if (this.state.status !== "connected")
       return Promise.reject(new Error("请等待桌面确认连接"));
     const id = this.runtime.uuid();
+    const socket = this.socket;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error("电脑响应超时，请重试"));
-      }, 30000);
+        if (method === "send_message" && socket) this.probe(socket);
+      }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.send({ type: "request", id, method, args });
@@ -294,6 +325,7 @@ export class DeviceChannel {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(e as Error);
+        if (socket) this.recover(socket);
       }
     });
   }
@@ -303,11 +335,7 @@ export class DeviceChannel {
     const socket = this.socket;
     this.socket = undefined;
     socket?.close();
-    this.pending.forEach((p) => {
-      clearTimeout(p.timer);
-      p.reject(new Error("配对已解除"));
-    });
-    this.pending.clear();
+    this.rejectPending("配对已解除");
     if (this.persistPairing) {
       await this.runtime.storage.removeItem("lumo.pairing");
     }

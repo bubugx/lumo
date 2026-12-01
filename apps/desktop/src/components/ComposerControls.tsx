@@ -64,7 +64,7 @@ export function PermissionPicker({
           aria-label={`权限审批：${current.name}`}
         >
           <current.icon size={14} />
-          {current.name}
+          <span>{current.name}</span>
         </UiButton>
       }
     >

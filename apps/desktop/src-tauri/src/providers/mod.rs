@@ -177,7 +177,11 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
                 let _ = p.approve(&id, true, None).await;
                 return true;
             }
-            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).unwrap_or(method),"input":params,"question":method=="item/tool/requestUserInput"}));
+            let mut input = params.clone();
+            if let Some(fields) = input.as_object_mut() {
+                fields.insert("approvalMethod".into(), json!(method));
+            }
+            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"}));
         } else {
             let _=p.write(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Lumo does not implement this client capability"}})).await;
         }

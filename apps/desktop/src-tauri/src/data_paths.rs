@@ -164,9 +164,21 @@ pub fn list_artifacts(
         valid_id(run)?;
         walk(cwd, &format!("{output}/{run}"), 0, &mut candidates);
     }
-    Ok(candidates.into_iter().filter_map(|path|{
-        let resolved=crate::storage::within(cwd,&path).ok()?;let meta=std::fs::metadata(resolved).ok()?;
-        meta.is_file().then(||serde_json::json!({"path":path,"size":meta.len(),"modified":meta.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t|t.as_millis() as u64)}))
+    // Explicit Markdown links can be absolute while Git and the run inventory
+    // report the same file relative to the workspace. Keep the relative entry.
+    let mut candidates: Vec<_> = candidates.into_iter().collect();
+    candidates.sort_by_key(|path| Path::new(path).is_absolute());
+    let mut seen = std::collections::HashSet::new();
+    Ok(candidates.into_iter().filter_map(|path| {
+        let resolved = crate::storage::within(cwd, &path).ok()?;
+        let meta = std::fs::metadata(&resolved).ok()?;
+        if !meta.is_file() || !seen.insert(resolved) {
+            return None;
+        }
+        let modified = meta.modified().ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_millis() as u64);
+        Some(serde_json::json!({"path": path, "size": meta.len(), "modified": modified}))
     }).collect())
 }
 
@@ -207,15 +219,22 @@ mod artifact_tests {
         let b = super::run_artifacts(&root, "s", "b").unwrap();
         std::fs::write(a.join("brief.md"), "hello").unwrap();
         std::fs::write(b.join("deck.pptx"), "other").unwrap();
+        std::fs::write(root.join("brief.md"), "different file, same name").unwrap();
         let list = super::list_artifacts(
             root.to_str().unwrap(),
             "s",
             Some("a"),
-            &["../escape.pdf".into(), "missing.pdf".into()],
+            &[
+                "../escape.pdf".into(),
+                "missing.pdf".into(),
+                a.join("brief.md").to_string_lossy().into_owned(),
+                "brief.md".into(),
+            ],
         )
         .unwrap();
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 2);
         assert!(list[0]["path"].as_str().unwrap().ends_with("a/brief.md"));
+        assert_eq!(list[1]["path"], "brief.md");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

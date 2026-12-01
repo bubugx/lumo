@@ -215,10 +215,7 @@ export const Conversation = memo(function Conversation() {
     window.addEventListener("lumo:add-source", add);
     return () => window.removeEventListener("lumo:add-source", add);
   }, []);
-  const { scroll, atBottom, bottom } = useConversationScroll(
-    session?.id,
-    session?.messages,
-  );
+  const { scroll, content, atBottom, bottom } = useConversationScroll(session?.id);
   const installed = s.agents.filter((a) =>
     s.detections.some((d) => d.id === a.id && d.installed),
   );
@@ -495,26 +492,28 @@ export const Conversation = memo(function Conversation() {
     >
       {session?.deviceTask?.origin && <div className="device-source-banner">来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName} 的协作任务，结果会回传到来源会话。</div>}
       <div className="conversation-scroll" ref={scroll}>
-        {session?.messages.length ? (
-          <MessageHistory key={session.id} session={session} onReference={addReference} />
-        ) : (
-          <div className="welcome">
-            <div className="welcome-mascot">
-              <Companion interactive />
+        <div className="conversation-content" ref={content}>
+          {session?.messages.length ? (
+            <MessageHistory key={session.id} session={session} onReference={addReference} />
+          ) : (
+            <div className="welcome">
+              <div className="welcome-mascot">
+                <Companion interactive />
+              </div>
+              <h1>
+                {session?.mode === "team" ? "让角色协作完成任务" : "想做些什么？"}
+              </h1>
+              <QuickStarts
+                onChoose={(prompt) => {
+                  setText((draft) =>
+                    draft.trim() ? `${draft}\n\n${prompt}` : prompt,
+                  );
+                  requestAnimationFrame(() => editorRef.current?.focus());
+                }}
+              />
             </div>
-            <h1>
-              {session?.mode === "team" ? "让角色协作完成任务" : "想做些什么？"}
-            </h1>
-            <QuickStarts
-              onChoose={(prompt) => {
-                setText((draft) =>
-                  draft.trim() ? `${draft}\n\n${prompt}` : prompt,
-                );
-                requestAnimationFrame(() => editorRef.current?.focus());
-              }}
-            />
-          </div>
-        )}
+          )}
+        </div>
       </div>
       <div className="composer-area">
         {!!session?.messages.length && !atBottom && (

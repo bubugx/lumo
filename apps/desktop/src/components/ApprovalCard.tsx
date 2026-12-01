@@ -1,3 +1,4 @@
+import { approvalDetails } from "@lumo/protocol/approval-details";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
 import { Check, Hand, MessageCircleQuestion, Loader2 } from "lucide-react";
@@ -62,12 +63,7 @@ export function ApprovalCard({ message }: { message: Message }) {
       setSending(false);
     }
   };
-  const command =
-    typeof input.command === "string"
-      ? input.command
-      : Array.isArray(input.command)
-        ? input.command.join(" ")
-        : undefined;
+  const details = approvalDetails(approval.title, input);
   return (
     <section
       className={`approval-card ${approval.question ? "question-card" : ""}`}
@@ -86,8 +82,9 @@ export function ApprovalCard({ message }: { message: Message }) {
       </header>
       {!approval.question && (
         <>
-          <p>{approval.title}</p>
-          {command && <pre className="approval-command">{command}</pre>}
+          <p><strong>{details.title}</strong></p>
+          {details.description && <pre className="approval-command">{details.description}</pre>}
+          {details.command && <pre className="approval-command">{details.command}</pre>}
           <details>
             <summary>操作详情</summary>
             <pre>{JSON.stringify(approval.input, null, 2)}</pre>

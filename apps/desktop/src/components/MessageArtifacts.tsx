@@ -5,13 +5,14 @@ import {useHub} from '../lib/store';
 import {Button} from '@lumo/ui';
 import {FileText,Image,Table2,Presentation,FileArchive,ArrowUpRight} from 'lucide-react';
 import type {Message} from '../lib/types';
-import {messageArtifacts} from '../lib/message-artifacts';
+import {messageArtifacts,runMessageArtifacts} from '../lib/message-artifacts';
 import {openArtifact} from '../lib/file-preview';
 export function MessageArtifacts({message,sessionId}:{message:Message;sessionId:string}) {
-  const candidates=messageArtifacts(message);
-  const [loaded,setLoaded]=useState<{key:string;files:typeof candidates}>();
+  const session=useHub.getState().sessions.find(t=>t.id===sessionId);
+  const [loaded,setLoaded]=useState<{key:string;files:ReturnType<typeof messageArtifacts>}>();
   const [expanded,setExpanded]=useState(false);
   const cwd=useHub(s=>{const session=s.sessions.find(t=>t.id===sessionId);return s.workspaces.find(w=>w.id===session?.workspaceId)?.path||session?.directory||'';});
+  const candidates=runMessageArtifacts(message,session,desktop ? "" : cwd) || [];
   const paths=JSON.stringify(candidates.map(f=>f.path));
   const query=useMemo(()=>({cwd,sessionId,runId:message.runId || null,paths:JSON.parse(paths) as string[]}),[cwd,sessionId,message.runId,paths]);
   const key=JSON.stringify(query);

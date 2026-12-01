@@ -1,4 +1,5 @@
-import type {Message} from './types';
+import { deliverySegments } from './sessions';
+import type {Message, Session} from './types';
 export interface MessageArtifact {path:string;name:string;extension:string}
 const deliverable = /\.(md|mdx|markdown|pdf|pptx?|docx?|xlsx?|csv|ods|odt|odp|html?|svg|png|jpe?g|webp|gif|avif|fig|sketch|design|mp4|webm|mov|mp3|wav|m4a|zip)$/i;
 const cache = new WeakMap<Message, MessageArtifact[]>();
@@ -23,4 +24,28 @@ export function messageArtifacts(message:Message):MessageArtifact[] {
     for(const link of block.text.matchAll(/(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g))add(link[1]||link[2]);
   }
   const result=[...files.values()];cache.set(message,result);return result;
+}
+
+/** All reply segments for a run share one delivery. Keep explicitly linked
+ * files from earlier segments when the final message owns the cards. */
+export function runMessageArtifacts(message: Message, session?: Session, cwd = ""): MessageArtifact[] | undefined {
+  const segments = deliverySegments(message, session);
+  if (segments?.length && segments.at(-1)?.id !== message.id) return undefined;
+  const workspace = cwd.replaceAll("\\", "/").replace(/\/+$/, "");
+  const windows = /^[a-z]:\//i.test(workspace);
+  const base = windows ? workspace.toLowerCase() : workspace;
+  const key = (path: string) => {
+    const normalized = path.replace(/(^|\/)\.\//g, "$1");
+    const comparable = windows ? normalized.toLowerCase() : normalized;
+    return base && comparable.startsWith(base + "/") ? comparable.slice(base.length + 1) : comparable;
+  };
+  const files = new Map<string, MessageArtifact>();
+  for (const segment of segments?.length ? segments : [message]) {
+    for (const file of messageArtifacts(segment)) {
+      const identity = key(file.path);
+      const absolute = /^(?:[a-z]:)?\//i.test(file.path);
+      if (!files.has(identity) || !absolute) files.set(identity, file);
+    }
+  }
+  return [...files.values()];
 }

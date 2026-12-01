@@ -1,3 +1,4 @@
+import { PagedFilePreview } from "./PagedFilePreview";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { Copy, FileText, Loader2 } from "lucide-react";
@@ -83,8 +84,10 @@ export default function ScheduleRunDetails({
       active = false;
     };
   }, [cwd, busy, run.sessionId, finalReply?.runId, paths]);
+  const [paged, setPaged] = useState(false);
   useEffect(() => {
     let active = true;
+    setPaged(false);
     setContent("");
     setError("");
     if (
@@ -95,7 +98,15 @@ export default function ScheduleRunDetails({
       return;
     }
     setLoading(true);
-    void call<string>("read_preview_file", { cwd, path: preview })
+    const read = async () => {
+      const size = await call<number>("read_preview_size", { cwd, path: preview }).catch(() => 0);
+      if (size > (previewKind(preview) === "html" ? 3.5 : 4) * 1024 * 1024) {
+        if (active) setPaged(true);
+        return "";
+      }
+      return call<string>("read_preview_file", { cwd, path: preview });
+    };
+    void read()
       .then((text) => {
         if (active) setContent(text);
       })
@@ -293,6 +304,8 @@ export default function ScheduleRunDetails({
             </div>
             {loading ? (
               <p role="status">正在读取文件…</p>
+            ) : paged ? (
+              <PagedFilePreview key={preview} cwd={cwd} path={preview} />
             ) : (
               <ArtifactPreview cwd={cwd} path={preview} content={content} />
             )}

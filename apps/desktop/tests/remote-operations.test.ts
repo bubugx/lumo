@@ -82,7 +82,7 @@ test("approved mobile uploads multiple chunks and sends only desktop-issued atta
   expect(useHub.getState().send).toHaveBeenCalledWith(
     "",
     [expect.objectContaining({ path: "/local/copied/notes.txt" })],
-    { sessionId: id },
+    expect.objectContaining({ sessionId: id, clientMessageId: expect.any(String) }),
   );
   await expect(
     request("send_message", {
@@ -497,9 +497,8 @@ test("mobile sends during an active single-agent task and receives the same host
     ],
   }));
   await request("send_message", { sessionId: id, text: "继续排队" });
-  expect(useHub.getState().send).toHaveBeenCalledWith("继续排队", [], {
-    sessionId: id,
-  });
+  expect(useHub.getState().send).toHaveBeenCalledWith("继续排队", [],
+    expect.objectContaining({ sessionId: id, clientMessageId: expect.any(String) }));
   const snapshot = await request("snapshot", { sessionId: id });
   expect(snapshot.capabilities).toContain("host_queue");
   expect(snapshot.sessions[0].queuedMessages[0]).toEqual({
@@ -904,4 +903,67 @@ test('mobile detail reads the complete archived process record rather than its c
   }
   expect(received).toBe(full);
   expect(mock.call).toHaveBeenCalledWith('read_transcript_text',{hash});
+});
+
+
+test("mobile can change Agent and model mid-run and branch with chat history", async () => {
+  useHub.setState({
+    detections: [{ id: "codex", installed: true }, { id: "claude", installed: true }] as any,
+  });
+  mock.call.mockImplementation(async command => command === "discover_agent_models"
+    ? [{ id: "claude-model", name: "Claude model", internal: "private" }]
+    : null);
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, session => ({
+    ...session, status: "thinking", nativeIds: { old: "old-thread" },
+    messages: [{ id: "previous", role: "user", name: "你", time: 1, blocks: [{ id: "text", type: "text", text: "历史消息" }] }],
+  }));
+  const choices = await request("agent_models", { sessionId: id, agentId: "claude" });
+  expect(choices.native).toEqual([{ id: "claude-model", name: "Claude model" }]);
+  const snapshot = await request("set_session_agent", { sessionId: id, agentId: "claude", nativeModel: "claude-model" });
+  expect(snapshot.sessions.find((session: any) => session.id === id)).toMatchObject({
+    status: "thinking", agentId: "claude", nativeModel: "claude-model",
+  });
+  const fork = await request("fork_session", { sessionId: id });
+  expect(fork.id).not.toBe(id);
+  expect(fork.snapshot.sessions.find((session: any) => session.id === fork.id)).toMatchObject({
+    status: "idle", agentId: "claude", nativeModel: "claude-model",
+    messages: [expect.objectContaining({ text: "历史消息" })],
+  });
+  expect(useHub.getState().sessions.find(session => session.id === id)).toMatchObject({ status: "thinking", nativeIds: {} });
+});
+
+test("mobile send waits for queue receipt, reports rejection, and deduplicates retries", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const clientMessageId = crypto.randomUUID();
+  const args = { sessionId: id, clientMessageId, text: "继续" };
+  const send = vi.fn()
+    .mockRejectedValueOnce(new Error("任务无法入队"))
+    .mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => {
+        accept = () => {
+          patchSession(id, session => ({
+            ...session,
+            queuedMessages: [{ id: clientMessageId, role: "user", name: "你", time: 1,
+              blocks: [{ id: "content", type: "text", text: args.text }],
+            }],
+          }));
+          resolve();
+        };
+      });
+    });
+  let accept!: () => void;
+  useHub.setState({ send });
+  await expect(request("send_message", args)).rejects.toThrow("任务无法入队");
+  const pending = request("send_message", args);
+  const duplicate = request("send_message", args);
+  let received = false;
+  void pending.then(() => { received = true; });
+  await Promise.resolve();
+  expect(received).toBe(false);
+  accept();
+  await expect(Promise.all([pending, duplicate, request("send_message", args)])).resolves.toEqual([
+    { ok: true }, { ok: true }, { ok: true },
+  ]);
+  expect(send).toHaveBeenCalledTimes(2);
 });

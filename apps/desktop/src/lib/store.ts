@@ -141,6 +141,51 @@ async function ensureQueueMigration(sessionId: string): Promise<void> {
   queueMigrations.set(sessionId, job);
   return job;
 }
+const preparingQueue = new Map<string, Promise<void>>();
+function prepareDurableQueue(sessionId: string, messageId: string) {
+  const running = preparingQueue.get(messageId);
+  if (running) return running;
+  const job = (async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const hub = useHub.getState();
+    const session = hub.sessions.find(item => item.id === sessionId);
+    const user = session?.queuedMessages?.find(item => item.id === messageId);
+    if (!session || !user?.queuePreparing || !user.queuePreparation) return;
+    const prepared = await runtime.prepareMember(
+      sessionId, session.agentId, session.profileId, undefined, undefined, false, user,
+    );
+    const { hostQueued, queuePreparing, queueOrdinal, queueRevision, ...message } = user;
+    const entry = await call<QueueEntry>("host_queue_schedule", {
+      commandId: uid(),
+      sessionId,
+      message,
+      spec: {
+        request: prepared.request,
+        assistant: prepared.message,
+        resumePrompt: prepared.resumePrompt,
+        contextRuns: prepared.contextRuns,
+        predecessor: user.queuePreparation.predecessor,
+        immediate: user.queuePreparation.immediate,
+        allowFailure: user.queuePreparation.immediate,
+      },
+    });
+    useHub.getState().update({
+      sessions: projectQueue(useHub.getState().sessions, {
+        kind: "queue.updated", sessionId, data: { entry },
+      }),
+    });
+  })().finally(() => preparingQueue.delete(messageId));
+  preparingQueue.set(messageId, job);
+  return job;
+}
+function continueQueuePreparation(sessionId: string, messageId: string) {
+  void prepareDurableQueue(sessionId, messageId).catch(error => {
+    const hub = useHub.getState();
+    if (hub.sessions.some(session => session.id === sessionId && session.queuedMessages?.some(message =>
+      message.id === messageId && message.queuePreparing,
+    ))) hub.notify("消息已入队，准备执行失败，可在队列中重试：" + errorText(error));
+  });
+}
 export const {
   patchSession,
   transcript,
@@ -150,7 +195,6 @@ export const {
   setSessionPermission,
 } = runtime;
 const {
-  patchMessages,
   startTeam,
   resumeTeam,
   runMember,
@@ -511,6 +555,8 @@ export const useHub = create<Hub>((set, get) => ({
       });
       if (nativeQueueAvailable())
         for (const session of get().sessions) {
+          for (const message of session.queuedMessages || [])
+            if (message.queuePreparing) continueQueuePreparation(session.id, message.id);
           if (
             session.mode !== "single" ||
             !session.queuedMessages?.some((m) => !m.hostQueued)
@@ -617,6 +663,7 @@ export const useHub = create<Hub>((set, get) => ({
         s.newSession(s.page === "team" ? "team" : "single") || undefined;
     if (!session) return;
     if (session.archivedAt) {
+      if (options.clientMessageId) throw new Error("请先恢复归档会话再发送消息");
       s.notify("请先恢复归档会话再发送消息");
       return;
     }
@@ -662,15 +709,14 @@ export const useHub = create<Hub>((set, get) => ({
     try {
       executionCommand = retry ? undefined : parseExecutionCommand(text);
     } catch (e) {
+      if (options.clientMessageId) throw e;
       s.notify(errorText(e));
       return;
     }
     if (executionCommand && !executionCommand.objective) {
-      s.notify(
-        executionCommand.kind === "goal"
-          ? "请输入 /goal 目标内容"
-          : "请输入 /loop 5m 任务内容",
-      );
+      const message = executionCommand.kind === "goal" ? "请输入 /goal 目标内容" : "请输入 /loop 5m 任务内容";
+      if (options.clientMessageId) throw new Error(message);
+      s.notify(message);
       return;
     }
     if (
@@ -678,6 +724,7 @@ export const useHub = create<Hub>((set, get) => ({
       session.execution &&
       ["active", "paused", "blocked"].includes(session.execution.status)
     ) {
+      if (options.clientMessageId) throw new Error("当前会话已有持续任务，请先结束后再创建新的目标或循环");
       s.notify("当前会话已有持续任务，请先结束后再创建新的目标或循环");
       return;
     }
@@ -694,11 +741,13 @@ export const useHub = create<Hub>((set, get) => ({
       ["thinking", "approval"].includes(session.status) ||
       (!retry && !options.queuedMessageId && !!session.queuedMessages?.some((m) => m.hostQueued || m.queuePending || m.teamRequested));
     if (busy && executionCommand) {
+      if (options.clientMessageId) throw new Error("请等待当前任务结束再创建持续任务");
       s.notify("请等待当前任务结束再创建持续任务");
       return;
     }
     const mentionIds = [...new Set(options.mentionIds || [])].filter(id => id !== TEAM_MENTION);
     if (mentionIds.some(id => id.startsWith("design:") && !session!.pluginContexts?.some(r => r.id === id.slice(7) && !!r.scope.projectId && s.plugins.some(p => p.id === r.pluginId && p.enabled)))) {
+      if (options.clientMessageId) throw new Error("设计节点引用已失效或插件已停用，请重新选择");
       s.notify("设计节点引用已失效或插件已停用，请重新选择");
       return;
     }
@@ -717,6 +766,7 @@ export const useHub = create<Hub>((set, get) => ({
             !availableRoles(s.roles, s.detections).some((r) => r.id === id)),
       )
     ) {
+      if (options.clientMessageId) throw new Error("被指派的角色不可用，请检查角色的 Agent 配置");
       s.notify("被指派的角色不可用，请检查角色的 Agent 配置");
       return;
     }
@@ -725,7 +775,7 @@ export const useHub = create<Hub>((set, get) => ({
       ? lastMessage(session.messages, m => m.role === "user")
       : undefined;
     const user: Message = {
-      id: retry?.id || options.queuedMessageId || uid(),
+      id: retry?.id || options.queuedMessageId || options.clientMessageId || uid(),
       role: "user",
       name: "你",
       blocks: [{ id: uid(), type: "text", text }, ...references.map(referenceBlock)],
@@ -845,35 +895,14 @@ export const useHub = create<Hub>((set, get) => ({
       await new Promise(resolve => setTimeout(resolve, 0));
       diagnostic("native_ok", "queue_visible", performance.now() - queueStarted);
       try {
-        const prepared = await runtime.prepareMember(
-          id,
-          session.agentId,
-          session.profileId,
-          undefined,
-          undefined,
-          false,
-          user,
-        );
-        diagnostic("native_ok", "queue_prepared", performance.now() - queueStarted);
         const predecessor = lastMessage(session.messages,
-            (m) =>
-              !!m.runId &&
-              !m.segmentClosed &&
-              ["thinking", "approval"].includes(m.status || ""),
-          )?.runId;
-        const entry = await call<QueueEntry>("host_queue_schedule", {
-          commandId: uid(),
+          message => !!message.runId && !message.segmentClosed &&
+            ["thinking", "approval"].includes(message.status || ""),
+        )?.runId;
+        const entry = await call<QueueEntry>("host_queue_enqueue", {
+          commandId: `queue-admit:${user.id}`,
           sessionId: id,
-          message: user,
-          spec: {
-            request: prepared.request,
-            assistant: prepared.message,
-            resumePrompt: prepared.resumePrompt,
-            contextRuns: prepared.contextRuns,
-            predecessor,
-            immediate: options.immediate || undefined,
-            allowFailure: options.immediate || undefined,
-          },
+          message: { ...user, queuePreparation: { predecessor, immediate: options.immediate || undefined } },
         });
         get().update({
           sessions: projectQueue(get().sessions, {
@@ -883,9 +912,10 @@ export const useHub = create<Hub>((set, get) => ({
           }),
         });
         diagnostic("native_ok", "queue_committed", performance.now() - queueStarted);
-        // The queue receipt is durable and the projection schedules a save.
+        continueQueuePreparation(id, entry.messageId);
       } catch (error) {
         patchSession(id, t => ({ ...t, queuedMessages: t.queuedMessages?.filter(m => m.id !== user.id) }));
+        if (options.clientMessageId) throw error;
         get().notify("消息未能入队，内容已保留在会话中：" + errorText(error));
         patchSession(id, t => ({ ...t, messages: [...t.messages, { ...user, status: "error" as const, sendError: errorText(error) }] }));
       }
@@ -1218,6 +1248,12 @@ export const useHub = create<Hub>((set, get) => ({
     }
     if (message.hostQueued && nativeQueueAvailable()) {
       try {
+        if (message.queuePreparing) {
+          await prepareDurableQueue(sessionId, messageId);
+          const updated = get().sessions.find(t => t.id === sessionId)?.queuedMessages?.find(m => m.id === messageId);
+          if (!updated || updated.queuePreparing) return;
+          return await get().sendQueued(sessionId, messageId, immediate);
+        }
         await call("host_queue_control", {
           commandId: uid(),
           sessionId,
@@ -1294,9 +1330,28 @@ export const useHub = create<Hub>((set, get) => ({
       .catch((e) => get().notify(errorText(e)));
   },
   async takeQueued(sessionId, messageId) {
+    const read = () => get().sessions.find(s => s.id === sessionId)?.queuedMessages?.find(m => m.id === messageId);
+    // A durably accepted draft can be removed before it has a job to lease.
+    const admitted = read();
+    if (admitted?.queuePreparing && nativeQueueAvailable()) {
+      try {
+        const entry = await call<QueueEntry>("host_queue_remove", {
+          commandId: uid(), sessionId, messageId, revision: admitted.queueRevision,
+        });
+        get().update({ sessions: projectQueue(get().sessions, { kind: "queue.removed", sessionId, data: { entry } }) });
+        return admitted;
+      } catch (error) {
+        const latest = read();
+        if (!latest || latest.queuePreparing || latest.queueRevision !== (admitted.queueRevision ?? 0) + 1) {
+          get().notify(errorText(error));
+          return;
+        }
+        // Preparation won the transaction. Fall through to the normal lease.
+      }
+    }
     if (!(await get().setQueueEditing(sessionId,messageId,true))) return;
     try {
-      const message = get().sessions.find(s=>s.id===sessionId)?.queuedMessages?.find(m=>m.id===messageId);
+      const message = read();
       if (!message) throw Error("消息已开始执行或已移除");
       if (message.hostQueued && nativeQueueAvailable()) {
         const entry = await call<QueueEntry>("host_queue_remove",{commandId:uid(),sessionId,messageId,revision:message.queueRevision});
@@ -1717,22 +1772,26 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async approve(message, allow, answer, allowScreenCaptureForRun) {
     if (!message.approval || !message.runId) return;
-    try {
-      await call("respond_approval", {
-        runId: message.runId,
-        id: message.approval.id,
-        allow,
-        answer,
-        allowScreenCaptureForRun,
-      });
-      patchMessages(message.runId, (m) => ({
-        ...m,
-        approval: undefined,
-        status: "thinking",
-      }));
-    } catch (e) {
-      get().notify(errorText(e));
-    }
+    const approvalId = message.approval.id;
+    await call("respond_approval", {
+      runId: message.runId,
+      id: approvalId,
+      allow,
+      answer,
+      allowScreenCaptureForRun,
+    });
+    const owner = get().sessions.find(session => session.messages.some(item => item.id === message.id));
+    if (!owner) return;
+    patchSession(owner.id, session => {
+      const messages = session.messages.map(item =>
+        item.id === message.id && item.approval?.id === approvalId
+          ? { ...item, approval: undefined, status: "thinking" as const }
+          : item,
+      );
+      const status = session.status === "approval" && !messages.some(item => item.approval)
+        ? "thinking" : session.status;
+      return { ...session, messages, status };
+    });
   },
   async installPlugin() {
     try {
