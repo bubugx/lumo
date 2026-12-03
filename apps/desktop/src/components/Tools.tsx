@@ -40,7 +40,6 @@ import {
 import { ToolHistory } from "./ToolHistory";
 import { useToolRequest } from "../lib/tool-navigation";
 import { useFileRequest } from "../lib/file-preview";
-import { useBrowserRequest } from "../lib/browser-navigation";
 export function ToolPanel({
   activeTab,
   floating = false,
@@ -114,8 +113,7 @@ export function ToolPanel({
   const [directoryReady,setDirectoryReady] = useState(false);
   const [error, setError] = useState("");
   const request = useToolRequest(),
-    files = useFileRequest(),
-    browser = useBrowserRequest();
+    files = useFileRequest();
   const pluginTools = plugins.filter(
     (p) => p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
   );
@@ -219,49 +217,9 @@ export function ToolPanel({
         title: files.path.split(/[\\/]/).pop(),
       },
       prior?.id || empty?.id,
+      files.foreground && page === "workbench",
     );
   }, [files.revision, cwd, directoryReady]);
-  useEffect(() => {
-    if (!browser.url) return;
-    const targetSession = browser.sessionId || sessionId;
-    const dock = useToolDock.getState();
-    const prior = browser.tabId
-      ? dock.tabs
-          .filter((t) => t.sessionId === targetSession)
-          .find((t) => t.browserId === browser.tabId)
-      : dock.tabs
-          .filter((t) => t.sessionId === targetSession)
-          .find((t) => t.kind === "browser" && t.url === browser.url);
-    // An explicit Agent tab id keeps its browser separate from other running tasks.
-    if (browser.tabId && !prior) {
-      dock.open(
-        "browser",
-        {
-          sessionId: targetSession,
-          cwd,
-          browserId: browser.tabId,
-          url: browser.url,
-          title: new URL(browser.url).host,
-        },
-        dock.tabs
-          .filter((t) => t.sessionId === targetSession)
-          .find((t) => t.kind === "browser" && !t.url)?.id,
-      );
-    } else
-      dock.open(
-        "browser",
-        {
-          sessionId: targetSession,
-          cwd,
-          url: browser.url,
-          title: new URL(browser.url).host,
-        },
-        prior?.id ||
-          dock.tabs
-            .filter((t) => t.sessionId === targetSession)
-            .find((t) => t.kind === "browser" && !t.url)?.id,
-      );
-  }, [browser.revision]);
   useEffect(() => {
     const dock = useToolDock.getState();
     const selected = dock.tabs

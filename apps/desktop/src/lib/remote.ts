@@ -759,7 +759,8 @@ async function dispatchRemote(request: RemoteMessage) {
     const message = session.messages.find(m => m.id === args.messageId);
     const file = message?.fileChanges?.find(file => file.path === args.path);
     if (!message || !file || !messageChangesReady(message, session)) throw Error("此变更不属于当前消息");
-    const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path || session.directory;
+    const cwd = hub.workspaces.find(w => w.id === session.workspaceId)?.path || session.directory
+      || await call<string>("session_directory", { id: session.id });
     if (!cwd) throw Error("此会话缺少文件工作目录");
     const offset = Number(args.offset ?? 0);
     if (!Number.isSafeInteger(offset) || offset < 0) throw Error("变更范围无效");

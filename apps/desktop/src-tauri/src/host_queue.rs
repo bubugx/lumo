@@ -142,6 +142,7 @@ pub fn schema(store: &HostStore) -> Result<(), String> {
         state TEXT NOT NULL DEFAULT 'pending',run_id TEXT,lease_until INTEGER NOT NULL DEFAULT 0,
         dispatch_sequence INTEGER NOT NULL DEFAULT 0,priority INTEGER NOT NULL DEFAULT 0,
         lease_owner TEXT,baseline TEXT,outcome TEXT);
+        CREATE INDEX IF NOT EXISTS host_queue_jobs_run ON host_queue_jobs(run_id);
         CREATE TABLE IF NOT EXISTS host_queue_sessions(session_id TEXT PRIMARY KEY,paused INTEGER NOT NULL DEFAULT 0,reason TEXT);
         CREATE TABLE IF NOT EXISTS host_queue_imports(session_id TEXT NOT NULL,message_id TEXT NOT NULL,migration_version INTEGER NOT NULL,message TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(session_id,message_id,migration_version));").map_err(database)?;
     tx.commit().map_err(database)?;

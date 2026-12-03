@@ -208,6 +208,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 payload.url,
                 payload.tabId,
                 payload.sessionId,
+                "agent",
               );
           },
           { target: "main" },
@@ -231,7 +232,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         listen<{ path: string; sessionId: string }>(
           "artifact-agent-open",
           ({ payload }) => {
-            if (!disposed) openArtifact(payload.path, false, payload.sessionId);
+            if (!disposed) openArtifact(payload.path, false, payload.sessionId, "agent");
           },
           { target: "main" },
         ),

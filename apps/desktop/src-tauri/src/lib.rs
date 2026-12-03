@@ -2392,7 +2392,26 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|view| {
+        let app = view.app_handle().clone();
+        let label = view.label().to_owned();
+        let operation = match label.as_str() {
+            "main" => "main_webview_process_terminated",
+            label if label.starts_with("browser-") => "browser_webview_process_terminated",
+            _ => "auxiliary_webview_process_terminated",
+        };
+        // Match Tauri's usual recovery while recording whether the main UI
+        // or one of the child surfaces lost its WebKit content process.
+        let recovered = view.reload().is_ok();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(log) = app.try_state::<diagnostics::Diagnostics>() {
+                log.outcome(operation, std::time::Instant::now(), recovered);
+            }
+        });
+    });
+    builder
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
         .manage(plugin_api::Grants::default())

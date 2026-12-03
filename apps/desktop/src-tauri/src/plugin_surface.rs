@@ -496,11 +496,11 @@ pub async fn plugin_surface_snapshot(
     trusted(&view)?;
     let surface = entry(&state, &instance)?;
     let child = app.get_webview(&surface.label).ok_or("插件视图已关闭")?;
-    snapshot_webview(child).await
+    snapshot_webview(child, None).await
 }
 
 /// Capture actual viewport pixels without resizing or changing page zoom.
-pub(crate) async fn snapshot_webview(child: Webview) -> Result<Option<String>, String> {
+pub(crate) async fn snapshot_webview(child: Webview, width: Option<f64>) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -528,7 +528,14 @@ pub(crate) async fn snapshot_webview(child: Webview) -> Result<Option<String>, S
             });
             unsafe {
                 let native = &*(webview.inner() as *const AnyObject);
-                let _: () = objc2::msg_send![native, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*callback];
+                let config: Option<Retained<AnyObject>> = width.map(|width| {
+                    let config: Retained<AnyObject> = objc2::msg_send![objc2::class!(WKSnapshotConfiguration), new];
+                    let points: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSNumber), numberWithDouble: width];
+                    let _: () = objc2::msg_send![&*config, setSnapshotWidth: &*points];
+                    config
+                });
+                let config = config.as_deref().map_or(std::ptr::null(), std::ptr::from_ref);
+                let _: () = objc2::msg_send![native, takeSnapshotWithConfiguration: config, completionHandler: &*callback];
             }
         }).map_err(|e| e.to_string())?;
         return tokio::time::timeout(Duration::from_secs(2), rx).await
@@ -537,7 +544,7 @@ pub(crate) async fn snapshot_webview(child: Webview) -> Result<Option<String>, S
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = child;
+        let _ = (child, width);
         Ok(None)
     }
 }

@@ -131,7 +131,7 @@ pub async fn browser_open(
     "lumo-pick"=>{if picking().lock().unwrap().remove(&nav_label){if let Some(data)=payload(30000){event(&nav_app,"browser-element-selected",&nav_tab,data);}}event(&nav_app,"browser-picker",&nav_tab,json!({"active":false}));false},
     "lumo-cancel"=>{picking().lock().unwrap().remove(&nav_label);event(&nav_app,"browser-picker",&nav_tab,json!({"active":false}));false},
     "lumo-route"=>{if let Some(data)=payload(30000){event(&nav_app,"browser-state",&nav_tab,data);}false},
-    "http"|"https"=>{event(&nav_app,"browser-state",&nav_tab,json!({"url":url.as_str(),"loading":true}));true},_=>false}
+    "http"|"https"=>true,_=>false}
   })
   .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=view.eval("location.href='lumo-route://event?payload='+encodeURIComponent(JSON.stringify({url:location.href,title:document.title,loading:false}))");if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
         app.get_window("main")
@@ -219,7 +219,7 @@ fn park_browser(app: &AppHandle, view: &tauri::Webview) -> Result<(), String> {
 pub async fn browser_snapshot(app: AppHandle, view: tauri::Webview, tab_id: Option<String>) -> Result<Option<String>, String> {
     if view.label() != "main" { return Err("仅主工作台可读取浏览器画面".into()); }
     let child = app.get_webview(&label(tab_id.as_deref())?).ok_or("浏览器视图已关闭")?;
-    crate::plugin_surface::snapshot_webview(child).await
+    crate::plugin_surface::snapshot_webview(child, Some(640.)).await
 }
 #[tauri::command]
 pub fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
@@ -244,7 +244,7 @@ pub fn browser_action(
     let script = match action.as_str() {
         "back" => "history.back()",
         "forward" => "history.forward()",
-        "reload" => "location.reload()",
+        "reload" => return view.reload().map_err(|e| e.to_string()),
         "pick" => {
             let mut picks = picking().lock().unwrap();
             let active = if picks.remove(&id) {

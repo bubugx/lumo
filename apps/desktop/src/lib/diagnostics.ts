@@ -59,6 +59,9 @@ export async function collectLogs(
 export function initDiagnostics() {
   const surface = new URLSearchParams(location.search).has("pet") ? "frontend_pet" : "frontend_main";
   diagnostic("app_start", surface);
+  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (surface === "frontend_main" && navigation?.type === "reload")
+    diagnostic("app_start", "frontend_main_reload");
   window.addEventListener("pagehide", () => diagnostic("native_ok", surface + "_unload"));
   window.addEventListener("error", () => diagnostic("frontend_error"));
   window.addEventListener("unhandledrejection", () =>

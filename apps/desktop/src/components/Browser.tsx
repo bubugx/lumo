@@ -35,6 +35,7 @@ export type BrowserReference = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
+const browserLoadTimeout = 15_000;
 const nativeOperations = new Map<string, Promise<unknown>>();
 
 function browserOperation<T>(tabId: string, operation: () => Promise<T>): Promise<T> {
@@ -50,7 +51,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const pixelMirror = mirror && desktop && /Mac/i.test(navigator.platform);
   const mirrorImage = useRef<HTMLImageElement>(null);
   const mirrorRef = useRef(mirror);
-  mirrorRef.current = mirror;
+  mirrorRef.current = mirror && visible;
   const tabId = tab.browserId || tab.id;
   const [url, setUrl] = useState("");
   const [current, setCurrent] = useState("");
@@ -82,6 +83,12 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     Array<{ url: string; title: string; visitedAt: number }>
   >([]);
   const notify = useHub((s) => s.notify);
+  useEffect(() => {
+    if (!loading) return;
+    // Failed or superseded native navigations can omit the Finished event.
+    const timer = setTimeout(() => setLoading(false), browserLoadTimeout);
+    return () => clearTimeout(timer);
+  }, [loading]);
   useLayoutEffect(() => {
     setAnnotation(null);
     setCapturing(false);
@@ -92,12 +99,13 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     let disposed = false, timer: ReturnType<typeof setTimeout>;
     const capture = async () => {
       try {
+        if (document.hidden) return;
         const source = await call<string | null>("browser_snapshot", { tabId });
         if (disposed || !source) return;
         const image = new Image(); image.src = source; await image.decode();
         if (!disposed && mirrorImage.current) mirrorImage.current.src = source;
       } catch { /* Retain the previous frame while navigation finishes. */ }
-      finally { if (!disposed) timer = setTimeout(capture, 500); }
+      finally { if (!disposed) timer = setTimeout(capture, 1000); }
     };
     void capture();
     return () => { disposed = true; clearTimeout(timer); };
@@ -134,7 +142,8 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       "browser-state",
       (data) => {
         if (data.restore) {
-          if (mirrorRef.current) restoreToolTab(useToolDock.getState().tabs.find(t => t.id === tab.id) || tab);
+          if (mirrorRef.current && useHub.getState().page === "workbench")
+            restoreToolTab(useToolDock.getState().tabs.find(t => t.id === tab.id) || tab);
           return;
         }
         if (localFileRef.current) return;
@@ -295,7 +304,6 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         await setNativeLayout(hiddenBounds, false);
       } else if (desktop && host.current) {
         const r = host.current.getBoundingClientRect();
-        setLoading(true);
         await browserOperation(tabId, () => {
           if (requestId !== navigationId.current) return Promise.resolve();
           return call("browser_open", {

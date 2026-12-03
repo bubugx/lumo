@@ -3,13 +3,15 @@ import { create } from "zustand";
 import { useHub } from "./store";
 import { isDesignArtifact, usePluginArtifact } from "./plugin-artifact";
 import { resolvePluginSurface } from "./plugin-surfaces";
+import { canFocusTool } from "./tool-navigation";
 
 export const useFileRequest = create<{
   path: string;
   sessionId: string;
   revision: number;
   diff: boolean;
-}>(() => ({ path: "", sessionId: "", revision: 0, diff: false }));
+  foreground: boolean;
+}>(() => ({ path: "", sessionId: "", revision: 0, diff: false, foreground: false }));
 export function artifactPath(href: string): string | null {
   if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href))
     return null;
@@ -28,8 +30,10 @@ export function openArtifact(
   path: string,
   diff = false,
   sessionId = useHub.getState().activeSession,
+  source: "user" | "agent" = "user",
 ) {
   const hub = useHub.getState();
+  const foreground = canFocusTool(sessionId, source);
   if (!diff && isDesignArtifact(path)) {
     if (sessionId !== hub.activeSession) return;
     const plugin = hub.plugins.find((p) => p.id === "lumo.figma");
@@ -44,7 +48,7 @@ export function openArtifact(
       path,
       revision: s.revision + 1,
     }));
-    hub.update({
+    if (foreground) hub.update({
       tool: "files",
       page: "workbench",
       pluginId: plugin.id,
@@ -57,8 +61,9 @@ export function openArtifact(
     sessionId,
     revision: s.revision + 1,
     diff,
+    foreground,
   }));
-  if (sessionId !== hub.activeSession) return;
+  if (!foreground) return;
   hub.update({
     tool: "files",
     page: "workbench",

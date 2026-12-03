@@ -142,32 +142,31 @@ enum Step {
     Paused(Vec<StoredEvent>),
     Launch(Job, Vec<StoredEvent>),
 }
-fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(database)?;
-    if paused(&tx, session)? {
-        let own_active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND j.state='running')",[session],|r|r.get(0)).map_err(database)?;
-        return Ok(if own_active {
-            Step::Wait
-        } else {
-            Step::Paused(vec![])
-        });
+fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<String, Step>, String> {
+    let (paused, own_active, agent_active): (bool, bool, bool) = db.query_row(
+        "SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0),
+            EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND j.state='running'),
+            EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",
+        [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).map_err(database)?;
+    if own_active {
+        return Ok(Err(Step::Wait));
     }
-    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND j.state='running') OR EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",[session],|r|r.get(0)).map_err(database)?;
-    if active {
-        return Ok(Step::Wait);
+    if paused {
+        return Ok(Err(Step::Paused(vec![])));
     }
-    let id:Option<String>=tx.query_row("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending' AND NOT EXISTS (
+    if agent_active {
+        return Ok(Err(Step::Wait));
+    }
+    let id:Option<String>=db.query_row("SELECT q.message_id FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending' AND NOT EXISTS (
             SELECT 1 FROM host_queue earlier LEFT JOIN host_queue_jobs job ON job.message_id=earlier.message_id
             WHERE earlier.session_id=q.session_id AND earlier.status='queued'
             AND earlier.position<q.position AND job.message_id IS NULL
             AND json_extract(earlier.message,'$.queuePreparation') IS NOT NULL
             AND j.priority=0
         ) ORDER BY j.priority DESC,q.position LIMIT 1",[session],|r|r.get(0)).optional().map_err(database)?;
-    let Some(id) = id else { return Ok(Step::Idle) };
-    let lease: i64 = tx
+    let Some(id) = id else { return Ok(Err(Step::Idle)) };
+    let lease: i64 = db
         .query_row(
             "SELECT lease_until FROM host_queue_jobs WHERE message_id=?1",
             [&id],
@@ -175,8 +174,25 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
         )
         .map_err(database)?;
     if lease > now() as i64 {
-        return Ok(Step::Wait);
+        return Ok(Err(Step::Wait));
     }
+    Ok(Ok(id))
+}
+fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
+    let mut db = store.connection()?;
+    // Polling an active or idle queue only needs WAL reads. Recheck readiness
+    // inside the write transaction to serialize actual claims.
+    {
+        let read = db.transaction().map_err(database)?;
+        if let Err(step) = claim_candidate(&read, session)? {
+            return Ok(step);
+        }
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+    let id = match claim_candidate(&tx, session)? {
+        Ok(id) => id,
+        Err(step) => return Ok(step),
+    };
     let mut next = job(&tx, &id)?;
     let team_table: bool = tx
         .query_row(
@@ -564,6 +580,7 @@ pub struct Runtime {
 // Retry reads and rolled-back transactions, never an already committed CLI launch.
 fn storage_busy(error: &str) -> bool {
     error.contains("database is locked") || error.contains("database is busy")
+        || error.contains("database table is locked") || error.contains("database schema is locked")
 }
 fn retry_storage<T>(mut action: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     match action() {
@@ -689,6 +706,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
     let store = app.state::<crate::Hub>().host.clone();
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
     let mut file_samples: HashMap<String, (Instant, Option<String>)> = HashMap::new();
+    let mut claim_busy = false;
     loop {
         let changed = runtime.changed.notified();
         tokio::pin!(changed);
@@ -774,9 +792,27 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }
         let db = store.clone();
         let key = session.to_owned();
-        let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)).map_err(|e| format!("claim|{e}")))
+        let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)))
             .await
-            .map_err(database)??;
+            .map_err(database)?;
+        let next = match next {
+            Ok(step) => {
+                claim_busy = false;
+                step
+            }
+            Err(error) if storage_busy(&error) => {
+                // No intent was committed. Leave the queue pending and try
+                // again after the competing writer has had time to finish.
+                if !claim_busy {
+                    app.state::<crate::diagnostics::Diagnostics>()
+                        .outcome("queue_claim_storage_busy_retry", Instant::now(), false);
+                    claim_busy = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            Err(error) => return Err(format!("claim|{error}")),
+        };
         match next {
             Step::Idle => return Ok(true),
             Step::Paused(records) => {
@@ -1773,6 +1809,18 @@ mod tests {
             entry_query(&tx, "one").unwrap().unwrap().status,
             "interrupted"
         );
+    }
+
+    #[test]
+    fn claim_poll_reads_idle_and_running_queues_while_another_writer_is_locked() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        let writer = f.store.connection().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        assert!(matches!(claim_next(&f.store, "idle").unwrap(), Step::Idle));
+        writer.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]

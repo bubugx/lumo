@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import {isTerminalActivity} from "./activity";
 import { useHub } from "./store";
+
+export function canFocusTool(sessionId: string, source: "user" | "agent") {
+  const { activeSession, page } = useHub.getState();
+  return sessionId === activeSession && (
+    source === "user" ||
+    (page === "workbench" && !globalThis.document?.querySelector(".modal-shade"))
+  );
+}
+
 export const useToolRequest = create<{
   sessionId: string;
   messageId: string;

@@ -75,4 +75,7 @@
   const reportRoute = () => report('lumo-route',{url:location.href});
   for (const name of ['pushState','replaceState']) { const original = history[name]; history[name] = function(...args){const result = original.apply(this,args);reportRoute();return result;}; }
   addEventListener('popstate',reportRoute);
+  document.addEventListener('DOMContentLoaded', () => {
+    report('lumo-route', {url: location.href, title: document.title, loading: false});
+  }, {once: true});
 })();

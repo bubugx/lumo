@@ -48,6 +48,7 @@ export const useToolDock = create<{
     kind: ToolKind,
     options?: Partial<Omit<ToolTab, "id" | "kind">>,
     reuse?: string,
+    activate?: boolean,
   ) => ToolTab;
   replace: (
     id: string,
@@ -75,7 +76,7 @@ export const useToolDock = create<{
   },
   tabs: [],
   activeId: "",
-  open(kind, options = {}, reuse) {
+  open(kind, options = {}, reuse, activate = true) {
     options = { sessionId: get().context, ...options };
     const existing = reuse ? get().tabs.find((t) => t.id === reuse) : undefined;
     if (existing) {
@@ -86,7 +87,7 @@ export const useToolDock = create<{
       };
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === existing.id ? next : t)),
-        activeId: next.sessionId === s.context ? existing.id : s.activeId,
+        activeId: activate && next.sessionId === s.context ? existing.id : s.activeId,
       }));
       return next;
     }
@@ -99,7 +100,7 @@ export const useToolDock = create<{
     };
     set((s) => ({
       tabs: [...s.tabs, tab],
-      activeId: tab.sessionId === s.context ? tab.id : s.activeId,
+      activeId: activate && tab.sessionId === s.context ? tab.id : s.activeId,
     }));
     return tab;
   },

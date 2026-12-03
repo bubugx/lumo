@@ -69,11 +69,35 @@ pub fn preview_size(cwd: &str, path: &str) -> Result<u64, String> {
 
 pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value, String> {
     let file = crate::storage::within(&cwd, &path)?;
-    let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
-    let relative = file.strip_prefix(&root).map_err(|e| e.to_string())?;
+    // The change list can contain files from nested repositories. Git must
+    // discover the repository from the file's directory, including for deletions.
+    let directory = file.parent().ok_or("文件父目录不存在")?;
+    let relative = file.file_name().ok_or("请选择文件")?;
+    let head = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(directory)
+        .output().await.map_err(|e| e.to_string())?;
+    let base = if head.status.success() {
+        "HEAD".to_owned()
+    } else {
+        let worktree = Command::new("git").args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(directory).output().await.map_err(|e| e.to_string())?;
+        if !worktree.status.success() || !worktree.stdout.starts_with(b"true") {
+            return Err("文件所在目录不是 Git 工作树".into());
+        }
+        // A newly initialized repository has no HEAD. Compare its index and
+        // working tree with the empty tree in the repository's hash format.
+        let empty = Command::new("git").args(["hash-object", "-t", "tree", "--stdin"])
+            .stdin(std::process::Stdio::null())
+            .current_dir(directory).output().await.map_err(|e| e.to_string())?;
+        if !empty.status.success() {
+            return Err("无法读取 Git 比较基准".into());
+        }
+        String::from_utf8_lossy(&empty.stdout).trim().to_owned()
+    };
     let mut child = Command::new("git")
-        .args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"])
-        .arg(relative).current_dir(&root)
+        .args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"])
+        .arg(base).arg("--").arg(relative).current_dir(directory)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
     let mut stdout = child.stdout.take().ok_or("无法读取 Git 差异")?;
@@ -98,7 +122,7 @@ pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value,
     if bytes.is_empty() && file.is_file() {
         let tracked = Command::new("git")
             .args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--"])
-            .arg(relative).current_dir(&root)
+            .arg(relative).current_dir(directory)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .status().await.map_err(|error| error.to_string())?;
         if !tracked.success() {
@@ -107,7 +131,7 @@ pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value,
             if data.contains('\0') {
                 return Ok(json!({"text":"二进制文件已添加","nextOffset":null}));
             }
-            let mut diff = if offset == 0 { format!("新增文件 {}\n", relative.display()) } else { String::new() };
+            let mut diff = if offset == 0 { format!("新增文件 {path}\n") } else { String::new() };
             for line in data.split_inclusive('\n') {
                 diff.push('+');
                 diff.push_str(line);
@@ -245,6 +269,35 @@ mod tests {
         assert!(addition["text"].as_str().unwrap().contains("+<template/>"));
         assert!(git_diff(cwd, "../outside.txt".into(), 0).await.is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn diff_uses_nested_repository_head_and_supports_first_commit() {
+        let workspace = std::env::temp_dir().join(format!("lumo-nested-diff-{}", uuid::Uuid::new_v4()));
+        let repo = workspace.join("nested");
+        let file = repo.join("src/changed[1].txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(args).current_dir(&repo).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        std::fs::write(&file, "first\n").unwrap();
+        let cwd = workspace.to_string_lossy().into_owned();
+        let path = "nested/src/changed[1].txt".to_owned();
+        let new_file = git_diff(cwd.clone(), path.clone(), 0).await.unwrap();
+        assert!(new_file["text"].as_str().unwrap().contains("+first"));
+        git(&["add", "."]);
+        let staged = git_diff(cwd.clone(), path.clone(), 0).await.unwrap();
+        assert!(staged["text"].as_str().unwrap().contains("+first"));
+        git(&["-c", "user.email=qa@example.test", "-c", "user.name=QA", "commit", "-qm", "base"]);
+        std::fs::write(&file, "second\n").unwrap();
+        let edit = git_diff(cwd.clone(), path.clone(), 0).await.unwrap();
+        assert!(edit["text"].as_str().unwrap().contains("-first\n+second"));
+        std::fs::remove_file(&file).unwrap();
+        let deletion = git_diff(cwd, path, 0).await.unwrap();
+        assert!(deletion["text"].as_str().unwrap().contains("-first"));
+        std::fs::remove_dir_all(workspace).unwrap();
     }
     #[test]
     fn ranges_read_beyond_fifty_mib_and_keep_utf8_boundaries() {
