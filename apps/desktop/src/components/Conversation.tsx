@@ -1,5 +1,8 @@
+import type { MentionCandidate } from "../lib/mention-suggestions";
+import { composerReferenceSources } from "../lib/composer-references";
 import { availableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
+import { listWorkflows, workflowEnabled, WORKFLOW_CHANGED, WORKFLOW_MENTION, type Workflow } from "../lib/workflows";
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
@@ -40,7 +43,6 @@ import { ProjectOpenMenu } from "./ProjectOpenMenu";
 import { QuickStarts } from "./QuickStarts";
 import {
   RichEditor,
-  type MentionCandidate,
   type RichEditorHandle,
 } from "./RichEditor";
 import { Select } from "./Select";
@@ -78,6 +80,26 @@ export const Conversation = memo(function Conversation() {
     state.sessions.find((t) => t.id === state.activeSession),
   );
   const computers = useConversationDevices(session);
+  const workflowsEnabled = desktop && workflowEnabled(s);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  useEffect(() => {
+    if (!workflowsEnabled) return;
+    let sequence = 0;
+    const refresh = () => {
+      const request = ++sequence;
+      void listWorkflows(call).then(items => {
+        if (sequence === request) setWorkflows(items);
+      }).catch(() => {
+        if (sequence === request) setWorkflows([]);
+      });
+    };
+    refresh();
+    window.addEventListener(WORKFLOW_CHANGED, refresh);
+    return () => {
+      sequence++;
+      window.removeEventListener(WORKFLOW_CHANGED, refresh);
+    };
+  }, [workflowsEnabled]);
   const busy = !!session && ["thinking", "approval"].includes(session.status);
   const canSteer =
     session?.mode === "team" && session.teamRun?.status === "active";
@@ -247,43 +269,6 @@ export const Conversation = memo(function Conversation() {
       disposed = true;
     };
   }, [agent?.id, project?.id]);
-  const findFiles = async (query: string): Promise<MentionCandidate[]> => {
-    const requirements = s.plugins.find(
-      (p) =>
-        p.id === "lumo.requirements" &&
-        p.enabled &&
-        p.manifest.permissions.includes("requirements.read"),
-    );
-    const [files, docs] = await Promise.all([
-      project && desktop
-        ? call<MentionCandidate[]>("search_project_files", {
-            cwd: project.path,
-            query,
-          }).catch(() => [])
-        : Promise.resolve([]),
-      requirements && desktop
-        ? call<{ items: { id: string; number: string; title: string }[] }>(
-            "plugin_requirements",
-            {
-              pluginId: requirements.id,
-              action: "list",
-              args: { query, limit: 20 },
-              sessionId: session?.id || "",
-            },
-          )
-            .then((r) =>
-              r.items.map((d) => ({
-                id: "requirement:" + d.id,
-                name: d.number + " " + d.title,
-                kind: "requirement",
-                description: "按需引用需求正文、讨论与执行活动",
-              })),
-            )
-            .catch(() => [])
-        : Promise.resolve([]),
-    ]);
-    return [...docs, ...(files || [])];
-  };
   useEffect(() => {
     const compose = (e: Event) => {
       const draft = (
@@ -446,17 +431,25 @@ export const Conversation = memo(function Conversation() {
       return;
     }
     const value = input;
+    const sentMentions = mentionIds;
+    const sentAttachments = attachments;
+    const sentSessionId = useHub.getState().activeSession;
     const sentReferenceIds = references.map(reference => reference.id);
     removeReferences(referenceSession, sentReferenceIds);
     setText("");
     setAttachments([]);
     setMentionIds([]);
     void useHub.getState().send(value, loaded, {
-      mentionIds: mentionIds.filter((id) => !id.startsWith("file:")),
+      mentionIds: sentMentions.filter(id => !id.startsWith("file:")),
       commands,
       sessionId: session?.id,
       textReferences: references,
     }).catch(e => {
+      if (useHub.getState().activeSession === sentSessionId) {
+        setText(previous => previous || value);
+        setAttachments(previous => previous.length ? previous : sentAttachments);
+        setMentionIds(previous => previous.length ? previous : sentMentions);
+      }
       references.forEach(reference => {
         setReferenceDrafts(drafts => ({
           ...drafts,
@@ -635,7 +628,10 @@ export const Conversation = memo(function Conversation() {
                   ...ids.filter((id) => !id.startsWith("design:")),
                 ])]);
               }}
-              resources={[{ id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
+              resources={[...(workflowsEnabled ? workflows.map(workflow => ({
+                id: WORKFLOW_MENTION + workflow.id, name: workflow.name, kind: "workflow",
+                description: workflow.description || "按已配置的步骤执行",
+              })) : []), { id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
                 .filter(
                   (r) =>
                     (r.kind === "skill" || r.kind === "rule" || r.kind === "knowledge") &&
@@ -649,7 +645,16 @@ export const Conversation = memo(function Conversation() {
                   kind: r.kind,
                   description: r.kind === "skill" ? "引用技能" : "引用任务规则",
                 }))]}
-              findFiles={findFiles}
+              mentionSources={[
+                ...composerReferenceSources(s.plugins),
+                ...(project && desktop ? [{
+                  id: "workspace-files",
+                  label: "项目文件与目录",
+                  search: (query: string, offset: number, limit: number) => call<MentionCandidate[]>("search_project_files", {
+                    cwd: project.path, query, offset, limit,
+                  }),
+                }] : []),
+              ]}
               onAdd={(kind) =>
                 kind === "file" ? void pickFiles() : setContextKind(kind)
               }
@@ -659,11 +664,7 @@ export const Conversation = memo(function Conversation() {
                   (c) => !commands.some((x) => x.name === c.name),
                 ),
               ]}
-              members={
-                session?.mode === "team"
-                  ? availableRoles(s.roles, s.detections)
-                  : []
-              }
+              members={availableRoles(s.roles, s.detections)}
               onSubmit={submit}
               onFiles={addAttachments}
               placeholder={

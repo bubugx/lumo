@@ -2496,7 +2496,7 @@ button svg {
 .gantt-expanded .gantt {
   width: 100%;
 }
-@container (max-width:700px) {
+@container (max-width:900px) {
   .detail .detail-layout {
     display: flex;
     flex-direction: column;
@@ -2518,6 +2518,8 @@ button svg {
   .detail .discussion-resizer {
     display: none;
   }
+}
+@container (max-width:700px) {
   .detail-nav .header-metadata {
     display: flex;
   }

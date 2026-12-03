@@ -21,7 +21,7 @@ fn id(value: &str) -> Result<(), String> {
 }
 pub(crate) fn validate(reference: &LogicalTurn) -> Result<(), String> {
     if reference.version != 1
-        || !["single", "queue", "team", "goal", "loop"].contains(&reference.kind.as_str())
+        || !["single", "queue", "team", "goal", "loop", "workflow"].contains(&reference.kind.as_str())
         || reference.native_key.is_empty()
         || reference.native_key.len() > MAX_KEY
         || reference.native_key.chars().any(char::is_control)

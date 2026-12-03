@@ -1158,7 +1158,9 @@ function Detail({
         await onRefresh();
       }
       await lumo.invoke("composer.write", {
-        text: `请处理需求 ${doc.number}「${doc.title}」（ID: ${doc.id}）。先用 tools_search 搜索 requirements，再 tools_load 加载需求工具；使用 requirements_get 按需读取正文与讨论。执行开发、测试或评审时，用 requirements_comment 记录过程、产出及验收结论，按实际进度流转状态。不要只在聊天中更新需求。`,
+        mode: "append",
+        references: [{ sourceId: "documents", itemId: doc.id }],
+        text: "请处理此需求。执行开发、测试或评审时，请记录过程、产出和验收结论，并按实际进度更新需求状态。",
       });
       message("已添加到会话输入框，请确认后发送", "success");
     } catch (e) {

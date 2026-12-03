@@ -645,3 +645,22 @@ AI 不依赖 Tiptap 付费服务，用户预览后应用建议；正文变化后
 开发验证：`node scripts/verify-plugin-startup.mjs` 使用真实 PluginHost 和需求／知识插件构建，给持久化与 IPC 注入延迟，检查加载反馈、请求并发、保存去重、失败与重试。`LUMO_QA_WEBKIT=1 node scripts/verify-plugin-startup.mjs` 运行 WebKit 版本。此检查验证浏览器沙箱中的加载行为，不代表实体客户端磁盘耗时基准；原生集成检查仍由 `scripts/verify-plugin-loading.mjs` 等脚本提供。
 
 角色协作快照 v2 的 `run.planning` 提供公开的 `kind`、`complexity`、`brief`、`reason`、`reviewerId`；`run.tasks[].stage` 是协调者定义的具体工作阶段。插件可用 `run.coordinatorId` 标出总调度，根据真实任务 phase/status 显示规划、执行、整合、复核和交付。planning 是当前状态，历史回放不得将当前规划内容显示为过去已知内容。
+
+### 对话框引用
+
+插件可在清单的 `contributes.composerReferences` 中声明可由用户通过 `@` 搜索的内容来源。每个来源提供 `id`、候选分组名称 `label` 和 `source: "storage"`，并声明 `storage` 权限。来源 ID 支持字母、数字、点、连字符和下划线，以字母或数字开头，最长 64 字节。
+
+例如，声明 `{ "id": "briefs", "label": "项目简报", "source": "storage" }` 后，用插件 SDK 发布可引用的简报。
+
+```js
+const briefs = storage.collection("composer.briefs");
+await briefs.set("release-plan", {
+  title: "发布方案",
+  description: "发布日期、参与人和验收安排",
+  text: "简报正文",
+});
+```
+
+宿主用条目 ID、标题和说明搜索候选，用户发送后读取该条目的当前正文，并将正文作为本轮参考数据。使用相同 ID 更新正文，删除记录即可从候选移除。每条消息最多引用 8 项，每项正文最多 20,000 个字符，超出时会注明截断。需求空间和 Design 使用宿主提供的原始数据来源，用户仍可通过已授权的工具按需查询详情。
+
+插件也可在用户点击操作时，通过 `composer.write("", { mode: "append", references: [{ sourceId: "briefs", itemId: "release-plan" }] })` 将自身声明的条目加入当前会话草稿。此入口需要 `composer.write` 权限。

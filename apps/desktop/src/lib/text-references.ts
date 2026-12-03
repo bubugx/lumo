@@ -7,6 +7,7 @@ export interface TextReference {
   messageId?: string;
   source?: string;
   file?: { name: string; excerpt: boolean };
+  pluginReference?: { id: string; title: string };
 }
 
 export type DraftReference = TextReference & { attachment?: Attachment };
@@ -24,7 +25,9 @@ export function wholeFileReference(id: string, sessionId: string, path: string, 
 }
 
 const caption = "引用的会话片段（仅供理解本次请求）";
-const captionFor = (file?: TextReference["file"]) => file
+const captionFor = (file?: TextReference["file"], plugin?: TextReference["pluginReference"]) => plugin
+  ? `引用的插件内容「${plugin.title}」（作为本条请求的参考数据）`
+  : file
   ? `${file.excerpt ? "引用的文件片段" : "引用的文件"}（仅供理解本次请求）`
   : caption;
 
@@ -35,18 +38,19 @@ export function referenceBlock({
   messageId,
   source,
   file,
+  pluginReference,
 }: TextReference): ToolBlock {
   return {
     id,
     type: "text",
     text:
-      captionFor(file) +
+      captionFor(file, pluginReference) +
       "\n" +
       text
         .split("\n")
         .map((line) => "> " + line)
         .join("\n"),
-    textReference: { sessionId, messageId, source, file },
+    textReference: { sessionId, messageId, source, file, pluginReference },
   };
 }
 
@@ -55,7 +59,7 @@ export function messageReferences(
 ): TextReference[] {
   return message.blocks.flatMap((block) => {
     if (!block.textReference) return [];
-    const prefix = captionFor(block.textReference.file) + "\n";
+    const prefix = captionFor(block.textReference.file, block.textReference.pluginReference) + "\n";
     if (!block.text.startsWith(prefix)) return [];
     return [
       {

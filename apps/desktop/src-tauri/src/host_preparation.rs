@@ -188,6 +188,22 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     // The renderer truncates historical retries before invoking this strategy.
     // An external caller also supplies only the intended logical boundary.
     let last = &messages[user];
+    let mentions = array(last, "mentionIds")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let mentioned_roles = array(config, "roles")
+        .iter()
+        .filter(|role| role["id"].as_str().is_some_and(|id| mentions.contains(&id)))
+        .collect::<Vec<_>>();
+    let mut addressed = mentioned_roles.iter().copied().filter(|role| !string(role, "agentId").is_empty());
+    let role = addressed.next();
+    if addressed.next().is_some() {
+        return Err("单 Agent 会话每条消息可指派一个角色".into());
+    }
+    let selection = role.unwrap_or(session);
+    let agent_id = role.map_or(input.agent_id.as_str(), |r| string(r, "agentId"));
+    let profile_id = role.map_or(input.profile_id.as_str(), |r| string(r, "profileId"));
     let user_text = text(last);
     if serde_json::to_vec(config).map_err(|_| "任务配置格式无效")?.len() > 16 * 1024 * 1024 {
         return Err("任务配置超过 16 MB，请减少附加资源".into());
@@ -201,12 +217,12 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         .find(|w| w["id"] == session["workspaceId"]);
     let saved_agent = array(config, "agents")
         .iter()
-        .find(|a| a["id"] == input.agent_id)
+        .find(|a| a["id"] == agent_id)
         .ok_or("Agent 配置已被移除")?;
     let mut agent: Agent =
         serde_json::from_value(saved_agent.clone()).map_err(|_| "Agent 配置格式无效")?;
     // Stored base configuration cannot silently select a different account.
-    agent.instance_id = optional(session, "providerInstanceId");
+    agent.instance_id = optional(selection, "providerInstanceId");
     if let Some(instance) = &agent.instance_id {
         if !["codex", "claude"].contains(&agent.id.as_str())
             || !["codex", "claude"].contains(&agent.protocol.as_str())
@@ -217,14 +233,14 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             return Err("所选账号实例已移除或不属于当前 Agent，请重新选择账号。".into());
         }
     }
-    let profile: Option<Profile> = if input.profile_id.is_empty() {
+    let profile: Option<Profile> = if profile_id.is_empty() {
         None
     } else {
         Some(
             serde_json::from_value(
                 array(config, "profiles")
                     .iter()
-                    .find(|p| p["id"] == input.profile_id)
+                    .find(|p| p["id"] == profile_id)
                     .ok_or("模型配置不存在，请重新选择")?
                     .clone(),
             )
@@ -239,19 +255,25 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             .unwrap_or(json!("auto")),
     )
     .map_err(|_| "会话权限配置无效")?;
-    let selected = resources::select(config, workspace, last, &user_text);
+    let mut resource_message = last.clone();
+    if let Some(role) = role {
+        let ids = array(last, "mentionIds").iter().chain(array(role, "mentionIds"));
+        resource_message["mentionIds"] = json!(ids.collect::<Vec<_>>());
+    }
+    let selected = resources::select(config, workspace, &resource_message, &user_text);
     let mut key = format!(
-        "{}{}/{}/",
+        "{}{}/{}/{}",
         agent.id,
         agent
             .instance_id
             .as_ref()
             .map(|id| format!("/instance:{id}"))
             .unwrap_or_default(),
-        input.profile_id
+        profile_id,
+        role.map_or("", |r| string(r, "id"))
     );
     if profile.is_none() {
-        if let Some(model) = optional(session, "nativeModel") {
+        if let Some(model) = optional(selection, "nativeModel") {
             key.push_str(&format!("/model:{model}"));
         }
     }
@@ -278,38 +300,24 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let project_file = workspace
         .and_then(|w| optional(w, "filePath"))
         .or_else(|| optional(session, "filePath"));
-    let mentions: Vec<_> = array(last, "mentionIds")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
     let directory: Vec<_> = mentions
         .iter()
         .filter_map(|id| id.strip_prefix("directory:"))
         .collect();
-    let mention_names = mentions
-        .iter()
-        .filter(|id| array(config,"roles").iter().any(|r|r["id"]==**id))
-        .map(|id| {
-            array(config, "roles")
-                .iter()
-                .find(|role| role["id"] == **id)
-                .map(|role| string(role, "name"))
-                .unwrap_or(id)
-        })
-        .collect::<Vec<_>>()
-        .join("、");
     let directory_names = directory
         .iter()
         .map(|path| json!(path).to_string())
         .collect::<Vec<_>>()
         .join("、");
+    let mention_names = mentioned_roles.iter().map(|role| string(role, "name")).collect::<Vec<_>>().join("、");
     let mut instructions = vec![
         serde_json::from_str::<String>(include_str!("../resources/shared-resources.json")).expect("embedded shared resource policy"),
         String::new(), // Ordinary turns have no goal-controller instructions.
         if mention_names.is_empty() { String::new() } else {
             format!("用户本条消息通过 @ 指派给：{mention_names}。请执行本条指派，其他成员不会自动接续。")
         },
-        "你是 Lumo 工作台中的编程助手。完成用户任务，说明实际改动和验证结果。".into(),
+        role.map(|role| format!("你的身份：{}\n{}", string(role, "name"), string(role, "identity")))
+            .unwrap_or_else(|| "你是 Lumo 工作台中的编程助手。完成用户任务，说明实际改动和验证结果。".into()),
         if directory.is_empty() { String::new() } else {
             format!("用户引用的项目目录（按需读取）：{directory_names}")
         },
@@ -371,15 +379,21 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let mut assistant = json!({
         "id": input.assistant_id,
         "role": "assistant",
-        "name": agent.name,
+        "name": role.map_or(agent.name.as_str(), |r| string(r, "name")),
         "agentId": agent.id,
-        "profileId": input.profile_id,
+        "profileId": profile_id,
         "runId": input.run_id,
         "nativeKey": key,
         "blocks": [],
         "time": input.time,
         "status": "thinking",
     });
+    if let Some(role) = role {
+        assistant["roleId"] = role["id"].clone();
+        if let Some(avatar) = role.get("avatar") {
+            assistant["avatar"] = avatar.clone();
+        }
+    }
     if let Some(instance) = &agent.instance_id {
         assistant["providerInstanceId"] = json!(instance);
     }
@@ -418,9 +432,9 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         native_model: if profile.is_some() {
             None
         } else {
-            optional(session, "nativeModel")
+            optional(selection, "nativeModel")
         },
-        reasoning_effort: optional(session, "reasoningEffort"),
+        reasoning_effort: optional(selection, "reasoningEffort"),
         logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued, root)?,
         goal: None,
         state_root: None,

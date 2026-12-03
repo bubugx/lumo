@@ -1,0 +1,110 @@
+// A local Codex app-server peer used by the workflow desktop acceptance test.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+
+const log = process.env.LUMO_QA_WORKFLOW_LOG;
+const runner = process.argv[2];
+const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
+const ok = (request, result) => send({ id: request.id, result });
+const notify = (method, params) => send({ method, params });
+let settings;
+let activeTurn;
+
+function tools(server, calls) {
+  const output = spawnSync(server.command, server.args, {
+    input: calls.map(([name, args], index) => JSON.stringify({
+      jsonrpc: "2.0", id: index + 1, method: "tools/call", params: { name, arguments: args },
+    })).join("\n") + "\n",
+    env: { ...process.env, ...server.env },
+    encoding: "utf8", timeout: 6000,
+  });
+  assert.equal(output.status, 0, output.stderr);
+  const responses = output.stdout.trim().split("\n").map(JSON.parse);
+  assert.equal(responses.length, calls.length, output.stdout);
+  return responses.map(response => {
+    assert.ok(!response.error && !response.result.isError, output.stdout);
+    return response.result.content[0].text;
+  });
+}
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  switch (request.method) {
+    case "initialize":
+      ok(request, { capabilities: {} });
+      break;
+    case "thread/start":
+      settings = request.params;
+      ok(request, { thread: { id: randomUUID() } });
+      break;
+    case "thread/resume":
+      throw Error("A workflow step reused a conversation thread");
+    case "turn/start": {
+      const prompt = request.params.input.map(item => item.text || "").join("\n");
+      const node = prompt.match(/当前工作流节点：(.+?)（第/)?.[1];
+      const attempt = Number(prompt.match(/本节点第 (\d+) 次/)?.[1]);
+      assert.ok(node && attempt, prompt);
+      const mcp = settings.config?.mcp_servers || {};
+      assert.ok(mcp.lumo_tools, "Lumo tool catalog was not attached");
+      const search = query => ["tools_read", {
+        module: "knowledge", tool: "knowledge_search", arguments: { query },
+      }];
+      const [catalog, , shared, local] = tools(mcp.lumo_tools, [
+        ["tools_search", { query: "knowledge" }],
+        ["tools_load", { module: "knowledge", tools: ["knowledge_search"] }],
+        search("sharedorbit"), search("nodeorbit"),
+      ]);
+      assert.ok(JSON.parse(catalog).modules.some(module => module.module === "knowledge"));
+      assert.match(shared, /SHARED_CONTEXT_OK/);
+      let output = "最终交付通过";
+      let toolReceipt;
+      if (node === "撰写") {
+        assert.equal(runner, "author");
+        assert.match(settings.developerInstructions, /AUTHOR_ROLE/);
+        assert.match(settings.developerInstructions, /AUTHOR_SKILL/);
+        assert.ok(mcp.workflow_fixture);
+        assert.deepEqual(tools(mcp.workflow_fixture, [["ping_fixture", {}]]), ["MCP_CONTEXT_OK"]);
+        assert.match(local, /NODE_CONTEXT_OK/);
+        if (attempt > 1) assert.match(prompt, /请补充来源/);
+        output = attempt === 1 ? "初稿缺少来源" : "已补充来源";
+      } else {
+        assert.equal(runner, "reviewer");
+        if (node !== "核对工具") assert.ok(!mcp.workflow_fixture);
+        assert.doesNotMatch(settings.developerInstructions, /AUTHOR_SKILL/);
+        assert.doesNotMatch(local, /NODE_CONTEXT_OK/);
+        if (node === "审核") {
+          assert.match(settings.developerInstructions, /REVIEW_ROLE/);
+          assert.match(prompt, attempt === 1 ? /初稿缺少来源/ : /已补充来源/);
+          output = attempt === 1 ? "请补充来源\nWORKFLOW_DECISION: FAIL" : "来源齐全\nWORKFLOW_DECISION: PASS";
+        } else if (node === "核对工具") {
+          assert.ok(mcp.workflow_fixture);
+          assert.match(prompt, /ping_fixture/);
+          const result = tools(mcp.workflow_fixture, [["ping_fixture", {}]])[0];
+          toolReceipt = { type: "mcpToolCall", id: "tool", server: "workflow_fixture", tool: "ping_fixture",
+            status: "completed", result: { content: [{ type: "text", text: result }] } };
+          output = "工具执行完成";
+        } else {
+          assert.match(prompt, /MCP_CONTEXT_OK/);
+          assert.match(prompt, /已补充来源/);
+        }
+      }
+      appendFileSync(log, JSON.stringify({ node, attempt, runner, prompt }) + "\n");
+      activeTurn = randomUUID();
+      ok(request, { turn: { id: activeTurn } });
+      if (toolReceipt) notify("item/completed", { item: toolReceipt });
+      notify("item/agentMessage/delta", { itemId: "result", delta: output });
+      if (!prompt.includes("暂停验收"))
+        notify("turn/completed", { turn: { id: activeTurn, status: "completed" } });
+      break;
+    }
+    case "turn/interrupt":
+      ok(request, {});
+      notify("turn/completed", { turn: { id: activeTurn, status: "interrupted" } });
+      break;
+    default:
+      if (request.id != null) ok(request, {});
+  }
+}

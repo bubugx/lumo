@@ -878,6 +878,21 @@ function Studio() {
     setTab("layers");
     canvas.current?.focus();
   };
+  const referenceDocument = () => safe(async () => {
+    if (!doc || attaching.current) return;
+    attaching.current = true;
+    setAgentAttaching(true);
+    try {
+      await lumo.invoke("composer.write", {
+        mode: "append",
+        references: [{ sourceId: "documents", itemId: doc.id }],
+      });
+      setNotice(`已将「${doc.name}」引用到当前会话`);
+    } finally {
+      attaching.current = false;
+      setAgentAttaching(false);
+    }
+  });
   const attach = async (targetId) => safe(async () => {
     if (attaching.current) return;
     if(pending.current || dirty || failed.current)throw Error("请先完成当前修改并核对保存结果，再发送给 Agent");
@@ -1357,6 +1372,10 @@ function Studio() {
           />
           {doc && (
             <>
+              <Button icon={Link2} label="引用整份设计稿到对话"
+                disabled={agentAttaching || dirty || !!annotation || agentPicking}
+                onClick={referenceDocument}
+              />
               <Button
                 icon={MousePointer2}
                 label={agentPicking ? "取消选择 · Esc" : "选择页面或节点加入对话"}

@@ -406,6 +406,7 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
     }
     validate_plugin_compatibility(&manifest)?;
     crate::plugin_tools::validate(&manifest)?;
+    crate::composer_references::validate(&manifest)?;
     if !manifest["panel"].is_string() && !manifest["entry"].is_string() {
         return Err("插件需要 panel 或 entry 文件".into());
     }

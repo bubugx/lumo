@@ -52,6 +52,30 @@ fn production_renderer_parity_corpus() {
 fn input() -> SingleTurnPreparation {
     serde_json::from_value(fixture()["samples"][0]["input"].clone()).unwrap()
 }
+#[test]
+fn addressed_role_owns_single_turn_and_keeps_referenced_content() {
+    let mut input = input();
+    input.queued = true;
+    input.configuration["roles"] = json!([{
+        "id":"reviewer","name":"架构师","identity":"检查模块依赖",
+        "agentId":"claude","profileId":"model","reasoningEffort":"high"
+    }]);
+    let user = input.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
+    user["mentionIds"] = json!(["reviewer", "plugin-ref:example.plugin:briefs:plan"]);
+    user["blocks"].as_array_mut().unwrap().push(json!({
+        "id":"ref","type":"text","text":"引用正文中包含验收条件",
+        "textReference":{"pluginReference":{"id":"plugin-ref:example.plugin:briefs:plan","title":"发布计划"}}
+    }));
+    let result = prepare(input).unwrap();
+    assert_eq!(result.assistant["roleId"], "reviewer");
+    assert_eq!(result.assistant["name"], "架构师");
+    assert_eq!(result.assistant["nativeKey"], "claude/model/reviewer");
+    assert_eq!(result.request.agent.id, "claude");
+    assert_eq!(result.request.profile.unwrap().id, "model");
+    assert!(result.request.instructions.contains("检查模块依赖"));
+    assert!(result.request.prompt.contains("引用正文中包含验收条件"));
+    assert!(result.resume_prompt.contains("引用正文中包含验收条件"));
+}
 fn fixture_path(relative: &str) -> String {
     format!(
         "{}{relative}",

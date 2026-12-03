@@ -63,6 +63,7 @@ export const composer: {
     options?: {
       mode?: "append" | "replace";
       mentionIds?: string[];
+      references?: { sourceId: string; itemId: string }[];
       files?: { name: string; data: string }[];
     },
   ): Promise<{ ok: boolean }>;

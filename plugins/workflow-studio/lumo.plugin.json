@@ -1,0 +1,22 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.workflow-studio",
+  "name": "工作流",
+  "version": "0.2.3",
+  "description": "编排可重复执行的工作步骤、审核分支和返工循环，并在对话中通过 @ 运行。",
+  "permissions": [
+    "storage",
+    "knowledge.write"
+  ],
+  "entry": "index.js",
+  "panel": "panel.html",
+  "icon": "icon.svg",
+  "minimumClientVersion": "0.1.53",
+  "contributes": {
+    "sidebar": {
+      "id": "workflow-studio",
+      "label": "工作流",
+      "description": "编排、保存和复用 Agent 工作流"
+    }
+  }
+}

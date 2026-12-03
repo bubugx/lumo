@@ -1,4 +1,5 @@
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
+import { isPluginReference, resolveComposerReferences } from "./composer-references";
 import { diagnostic } from "./diagnostics";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
 import { createSaveCoordinator } from "./save-coordinator";
@@ -13,6 +14,7 @@ import {asksForTeamwork} from './team-governance';
 import { migrateRoleCatalog } from "./role-catalog";
 import { projectTeam, type TeamView } from "./host-team";
 import { createHubRuntime } from "./hub-runtime";
+import { readWorkflow, workflowEnabled, WORKFLOW_MENTION } from "./workflows";
 import { AGENTS, initial } from "./hub-defaults";
 import { permissionPreference } from "./permission-preferences";
 import { validInstances } from "./provider-instances";
@@ -229,6 +231,7 @@ export function restoreHostSnapshot(recovered: Snapshot) {
   });
   useHub.getState().update({ hostEventCursor: recovered.hostEventCursor });
   runtime.reconcileWaiters();
+  runtime.recoverWorkflows();
   current.notify(
     "会话已从宿主快照恢复，恢复前的数据已保留；不会重新执行任务。",
   );
@@ -521,6 +524,7 @@ export const useHub = create<Hub>((set, get) => ({
             });
         }),
       );
+      runtime.recoverWorkflows();
       stream.startPolling();
       await listen("pet-ready", () => publishPet());
       await listen<boolean>("pet-visibility-changed", (event) => {
@@ -647,7 +651,8 @@ export const useHub = create<Hub>((set, get) => ({
     }
   },
   async send(text, attachments = [], options = {}) {
-    const s = get();
+    let s = get();
+    const rawText = text;
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const id = token.match(/\bid="([^"]+)"/)?.[1];
       if (id === TEAM_MENTION) return "@team";
@@ -665,6 +670,59 @@ export const useHub = create<Hub>((set, get) => ({
     if (session.archivedAt) {
       if (options.clientMessageId) throw new Error("请先恢复归档会话再发送消息");
       s.notify("请先恢复归档会话再发送消息");
+      return;
+    }
+    if (runtime.workflowJobs.has(session.id))
+      throw Error("当前工作流正在运行，请等待完成或先停止");
+    const original = session.messages.find(message =>
+      message.role === "user" && message.id === (options.editMessageId || options.retryMessageId));
+    if (!original && options.mentionIds?.some(isPluginReference)) {
+      const sessionId = session.id;
+      const references = options.textReferences || [];
+      const resolved = await resolveComposerReferences(options.mentionIds, sessionId, references);
+      options = { ...options, textReferences: [...references, ...resolved.map(item => item.reference)] };
+      const grants = resolved.flatMap(item => item.grant ? [item.grant] : []);
+      if (grants.some(grant => !session?.pluginContexts?.some(current => current.id === grant.id))) {
+        patchSession(sessionId, current => current.archivedAt ? current : ({
+          ...current,
+          pluginContexts: [...(current.pluginContexts || []).filter(grant =>
+            !grants.some(item => item.id === grant.id)), ...grants],
+        }));
+        await get().save();
+      }
+      s = get();
+      session = s.sessions.find(t => t.id === sessionId);
+      if (!session || session.archivedAt) throw Error("会话已移除或归档");
+      if (runtime.workflowJobs.has(sessionId)) throw Error("当前工作流正在运行，请等待完成或先停止");
+    }
+    const workflowMentions = [...new Set(original?.mentionIds || options.mentionIds || [])]
+      .filter(id => id.startsWith(WORKFLOW_MENTION));
+    if (workflowMentions.length) {
+      if (workflowMentions.length !== 1) throw Error("一条消息请选择一个工作流");
+      if (!workflowEnabled(s)) throw Error("工作流插件未启用");
+      const mentions = original?.mentionIds || options.mentionIds || [];
+      if (requestsTeam(text, mentions) || mentions.some(id => id.startsWith("device:") || s.roles.some(role => role.id === id)))
+        throw Error("工作流已配置执行节点，请移除团队、电脑或角色指派");
+      if (options.retryMessageId && !failedUserMessage(session, options.retryMessageId))
+        throw Error("此消息没有可重试的失败任务");
+      if (sendJobs.has(session.id)) throw Error("请等待当前任务结束再运行工作流");
+      const workflowId = workflowMentions[0].slice(WORKFLOW_MENTION.length);
+      const workflow = await readWorkflow(call, workflowId);
+      if (sendJobs.has(session.id)) throw Error("请等待当前任务结束再运行工作流");
+      const references = options.textReferences || (original ? messageReferences(original) : []);
+      const contextBlocks = references.map(referenceBlock);
+      const request = (options.retryMessageId && original ? messageBody(original) : rawText)
+        .replace(/\[@ [^\]]+\]/g, token => token.includes(`id="${WORKFLOW_MENTION}${workflowId}"`) ? "" : token)
+        .trim();
+      const input = [request || "按照工作流中配置的步骤执行。", ...contextBlocks.map(block => block.text)].join("\n\n");
+      const user: Message = {
+        id: options.clientMessageId || uid(), role: "user", name: "你", time: Date.now(),
+        blocks: [{ id: uid(), type: "text", text: options.retryMessageId && original ? messageBody(original) : text }, ...contextBlocks],
+        attachments: original?.attachments || attachments,
+        mentionIds: mentions,
+        contextIds: options.contextIds || original?.contextIds || session.contextIds || [],
+      };
+      await runtime.runWorkflow(session.id, workflow, user, input);
       return;
     }
     const teamRequested = requestsTeam(text, options.mentionIds);
@@ -746,6 +804,15 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const mentionIds = [...new Set(options.mentionIds || [])].filter(id => id !== TEAM_MENTION);
+    const addressedRoles = s.roles.filter(role => mentionIds.includes(role.id));
+    const directRole = session.mode === "single" && addressedRoles.length > 0;
+    if (directRole) {
+      if (addressedRoles.length > 1) throw Error("单 Agent 会话每条消息可指派一个角色。多人任务请使用 @team");
+      if (executionCommand || (session.execution && ["active", "paused", "blocked"].includes(session.execution.status)))
+        throw Error("请在普通消息中指派角色。当前会话有持续任务时可另开会话");
+      if (mentionIds.some(id => id.startsWith("device:")))
+        throw Error("请分别发送角色指派和电脑派发");
+    }
     if (mentionIds.some(id => id.startsWith("design:") && !session!.pluginContexts?.some(r => r.id === id.slice(7) && !!r.scope.projectId && s.plugins.some(p => p.id === r.pluginId && p.enabled)))) {
       if (options.clientMessageId) throw new Error("设计节点引用已失效或插件已停用，请重新选择");
       s.notify("设计节点引用已失效或插件已停用，请重新选择");
@@ -757,13 +824,13 @@ export const useHub = create<Hub>((set, get) => ({
           !id.startsWith("device:") &&
           !id.startsWith("directory:") &&
           !id.startsWith("design:") &&
+          !isPluginReference(id) &&
           !(id.startsWith("requirement:") && s.plugins.some(p=>p.id==="lumo.requirements"&&p.enabled)) &&
           !(
             id.startsWith("resource:") &&
             s.resources.some((r) => r.id === id.slice(9))
           ) &&
-          (session!.mode !== "team" ||
-            !availableRoles(s.roles, s.detections).some((r) => r.id === id)),
+          !availableRoles(s.roles, s.detections).some((r) => r.id === id),
       )
     ) {
       if (options.clientMessageId) throw new Error("被指派的角色不可用，请检查角色的 Agent 配置");
@@ -902,7 +969,7 @@ export const useHub = create<Hub>((set, get) => ({
         const entry = await call<QueueEntry>("host_queue_enqueue", {
           commandId: `queue-admit:${user.id}`,
           sessionId: id,
-          message: { ...user, queuePreparation: { predecessor, immediate: options.immediate || undefined } },
+          message: { ...user, queuePreparation: { predecessor, immediate: !directRole && options.immediate || undefined } },
         });
         get().update({
           sessions: projectQueue(get().sessions, {
@@ -923,7 +990,7 @@ export const useHub = create<Hub>((set, get) => ({
     }
     if (busy && !steering) {
       const immediate =
-        options.immediate ||
+        (!directRole && options.immediate) ||
         (session.execution?.kind === "goal" &&
           session.execution.status === "active");
       const active = lastMessage(session.messages,
@@ -1572,6 +1639,13 @@ export const useHub = create<Hub>((set, get) => ({
       (t) => t.id === (sessionId || s.activeSession),
     );
     if (!session) return;
+    if (runtime.workflowJobs.has(session.id)) {
+      cancellations.add(session.id);
+      await Promise.all(session.messages
+        .filter(message => message.runId && ["thinking", "approval"].includes(message.status || ""))
+        .map(message => call("stop_agent", { runId: message.runId }).catch(error => s.notify(errorText(error)))));
+      return;
+    }
     const { deviceCoordinator } = await import("./devices");
     await Promise.all(deviceCoordinator.runs.filter(run => run.origin?.sessionId === session.id).flatMap(run => run.tasks).filter(task => task.sessionId && !["completed", "error"].includes(task.status)).map(task => deviceCoordinator.stop(task.id).catch(error => s.notify(errorText(error)))));
     if (session.execution?.status === "active") {

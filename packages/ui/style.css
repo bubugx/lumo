@@ -131,3 +131,55 @@ input.lumo-slider:disabled{opacity:.45;cursor:default}
 }
 .lumo-visual-annotation-stage > img { pointer-events: none; }
 .lumo-visual-annotation-ink { touch-action: none; cursor: crosshair; }
+
+.lumo-composite-field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--control-height, 32px);
+  color: var(--text, #34383e);
+  background: var(--surface, #fff);
+  border: 1px solid var(--input-border, var(--border, #dce0e5));
+  border-radius: var(--ui-radius, 8px);
+}
+.lumo-composite-field:focus-within {
+  border-color: var(--control-focus, var(--accent, #596b80));
+  outline: 1px solid var(--control-focus, var(--accent, #596b80));
+}
+.lumo-search-input { gap: 7px; padding-inline-start: 9px; cursor: text; }
+.lumo-search-input > svg { flex: none; color: var(--muted, #70757c); }
+.lumo-composite-field > input.lumo-composite-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none !important;
+  outline: none !important;
+}
+.lumo-search-input > input.lumo-composite-input { padding-inline-start: 0; }
+.lumo-input-number { align-items: stretch; width: 7rem; max-width: 100%; }
+.lumo-input-number > input.lumo-composite-input { appearance: textfield; font-variant-numeric: tabular-nums; }
+.lumo-input-number > input::-webkit-inner-spin-button,
+.lumo-input-number > input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.lumo-input-number-actions {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  width: 25px;
+  border-inline-start: 1px solid var(--border, #dce0e5);
+}
+.lumo-input-number-actions > button.lumo-button {
+  display: grid;
+  min-height: 0;
+  place-items: center;
+  padding: 0;
+  color: var(--text, #34383e);
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.lumo-input-number-actions > button + button { border-top: 1px solid var(--border, #dce0e5); }
+.lumo-input-number-actions > button:not(:disabled):hover { background: var(--soft, #f5f6f7); }

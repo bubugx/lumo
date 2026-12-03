@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   Monitor,
+  ChevronDown,
   BookOpen,
   FileCode2,
   FileImage,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Terminal,
   UserRound,
+  Workflow,
 } from "lucide-react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -32,17 +34,22 @@ import type { AgentCommand } from "../lib/commands";
 import type { Role } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { useScopeDismiss } from "../lib/overlay-scope";
+import { mentionGroup, mentionPageSize, type MentionCandidate, type MentionSource } from "../lib/mention-suggestions";
 export type RichEditorHandle = { focus: () => void; insertMention: (id: string, label: string) => void };
-export type MentionCandidate = {
+type MentionGroup = {
   id: string;
-  name: string;
-  kind?: string;
-  color?: string;
-  description?: string;
-  avatar?: string;
-};
-type SuggestionState = {
+  label: string;
   items: MentionCandidate[];
+  shown: number;
+  source?: MentionSource;
+  offset?: number;
+  hasMore?: boolean;
+  loading?: boolean;
+  failed?: boolean;
+};
+type SuggestionRow = { id: string; group: MentionGroup; item?: MentionCandidate };
+type SuggestionState = {
+  groups: MentionGroup[];
   command: (attrs: { id: string; label: string }) => void;
   left: number;
   top: number;
@@ -50,7 +57,17 @@ type SuggestionState = {
   maxHeight: number;
   above: boolean;
   mode: "reference" | "command";
+  search: { query: string; from: number };
 };
+
+function suggestionRows(groups: MentionGroup[]): SuggestionRow[] {
+  return groups.flatMap(group => [
+    ...group.items.slice(0, group.shown).map(item => ({ id: item.id, item, group })),
+    ...(group.hasMore || group.shown < group.items.length || group.failed
+      ? [{ id: `more:${group.id}`, group }]
+      : []),
+  ]);
+}
 function suggestionLayout(caret: {left: number; top: number; bottom: number}, menuWidth = 240) {
   const margin = 12;
   const gap = 6;
@@ -78,7 +95,7 @@ export const RichEditor = forwardRef<
     onFiles?: (files: File[]) => void;
     placeholder: string;
     members?: Role[];
-    findFiles?: (query: string) => Promise<MentionCandidate[]>;
+    mentionSources?: MentionSource[];
     commands?: AgentCommand[];
     resources?: MentionCandidate[];
     onAdd?: (kind: "file" | "skill" | "rule" | "knowledge") => void;
@@ -95,7 +112,7 @@ export const RichEditor = forwardRef<
       onFiles,
       placeholder,
       members = [],
-      findFiles,
+      mentionSources = [],
       commands = [],
       resources = [],
       onAdd,
@@ -109,7 +126,7 @@ export const RichEditor = forwardRef<
       onFiles,
       members,
       placeholder,
-      findFiles,
+      mentionSources,
       commands,
       resources,
       onAdd,
@@ -122,7 +139,7 @@ export const RichEditor = forwardRef<
       onFiles,
       members,
       placeholder,
-      findFiles,
+      mentionSources,
       commands,
       onAdd,
     };
@@ -132,9 +149,14 @@ export const RichEditor = forwardRef<
     const suggestionRef = useRef<SuggestionState | null>(null);
     const referenceKey = useRef(new PluginKey("lumo-reference"));
     const commandKey = useRef(new PluginKey("lumo-command"));
-    const closeSuggestions = () => {
+    const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const resetSuggestions = () => {
+      clearTimeout(searchTimer.current);
       suggestionRef.current = null;
       setSuggestion(null);
+    };
+    const closeSuggestions = () => {
+      resetSuggestions();
       const instance = editorRef.current;
       if (instance && !instance.isDestroyed) {
         exitSuggestion(instance.view, referenceKey.current);
@@ -168,7 +190,7 @@ export const RichEditor = forwardRef<
       if (!suggestion || !instance || !popupRef.current) return;
       const layout = suggestionLayout(instance.view.coordsAtPos(instance.state.selection.from), popupRef.current.offsetWidth);
       setSuggestion(current => current ? {...current, ...layout} : null);
-    }, [suggestion?.items]);
+    }, [suggestion?.groups]);
     const selectedRef = useRef(0);
     useScopeDismiss(() => {
       closeSuggestions();
@@ -181,45 +203,109 @@ export const RichEditor = forwardRef<
     const compositionStart=useRef(0);
     const compositionData=useRef('');
     const compositionTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+    const publishSuggestions = (state: SuggestionState, index: number) => {
+      suggestionRef.current = state;
+      selectedRef.current = index;
+      setSelected(index);
+      setSuggestion(state);
+    };
+    const replaceGroup = (state: SuggestionState, group: MentionGroup, selectedId?: string) => {
+      const groups = state.groups.map(current => current.id === group.id ? group : current);
+      const rows = suggestionRows(groups);
+      const index = rows.findIndex(row => row.id === selectedId);
+      publishSuggestions({ ...state, groups }, index >= 0 ? index : Math.min(selectedRef.current, Math.max(0, rows.length - 1)));
+    };
+    const fetchGroup = async (search: SuggestionState["search"], group: MentionGroup) => {
+      if (!group.source) return;
+      const offset = group.offset || 0;
+      let page: MentionCandidate[] = [];
+      let failed = false;
+      try {
+        page = await group.source.search(search.query, offset, mentionPageSize + 1);
+      } catch {
+        failed = true;
+      }
+      const current = suggestionRef.current;
+      if (current?.search !== search) return;
+      const selectedId = suggestionRows(current.groups)[selectedRef.current]?.id;
+      const batch = page.slice(0, mentionPageSize);
+      const items = [...new Map([...group.items, ...batch].map(item => [item.id, item])).values()];
+      replaceGroup(current, {
+        ...group, items, offset: offset + batch.length,
+        hasMore: page.length > mentionPageSize, loading: false, failed,
+      }, selectedId === `more:${group.id}` && batch.length ? batch[0].id : selectedId);
+    };
     const choose = (index: number) => {
       const state = suggestionRef.current;
-      const item = state?.items[index];
-      if (item) state!.command({ id: item.id, label: item.name });
+      if (!state) return;
+      const row = suggestionRows(state.groups)[index];
+      if (!row) return;
+      if (row.item) {
+        state.command({ id: row.item.id, label: row.item.name });
+        return;
+      }
+      const group = row.group;
+      if (group.loading) return;
+      if (group.source) {
+        replaceGroup(state, { ...group, loading: true, failed: false, hasMore: true }, row.id);
+        void fetchGroup(state.search, group);
+      } else {
+        replaceGroup(state, { ...group, shown: group.shown + mentionPageSize }, group.items[group.shown]?.id);
+      }
     };
     const suggestionRenderer = (mode: "reference" | "command") => () => {
       const update = (props: SuggestionProps<MentionCandidate>) => {
         if (!props.editor.isFocused || props.editor.view.dom.closest('[hidden]')) return;
+        const previous = suggestionRef.current;
+        const sameSearch = previous?.mode === mode &&
+          previous.search.query === props.query && previous.search.from === props.range.from;
+        const search = sameSearch ? previous.search : { query: props.query, from: props.range.from };
+        const selectedId = sameSearch ? suggestionRows(previous.groups)[selectedRef.current]?.id : undefined;
+        const grouped = new Map<string, MentionGroup>();
+        for (const item of props.items) {
+          const label = mentionGroup(item);
+          let group = grouped.get(label);
+          if (!group) {
+            const prior = sameSearch ? previous.groups.find(group => group.id === label) : undefined;
+            group = { id: label, label, items: [], shown: prior?.shown ?? (mode === "reference" ? mentionPageSize : Infinity) };
+            grouped.set(label, group);
+          }
+          group.items.push(item);
+        }
+        const remote: MentionGroup[] = sameSearch
+          ? previous.groups.filter(group => group.source)
+          : mode === "reference" ? handlers.current.mentionSources.map(source => ({
+              id: source.id, label: source.label, source, items: [], shown: Infinity, loading: true,
+            })) : [];
+        const groups = [...grouped.values(), ...remote];
         const state = {
-          items: props.items,
-          command: props.command,
+          groups, command: props.command, search, mode,
           ...suggestionLayout(props.clientRect?.() || props.editor.view.coordsAtPos(props.range.to), popupRef.current?.offsetWidth),
-          mode,
         };
-        suggestionRef.current = state;
-        selectedRef.current = 0;
-        setSelected(0);
-        setSuggestion(state);
+        publishSuggestions(state, Math.max(0, suggestionRows(groups).findIndex(row => row.id === selectedId)));
+        if (!sameSearch) {
+          clearTimeout(searchTimer.current);
+          if (popupRef.current) popupRef.current.scrollTop = 0;
+          if (remote.length) searchTimer.current = setTimeout(() => {
+            if (suggestionRef.current?.search === search) {
+              for (const group of remote) void fetchGroup(search, group);
+            }
+          }, search.query ? 120 : 0);
+        }
       };
       return {
         onStart: update,
         onUpdate: update,
-        onExit: () => {
-          suggestionRef.current = null;
-          setSuggestion(null);
-        },
-        onKeyDown: ({
-          event,
-        }: import("@tiptap/suggestion").SuggestionKeyDownProps) => {
+        onExit: resetSuggestions,
+        onKeyDown: ({ event }: import("@tiptap/suggestion").SuggestionKeyDownProps) => {
           if (event.isComposing || event.keyCode === 229) return false;
           if (event.key === "Escape") {
             closeSuggestions();
             return true;
           }
           if (["ArrowDown", "ArrowUp"].includes(event.key)) {
-            const n = suggestionRef.current?.items.length || 1;
-            selectedRef.current =
-              (selectedRef.current + (event.key === "ArrowDown" ? 1 : n - 1)) %
-              n;
+            const count = suggestionRows(suggestionRef.current?.groups || []).length || 1;
+            selectedRef.current = (selectedRef.current + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
             setSelected(selectedRef.current);
             return true;
           }
@@ -232,10 +318,9 @@ export const RichEditor = forwardRef<
       };
     };
     useEffect(() => {
-      document
-        .querySelector('.mention-popup [aria-selected="true"]')
-        ?.scrollIntoView({ block: "nearest" });
+      popupRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
     }, [selected]);
+    useEffect(() => () => clearTimeout(searchTimer.current), []);
     const editorRef=useRef<ReturnType<typeof useEditor>>(null);
     const editor = useEditor({
       shouldRerenderOnTransaction: false,
@@ -257,10 +342,10 @@ export const RichEditor = forwardRef<
               char: "@",
               pluginKey: referenceKey.current,
               allow: () => {
-                const { onAdd, members, resources, findFiles } = handlers.current;
-                return !!(onAdd || members.length || resources.length || findFiles);
+                const { onAdd, members, resources, mentionSources } = handlers.current;
+                return !!(onAdd || members.length || resources.length || mentionSources.length);
               },
-              items: async ({ query }) => [
+              items: ({ query }) => [
                 ...[
                   {
                     id: "action:file",
@@ -300,7 +385,6 @@ export const RichEditor = forwardRef<
                     .includes(query.toLocaleLowerCase()),
                 ),
                 ...handlers.current.resources.filter(r=>r.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
-                ...((await handlers.current.findFiles?.(query)) || []),
               ],
               command: ({ editor, range, props }) => {
                 if (props.id?.startsWith("action:")) {
@@ -327,7 +411,7 @@ export const RichEditor = forwardRef<
               startOfLine: false,
               allow: () => !!(handlers.current.commands.length || handlers.current.resources.length),
               items: ({ query }) =>
-                [...handlers.current.commands,...handlers.current.resources].filter((c) =>
+                [...handlers.current.commands,...handlers.current.resources.filter(resource => resource.kind !== "workflow")].filter((c) =>
                   `${c.name} ${c.description||""}`.toLowerCase().includes(query.toLowerCase()),
                 ),
               command: ({ editor, range, props }) => {
@@ -471,6 +555,7 @@ export const RichEditor = forwardRef<
       }),
       [editor],
     );
+    const rows = suggestion ? suggestionRows(suggestion.groups) : [];
     return (
       <>
         <EditorContent editor={editor} className="rich-editor" />
@@ -493,19 +578,28 @@ export const RichEditor = forwardRef<
                 maxHeight: suggestion.maxHeight,
               }}
             >
-              {suggestion.items.length ? (
-                suggestion.items.map((r, i) => {
-                  const group = (item: MentionCandidate) =>
-                    item.id.startsWith("action:")
-                      ? "添加"
-                      : item.id.startsWith("file:") ||
-                          item.id.startsWith("directory:")
-                        ? "项目文件与目录"
-                        : item.id.startsWith("command:")
-                          ? "Agent 命令"
-                          : item.kind === "team" ? "团队协作" : item.kind === "device" ? "协作电脑" : item.kind === "requirement" ? "需求文档" : item.kind === "knowledge" ? "知识库" : item.kind === "skill" ? "技能" : item.kind === "rule" ? "规则" : "成员";
-                  const currentGroup = group(r);
-                  const Icon = r.kind === "device" ? Monitor : r.kind === "requirement" ? FileText : r.kind === "knowledge" ? BookOpen : r.kind === "skill" ? Sparkles : r.kind === "rule" ? ScrollText :
+              {rows.length ? (
+                rows.map(({ id, item: r, group }, i) => {
+                  const heading = i === 0 || rows[i - 1].group.id !== group.id;
+                  if (!r) return (
+                    <div key={id} role="presentation">
+                      {heading && <div className="suggestion-group">{group.label}</div>}
+                      <UiButton
+                        type="button"
+                        role="option"
+                        aria-selected={selected === i}
+                        aria-disabled={group.loading}
+                        aria-label={`${group.failed ? "重新加载" : "加载更多"}${group.label}`}
+                        className={`suggestion-more${selected === i ? " active" : ""}`}
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => choose(i)}
+                      >
+                        <ChevronDown size={14} aria-hidden="true" />
+                        {group.loading ? "正在加载…" : group.failed ? "重新加载" : "加载更多"}
+                      </UiButton>
+                    </div>
+                  );
+                  const Icon = r.kind === "workflow" ? Workflow : r.kind === "device" ? Monitor : (r.kind === "requirement" || r.kind === "plugin-reference") ? FileText : r.kind === "knowledge" ? BookOpen : r.kind === "skill" ? Sparkles : r.kind === "rule" ? ScrollText :
                     r.id === "action:file"
                       ? Paperclip
                       : r.id === "action:skill"
@@ -531,10 +625,7 @@ export const RichEditor = forwardRef<
                                   : UserRound;
                   return (
                     <div key={r.id} role="presentation">
-                      {(!i ||
-                        group(suggestion.items[i - 1]) !== currentGroup) && (
-                        <div className="suggestion-group">{currentGroup}</div>
-                      )}
+                      {heading && <div className="suggestion-group">{group.label}</div>}
                       <UiButton
                         type="button"
                         role="option"
@@ -544,7 +635,7 @@ export const RichEditor = forwardRef<
                         onClick={() => choose(i)}
                       >
                         <span className="suggestion-icon">
-                          {currentGroup === "成员" ? (
+                          {group.id === "成员" ? (
                             <Avatar avatar={r.avatar} name={r.name} size={22} />
                           ) : (
                             <Icon size={17} strokeWidth={1.65} />
@@ -566,7 +657,7 @@ export const RichEditor = forwardRef<
                 <div className="popover-empty">
                   {suggestion.mode === "command"
                     ? "没有匹配的命令、技能或规则"
-                    : "没有匹配的成员或文件"}
+                    : suggestion.groups.some(group => group.loading) ? "正在查找引用…" : "没有匹配的引用"}
                 </div>
               )}
             </div>,

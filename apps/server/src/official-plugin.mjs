@@ -28,7 +28,7 @@ export async function publishOfficialPlugin({ dbPath, packageName, version, admi
   const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
   if (meta.dist?.integrity !== integrity) throw new Error('npm 安装包完整性校验失败');
   const {manifest, metadata, iconData} = await verifyPluginArchive(bytes);
-  const official = {'@lumo-app/knowledge-studio':'lumo.knowledge-studio','@lumo-app/agentplay':'lumo.agentplay','@lumo-app/figma':'lumo.figma','@lumo-app/requirements':'lumo.requirements','@lumo-app/deploy':'lumo.deploy','@lumo-app/office':'lumo.office','@lumo-app/team-console':'lumo.team-console'};
+  const official = {'@lumo-app/knowledge-studio':'lumo.knowledge-studio','@lumo-app/agentplay':'lumo.agentplay','@lumo-app/figma':'lumo.figma','@lumo-app/requirements':'lumo.requirements','@lumo-app/deploy':'lumo.deploy','@lumo-app/office':'lumo.office','@lumo-app/team-console':'lumo.team-console','@lumo-app/workflow-studio':'lumo.workflow-studio'};
   if (!Object.hasOwn(official,packageName) || manifest.id !== official[packageName] || !semver.valid(manifest.version) || metadata?.name !== packageName || metadata.version !== version || manifest.version !== version || !isDeepStrictEqual(meta.lumo, metadata.lumo) || !isDeepStrictEqual(metadata.lumo?.manifest, manifest)) throw new Error('仅允许发布清单一致且已登记的官方插件包');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const db = database(dbPath);

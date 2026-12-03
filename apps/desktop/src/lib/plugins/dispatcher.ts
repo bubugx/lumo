@@ -8,6 +8,8 @@ import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
 import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
 import { refreshSessionDeliveries, usePluginResourceFocus, type DeliverySnapshot } from "../session-deliveries";
 import { openSessionDelivery } from "../delivery-navigation";
+import { deleteWorkflow, listWorkflows, saveWorkflow, workflowResources, WORKFLOW_CHANGED, WORKFLOW_PLUGIN } from "../workflows";
+import { parseMcpDocument } from "../mcp-config";
 
 export interface PluginDispatcherDependencies {
   getState: () => Hub;
@@ -79,6 +81,8 @@ export class PluginDispatcher {
       "requirements.groups",
       "knowledge.list",
       "knowledge.search",
+      "workflow.catalog",
+      "workflow.list",
     ].includes(method);
     if (
       method !== "designReference.read" &&
@@ -284,6 +288,34 @@ export class PluginDispatcher {
       });
       if (!["list", "get", "bound", "targets", "groups"].includes(action))
         this.dependencies.emit("lumo:requirements-change");
+    } else if (method.startsWith("workflow.")) {
+      if (this.runtimeOnly || this.pluginId !== WORKFLOW_PLUGIN || !permissions.includes("storage"))
+        throw Error("工作流编排仅供工作流插件面板使用");
+      const call = this.dependencies.call;
+      if (method === "workflow.catalog") {
+        const session = state.sessions.find(item => item.id === state.activeSession);
+        const label = ({ id, name }: { id: string; name: string }) => ({ id, name });
+        result = {
+          agents: state.agents.map(agent => ({
+            ...label(agent), installed: state.detections.some(d => d.id === agent.id && d.installed),
+          })),
+          roles: state.roles.map(role => ({ ...label(role), agentId: role.agentId })),
+          resources: workflowResources(state, session)
+            .filter(resource => ["skill", "mcp", "knowledge"].includes(resource.kind))
+            .map(resource => {
+              let servers: string[] = [];
+              if (resource.kind === "mcp") {
+                try { servers = Object.keys(parseMcpDocument(resource.content).mcpServers); } catch { /* Invalid configs cannot be selected as a tool target. */ }
+              }
+              return { ...label(resource), kind: resource.kind, servers };
+            }),
+        };
+      } else if (method === "workflow.list") {
+        result = await listWorkflows(call);
+      } else if (method === "workflow.save" || method === "workflow.delete") {
+        result = method === "workflow.save" ? await saveWorkflow(call, args.workflow) : await deleteWorkflow(call, args.id);
+        this.dependencies.emit(WORKFLOW_CHANGED);
+      } else throw Error("不支持的工作流方法");
     } else if (method.startsWith("editor.")) {
       const action = method.slice(7);
       const permission = action === "asset" ? "storage" : "editor.ai";
@@ -307,6 +339,22 @@ export class PluginDispatcher {
         throw new Error("插件缺少 composer.write 权限");
       if (!state.activeSession || !state.sessions.some(s => s.id === state.activeSession && !s.archivedAt))
         throw Error("请先打开要添加内容的会话");
+      const requested = args.references ?? [];
+      if (!Array.isArray(requested) || requested.length > 8)
+        throw Error("一次最多添加 8 项插件引用");
+      const references = await Promise.all(requested.map(async reference => {
+        const sourceId = reference?.sourceId;
+        const itemId = reference?.itemId;
+        if (typeof sourceId !== "string" || typeof itemId !== "string" ||
+            !current.manifest.contributes?.composerReferences?.some(source => source.id === sourceId))
+          throw Error("插件未声明此引用来源");
+        const { title } = await this.dependencies.call<{ title: string }>(
+          "plugin_composer_reference", { pluginId: this.pluginId, sourceId, itemId },
+        );
+        const id = ["plugin-ref", this.pluginId, sourceId, itemId].join(":");
+        const label = title.replace(/["\[\]\r\n]/g, " ").trim();
+        return { id, token: `[@ id="${id}" label="${label}"]` };
+      }));
       const draft = await preparePluginDraft(
         {
           ...args,
@@ -326,6 +374,11 @@ export class PluginDispatcher {
         (name, data) =>
           this.dependencies.call("import_attachment", { name, data, sessionId: state.activeSession }),
       );
+      if (references.length) {
+        const unique = [...new Map(references.map(reference => [reference.id, reference])).values()];
+        draft.text = [unique.map(reference => reference.token).join(" "), draft.text].filter(Boolean).join(" ");
+        draft.mentionIds = [...new Set([...(draft.mentionIds || []), ...unique.map(reference => reference.id)])];
+      }
       const latest = this.dependencies.getState();
       if (latest.activeSession !== draft.sessionId)
         throw new Error("会话已切换，请在目标会话中重新添加设计");

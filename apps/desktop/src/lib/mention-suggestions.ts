@@ -1,0 +1,32 @@
+export type MentionCandidate = {
+  id: string;
+  name: string;
+  kind?: string;
+  color?: string;
+  description?: string;
+  avatar?: string;
+};
+
+export type MentionSource = {
+  id: string;
+  label: string;
+  search: (query: string, offset: number, limit: number) => Promise<MentionCandidate[]>;
+};
+
+export const mentionPageSize = 3;
+
+export function mentionGroup(item: MentionCandidate) {
+  if (item.id.startsWith("action:")) return "添加";
+  if (item.id.startsWith("file:") || item.id.startsWith("directory:")) return "项目文件与目录";
+  if (item.id.startsWith("command:")) return "Agent 命令";
+  switch (item.kind) {
+    case "workflow": return "工作流";
+    case "team": return "团队协作";
+    case "device": return "协作电脑";
+    case "requirement": return "需求文档";
+    case "knowledge": return "知识库";
+    case "skill": return "技能";
+    case "rule": return "规则";
+    default: return "成员";
+  }
+}

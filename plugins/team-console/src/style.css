@@ -2853,3 +2853,61 @@ progress::-moz-progress-bar {
 .role-relationships small, .role-tools li > span { color: #a6bdd7; text-align: right; }
 .role-tools { padding: 0 10px 8px; }
 .drawer-content h4 { margin: 6px 0 12px; font-size: 14px; color: #e1eaf6; }
+
+.header-controls > .lumo-button.attention-trigger {
+  border-color: #d1a36a7a;
+  background: #6d462e44;
+  color: #f3c995;
+}
+.header-controls > .lumo-button.attention-trigger:hover,
+.header-controls > .lumo-button.attention-trigger[aria-expanded="true"] {
+  border-color: #e3b67f;
+  background: #8f5f3a55;
+}
+.role-execution .locate-record {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 5px;
+  text-align: start;
+}
+.locate-record > svg { color: #9ed3e8; }
+.console-pipeline {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 10px;
+  padding: 12px 16px;
+  overflow: hidden;
+}
+.console-pipeline-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.console-pipeline-heading h2 { font-size: 13px; }
+.console-pipeline-heading > .lumo-button,
+.console-pipeline .pipeline-controls > .lumo-button {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.console-pipeline .pipeline-view {
+  min-height: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.console-pipeline .pipeline-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+.console-pipeline .pipeline-node[aria-current="true"] {
+  outline: 2px solid #91d9e5;
+  outline-offset: -2px;
+}

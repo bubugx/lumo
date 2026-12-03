@@ -67,6 +67,13 @@ try {
    }};},fixture);
    await page.goto('http://127.0.0.1:'+server.address().port);
    await page.getByRole('heading',{name:fixture.title,exact:true}).waitFor();
+   for(const [width,stacked] of [[1440,false],[800,true],[420,true]]) {
+    await page.setViewportSize({width,height:900});
+    const side=await page.locator('.discussion-panel').boundingBox();
+    const doc=await page.locator('.document-scroll').boundingBox();
+    assert(stacked ? side.y>=doc.y+doc.height-1 : side.x>=doc.x+doc.width-1);
+   }
+   await page.setViewportSize({width:1440,height:900});
    await page.getByRole('tab',{name:'甘特图',exact:true}).click();
    await page.getByRole('button',{name:'展开甘特图'}).click();
    const dialog=page.getByRole('dialog',{name:'需求执行甘特图'});

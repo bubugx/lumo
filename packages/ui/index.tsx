@@ -1,5 +1,6 @@
 import {emptyImage} from './empty.js';
-import { createElement, useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
+import { ChevronDown, ChevronUp, Search } from 'lucide-react';
+import { createElement, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { message } from './dom.js';
 export { message, confirmAction } from './dom.js';
 export function Button({className = '', ...props}: ComponentProps<'button'>) {
@@ -7,6 +8,58 @@ export function Button({className = '', ...props}: ComponentProps<'button'>) {
 }
 export function Input({className = '', ...props}: ComponentProps<'input'>) {
   return createElement('input', {...props, className:`lumo-input ${className}`});
+}
+
+export function SearchInput({className = '', ...props}: Omit<ComponentProps<'input'>, 'type'>) {
+  return <label className={`lumo-composite-field lumo-search-input ${className}`}>
+    <Search size={15} aria-hidden="true"/>
+    <Input {...props} type="search" className="lumo-composite-input"/>
+  </label>;
+}
+
+type InputNumberProps = Omit<ComponentProps<'input'>, 'type' | 'min' | 'max' | 'step' | 'value' | 'defaultValue' | 'onChange'> & {
+  value: number;
+  min: number;
+  max: number;
+  onValueChange: (value: number) => void;
+};
+
+/** A bounded integer field with the native spinbutton keyboard behavior and themed steppers. */
+export function InputNumber({
+  className = '', value, min, max, onValueChange, disabled, readOnly, onFocus, onBlur, ...props
+}: InputNumberProps) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const clamp = (next: number) => Math.max(min, Math.min(max, Math.round(next)));
+  const attrs = { disabled, readOnly, min, max, step: 1 };
+
+  function step(delta: number) {
+    const next = clamp(value + delta);
+    if (editing !== null) setEditing(String(next));
+    if (next !== value) onValueChange(next);
+  }
+
+  return <div className={`lumo-composite-field lumo-input-number ${className}`}>
+    <Input {...props} {...attrs} type="number" inputMode="numeric" className="lumo-composite-input"
+      value={editing ?? value}
+      onFocus={event => { setEditing(String(value)); onFocus?.(event); }}
+      onChange={event => {
+        setEditing(event.currentTarget.value);
+        const next = event.currentTarget.valueAsNumber;
+        if (Number.isInteger(next) && next >= min && next <= max) onValueChange(next);
+      }}
+      onBlur={event => {
+        const next = event.currentTarget.valueAsNumber;
+        setEditing(null);
+        if (Number.isFinite(next) && clamp(next) !== value) onValueChange(clamp(next));
+        onBlur?.(event);
+      }}/>
+    <span className="lumo-input-number-actions">
+      <Button type="button" tabIndex={-1} aria-label="增加数值" disabled={disabled || readOnly || value >= max}
+        onMouseDown={event => event.preventDefault()} onClick={() => step(1)}><ChevronUp size={12} aria-hidden="true"/></Button>
+      <Button type="button" tabIndex={-1} aria-label="减少数值" disabled={disabled || readOnly || value <= min}
+        onMouseDown={event => event.preventDefault()} onClick={() => step(-1)}><ChevronDown size={12} aria-hidden="true"/></Button>
+    </span>
+  </div>;
 }
 /** Covers a positioned content region while retaining its layout. */
 export function LoadingOverlay({children='正在加载…', indicator, className='', ...props}: ComponentProps<'div'> & {indicator?:ReactNode}) {

@@ -33,6 +33,16 @@ try{
  await f.getByRole('button',{name:/参与角色/}).click();await f.getByRole('region',{name:'参与角色',exact:true}).waitFor();await centeredControls();assert(await noOverflow());
  await f.getByRole('button',{name:'收起顶部信息'}).click();await f.getByRole('button',{name:/上下文/}).click();assert((await f.getByRole('region',{name:'全局上下文'}).innerText()).includes('Node.js CSV'));await f.getByRole('button',{name:'收起顶部信息'}).click();
  await f.locator('[data-role-node="dev"]').click();await f.getByRole('dialog',{name:'角色执行详情'}).waitFor();await centeredControls();assert((await f.getByRole('dialog',{name:'角色执行详情'}).innerText()).includes('objective、brief'));await page.keyboard.press('Escape');await f.getByRole('dialog').waitFor({state:'detached'});
+ await f.locator('[data-role-node="dev"]').click();
+ const locateRecord=f.getByRole('dialog').getByRole('button',{name:/定位执行卡片/}).first();
+ const recordTitle=(await locateRecord.getAttribute('aria-label')).split('：')[1];
+ await locateRecord.click();
+ const located=f.locator('[data-task-node][aria-current="true"]');
+ await located.waitFor();
+ assert((await located.getAttribute('aria-label')).startsWith(recordTitle+'，'));
+ await f.locator('[data-task-node][aria-current="true"]:focus').waitFor();
+ assert(await noOverflow());
+ await f.getByRole('button',{name:'返回角色协作网络'}).click();
  const before=await f.locator('.network-canvas').getAttribute('style');await f.getByRole('button',{name:'放大网络'}).click();assert.notEqual(await f.locator('.network-canvas').getAttribute('style'),before);
  const beforePan=await f.locator('.network-canvas').getAttribute('style');const area=await f.locator('.network-viewport').boundingBox();await page.mouse.move(area.x+20,area.y+70);await page.mouse.down();await page.mouse.move(area.x+100,area.y+100);await page.mouse.up();assert.notEqual(await f.locator('.network-canvas').getAttribute('style'),beforePan,'background drag must move the camera');await f.getByRole('button',{name:'适应窗口'}).click();
  await page.evaluate(()=>{const s=window.__store.getState();window.__store.setState({sessions:s.sessions.map(s=>({...s,status:'thinking',messages:s.messages.map(m=>({...m,agentHealth:{state:'active',detail:'正在执行',idleMs:0,at:Date.now()}}))}))})});

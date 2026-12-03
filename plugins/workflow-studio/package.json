@@ -1,0 +1,61 @@
+{
+  "name": "@lumo-app/workflow-studio",
+  "version": "0.2.3",
+  "description": "编排可重复执行的工作步骤、审核分支和返工循环，并在对话中通过 @ 运行。",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "lumo.plugin.json",
+    "panel.html",
+    "index.js",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "pnpm run build",
+    "check": "node --check build.mjs"
+  },
+  "lumo": {
+    "publisherId": "sfBTRy3PY3BEaVay6vAk7w",
+    "manifest": {
+      "apiVersion": 1,
+      "id": "lumo.workflow-studio",
+      "name": "工作流",
+      "version": "0.2.3",
+      "description": "编排可重复执行的工作步骤、审核分支和返工循环，并在对话中通过 @ 运行。",
+      "permissions": [
+        "storage",
+        "knowledge.write"
+      ],
+      "entry": "index.js",
+      "panel": "panel.html",
+      "icon": "icon.svg",
+      "minimumClientVersion": "0.1.53",
+      "contributes": {
+        "sidebar": {
+          "id": "workflow-studio",
+          "label": "工作流",
+          "description": "编排、保存和复用 Agent 工作流"
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@lumo/plugin-build": "workspace:*",
+    "@lumo/plugin-sdk": "workspace:*",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "@lumo/ui": "workspace:*",
+    "lucide-react": "^0.468.0",
+    "@tiptap/core": "3.32.1",
+    "@tiptap/react": "3.32.1",
+    "@tiptap/starter-kit": "3.32.1",
+    "@tiptap/suggestion": "3.32.1",
+    "@tiptap/extension-placeholder": "3.32.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

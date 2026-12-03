@@ -60,6 +60,7 @@ mod notifications;
 mod onboarding;
 mod pet_preferences;
 mod plugin_api;
+mod composer_references;
 mod plugin_authorization;
 mod plugin_contract;
 mod plugin_surface;
@@ -1513,7 +1514,12 @@ async fn search_workspace_files(cwd: String, query: String) -> Result<Vec<Value>
     tauri::async_runtime::spawn_blocking(move || file_access::search_files(&cwd, &query)).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn search_project_files(cwd: String, query: String) -> Result<Vec<Value>, String> {
+async fn search_project_files(cwd: String, query: String, offset: Option<usize>, limit: Option<usize>) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || project_file_matches(
+        &cwd, &query, offset.unwrap_or(0), limit.unwrap_or(40).clamp(1, 100)
+    )).await.map_err(|e| e.to_string())?
+}
+fn project_file_matches(cwd: &str, query: &str, offset: usize, limit: usize) -> Result<Vec<Value>, String> {
     let root = std::fs::canonicalize(&cwd).map_err(|e| e.to_string())?;
     let query = query.to_lowercase();
     #[cfg(windows)]
@@ -1561,9 +1567,11 @@ fn search_project_files(cwd: String, query: String) -> Result<Vec<Value>, String
             break;
         }
     }
-    files.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
-    files.truncate(40);
-    Ok(files)
+    files.sort_by_cached_key(|v| (
+        v["name"].as_str().unwrap_or("").to_lowercase(),
+        v["id"].as_str().unwrap_or("").to_owned(),
+    ));
+    Ok(files.into_iter().skip(offset).take(limit).collect())
 }
 #[tauri::command]
 fn agent_commands(cwd: String, protocol: String) -> Vec<Value> {
@@ -2726,6 +2734,7 @@ pub fn run() {
             plugin_api::plugin_storage,
             plugin_api::plugin_database,
             plugin_api::plugin_requirements,
+            composer_references::plugin_composer_reference,
             session_deliveries::session_deliveries,
             deployment::plugin_deploy,
             document_editor::plugin_editor,
@@ -2958,7 +2967,7 @@ mod git_tests {
             false
         );
         std::fs::write(root.join("docs/headless/guide.md"), "guide").unwrap();
-        let found = search_project_files(cwd.clone(), "docs/headless".into()).unwrap();
+        let found = project_file_matches(&cwd, "docs/headless", 0, 40).unwrap();
         assert!(found
             .iter()
             .any(|v| v["kind"] == "directory" && v["name"] == "docs/headless/"));
@@ -2966,7 +2975,7 @@ mod git_tests {
             .iter()
             .any(|v| v["kind"] == "file" && v["name"] == "docs/headless/guide.md"));
         std::fs::create_dir_all(root.join("node_modules/private")).unwrap();
-        assert!(search_project_files(cwd.clone(), "private".into())
+        assert!(project_file_matches(&cwd, "private", 0, 40)
             .unwrap()
             .is_empty());
         for args in [

@@ -54,10 +54,13 @@ test("a responsive relay cannot mask an unresponsive desktop", async () => {
     expect(channel.state.status).toBe("connected");
     const pending = channel.request("send_message", { text: "保留的草稿" });
     const rejected = expect(pending).rejects.toThrow("重连");
-    await vi.advanceTimersByTimeAsync(29_000);
+    await vi.advanceTimersByTimeAsync(28_000);
     await rejected;
     expect(methods).toEqual(["send_message", "desktop_ping"]);
     expect(socket.close).toHaveBeenCalledOnce();
+    expect(channel.state.status).toBe("offline");
+    // The first reconnect waits 750ms plus up to 300ms of jitter.
+    await vi.advanceTimersByTimeAsync(1_050);
     expect(sockets).toHaveLength(2);
     expect(channel.state.status).toBe("connecting");
   } finally {

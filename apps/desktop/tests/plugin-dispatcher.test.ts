@@ -72,6 +72,32 @@ function fixture(
 }
 
 describe("plugin application service", () => {
+  test("adds a declared plugin reference to the draft with its native title", async () => {
+    const f = fixture();
+    const state = f.state();
+    state.roles = [];
+    state.update = vi.fn();
+    state.plugins[0].manifest.permissions.push("composer.write");
+    state.plugins[0].manifest.contributes = {
+      composerReferences: [{ id: "briefs", label: "简报", source: "storage" }],
+    };
+    f.dependencies.call = vi.fn(async () => ({ title: '计划 [终稿] "A"' })) as PluginDispatcherDependencies["call"];
+    await expect(f.dispatcher.invoke("composer.write", {
+      mode: "append",
+      references: [{ sourceId: "briefs", itemId: "plan" }],
+    })).resolves.toEqual({ ok: true });
+    expect(f.dependencies.call).toHaveBeenCalledWith("plugin_composer_reference", {
+      pluginId: "test.plugin", sourceId: "briefs", itemId: "plan",
+    });
+    expect(f.dependencies.emit).toHaveBeenCalledWith("lumo:compose", expect.objectContaining({
+      sessionId: "session", mentionIds: ["plugin-ref:test.plugin:briefs:plan"],
+      text: expect.stringContaining('[@ id="plugin-ref:test.plugin:briefs:plan" label="'),
+    }));
+    await expect(f.dispatcher.invoke("composer.write", {
+      references: [{ sourceId: "undeclared", itemId: "plan" }],
+    })).rejects.toThrow("插件未声明此引用来源");
+  });
+
   test("disposing a sandbox cancels calls waiting for persistence", async () => {
     const f = fixture();
     let release!: () => void;

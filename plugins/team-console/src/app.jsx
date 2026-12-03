@@ -8,6 +8,7 @@ import React, {
 import { createRoot } from "react-dom/client";
 import { Button } from "@lumo/ui";
 import { ResourceDeliveries } from "@lumo/team-view/ResourceDeliveries.jsx";
+import { Pipeline } from "@lumo/team-view/Pipeline.jsx";
 import { labels, stateAt, timelineFor } from "@lumo/team-view/model.mjs";
 import { durationLabel, timeLabel } from "@lumo/team-view/pipeline.mjs";
 import { consoleView } from "./model.mjs";
@@ -32,10 +33,11 @@ import {
   ArrowUpRight,
   Clock3,
   Orbit,
+  LocateFixed,
   PanelsTopLeft,
 } from "lucide-react";
 
-function RoleDetails({ selection, role, model, name, onClose }) {
+function RoleDetails({ selection, role, model, name, onClose, onLocate }) {
   const ref = useRef(null);
   useEffect(() => {
     ref.current.showModal();
@@ -134,7 +136,12 @@ function RoleDetails({ selection, role, model, name, onClose }) {
                   <span className={"task-state " + t.status}>
                     {labels[t.status]} · {labels[t.phase]}
                   </span>
-                  <h4>{t.title}</h4>
+                  <h4>
+                    <Button className="locate-record" onClick={() => onLocate(t.id)} aria-label={`定位执行卡片：${t.title}`}>
+                      <span>{t.title}</span>
+                      <LocateFixed size={14} aria-hidden="true" />
+                    </Button>
+                  </h4>
                   <dl>
                     <dt>开始时间</dt>
                     <dd>{timeLabel(time?.startedAt)}</dd>
@@ -197,6 +204,7 @@ function App() {
     [selection, setSelection] = useState(null),
     [clock, setClock] = useState(Date.now),
     [panel, setPanel] = useState(""),
+    [locatedTask, setLocatedTask] = useState(null),
     [bottom, setBottom] = useState("logs"),
     [showAll, setShowAll] = useState(false);
   const [userMotion, setUserMotion] = useState(true),
@@ -235,6 +243,7 @@ function App() {
           setData((old) => {
             if (old?.session?.id !== value?.session?.id) {
               setSelection(null);
+              setLocatedTask(null);
               setPanel("");
               setBottom("logs");
             }
@@ -423,6 +432,7 @@ function App() {
             {model.alerts.length > 0 && (
               <Button
                 className="attention-trigger"
+                aria-label={`需要关注，共 ${model.alerts.length} 项`}
                 aria-expanded={panel === "alerts"}
                 aria-controls="header-alerts"
                 onClick={() => toggle("alerts")}
@@ -568,13 +578,24 @@ function App() {
         )}
       </header>
       <div className="console-network">
-        <NetworkScene
-          graph={graph}
-          sessionId={view.session.id}
-          onSelect={select}
-          motion={motion}
-          active={active}
-        />
+        {locatedTask ? (
+          <div className="console-pipeline">
+            <div className="console-pipeline-heading">
+              <h2>任务流水线</h2>
+              <Button onClick={() => setLocatedTask(null)}>返回角色协作网络</Button>
+            </div>
+            <Pipeline key={locatedTask.revision} view={view} onSelect={select}
+              motion={motion} visible={visible && documentVisible} focusedTaskId={locatedTask.id} />
+          </div>
+        ) : (
+          <NetworkScene
+            graph={graph}
+            sessionId={view.session.id}
+            onSelect={select}
+            motion={motion}
+            active={active}
+          />
+        )}
         {error && (
           <p className="snapshot-error" role="alert">
             刷新执行记录失败：{error}
@@ -838,6 +859,10 @@ function App() {
           model={model}
           name={name}
           onClose={() => setSelection(null)}
+          onLocate={(id) => {
+            setSelection(null);
+            setLocatedTask(previous => ({ id, revision: (previous?.revision || 0) + 1 }));
+          }}
         />
       )}
     </main>

@@ -601,6 +601,9 @@ const SessionRow = memo(function SessionRow({
   active: boolean;
   onSelect: (id: string) => void;
 }) {
+  const approval = t.status === "approval" || t.messages.some(m => m.status === "approval" && m.approval);
+  const busy = !approval && sessionBusy(t);
+  const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
   return (
     <SessionContext session={t} project={project}>
       <div className={`chat-item ${active ? "active" : ""}`}>
@@ -610,21 +613,13 @@ const SessionRow = memo(function SessionRow({
           onClick={() => onSelect(t.id)}
         >
           <span className="chat-name">{t.name}</span>
-          {t.status === "approval" || t.messages.some(m => m.status === "approval" && m.approval) ? (
-            <ShieldAlert
+          {Indicator && (
+            <Indicator
               size={14}
-              className="session-approval"
-              aria-label="等待授权"
+              className={`session-status ${approval ? "session-approval" : busy ? "spin session-loading" : ""}`}
+              aria-label={approval ? "等待授权" : busy ? "任务执行中" : "团队协作"}
             />
-          ) : sessionBusy(t) ? (
-            <Loader2
-              size={14}
-              className="spin session-loading"
-              aria-label="任务执行中"
-            />
-          ) : t.mode === "team" ? (
-            <Users size={14} />
-          ) : null}
+          )}
         </UiButton>
         <div className="session-row-actions">
           <UiButton

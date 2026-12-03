@@ -1,3 +1,5 @@
+import { composerReferenceSources } from "../lib/composer-references";
+import { availableRoles } from "../lib/role-mode";
 import { useEffect, useRef, useState } from "react";
 import { MessageSquareText } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -16,7 +18,7 @@ import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 
 export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
-  const { session, source, agents, detections, defaultPermissionMode, notify, resources } = useHub(useShallow((s) => ({
+  const { session, source, agents, detections, defaultPermissionMode, notify, resources, roles, plugins } = useHub(useShallow((s) => ({
     session: s.sessions.find((item) => item.id === tab.sideSessionId),
     source: s.sessions.find((item) => item.id === tab.sessionId),
     agents: s.agents,
@@ -24,6 +26,8 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
     defaultPermissionMode: s.defaultPermissionMode,
     notify: s.notify,
     resources: s.resources,
+    roles: s.roles,
+    plugins: s.plugins,
   })));
   const [draft, setDraft] = useState({ value: "", mentions: [] as string[] });
   const [draftSettings, setDraftSettings] = useState<Partial<Session>>({});
@@ -187,6 +191,8 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           ref={input}
           value={draft.value}
           onChange={(value, mentions) => setDraft({ value, mentions })}
+          members={availableRoles(roles, detections)}
+          mentionSources={composerReferenceSources(plugins)}
           onFiles={addAttachments}
           onAdd={(kind) => kind === "file" ? void pickFiles() : setContextKind(kind)}
           onSubmit={() => void send()}

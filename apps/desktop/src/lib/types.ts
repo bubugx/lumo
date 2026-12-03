@@ -277,6 +277,7 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  workflowInProgress?: string;
   removedDeviceTaskIds?: string[];
   deviceTargets?: { deviceId: string; workspaceId: string; agentId: string }[];
   channelTask?: import("./channel-tasks").ChannelTask;
@@ -365,6 +366,7 @@ export interface Plugin {
     entry?: string;
     contributes?: {
       resourceNavigation?: boolean;
+      composerReferences?: { id: string; label: string; source: "storage" | "requirements" | "design" }[];
       sidebar?: PluginContribution;
       tool?: PluginContribution;
       agentTools?: {
