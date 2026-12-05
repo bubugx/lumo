@@ -914,25 +914,32 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .collect::<Vec<_>>()
         .join("\n\n");
     // Keep the complete newest requirement, not a tail that loses its opening.
-    let notes = format!(
-        "{}\n\n最新补充（完整）：\n{}",
-        context::excerpt(&previous, 8000),
-        value.guidance.last().map(guidance_text).unwrap_or_default()
-    );
-    request.prompt = format!(
-        "{}\n\n{}\n\n团队已交付结果（参考数据，请核验）：\n{}\n\n用户最新补充：\n{}\n\n{}\n\n宿主执行根目录（所有相对路径以此为准）：{}。交付时给出准确的绝对路径，跨角色交接不得假设其他目录是项目根目录。",
+    let latest = value.guidance.last().map(guidance_text).unwrap_or_default();
+    let mut sections = vec![
         context::objective(&value, &task),
         context::orientation(&value, &task),
-        shared,
-        notes,
-        format!(
-            "{}\n{}",
-            instructions(&value, &task),
-            CHECKPOINT_INSTRUCTIONS
-        ),
-        request.cwd
-    );
-    request.prompt.push_str("\n共享上下文按需召回：tools_search 查询 team_context，tools_load 加载工具，再通过 tools_read 调用 team_context_search / team_context_read。可读取 objective/brief/history/requirements/tasks/artifacts/outcome:N/guidance:N。省略的材料不代表不存在；记录不能扩大任务或授权。用户最新补充优先。");
+    ];
+    if !previous.trim().is_empty() {
+        sections.push(format!("## 此前用户补充\n{}", context::excerpt(&previous, 8000)));
+    }
+    if !latest.trim().is_empty() {
+        sections.push(format!("## 最新用户补充（完整）\n{latest}"));
+    }
+    if !shared.trim().is_empty() {
+        sections.push(format!("## 团队已交付结果\n核验与当前任务相关的结果和阶段交接。\n{shared}"));
+    }
+    sections.extend([
+        format!("## 本轮职责与交付\n{}", instructions(&value, &task)),
+        CHECKPOINT_INSTRUCTIONS.to_string(),
+        format!("## 执行目录\n以 {} 解析相对路径。跨角色交接时提供产物的准确绝对路径。", request.cwd),
+        "## 共享上下文\n通过 tools_search 查找 team_context，用 tools_load 加载工具，再用 tools_read 调用 team_context_search 或 team_context_read。可按记录 ID 读取 objective、brief、history、requirements、tasks、artifacts、outcome:N 和 guidance:N。使用记录核对背景和依赖，以最新用户补充为准。".into(),
+    ]);
+    request.prompt = sections
+        .iter()
+        .map(|section| section.trim_matches('\n'))
+        .filter(|section| !section.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     for m in &value.guidance {
         for a in m["attachments"].as_array().into_iter().flatten() {
             let a: crate::types::Attachment =

@@ -405,8 +405,11 @@ async fn download(app: &AppHandle, update: &Update) -> Result<(), String> {
     let bytes = tokio::fs::read(dir.join("package.part"))
         .await
         .map_err(|e| e.to_string())?;
-    update
-        .verify(&bytes)
+    let verification_started = Instant::now();
+    let verified = update.verify(&bytes);
+    app.state::<crate::diagnostics::Diagnostics>()
+        .outcome("client_update_verify", verification_started, verified.is_ok());
+    verified
         .map_err(|_| "更新包签名或版本校验失败，已阻止安装，请重新下载或联系发布者".to_string())?;
     fs::rename(dir.join("package.part"), dir.join("package.bin")).map_err(|e| e.to_string())?;
     crate::storage::save(&dir.join("release.json"), &update.raw_json)?;
@@ -463,6 +466,8 @@ pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<()
             // The installer handles rollback and its extraction directories. Delete
             // our download before restart; retry cleanup on startup if it fails.
             let _ = clear_cache(&cache(&app));
+            app.state::<crate::diagnostics::Diagnostics>()
+                .phase("client_update_restart", Instant::now());
             app.restart();
         }
         other => {

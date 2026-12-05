@@ -19,13 +19,14 @@ import {
   ArrowDown,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { patchSession, setSessionPermission, useHub } from "../lib/store";
 import type { Attachment, Role, Session } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
+import { useComposerDraft } from "../lib/composer-draft";
 import { ChangesSummary } from "./ActivityFloat";
 import { Companion } from "./Companion";
 import {
@@ -103,9 +104,15 @@ export const Conversation = memo(function Conversation() {
   const busy = !!session && ["thinking", "approval"].includes(session.status);
   const canSteer =
     session?.mode === "team" && session.teamRun?.status === "active";
-  const [text, setText] = useState(""),
-    [editing, setEditing] = useState<Role | null>(null);
-  const [mentionIds, setMentionIds] = useState<string[]>([]);
+  const { draft: { text, mentionIds }, updateDraft } = useComposerDraft(s.activeWorkspace, session?.id);
+  const setText = useCallback((value: SetStateAction<string>) => {
+    updateDraft(draft => ({ ...draft, text: typeof value === "function" ? value(draft.text) : value }));
+  }, [updateDraft]);
+  const setMentionIds = useCallback((value: SetStateAction<string[]>) => {
+    updateDraft(draft => ({ ...draft, mentionIds: typeof value === "function" ? value(draft.mentionIds) : value }));
+  }, [updateDraft]);
+  const [editing, setEditing] = useState<Role | null>(null);
+  const sendingDrafts = useRef(new Set<string>());
   const [pendingDesignReferences, setPendingDesignReferences] = useState<
     string[]
   >([]);
@@ -128,7 +135,6 @@ export const Conversation = memo(function Conversation() {
     return () => cancelAnimationFrame(frame);
   }, [pendingDesignReferences]);
   useEffect(() => {
-    setMentionIds((ids) => ids.filter((id) => !id.startsWith("design:")));
     setPendingDesignReferences([]);
   }, [session?.id]);
   const [commands, setCommands] = useState<AgentCommand[]>([]);
@@ -164,8 +170,6 @@ export const Conversation = memo(function Conversation() {
       return next;
     });
   };
-  const draftRef = useRef({ text, attachments });
-  draftRef.current = { text, attachments };
   useEffect(() => {
     setEditing(null);
     setExecutionForm(null);
@@ -322,7 +326,7 @@ export const Conversation = memo(function Conversation() {
       window.removeEventListener("lumo:compose", compose);
       window.removeEventListener("lumo:design-reference-ready", ready);
     };
-  }, [addReference]);
+  }, [addReference, setText, setMentionIds, setAttachments]);
   const patch = (data: Partial<NonNullable<typeof session>>) => {
     if (
       busy &&
@@ -356,6 +360,8 @@ export const Conversation = memo(function Conversation() {
     });
   };
   const submit = async (override?: string) => {
+    const draftOwner = session?.id || s.activeWorkspace;
+    if (sendingDrafts.current.has(draftOwner)) return;
     const input = override ?? text;
     if (
       (!input.trim() && !hasAttachments) ||
@@ -436,14 +442,20 @@ export const Conversation = memo(function Conversation() {
     const sentSessionId = useHub.getState().activeSession;
     const sentReferenceIds = references.map(reference => reference.id);
     removeReferences(referenceSession, sentReferenceIds);
-    setText("");
+    const submitted = { text, mentionIds };
+    // Keep the persisted text until admission returns. A reload while the
+    // host is accepting the request must leave the draft recoverable.
     setAttachments([]);
-    setMentionIds([]);
+    sendingDrafts.current.add(draftOwner);
     void useHub.getState().send(value, loaded, {
       mentionIds: sentMentions.filter(id => !id.startsWith("file:")),
       commands,
       sessionId: session?.id,
       textReferences: references,
+    }).then(() => {
+      updateDraft(draft => draft.text === submitted.text && draft.mentionIds === submitted.mentionIds
+        ? { text: "", mentionIds: [] }
+        : draft);
     }).catch(e => {
       if (useHub.getState().activeSession === sentSessionId) {
         setText(previous => previous || value);
@@ -457,6 +469,8 @@ export const Conversation = memo(function Conversation() {
         }));
       });
       s.notify(errorText(e));
+    }).finally(() => {
+      sendingDrafts.current.delete(draftOwner);
     });
   };
   return (
@@ -622,11 +636,13 @@ export const Conversation = memo(function Conversation() {
               ref={editorRef}
               value={text}
               onChange={(v, ids) => {
-                setText(v);
-                setMentionIds((previous) => [...new Set([
-                  ...previous.filter((id) => id.startsWith("design:")),
-                  ...ids.filter((id) => !id.startsWith("design:")),
-                ])]);
+                updateDraft(previous => ({
+                  text: v,
+                  mentionIds: [...new Set([
+                    ...previous.mentionIds.filter(id => id.startsWith("design:")),
+                    ...ids.filter(id => !id.startsWith("design:")),
+                  ])],
+                }));
               }}
               resources={[...(workflowsEnabled ? workflows.map(workflow => ({
                 id: WORKFLOW_MENTION + workflow.id, name: workflow.name, kind: "workflow",

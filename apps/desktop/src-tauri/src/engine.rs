@@ -538,14 +538,15 @@ async fn launch_context(
         return Err("工作目录不存在".into());
     }
     validate_request(&req)?;
-    if req.state_root.is_some() {
-        let global=std::path::Path::new(req.state_root.as_deref().unwrap());
-        let policy=crate::resource_policy::installation_context(&req.cwd,global);
-        req.instructions=format!("{}\n\n{}",req.instructions,policy);
+    if let Some(global) = req.state_root.as_deref() {
         // A resumed CLI thread or installer skill can retain an old private
         // destination. Supply the concrete shared paths on installation turns.
         if crate::resource_policy::installation_request(&req.prompt) {
-            req.prompt=format!("{}\n\n{}",req.prompt,policy);
+            let policy = crate::resource_policy::installation_context(
+                &req.cwd,
+                std::path::Path::new(global),
+            );
+            req.prompt = format!("{}\n\n{}", req.prompt, policy);
         }
     }
     if req.state_root.is_some() && !req.session_id.is_empty() {

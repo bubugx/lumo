@@ -155,7 +155,7 @@ function seeds(): Sample[] {
           "always",
           "rule",
           "/fixture/project/RULE.md",
-          "---\nlumoRuleMode: always\n---\n\n保持风格",
+          "---\nlumoRuleMode: always\n---\n\n  \n保持风格\n\n",
         ),
         resource(
           "coding",
@@ -189,6 +189,7 @@ function seeds(): Sample[] {
         ),
         resource("outside", "rule", "/other/secret.md", "不能注入"),
         resource("prefix", "rule", "/fixture/project-other/no.md", "不能注入"),
+        resource("empty", "rule", "/fixture/project/empty.md", " \r\n\t\n"),
       ];
     }),
     make("explicit-disabled-context", (v) => {
@@ -352,8 +353,16 @@ describe("versioned native / renderer single-turn preparation parity", () => {
     }
     const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8"));
     expect(fixture.version).toBe(1);
-    for (const sample of fixture.samples)
-      expect(await legacy(sample.input), sample.name).toEqual(sample.expected);
+    for (const sample of fixture.samples) {
+      const plan = await legacy(sample.input);
+      expect(plan, sample.name).toEqual(sample.expected);
+      expect(plan.request.instructions, sample.name).not.toMatch(/\n{3,}|\n$/);
+      if (sample.name === "rules-skills-knowledge-mcp") {
+        expect(plan.request.instructions).toContain("## 项目规则\n\n保持风格\n\n## 用户规则\n\n先测试");
+        expect(plan.request.instructions).not.toMatch(/RULE\.md|code\.md|empty\.md|lumo_knowledge/);
+        expect(plan.request.instructions).toContain("tools_read 调用 knowledge_search");
+      }
+    }
   });
   it("routes the native queue through trusted preparation without adding its user to stored history", async () => {
     const sample = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples.find(

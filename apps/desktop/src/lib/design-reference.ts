@@ -11,5 +11,6 @@ export function designReferenceInstructions(
     session.pluginContexts?.filter((r) => ids.has(r.id) && r.scope.projectId) ||
     [];
   if (!references.length) return "";
-  return `用户引用的 Design 节点：${JSON.stringify(references.map((r) => ({ reference: r.id, label: r.label, nodeId: r.scope.nodeId, projectId: r.scope.projectId })))}。按用户要求直接编辑 Design 插件画布。先 tools_search 查询 design，再 tools_load 加载 design_document 和 design_edit；读取最新 revision 后编辑实际节点，遵守引用权限，每次操作使用唯一 commandId，完成后重新读取验证。不要生成网页或 HTML 来替代设计稿。`;
+  const nodes = references.map(r => ({ reference: r.id, label: r.label, nodeId: r.scope.nodeId, projectId: r.scope.projectId }));
+  return `## 引用的 Design 节点\n${JSON.stringify(nodes)}\n用 tools_search 查找 design 模块，再用 tools_load 加载 design_document，通过 tools_read 读取节点和最新 revision。用户要求编辑时，用 tools_load 加载 design_edit，在引用权限内通过 tools_call 执行，每次编辑用唯一 commandId，完成后重新读取验证。`;
 }

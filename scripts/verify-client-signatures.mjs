@@ -6,6 +6,8 @@ import {createPublicKey,createHash,verify} from 'node:crypto';
 import assert from 'node:assert/strict';
 const config=JSON.parse(await readFile('apps/desktop/src-tauri/tauri.conf.json','utf8'));
 const encodedKey=(await readFile(process.env.LUMO_UPDATER_PUBLIC_KEY_FILE || 'work/keys/lumo-updater.key.pub','utf8')).trim();
+assert.equal(config.plugins.updater.pubkey.trim(), encodedKey, 'Default desktop builds must trust the production updater key');
+assert.equal(config.plugins.updater.requireSignedVersion, true, 'Production builds must verify the signed version');
 // Verify the actual embedded release key, including the already distributed client.
 const desktopVersion=JSON.parse(await readFile('apps/desktop/package.json','utf8')).version;
 const embeddedVersions=[...(existsSync('work/artifacts/Lumo-0.1.2-mac-arm64.zip')?['0.1.2']:[]),desktopVersion];

@@ -497,8 +497,11 @@ describe("Agent execution lifecycle", () => {
     expect(runs[2][1].request.instructions).toContain("审阅者");
     expect(runs[2][1].request.prompt).toContain("架构师: SPEC_RESULT");
     expect(runs[2][1].request.prompt).toContain(
-      "当前用户请求：\nDiscuss architecture",
+      "## 原始目标（完整）\nDiscuss architecture",
     );
+    expect(runs[2][1].request.prompt.match(/Discuss architecture/g)).toHaveLength(1);
+    expect(runs[2][1].request.prompt).not.toContain("## 最新用户补充");
+    expect(runs[2][1].request.prompt).not.toMatch(/\n{3,}/);
     expect(runs[2][1].request.prompt).not.toContain("<lumo-team>");
     expect(runs[3][1].request.prompt).toContain("CHECK_RESULT");
     expect(useHub.getState().sessions[0].teamRun?.status).toBe("complete");

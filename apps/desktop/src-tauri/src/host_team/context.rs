@@ -133,19 +133,16 @@ pub(super) fn objective(value: &Workflow, task: &Task) -> String {
     } else {
         String::new()
     };
-    format!(
-        "原始目标 [objective]：\n{}\n{}",
-        if task.phase == "work" {
-            excerpt(text, 4000)
-        } else {
-            text.to_owned()
-        },
-        if history.is_empty() {
-            String::new()
-        } else {
-            format!("此前背景 [history]：\n{history}")
-        }
-    )
+    let objective = if task.phase == "work" {
+        excerpt(text, 4000)
+    } else {
+        text.to_owned()
+    };
+    let mut sections = vec![format!("## 原始目标 [objective]\n{objective}")];
+    if !history.trim().is_empty() {
+        sections.push(format!("## 此前背景 [history]\n{history}"));
+    }
+    sections.join("\n\n")
 }
 /// Every worker gets a small common orientation, without inheriting the global
 /// transcript or other roles' private contexts. Full details remain recallable.
@@ -158,7 +155,7 @@ pub(super) fn orientation(value: &Workflow, task: &Task) -> String {
         .take(8)
         .map(|t| format!("{} · {} · {}", t.id, t.role_id, t.title))
         .collect::<Vec<_>>().join("；");
-    format!("全局工作简报 [brief]（协作工作材料；原始目标和最新用户补充优先）：\n{}\n本任务后续消费者：{}。理解自己工作对整体交付的作用；开始执行前核对本任务与全局目标、约束、输入契约是否一致。所需背景不够或存在矛盾时，先召回 objective/history/requirements 及相关共享记录，仍有冲突则向总调度报告，不猜测。",
+    format!("## 全局工作简报 [brief]\n{}\n后续依赖本任务的成员或任务：{}。开始执行前，核对本任务与整体目标、约束及输入约定。资料不足时读取 objective、history、requirements 和相关记录，核对后仍有冲突则报告总调度。",
         excerpt(&brief(value), 3000),
         if consumers.is_empty() { "由总调度汇总或后续安排".into() } else { excerpt(&consumers, 800) })
 }

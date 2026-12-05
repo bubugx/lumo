@@ -17,7 +17,10 @@ export function teamObjectiveContext(session: Session): string {
   const objective = index >= 0 ? session.messages[index] : session.messages.filter(m=>m.role==='user').at(-1);
   const text = (m: Session['messages'][number]) => m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n');
   const history = session.messages.slice(0, Math.max(0,index)).filter(m=>m.role==='user'||m.role==='assistant').map(m=>`${m.role==='user'?'用户':'成员已公开结果'}：${visibleTeamText(text(m))}`).join('\n\n').slice(-12000);
-  return `此前公开对话背景（按需参考）：\n${history}\n\n角色任务原始目标（完整）：\n${objective ? text(objective) : ''}\n\n本轮任务由宿主在下文安排，已完成结果从交接中按需读取核验。`;
+  return [
+    objective ? `## 原始目标（完整）\n${text(objective)}` : '',
+    history ? `## 此前公开对话背景\n${history}` : '',
+  ].filter(Boolean).join('\n\n');
 }
 
 /** Compatibility scheduler: the same bounded, relevant handoff policy as the
@@ -44,9 +47,14 @@ export function teamTaskContext(session: Session, task: import('./types').TeamTa
     results.push(bounded);
     remaining -= bounded.length;
   }
-  const guidance = since.filter(m => m.role === 'user');
-  return `相关成员交接（结果仍需核验）：\n${results.join('\n\n')}\n\n用户补充：\n${guidance.map((m,i) => {
-    const text=m.blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n');
-    return i === guidance.length - 1 ? text : excerpt(text, Math.floor(8000 / Math.max(1,guidance.length - 1)));
-  }).join('\n\n')}`;
+  const guidance = (origin >= 0 ? since : []).filter(m => m.role === 'user')
+    .map(m => m.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n'))
+    .filter(text => text.trim());
+  const latest = guidance.pop();
+  const previous = guidance.map(text => excerpt(text, Math.floor(8000 / guidance.length))).join('\n\n');
+  return [
+    previous ? `## 此前用户补充\n${previous}` : '',
+    latest ? `## 最新用户补充（完整）\n${latest}` : '',
+    results.length ? `## 相关成员交接\n请核验与当前任务相关的结果。\n${results.join('\n\n')}` : '',
+  ].filter(Boolean).join('\n\n');
 }

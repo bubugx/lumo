@@ -20,6 +20,7 @@ import { Pencil, RotateCcw } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { visibleAssistantText } from "@lumo/protocol/message-text";
 import { useHub } from "../lib/store";
 import { formatTime, errorText } from "../lib/bridge";
 import type { Message } from "../lib/types";
@@ -46,7 +47,7 @@ const MessageText = memo(function MessageText({
   remote?: boolean;
   streaming?: boolean;
 }) {
-  return <MessageMarkdown remote={remote} streaming={streaming} text={(assistant ? messageText(text) : text).replace(
+  return <MessageMarkdown remote={remote} streaming={streaming} text={(assistant ? messageText(visibleAssistantText(text)) : text).replace(
     /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
     "",
   )}/>;

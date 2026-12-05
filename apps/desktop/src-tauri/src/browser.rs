@@ -34,6 +34,32 @@ pub fn label(tab: Option<&str>) -> Result<String, String> {
         _ => Err("浏览器标签标识无效".into()),
     }
 }
+
+pub(crate) fn hide_workspace_browsers(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        for (label, view) in handle.webviews() {
+            if view.window().label() == "main"
+                && (label == "workspace-browser" || label.starts_with("browser-"))
+            {
+                let _ = view.hide();
+            }
+        }
+    });
+}
+
+async fn on_main_thread(
+    app: AppHandle,
+    operation: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(operation(&handle));
+    }).map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "浏览器主窗口已关闭")?
+}
+
 fn event(app: &AppHandle, name: &str, tab: &Option<String>, mut data: Value) {
     data["tabId"] = json!(tab);
     let _ = app.emit_to("main", name, data);
@@ -143,10 +169,10 @@ pub async fn browser_open(
             )
             .map_err(|e| e.to_string())?;
     }
-    browser_layout(app, bounds, visible.unwrap_or(true), tab_id, mirror)
+    browser_layout(app, bounds, visible.unwrap_or(true), tab_id, mirror).await
 }
 #[tauri::command]
-pub fn browser_layout(
+pub async fn browser_layout(
     app: AppHandle,
     bounds: Bounds,
     visible: bool,
@@ -154,19 +180,33 @@ pub fn browser_layout(
     mirror: Option<bool>,
 ) -> Result<(), String> {
     let id = label(tab_id.as_deref())?;
+    on_main_thread(app, move |app| layout(app, id, bounds, visible, mirror.unwrap_or(false))).await
+}
+
+fn layout(app: &AppHandle, id: String, bounds: Bounds, visible: bool, mirror: bool) -> Result<(), String> {
     if let Some(view) = app.get_webview(&id) {
-        let mirror = mirror.unwrap_or(false);
-        let changed = if mirror {
+        let showing_mirror = visible && mirror;
+        let changed = if showing_mirror {
             mirrors().lock().unwrap().insert(id.clone())
         } else {
             mirrors().lock().unwrap().remove(&id)
         };
         if changed {
-            let _ = view.eval(if mirror {
+            let _ = view.eval(if showing_mirror {
                 "window.__lumoMirror=true"
             } else {
                 "window.__lumoMirror=false"
             });
+        }
+        if !visible {
+            return view.hide().map_err(|e| e.to_string());
+        }
+        #[cfg(target_os = "macos")]
+        if mirror {
+            // Move the live view out of the window before enabling it for
+            // snapshots. The mirror card alone handles clicks in this mode.
+            park_browser(app, &view)?;
+            return view.show().map_err(|e| e.to_string());
         }
         let viewport = app.get_window("main").ok_or("主窗口不存在")?;
         let size = viewport.inner_size().map_err(|e| e.to_string())?
@@ -175,12 +215,7 @@ pub fn browser_layout(
         let y = bounds.y.max(0.);
         let width = (bounds.x + bounds.width).min(size.width) - x;
         let height = (bounds.y + bounds.height).min(size.height) - y;
-        if visible && width > 0. && height > 0. {
-            #[cfg(target_os = "macos")]
-            if mirror {
-                // Preserve both dimensions and page zoom; the host paints a clipped pixel mirror.
-                return park_browser(&app, &view);
-            }
+        if width > 0. && height > 0. {
             let zoom = {
                 let mut sizes = viewports().lock().unwrap();
                 if mirror { let width = *sizes.entry(id.clone()).or_insert(960.); (bounds.width / width).clamp(0.1, 1.) }
@@ -193,11 +228,8 @@ pub fn browser_layout(
             }).map_err(|e| e.to_string())?;
             view.show().map_err(|e| e.to_string())?;
             #[cfg(target_os = "macos")]
-            crate::plugin_surface::stack_surface(&app, &view, true)?;
+            crate::plugin_surface::stack_surface(app, &view, true)?;
         } else {
-            #[cfg(target_os = "macos")]
-            park_browser(&app, &view)?;
-            #[cfg(not(target_os = "macos"))]
             view.hide().map_err(|e| e.to_string())?;
         }
     }
@@ -222,16 +254,18 @@ pub async fn browser_snapshot(app: AppHandle, view: tauri::Webview, tab_id: Opti
     crate::plugin_surface::snapshot_webview(child, Some(640.)).await
 }
 #[tauri::command]
-pub fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+pub async fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
     let id = label(tab_id.as_deref())?;
-    picking().lock().unwrap().remove(&id);
-    mirrors().lock().unwrap().remove(&id);
-    viewports().lock().unwrap().remove(&id);
-    if let Some(view) = app.get_webview(&id) {
-        let _ = view.hide();
-        view.close().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    on_main_thread(app, move |app| {
+        picking().lock().unwrap().remove(&id);
+        mirrors().lock().unwrap().remove(&id);
+        viewports().lock().unwrap().remove(&id);
+        if let Some(view) = app.get_webview(&id) {
+            let _ = view.hide();
+            view.close().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }).await
 }
 #[tauri::command]
 pub fn browser_action(

@@ -57,6 +57,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const [current, setCurrent] = useState("");
   const [localFile, setLocalFile] = useState<{path:string;content:string;paged?:boolean} | null>(null);
   const navigationId = useRef(0);
+  const layoutId = useRef(0);
   const refreshLayout = useRef<() => void>(() => {});
   const localFileRef = useRef(localFile);
   localFileRef.current = localFile;
@@ -179,23 +180,40 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       unsubscribers.forEach((off) => off());
     };
   }, [tabId]);
-  const setNativeLayout = useCallback((bounds: typeof hiddenBounds, visible: boolean, mirror = false) =>
-    browserOperation(tabId, () => call("browser_layout", { tabId, bounds, visible, mirror })), [tabId]);
+  const setNativeLayout = useCallback((bounds: typeof hiddenBounds, visible: boolean, mirror = false) => {
+    const requestId = ++layoutId.current;
+    return browserOperation(tabId, () => {
+      if (requestId !== layoutId.current) return Promise.resolve();
+      return call("browser_layout", { tabId, bounds, visible, mirror });
+    });
+  }, [tabId]);
   useLayoutEffect(() => {
     if (!desktop) return;
     return () => {
       ++navigationId.current;
-      void browserOperation(tabId, () => call("browser_close", { tabId })).catch(() => {});
+      ++layoutId.current;
+      void browserOperation(tabId, () => call("browser_close", { tabId })).catch(e => notify(errorText(e)));
       if (localPreview.current) void call("close_html_preview", { id: localPreview.current }).catch(() => {});
       localPreview.current = "";
       navigating.current = "";
     };
-  }, [tabId]);
+  }, [tabId, notify]);
   useLayoutEffect(() => {
     const element = host.current;
     if (!desktop || !element || !visible || localFile || !current || annotation) {
       if (desktop) void setNativeLayout(hiddenBounds, false).catch(() => {});
       return;
+    }
+    if (pixelMirror) {
+      const park = () => {
+        void setNativeLayout(hiddenBounds, true, true).catch(e => notify(errorText(e)));
+      };
+      refreshLayout.current = park;
+      park();
+      return () => {
+        refreshLayout.current = () => {};
+        void setNativeLayout(hiddenBounds, false).catch(() => {});
+      };
     }
     let frame = 0;
     let lastLayout = "";
@@ -240,7 +258,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       window.removeEventListener("scroll", update, true);
       void setNativeLayout(hiddenBounds, false).catch(() => {});
     };
-  }, [current, visible, mirror, notify, localFile, annotation, setNativeLayout]);
+  }, [current, visible, mirror, pixelMirror, notify, localFile, annotation, setNativeLayout]);
   const navigate = async (input = url, historyIndex?: number) => {
     const requestId = ++navigationId.current;
     try {

@@ -2397,6 +2397,9 @@ pub fn run() {
     let builder = builder.on_web_content_process_terminate(|view| {
         let app = view.app_handle().clone();
         let label = view.label().to_owned();
+        if label == "main" {
+            browser::hide_workspace_browsers(&app);
+        }
         let operation = match label.as_str() {
             "main" => "main_webview_process_terminated",
             label if label.starts_with("browser-") => "browser_webview_process_terminated",
@@ -2411,7 +2414,23 @@ pub fn run() {
             }
         });
     });
+    let main_loaded = std::sync::atomic::AtomicBool::new(false);
     builder
+        .on_page_load(move |view, payload| {
+            if view.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                // The previous renderer may disappear without running React
+                // cleanup. Its native child views can still be attached.
+                browser::hide_workspace_browsers(view.app_handle());
+                if main_loaded.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let app = view.app_handle().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(log) = app.try_state::<diagnostics::Diagnostics>() {
+                            log.phase("main_webview_navigation_restarted", std::time::Instant::now());
+                        }
+                    });
+                }
+            }
+        })
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
         .manage(plugin_api::Grants::default())
@@ -2829,6 +2848,7 @@ pub fn run() {
                 let _ = focus_main(app.clone());
             }
             if let tauri::RunEvent::Exit = event {
+                app.state::<diagnostics::Diagnostics>().phase("native_exit", std::time::Instant::now());
                 provider_connections::close_all();
                 let state = app.state::<Hub>();
                 if let Ok(mut terms) = state.terminals.lock() {
