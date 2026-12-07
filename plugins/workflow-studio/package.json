@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/workflow-studio",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "编排可重复执行的工作步骤、审核分支和返工循环，并在对话中通过 @ 运行。",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,7 @@
       "apiVersion": 1,
       "id": "lumo.workflow-studio",
       "name": "工作流",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "description": "编排可重复执行的工作步骤、审核分支和返工循环，并在对话中通过 @ 运行。",
       "permissions": [
         "storage",
@@ -31,7 +31,7 @@
       "entry": "index.js",
       "panel": "panel.html",
       "icon": "icon.svg",
-      "minimumClientVersion": "0.1.53",
+      "minimumClientVersion": "0.1.57",
       "contributes": {
         "sidebar": {
           "id": "workflow-studio",

@@ -424,3 +424,148 @@ kbd { border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-
   .editor-grid { grid-template-columns: minmax(0, 1fr); }
   #root .editor-header { padding-inline: 12px; }
 }
+
+/* The canvas carries the workflow state; editor controls use the host surfaces. */
+#root[lang="zh-CN"] {
+  font-family: "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  line-break: strict;
+}
+.editor-shell {
+  --canvas-tone: color-mix(in srgb, var(--paper) 94%, var(--text, #242e3f));
+  --canvas-dot: color-mix(in srgb, var(--paper) 75%, var(--text, #242e3f));
+  --graph-line: color-mix(in srgb, var(--paper) 84%, var(--text, #242e3f));
+  --map-node: color-mix(in srgb, var(--paper) 55%, var(--text, #242e3f));
+  --question-ink: light-dark(#2154a2, #a5c8ff);
+  --question-wash: color-mix(in srgb, var(--question-ink) 10%, var(--paper));
+  --route-stop: light-dark(#974928, #f0a783);
+  --link-selected: var(--question-ink);
+  --control-focus: var(--question-ink);
+  --passed: light-dark(#28725b, #84c6ab);
+  --failed: var(--route-stop);
+  --ui-radius: 8px;
+}
+#root .editor-header { min-height: 56px; padding: 8px 16px; gap: 12px; }
+.editor-actions, .editor-title { gap: 8px; }
+.editor-title .lumo-input { font-size: 15px; }
+#root .editor-header .back {
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 4px 8px;
+}
+#root .editor-header .back:hover { background: var(--control-hover); }
+.graph-toolbar { padding: 8px 12px; gap: 4px; }
+.tool-group { gap: 2px; }
+#root .toolbar-add { padding-inline: 8px; font-weight: 600; }
+.graph-status, .zoom-value { font-variant-numeric: tabular-nums; }
+.viewport {
+  background-color: var(--canvas-tone);
+  background-size: 20px 20px;
+}
+.canvas-card .node, #root .canvas-card .node {
+  gap: 10px;
+  border-radius: 10px;
+  border-color: var(--graph-line);
+  box-shadow: 0 2px 5px #12171f13;
+  padding: 8px 12px;
+}
+#root .canvas-card .node:hover { border-color: var(--subtle); }
+#root .canvas-card .node[aria-pressed=true] {
+  border-color: var(--question-ink);
+  box-shadow: 0 0 0 1px var(--question-ink);
+}
+#root .canvas-card.kind-ask .node { background: var(--question-wash); }
+.node-icon { background: var(--control-hover); color: var(--subtle); }
+.node-icon.ask { background: var(--question-wash); color: var(--question-ink); }
+.node-copy strong { font-size: 13px; font-weight: 600; line-height: 1.5; }
+.node-copy small { margin-top: 2px; line-height: 1.4; }
+.node-copy code { font-size: 11px; }
+.entry-mark {
+  position: absolute;
+  top: -24px;
+  inset-inline-start: 1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--subtle);
+  font-size: 11px;
+  line-height: 20px;
+  pointer-events: none;
+}
+.edge-caption { fill: var(--subtle); pointer-events: none; }
+.edge-caption.pass { fill: var(--passed); }
+.edge-caption.fail { fill: var(--route-stop); }
+.edge-caption rect { fill: var(--paper); stroke: var(--graph-line); stroke-width: 1px; }
+.edge-caption text { font-size: 11px; font-weight: 600; }
+#root .terminal {
+  color: var(--subtle);
+  background: var(--canvas-tone);
+  border-color: var(--canvas-dot);
+  border-radius: 10px;
+  font-size: 12px;
+}
+#root .terminal.stop { color: var(--route-stop); }
+.port.pass::after { border-color: var(--passed); }
+.port.fail::after { border-color: var(--route-stop); }
+.canvas-footer { padding-inline: 12px; min-height: 40px; }
+#root .canvas-map {
+  position: absolute;
+  inset-inline-end: 12px;
+  bottom: 48px;
+  z-index: 5;
+  padding: 4px;
+  width: min(164px, 50%);
+  height: 100px;
+  border-radius: 8px;
+  --button-bg: var(--paper);
+  --button-border: var(--graph-line);
+  box-shadow: 0 2px 8px #12171f1a;
+}
+.canvas-map svg { width: 100%; height: 100%; }
+.canvas-map .edge { stroke-width: 1px; }
+.map-frame { fill: color-mix(in srgb, var(--question-ink) 9%, transparent); stroke: var(--question-ink); }
+.inspector-fields { padding: 16px; gap: 16px; }
+.inspector-header { padding: 14px 16px; min-height: 56px; }
+.inspector-header p { margin-top: 2px; }
+.inspector-tabs { padding: 0 16px; gap: 16px; }
+#root .inspector-tabs .lumo-button {
+  border-radius: 0;
+  padding: 4px 2px;
+  min-height: 36px;
+  border-width: 0 0 2px;
+}
+#root .inspector-tabs .lumo-button[aria-pressed=true] {
+  border-bottom-color: var(--question-ink);
+  color: var(--question-ink);
+  background: transparent;
+}
+#root .node-composer { background: color-mix(in srgb, var(--paper) 97%, var(--text, #242e3f)); }
+.node-routes { display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: 12px; }
+.node-routes h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; }
+.node-routes h3 svg, .route-row > svg { color: var(--subtle); }
+#root .node-routes .route-row {
+  display: grid;
+  grid-template-columns: 58px 14px minmax(0, 1fr);
+  justify-content: start;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  gap: 8px;
+  padding: 4px 6px;
+  text-align: start;
+  border-radius: 6px;
+  color: var(--text, #242e3f);
+}
+.route-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-tag {
+  border-radius: 4px; padding: 2px 4px; text-align: center; font-size: 11px;
+  color: var(--subtle); background: var(--control-hover);
+}
+.route-tag.pass { color: var(--passed); background: color-mix(in srgb, var(--passed) 10%, var(--paper)); }
+.route-tag.fail { color: var(--route-stop); background: color-mix(in srgb, var(--route-stop) 10%, var(--paper)); }
+.palette-heading { padding-top: 8px; }
+.palette-list { padding: 4px 8px 8px; }
+.palette .palette-option { min-height: 44px; }
+@media (max-width: 690px) {
+  #root .editor-header { gap: 8px; padding-inline: 12px; }
+  .canvas-footer { justify-content: flex-end; }
+}

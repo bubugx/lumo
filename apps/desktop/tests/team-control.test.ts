@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { visibleTeamText, visibleTeamBlocks } from "../src/lib/team-control";
 import { requestsTeam } from "../src/lib/team-mention";
-import { createSaveCoordinator } from "../src/lib/save-coordinator";
+import { createSaveCoordinator, createScheduledSave } from "../src/lib/save-coordinator";
 
 describe("team output and invocation", () => {
   it("keeps user-facing results while hiding each observed planning representation", () => {
@@ -68,4 +68,36 @@ it("releases earlier save callers while newer streaming snapshots continue savin
   await new Promise((resolve) => setTimeout(resolve, 5));
   writes.shift()!();
   await third;
+});
+
+it("batches replayable output without postponing edits or explicit saves", async () => {
+  vi.useFakeTimers();
+  try {
+    let cursor = 0;
+    const snapshots: number[] = [];
+    const onError = vi.fn();
+    const save = createScheduledSave(async () => { snapshots.push(cursor); }, onError);
+    for (cursor = 1; cursor <= 9; cursor++) {
+      save.schedule(true);
+      await vi.advanceTimersByTimeAsync(450);
+    }
+    expect(snapshots).toEqual([9]);
+
+    save.schedule(true);
+    save.schedule(false);
+    await vi.advanceTimersByTimeAsync(350);
+    cursor = 11;
+    save.schedule(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(snapshots).toEqual([9, 11]);
+
+    cursor = 12;
+    save.schedule(true);
+    await save.flush();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(snapshots).toEqual([9, 11, 12]);
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -4,6 +4,8 @@ import contract from "@lumo/protocol/plugin-contract";
 import type { Plugin } from "./types";
 export const permissionNames: Record<string, string> = {
   "agent.tools": "向 Agent 提供插件工具，执行时仍需通过会话授权",
+  "git.read": "查看项目 Git 状态、历史、差异、远程仓库与合并请求",
+  "git.write": "管理 Git 仓库与托管账号，记录 Agent 执行历史",
   "deploy.read": "查看全局服务器、部署环境和当前会话的执行记录",
   "deploy.manage": "管理 SSH 连接及凭据，在所选环境执行远端命令、管理服务和传输文件",
   "execution.read": "读取本机所有 Agent 的执行轨迹元数据",

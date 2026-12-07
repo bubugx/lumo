@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
   emit: vi.fn(async () => {}),
 }));
-import { useHub, handleEvent, publishPet, setSessionPermission, restoreHostSnapshot } from "../src/lib/store";
+import { useHub, handleEvent, publishPet, setSessionMode, setSessionPermission, restoreHostSnapshot } from "../src/lib/store";
 import { permissionPreference } from "../src/lib/permission-preferences";
 import { emit } from "@tauri-apps/api/event";
 const seed = useHub.getState();
@@ -658,6 +658,28 @@ describe("Optional workspace and attachments", () => {
 });
 
 describe("Directed team work and composer context", () => {
+  it("switches the next turn between Agent and team execution using the same history", async () => {
+    await useHub.getState().send("第一轮对话");
+    const firstTurn = useHub.getState().sessions[0].messages;
+
+    setSessionMode("task", "team");
+    await useHub.getState().send("请审阅上一轮结果", [], { mentionIds: ["reviewer"] });
+    const teamSession = useHub.getState().sessions[0];
+    expect(teamSession.messages.slice(0, firstTurn.length)).toEqual(firstTurn);
+    expect(teamSession.teamRun?.status).toBe("complete");
+    expect(teamSession.messages.some(message => message.roleId === "reviewer")).toBe(true);
+
+    setSessionMode("task", "single");
+    await useHub.getState().send("总结刚才的协作");
+    const runs = mock.call.mock.calls.filter(([command]) => command === "run_agent");
+    expect(runs).toHaveLength(3);
+    expect(runs[1][1].request.prompt).toContain("第一轮对话");
+    expect(runs[2][1].request).toMatchObject({ resumeId: null });
+    expect(runs[2][1].request.prompt).toContain("请审阅上一轮结果");
+    const current = useHub.getState().sessions[0];
+    expect(current.messages.slice(0, teamSession.messages.length)).toEqual(teamSession.messages);
+    expect(current.messages.at(-1)?.teamRunId).toBeUndefined();
+  });
   it("runs only explicitly mentioned members once, retaining the rest of the team", async () => {
     useHub.setState({ sessions: [session("team")] });
     await useHub

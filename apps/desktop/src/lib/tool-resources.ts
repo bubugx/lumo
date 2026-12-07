@@ -74,7 +74,7 @@ export function watchTerminals() {
 export function restoreToolTab(tab: ToolTab) {
   useToolDock.getState().select(tab.id);
   useHub.getState().update({
-    tool: ["plugin", "sources", "forge", "side-chat"].includes(tab.kind)
+    tool: ["plugin", "sources", "side-chat"].includes(tab.kind)
       ? "files"
       : (tab.kind as "browser" | "files" | "terminal" | "activity"),
     pluginId: tab.pluginId || "",

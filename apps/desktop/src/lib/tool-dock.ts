@@ -7,7 +7,6 @@ export type ToolKind =
   | "activity"
   | "plugin"
   | "sources"
-  | "forge"
   | "side-chat";
 export interface ToolTab {
   id: string;
@@ -35,7 +34,6 @@ const names: Record<ToolKind, string> = {
   activity: "执行记录",
   plugin: "插件",
   sources: "来源",
-  forge: "代码托管",
   "side-chat": "侧边聊天",
 };
 export const useToolDock = create<{

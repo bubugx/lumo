@@ -4,7 +4,7 @@
     "workspace.read", "composer.write", "storage", "knowledge.read", "knowledge.write",
     "execution.read", "execution.history", "execution.projects", "figma.read", "agent.tools",
     "design.read", "design.write", "requirements.read", "requirements.write", "session.read",
-    "editor.ai", "deploy.read", "deploy.manage"
+    "editor.ai", "deploy.read", "deploy.manage", "git.read", "git.write"
   ],
   "limits": {"assetBytes": 2097152, "iconBytes": 131072, "manifestBytes": 65536, "archiveBytes": 12582912, "expandedBytes": 33554432, "entries": 2000}
 }

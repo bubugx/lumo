@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { parseEnv } from "node:util";
 import { resolve, delimiter } from "node:path";
 const root = resolve(import.meta.dirname, "..");
@@ -30,6 +31,36 @@ if (existsSync(resolve(root, ".tools/cargo/bin/cargo"))) {
   env.CARGO_HOME = resolve(root, ".tools/cargo");
   env.RUSTUP_HOME = resolve(root, ".tools/rustup");
   env.PATH = resolve(root, ".tools/cargo/bin") + delimiter + env.PATH;
+}
+function availablePort(port) {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      const address = server.address();
+      server.close((error) => error ? reject(error) : resolvePort(address.port));
+    });
+  });
+}
+
+if (args[0] === "dev") {
+  const configuredPort = env.LUMO_DESKTOP_DEV_PORT;
+  if (configuredPort !== undefined) {
+    const port = Number(configuredPort);
+    if (!/^\d+$/.test(configuredPort) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("LUMO_DESKTOP_DEV_PORT must be between 1 and 65535");
+    }
+  } else {
+    let port;
+    try {
+      port = await availablePort(1420);
+    } catch (error) {
+      if (error.code !== "EADDRINUSE") throw error;
+      port = await availablePort(0);
+      console.log(`[Lumo] Port 1420 is in use. Starting desktop development on port ${port}.`);
+    }
+    env.LUMO_DESKTOP_DEV_PORT = String(port);
+  }
 }
 // Write Finder layout metadata directly. The native Tauri DMG script otherwise
 // needs Apple Events, and CI skips its background and icon positioning entirely.
@@ -69,6 +100,9 @@ if (
 args.push(
   "--config",
   JSON.stringify({
+    ...(args[0] === "dev"
+      ? { build: { devUrl: `http://127.0.0.1:${Number(env.LUMO_DESKTOP_DEV_PORT)}` } }
+      : {}),
     ...(process.platform === "darwin" && env.APPLE_SIGNING_IDENTITY
       ? { bundle: { macOS: { signingIdentity: env.APPLE_SIGNING_IDENTITY } } }
       : {}),

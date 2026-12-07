@@ -1,0 +1,187 @@
+use super::command::{git, value};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
+    if !cwd.is_dir() {
+        return Ok(None);
+    }
+    let output = git(cwd, &["rev-parse", "--show-toplevel"]).await?;
+    if !output.success() {
+        return if output.error.contains("not a git repository") {
+            Ok(None)
+        } else {
+            Err(output.check().err().unwrap_or_default())
+        };
+    }
+    dunce::canonicalize(output.text.trim_end_matches(['\r', '\n']))
+        .map(Some)
+        .map_err(|error| format!("无法打开 Git 工作区：{error}"))
+}
+
+pub(super) async fn head(cwd: &Path) -> Result<Option<String>, String> {
+    let output = git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]).await?;
+    match output.code {
+        Some(0) => Ok(Some(output.text.trim().into())),
+        Some(1) => Ok(None),
+        _ => Err(output.check().err().unwrap_or_default()),
+    }
+}
+
+pub(super) fn identity(path: &Path) -> String {
+    crate::host_store::fingerprint(&json!(path))
+}
+
+pub(super) async fn status(cwd: &Path) -> Result<Value, String> {
+    let (data, index_path) = tokio::try_join!(
+        value(cwd, &["status", "--porcelain=v1", "-z", "-uall"]),
+        value(cwd, &["rev-parse", "--git-path", "index"]),
+    )?;
+    let index = std::fs::metadata(cwd.join(index_path.trim_end_matches(['\r', '\n'])))
+        .ok()
+        .map(|metadata| {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+            #[cfg(unix)]
+            let identity = std::os::unix::fs::MetadataExt::ino(&metadata);
+            #[cfg(not(unix))]
+            let identity = 0u64;
+            (
+                metadata.len(),
+                modified.map(|time| time.as_nanos().to_string()),
+                identity,
+            )
+        });
+    let mut fields = data.split_terminator('\0');
+    let mut files = Vec::new();
+    while let Some(entry) = fields.next() {
+        let Some(path) = entry.get(3..) else {
+            return Err("Git 返回了无法读取的文件状态".into());
+        };
+        let xy = &entry[..2];
+        let previous = if xy.contains(['R', 'C']) {
+            fields.next()
+        } else {
+            None
+        };
+        files.push(
+            json!({"path":path,"previous":previous,"index":&xy[..1],"tree":&xy[1..],
+            "conflict":(["DD","AU","UD","UA","DU","AA","UU"].contains(&xy))}),
+        );
+    }
+    Ok(json!({
+        "version": crate::host_store::fingerprint(&json!([data,index])),
+        "files": files
+    }))
+}
+
+fn safe_remote(url: &str) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        if parsed.host_str().is_some() {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            return parsed.into();
+        }
+    }
+    url.to_owned()
+}
+
+pub(super) async fn summary(cwd: &Path) -> Result<Value, String> {
+    let (head, status, branch, remotes, common, git_dir, upstream) = tokio::try_join!(
+        head(cwd),
+        status(cwd),
+        git(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        value(cwd, &["remote", "-v"]),
+        value(cwd, &["rev-parse", "--git-common-dir"]),
+        value(cwd, &["rev-parse", "--git-dir"]),
+        git(
+            cwd,
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}"
+            ]
+        ),
+    )?;
+    let upstream = upstream.success().then(|| upstream.text.trim().to_owned());
+    let counts = if upstream.is_some() {
+        let counts = value(
+            cwd,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        )
+        .await?;
+        counts
+            .split_whitespace()
+            .map(|v| v.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    let remotes = remotes
+        .lines()
+        .filter_map(|line| {
+            let (name, tail) = line.split_once('\t')?;
+            let url = tail.strip_suffix(" (fetch)")?;
+            Some(json!({"name":name,"url":safe_remote(url)}))
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "id":identity(cwd),"root":cwd,"name":cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy(),
+        "branch":branch.success().then(|| branch.text.trim().to_owned()),
+        "head":head,"worktree":common != git_dir,"remotes":remotes,"upstream":upstream,
+        "ahead":counts.first(),"behind":counts.get(1),"files":status["files"],"version":status["version"]
+    }))
+}
+
+pub(super) async fn refs(cwd: &Path) -> Result<Value, String> {
+    let data = value(
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+    )
+    .await?;
+    Ok(json!(data.lines().filter_map(|line| {
+        let mut parts = line.split('\0');
+        Some(json!({"ref":parts.next()?,"name":parts.next()?,"sha":parts.next()?,"upstream":parts.next()?}))
+    }).collect::<Vec<_>>()))
+}
+
+pub(super) async fn revision(cwd: &Path, selector: &str) -> Result<String, String> {
+    if selector.len() > 1024 || selector.is_empty() || selector.chars().any(char::is_control) {
+        return Err("提交或引用无效".into());
+    }
+    let object = format!("{selector}^{{commit}}");
+    let output = git(cwd, &["rev-parse", "--verify", "--end-of-options", &object]).await?;
+    if !output.success() {
+        return Err(format!("找不到提交或引用 {selector}"));
+    }
+    Ok(output.text.trim().to_owned())
+}
+
+pub(super) fn parse_commits(data: &str) -> Vec<Value> {
+    // -z separates records and pretty format uses NUL fields. Empty parent
+    // lists and ref decorations therefore survive parsing without sentinels.
+    let fields = data.split_terminator('\0').collect::<Vec<_>>();
+    fields
+        .chunks_exact(6)
+        .map(|row| {
+            json!({
+                "sha":row[0],"parents":row[1].split_whitespace().collect::<Vec<_>>(),
+                "author":row[2],"date":row[3],"refs":row[4],"subject":row[5]
+            })
+        })
+        .collect()
+}
+
+pub(super) const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s";
+pub(super) const VISIBLE_REFS: &[&str] = &["--branches", "--remotes", "--tags"];

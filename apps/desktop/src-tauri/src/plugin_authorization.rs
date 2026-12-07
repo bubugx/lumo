@@ -32,7 +32,9 @@ struct Session {
     directory: Value,
     archived_at: Value,
     workspace_id: Value,
+    permission_mode: Value,
     plugin_contexts: Value,
+    forge: Value,
 }
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -108,7 +110,7 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
     };
     let selected = serde_json::json!({
         "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest"])).collect::<Vec<_>>(),
-        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId","pluginContexts"])).collect::<Vec<_>>(),
+        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
         "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"]
     });
     let Ok(projection) = serde_json::from_value::<Projection>(selected) else {

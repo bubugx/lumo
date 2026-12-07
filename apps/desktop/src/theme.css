@@ -21,6 +21,10 @@
   --custom-accent: #7769b2;
   --custom-on-accent: #ffffff;
   --link: #3f6484;
+  --diff-added-surface: #e7f4ec;
+  --diff-added-text: #286445;
+  --diff-removed-surface: #fcedeb;
+  --diff-removed-text: #942b36;
   --workbench-light-chrome: #f5f5f5;
   --workbench-chrome: var(--rail);
   --workbench-toolbar: var(--soft);
@@ -52,6 +56,10 @@
   --accent-soft: #383838;
   --on-accent: #202020;
   --link: #9cbde2;
+  --diff-added-surface: #22362c;
+  --diff-added-text: #a2d2ad;
+  --diff-removed-surface: #3e292b;
+  --diff-removed-text: #e0a6a0;
 }
 :root[data-custom-theme="true"] {
   --accent: var(--custom-accent);
@@ -395,12 +403,12 @@ a {
   z-index: 400;
 }
 :root[data-theme="dark"] .diff-view .added {
-  background: #22362c;
-  color: #a2d2ad;
+  background: var(--diff-added-surface);
+  color: var(--diff-added-text);
 }
 :root[data-theme="dark"] .diff-view .removed {
-  background: #3e292b;
-  color: #e0a6a0;
+  background: var(--diff-removed-surface);
+  color: var(--diff-removed-text);
 }
 :root[data-theme="dark"] .diff-view .hunk {
   background: #283246;

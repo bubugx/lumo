@@ -14,11 +14,7 @@ import {
   X,
   File,
   Plus,
-  GitPullRequest,
 } from "lucide-react";
-const ForgeWorkbench = lazyView(() =>
-  import("./ForgeWorkbench").then((m) => ({ default: m.ForgeWorkbench })),
-);
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
 import { useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
@@ -82,7 +78,7 @@ export function ToolPanel({
     }
     if (hub.tool)
       hub.update({
-        tool: ["plugin", "sources", "forge", "side-chat"].includes(active.kind)
+        tool: ["plugin", "sources", "side-chat"].includes(active.kind)
           ? "files"
           : (active.kind as "browser" | "files" | "terminal" | "activity"),
         pluginId: active.pluginId || "",
@@ -136,7 +132,7 @@ export function ToolPanel({
   }, [sessionId, workspace]);
   const sync = (tab: ToolTab) =>
     useHub.getState().update({
-      tool: ["plugin", "sources", "forge", "side-chat"].includes(tab.kind)
+      tool: ["plugin", "sources", "side-chat"].includes(tab.kind)
         ? "files"
         : (tab.kind as "browser" | "files" | "terminal" | "activity"),
       pluginId: tab.pluginId || "",
@@ -186,7 +182,7 @@ export function ToolPanel({
     }
     if (
       selected?.kind === kind ||
-      (["sources", "forge", "side-chat"].includes(selected?.kind || "") && kind === "files")
+      (["sources", "side-chat"].includes(selected?.kind || "") && kind === "files")
     )
       return;
     const prior = dock.tabs
@@ -282,7 +278,6 @@ export function ToolPanel({
     { kind: "terminal", label: "终端", icon: Terminal },
     { kind: "activity", label: "执行记录", icon: File },
     { kind: "sources", label: "来源", icon: File },
-    { kind: "forge", label: "代码托管", icon: GitPullRequest },
   ];
   const launcher = (tab: ToolTab) => (
     <section className="browser-tools" aria-label="工具">
@@ -371,8 +366,6 @@ export function ToolPanel({
             const Icon =
               tab.kind === "browser"
                 ? Globe
-                : tab.kind === "forge"
-                  ? GitPullRequest
                   : tab.kind === "files"
                     ? tab.path
                       ? File
@@ -481,11 +474,6 @@ export function ToolPanel({
                   />
                 ) : tab.kind === "plugin" ? (
                   plugin && <PluginHost plugin={plugin} visible={visible} mirrored={mirrored} />
-                ) : tab.kind === "forge" ? (
-                  <ForgeWorkbench
-                    sessionId={tab.sessionId || sessionId}
-                    visible={visible}
-                  />
                 ) : tab.kind === "side-chat" ? (
                   <SideChat tab={tab} visible={visible} />
                 ) : tab.kind === "sources" ? (

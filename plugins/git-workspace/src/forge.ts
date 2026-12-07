@@ -1,9 +1,11 @@
-import { call } from "./bridge";
+const call = <T>(command: string, args: Record<string, unknown> = {}): Promise<T> =>
+  window.lumo.invoke("git.forge." + command.slice("forge_".length), args);
 export type ForgeProvider = "github" | "gitlab" | "gitee";
 export interface ForgeConnection {
   provider: ForgeProvider;
   host: string;
   connected: boolean;
+  source?: "saved" | "system";
   account?: string;
   identity?: string;
 }
@@ -177,10 +179,11 @@ export class ForgeClient {
   connections() {
     return this.invoke<ForgeConnection[]>("forge_connections");
   }
-  status(provider: ForgeProvider, host = forgeHosts[provider] as string) {
+  status(provider: ForgeProvider, host = forgeHosts[provider] as string, repositoryUrl?: string) {
     return this.invoke<ForgeConnection>("forge_status", {
       provider,
       rawHost: forgeHost(host),
+      repositoryUrl,
     });
   }
   connect(

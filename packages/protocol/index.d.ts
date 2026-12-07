@@ -1,5 +1,4 @@
 export const PROTOCOL_VERSION: number;
-export function sessionModeLocked(session?: {modeLocked?: boolean; messages?: {role: string}[]} | null): boolean;
 export const REMOTE_METHODS: string[];
 export interface Pairing { server: string; room: string; token: string; key: string }
 export interface Packet { v: number; nonce: string; data: string }

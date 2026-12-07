@@ -84,4 +84,22 @@ describe("workflow graph", () => {
     });
     expect(() => bindWorkflow(workflow, state, { ...session, workspaceId: "another" })).toThrow("Skill");
   });
+
+  it("keeps a node model tied to its execution Agent when a role changes", () => {
+    const model = { agentId: "codex", id: "fixture-model" };
+    const workflow = graph([node("draft", { kind: "role", roleId: "writer", model })]);
+    expect(workflow.nodes[0].model).toEqual(model);
+    const session = { agentId: "other", providerInstanceId: "session-account" } as Session;
+    const state = {
+      workspaces: [], resources: [],
+      agents: [{ id: "codex" }, { id: "other" }],
+      detections: [{ id: "codex", installed: true }, { id: "other", installed: true }],
+      roles: [{ id: "writer", agentId: "codex", providerInstanceId: "role-account" }],
+    } as Hub;
+    expect(bindWorkflow(workflow, state, session).get("draft")).toMatchObject({ agentId: "codex", providerInstanceId: "role-account" });
+    state.roles[0].agentId = "other";
+    expect(() => bindWorkflow(workflow, state, session)).toThrow("模型不属于当前执行 Agent");
+    expect(() => graph([node("draft", { agentId: "other", model })])).toThrow("执行模型需要绑定");
+    expect(graph([node("draft")]).nodes[0].model).toBeUndefined();
+  });
 });

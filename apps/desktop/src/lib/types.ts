@@ -289,7 +289,8 @@ export interface Session {
     workspaceId: string;
     error?: string;
   };
-  forge?: import("./forge").ForgeLink;
+  /** Legacy code-hosting association, read by the Git workspace migration. */
+  forge?: { repositoryUrl: string; number: number; title: string; webUrl: string };
   checkpointRestore?: {
     restoreId: string;
     sessionId: string;

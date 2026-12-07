@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Button, Empty, Input, LoadingOverlay, SearchInput, confirmAction } from "@lumo/ui";
 import { ArrowLeft, ArrowUpRight, ChevronDown, GitBranch, Layers3, Plus, Redo2, Settings2, Trash2, Undo2, Workflow } from "lucide-react";
 import { invoke, on } from "@lumo/plugin-sdk";
-import { createWorkflow, makeNode, nodeType, portLabels, types } from "./model";
+import { createWorkflow, makeNode, nodeType, portLabel, types } from "./model";
 import { Canvas } from "./canvas";
 import { arrangeNodes, graphIssues, insertNode, removeNode } from "./graph";
 import { Inspector, Settings } from "./inspector";
@@ -31,7 +31,7 @@ function editHistory(state, action) {
   return { ...state, current: next, past: merged ? past : [...past.slice(-79), current], future: [], group: action.group, at: action.at };
 }
 
-function NodePalette({ placement, onAdd, onClose, anchor }) {
+function NodePalette({ canAsk, placement, onAdd, onClose, anchor }) {
   const [query, setQuery] = useState("");
   const popup = useRef(null);
   const search = useRef(null);
@@ -48,7 +48,8 @@ function NodePalette({ placement, onAdd, onClose, anchor }) {
     left: Math.max(8, Math.min(at.x, innerWidth - 268)),
     top: Math.max(8, Math.min(at.y, innerHeight - Math.min(275, innerHeight * .75))),
   } : undefined;
-  const entries = Object.entries(types).filter(([, entry]) => (entry.label + entry.description).includes(query.trim()));
+  const entries = Object.entries(types).filter(([kind, entry]) => (kind !== "ask" || canAsk) &&
+    (entry.label + entry.description).includes(query.trim()));
   return <div ref={popup} className={`palette ${at ? "canvas-palette" : ""}`} style={location} aria-label="节点类型" onKeyDown={event => {
     if (event.key === "Escape") { event.stopPropagation(); onClose(true); }
     if (event.key === "Enter" && event.target === search.current && entries.length === 1) onAdd(entries[0][0]);
@@ -136,6 +137,12 @@ export function Studio() {
     setSelected(id);
     setPanel("node");
   }
+  function revealNode(id) {
+    select(id);
+    const card = document.querySelector(`[data-node="${CSS.escape(id)}"]`);
+    card?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    card?.focus({ preventScroll: true });
+  }
   const closePalette = useCallback((restoreFocus = false) => {
     setPalette(null);
     if (restoreFocus) addButton.current?.focus();
@@ -157,7 +164,7 @@ export function Studio() {
     if (issues.length) {
       const issue = issues[0];
       select(issue.node.id);
-      setNotice({ text: `「${issue.node.name}」${issue.port ? "的「" + portLabels[issue.port] + "」" : ""}${issue.reason}。连接该节点后再保存。`, error: true });
+      setNotice({ text: `「${issue.node.name}」${issue.port ? "的「" + portLabel(issue.node, issue.port) + "」" : ""}${issue.reason}。连接该节点后再保存。`, error: true });
       setTimeout(() => noticeRef.current?.focus(), 0);
       return;
     }
@@ -273,11 +280,11 @@ export function Studio() {
             <Button type="button" className="icon-button" title="重做 (⇧ ⌘ Z)" aria-label="重做" disabled={!history.future.length} onClick={() => timeline("redo")}><Redo2 size={16}/></Button>
           </div>}
           status={<span className="graph-status">{draft.nodes.length} 个节点{issues.length ? <span className="graph-warning" role="status"> · {issues.length} 处待连接</span> : ""}</span>}
-          palette={palette && <NodePalette key={palette.source ? palette.source + palette.port : "root"} placement={palette} anchor={addButton} onClose={closePalette} onAdd={add}/>}/>
+          palette={palette && <NodePalette canAsk={catalog.userQuestions} key={palette.source ? palette.source + palette.port : "root"} placement={palette} anchor={addButton} onClose={closePalette} onAdd={add}/>}/>
       </section>
       <aside className="inspector" aria-label="编排设置">
         {panel === "settings" ? <Settings workflow={draft} catalog={catalog} onChange={change} onKnowledgeImport={bindImportedKnowledge}/>
-          : node && <Inspector key={node.id} node={node} workflow={draft} catalog={catalog} library={library}
+          : node && <Inspector key={node.id} node={node} onSelect={revealNode} workflow={draft} catalog={catalog} library={library}
             onChange={values => patchNode(node.id, values, true)}/>}
         {panel === "node" && !node && <Empty size="compact" title="选择一个节点" description="点击画布上的节点来编辑配置和输出。" image={false}/> }
       </aside>

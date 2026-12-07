@@ -3,7 +3,7 @@ export const nodeHeight = 72;
 export const columnGap = 112;
 const rowGap = 88;
 export const maxPosition = 16000;
-export const nodePorts = node => node.kind === "review" ? ["pass", "fail"] : ["next"];
+export const nodePorts = node => node.kind === "review" || node.askMode === "confirm" ? ["pass", "fail"] : ["next"];
 
 export function nodePosition(point) {
   return {

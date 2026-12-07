@@ -3,7 +3,10 @@
 //! again. Transport, provider mappings and persistence remain separate.
 mod journal;
 mod mapping;
-use super::{api, credential_identity, http::Reader, operations, services, types::*};
+use super::{
+    api, credential_identity, http::Reader, local_credential, operations, services, types::*,
+    Credential,
+};
 use crate::host_store::HostStore;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -179,6 +182,7 @@ pub async fn execute(
     root: &Path,
     store: &HostStore,
     mut request: WriteRequest,
+    search_path: &str,
 ) -> Result<WriteReceipt, String> {
     let (service, repo) = services::repository(root, &request.repository_url)?;
     request.repository_url = repo.web_url.clone();
@@ -187,19 +191,21 @@ pub async fn execute(
     if let Some(previous) = journal::existing(store, &request)? {
         return Ok(previous);
     }
-    let auth = services::credential(
-        root,
-        &services::Service {
-            provider: repo.provider,
-            host: repo.host.clone(),
-        },
-    )?
-    .ok_or("请先连接有写权限的代码托管账号")?;
+    let saved = services::credential(root, &service)?;
+    let system = if saved.is_none() {
+        local_credential(&service, &repo, search_path).await?
+    } else {
+        None
+    };
+    let auth = saved
+        .as_ref()
+        .or(system.as_ref())
+        .ok_or("需要有写权限的托管账号")?;
     if credential_identity(&auth) != request.account_identity {
         return Err("账号连接已变化，请重新打开操作并确认账号".into());
     }
-    let reader = Reader::at(repo.provider, service.api(), auth.token)?;
-    execute_with(root, store, request, &repo, &reader).await
+    let reader = Reader::at(repo.provider, service.api(), auth.token.clone())?;
+    execute_with(root, store, request, &repo, &reader, system.as_ref()).await
 }
 async fn execute_with(
     root: &Path,
@@ -207,6 +213,7 @@ async fn execute_with(
     request: WriteRequest,
     repo: &Repository,
     reader: &Reader,
+    system: Option<&Credential>,
 ) -> Result<WriteReceipt, String> {
     // Read-only preflight is safe to repeat. A failure here cannot have posted
     // anything, and does not consume a command ID.
@@ -226,15 +233,15 @@ async fn execute_with(
         // Serialize account commit/revocation with the durable dispatch boundary.
         // Revoking after dispatch cannot recall an HTTP request already approved.
         let _guard = operations().lock().map_err(|_| "账号连接锁不可用")?;
-        let auth = services::credential(
+        let saved = services::credential(
             root,
             &services::Service {
                 provider: repo.provider,
                 host: repo.host.clone(),
             },
-        )?
-        .ok_or("账号已断开，请重新连接")?;
-        if credential_identity(&auth) != request.account_identity {
+        )?;
+        let auth = saved.as_ref().or(system).ok_or("账号已断开，请重新连接")?;
+        if credential_identity(auth) != request.account_identity {
             return Err("账号连接已变化，本次操作未派发，请重新确认".into());
         }
         journal::dispatch(store, &request, repo, &auth.account)?

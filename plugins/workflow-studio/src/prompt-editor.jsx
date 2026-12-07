@@ -118,8 +118,8 @@ export function PromptEditor({ node, workflow, library, resources, onChange }) {
   const active = useRef(0);
   const [popup, setPopup] = useState(null);
   const [index, setIndex] = useState(0);
-  const label = node.kind === "review" ? "审查标准" : node.kind === "workflow" ? "传入子工作流的内容" : "节点指令";
-  const hint = node.kind === "workflow" ? "输入 @ 引用变量，留空时传入上一步输出" : "编写指令，输入 @ 引用资源或变量";
+  const label = node.kind === "ask" ? "向用户提问" : node.kind === "review" ? "审查标准" : node.kind === "workflow" ? "传入子工作流的内容" : "节点指令";
+  const hint = node.kind === "ask" ? "填写对话里显示的问题，输入 @ 引用变量" : node.kind === "workflow" ? "输入 @ 引用变量，留空时传入上一步输出" : "编写指令，输入 @ 引用资源或变量";
   const candidates = [
     { id: "input", kind: "variable", name: "工作流输入" },
     { id: "previous", kind: "variable", name: "上一个执行节点的输出" },

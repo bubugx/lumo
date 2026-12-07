@@ -8,8 +8,10 @@ import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
 import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
 import { refreshSessionDeliveries, usePluginResourceFocus, type DeliverySnapshot } from "../session-deliveries";
 import { openSessionDelivery } from "../delivery-navigation";
-import { deleteWorkflow, listWorkflows, saveWorkflow, workflowResources, WORKFLOW_CHANGED, WORKFLOW_PLUGIN } from "../workflows";
+import { deleteWorkflow, listWorkflows, saveWorkflow, workflowAgent, workflowResources, WORKFLOW_CHANGED, WORKFLOW_PLUGIN } from "../workflows";
 import { parseMcpDocument } from "../mcp-config";
+import { discoverModels } from "../agent-models";
+import { instanceAgent } from "../provider-instances";
 
 export interface PluginDispatcherDependencies {
   getState: () => Hub;
@@ -82,6 +84,7 @@ export class PluginDispatcher {
       "knowledge.list",
       "knowledge.search",
       "workflow.catalog",
+      "workflow.models",
       "workflow.list",
     ].includes(method);
     if (
@@ -252,6 +255,14 @@ export class PluginDispatcher {
         sessionName: session?.name || "",
         surface: state.page === "plugin" ? "sidebar" : "tool",
       };
+    } else if (method.startsWith("git.")) {
+      if (this.runtimeOnly) throw Error("Git 工具由宿主执行");
+      result = await this.dependencies.call("plugin_git", {
+        pluginId: this.pluginId,
+        action: method.slice(4),
+        args,
+        sessionId: state.activeSession || "",
+      });
     } else if (method.startsWith("deploy.")) {
       const action = method.slice(7);
       const permission = ["catalog", "context", "job", "history"].includes(
@@ -292,10 +303,12 @@ export class PluginDispatcher {
       if (this.runtimeOnly || this.pluginId !== WORKFLOW_PLUGIN || !permissions.includes("storage"))
         throw Error("工作流编排仅供工作流插件面板使用");
       const call = this.dependencies.call;
+      const session = state.sessions.find(item => item.id === state.activeSession);
       if (method === "workflow.catalog") {
-        const session = state.sessions.find(item => item.id === state.activeSession);
         const label = ({ id, name }: { id: string; name: string }) => ({ id, name });
         result = {
+          modelSelection: true,
+          userQuestions: true,
           agents: state.agents.map(agent => ({
             ...label(agent), installed: state.detections.some(d => d.id === agent.id && d.installed),
           })),
@@ -310,6 +323,21 @@ export class PluginDispatcher {
               return { ...label(resource), kind: resource.kind, servers };
             }),
         };
+      } else if (method === "workflow.models") {
+        const { agentId = "", roleId = "", refresh = false } = args;
+        if (typeof agentId !== "string" || typeof roleId !== "string" || typeof refresh !== "boolean")
+          throw Error("工作流 Agent 参数无效");
+        const role = state.roles.find(item => item.id === roleId);
+        if (roleId && !role) throw Error("绑定的角色已移除");
+        const selection = workflowAgent(agentId, role, session);
+        const base = state.agents.find(item => item.id === selection.agentId);
+        if ((!agentId && !role?.agentId) || !base || !state.detections.some(item => item.id === base.id && item.installed))
+          throw Error("请先选择可用的 Agent");
+        const agent = instanceAgent(base, state.providerInstances, selection.providerInstanceId);
+        const cwd = state.workspaces.find(item => item.id === (session?.workspaceId || state.activeWorkspace))?.path || session?.directory;
+        const models = await discoverModels(agent, cwd, refresh);
+        result = [...new Map(models.filter(model => model.id && model.id.length <= 250)
+          .map(({ id, name }) => [id, { id, name: name.slice(0, 250) }])).values()].slice(0, 250);
       } else if (method === "workflow.list") {
         result = await listWorkflows(call);
       } else if (method === "workflow.save" || method === "workflow.delete") {

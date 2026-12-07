@@ -1,9 +1,6 @@
 import { gcm } from '@noble/ciphers/aes';
 import { fromByteArray, toByteArray } from 'base64-js';
 export const PROTOCOL_VERSION = 1;
-export function sessionModeLocked(session) {
-  return !!session && (session.modeLocked === true || session.messages?.some(message => message.role === 'user') === true);
-}
 export const REMOTE_METHODS = ['snapshot', 'message_history', 'new_session', 'send_message', 'get_message', 'stop_run', 'respond_approval', 'upload_begin', 'upload_chunk', 'upload_finish', 'upload_remove', 'manage_session', 'browse_projects', 'select_project', 'configure_session', 'manage_queue', 'manage_team'];
 export function normalizeServer(input) {
   const u = new URL(input.trim());

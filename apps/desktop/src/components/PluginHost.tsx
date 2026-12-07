@@ -3,7 +3,7 @@ import { useDesignFocus } from "../lib/design-focus";
 import { usePluginResourceFocus, useSessionDeliveries } from "../lib/session-deliveries";
 import { Channel } from "@tauri-apps/api/core";
 import { syncPluginState } from "../lib/plugin-state-sync";
-import { pluginDocument } from "../lib/plugins/sandbox";
+import { pluginDocument, pluginTheme } from "../lib/plugins/sandbox";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -339,28 +339,7 @@ export function PluginHost({
       window.removeEventListener("scroll", update, true);
     };
   }, [loaded, visible, hidden, failed, ready, pixelMirror]);
-  const syncTheme = () => {
-    const root = window.document.documentElement;
-    const styles = getComputedStyle(root);
-    const names = [
-      "surface",
-      "soft",
-      "text",
-      "muted",
-      "border",
-      "accent",
-      "on-accent",
-    ];
-    post({
-      theme: Object.fromEntries(
-        names.map((name) => [
-          `--${name}`,
-          styles.getPropertyValue(`--${name}`).trim(),
-        ]),
-      ),
-      scheme: root.dataset.theme,
-    });
-  };
+  const syncTheme = () => post(pluginTheme(window.document));
   const [frameDocument, setDocument] = useState("");
   useEffect(() => {
     setLoaded(false);
@@ -494,6 +473,10 @@ export function PluginHost({
       }
       if (
         state.activeSession !== previous.activeSession ||
+        state.activeWorkspace !== previous.activeWorkspace ||
+        state.workspaces !== previous.workspaces ||
+        state.sessions.find(s => s.id === state.activeSession)?.workspaceId !==
+          previous.sessions.find(s => s.id === previous.activeSession)?.workspaceId ||
         state.page !== previous.page
       ) {
         connection.send({ event: "context.changed" });

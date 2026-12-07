@@ -2,9 +2,8 @@ import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFe
 import { useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2 } from "lucide-react";
 import { Modal } from "./Modal";
-import { Select } from "./Select";
-import { errorText } from "../lib/bridge";
-import { openWorkspaceBrowser } from "../lib/browser-navigation";
+import { Select } from "@lumo/ui/select";
+import { errorText, openWorkspaceBrowser } from "./hosting-controls";
 import {
   forgeClient,
   forgeWriteLabel,
@@ -14,7 +13,7 @@ import {
   type ForgeWriteAction,
   type ForgeWriteRequest,
   type ForgeWriteReceipt,
-} from "../lib/forge";
+} from "./forge";
 
 type Kind = ForgeWriteAction["kind"];
 export function ForgeWriteDialog({

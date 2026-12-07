@@ -73,6 +73,10 @@ export function sessionActions(
     },
     archiveSession(id, archived = true) {
       const s = get();
+      if (archived && s.sessions.some(session => session.id === id && session.workflowInProgress)) {
+        s.notify("请先停止工作流再归档会话");
+        return;
+      }
       s.update({
         sessions: s.sessions.map((t) =>
           t.id === id

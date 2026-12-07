@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
-import { Focus, Hand, Link2, Minus, MousePointer2, Plus, Trash2, Workflow } from "lucide-react";
-import { endTypes, nodeType, portLabels } from "./model";
+import { Focus, Hand, Link2, Map as MapIcon, Minus, MousePointer2, Play, Plus, Trash2, Workflow } from "lucide-react";
+import { endTypes, nodeType, portLabel } from "./model";
 import { nodeHeight as height, nodeWidth as width, nodePorts, nodePosition } from "./graph";
 
 const offsets = { next: 0, pass: -15, fail: 15 };
@@ -27,7 +27,7 @@ function linkPath(from, to, kind) {
 }
 
 function edgeDescription(edge) {
-  return `${edge.node.name || "未命名节点"} · ${portLabels[edge.port]} → ${edge.target.name || "未命名节点"}`;
+  return `${edge.node.name || "未命名节点"} · ${portLabel(edge.node, edge.port)} → ${edge.target.name || "未命名节点"}`;
 }
 
 export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, onAdd, onDelete, onArrange, toolbar, status, palette }) {
@@ -36,6 +36,8 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   const gesture = useRef(null);
   const ignoreClick = useRef(false);
   const [zoom, setZoom] = useState(1);
+  const [showMap, setShowMap] = useState(false);
+  const [frame, setFrame] = useState({ x: 0, y: 0, width: 0, height: 0 });
   const [hand, setHand] = useState(false);
   const [spaceDown, setSpace] = useState(false);
   const [moving, setMoving] = useState(null);
@@ -63,6 +65,33 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   const activeNode = positioned.get(selected);
   const panMode = hand || spaceDown;
   const source = connection && positioned.get(connection.id);
+
+  useEffect(() => {
+    if (!showMap) return;
+    const viewport = view.current;
+    const update = () => {
+      const next = { x: viewport.scrollLeft / zoom, y: viewport.scrollTop / zoom,
+        width: viewport.clientWidth / zoom, height: viewport.clientHeight / zoom };
+      setFrame(current => current.x === next.x && current.y === next.y &&
+        current.width === next.width && current.height === next.height ? current : next);
+    };
+    const resize = new ResizeObserver(update);
+    resize.observe(viewport);
+    viewport.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => { resize.disconnect(); viewport.removeEventListener("scroll", update); };
+  }, [showMap, zoom]);
+
+  function jumpMap(event) {
+    if (!event.detail) { fit(); return; }
+    const map = event.currentTarget.querySelector("svg");
+    const transform = map.getScreenCTM();
+    if (!transform) return;
+    const target = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+    const viewport = view.current;
+    viewport.scrollTo(target.x * zoom - viewport.clientWidth / 2, target.y * zoom - viewport.clientHeight / 2);
+    viewport.focus();
+  }
 
   function clearConnection() { setConnection(null); setCursor(null); }
 
@@ -245,8 +274,10 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                     setEdgeHover(current => current === item.key ? null : current);
                 }} onClick={() => pickEdge(item)}/>
               <path className={`edge ${item.port}`} d={item.d} aria-hidden="true" markerEnd={`url(#arrow-${edge?.key === item.key ? "selected" : item.port})`}/>
-              {item.port !== "next" && <text className={`edge-label ${item.port}`} x={item.x} y={item.y - 9}
-                textAnchor="middle" aria-hidden="true">{portLabels[item.port]}</text>}
+              {(item.port !== "next" || item.node.kind === "ask") && <g className={`edge-caption ${item.port}`} transform={`translate(${item.x} ${item.y - 18})`}>
+                <rect x="-25" y="-8" width="50" height="18" rx="5"/>
+                <text textAnchor="middle" dy="5">{portLabel(item.node, item.port)}</text>
+              </g>}
             </g>)}
             {source && cursor && <path className="edge preview" aria-hidden="true"
               d={`M ${source.x + width} ${source.y + height / 2 + offsets[connection.port]} L ${cursor.x} ${cursor.y}`}/>}
@@ -283,7 +314,10 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
           })}
           {nodes.map(node => {
             const { icon: Icon, label } = nodeType(node.kind);
-            return <div className="canvas-card" key={node.id} data-target={node.id} style={{ left: node.x, top: node.y }}>
+            const start = node.id === workflow.start;
+            const mode = node.kind === "ask" ? node.askMode === "confirm" ? "执行确认" : "补充内容" : label;
+            return <div className={`canvas-card kind-${node.kind}`} key={node.id} data-target={node.id} style={{ left: node.x, top: node.y }}>
+              {start && <span className="entry-mark"><Play size={11} aria-hidden="true"/>入口</span>}
               <span className="input-port" aria-hidden="true"/>
               <Button type="button" className="node" data-node={node.id} title={node.name || "未命名节点"} aria-pressed={selected === node.id}
                 onFocus={() => { if (!connection) { setEdgePick(null); onSelect(node.id); } }}
@@ -301,14 +335,14 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                   onPosition(node.id, next.x, next.y);
                 }}>
                 <span className={`node-icon ${node.kind}`}><Icon size={16} aria-hidden="true"/></span>
-                <span className="node-copy"><strong>{node.name || "未命名节点"}</strong><small>{node.id === workflow.start ? "入口 · " : ""}{label}{node.outputKey ? " · " + node.outputKey : ""}</small></span>
+                <span className="node-copy"><strong>{node.name || "未命名节点"}</strong><small>{mode}{node.outputKey && <> <span aria-hidden="true">·</span> <code>{node.outputKey}</code></>}</small></span>
               </Button>
               {workflow.nodes.length > 1 && <Button type="button" className="icon-button node-remove danger-action"
                 aria-label={`删除节点「${node.name}」`} title="删除节点" onClick={() => {
                   onDelete(node.id); view.current.focus();
                 }}><Trash2 size={15} aria-hidden="true"/></Button>}
               {nodePorts(node).map(port => <Button type="button" key={port} className={`port ${port} ${node[port] === null ? "disconnected" : ""}`}
-                aria-label={node.name + " · " + portLabels[port] + "连线"} title={portLabels[port] + (node[port] === null ? " · 未连接" : "")}
+                aria-label={node.name + " · " + portLabel(node, port) + "连线"} title={portLabel(node, port) + (node[port] === null ? " · 未连接" : "")}
                 aria-pressed={Boolean(source?.id === node.id && connection.port === port)}
                 onPointerDown={event => {
                   if (event.button !== 0) return;
@@ -317,21 +351,29 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                 }}
                 onClick={event => { if (event.detail === 0) setConnection({ id: node.id, port }); }}/>)}
               {selected === node.id && !source && nodePorts(node).map(port => <Button type="button" key={"add-" + port}
-                className={`port-add ${port}`} aria-label={`从「${portLabels[port]}」添加节点`} title={`从「${portLabels[port]}」添加节点`}
+                className={`port-add ${port}`} aria-label={`从「${portLabel(node, port)}」添加节点`} title={`从「${portLabel(node, port)}」添加节点`}
                 onClick={event => {
                   const bounds = event.currentTarget.getBoundingClientRect();
                   onAdd({ source: node.id, port, at: { x: bounds.left, y: bounds.bottom + 3 } });
                 }}><Plus size={13} aria-hidden="true"/></Button>)}
             </div>;
           })}
-          {Object.entries(terminals).filter(([id]) => id === "finish" || source && connection.port === "fail" || nodes.some(node => node.kind === "review" && node.fail === "")).map(([id, position]) => {
+          {Object.entries(terminals).filter(([id]) => id === "finish" || source && connection.port === "fail" || nodes.some(node => nodePorts(node).includes("fail") && node.fail === "")).map(([id, position]) => {
             const { icon: Icon, name } = position;
-            return <Button type="button" className="terminal" key={id} data-target={id} style={{ left: position.x, top: position.y }}
+            return <Button type="button" className={`terminal ${id}`} key={id} data-target={id} style={{ left: position.x, top: position.y }}
               onClick={() => { if (source) wire(source.id, connection.port, id); }}><Icon size={17} aria-hidden="true"/>{name}</Button>;
           })}
         </div>
       </div>
     </div>
+    {showMap && <Button className="canvas-map" type="button" title="点击缩略图跳转，按 Enter 适应画布" aria-label="画布缩略图" onClick={jumpMap}>
+      <svg viewBox={`0 0 ${canvasWidth} ${canvasHeight}`} aria-hidden="true">
+        {edges.map(item => <path key={item.key} d={item.d} className={`edge ${item.port}`} vectorEffect="non-scaling-stroke"/>)}
+        {nodes.map(node => <rect key={node.id} x={node.x} y={node.y} width={width} height={height} rx="6"
+          fill={node.id === selected ? "var(--link-selected)" : "var(--map-node)"}/>)}
+        <rect className="map-frame" x={frame.x} y={frame.y} width={frame.width} height={frame.height} vectorEffect="non-scaling-stroke"/>
+      </svg>
+    </Button>}
     <footer className="canvas-footer">
       <span role="status">{source ? "选择目标节点，Esc 取消" : edge ? "拖动终点改线，Delete 删除" :
         panMode ? "拖动平移画布" : "拖动节点调整位置，双击空白处添加节点"}</span>
@@ -339,6 +381,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
         <Button className="icon-button" type="button" aria-label="缩小" disabled={zoom <= zoomMin} onClick={() => zoomAt(zoom - .1)}><Minus size={15}/></Button>
         <Button className="icon-button zoom-value" type="button" aria-label="恢复实际大小" title="恢复实际大小" onClick={() => zoomAt(1)}>{Math.round(zoom * 100)}%</Button>
         <Button className="icon-button" type="button" aria-label="放大" disabled={zoom >= zoomMax} onClick={() => zoomAt(zoom + .1)}><Plus size={15}/></Button>
+        <Button className="icon-button" type="button" aria-label="画布导航" title="画布导航" aria-pressed={showMap} onClick={() => setShowMap(value => !value)}><MapIcon size={15}/></Button>
         <Button className="icon-button" type="button" aria-label="适应画布" title="适应画布" onClick={fit}><Focus size={15}/></Button>
       </div>
     </footer>

@@ -1,8 +1,10 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button, Input, InputNumber } from "@lumo/ui";
 import { Select } from "@lumo/ui/select";
-import { Braces } from "lucide-react";
-import { nodeType } from "./model";
+import { invoke } from "@lumo/plugin-sdk";
+import { ArrowRight, Braces, GitBranch } from "lucide-react";
+import { nodeType, portLabel } from "./model";
+import { nodePorts } from "./graph";
 import { PromptEditor } from "./prompt-editor";
 import { WorkflowKnowledge } from "./knowledge";
 
@@ -17,11 +19,61 @@ function Options({ label, value = "", options, empty, onChange }) {
   return <div className="field"><span>{label}</span><Select label={label} value={value} options={choices} onValueChange={onChange}/></div>;
 }
 
-export function Inspector({ node, workflow, catalog, library, onChange }) {
+function ModelOptions({ node, agent, catalog, onChange }) {
+  const [request, setRequest] = useState(0);
+  const [result, setResult] = useState(null);
+  const { roleId, agentId } = node;
+  const available = catalog.modelSelection && agent?.installed;
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    invoke("workflow.models", { roleId, agentId, refresh: request > 0 }).then(
+      models => { if (active) setResult({ catalog, request, models }); },
+      () => { if (active) setResult({ catalog, request, models: [], failed: true }); },
+    );
+    return () => { active = false; };
+  }, [available, catalog, roleId, agentId, request]);
+
+  if (!catalog.modelSelection && !node.model) return null;
+  const selected = node.model?.id;
+  const current = result?.catalog === catalog && result.request === request ? result : null;
+  const loading = available && !current;
+  const models = current?.models || [];
+  const needsSelection = selected && node.model.agentId !== agent?.id;
+  const missing = selected && !models.some(model => model.id === selected);
+  const value = selected ? (needsSelection ? "saved:" : "model:") + selected : "";
+  const options = [
+    { value: "", label: "使用默认设置" },
+    ...models.map(model => ({ value: "model:" + model.id, label: model.name })),
+  ];
+  if (needsSelection || missing) options.push({ value, label: "已保存 · " + selected, disabled: true });
+  const hint = !catalog.modelSelection ? "请更新客户端以配置执行模型。"
+    : !agent ? "指定执行 Agent 或绑定角色后即可选择模型。"
+    : !agent.installed ? "当前 Agent 不可用。"
+    : loading ? "正在读取模型列表…"
+    : current?.failed ? "暂时无法读取模型列表。"
+    : needsSelection ? "当前执行 Agent 已变更，请重新选择模型。"
+    : !models.length ? "当前 Agent 未提供可选模型。"
+    : missing ? "模型列表中没有已保存的模型。"
+    : "";
+  return <div className="field">
+    <span>执行模型</span>
+    <Select label="执行模型" value={value} options={options}
+      disabled={!available && !selected} onValueChange={choice => onChange({ model: choice ? { agentId: agent.id, id: choice.slice(6) } : undefined })}/>
+    {hint && <p className="help" role="status">{hint}</p>}
+    {available && !loading && <Button type="button" onClick={() => setRequest(value => value + 1)}>刷新模型列表</Button>}
+  </div>;
+}
+
+export function Inspector({ node, workflow, catalog, library, onChange, onSelect }) {
   const [tab, setTab] = useState("settings");
   const { icon: Icon, label } = nodeType(node.kind);
   const detected = catalog.agents.filter(agent => agent.installed);
   const unavailableAgent = node.agentId && !detected.some(agent => agent.id === node.agentId);
+  const roleAgent = catalog.roles.find(role => role.id === node.roleId)?.agentId;
+  const executionAgent = catalog.agents.find(agent => agent.id === (node.agentId || roleAgent));
+  const changeAgent = agentId => { if (agentId !== node.agentId) onChange({ agentId, model: undefined }); };
+  const changeRole = roleId => { if (roleId !== node.roleId) onChange({ roleId, model: undefined }); };
   const tool = node.tool || { resourceId: "", server: "", name: "" };
   const mcp = catalog.resources.filter(item => item.kind === "mcp" && item.servers?.length);
   const servers = mcp.find(resource => resource.id === tool.resourceId)?.servers || [];
@@ -34,18 +86,27 @@ export function Inspector({ node, workflow, catalog, library, onChange }) {
     <div className="inspector-scroll">
       {tab === "settings" ? <div className="inspector-fields">
         <Field label="节点名称"><Input value={node.name} maxLength={80} onChange={event => onChange({ name: event.target.value })}/></Field>
-        {node.kind === "workflow" ? <Options label="子工作流" value={node.childId} empty="请选择子工作流"
+        {node.kind === "ask" ? <>
+          <Options label="询问方式" value={node.askMode} options={[
+            { id: "text", name: "补充内容" }, { id: "confirm", name: "执行确认" },
+          ]} onChange={askMode => onChange(askMode === "confirm"
+            ? { askMode, pass: node.next, fail: "", next: "" }
+            : { askMode, next: node.pass, pass: "", fail: "" })}/>
+          <p className="help">{node.askMode === "confirm" ? "对话中提供确认和拒绝两个操作。拒绝路线可接到处理节点，也可结束流程。" : "流程暂停，收到非空回答后沿「已回答」继续。"}</p>
+        </> : node.kind === "workflow" ? <Options label="子工作流" value={node.childId} empty="请选择子工作流"
           options={library.filter(item => item.id !== workflow.id)} onChange={childId => onChange({ childId })}/>
           : <>
-            <Options label="角色" value={node.roleId} empty={node.kind === "role" ? "请选择角色" : "使用通用助手"} options={catalog.roles} onChange={roleId => onChange({ roleId })}/>
+            <Options label="角色" value={node.roleId} empty={node.kind === "role" ? "请选择角色" : "使用通用助手"} options={catalog.roles} onChange={changeRole}/>
             {unavailableAgent ? <div className="field">
               <span>执行 Agent</span>
               <Select label="执行 Agent" value={node.agentId} placeholder="请选择新的执行 Agent"
                 options={[{ value: "", label: "继承角色或对话 Agent" }, ...detected.map(agent => ({ value: agent.id, label: agent.name }))]}
-                onValueChange={agentId => onChange({ agentId })}/>
+                onValueChange={changeAgent}/>
               <p className="help unavailable-agent">此节点原来绑定的 Agent 当前不可用。请选择已检测到的 Agent，或切换为继承。</p>
             </div> : <Options label="执行 Agent" value={node.agentId} empty="继承角色或对话 Agent"
-              options={detected} onChange={agentId => onChange({ agentId })}/>}
+              options={detected} onChange={changeAgent}/>}
+            <ModelOptions key={JSON.stringify([node.roleId, node.agentId, executionAgent?.id])}
+              node={node} agent={executionAgent} catalog={catalog} onChange={onChange}/>
           </>}
         {node.kind === "tool" && <>
           <Options label="MCP 配置" value={tool.resourceId} empty="请选择 MCP 配置" options={mcp}
@@ -57,9 +118,20 @@ export function Inspector({ node, workflow, catalog, library, onChange }) {
             onChange={server => onChange({ tool: { ...tool, server } })}/>
           <Field label="工具名称"><Input value={tool.name} placeholder="例如 knowledge_search" maxLength={160} onChange={event => onChange({ tool: { ...tool, name: event.target.value } })}/></Field>
         </>}
-        <PromptEditor node={node} workflow={workflow} library={library} resources={catalog.resources} onChange={onChange}/>
+        <PromptEditor node={node} workflow={workflow} library={library} resources={node.kind === "ask" ? [] : catalog.resources} onChange={onChange}/>
+        <section className="node-routes" aria-label="后续路线">
+          <h3><GitBranch size={15} aria-hidden="true"/>后续路线</h3>
+          {nodePorts(node).map(port => {
+            const target = workflow.nodes.find(item => item.id === node[port]);
+            const destination = target?.name ?? (node[port] === "" ? (port === "fail" ? "停止工作流" : "完成工作流") : "待连接");
+            const row = <><span className={`route-tag ${port}`}>{portLabel(node, port)}</span><ArrowRight size={14} aria-hidden="true"/><span title={destination}>{destination}</span></>;
+            return target
+              ? <Button type="button" key={port} className="route-row" onClick={() => onSelect(target.id)}>{row}</Button>
+              : <div key={port} className="route-row">{row}</div>;
+          })}
+        </section>
       </div> : <div className="inspector-fields">
-        <div className="output-info"><Braces size={17}/><p>节点结果会自动传给下一个执行节点。设置变量名后，可在其他节点用 <kbd>@</kbd> 引用。</p></div>
+        <div className="output-info"><Braces size={17}/><p>{node.kind === "ask" ? "用户的回答会传给下一步。执行确认还会包含用户的选择。" : "节点结果会自动传给下一个执行节点。"}设置变量名后，可在其他节点用 <kbd>@</kbd> 引用。</p></div>
         <Field label="节点输出变量"><Input value={node.outputKey || ""} placeholder="例如 draft" maxLength={100} onChange={event => onChange({ outputKey: event.target.value })}/></Field>
         <Field label="写入共享上下文"><Input value={node.shareKey || ""} placeholder="例如 findings" maxLength={100} onChange={event => onChange({ shareKey: event.target.value })}/></Field>
         <p className="help">变量名可用英文、数字、下划线和连字符。共享变量在本次运行的所有后续节点及子工作流中可用。同名变量会被最新输出更新。</p>

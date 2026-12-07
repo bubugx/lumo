@@ -41,7 +41,7 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   clearScreen: false,
-  server: { port: 1420, strictPort: true },
+  server: { port: Number(process.env.LUMO_DESKTOP_DEV_PORT ?? 1420) },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: { target: "es2022", chunkSizeWarningLimit: 1000 },
 }));

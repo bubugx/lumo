@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from "vitest";
-vi.mock("../src/lib/bridge", () => ({ call: vi.fn() }));
 import {
   ForgeClient,
   forgeRepository,
@@ -7,7 +6,7 @@ import {
   forgeWriteLabel,
   forgeWriteStatus,
   forgeTokenUrl,
-} from "../src/lib/forge";
+} from "../../../plugins/git-workspace/src/forge";
 
 describe("forge repository and request boundary", () => {
   it("supports Gitee and explicit internal hosts without leaking credentials to another instance", async () => {

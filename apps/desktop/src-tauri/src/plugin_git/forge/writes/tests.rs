@@ -1,5 +1,5 @@
 use super::*;
-use crate::forge::{self, http, Provider};
+use crate::plugin_git::forge::{self, http, Provider};
 use axum::{
     body::Body,
     extract::State,
@@ -182,7 +182,50 @@ async fn run(
         server.base.clone(),
         "synthetic-secret".into(),
     );
-    execute_with(&s.root, &s.store, request, repo, &reader).await
+    execute_with(&s.root, &s.store, request, repo, &reader, None).await
+}
+
+#[tokio::test]
+async fn system_login_can_dispatch_without_saving_a_token() {
+    let s = Sandbox::new();
+    let server = server().await;
+    let repo = Repository::parse("https://github.com/acme/lumo").unwrap();
+    let auth = Credential {
+        token: "synthetic-secret".into(),
+        account: "alice".into(),
+        identity: "current-system-login".into(),
+    };
+    let mut request = WriteRequest {
+        command_id: uuid::Uuid::new_v4().to_string(),
+        repository_url: repo.web_url.clone(),
+        account_identity: "previous-system-login".into(),
+        action: Action::Comment {
+            number: 7,
+            body: "Check the index".into(),
+        },
+    };
+    let reader = Reader::fixture(repo.provider, server.base.clone(), auth.token.clone());
+    assert!(execute_with(
+        &s.root,
+        &s.store,
+        request.clone(),
+        &repo,
+        &reader,
+        Some(&auth)
+    )
+    .await
+    .is_err());
+    assert_eq!(server.fixture.writes.load(Ordering::SeqCst), 0);
+    request.account_identity = auth.identity.clone();
+    let receipt = execute_with(&s.root, &s.store, request, &repo, &reader, Some(&auth))
+        .await
+        .unwrap();
+    assert_eq!(
+        (receipt.status.as_str(), receipt.account.as_str()),
+        ("succeeded", "alice")
+    );
+    assert_eq!(server.fixture.writes.load(Ordering::SeqCst), 1);
+    assert!(!forge::status(&s.root, repo.provider).unwrap().connected);
 }
 #[tokio::test]
 async fn both_provider_writes_bind_exact_routes_bodies_and_verified_results() {
@@ -523,7 +566,7 @@ fn write_process_child() {
     );
     tokio::runtime::Runtime::new()
         .unwrap()
-        .block_on(execute_with(&root, &store, request, &repo, &reader))
+        .block_on(execute_with(&root, &store, request, &repo, &reader, None))
         .unwrap();
 }
 
@@ -545,14 +588,11 @@ async fn kill_after_remote_acceptance_recovers_uncertainty_and_child_restart_doe
         serde_json::to_vec(&request).unwrap(),
     )
     .unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::write_process_child");
     let child = || {
         std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "forge::writes::tests::write_process_child",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", &test, "--ignored", "--nocapture"])
             .env("LUMO_FORGE_WRITE_CHILD_ROOT", &s.root)
             .env("LUMO_FORGE_WRITE_CHILD_URL", &server.base)
             .stdout(std::process::Stdio::null())

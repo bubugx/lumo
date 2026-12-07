@@ -708,6 +708,24 @@ importers:
         specifier: 2.6.0
         version: 2.6.0
 
+  plugins/git-workspace:
+    devDependencies:
+      '@lumo/plugin-build':
+        specifier: workspace:*
+        version: link:../../packages/plugin-build
+      '@lumo/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      lucide-react:
+        specifier: ^0.468.0
+        version: 0.468.0(react@19.1.0)
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+
   plugins/knowledge-studio:
     devDependencies:
       '@lumo/document-editor':

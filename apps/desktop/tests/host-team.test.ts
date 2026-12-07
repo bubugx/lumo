@@ -57,6 +57,16 @@ describe("host team projections", () => {
     expect(projectTeam(states, event(9, undefined))[0].teamRun?.id).toBe("new");
     expect(projectTeam(states, event(0, 14, "new"))[0].teamRun?.id).toBe("new");
   });
+  it("retains a team's result without overwriting the current Agent turn", () => {
+    const completed = { ...team, status: "complete" } as const;
+    const switched = { ...session, mode: "single", status: "thinking", teamRun: completed } as const;
+    const latest = event(2, 2);
+    const states = projectTeam([switched], {
+      ...latest, data: { ...latest.data, teamRun: completed, status: "completed" },
+    });
+    expect(states[0]).toMatchObject({ mode: "single", status: "thinking", teamRun: completed });
+    expect(projectTeam(states, event(3, 3, "older-team"))).toEqual(states);
+  });
   it("does not dispatch during replay and deduplicates assistants and guidance by ID", () => {
     const e = {
       kind: "team.turn",

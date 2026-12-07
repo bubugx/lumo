@@ -301,7 +301,7 @@ async fn transport_rejects_redirect_rate_limits_invalid_json_and_large_bodies_wi
         "synthetic-token".into(),
     );
     for (path, expected) in [
-        ("/unauthorized", "令牌"),
+        ("/unauthorized", "登录已失效"),
         ("/limited", "42 秒"),
         ("/redirect", "跳转"),
         ("/invalid", "JSON"),

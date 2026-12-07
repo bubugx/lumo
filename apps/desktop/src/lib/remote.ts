@@ -3,9 +3,7 @@ import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
 import { runMessageArtifacts } from "./message-artifacts";
 import { teamActivities } from "./team-activity";
-import { projectTeam, type TeamView } from "./host-team";
 import { activityLabel, toolImagePath } from "@lumo/protocol/activity";
-import { sessionModeLocked } from "@lumo/protocol";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -16,7 +14,7 @@ import {
   type RemoteMessage,
 } from "@lumo/protocol";
 import { call, desktop, errorText, uid } from "./bridge";
-import { useHub, patchSession, setSessionPermission } from "./store";
+import { controlHostTeam, useHub, patchSession, setSessionMode, setSessionPermission } from "./store";
 import { discoverModels } from "./agent-models";
 import type { RemoteAgentSelection } from "@lumo/protocol/remote-types";
 import { instanceAgent } from "./provider-instances";
@@ -26,7 +24,7 @@ import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 
-import { failedUserMessage, messageChangesReady, sessionBusy } from "./sessions";
+import { failedUserMessage, messageChangesReady, sessionBusy, sessionModeBlockReason } from "./sessions";
 import type {Role} from './types';
 
 export type RemoteConfig = {
@@ -236,7 +234,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
         ? session.messages.filter(m => m.approval && m.runId && m.status === "approval")
             .slice(-16).map(m => ({ messageId: m.id, approval: remoteApproval(m.approval!) }))
         : undefined,
-      modeLocked: sessionModeLocked(session),
+      modeLocked: !!sessionModeBlockReason(session),
       agentId: session.agentId,
       providerInstanceId: session.providerInstanceId,
       nativeModel: session.nativeModel,
@@ -270,7 +268,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
             mime,
           })),
         })),
-      teamRun: session.teamRun && {
+      teamRun: session.mode === "team" && session.teamRun ? {
         interaction: session.id===selectedSession?session.teamRun.governance?.interaction:undefined,
         id: session.teamRun.id,
         hostManaged: !!session.teamRun.hostManaged,
@@ -341,7 +339,7 @@ function snapshot(history?: { sessionId: string; before: string }) {
           phase: t.phase,
           waitingReason: t.waitingReason?.slice(0, 250),
         })),
-      },
+      } : undefined,
       execution: session.execution && {
         kind: session.execution.kind,
         status: session.execution.status,
@@ -705,22 +703,10 @@ async function dispatchRemote(request: RemoteMessage) {
     return snapshot();
   }
   if (request.method === "configure_session") {
-    if (sessionBusy(session)) throw new Error("请先停止任务再切换模式或成员");
-    if (session.archivedAt) throw new Error("请先恢复归档会话");
-    if (!["single", "team"].includes(String(args.mode)))
+    if (args.mode !== "single" && args.mode !== "team")
       throw new Error("会话模式无效");
-    if (args.mode !== session.mode && sessionModeLocked(session))
-      throw new Error("会话开始后不能切换模式，请新建会话");
-    const roleIds = validateRoles(args.roleIds, session.roleIds);
-    if (args.mode === "team" && !hub.roles.some(role => hub.detections.some(d => d.id === role.agentId && d.installed)))
-      throw new Error("请先在电脑端配置可用角色");
-    patchSession(session.id, (value) => ({
-      ...value,
-      mode: args.mode as "single" | "team",
-      roleIds,
-      teamRun: undefined,
-      execution: undefined,
-    }));
+    const roleIds = args.roleIds === undefined ? undefined : validateRoles(args.roleIds, session.roleIds);
+    setSessionMode(session.id, args.mode, roleIds);
     await hub.save();
     return snapshot();
   }
@@ -817,7 +803,7 @@ async function dispatchRemote(request: RemoteMessage) {
   }
   if (request.method === "manage_team") {
     if(session.archivedAt)throw Error('请先恢复归档会话');
-    if (!session.teamRun?.hostManaged || args.teamId !== session.teamRun.id)
+    if (session.mode !== "team" || !session.teamRun?.hostManaged || args.teamId !== session.teamRun.id)
       throw Error("团队任务已变化，请刷新后重试");
     if(args.action==='respond') {
       const pending=session.teamRun.governance?.interaction;
@@ -837,23 +823,9 @@ async function dispatchRemote(request: RemoteMessage) {
       await hub.respondTeam(session.id,pending.id,String(args.answer||''),approved,role);
       return {ok:true};
     }
-    if (!["pause", "resume"].includes(String(args.action)))
+    if (args.action !== "pause" && args.action !== "resume")
       throw Error("不支持的团队操作");
-    if (session.archivedAt) throw Error("请先恢复归档会话");
-    const view = await call<TeamView>("host_team_control", {
-      commandId: uid(),
-      id: session.teamRun.id,
-      sessionId: session.id,
-      action: args.action,
-    });
-    hub.update({
-      sessions: projectTeam(useHub.getState().sessions, {
-        kind: "team.state",
-        sessionId: session.id,
-        data: view as unknown as Record<string, unknown>,
-      }),
-    });
-    await useHub.getState().save();
+    await controlHostTeam(session.id, session.teamRun.id, args.action);
     return { ok: true };
   }
   if (request.method === "manage_queue") {

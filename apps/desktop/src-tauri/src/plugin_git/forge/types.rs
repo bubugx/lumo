@@ -149,6 +149,7 @@ pub struct Connection {
     pub connected: bool,
     pub account: Option<String>,
     pub identity: Option<String>,
+    pub source: Option<&'static str>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

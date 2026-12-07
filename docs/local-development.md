@@ -23,7 +23,7 @@ pnpm run desktop
 
 项目 `.cargo/config.toml` 将 crates.io 替换为 rsproxy 的 sparse 镜像以改善本机下载速度；需要恢复官方源时移除此文件中的 source 配置即可。
 
-仅在浏览器预览桌面界面时使用 `pnpm run dev`，地址为 <http://127.0.0.1:1420/>。它与 `pnpm run desktop` 共用端口，不要同时运行；浏览器预览不具备本机 CLI、PTY 和文件写入能力。
+使用 `pnpm dev` 在浏览器中预览桌面界面。默认地址是 <http://127.0.0.1:1420/>，端口占用时以 Vite 打印的地址为准。使用 `pnpm desktop` 启动原生客户端，1420 被占用时桌面窗口与 Vite 会使用同一个空闲端口。可以通过 `LUMO_DESKTOP_DEV_PORT` 为原生开发指定端口。浏览器预览缺少本机 CLI、PTY 和文件写入能力。
 
 其他入口可按需启动：
 

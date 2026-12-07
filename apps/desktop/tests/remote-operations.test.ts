@@ -277,7 +277,7 @@ test("failed mobile turns restore full text and persisted attachments without ex
   ).rejects.toThrow("任务仍在执行");
 });
 
-test("started sessions retain their mode across desktop patches and remote requests", async () => {
+test("mobile switches an existing session both ways while retaining its history and team result", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   patchSession(id, (s) => ({
     ...s,
@@ -287,23 +287,31 @@ test("started sessions retain their mode across desktop patches and remote reque
         role: "user",
         name: "user",
         time: 1,
-        blocks: [{ type: "text", text: "task" }],
+        blocks: [{ id: "prompt", type: "text", text: "task" }],
       },
     ],
   }));
-  patchSession(id, (s) => ({ ...s, mode: "team", name: "rename still works" }));
-  expect(useHub.getState().sessions[0]).toMatchObject({
-    mode: "single",
-    name: "rename still works",
-  });
+  const configure = (mode: "single" | "team") => request("configure_session", { sessionId: id, mode });
+  const team = await configure("team");
+  expect(team.sessions[0]).toMatchObject({ id, mode: "team", modeLocked: false, messageTotal: 1 });
+  patchSession(id, (s) => ({ ...s, teamRun: {
+    id: "team", userMessageId: "user", coordinatorId: "writer", status: "waiting", tasks: [],
+  } }));
+  await expect(configure("single")).rejects.toThrow("团队待确认");
+  patchSession(id, (s) => ({ ...s, teamRun: { ...s.teamRun!, status: "complete" } }));
+  const single = await configure("single");
+  expect(single.sessions[0]).toMatchObject({ id, mode: "single", modeLocked: false, messageTotal: 1 });
+  expect(single.sessions[0].teamRun).toBeUndefined();
+  expect((await configure("team")).sessions[0].teamRun).toMatchObject({ id: "team", status: "complete" });
+});
+
+test("mobile cannot switch modes while messages are still queued", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, (s) => ({ ...s, queuedMessages: [{ id: "queued", role: "user", name: "你", time: 1, blocks: [] }] }));
   await expect(
-    request("configure_session", {
-      sessionId: id,
-      mode: "team",
-      roleIds: ["writer"],
-    }),
-  ).rejects.toThrow("会话开始后不能切换模式");
-  expect((await request("snapshot")).sessions[0].modeLocked).toBe(true);
+    request("configure_session", { sessionId: id, mode: "team" }),
+  ).rejects.toThrow("先处理待发送消息");
+  expect((await request("snapshot")).sessions[0]).toMatchObject({ mode: "single", modeLocked: true, queueCount: 1 });
 });
 
 test("mobile file projects stay distinct from folders and other files sharing a parent", async () => {
@@ -546,6 +554,7 @@ test("mobile team controls bind the selected session and current team, preserve 
   const { id } = await request("new_session", { agentId: "codex" });
   patchSession(id, (s) => ({
     ...s,
+    mode: "team",
     teamRun: {
       id: "team",
       hostManaged: true,
@@ -788,6 +797,7 @@ test("mobile team decisions require the exact pending question and explicit role
   });
   patchSession(id, (s) => ({
     ...s,
+    mode: "team",
     teamRun: {
       id: "team",
       userMessageId: "u",

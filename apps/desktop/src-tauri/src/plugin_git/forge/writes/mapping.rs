@@ -1,5 +1,5 @@
 use super::{Action, Provider, Repository};
-use crate::forge::http::WriteFailure;
+use crate::plugin_git::forge::http::WriteFailure;
 use reqwest::Method;
 use serde_json::{json, Value};
 #[derive(Debug)]

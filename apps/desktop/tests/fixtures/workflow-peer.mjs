@@ -36,6 +36,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "initialize":
       ok(request, { capabilities: {} });
       break;
+    case "model/list":
+      ok(request, { data: [{ model: runner + "-fixture-model", displayName: runner + " workflow model" }] });
+      break;
     case "thread/start":
       settings = request.params;
       ok(request, { thread: { id: randomUUID() } });
@@ -86,12 +89,15 @@ for await (const line of createInterface({ input: process.stdin })) {
           toolReceipt = { type: "mcpToolCall", id: "tool", server: "workflow_fixture", tool: "ping_fixture",
             status: "completed", result: { content: [{ type: "text", text: result }] } };
           output = "工具执行完成";
+        } else if (node === "已确认的发布交接") {
+          assert.match(prompt, /交付结果 仅内部团队 \/ 确认执行/);
+          output = "已确认的发布交接完成";
         } else {
           assert.match(prompt, /MCP_CONTEXT_OK/);
           assert.match(prompt, /已补充来源/);
         }
       }
-      appendFileSync(log, JSON.stringify({ node, attempt, runner, prompt }) + "\n");
+      appendFileSync(log, JSON.stringify({ node, attempt, runner, model: settings.model, prompt }) + "\n");
       activeTurn = randomUUID();
       ok(request, { turn: { id: activeTurn } });
       if (toolReceipt) notify("item/completed", { item: toolReceipt });

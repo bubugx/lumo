@@ -15,13 +15,10 @@ import {
   Unlink,
 } from "lucide-react";
 import { Modal } from "./Modal";
-import { Select } from "./Select";
-import { ManagementSearch, matchesSearch } from "./ManagementSearch";
-import { WorkspaceCode } from "./WorkspaceCode";
+import { Select } from "@lumo/ui/select";
+import { ManagementSearch, matchesSearch, errorText, openWorkspaceBrowser } from "./hosting-controls";
+import { Patch } from "./patch.jsx";
 import { ForgeWriteDialog, ForgeWriteHistory } from "./ForgeWriteDialog";
-import { useHub } from "../lib/store";
-import { call, errorText } from "../lib/bridge";
-import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import {
   forgeClient,
   forgeHosts,
@@ -39,8 +36,8 @@ import {
   type ForgeFile,
   type ForgeWriteReceipt,
   type ForgeWriteAction,
-} from "../lib/forge";
-import "../forge.css";
+  type ForgeLink,
+} from "./forge";
 
 // Scope async work to the exact repository/request. Late responses from an old
 // selection cannot repaint the new selection, including on component unmount.
@@ -102,16 +99,23 @@ function usePage<T>(
     reload: () => void fetchPage(1),
   };
 }
-function PageFeedback({ page }: { page: ReturnType<typeof usePage<unknown>> }) {
+function PageFeedback({ page, retry = page.retry, extra }: {
+  page: ReturnType<typeof usePage<unknown>>;
+  retry?: () => void;
+  extra?: React.ReactNode;
+}) {
   return (
     <>
       {page.error && (
         <div className="forge-error" role="alert">
           <CircleAlert size={15} aria-hidden="true" />
-          <span>{page.error}</span>
-          <UiButton className="text-button" onClick={page.retry}>
-            重试
-          </UiButton>
+          <div className="forge-error-copy">
+            <p>{page.error}</p>
+            <div className="forge-error-actions">
+              <UiButton className="text-button" onClick={retry}>重试</UiButton>
+              {extra}
+            </div>
+          </div>
         </div>
       )}
       {page.busy && (
@@ -134,12 +138,16 @@ function ConnectionForm({
   custom = false,
   onClose,
   onChange,
+  connection,
+  onDisconnect,
 }: {
   provider: ForgeProvider;
   host: string;
   custom?: boolean;
   onClose: () => void;
   onChange: (value: ForgeConnection) => void;
+  connection?: ForgeConnection;
+  onDisconnect?: () => Promise<void>;
 }) {
   const [token, setToken] = useState("");
   const [kind, setKind] = useState(provider);
@@ -147,6 +155,7 @@ function ConnectionForm({
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [manual, setManual] = useState(custom);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -156,9 +165,19 @@ function ConnectionForm({
   }, []);
   return (
     <Modal
-      title={custom ? "添加自建托管服务" : `连接 ${forgeNames[provider]}`}
+      title={custom ? "添加自建托管服务" : `${forgeNames[provider]} 托管账号`}
       onClose={onClose}
     >
+      {!manual ? <div className="forge-connect-form">
+        {connection?.connected && <p className="forge-account-signed-in"><Check size={16} />{connection.account} · {connection.source === "system" ? "本机登录" : "已保存账号"}</p>}
+        <p>插件会使用 Git 凭据管理器中的 HTTPS 凭据{provider === "github" ? "或 GitHub CLI 的已有登录" : ""}。</p>
+        {provider === "github" && !connection?.connected && <p>也可以运行 <code>gh auth login</code> 通过浏览器授权，完成后返回托管页重试。</p>}
+        <div className="forge-account-options">
+          {connection?.source === "saved" && onDisconnect && <UiButton className="text-button" onClick={() => { void onDisconnect(); onClose(); }}>移除已保存账号</UiButton>}
+          <UiButton className="text-button" onClick={() => setManual(true)}>手动使用访问令牌</UiButton>
+        </div>
+        <div className="modal-actions"><UiButton className="secondary" onClick={onClose}>关闭</UiButton></div>
+      </div> :
       <form
         className="forge-connect-form"
         onSubmit={(event) => {
@@ -183,7 +202,7 @@ function ConnectionForm({
         }}
       >
         <p>
-          使用可读取目标仓库的个人访问令牌。
+          读取公开仓库或复用本机已有登录即可查看。需要手动连接时，可以填写个人访问令牌。
           {kind === "github"
             ? "细粒度令牌的读取需允许 Pull requests、Contents 和 Checks；提交需 Pull requests 写权限，合并还需 Contents 写权限。"
             : kind === "gitee"
@@ -226,7 +245,7 @@ function ConnectionForm({
           className="text-button"
           onClick={() => {
             try {
-              void call("browser_external", {
+              void window.lumo.invoke("git.forge.open", {
                 url: forgeTokenUrl(kind, address),
               }).catch((e) => setError(errorText(e)));
             } catch (e) {
@@ -238,7 +257,7 @@ function ConnectionForm({
           获取访问令牌
         </UiButton>
         <label htmlFor="forge-token">访问令牌</label>
-        <div className="secret-input">
+        <div className="forge-token-input">
           <UiInput
             id="forge-token"
             autoFocus
@@ -270,27 +289,35 @@ function ConnectionForm({
             {busy && <Loader2 size={15} className="spin" />}验证并保存
           </UiButton>
         </div>
-      </form>
+      </form>}
     </Modal>
   );
 }
-export function ForgeWorkbench({
-  sessionId,
-  visible = true,
-}: {
-  sessionId?: string;
-  visible?: boolean;
+export function Hosting({ sessionId, remote }: { sessionId?: string; remote?: string }) {
+  const [link, setLink] = useState<ForgeLink>();
+  const [ready, setReady] = useState(false);
+  const [linkError, setLinkError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void window.lumo.invoke("git.forge.association", { expectedSession: sessionId ?? "" })
+      .then((value) => { if (active) setLink(value || undefined); })
+      .catch((error) => { if (active) setLinkError(errorText(error)); })
+      .finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
+  }, [sessionId]);
+  if (!ready) return <p role="status">正在打开托管仓库…</p>;
+  return <ForgeWorkbench key={JSON.stringify([sessionId, remote])} sessionId={sessionId} initialLink={link} remote={remote} linkError={linkError} />;
+}
+
+function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
+  sessionId?: string; initialLink?: ForgeLink; remote?: string; linkError: string;
 }) {
-  const active = useHub((s) => s.activeSession);
-  const session = useHub((s) =>
-    s.sessions.find((t) => t.id === (sessionId || active)),
-  );
+  const visible = true;
+  const [link, setLink] = useState(initialLink);
+  const initialRepository = initialLink?.repositoryUrl || remote || "";
+  const providerFor = initialRepository.includes("gitlab.com") ? "gitlab" : initialRepository.includes("gitee.com") ? "gitee" : "github";
   const [provider, setProvider] = useState<ForgeProvider>(
-    session?.forge?.repositoryUrl.includes("gitlab.com")
-      ? "gitlab"
-      : session?.forge?.repositoryUrl.includes("gitee.com")
-        ? "gitee"
-        : "github",
+    providerFor,
   );
   const [host, setHost] = useState<string>(forgeHosts[provider]);
   const [services, setServices] = useState<ForgeConnection[]>([]);
@@ -302,7 +329,7 @@ export function ForgeWorkbench({
       .then((values) => {
         if (!current) return;
         setServices(values);
-        const repository = session?.forge?.repositoryUrl;
+        const repository = initialRepository;
         if (repository) {
           const saved = values.find((value) => {
             try {
@@ -329,8 +356,13 @@ export function ForgeWorkbench({
   const [connectionError, setConnectionError] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
-  const [input, setInput] = useState(session?.forge?.repositoryUrl || "");
-  const [target, setTarget] = useState("");
+  const [statusRevision, setStatusRevision] = useState(0);
+  const [input, setInput] = useState(initialRepository);
+  const detectedRepository = () => {
+    try { return forgeRepository(initialRepository, provider, host); } catch { return ""; }
+  };
+  const [target, setTarget] = useState(detectedRepository);
+  const [editingRepository, setEditingRepository] = useState(!target);
   const [filter, setFilter] = useState("open");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<ForgeRequest>();
@@ -340,26 +372,27 @@ export function ForgeWorkbench({
   const accountGeneration = useRef(0);
   const connectionVersion = accountGeneration.current;
   useEffect(() => {
-    if (!visible) {
-      setAccountOpen(false);
-      setCustomOpen(false);
-      setCreating(false);
-    }
-  }, [visible]);
-  useEffect(() => {
     setCreating(false);
   }, [target, connection?.identity]);
+  useEffect(() => {
+    const repo = detectedRepository();
+    setTarget(repo);
+    setInput(repo || initialRepository);
+    setEditingRepository(!repo);
+    setSelected(undefined);
+    setAccountOpen(false);
+    setValidation("");
+  }, [provider, host]);
   useEffect(() => {
     const version = ++accountGeneration.current;
     setStatusLoading(true);
     setConnection(undefined);
     setConnectionError("");
-    setTarget("");
-    setSelected(undefined);
-    setAccountOpen(false);
     setDisconnecting(false);
+    let repositoryUrl;
+    try { if (target) repositoryUrl = forgeRepository(target, provider, host); } catch { /* provider is changing */ }
     void forgeClient
-      .status(provider, host)
+      .status(provider, host, repositoryUrl)
       .then((result) => {
         if (version === accountGeneration.current) setConnection(result);
       })
@@ -373,7 +406,7 @@ export function ForgeWorkbench({
     return () => {
       ++accountGeneration.current;
     };
-  }, [provider, host]);
+  }, [provider, host, target, statusRevision]);
   const requests = usePage(
     (page) => forgeClient.requests(target, filter, page),
     target ? `${provider}:${target}:${filter}` : "",
@@ -392,7 +425,11 @@ export function ForgeWorkbench({
       const url = forgeRepository(input, provider, host);
       setValidation("");
       setSelected(undefined);
-      if (target === url) requests.reload();
+      setEditingRepository(false);
+      if (target === url) {
+        setStatusRevision((value) => value + 1);
+        requests.reload();
+      }
       else setTarget(url);
     } catch (error) {
       setValidation(errorText(error));
@@ -405,14 +442,17 @@ export function ForgeWorkbench({
     try {
       await forgeClient.disconnect(provider, host);
       if (version === accountGeneration.current) {
-        setConnection(undefined);
-        setTarget("");
         setSelected(undefined);
         setServices((previous) =>
           previous.filter(
             (value) => value.host !== host || value.provider !== provider,
           ),
         );
+        if (host !== forgeHosts[provider]) setHost(forgeHosts[provider]);
+        else {
+          setStatusRevision((value) => value + 1);
+          requests.reload();
+        }
       }
     } catch (error) {
       if (version === accountGeneration.current)
@@ -422,14 +462,14 @@ export function ForgeWorkbench({
     }
   };
   return (
-    <section className="forge-workbench" aria-label="代码托管工作台">
+    <section className="forge-workbench" aria-label="远程合并请求">
+      {linkError && <p role="alert">{linkError}</p>}
       <header className="forge-heading">
-        <div>
-          <h1>代码托管</h1>
-          <p>查看与提交合并请求、讨论和评审，将请求关联到会话。</p>
+        <div className="forge-heading-copy">
+          <GitPullRequest size={17} aria-hidden="true" />
+          <h2>远程合并请求</h2>
         </div>
-      </header>
-      <div className="forge-account-row">
+        <div className="forge-account-row">
         <Select
           label="代码托管服务"
           value={provider + ":" + host}
@@ -458,84 +498,62 @@ export function ForgeWorkbench({
             setHost(value.slice(index + 1));
           }}
         />
-        <span className="forge-account-state" role="status">
-          {statusLoading ? (
-            <Loader2 size={14} className="spin" />
-          ) : connection?.connected ? (
-            <>
-              <Check size={14} />
-              {connection.account || "已连接"}
-            </>
-          ) : (
-            "尚未连接"
-          )}
-        </span>
-        <UiButton
-          className="icon-button"
-          aria-label="账号连接"
-          title="账号连接"
-          disabled={statusLoading || disconnecting}
-          onClick={() => setAccountOpen(true)}
-        >
-          <Settings2 size={16} />
-        </UiButton>
-        {connection?.connected && (
           <UiButton
-            className="text-button"
-            onClick={() => void disconnect()}
+            className="icon-button"
+            aria-label="账号连接"
+            title="账号连接"
             disabled={disconnecting}
+            onClick={() => setAccountOpen(true)}
           >
-            断开
-          </UiButton>
-        )}
-      </div>
-      {connectionError && (
-        <MessageFeedback>{connectionError}</MessageFeedback>
-      )}
-      {provider === "gitee" && (
-        <p className="forge-empty">
-          Gitee 支持查看、创建请求和讨论；暂不提供版本绑定评审或合并。
-        </p>
-      )}
-      <form
-        className="forge-repo-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          load();
-        }}
-      >
-        <label htmlFor={`forge-repo-${sessionId || "settings"}`}>
-          仓库地址
-        </label>
-        <div>
-          <UiInput
-            id={`forge-repo-${sessionId || "settings"}`}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder={`https://${host}/组织/仓库`}
-            aria-invalid={!!validation}
-            aria-describedby={validation ? "forge-repo-error" : undefined}
-          />
-          <UiButton
-            className="secondary"
-            disabled={requests.busy || !input.trim()}
-          >
-            <RefreshCw
-              size={14}
-              className={requests.busy ? "spin" : undefined}
-            />
-            加载
+            <Settings2 size={16} />
           </UiButton>
         </div>
-        {validation && (
-          <MessageFeedback id="forge-repo-error">{validation}</MessageFeedback>
-        )}
-      </form>
+      </header>
+      <div className="forge-repository-bar">
+        <div className="forge-repository-copy">
+          {target && <span title={target}>{new URL(target).pathname.slice(1)}</span>}
+          <span className="forge-account-state" role="status">
+            {statusLoading ? "正在检查本机登录" : connection?.connected ? (
+              <><Check size={13} aria-hidden="true" /><span>{connection.account} · {connection.source === "system" ? "本机登录" : "已保存账号"}</span></>
+            ) : connectionError ? "登录不可用" : "公开访问"}
+          </span>
+        </div>
+        {target && !editingRepository && <UiButton className="text-button" onClick={() => setEditingRepository(true)}>更换仓库</UiButton>}
+      </div>
+      {connectionError && <MessageFeedback>{connectionError}</MessageFeedback>}
+      {editingRepository && (
+        <form className="forge-repo-form" onSubmit={(event) => { event.preventDefault(); load(); }}>
+          <label htmlFor={`forge-repo-${sessionId || "settings"}`}>仓库地址</label>
+          <div>
+            <UiInput
+              id={`forge-repo-${sessionId || "settings"}`}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder={`https://${host}/组织/仓库`}
+              aria-invalid={!!validation}
+              aria-describedby={validation ? "forge-repo-error" : undefined}
+            />
+            <UiButton className="secondary" disabled={requests.busy || !input.trim()}>
+              <RefreshCw size={14} className={requests.busy ? "spin" : undefined} aria-hidden="true" />
+              加载
+            </UiButton>
+            {target && <UiButton type="button" className="text-button" onClick={() => {
+              setInput(target);
+              setValidation("");
+              setEditingRepository(false);
+            }}>取消</UiButton>}
+          </div>
+          {validation && <MessageFeedback id="forge-repo-error">{validation}</MessageFeedback>}
+        </form>
+      )}
+      <div className="forge-main git-pane-scroll" role="region" aria-label={selected ? "请求详情" : "合并请求列表"} tabIndex={0}>
       {selected ? (
         <RequestDetail
           key={`${selected.id}:${connection?.identity || "anonymous"}`}
           request={selected}
-          sessionId={session?.id}
+          sessionId={sessionId}
+          link={link}
+          setLink={setLink}
           onBack={() => setSelected(undefined)}
           connection={connection}
           visible={visible}
@@ -544,7 +562,7 @@ export function ForgeWorkbench({
       ) : (
         <>
           <div className="forge-list-toolbar">
-            <h2>合并请求</h2>
+            <ManagementSearch value={query} onChange={setQuery} label="搜索合并请求" />
             {target && connection?.identity && (
               <UiButton className="secondary" onClick={() => setCreating(true)}>
                 创建请求
@@ -561,11 +579,6 @@ export function ForgeWorkbench({
               onValueChange={setFilter}
             />
           </div>
-          <ManagementSearch
-            value={query}
-            onChange={setQuery}
-            label="搜索已加载的合并请求"
-          />
           <div className="forge-request-list">
             {filtered.map((item) => (
               <UiButton
@@ -586,25 +599,17 @@ export function ForgeWorkbench({
               </UiButton>
             ))}
           </div>
-          <PageFeedback page={requests} />
+          <PageFeedback page={requests} retry={() => {
+            setStatusRevision((value) => value + 1);
+            requests.retry();
+          }} extra={target && <UiButton className="text-button" onClick={() => {
+            const path = provider === "gitlab" ? "/-/merge_requests" : "/pulls";
+            openWorkspaceBrowser(target + path);
+          }}><ExternalLink size={14} aria-hidden="true" />在浏览器中查看</UiButton>} />
           {!requests.busy && !requests.error && !filtered.length && (
             <div className="forge-empty">
-              {target ? (
-                "没有符合条件的合并请求"
-              ) : connection?.connected ? (
-                "输入仓库首页链接，加载合并请求"
-              ) : (
-                <>
-                  <GitPullRequest size={24} />
-                  <p>公开仓库可直接加载，私有仓库请先连接账号</p>
-                  <UiButton
-                    className="secondary"
-                    onClick={() => setAccountOpen(true)}
-                  >
-                    连接账号
-                  </UiButton>
-                </>
-              )}
+              <GitPullRequest size={20} aria-hidden="true" />
+              {target ? "没有符合条件的合并请求" : "输入仓库地址后查看合并请求"}
             </div>
           )}
         </>
@@ -617,6 +622,7 @@ export function ForgeWorkbench({
           visible={visible}
         />
       )}
+      </div>
       {creating && target && connection?.identity && (
         <ForgeWriteDialog
           kind="create"
@@ -650,10 +656,15 @@ export function ForgeWorkbench({
         <ConnectionForm
           provider={provider}
           host={host}
+          connection={connection}
+          onDisconnect={disconnect}
           onClose={() => setAccountOpen(false)}
           onChange={(value) => {
-            if (connectionVersion === accountGeneration.current)
+            if (connectionVersion === accountGeneration.current) {
               setConnection(value);
+              setConnectionError("");
+              requests.reload();
+            }
           }}
         />
       )}
@@ -663,6 +674,8 @@ export function ForgeWorkbench({
 function RequestDetail({
   request,
   sessionId,
+  link,
+  setLink,
   onBack,
   connection,
   visible,
@@ -670,6 +683,8 @@ function RequestDetail({
 }: {
   request: ForgeRequest;
   sessionId?: string;
+  link?: ForgeLink;
+  setLink: (link?: ForgeLink) => void;
   onBack: () => void;
   connection?: ForgeConnection;
   visible: boolean;
@@ -686,21 +701,7 @@ function RequestDetail({
   useEffect(() => {
     if (!visible) setWriting(undefined);
   }, [visible]);
-  const [dark, setDark] = useState(
-    document.documentElement.dataset.theme === "dark",
-  );
-  const session = useHub((s) => s.sessions.find((s) => s.id === sessionId));
   const github = request.repositoryUrl.startsWith("https://github.com/");
-  useEffect(() => {
-    const observer = new MutationObserver(() =>
-      setDark(document.documentElement.dataset.theme === "dark"),
-    );
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     let live = true;
     setDetailError("");
@@ -745,31 +746,21 @@ function RequestDetail({
     (page) => forgeClient.files(request.repositoryUrl, request.number, page),
     view === "files" ? key : "",
   );
-  const linked =
-    session?.forge?.repositoryUrl === request.repositoryUrl &&
-    session.forge.number === request.number;
-  function associate() {
-    const hub = useHub.getState();
-    hub.update({
-      sessions: hub.sessions.map((item) =>
-        item.id === sessionId
-          ? {
-              ...item,
-              forge: linked
-                ? undefined
-                : {
-                    repositoryUrl: detail.repositoryUrl,
-                    number: detail.number,
-                    title: detail.title,
-                    webUrl: detail.webUrl,
-                  },
-            }
-          : item,
-      ),
-    });
+  const linked = link?.repositoryUrl === request.repositoryUrl && link.number === request.number;
+  const [associationError, setAssociationError] = useState("");
+  async function associate() {
+    const next = linked ? null : { repositoryUrl: detail.repositoryUrl, number: detail.number, title: detail.title, webUrl: detail.webUrl };
+    try {
+      await window.lumo.invoke("git.forge.associate", { link: next, expectedSession: sessionId ?? "" });
+      setLink(next ?? undefined);
+      setAssociationError("");
+    } catch (error) {
+      setAssociationError(errorText(error));
+    }
   }
   return (
     <section className="forge-request-detail" aria-label="合并请求详情">
+      {associationError && <p role="alert">{associationError}</p>}
       <div className="forge-detail-actions">
         <UiButton className="text-button" onClick={onBack}>
           <ArrowLeft size={14} />
@@ -829,14 +820,13 @@ function RequestDetail({
       {detailError && (
         <MessageFeedback>{detailError}</MessageFeedback>
       )}
-      {session && (
+      {sessionId && (
         <UiButton
           className={`secondary forge-associate ${linked ? "linked" : ""}`}
           onClick={associate}
         >
           {linked ? <Unlink size={14} /> : <Link2 size={14} />}
           {linked ? "取消关联" : "关联当前会话"}
-          <span>{session.name}</span>
         </UiButton>
       )}
       {detail.body && (
@@ -964,11 +954,7 @@ function RequestDetail({
                 )}
                 {file.patch && (
                   <div className="forge-patch">
-                    <WorkspaceCode
-                      path="changes.diff"
-                      value={file.patch}
-                      dark={dark}
-                    />
+                    <Patch value={file.patch} />
                   </div>
                 )}
               </>

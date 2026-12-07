@@ -11,10 +11,12 @@ const idPattern = /^[a-z0-9_-]{1,100}$/i;
 export interface WorkflowNode {
   id: string;
   name: string;
-  kind: "task" | "role" | "workflow" | "tool" | "review" | "custom";
+  kind: "task" | "role" | "workflow" | "tool" | "review" | "custom" | "ask";
+  askMode?: "text" | "confirm";
   prompt: string;
   roleId: string;
   agentId: string;
+  model?: { agentId: string; id: string };
   skillIds: string[];
   mcpIds: string[];
   knowledgeIds: string[];
@@ -28,6 +30,15 @@ export interface WorkflowNode {
   x: number;
   y: number;
 }
+
+export type WorkflowQuestion = {
+  id: string;
+  workflowName: string;
+  nodeName: string;
+  prompt: string;
+  mode: "text" | "confirm";
+};
+export type WorkflowAnswer = { text: string; approved?: boolean };
 
 export interface Workflow {
   version: 1 | 2;
@@ -79,8 +90,19 @@ export function parseWorkflow(value: unknown): Workflow {
     const name = string(node.name, `第 ${index + 1} 个节点的名称`, 80, true);
     const field = `节点「${name}」的`;
     const kind = node.kind as WorkflowNode["kind"];
-    if (!["task", "role", "workflow", "tool", "review", "custom"].includes(kind)) throw Error(`${field}类型无效`);
+    if (!["task", "role", "workflow", "tool", "review", "custom", "ask"].includes(kind)) throw Error(`${field}类型无效`);
+    const askMode = kind === "ask" && (node.askMode === "text" || node.askMode === "confirm") ? node.askMode : undefined;
+    if (kind === "ask" && !askMode) throw Error(field + "询问方式无效");
+    const branches = kind === "review" || askMode === "confirm";
     const roleId = string(node.roleId, field + "角色", 250, kind === "role");
+    const agentId = string(node.agentId, field + " Agent", 250);
+    const selection = kind !== "workflow" && kind !== "ask" && node.model !== undefined ? fields(node.model) : undefined;
+    const model = selection && {
+      agentId: string(selection.agentId, field + "模型所属 Agent", 250, true),
+      id: string(selection.id, field + "执行模型", 250, true),
+    };
+    if (model && (agentId ? model.agentId !== agentId : !roleId))
+      throw Error(`${field}执行模型需要绑定到所选 Agent 或角色`);
     const childId = kind === "workflow" ? reference(node.childId, field + "子工作流", true) : undefined;
     if (childId && childId === data.id) throw Error(`${field}子工作流不能引用自身`);
     const toolFields = kind === "tool" ? fields(node.tool) : undefined;
@@ -93,9 +115,11 @@ export function parseWorkflow(value: unknown): Workflow {
       id: reference(node.id, field + "标识", true),
       name,
       kind,
-      prompt: string(node.prompt, field + (kind === "review" ? "审核标准" : "任务指令"), 8000, kind !== "workflow"),
+      ...(askMode ? { askMode } : {}),
+      prompt: string(node.prompt, field + (kind === "review" ? "审核标准" : kind === "ask" ? "提问内容" : "任务指令"), 8000, kind !== "workflow"),
       roleId,
-      agentId: string(node.agentId, field + " Agent", 250),
+      agentId,
+      model,
       skillIds: resourceIds(node.skillIds, field + " Skills"),
       mcpIds: resourceIds(node.mcpIds, field + " MCP"),
       knowledgeIds: resourceIds(node.knowledgeIds, field + "知识库"),
@@ -103,9 +127,9 @@ export function parseWorkflow(value: unknown): Workflow {
       tool,
       outputKey: reference(node.outputKey ?? "", field + "输出变量"),
       shareKey: reference(node.shareKey ?? "", field + "共享变量"),
-      next: kind === "review" ? "" : reference(node.next, field + "下一步"),
-      pass: kind === "review" ? reference(node.pass, field + "通过分支") : "",
-      fail: kind === "review" ? reference(node.fail, field + "未通过分支") : "",
+      next: branches ? "" : reference(node.next, field + "下一步"),
+      pass: branches ? reference(node.pass, field + "通过分支") : "",
+      fail: branches ? reference(node.fail, field + "未通过分支") : "",
       x: number(node.x, 0, 16000, field + "横坐标"),
       y: number(node.y, 0, 16000, field + "纵坐标"),
     };
@@ -116,7 +140,8 @@ export function parseWorkflow(value: unknown): Workflow {
   if (!byId.has(start)) throw Error("请选择有效的入口节点");
   const outputKeys = nodes.flatMap(node => node.outputKey ? [node.outputKey] : []);
   if (new Set(outputKeys).size !== outputKeys.length) throw Error("同一工作流的节点输出变量名不能重复");
-  const targets = (node: WorkflowNode) => node.kind === "review" ? [node.pass, node.fail] : [node.next];
+  const branched = (node: WorkflowNode) => node.kind === "review" || node.askMode === "confirm";
+  const targets = (node: WorkflowNode) => branched(node) ? [node.pass, node.fail] : [node.next];
   for (const node of nodes)
     if (targets(node).some(id => id && !byId.has(id))) throw Error(`节点「${node.name}」连到了不存在的节点`);
 
@@ -128,7 +153,7 @@ export function parseWorkflow(value: unknown): Workflow {
     if (visited.has(id)) continue;
     visited.add(id);
     const node = byId.get(id)!;
-    if ((node.kind === "review" ? node.pass : node.next) === "") canFinish = true;
+    if ((branched(node) ? node.pass : node.next) === "") canFinish = true;
     pending.push(...targets(node).filter(Boolean));
   }
   const unreachable = nodes.find(node => !visited.has(node.id));
@@ -214,8 +239,20 @@ export async function deleteWorkflow(call: Call, id: unknown) {
 
 export interface WorkflowBinding {
   agentId: string;
+  providerInstanceId?: string;
   role?: Role;
   resourceIds: string[];
+}
+
+export function workflowAgent(
+  override: string, role?: Role, session?: Pick<Session, "agentId" | "providerInstanceId">,
+) {
+  const inherited = role ?? session;
+  const agentId = override || inherited?.agentId || "";
+  return {
+    agentId,
+    providerInstanceId: agentId === inherited?.agentId ? inherited.providerInstanceId : undefined,
+  };
 }
 
 export function bindWorkflow(workflow: Workflow, state: Hub, session: Session, inherited: string[] = []) {
@@ -226,8 +263,11 @@ export function bindWorkflow(workflow: Workflow, state: Hub, session: Session, i
     };
     const role = state.roles.find(item => item.id === node.roleId);
     if (node.roleId && !role) fail("绑定的角色已移除");
-    const agentId = node.agentId || (role ? role.agentId : session.agentId);
-    if (node.kind !== "workflow" && (!state.agents.some(agent => agent.id === agentId) ||
+    const agent = workflowAgent(node.agentId, role, session);
+    const { agentId } = agent;
+    if (node.model && node.model.agentId !== agentId)
+      fail("配置的模型不属于当前执行 Agent，请重新选择模型");
+    if (node.kind !== "workflow" && node.kind !== "ask" && (!state.agents.some(agent => agent.id === agentId) ||
         !state.detections.some(detection => detection.id === agentId && detection.installed)))
       fail("绑定的 Agent 不可用，请检查 Agent 配置");
     const bindings = [
@@ -245,7 +285,7 @@ export function bindWorkflow(workflow: Workflow, state: Hub, session: Session, i
       } catch { fail("指定的 MCP 服务不在所选配置中"); }
     }
     return [node.id, {
-      agentId, role, resourceIds: [...new Set([...inherited, ...bindings.flatMap(([, ids]) => ids)])],
+      ...agent, role, resourceIds: [...new Set([...inherited, ...bindings.flatMap(([, ids]) => ids)])],
     } satisfies WorkflowBinding] as const;
   }));
 }
@@ -309,6 +349,7 @@ export async function runWorkflowGraph(
   decision: Decision,
   stopped: () => boolean,
   childStarted?: (node: WorkflowNode, child: Workflow) => void,
+  ask?: (visit: WorkflowVisit) => Promise<WorkflowAnswer | null>,
 ) {
   let steps = 0;
   const shared = new Map<string, string>();
@@ -341,7 +382,13 @@ export async function runWorkflowGraph(
         prompt, path, shared: Array.from(shared, ([key, value]) => `${key}: ${value.slice(-4000)}`).reverse().join("\n\n").slice(0, 24000),
       };
       let output: string | null;
-      if (node.childId) {
+      let approved: boolean | undefined;
+      if (node.kind === "ask") {
+        if (!ask) throw Error("当前执行环境无法询问用户");
+        const answer = await ask(visit);
+        output = answer?.text ?? null;
+        approved = answer?.approved;
+      } else if (node.childId) {
         const child = definitions.get(node.childId);
         if (!child) throw Error(`节点「${node.name}」引用的子工作流无法读取`);
         childStarted?.(node, child);
@@ -361,7 +408,12 @@ export async function runWorkflowGraph(
         if (!passed && !current) throw Error(`审核「${node.name}」未通过`);
       } else {
         previous = { name: node.name, output: value };
-        current = node.next;
+        if (node.askMode === "confirm") {
+          if (typeof approved !== "boolean") throw Error("缺少用户的确认结果");
+          current = approved ? node.pass : node.fail;
+          decision(node, approved, nodes.get(current), path);
+          if (!approved && !current) throw Error(`用户拒绝了「${node.name}」，工作流已停止`);
+        } else current = node.next;
         review = undefined;
       }
       outputs.set(node.id, value);

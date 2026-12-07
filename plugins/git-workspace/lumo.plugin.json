@@ -1,0 +1,354 @@
+{
+  "apiVersion": 1,
+  "id": "lumo.git-workspace",
+  "name": "代码托管",
+  "version": "0.1.5",
+  "minimumClientVersion": "0.1.57",
+  "description": "打开项目 Git 工作区，查看提交图与差异、管理分支和合并请求，并为 Agent 提供仓库工具与执行记录。",
+  "permissions": [
+    "git.read",
+    "git.write",
+    "agent.tools"
+  ],
+  "entry": "index.js",
+  "panel": "panel.html",
+  "icon": "icon.svg",
+  "contributes": {
+    "tool": {
+      "id": "git-workspace",
+      "label": "代码托管",
+      "description": "当前项目的 Git 工作区"
+    },
+    "agentTools": [
+      {
+        "name": "git_status",
+        "method": "git.context",
+        "description": "读取会话 Git 仓库、当前分支与 HEAD、远程、已暂存和未暂存文件。无需手动绑定项目已有的 Git。写操作前使用此工具拿到 repository.id/head/branch/version。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_refs",
+        "method": "git.refs",
+        "description": "列出当前仓库的本地分支、远程分支和标签。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_graph",
+        "method": "git.graph",
+        "description": "按拓扑顺序读取提交和父提交，支持分页。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 160
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_diff",
+        "method": "git.diff",
+        "description": "查看单个工作区文件的统一差异。section 取 index、tree 或 untracked。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "previous": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "section": {
+              "type": "string",
+              "enum": [
+                "index",
+                "tree",
+                "untracked"
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "section"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_compare",
+        "method": "git.compare",
+        "description": "对比分支、标签或提交。默认返回变更文件清单。指定 path 或 patch=true 查看统一差异。mergeBase 模式从合并基点比较到 target。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "previous": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "patch": {
+              "type": "boolean"
+            },
+            "base": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "mergeBase"
+              ]
+            }
+          },
+          "required": [
+            "base",
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_commit_diff",
+        "method": "git.commitDiff",
+        "description": "读取提交相对第一父提交的变更文件，或指定 path 查看补丁。支持根提交。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "previous": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "patch": {
+              "type": "boolean"
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_stashes",
+        "method": "git.stashes",
+        "description": "查看当前仓库的 Stash 列表与完整提交哈希。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_agent_history",
+        "method": "git.history",
+        "description": "查看此 Git 工作区内 Lumo 记录的 Agent 执行及前后 HEAD。记录可能包含同一时间段的其他提交。",
+        "readOnly": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "git_write",
+        "method": "git.write",
+        "description": "当前会话审批模式允许时执行一项 Git 操作。先查 Git 状态。每次操作使用唯一 commandId，重试复用 ID 和原参数。stage/unstage 使用 paths，commit/stashSave 使用 message，branchCreate/branchDelete/switch 使用 branch（可选 start、checkout），merge 使用 target，stashApply/stashDrop 使用 sha，fetch 使用 remote。pull 和 merge 只允许快进，push 默认推送当前分支到上游，提供 remote 可为未跟踪分支建立上游。仅按用户授权执行推送、删除、切换等操作。",
+        "readOnly": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "repositoryId": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "commandId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "expectedHead": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expectedBranch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expectedVersion": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "stage",
+                "unstage",
+                "commit",
+                "branchCreate",
+                "branchDelete",
+                "switch",
+                "merge",
+                "stashSave",
+                "stashApply",
+                "stashDrop",
+                "fetch",
+                "pull",
+                "push"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 10000
+            },
+            "start": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "sha": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "remote": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "checkout": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "commandId",
+            "expectedHead",
+            "expectedBranch",
+            "expectedVersion",
+            "operation"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

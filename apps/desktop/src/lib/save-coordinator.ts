@@ -41,3 +41,31 @@ export function createSaveCoordinator(write: () => Promise<void>) {
     return result;
   };
 }
+
+export function createScheduledSave(write: () => Promise<void>, onError: (error: unknown) => void) {
+  const enqueue = createSaveCoordinator(write);
+  let editTimer: ReturnType<typeof setTimeout> | undefined;
+  let outputTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flush() {
+    clearTimeout(editTimer);
+    clearTimeout(outputTimer);
+    editTimer = outputTimer = undefined;
+    return enqueue();
+  }
+
+  const autoSave = () => void flush().catch(onError);
+  return {
+    schedule(replayableOutput: boolean) {
+      if (replayableOutput) {
+        // The host can replay this output after a reload. Keep a fixed deadline
+        // so a continuous stream can share a snapshot without delaying it forever.
+        outputTimer ??= setTimeout(autoSave, 4000);
+      } else {
+        clearTimeout(editTimer);
+        editTimer = setTimeout(autoSave, 400);
+      }
+    },
+    flush,
+  };
+}

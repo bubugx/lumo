@@ -89,7 +89,7 @@ pub fn knowledge_cli() -> bool {
 }
 mod control_mcp;
 mod credentials;
-mod forge;
+mod plugin_git;
 mod oauth;
 mod provider_connections;
 mod skills;
@@ -965,6 +965,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     .await
     .map_err(|e| e.to_string())??;
     host_authority::check_app(app.clone(), request.clone(), false).await?;
+    let git_capture = plugin_git::history::start(&state.file, &request).await;
     let p = engine::launch(
         app.clone(),
         request,
@@ -1007,6 +1008,12 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             .await;
             app.state::<diagnostics::Diagnostics>().outcome("memory_complete", started, matches!(completed, Ok(Ok(_))));
             let _ = app.emit("memory-changed", ());
+        }
+        if let Some(capture) = git_capture {
+            let hub = app.state::<Hub>();
+            let started = std::time::Instant::now();
+            let result = capture.finish(&hub.file, &hub.host, &p.request).await;
+            app.state::<diagnostics::Diagnostics>().outcome("git_agent_history", started, result.is_ok());
         }
         let checkpoint_store = app.state::<Hub>().host.clone();
         let checkpoint_cwd = p.request.cwd.clone();
@@ -1885,38 +1892,6 @@ fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String>
     Ok(list)
 }
 #[tauri::command]
-async fn project_git_info(cwd: String) -> Result<Value, String> {
-    async fn git(cwd: &str, args: &[&str]) -> Option<String> {
-        let result = Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .await
-            .ok()?;
-        result
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&result.stdout).trim().to_string())
-    }
-    let Some(root) = git(&cwd, &["rev-parse", "--show-toplevel"]).await else {
-        return Ok(json!({"repository":false}));
-    };
-    let branch = git(&cwd, &["symbolic-ref", "--short", "HEAD"])
-        .await
-        .or(git(&cwd, &["rev-parse", "--short", "HEAD"]).await)
-        .unwrap_or_default();
-    let git_dir = git(&cwd, &["rev-parse", "--path-format=absolute", "--git-dir"]).await;
-    let common = git(
-        &cwd,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await;
-    let linked = git_dir.is_some() && common.is_some() && git_dir != common;
-    Ok(
-        json!({"repository":true,"branch":branch,"worktree":if linked {std::path::Path::new(&root).file_name().map(|v|v.to_string_lossy().to_string())}else{None}}),
-    )
-}
-#[tauri::command]
 async fn read_chat_attachment(
     state: State<'_, Hub>,
     session_id: String,
@@ -2633,18 +2608,6 @@ pub fn run() {
             mcp_connect,
             mcp_inspect,
             mcp_authorization_status,
-            forge::forge_connect,
-            forge::forge_connections,
-            forge::forge_disconnect,
-            forge::forge_status,
-            forge::forge_pull_requests,
-            forge::forge_pull_request,
-            forge::forge_pull_request_checks,
-            forge::forge_pull_request_comments,
-            forge::forge_pull_request_files,
-            forge::forge_write,
-            forge::forge_write_history,
-            forge::forge_write_acknowledge,
             session_directory,
             library_directory,
             preview_agent_import,
@@ -2753,7 +2716,6 @@ pub fn run() {
             list_workspace_files,
             git_changes,
             git_change_baseline,
-            project_git_info,
             git_diff,
             marketplace::marketplace_catalog,
             marketplace::marketplace_install,
@@ -2775,6 +2737,8 @@ pub fn run() {
             composer_references::plugin_composer_reference,
             session_deliveries::session_deliveries,
             deployment::plugin_deploy,
+            plugin_git::plugin_git,
+            plugin_git::project_git_branch,
             document_editor::plugin_editor,
             plugin_api::plugin_knowledge,
             plugin_api::plugin_pick_knowledge,
@@ -2997,14 +2961,10 @@ mod git_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
-    async fn project_metadata_and_directory_mentions_respect_repository_boundaries() {
+    async fn directory_mentions_respect_repository_boundaries() {
         let root = std::env::temp_dir().join(format!("lumo-project-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("docs/headless")).unwrap();
         let cwd = root.to_string_lossy().to_string();
-        assert_eq!(
-            project_git_info(cwd.clone()).await.unwrap()["repository"],
-            false
-        );
         std::fs::write(root.join("docs/headless/guide.md"), "guide").unwrap();
         let found = project_file_matches(&cwd, "docs/headless", 0, 40).unwrap();
         assert!(found
@@ -3017,41 +2977,6 @@ mod git_tests {
         assert!(project_file_matches(&cwd, "private", 0, 40)
             .unwrap()
             .is_empty());
-        for args in [
-            vec!["init", "-b", "fixture-main"],
-            vec!["config", "user.name", "Fixture"],
-            vec!["config", "user.email", "fixture@example.test"],
-            vec!["add", "docs"],
-            vec!["commit", "-m", "fixture"],
-        ] {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success());
-        }
-        let info = project_git_info(cwd.clone()).await.unwrap();
-        assert_eq!(info["branch"], "fixture-main");
-        assert!(info["worktree"].is_null());
-        let linked = root.with_extension("linked");
-        assert!(Command::new("git")
-            .args(["worktree", "add", "-b", "fixture-linked"])
-            .arg(&linked)
-            .current_dir(&root)
-            .output()
-            .await
-            .unwrap()
-            .status
-            .success());
-        let info = project_git_info(linked.to_string_lossy().into())
-            .await
-            .unwrap();
-        assert_eq!(info["branch"], "fixture-linked");
-        assert!(info["worktree"].is_string());
-        std::fs::remove_dir_all(linked).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

@@ -6,6 +6,22 @@ export const sessionBusy = (session: Session) =>
   session.execution?.status === "active" ||
   session.teamRun?.status === "active";
 
+export function sessionModeBlockReason(session?: Session) {
+  if (!session) return;
+  if (session.archivedAt) return "请先恢复归档会话";
+  if (
+    sessionBusy(session) || session.workflowInProgress ||
+    session.messages.some(message => (message.runId || message.deviceExecution) &&
+      !message.segmentClosed && (message.status === "thinking" || message.status === "approval"))
+  )
+    return "请先停止任务再切换模式";
+  if (session.mode === "team" && session.teamRun?.status === "waiting")
+    return "请先处理团队待确认的事项，再切换模式";
+  if (session.execution && session.execution.status !== "complete")
+    return "请先结束持续任务再切换模式";
+  if (session.queuedMessages?.length) return "请先处理待发送消息再切换模式";
+}
+
 /** A draft or imported source alone is not an executed conversation. */
 export const executionStarted = (session?: Pick<Session, "messages">) =>
   !!session?.messages.some(

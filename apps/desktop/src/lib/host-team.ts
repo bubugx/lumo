@@ -25,6 +25,7 @@ export function projectTeam(sessions: Session[], event: Event): Session[] {
       const view = event.data as unknown as TeamView;
       if (!view.id || view.revision <= (s.teamVersions?.[view.id] ?? -1))
         return s;
+      if (s.mode === "single" && s.teamRun?.id !== view.id) return s;
       // Snapshots/live delivery overlap; an old workflow cannot replace a
       // newer one merely because its own revision is numerically larger.
       if (
@@ -54,14 +55,11 @@ export function projectTeam(sessions: Session[], event: Event): Session[] {
               ),
             }
           : undefined,
-        execution:
-          view.execution ||
-          (s.execution?.hostManaged ? undefined : s.execution),
-        status:
-          view.status === "thinking" &&
-          s.messages.some((m) => m.status === "approval")
-            ? "approval"
-            : view.status,
+        ...(s.mode === "team" ? {
+          execution: view.execution || (s.execution?.hostManaged ? undefined : s.execution),
+          status: view.status === "thinking" && s.messages.some(m => m.status === "approval")
+            ? "approval" : view.status,
+        } : {}),
       };
     }
     if (event.kind === "team.turn" || event.kind === "team.guidance") {
@@ -79,7 +77,7 @@ export function projectTeam(sessions: Session[], event: Event): Session[] {
         messages: event.kind === "team.turn" && s.teamRun && s.teamRun.id === message.teamRunId
           ? insertTurnReply(s.messages, s.teamRun.userMessageId, message)
           : [...s.messages, message],
-        status: event.kind === "team.turn" ? "thinking" : s.status,
+        status: s.mode === "team" && event.kind === "team.turn" ? "thinking" : s.status,
       };
     }
     if (event.kind === "team.finished") {

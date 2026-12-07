@@ -273,3 +273,7 @@
     padding: 10px 12px;
   }
 }
+
+.workflow-question .decision-body {
+  grid-auto-rows: max-content;
+}

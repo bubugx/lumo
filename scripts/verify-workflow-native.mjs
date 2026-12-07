@@ -67,23 +67,49 @@ const pluginQA = String.raw`
     version: 2, id, name, description: "编写、审核和交付", start: nodes[0].id,
     maxSteps: 20, knowledgeIds: ["shared"], nodes,
   });
+  const choose = async (label, name) => {
+    const select = await until(() => document.querySelector('[role=combobox][aria-label="' + label + '"]:not([disabled])'), label);
+    select.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const option = await until(() => [...document.querySelectorAll('[role=option]')].find(item => item.textContent.trim() === name), name);
+    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await until(() => select.textContent.includes(name), label + " shows " + name);
+  };
   try {
     await until(() => document.querySelector(".management") && !document.querySelector(".lumo-loading-overlay"), "management ready");
     await lumo.invoke("workflow.save", { workflow: definition("delivery-workflow", "交付子工作流", [
       step("deliver", "交付", "custom", 0, { prompt: "交付结果 {{input}} / {{context.evidence}}" }),
     ]) });
     const saved = await lumo.invoke("workflow.save", { workflow: definition("qa-workflow", "验收返工流程", [
-      step("writer", "撰写", "role", 0, { next: "review", roleId: "author", agentId: "workflow-author", skillIds: ["skill"], mcpIds: ["mcp"], knowledgeIds: ["local"], outputKey: "draft", shareKey: "evidence" }),
-      step("review", "审核", "review", 1, { pass: "tool", fail: "writer", roleId: "reviewer", prompt: "审查 {{outputs.draft}}" }),
+      step("writer", "撰写", "role", 0, { next: "review", roleId: "author", agentId: "workflow-author", model: { agentId: "workflow-author", id: "author-fixture-model" }, skillIds: ["skill"], mcpIds: ["mcp"], knowledgeIds: ["local"], outputKey: "draft", shareKey: "evidence" }),
+      step("review", "审核", "review", 1, { pass: "tool", fail: "writer", roleId: "reviewer", model: { agentId: "codex", id: "reviewer-fixture-model" }, prompt: "审查 {{outputs.draft}}" }),
       step("tool", "核对工具", "tool", 2, { next: "subflow", tool: { resourceId: "mcp", server: "workflow_fixture", name: "ping_fixture" } }),
       step("subflow", "整理交付", "workflow", 3, { childId: "delivery-workflow", prompt: "{{previous}}" }),
     ]) });
+    await lumo.invoke("workflow.save", { workflow: definition("qa-ask", "发布前核对", [
+      step("question", "补充发布范围", "ask", 0, { askMode: "text", next: "approval", outputKey: "scope", shareKey: "release_scope", prompt: "请补充这次发布的目标范围。" }),
+      step("approval", "确认发布范围", "ask", 1, { askMode: "confirm", pass: "finish", fail: "revise", prompt: "确认按以下范围继续？\n{{outputs.scope}}" }),
+      step("revise", "补充修改意见", "ask", 2, { askMode: "text", next: "", prompt: "请补充修改意见。\n{{context.release_scope}}" }),
+      step("finish", "已确认的发布交接", "custom", 3, { prompt: "交付结果 {{context.release_scope}} / {{previous}}" }),
+    ]) });
     const stored = (await lumo.invoke("workflow.list")).find(item => item.id === "qa-workflow");
-    if (stored.nodes[1].fail !== "writer" || stored.nodes[3].childId !== "delivery-workflow") throw Error("Reloaded workflow differs from saved graph");
+    if (stored.nodes[0].model?.id !== "author-fixture-model" || stored.nodes[1].model?.agentId !== "codex" ||
+        stored.nodes[1].fail !== "writer" || stored.nodes[3].childId !== "delivery-workflow") throw Error("Reloaded workflow differs from saved graph");
     const button = name => Array.from(document.querySelectorAll("button")).find(item =>
       (item.getAttribute("aria-label") || item.textContent.trim()) === name);
     button("新建工作流").click();
     await until(() => button("添加节点"), "editor");
+    await choose("执行 Agent", "验收 Agent author");
+    await until(() => button("刷新模型列表"), "model catalog loaded");
+    await choose("执行模型", "author workflow model");
+    await choose("执行 Agent", "验收 Agent reviewer");
+    await until(() => document.querySelector('[aria-label="执行模型"]')?.textContent.includes("使用默认设置"), "Agent change resets model");
+    button("添加节点").click();
+    const askNode = await until(() => button("添加询问用户节点"), "question node in palette");
+    askNode.click();
+    await choose("询问方式", "执行确认");
+    await until(() => [...document.querySelectorAll(".route-tag")].some(tag => tag.textContent === "拒绝"), "confirmation route");
+    button("删除节点「询问用户」").click();
+    await until(() => document.querySelectorAll(".canvas-card").length === 1, "remove question node");
     button("添加节点").click();
     const item = await until(() => button("添加自定义节点"), "node palette");
     const styles = getComputedStyle(item);
@@ -165,7 +191,7 @@ const agents = ["reviewer", "author"].map(runner => ({
 const roles = ["reviewer", "author"].map(id => ({
   id, name: id === "reviewer" ? "验收审核员" : "验收撰写者",
   identity: id === "reviewer" ? "REVIEW_ROLE" : "AUTHOR_ROLE",
-  agentId: "codex", profileId: "", color: "#777777",
+  agentId: "codex", profileId: id === "reviewer" ? "fixture-custom" : "", color: "#777777",
 }));
 let finish;
 const result = new Promise(resolve => { finish = resolve; });
@@ -233,7 +259,8 @@ const request = async extra => {
   try {
     const plugin = await call("install_plugin", { directory: ${JSON.stringify(packaged)} });
     const seed = {
-      agents, detections, libraryRoot: await call("library_directory"), roles: ${JSON.stringify(roles)}, profiles: [], plugins: [{...plugin, enabled: true}],
+      agents, detections, libraryRoot: await call("library_directory"), roles: ${JSON.stringify(roles)},
+      profiles: [{ id: "fixture-custom", name: "继承模型", model: "inherited-model", baseUrl: "http://127.0.0.1:1", apiKey: "fixture" }], plugins: [{...plugin, enabled: true}],
       workspaces: [{id: "qa-project", name: "工作流隔离验收", path: ${JSON.stringify(project)}}],
       resources: ${JSON.stringify(resources)},
       activeWorkspace: "qa-project", activeSession: "workflow-qa",
@@ -272,7 +299,42 @@ const request = async extra => {
     await until(() => session().status === "cancelled" && !session().workflowInProgress, "cancellation");
     check(content().includes("工作流已取消"), content());
     check(session().messages.filter(message => message.role === "assistant").length === 7, "stop dispatched another node");
-    await report("/result", { passed: true, saved: saved.name, imported, nodes: steps.map(step => ({ name: step.name, agentId: step.agentId, roleId: step.roleId })), cancellation: true, editor: true });
+    const cardButton = label => [...document.querySelectorAll(".workflow-question button")].find(button => button.textContent === label);
+    const question = title => until(() => document.querySelector(".workflow-question .decision-heading strong")?.textContent === title, title);
+    const waitStatus = status => until(() => session().status === status && !session().workflowInProgress, status);
+    const launchQuestionFlow = () => void state().send('[@ id="workflow:qa-ask" label="发布前核对"] 请完成发布前核对', [], { mentionIds: ["workflow:qa-ask"] });
+    const fillAnswer = async value => {
+      const field = await until(() => document.querySelector(".workflow-question textarea"), "answer input");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      const submit = await until(() => {
+        const target = cardButton("提交回答");
+        return target && !target.disabled ? target : null;
+      }, "answer ready");
+      submit.click();
+    };
+    launchQuestionFlow();
+    await question("补充发布范围");
+    check(cardButton("提交回答").disabled, "Empty answer should be disabled");
+    check(session().messages.filter(message => message.role === "assistant").length === 7, "Dispatched while waiting");
+    await fillAnswer("仅内部团队");
+    await question("确认发布范围");
+    check(document.querySelector(".workflow-question .decision-question").textContent.includes("仅内部团队"), "Answer substitution");
+    cardButton("确认执行").click();
+    await waitStatus("completed");
+    check(content().includes("「确认发布范围」已确认") && content().includes("已确认的发布交接完成") && content().includes("共执行 3 步"), content());
+    launchQuestionFlow();
+    await question("补充发布范围");
+    await fillAnswer("仅预览环境");
+    await question("确认发布范围");
+    cardButton("拒绝执行").click();
+    await question("补充修改意见");
+    check(document.querySelector(".workflow-question .decision-question").textContent.includes("仅预览环境"), "Shared answer on reject branch");
+    cardButton("停止流程").click();
+    await waitStatus("cancelled");
+    check(!state().workflowQuestions["workflow-qa"] && !document.querySelector(".workflow-question"), "Question did not clear on stop");
+    await report("/progress", { checked: "native chat form, wait for text, variable substitution, confirm and reject branches, cancellation while waiting" });
+    await report("/result", { passed: true, saved: saved.name, imported, questions: true, nodes: steps.map(step => ({ name: step.name, agentId: step.agentId, roleId: step.roleId })), cancellation: true, editor: true });
   } catch (error) {
     await report("/result", { passed: false, error: String(error.message || error), stack: String(error.stack || ""), popup: document.querySelector(".mention-popup")?.innerText, plugins: state().plugins.map(plugin => ({id: plugin.id, enabled: plugin.enabled, permissions: plugin.manifest.permissions})), activeElement: document.activeElement?.outerHTML.slice(0, 200), content: session() && content(), body: document.body.innerText.slice(-5000) });
   }
@@ -331,6 +393,8 @@ try {
   assert.deepEqual(turns.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
     [["撰写", 1], ["审核", 1], ["撰写", 2], ["审核", 2], ["核对工具", 1], ["交付", 1]]);
   assert.ok(turns[0].prompt.includes("请生成带来源的报告"));
+  assert.deepEqual(turns.slice(0, 4).map(({ model }) => model),
+    ["author-fixture-model", "reviewer-fixture-model", "author-fixture-model", "reviewer-fixture-model"]);
   console.log("PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation");
 } finally {
   clearTimeout(timer);

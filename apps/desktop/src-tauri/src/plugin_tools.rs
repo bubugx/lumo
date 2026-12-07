@@ -50,7 +50,8 @@ pub fn validate(manifest: &Value) -> Result<(), String> {
             return Err("插件工具名称无效或重复".into());
         }
         let method = tool["method"].as_str().unwrap_or("");
-        if !METHODS.contains(&method) {
+        let git_action = method.strip_prefix("git.").filter(|action| crate::plugin_git::AGENT_ACTIONS.contains(action));
+        if !METHODS.contains(&method) && git_action.is_none() {
             return Err("插件工具只支持宿主提供的接口".into());
         }
         if method == "plugin.command" {
@@ -70,7 +71,13 @@ pub fn validate(manifest: &Value) -> Result<(), String> {
         if (method.starts_with("requirements.") || method.starts_with("deploy.")) && (tool["inputSchema"]["type"] != "object" || tool["inputSchema"].to_string().len() > 16000) {
             return Err("需求工具需要 object inputSchema".into());
         }
-        let permission = if let Some(action) = method.strip_prefix("deploy.") {
+        let permission = if let Some(action) = git_action {
+            if manifest["id"] != crate::plugin_git::PLUGIN || tool["inputSchema"]["type"] != "object"
+                || tool["inputSchema"].to_string().len() > 16000 {
+                return Err("Git 工具需要代码托管插件及对象参数".into());
+            }
+            if action == "write" { "git.write" } else { "git.read" }
+        } else if let Some(action) = method.strip_prefix("deploy.") {
             crate::deployment::permission(action)
         } else if let Some(action) = method.strip_prefix("requirements.") {
             crate::requirements::permission(action)
@@ -184,6 +191,15 @@ pub(crate) fn tools(data: &Value, session: &str) -> Vec<Value> {
                 pid.replace(['.', '-'], "_"),
                 t["name"].as_str().unwrap_or("")
             );
+            if let Some(action) = t["method"].as_str().and_then(|m| m.strip_prefix("git.")) {
+                let (read, write) = crate::plugin_git::agent_availability(data, session);
+                let allowed = if action == "write" { write } else { read };
+                if allowed && crate::plugin_git::permitted(data, pid, if action == "write" { "git.write" } else { "git.read" }) {
+                    result.push(json!({"name":name,"description":t["description"],"inputSchema":t["inputSchema"],
+                        "annotations":{"readOnlyHint":action!="write","destructiveHint":action=="write"}}));
+                }
+                continue;
+            }
             if let Some(action)=t["method"].as_str().and_then(|m|m.strip_prefix("deploy.")) {
                 if !p["manifest"]["permissions"].as_array().is_some_and(|ps|ps.contains(&json!(crate::deployment::permission(action)))) {continue;}
                 result.push(json!({"name":name,"description":t["description"],"inputSchema":t["inputSchema"],"annotations":{"readOnlyHint":crate::deployment::READ_ACTIONS.contains(&action),"destructiveHint":!crate::deployment::READ_ACTIONS.contains(&action)}}));
@@ -356,6 +372,19 @@ async fn invoke(
             validate_input(&t["inputSchema"],args,0)?;
             crate::deployment::store_session_check(root,session)?;
             return crate::deployment::execute(root,pid,action,args,session,true);
+        }
+    }
+    if let Some(p) = plugin(data, crate::plugin_git::PLUGIN) {
+        for tool in p["manifest"]["contributes"]["agentTools"].as_array().into_iter().flatten() {
+            let Some(action) = tool["method"].as_str().and_then(|m|m.strip_prefix("git.")) else {continue};
+            let tool_name = format!("{}_{}", crate::plugin_git::PLUGIN.replace(['.', '-'], "_"), tool["name"].as_str().unwrap_or(""));
+            if tool_name != name { continue; }
+            let (read, write) = crate::plugin_git::agent_availability(data, session);
+            if !(if action == "write" { write } else { read }) {
+                return Err("当前会话没有此 Git 工具的授权".into());
+            }
+            validate_input(&tool["inputSchema"], args, 0)?;
+            return crate::plugin_git::agent(root,data,session,action,args).await;
         }
     }
     // Requirement library permission is declared at installation; unlike a

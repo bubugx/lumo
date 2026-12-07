@@ -2,7 +2,7 @@ import { messageBody, messageReferences, referenceBlock } from "./text-reference
 import { isPluginReference, resolveComposerReferences } from "./composer-references";
 import { diagnostic } from "./diagnostics";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
-import { createSaveCoordinator } from "./save-coordinator";
+import { createScheduledSave } from "./save-coordinator";
 import { availableRoles } from "./role-mode";
 import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
@@ -39,6 +39,7 @@ import { projectHostSessions } from "./host-sessions";
 import {
   failedUserMessage,
   sessionBusy,
+  sessionModeBlockReason,
   replaceFailedTurn,
   insertTurnReply,
 } from "./sessions";
@@ -62,11 +63,16 @@ import type {
   Message,
   Plugin,
   Resource,
+  Session,
   Snapshot,
 } from "./types";
 const scanResourceRoot = createResourceScanner(cwd => call<Resource[]>("scan_resources", { cwd }));
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-const flushState = createSaveCoordinator(() => call("save_state", { snapshot: snapshot(useHub.getState()) }));
+let applyingReplayableOutput = false;
+const replayableOutputKinds = new Set(["agent.text", "agent.thought", "agent.tool", "agent.plan", "agent.log", "agent.notice", "agent.diff"]);
+const stateSave = createScheduledSave(
+  () => call("save_state", { snapshot: snapshot(useHub.getState()) }),
+  error => useHub.getState().notify(errorText(error)),
+);
 let stopHostStream: (() => void) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
 /** Structural host mutations require a fully consumed and persisted projection.
@@ -78,6 +84,7 @@ export async function syncHostProjection(): Promise<void> {
   await useHub.getState().save();
 }
 const sendJobs = new Set<string>();
+const teamControlJobs = new Set<string>();
 const immediateRestarts = new Set<string>();
 const pendingDeliveries = new Set<string>();
 const queueEdits = new Map<string, string>();
@@ -207,6 +214,40 @@ const {
   teamJobs,
   retryTurns,
 } = runtime;
+export function setSessionMode(id: string, mode: Session["mode"], roleIds?: string[]) {
+  const state = useHub.getState();
+  const session = state.sessions.find(item => item.id === id);
+  if (!session) throw Error("会话不存在");
+  if (session.mode === mode && roleIds === undefined) return;
+  const reason = sessionModeBlockReason(session);
+  if (reason) throw Error(reason);
+  if (sendJobs.has(id) || teamJobs.has(id) || executionJobs.has(id) ||
+      teamControlJobs.has(id) || runtime.workflowJobs.has(id))
+    throw Error("请先停止任务再切换模式");
+  if (mode === "team" && !availableRoles(state.roles, state.detections).length)
+    throw Error("请先配置至少一个可用角色");
+  patchSession(id, current => ({
+    ...current,
+    roleIds: roleIds ?? current.roleIds,
+    ...(current.mode !== mode ? { mode, execution: undefined, nativeIds: {} } : {}),
+  }));
+}
+export async function controlHostTeam(sessionId: string, teamId: string, action: "pause" | "resume") {
+  if (teamControlJobs.has(sessionId)) throw Error("正在更新协作状态，请稍后重试");
+  teamControlJobs.add(sessionId);
+  try {
+    const view = await call<TeamView>("host_team_control", {
+      commandId: uid(), id: teamId, sessionId, action,
+    });
+    const state = useHub.getState();
+    state.update({ sessions: projectTeam(state.sessions, {
+      kind: "team.state", sessionId, data: view as unknown as Record<string, unknown>,
+    }) });
+    await state.save();
+  } finally {
+    teamControlJobs.delete(sessionId);
+  }
+}
 function snapshot(s: Hub): Snapshot {
   return Object.fromEntries(
     Object.keys(initial).map((k) => [k, s[k as keyof Snapshot]]),
@@ -238,6 +279,8 @@ export function restoreHostSnapshot(recovered: Snapshot) {
 }
 export const useHub = create<Hub>((set, get) => ({
   respondTeam: runtime.respondTeam,
+  answerWorkflow: runtime.answerWorkflow,
+  workflowQuestions: {},
   ...initial,
   ...sessionActions(get, patchSession),
   ready: false,
@@ -288,21 +331,13 @@ export const useHub = create<Hub>((set, get) => ({
     if ("activeSession" in data || "activeWorkspace" in data) rememberNavigation(get());
     // Workbench navigation is transient; it must not serialize a large history.
     if (!persist) return;
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(
-      () =>
-        void get()
-          .save()
-          .catch((e) => get().notify(errorText(e))),
-      400,
-    );
+    stateSave.schedule(applyingReplayableOutput);
   },
   notify(text) {
     set({ notice: text });
   },
   async save() {
-    clearTimeout(saveTimer);
-    await flushState();
+    await stateSave.flush();
   },
   async setPetEnabled(enabled) {
     try {
@@ -399,42 +434,47 @@ export const useHub = create<Hub>((set, get) => ({
           }),
         restore: restoreHostSnapshot,
         apply: (event) => {
-          if (event.kind === "session.changed") {
-            get().update(projectHostSessions(get(), event));
-            return;
+          applyingReplayableOutput = replayableOutputKinds.has(event.kind);
+          try {
+            if (event.kind === "session.changed") {
+              get().update(projectHostSessions(get(), event));
+              return;
+            }
+            if (event.kind.startsWith("queue."))
+              get().update({ sessions: projectQueue(get().sessions, event) });
+            else if (event.kind.startsWith("team."))
+              get().update({ sessions: projectTeam(get().sessions, event) });
+            else if (event.kind.startsWith("execution."))
+              get().update({ sessions: projectExecution(get().sessions, event) });
+            else if (event.kind.startsWith("agent."))
+              handleEvent({
+                runId: event.commandId,
+                sessionId: event.sessionId,
+                kind: event.kind.slice(6),
+                at: event.at,
+                data: event.data,
+              });
+            else if (
+              [
+                "command.interrupted",
+                "command.failed",
+                "command.cancelled",
+              ].includes(event.kind)
+            )
+              handleEvent({
+                runId: event.commandId,
+                sessionId: event.sessionId,
+                kind: "done",
+                data: {
+                  status: event.kind === "command.failed" ? "error" : "cancelled",
+                  error: event.data.reason,
+                },
+              });
+            // Both the updated transcript and this cursor are in one snapshot.
+            get().update({ hostEventCursor: event.sequence });
+          } finally {
+            applyingReplayableOutput = false;
           }
-          if (event.kind.startsWith("queue."))
-            get().update({ sessions: projectQueue(get().sessions, event) });
-          else if (event.kind.startsWith("team."))
-            get().update({ sessions: projectTeam(get().sessions, event) });
-          else if (event.kind.startsWith("execution."))
-            get().update({ sessions: projectExecution(get().sessions, event) });
-          else if (event.kind.startsWith("agent."))
-            handleEvent({
-              runId: event.commandId,
-              sessionId: event.sessionId,
-              kind: event.kind.slice(6),
-              at: event.at,
-              data: event.data,
-            });
-          else if (
-            [
-              "command.interrupted",
-              "command.failed",
-              "command.cancelled",
-            ].includes(event.kind)
-          )
-            handleEvent({
-              runId: event.commandId,
-              sessionId: event.sessionId,
-              kind: "done",
-              data: {
-                status: event.kind === "command.failed" ? "error" : "cancelled",
-                error: event.data.reason,
-              },
-            });
-          // Both the updated transcript and this cursor are in one snapshot.
-          get().update({ hostEventCursor: event.sequence });
         },
         error: (error) => get().notify(errorText(error)),
       });
@@ -673,7 +713,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     if (runtime.workflowJobs.has(session.id))
-      throw Error("当前工作流正在运行，请等待完成或先停止");
+      throw Error(s.workflowQuestions[session.id] ? "请先在工作流卡片中回答或停止流程" : "当前工作流正在运行，请等待完成或先停止");
     const original = session.messages.find(message =>
       message.role === "user" && message.id === (options.editMessageId || options.retryMessageId));
     if (!original && options.mentionIds?.some(isPluginReference)) {
@@ -730,15 +770,13 @@ export const useHub = create<Hub>((set, get) => ({
     if (teamRequested && session.execution && ["active", "paused", "blocked"].includes(session.execution.status))
       throw Error("请先结束当前持续任务，再使用 @team 开启协作");
     if (teamRequested && session.mode === "single" && !sessionBusy(session) && !sendJobs.has(session.id) && !session.queuedMessages?.length) {
-      // Explicit @team can promote an existing conversation; the dropdown's
-      // historical mode lock still protects accidental configuration changes.
       get().update({ sessions: get().sessions.map(t => t.id === session!.id ? { ...t, mode: "team", nativeIds: {}, teamRun: undefined } : t) });
       session = get().sessions.find(t => t.id === session!.id)!;
     }
     if (session.messages.some(m => m.deviceExecution && ['thinking', 'approval'].includes(m.status || '')) && session.mode !== 'team') throw new Error('协作电脑仍在执行，请等待结果或先停止任务');
     let references = options.textReferences || [];
     const question=session.teamRun?.governance?.interaction;
-    if(question?.kind==='question' && !options.retryMessageId && !options.editMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
+    if(session.mode === "team" && question?.kind==='question' && !options.retryMessageId && !options.editMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
       await get().respondTeam(session.id,question.id,[text, ...references.map(reference => referenceBlock(reference).text)].join("\n\n"),true);
       return;
     }
@@ -1641,6 +1679,7 @@ export const useHub = create<Hub>((set, get) => ({
     if (!session) return;
     if (runtime.workflowJobs.has(session.id)) {
       cancellations.add(session.id);
+      runtime.cancelWorkflowQuestion(session.id);
       await Promise.all(session.messages
         .filter(message => message.runId && ["thinking", "approval"].includes(message.status || ""))
         .map(message => call("stop_agent", { runId: message.runId }).catch(error => s.notify(errorText(error)))));
@@ -1680,23 +1719,10 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async controlTeam(sessionId, action) {
     const session = get().sessions.find((t) => t.id === sessionId);
-    if (!session?.teamRun) return;
+    if (session?.mode !== "team" || !session.teamRun) return;
     if (session.teamRun.hostManaged) {
       try {
-        const view = await call<TeamView>("host_team_control", {
-          commandId: uid(),
-          id: session.teamRun.id,
-          sessionId,
-          action,
-        });
-        get().update({
-          sessions: projectTeam(get().sessions, {
-            kind: "team.state",
-            sessionId,
-            data: view as unknown as Record<string, unknown>,
-          }),
-        });
-        await get().save();
+        await controlHostTeam(sessionId, session.teamRun.id, action);
       } catch (error) {
         get().notify(errorText(error));
       }
@@ -1729,7 +1755,7 @@ export const useHub = create<Hub>((set, get) => ({
   async controlExecution(sessionId, action) {
     const session = get().sessions.find((t) => t.id === sessionId);
     if (!session?.execution) return;
-    if (session.teamRun?.hostManaged) {
+    if (session.mode === "team" && session.teamRun?.hostManaged) {
       const view = await call<TeamView>("host_team_control", {
         commandId: uid(),
         id: session.teamRun.id,

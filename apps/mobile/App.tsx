@@ -44,7 +44,7 @@ import {
 import Ionicons from "./MobileIcon";
 import { StatusBar } from "expo-status-bar";
 import PairingScanner from "./PairingScanner";
-import { parsePairingLink, sessionModeLocked } from "@lumo/protocol";
+import { parsePairingLink } from "@lumo/protocol";
 import * as Linking from "expo-linking";
 import {
   connection,
@@ -197,7 +197,6 @@ function Mobile() {
   const [filter, setFilter] = useState<"all" | "active" | "archived">("all");
   const [draftPermission, setDraftPermission] = useState<PermissionMode>("ask");
   const [mode, setMode] = useState<"single" | "team">("single");
-  const [members, setMembers] = useState<string[] | undefined>();
   const [files, setFiles] = useState<MobileAttachment[]>([]);
   const [uploading, setUploading] = useState("");
   const [manageId, setManageId] = useState("");
@@ -219,7 +218,6 @@ function Mobile() {
       setModel("");
       pendingSend.current = null;
       setWorkspace("");
-      setMembers(undefined);
       setMode("single");
       setManageId("");
       setDirectory(undefined);
@@ -403,11 +401,6 @@ function Mobile() {
   ]);
 
   const selectedMode = current?.mode || mode;
-  const selectedMembers =
-    current?.roleIds ||
-    members ||
-    state.snapshot.roles?.map((role) => role.id) ||
-    [];
   const managed = state.snapshot.sessions.find((s) => s.id === manageId);
   const connected = state.status === "connected";
   const activePermission = current?.permissionMode || draftPermission;
@@ -515,13 +508,10 @@ function Mobile() {
     }
     return true;
   };
-  const configure = async (
-    nextMode: "single" | "team",
-    nextMembers = selectedMembers,
-  ) => {
+  const configure = async (nextMode: "single" | "team") => {
     if (current) {
-      if (nextMode !== current.mode && sessionModeLocked(current)) {
-        warn("会话开始后不能切换模式，请新建会话");
+      if (nextMode === current.mode) {
+        setPicker(null);
         return;
       }
       if (!requireFeature("session_mode")) return;
@@ -529,14 +519,12 @@ function Mobile() {
         const snapshot = await connection.request("configure_session", {
           sessionId: current.id,
           mode: nextMode,
-          roleIds: nextMembers,
         });
         connection.update({ snapshot });
         setPicker(null);
       });
     } else {
       setMode(nextMode);
-      setMembers(nextMembers);
       setPicker(null);
     }
   };
@@ -644,7 +632,6 @@ function Mobile() {
             workspaceId: workspace,
             mode,
             permissionMode: draftPermission,
-            roleIds: members,
           });
           id = result.id;
           setSessionId(id);
@@ -1199,8 +1186,7 @@ function Mobile() {
                     disabled={
                       busy ||
                       current?.busy ||
-                      !!current?.archivedAt ||
-                      sessionModeLocked(current)
+                      !!current?.archivedAt
                     }
                     onPress={() => setPicker("mode")}
                   >
@@ -1214,7 +1200,7 @@ function Mobile() {
                       color={colors.accent}
                     />
                     <Text style={styles.contextText}>
-                      {selectedMode === "team" ? "角色模式" : "任务"}
+                      {selectedMode === "team" ? "角色模式" : "对话模式"}
                     </Text>
                     <Ionicons
                       name="chevron-down"
@@ -1754,7 +1740,7 @@ function Mobile() {
                         [
                           {
                             id: "single",
-                            name: "任务",
+                            name: "对话模式",
                             description:
                               "交给一个 Agent 执行，随时查看进展与审批。",
                           },

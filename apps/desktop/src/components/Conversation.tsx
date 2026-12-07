@@ -11,7 +11,6 @@ import { rememberAgentSelection } from "../lib/agent-selection";
 import { useMessageFocus } from "../lib/message-focus";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
-import { sessionModeLocked } from "@lumo/protocol";
 import { Button as UiButton } from "@lumo/ui";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -23,7 +22,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type S
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
-import { patchSession, setSessionPermission, useHub } from "../lib/store";
+import { patchSession, setSessionMode, setSessionPermission, useHub } from "../lib/store";
 import type { Attachment, Role, Session } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
 import { useComposerDraft } from "../lib/composer-draft";
@@ -39,7 +38,7 @@ import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
 import { TextReferences } from "./TextReferences";
 import type { DraftReference, TextReference } from "../lib/text-references";
-import { ProjectGitInfo } from "./ProjectGitInfo";
+import { ProjectGitBranch } from "./ProjectGitBranch";
 import { ProjectOpenMenu } from "./ProjectOpenMenu";
 import { QuickStarts } from "./QuickStarts";
 import {
@@ -47,6 +46,7 @@ import {
   type RichEditorHandle,
 } from "./RichEditor";
 import { Select } from "./Select";
+import { WorkflowQuestion } from "./WorkflowQuestion";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
 import { TeamPreparation, TeamProgress } from "./TeamProgress";
@@ -80,6 +80,7 @@ export const Conversation = memo(function Conversation() {
   const session = useHub((state) =>
     state.sessions.find((t) => t.id === state.activeSession),
   );
+  const workflowQuestion = useHub(state => session ? state.workflowQuestions[session.id] : undefined);
   const computers = useConversationDevices(session);
   const workflowsEnabled = desktop && workflowEnabled(s);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -542,24 +543,36 @@ export const Conversation = memo(function Conversation() {
         )}
         <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}>
           {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
-          {busy && !session?.messages.some(m => m.role === "assistant" && !m.segmentClosed && ["thinking", "approval"].includes(m.status || "")) && (
+          {busy && !workflowQuestion && !session?.messages.some(m => m.role === "assistant" && !m.segmentClosed && ["thinking", "approval"].includes(m.status || "")) && (
             <p className="execution-current" role="status">正在准备执行上下文并连接 Agent…</p>
           )}
           <ChangesSummary sessionId={session?.id} />
           <TaskTray session={session} />
           <TeamProgress session={session} />
           <TeamInteraction session={session} />
+          {session && workflowQuestion ? <WorkflowQuestion key={workflowQuestion.id} sessionId={session.id} question={workflowQuestion}/> : <>
           <div className="context-bar">
             <Select
               className="conversation-mode"
               label="会话模式"
               value={session?.mode || "single"}
-              disabled={busy || sessionModeLocked(session)}
+              disabled={busy}
               options={[
-                { value: "single", label: "Agent" },
+                { value: "single", label: "对话模式" },
                 { value: "team", label: "角色模式" },
               ]}
-              onValueChange={(v) => patch({ mode: v as "single" | "team" })}
+              onValueChange={(value) => {
+                const mode = value === "team" ? "team" : "single";
+                if (!session) {
+                  patch({ mode });
+                  return;
+                }
+                try {
+                  setSessionMode(session.id, mode);
+                } catch (error) {
+                  s.notify(errorText(error));
+                }
+              }}
             />
 
             {project ? (
@@ -582,7 +595,8 @@ export const Conversation = memo(function Conversation() {
                 选择文件
               </UiButton>
             )}
-            <ProjectGitInfo cwd={project?.path} />
+            {project && <ProjectGitBranch key={JSON.stringify([project.id, project.path, session?.id])}
+              projectId={project.id} sessionId={session?.id} busy={busy} />}
             {project && (
               <UiButton
                 className="icon-button"
@@ -734,6 +748,7 @@ export const Conversation = memo(function Conversation() {
               />
             </ConversationComposerToolbar>
           </ComposerSurface>
+          </>}
         </div>
         {!desktop && (
           <span className="preview-note">

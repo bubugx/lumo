@@ -9,7 +9,10 @@ import type {
   Role,
 } from "./types";
 import type { AgentCommand } from "./commands";
+import type { WorkflowAnswer, WorkflowQuestion } from "./workflows";
 export interface Hub extends Snapshot {
+  workflowQuestions: Record<string, WorkflowQuestion>;
+  answerWorkflow: (sessionId: string, questionId: string, answer: WorkflowAnswer) => void;
   archiveWorkspaceId?: string;
   ready: boolean;
   libraryRoot: string;

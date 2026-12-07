@@ -25,7 +25,6 @@ import {
   BrainCircuit,
   Download,
   FileText,
-  GitPullRequest,
   Layers3,
   Link2,
   Loader2,
@@ -61,7 +60,6 @@ import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
 import { supportsInstances } from "../lib/provider-instances";
 import { PluginGuide } from "./PluginGuide";
 import { ArchivedSessions } from "./ArchivedSessions";
-import { ForgeWorkbench } from "./ForgeWorkbench";
 import { ClientUpdateSettings } from "./ClientUpdates";
 import { Modal } from "./Modal";
 export { Modal } from "./Modal";
@@ -90,7 +88,6 @@ type Tab =
   | "knowledge"
   | "roles"
   | "plugins"
-  | "forge"
   | "import"
   | "updates";
 const tabGroups: {
@@ -126,7 +123,6 @@ const tabGroups: {
       { id: "rule", label: "规则", icon: FileText },
       { id: "knowledge", label: "知识库", icon: FileText },
       { id: "plugins", label: "插件", icon: Puzzle },
-      { id: "forge", label: "代码托管", icon: GitPullRequest },
     ],
   },
 ];
@@ -201,8 +197,6 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           <KnowledgeLibrary />
         ) : tab === "plugins" ? (
           <Plugins />
-        ) : tab === "forge" ? (
-          <ForgeWorkbench />
         ) : (
           <Resources key={tab} kind={tab} />
         )}
