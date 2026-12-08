@@ -6,7 +6,7 @@
 
 ## 通用环境
 
-安装 Node.js 22.13+ 与 pnpm 10.33.0（安装包管理器的步骤见 [依赖管理](dependency-management.md)），解压后在 `Lumo` 目录执行：
+按[本机开发环境](local-development.md#安装依赖)准备 Node.js 与 pnpm，解压后在 `Lumo` 目录执行：
 
 ```sh
 pnpm install --frozen-lockfile

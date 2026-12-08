@@ -2,7 +2,13 @@
 
 以下命令在仓库根目录运行。
 
-依赖安装与更新统一使用 [pnpm 工作区](dependency-management.md)。运行 `pnpm install --frozen-lockfile` 安装 workspace 依赖，再执行 `cp .env.example .env` 创建本地配置。通过根目录 pnpm workspace 命令启动时，服务端首次启动会自动创建 `apps/server/.data/lumo.sqlite`，无需手工执行数据库迁移（配置中的相对路径基于服务端工作目录）。
+## 安装依赖
+
+使用 [package.json](../package.json) 声明的 Node.js 和 pnpm 版本。若系统有 Corepack，运行 `corepack enable`。否则用 npm 全局安装 `packageManager` 所指定的 pnpm 版本。
+
+运行 `pnpm install --frozen-lockfile` 安装 workspace 依赖，再执行 `cp .env.example .env` 创建本地配置。通过根目录 pnpm workspace 命令启动时，服务端首次启动会自动创建 `apps/server/.data/lumo.sqlite`，无需手工执行数据库迁移（配置中的相对路径基于服务端工作目录）。
+
+新增需要安装脚本的依赖时，先核对它对运行或构建的用途。[已批准的构建脚本](../pnpm-workspace.yaml)
 
 ## 启动
 

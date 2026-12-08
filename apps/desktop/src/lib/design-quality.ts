@@ -59,7 +59,7 @@ const roleAliases = new Map([
 ]);
 
 const designDelivery =
-  "任务要求制作或评审 Design 稿时，打开已授权的项目，加载设计模块并读取 design_guidance。使用 design_preview 查看实际渲染，制作时先打磨核心画面再扩展。工具缺失时使用手头可核验的设计规范并说明证据限制。设计稿附可编辑节点、令牌、版本和预览。界面代码任务按原分工交付实现和运行证据。";
+  "任务要求制作或评审 Design 稿时，打开已授权的项目。使用 design_preview 查看实际渲染，制作时先打磨核心画面再扩展。工具缺失时使用手头可核验的设计规范并说明证据限制。设计稿附可编辑节点、令牌、版本和预览。界面代码任务按原分工交付实现和运行证据。";
 
 /** Append task-scoped guidance to the role's existing identity. */
 export function designQualityInstructions(

@@ -20,7 +20,6 @@ const endpoint='http://127.0.0.1:'+server.address().port;
 const frameQA=String.raw`
 ;(async()=>{try{
  const wait=async(fn)=>{for(let i=0;i<250;i++){if(fn())return;await new Promise(r=>setTimeout(r,80));}throw Error('Design delivery UI timeout: '+document.body.innerText.slice(-1200));};
- if(lumo.isRuntime){const result=await toolHandlers.get('guidance')({},{});if(result.skill!=='lumo-design-delivery'||!result.content.includes('five critique dimensions')||!result.content.includes('design_preview'))throw Error('Bundled Skill is not actually readable');await lumo.invoke('qa.result',{guidanceQA:true});return;}
  await wait(()=>document.body.innerText.includes('已打开 delivery.design'));
  if(!document.querySelector('[aria-label="在文件夹中显示"] svg'))throw Error('Missing delivery reveal icon');
  const projects=await lumo.invoke('design.list');if(projects.length!==1)throw Error('Existing exported project duplicated');
@@ -32,7 +31,7 @@ const frameQA=String.raw`
  document.querySelector('.delivery-context-menu [role=menuitem]').click();
  await wait(()=>document.body.innerText.includes('已添加到会话'));
  await lumo.invoke('artifact.reveal');
- await lumo.invoke('qa.result',{deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','bundled design_guidance returns actual Skill content','delivery FolderOpen icon and native Finder reveal','design canvas context menu attached original file to the draft']}});
+ await lumo.invoke('qa.result',{deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','delivery FolderOpen icon and native Finder reveal','design canvas context menu attached original file to the draft']}});
 }catch(e){await lumo.invoke('qa.result',{deliveryQA:{passed:false,error:String(e.message||e)+' '+String(e.stack||'')}});}})();`;
 const source=`import React from'react';import{createRoot}from'react-dom/client';import{PluginHost}from'./components/PluginHost';import{PluginDispatcher}from'./lib/plugins/dispatcher';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{openArtifact}from'./lib/file-preview';import{RevealFileButton}from'./components/RevealFileButton';import{call}from'./lib/bridge';import'./theme.css';import'./styles.css';
 (async()=>{const report=body=>fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify(body)});try{
@@ -49,20 +48,19 @@ const source=`import React from'react';import{createRoot}from'react-dom/client';
  const started=performance.now();openArtifact('delivery.design');
  if(useHub.getState().pluginId!==plugin.id)throw Error('Artifact did not route to plugin');
  let draftReference;window.addEventListener('lumo:compose',e=>{draftReference=e.detail?.textReferences?.[0];});
- let guidance=false,delivery=null;
+ let delivery=null;
  const invoke=PluginDispatcher.prototype.invoke;
  PluginDispatcher.prototype.invoke=async function(method,args){
    if(method!=='qa.result')return invoke.call(this,method,args);
-   if(args.guidanceQA) guidance=true;
    if(args.deliveryQA) delivery={...args.deliveryQA,clickToCanvasMs:Math.round(performance.now()-started),fixtureBytes:${fixtureBytes},transcriptBytes:${transcriptBytes},panelSaveCount};
-   if(delivery?.passed===false||guidance&&delivery){
+   if(delivery){
      if(delivery.passed&&!(draftReference?.file?.name==='delivery.design'&&draftReference?.attachment?.size>0&&draftReference.sessionId===session.id))await report({passed:false,error:'Design draft is missing the original attachment'});
      else await report(delivery);
    }
    return null;
  };
  const testedPlugin={...plugin,assetsDeferred:false,script:plugin.script+${JSON.stringify(frameQA)}};
- createRoot(document.getElementById('root')).render(<main style={{height:'100%',position:'relative'}}><div style={{position:'absolute',right:0,zIndex:99}}><RevealFileButton cwd={${JSON.stringify(output)}} path="brief.md"/></div><PluginHost plugin={testedPlugin}/><PluginHost hidden runtimeOnly plugin={testedPlugin}/></main>);
+ createRoot(document.getElementById('root')).render(<main style={{height:'100%',position:'relative'}}><div style={{position:'absolute',right:0,zIndex:99}}><RevealFileButton cwd={${JSON.stringify(output)}} path="brief.md"/></div><PluginHost plugin={testedPlugin}/></main>);
 }catch(e){await report({passed:false,error:String(e.message||e)+' '+String(e.stack||'')});}})();`;
 let native;
 try{

@@ -2718,7 +2718,6 @@ function FigmaImport({ onClose, onImport, report }) {
   );
 }
 if (lumo.isRuntime) {
-  lumo.tools.handle("guidance", async () => ({skill:"lumo-design-delivery",content:__DESIGN_QUALITY_SKILL__}));
   lumo.tools.handle("preview", async ({nodeId}, context) => {
     const doc=await api("get",{projectId:context.scope.projectId});
     return previewDesign(doc,nodeId || (doc.nodes[context.scope.nodeId] ? context.scope.nodeId : doc.pageIds[0]));

@@ -9,7 +9,7 @@
 - 开发使用提升式依赖布局，兼容 Expo 原生自动链接及现有原生路径。Figma 构建固定同一份 React / React DOM，避免多实例 Hook 错误。
 - AgentPlay 许可证收集改为遍历实际安装的运行依赖图，不再读取已删除的 `package-lock.json`。
 - Docker 使用固定版本 pnpm 和冻结锁文件；服务单独使用隔离布局，以免安装其他应用的生产依赖。安装范围实测为 81 个包。
-- README、开发、迁移、移动端、更新签名、插件与部署说明已同步；完整命令见 [依赖管理](../dependency-management.md)。
+- README、开发、迁移、移动端、更新签名、插件与部署说明已同步。当前安装与检查命令见[本机开发环境](../local-development.md)。
 
 ## 验证
 

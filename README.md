@@ -191,7 +191,7 @@ Word、PowerPoint、Excel 的生成与预览来自工作台内置的办公工具
 | 角色职责与专业工作流程 | [角色目录](docs/role-catalog.md) |
 | 定时任务通知、微信与 QQ 连接、渠道配置与发送状态 | [客户端消息通知](docs/notifications.md) |
 | 插件 API、调试、打包与发布 | [插件开发指南](docs/plugin-api.md) |
-| 本地开发、依赖与跨机器构建 | [本机开发](docs/local-development.md) · [依赖管理](docs/dependency-management.md) · [项目迁移](docs/project-transfer.md) |
+| 本地开发、依赖与跨机器构建 | [本机开发](docs/local-development.md) · [项目迁移](docs/project-transfer.md) |
 | 私有部署、客户端构建、发布与后台管理 | [私有部署](docs/self-hosting.md) · [管理中心](docs/publisher-and-admin.md) |
 | 平台架构、备份与回滚 | [平台架构](docs/platform-architecture.md) · [服务器维护](docs/server-operations.md) |
 

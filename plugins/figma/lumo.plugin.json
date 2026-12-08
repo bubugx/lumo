@@ -85,18 +85,6 @@
           ],
           "additionalProperties": false
         }
-      },
-      {
-        "name": "design_guidance",
-        "method": "plugin.command",
-        "command": "guidance",
-        "readOnly": true,
-        "description": "读取内置 lumo-design-delivery 设计交付 Skill：参考 web-design-engineer 的 Design Read、核心页打磨和五维视觉复核，适配真实可编辑 Design 节点。创建或选择项目后先读取，再设计或评审。",
-        "inputSchema": {
-          "type": "object",
-          "properties": {},
-          "additionalProperties": false
-        }
       }
     ],
     "resourceNavigation": true

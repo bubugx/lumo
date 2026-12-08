@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectDesign} from '../src/preview.js';
+import {exportSvg, importFile} from '../src/formats.js';
 import {textLines} from '../src/text-layout.js';
 import {emptyDocument,baseNode} from '../src/document.js';
 
@@ -21,4 +22,54 @@ test('preview inspection points to overflowing and overlapping text',()=>{
  assert.ok(result.issues.some(i=>i.code==='text_overflow'&&i.nodeId==='a'));
  assert.ok(result.issues.some(i=>i.code==='text_overlap'));
  assert.ok(result.issues.some(i=>i.code==='clipped_child'&&i.nodeId==='c'));
+});
+
+test("a narrow ledger preview preserves the long title and aligns amounts at the end of each row", async () => {
+  const doc = emptyDocument("Narrow ledger");
+  const page = doc.nodes[doc.pageIds[0]];
+  const add = (parent, type, properties) => {
+    const node = baseNode(type, parent.id, properties);
+    doc.nodes[node.id] = node;
+    parent.children.push(node.id);
+    return node;
+  };
+
+  const frame = add(page, "FRAME", { width: 390, height: 240, clip: true });
+  const records = [
+    ["项目报酬（跨境产品可用性联合测试与验收）", "+¥8,800.00"],
+    ["住房及物业合并扣款", "−¥2,168.50"],
+    ["交通及出差", "−¥282.00"],
+  ];
+  const titleNodes = [];
+
+  for (const [index, [title, amount]] of records.entries()) {
+    const row = add(frame, "FRAME", { x: 16, y: index * 76, width: 358, height: 72 });
+    const baseline = 12;
+    titleNodes.push(add(row, "TEXT", {
+      x: 16, y: baseline, width: 192, height: 36, fontSize: 14, text: title,
+    }));
+    add(row, "TEXT", {
+      x: 232, y: baseline, width: 110, height: 18, fontSize: 14, text: amount, textAlign: "right",
+    });
+    add(row, "TEXT", {
+      x: 16, y: 51, width: 192, height: 16, fontSize: 12, text: "11月16日",
+    });
+  }
+
+  const imported = await importFile(new File([JSON.stringify(doc)], "narrow-ledger.design"));
+  assert.deepEqual(inspectDesign(imported, frame.id).issues, []);
+  const title = imported.nodes[titleNodes[0].id];
+  assert.equal(textLines(title).length, 2);
+  assert.equal(textLines(title).join(""), records[0][0]);
+
+  const svg = exportSvg(imported);
+  const amountLabels = [...svg.matchAll(
+    /translate\(232 12\)[^>]*><text[^>]*><tspan x="110" text-anchor="end" y="14">([^<]+)<\/tspan>/g,
+  )].map((match) => match[1]);
+  assert.deepEqual(amountLabels, records.map(([, amount]) => amount));
+
+  title.height = 14;
+  assert.ok(inspectDesign(imported, frame.id).issues.some(
+    (issue) => issue.code === "text_overflow" && issue.nodeId === title.id,
+  ));
 });
