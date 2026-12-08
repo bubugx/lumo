@@ -20,7 +20,7 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - platform: mac-arm64
@@ -62,6 +62,8 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         if: matrix.platform == 'android'
+        with:
+          packages: platform-tools
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
