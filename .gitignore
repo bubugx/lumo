@@ -22,13 +22,33 @@ target/
 !.env.*.example
 /deploy/*.env
 /deploy/private/
+runtime.env
+deploy.env
+.npmrc.local
+.ssh/
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+*.kdbx
 *.sqlite
 *.sqlite3
 *.sqlite-*
 *.sqlite3-*
+*.db
+*.db-wal
+*.db-shm
 .data/
 /.lumo/
 /exports/
+/scripts/cleanup-local-storage.mjs
+/scripts/verify-office-installed-refresh.mjs
+/scripts/verify-plugin-performance-native.mjs
 
 # Toolchains, QA artifacts, transfer indexes and caches.
 work/

@@ -12,7 +12,7 @@
 
 **本地优先 · 自选 Agent 与模型 · 角色协作 · 插件扩展 · 定时交付与通知**
 
-[官网](https://lumo.org.cn) · [下载 Lumo](https://lumo.org.cn/download) · [使用指南](docs/user-guide.md) · [插件市场](https://lumo.org.cn/plugins) · [消息通知与聊天任务](docs/notifications.md)
+[官网](https://lumo.org.cn) · [官网下载](https://lumo.org.cn/download) · [私有部署](docs/self-hosting.md) · [使用指南](docs/user-guide.md) · [插件市场](https://lumo.org.cn/plugins)
 
 </div>
 
@@ -58,6 +58,8 @@
 - **移动端**：Android 预览版；iPhone 和 iPad 使用[移动网页版](https://lumo.org.cn/mobile/)，支持通过 Safari 添加到主屏幕。
 
 首次打开 macOS 版本若遇到系统拦截，可按下载页中的步骤在「系统设置 → 隐私与安全性」确认打开。各平台的安装说明与发布状态以下载页为准。
+
+官网安装包已配置 Lumo 官方服务。团队如需使用自己的 API、设备中继、插件目录和更新服务，可部署服务后重新构建相应客户端。[私有部署指南](docs/self-hosting.md)
 
 ### 2. 连接你常用的 Agent
 
@@ -190,7 +192,8 @@ Word、PowerPoint、Excel 的生成与预览来自工作台内置的办公工具
 | 定时任务通知、微信与 QQ 连接、渠道配置与发送状态 | [客户端消息通知](docs/notifications.md) |
 | 插件 API、调试、打包与发布 | [插件开发指南](docs/plugin-api.md) |
 | 本地开发、依赖与跨机器构建 | [本机开发](docs/local-development.md) · [依赖管理](docs/dependency-management.md) · [项目迁移](docs/project-transfer.md) |
-| 平台架构、部署、备份与维护 | [平台架构](docs/platform-architecture.md) · [服务器维护](docs/server-operations.md) |
+| 私有部署、客户端构建、发布与后台管理 | [私有部署](docs/self-hosting.md) · [管理中心](docs/publisher-and-admin.md) |
+| 平台架构、备份与回滚 | [平台架构](docs/platform-architecture.md) · [服务器维护](docs/server-operations.md) |
 
 <details>
 <summary>从源码运行 Lumo</summary>
@@ -199,6 +202,9 @@ Word、PowerPoint、Excel 的生成与预览来自工作台内置的办公工具
 
 ```sh
 pnpm install --frozen-lockfile
+cp .env.example .env
+pnpm run dev:server
+# 在另一终端运行
 pnpm run desktop
 ```
 
@@ -218,7 +224,7 @@ pnpm run desktop
 
 </details>
 
-欢迎通过 [GitHub Issues](https://github.com/bubugx/lumo/issues) 反馈使用体验、报告问题或讨论改进。客户端中的「问题反馈」也支持提交说明、诊断日志与截图，操作方式见 [问题反馈](docs/feedback.md)。
+欢迎在本仓库的 GitHub Issues 反馈体验、报告问题或讨论改进。客户端中的「问题反馈」也支持提交说明、诊断日志与截图。[问题反馈指南](docs/feedback.md)
 
 ---
 

@@ -4,10 +4,10 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { deploymentEnvironment, deploymentHost, deploymentAdmin } from './deployment-environment.mjs';
+import { deploymentEnvironment, deploymentOrigin, deploymentHost, deploymentAdmin } from './deployment-environment.mjs';
 import { validateClientRelease } from '../apps/server/src/client-updates.mjs';
 const environment = deploymentEnvironment();
-const origin = environment.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
+const origin = deploymentOrigin(environment);
 const metadata = JSON.parse(await readFile(resolve('apps/web/public/downloads/updates.json'), 'utf8'));
 const release = validateClientRelease({version:metadata.version,notes:metadata.notes,artifacts:metadata.artifacts.map(a=>({target:a.target,url:new URL(a.url,origin).href,signature:a.signature}))},true);
 const input = {release,checks:metadata.artifacts.map(a=>({target:a.target,bytes:a.bytes,sha256:a.sha256})),admin:deploymentAdmin(environment)};

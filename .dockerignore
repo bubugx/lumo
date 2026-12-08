@@ -8,6 +8,17 @@
 **/.env*
 **/runtime.env
 **/deploy.env
+**/.ssh
+**/private
+**/*.key
+**/*.pem
+**/*.p8
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.mobileprovision
+**/*.provisionprofile
 work
 .tools
 .git

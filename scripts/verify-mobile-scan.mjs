@@ -11,7 +11,7 @@ import { pairingLink, encode64, encryptPacket, decryptPacket } from '@lumo/proto
 
 // Production web scanner, actual video frames and QR decoder, live encrypted relay.
 // Only the camera hardware is replaced with a canvas-backed MediaStream.
-let origin = process.env.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
+let origin = process.env.LUMO_PUBLIC_ORIGIN || 'http://127.0.0.1:4545';
 let relay,temp;
 if(process.env.LUMO_LOCAL_RELAY==='1'){
  const {createApp}=await import('../apps/server/src/app.mjs');temp=await mkdtemp(join(tmpdir(),'lumo-scan-'));
@@ -71,13 +71,13 @@ try {
   await mkdir('work/deploy/screenshots',{recursive:true});await page.screenshot({path:'work/deploy/screenshots/mobile-scanner-guide.png'});
   await page.evaluate(()=>{window.scanReady=true;});
   await hello;
-  await page.getByText('请在电脑上确认连接', { exact: true }).waitFor();
+  await page.getByText('等待电脑响应', { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => window.cameraStops > 0), 'Camera stopped after decoding');
   const send = value => desktop.send(JSON.stringify({ type: 'packet', payload: encryptPacket(key, pairing.room, value, n => randomBytes(n)) }));
   send({ type: 'consent', allowed: true });
   send({ type: 'snapshot', result: { device:{id:'scan-first',name:'Office Mac'}, sessions: [], agents: [{ id: 'scanner-test', name: '扫码测试 Agent' }], workspaces: [], updated: Date.now() } });
   await page.getByText('你的桌面，已连接', { exact: true }).waitFor();
-  console.log('PASS: real QR video decoded, automatic WSS connection, desktop approval and camera cleanup');
+  console.log('PASS: real QR video decoded, automatic relay connection, desktop approval and camera cleanup');
   await page.getByRole('button',{name:'管理设备：Office Mac',exact:true}).click();
   await page.getByRole('textbox',{name:'设备名称',exact:true}).fill('工作电脑');
   await page.getByRole('button',{name:'保存名称',exact:true}).click();

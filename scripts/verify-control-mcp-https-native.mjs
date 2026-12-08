@@ -7,10 +7,10 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
-import {deploymentEnvironment,deploymentHost} from './deployment-environment.mjs';
+import {deploymentEnvironment,deploymentHost,serviceOrigin} from './deployment-environment.mjs';
 const environment=deploymentEnvironment();
 
-const origin=environment.LUMO_QA_CONTROL_ORIGIN||environment.LUMO_PUBLIC_ORIGIN||'https://lumo.org.cn';
+const origin=serviceOrigin(environment.LUMO_QA_CONTROL_ORIGIN || environment.LUMO_PUBLIC_ORIGIN, 'LUMO_QA_CONTROL_ORIGIN or LUMO_PUBLIC_ORIGIN');
 const url=new URL(origin);
 assert.equal(url.origin,origin,'Use an exact HTTPS origin');
 assert.equal(url.protocol,'https:');

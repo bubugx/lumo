@@ -5,12 +5,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { encryptPacket, decryptPacket, encode64 } from '@lumo/protocol';
-import { deploymentEnvironment, deploymentAdmin } from './deployment-environment.mjs';
+import { deploymentEnvironment, deploymentOrigin, deploymentAdmin } from './deployment-environment.mjs';
 import { pluginPackages, preparedPluginPackages } from './plugin-packages.mjs';
 const environment = deploymentEnvironment();
 const admin = deploymentAdmin(environment);
 const { values } = parseArgs({ options: { 'defer-plugin-registration': { type: 'boolean', default: false }, 'prepared-directory': { type: 'string' } } });
-const origin = environment.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
+const origin = deploymentOrigin(environment);
 // SSH transport verifies deployed code while the cloud firewall is being opened.
 // A tunnel pass does not prove public connectivity or TLS certificate validity.
 const transport = environment.LUMO_VERIFY_TRANSPORT || origin;

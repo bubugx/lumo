@@ -1,6 +1,11 @@
 import { Platform } from "react-native";
+import { normalizeServer } from "@lumo/protocol";
 
-// A hosted mobile page uses its own verified origin. Native builds can point
-// to another deployment explicitly; public releases default to the domain.
-export const mobileService = process.env.EXPO_PUBLIC_LUMO_API ||
-  (Platform.OS === "web" && typeof location !== "undefined" ? location.origin : "https://lumo.org.cn");
+// The pairing link supplies the relay for each device. This origin is used for
+// deployment-wide requests such as updates and usage reporting.
+const configured = process.env.EXPO_PUBLIC_LUMO_API;
+const origin = configured && configured !== "same-origin"
+  ? configured
+  : Platform.OS === "web" && typeof location !== "undefined" ? location.origin : undefined;
+
+export const mobileService = origin ? normalizeServer(origin) : undefined;

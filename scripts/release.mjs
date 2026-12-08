@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
-import { deploymentEnvironment, deploymentHost } from './deployment-environment.mjs';
+import { deploymentEnvironment, deploymentOrigin, deploymentHost } from './deployment-environment.mjs';
 const environment = deploymentEnvironment();
 
 const { values } = parseArgs({ options: {
@@ -15,6 +15,7 @@ if (values.help) {
   process.exit(0);
 }
 deploymentHost(environment);
+const origin = deploymentOrigin(environment);
 const supported = new Set(['mac-arm64', 'mac-x64', 'windows-x64', 'android', 'ios']);
 const platforms = [...new Set(values.platforms.split(','))];
 if (platforms.some(platform => !supported.has(platform))) throw new Error('Unsupported release platform');
@@ -42,4 +43,4 @@ delete verificationEnv.LUMO_VERIFY_TRANSPORT;
 delete verificationEnv.LUMO_VERIFY_SKIP_DOWNLOADS;
 await run(['run', 'deploy:verify'], verificationEnv);
 await run(['run', 'client:update:publish']);
-console.log(`Release verified: ${platforms.join(', ')} at ${environment.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn'}`);
+console.log(`Release verified: ${platforms.join(', ')} at ${origin}`);

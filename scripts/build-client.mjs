@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { readFile, mkdir, access } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve, delimiter } from 'node:path';
+import { deploymentEnvironment, deploymentOrigin } from './deployment-environment.mjs';
 const root = resolve(import.meta.dirname, '..');
 const platform = process.argv[2];
 const targets = { 'mac-arm64': 'aarch64-apple-darwin', 'mac-x64': 'x86_64-apple-darwin', 'windows-x64': 'x86_64-pc-windows-msvc' };
-const origin = process.env.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
-if (new URL(origin).protocol !== 'https:') throw new Error('Public API must use HTTPS');
-const env = { ...process.env, VITE_LUMO_API: origin, EXPO_PUBLIC_LUMO_API: origin, CI: 'true', EXPO_OFFLINE: '1' };
+const operator = deploymentEnvironment();
+const origin = deploymentOrigin(operator);
+const env = { ...operator, VITE_LUMO_API: origin, EXPO_PUBLIC_LUMO_API: origin, CI: 'true', EXPO_OFFLINE: '1' };
 if (platform === 'windows-x64' && process.platform === 'darwin') {
   // NSIS string conversion fails under the C locale on macOS. Tauri also
   // removes NSISDIR, so the local wrapper restores the relocated bottle path.
@@ -35,9 +36,12 @@ let artifact;
 await mkdir(resolve(root, 'work/artifacts'), { recursive: true });
 if (platform in targets) {
   if (platform.startsWith('mac-') && process.platform !== 'darwin') throw new Error('macOS packages require a macOS builder');
-  env.TAURI_SIGNING_PRIVATE_KEY ||= resolve(root, 'work/keys/lumo-updater.key');
-  env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ||= '';
-  env.LUMO_UPDATER_PUBLIC_KEY ||= (await readFile(process.env.LUMO_UPDATER_PUBLIC_KEY_FILE || resolve(root, 'work/keys/lumo-updater.key.pub'), 'utf8')).trim();
+  if (!env.TAURI_SIGNING_PRIVATE_KEY)
+    throw new Error('Set TAURI_SIGNING_PRIVATE_KEY to build a signed client release');
+  if (!env.LUMO_UPDATER_PUBLIC_KEY && env.LUMO_UPDATER_PUBLIC_KEY_FILE)
+    env.LUMO_UPDATER_PUBLIC_KEY = (await readFile(env.LUMO_UPDATER_PUBLIC_KEY_FILE, 'utf8')).trim();
+  if (!env.LUMO_UPDATER_PUBLIC_KEY?.trim())
+    throw new Error('Set LUMO_UPDATER_PUBLIC_KEY or LUMO_UPDATER_PUBLIC_KEY_FILE');
   const target = targets[platform];
   const args = ['run', 'desktop:build', '--target', target, '--bundles', platform.startsWith('mac-') ? 'app' : 'nsis'];
   if (platform === 'windows-x64' && process.platform !== 'win32') args.push('--runner', 'cargo-xwin');

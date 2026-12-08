@@ -3,16 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { parseEnv } from "node:util";
 import { resolve, delimiter } from "node:path";
+import { serviceOrigin } from "./deployment-environment.mjs";
 const root = resolve(import.meta.dirname, "..");
 const desktop = resolve(root, "apps/desktop");
 const env = { ...process.env };
 const args = process.argv.slice(2);
 if (!args.length) args.push("dev");
 const production = ["build", "bundle"].includes(args[0]);
-// Root .env configures development. Packaged apps default to the public service;
-// staging builds can explicitly set VITE_LUMO_API in the invoking environment.
-if (production && env.VITE_LUMO_API === undefined)
-  env.VITE_LUMO_API = "https://lumo.org.cn";
+// A packaged app uses the origin explicitly selected by its builder.
+const api = env.VITE_LUMO_API ?? env.LUMO_PUBLIC_ORIGIN;
 const dotenv = resolve(root, ".env");
 if (existsSync(dotenv))
   for (const [key, value] of Object.entries(
@@ -20,13 +19,24 @@ if (existsSync(dotenv))
   ))
     if (
       env[key] === undefined &&
-      !(production && key === "LUMO_UPDATE_SERVICE")
+      !(production && ["VITE_LUMO_API", "LUMO_UPDATE_SERVICE"].includes(key))
     )
       env[key] = value;
-env.LUMO_UPDATE_SERVICE =
-  env.LUMO_UPDATE_SERVICE ||
-  env.VITE_LUMO_API ||
-  (production ? "https://lumo.org.cn" : "http://127.0.0.1:4545");
+env.VITE_LUMO_API = serviceOrigin(
+  api ?? (production ? undefined : env.VITE_LUMO_API || "http://127.0.0.1:4545"),
+  "VITE_LUMO_API or LUMO_PUBLIC_ORIGIN",
+  { allowLoopback: true },
+);
+env.LUMO_UPDATE_SERVICE = serviceOrigin(
+  env.LUMO_UPDATE_SERVICE || env.VITE_LUMO_API,
+  "LUMO_UPDATE_SERVICE",
+  { allowLoopback: true },
+);
+const updaterKey = env.LUMO_UPDATER_PUBLIC_KEY?.trim() ||
+  (env.LUMO_UPDATER_PUBLIC_KEY_FILE && readFileSync(env.LUMO_UPDATER_PUBLIC_KEY_FILE, "utf8").trim());
+if (production && env.TAURI_SIGNING_PRIVATE_KEY && !updaterKey)
+  throw Error("Set LUMO_UPDATER_PUBLIC_KEY or LUMO_UPDATER_PUBLIC_KEY_FILE to sign updates");
+const signUpdates = Boolean(updaterKey && env.TAURI_SIGNING_PRIVATE_KEY);
 if (existsSync(resolve(root, ".tools/cargo/bin/cargo"))) {
   env.CARGO_HOME = resolve(root, ".tools/cargo");
   env.RUSTUP_HOME = resolve(root, ".tools/rustup");
@@ -103,16 +113,17 @@ args.push(
     ...(args[0] === "dev"
       ? { build: { devUrl: `http://127.0.0.1:${Number(env.LUMO_DESKTOP_DEV_PORT)}` } }
       : {}),
-    ...(process.platform === "darwin" && env.APPLE_SIGNING_IDENTITY
-      ? { bundle: { macOS: { signingIdentity: env.APPLE_SIGNING_IDENTITY } } }
-      : {}),
+    bundle: {
+      createUpdaterArtifacts: signUpdates,
+      ...(process.platform === "darwin" && env.APPLE_SIGNING_IDENTITY
+        ? { macOS: { signingIdentity: env.APPLE_SIGNING_IDENTITY } }
+        : {}),
+    },
     plugins: {
       updater: {
         dangerousInsecureTransportProtocol:
           env.LUMO_UPDATE_SERVICE.startsWith("http://"),
-        ...(env.LUMO_UPDATER_PUBLIC_KEY
-          ? { pubkey: env.LUMO_UPDATER_PUBLIC_KEY }
-          : {}),
+        ...(updaterKey ? { pubkey: updaterKey } : {}),
       },
     },
   }),

@@ -1,3 +1,4 @@
+import { deploymentEnvironment, deploymentOrigin } from './deployment-environment.mjs';
 import {build} from 'vite';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
@@ -15,10 +16,11 @@ const sourcePreflight=process.env.LUMO_QA_SOURCE_PREFLIGHT==='1';
 const productName=visual?'Lumo Installation QA':'Lumo';
 const data=join(homedir(),'.lumo/instances',identifier);
 const output=resolve('work/deploy/installation-native');
-const index=await (await fetch('https://lumo.org.cn/v1/plugins')).json();
+const origin=deploymentOrigin(deploymentEnvironment());
+const index=await (await fetch(origin+'/v1/plugins')).json();
 const release=index.plugins.find(p=>p.id==='lumo.knowledge-studio');
 assert.ok(release,'missing public release');
-const detail=await (await fetch('https://lumo.org.cn/v1/plugins/'+release.id)).json();
+const detail=await (await fetch(origin+'/v1/plugins/'+release.id)).json();
 let slow=true, changed=false, finish;
 const result=new Promise(done=>finish=done);
 const server=createServer(async(req,res)=>{

@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { deploymentAdmin, deploymentAsset, deploymentEnvironment, deploymentHost } from '../deployment-environment.mjs';
+import { deploymentAdmin, deploymentAsset, deploymentEnvironment, deploymentHost, deploymentOrigin, serviceOrigin } from '../deployment-environment.mjs';
 
 async function fixture(run) {
   const directory = await mkdtemp(resolve(tmpdir(), 'lumo-deployment-test-'));
@@ -32,10 +32,18 @@ test('deployment requires an explicit host and administrator', () => {
   assert.throws(() => deploymentAdmin({}));
 });
 
+test('published origins require HTTPS and only local builds can opt into loopback HTTP', () => {
+  assert.equal(deploymentOrigin({ LUMO_PUBLIC_ORIGIN: 'https://Lumo.example.com:8443/' }), 'https://lumo.example.com:8443');
+  for (const value of [undefined, 'http://localhost:4545', 'http://lumo.example.com', 'https://a:b@lumo.example.com', 'https://lumo.example.com/api', 'https://lumo.example.com/?', 'https://lumo.example.com/#']) {
+    assert.throws(() => deploymentOrigin({ LUMO_PUBLIC_ORIGIN: value }), /LUMO_PUBLIC_ORIGIN/);
+  }
+  assert.equal(serviceOrigin('http://[::1]:4545/', 'VITE_LUMO_API', { allowLoopback: true }), 'http://[::1]:4545');
+});
+
 test('actual staging copy excludes operator configuration and keys, retains generic source and examples', () => fixture(async directory => {
   const source = resolve(directory, 'source'), target = resolve(directory, 'target');
   await mkdir(source);
-  const files = ['.env', '.env.local', '.env.production', 'runtime.env', 'deploy.env', 'server.key', 'server.pem', '.env.local.example', 'nginx.conf', 'activate.sh'];
+  const files = ['.env', '.env.local', '.env.production', 'runtime.env', 'deploy.env', 'server.key', 'server.pem', 'release.keystore', 'signing.p8', '.env.local.example', 'nginx.conf', 'activate.sh'];
   for (const file of files) await writeFile(resolve(source, file), 'fixture');
   await mkdir(resolve(source, '.ssh'));
   await writeFile(resolve(source, '.ssh/id_rsa'), 'fixture');

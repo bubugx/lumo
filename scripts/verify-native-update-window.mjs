@@ -1,11 +1,11 @@
+import { deploymentEnvironment, deploymentOrigin } from './deployment-environment.mjs';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 const from=process.env.LUMO_QA_UPDATE_FROM;
-const origin=process.env.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
-if(new URL(origin).protocol!=='https:')throw Error('Native update verification requires HTTPS');
+const origin=from ? deploymentOrigin(deploymentEnvironment()) : 'http://127.0.0.1:4545';
 // Public update downloads can take several minutes on constrained links.
 const timeoutMs=Number(process.env.LUMO_QA_UPDATE_TIMEOUT_MS || (from ? 600000 : 120000));
 if(!Number.isFinite(timeoutMs)||timeoutMs<15000||timeoutMs>900000)throw Error('Invalid native update QA timeout');
@@ -32,6 +32,6 @@ try{
  }
  app=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit'});
  let timeout;const report=await Promise.race([result,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('native IPC test timeout')),timeoutMs);})]).finally(()=>clearTimeout(timeout));
- assert.equal(report.passed,true,JSON.stringify(report));assert.equal(report.steps.length,from?5:6);assert.ok(report.steps.some(s=>s.step==='client_update_check'&&s.phase===(from?'available':'latest')),JSON.stringify(report));if(from)assert.ok(report.steps.some(s=>s.step==='client_update_download'&&s.phase==='ready'),JSON.stringify(report));
+ assert.equal(report.passed,true,JSON.stringify(report));assert.equal(report.steps.length,from?5:6);assert.ok(report.steps.some(s=>s.step==='client_update_check'&&(from?s.phase==='available':s.expectedStateError?.includes('未配置签名更新'))),JSON.stringify(report));if(from)assert.ok(report.steps.some(s=>s.step==='client_update_download'&&s.phase==='ready'),JSON.stringify(report));
  await writeFile(resolve(from?'work/deploy/workbench-native-download-result.json':'work/deploy/workbench-native-update-result.json'),JSON.stringify(report,null,2));console.log('PASS actual macOS WebKit IPC updates before/after adding browser child webview',JSON.stringify(report));
 }finally{app?.kill();server.close();}

@@ -24,6 +24,6 @@
 - 所有公开安装包完整下载及字节数/SHA-256 校验通过；三目标更新源可从 0.1.16 发现 0.1.17，0.1.17 查询返回 204。
 - 官网新图谱指南、移动连接导航、插件市场、模型 loading、管理台登录/会话和移动网页验收通过，无浏览器运行错误；加密 WebSocket 中继通过。
 - TLS 可信，Let's Encrypt 证书覆盖主域和 www，续期及备份 timer 均 active，API healthy。
-- 本机已安装 0.1.17，保留 4 个会话及消息，workspace.json 字节不变，旧应用备份为 `/path/to/Lumo/work/backups/Lumo-before-0.1.17.app`。
+- 本机已安装 0.1.17，保留 4 个会话及消息，workspace.json 字节不变，旧应用备份为 `work/backups/Lumo-before-0.1.17.app`。
 
 正式记录：`work/deploy/release-0.1.17-published.json`、`release-0.1.17-public-status.json`、`release-0.1.17-public-verification.json`、`release-0.1.17-site-smoke.json`。

@@ -10,7 +10,6 @@ import {
   Copy,
 } from "lucide-react";
 import { pairingLink, pairingCode } from "@lumo/protocol";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { desktopRemote, mobileRemote, type RemoteConfig } from "../lib/remote";
@@ -372,7 +371,7 @@ function MobileDownloadEntry() {
           onClick={(event) => {
             if (!desktop) return;
             event.preventDefault();
-            void openUrl(href).catch((error) =>
+            void call("remote_open_mobile_download", { platform }).catch((error) =>
               notify("无法打开移动端入口：" + errorText(error)),
             );
           }}

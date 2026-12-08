@@ -1,16 +1,18 @@
-import {existsSync} from 'node:fs';
 import {readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createPublicKey,createHash,verify} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {deploymentEnvironment} from './deployment-environment.mjs';
 const config=JSON.parse(await readFile('apps/desktop/src-tauri/tauri.conf.json','utf8'));
-const encodedKey=(await readFile(process.env.LUMO_UPDATER_PUBLIC_KEY_FILE || 'work/keys/lumo-updater.key.pub','utf8')).trim();
-assert.equal(config.plugins.updater.pubkey.trim(), encodedKey, 'Default desktop builds must trust the production updater key');
+const env = deploymentEnvironment();
+const encodedKey = env.LUMO_UPDATER_PUBLIC_KEY?.trim() ||
+  (env.LUMO_UPDATER_PUBLIC_KEY_FILE && (await readFile(env.LUMO_UPDATER_PUBLIC_KEY_FILE, 'utf8')).trim());
+assert.ok(encodedKey, 'Set LUMO_UPDATER_PUBLIC_KEY or LUMO_UPDATER_PUBLIC_KEY_FILE');
 assert.equal(config.plugins.updater.requireSignedVersion, true, 'Production builds must verify the signed version');
-// Verify the actual embedded release key, including the already distributed client.
+// Check the key embedded in the package selected for this deployment.
 const desktopVersion=JSON.parse(await readFile('apps/desktop/package.json','utf8')).version;
-const embeddedVersions=[...(existsSync('work/artifacts/Lumo-0.1.2-mac-arm64.zip')?['0.1.2']:[]),desktopVersion];
+const embeddedVersions=[desktopVersion];
 for(const version of embeddedVersions){
  const binary=execFileSync('unzip',['-p',`work/artifacts/Lumo-${version}-mac-arm64.zip`,'Lumo.app/Contents/MacOS/lumo'],{maxBuffer:256*1024*1024});
  assert.ok(binary.includes(Buffer.from(encodedKey)),`release ${version} embeds the same updater public key`);

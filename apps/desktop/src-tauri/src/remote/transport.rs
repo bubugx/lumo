@@ -175,11 +175,7 @@ pub fn restore(app: AppHandle) {
             ) else {
                 continue;
             };
-            let configured = option_env!("VITE_LUMO_API").unwrap_or(if cfg!(debug_assertions) {
-                "http://127.0.0.1:4545"
-            } else {
-                "https://lumo.org.cn"
-            });
+            let configured = configured_service();
             let testing =
                 cfg!(debug_assertions) && app.config().identifier.starts_with("studio.lumo.qa.");
             if !testing

@@ -73,7 +73,7 @@ let closeAccounts,reopenAccounts;function Root(){const[open,setOpen]=React.useSt
  let refused=false;try{await call('provider_account_login',{agent:instanceAgent(agents[0],state().providerInstances,ids[1])})}catch{refused=true}check(refused,'执行中允许更换账号凭据');await state().stop();await holding;
  await state().save();const saved=await call('load_state');check(saved.providerInstances.length===2&&saved.sessions[0].providerInstanceId===ids[1],'账号选择未持久化');
  const actual=[];
- for(const [protocol,command] of [['codex','/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'],['claude','/home/developer/.nvm/versions/node/v26.13.0/bin/claude']]){
+ for(const [protocol,command] of [['codex',process.env.LUMO_QA_CODEX_COMMAND || 'codex'],['claude',process.env.LUMO_QA_CLAUDE_COMMAND || 'claude']]){
    const [detected]=await call('detect_agents',{agents:[{...agents.find(item=>item.id===protocol),command,env:{OPENAI_API_KEY:'fixture-inherited-key',ANTHROPIC_API_KEY:'fixture-inherited-key'},instanceId:crypto.randomUUID()}]});
    check(detected.installed,'实际 CLI 未安装：'+protocol);check(detected.readiness==='login_required','空白账号继承了外部认证或无法验证：'+protocol+' '+detected.readiness);actual.push({protocol,readiness:detected.readiness});
  }

@@ -32,6 +32,7 @@ function init() {
     let persistence = Promise.resolve();
     reporter = new UsageReporter(
       async (metrics, batchId) => {
+        if (!service) return;
         const platform =
           Platform.OS === "web"
             ? /iPad|iPhone|iPod/.test(navigator.userAgent) ||

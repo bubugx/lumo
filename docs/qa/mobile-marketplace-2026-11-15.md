@@ -25,6 +25,6 @@
 
 本地客户端已更新。官网、移动 Web 与服务端代码及构建结果已就绪，本次未执行远端部署。
 
-原客户端备份：`/home/developer/.lumo/backups/mobile-market-20261115-003546/Lumo.app`。
+原客户端备份：`~/.lumo/backups/mobile-market-20261115-003546/Lumo.app`。
 
 截图和详细结果位于 `work/qa/mobile-market-20261115/`，包含 `browser-results.json`、`native-check/result.json` 和 `mobile-features.log`。

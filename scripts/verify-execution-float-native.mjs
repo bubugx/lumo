@@ -174,7 +174,7 @@ const state=()=>useHub.getState();
  state().update({tool:null});
  await post('/progress',{passed:'浮层、来源、真实 PTY、MCP、文件变更、窗口大小和跨页隐藏检查通过'});
  await call('terminal_close',{id:process.id});await until(()=>![...document.querySelectorAll('.tool-mirror-card .xterm')].some(shown),'终端结束后镜像消失');
- const switchAgents=[{"id":"qa-acp","name":"ACP 历史回放验收","command":"/home/developer/.nvm/versions/node/v26.13.0/bin/node","args":["/path/to/Lumo/apps/desktop/tests/fixtures/acp-history-peer.mjs"],"protocol":"acp","env":{},"description":"隔离测试","color":"#777"},{"id":"qa-codex","name":"Codex 切换验收","command":"/home/developer/.nvm/versions/node/v26.13.0/bin/node","args":["/path/to/Lumo/apps/desktop/tests/fixtures/connection-peer.mjs"],"protocol":"codex","env":{},"description":"隔离测试","color":"#777"}];state().update({agents:switchAgents,detections:switchAgents.map(a=>({id:a.id,installed:true}))});
+ const switchAgents=[{"id":"qa-acp","name":"ACP 历史回放验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve('apps/desktop/tests/fixtures/acp-history-peer.mjs'))}],"protocol":"acp","env":{},"description":"隔离测试","color":"#777"},{"id":"qa-codex","name":"Codex 切换验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve('apps/desktop/tests/fixtures/connection-peer.mjs'))}],"protocol":"codex","env":{},"description":"隔离测试","color":"#777"}];state().update({agents:switchAgents,detections:switchAgents.map(a=>({id:a.id,installed:true}))});
  for(const agentId of ['qa-acp','qa-codex','qa-acp','qa-codex','qa-acp']){
    const prior=state().sessions.find(s=>s.id==='qa').messages;const before=JSON.stringify(prior);
    state().update({sessions:state().sessions.map(s=>s.id==='qa'?{...s,agentId}:s)});

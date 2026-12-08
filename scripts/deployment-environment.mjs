@@ -18,6 +18,19 @@ export function deploymentHost(environment) {
   return host;
 }
 
+export function serviceOrigin(value, name, { allowLoopback = false } = {}) {
+  const url = URL.parse(value ?? "");
+  const loopback = url?.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (!url || (url.protocol !== "https:" && !(allowLoopback && loopback)) ||
+      url.username || url.password || url.pathname !== "/" || url.href !== url.origin + "/")
+    throw Error(`Set ${name} to an HTTPS origin (scheme, host and optional port)`);
+  return url.origin;
+}
+
+export function deploymentOrigin(environment) {
+  return serviceOrigin(environment.LUMO_PUBLIC_ORIGIN, "LUMO_PUBLIC_ORIGIN");
+}
+
 export function deploymentAdmin(environment) {
   const admin = environment.LUMO_ADMIN_EMAIL || environment.LUMO_DEPLOY_ADMIN;
   if (!admin) throw Error("Set LUMO_DEPLOY_ADMIN or LUMO_ADMIN_EMAIL in the deployment environment");
@@ -28,5 +41,6 @@ export function deploymentAdmin(environment) {
 export function deploymentAsset(source) {
   const name = basename(source);
   return !((/^\.env(?:\.|$)/.test(name) && !name.endsWith(".example")) ||
-    ["runtime.env", "deploy.env", ".ssh"].includes(name) || /\.(pem|key|p12|pfx)$/.test(name));
+    ["runtime.env", "deploy.env", ".npmrc.local", ".ssh", "private"].includes(name) ||
+    /\.(pem|key|p8|p12|pfx|jks|keystore|mobileprovision|provisionprofile|kdbx)$/i.test(name));
 }

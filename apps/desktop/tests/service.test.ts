@@ -29,8 +29,8 @@ test("insecure public deployment addresses are rejected", () => {
   expect(serviceAddress).toThrow("HTTPS");
 });
 
-test("packaged client defaults to the public service without local server", () => {
+test("a frontend build without injected configuration only uses loopback", () => {
   vi.stubEnv("VITE_LUMO_API", "");
   vi.stubEnv("DEV", false);
-  expect(serviceAddress()).toBe("https://lumo.org.cn");
+  expect(serviceAddress()).toBe("http://127.0.0.1:4545");
 });

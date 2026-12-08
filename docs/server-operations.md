@@ -1,6 +1,6 @@
 # 单机发布与维护
 
-实际部署目标保存在被 Git 忽略的 `deploy/.env.local`，本文使用文档保留地址 `203.0.113.10` 举例。官网、后台、移动 Web、API、客户端安装包及 SQLite 位于这台服务器。插件包统一由公开 npm 仓库托管，客户端直接从 npm 下载。
+首次私有部署见 [私有部署指南](self-hosting.md)。实际部署目标保存在被 Git 忽略的 `deploy/.env.local`，本文使用文档保留地址 `203.0.113.10` 举例。官网、后台、移动 Web、API、客户端安装包及 SQLite 位于这台服务器。插件包统一由公开 npm 仓库托管，客户端直接从 npm 下载。
 
 2026-11-01 已完成公网端口放行与 Let's Encrypt IP 证书签发，HTTP 自动跳转到 HTTPS；`lumo-certbot.timer` 每日两次检查续期。Windows x64、macOS ARM64 / x64、Android ARM64 预览安装包均已上传。iOS 按当前交付方案使用 `/mobile/` 网页版，下载页提供直接打开、扫码入口及 Safari「添加到主屏幕」说明。
 
@@ -65,7 +65,7 @@ pnpm run deploy
 
 部署入口自动加载本机配置，已导出的环境变量优先；真实主机和管理员信息不进入源码或部署压缩包。仅将必要的非凭据配置写入服务器的 `/opt/lumo/shared/deploy.env`（0600）；服务密钥继续留在 `runtime.env`。详见 [部署配置](../deploy/README.md)。
 
-`scripts/deploy.mjs` 首先确认对应版本已公开发布到 npm，随后执行检查、测试、生产构建、上传、容器构建、健康检查、官方插件登记和静态版本切换。登记会从 npm 下载实际 tgz 并核对 SHA-512、清单及发布者；npm 包缺失时部署失败。新 npm 版本登记成功后会撤下旧的服务器托管版本。官网和后台构建读取相同的 `VITE_LUMO_API`，后台基础路径为 `/admin/`。移动端从桌面二维码读取 API origin。`LUMO_SSH_CONTROL` 可指定已认证的 OpenSSH ControlMaster socket。
+`scripts/deploy.mjs` 首先确认对应版本已公开发布到 npm，随后执行检查、测试、生产构建、上传、容器构建、健康检查、官方插件登记和静态版本切换。登记会从 npm 下载实际 tgz 并核对 SHA-512、清单及发布者；npm 包缺失时部署失败。新 npm 版本登记成功后会撤下旧的服务器托管版本。官网、后台和移动 Web 生产构建使用同源 API，后台基础路径为 `/admin/`。设备中继地址由桌面二维码提供。`LUMO_SSH_CONTROL` 可指定已认证的 OpenSSH ControlMaster socket。
 
 国内服务器使用 `docker.m.daocloud.io/library/node:22-bookworm-slim` 下载官方 Node 镜像；可通过 `NODE_IMAGE` 覆盖镜像源。可重复部署复用 Docker 缓存与持久数据库。安装包由独立的发布流程上传，不随网站部署清空。部署初始版本后应记录镜像摘要和发布日志以便审计。
 

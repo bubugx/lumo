@@ -15,20 +15,6 @@
     "core:window:allow-set-focus",
     "core:webview:allow-create-webview-window",
     "dialog:allow-open",
-    "notification:allow-is-permission-granted",
-    {
-      "identifier": "opener:allow-open-url",
-      "allow": [
-        {
-          "url": "https://lumo.org.cn/connect?platform=*"
-        },
-        {
-          "url": "https://www.lumo.org.cn/connect?platform=*"
-        },
-        {
-          "url": "http://127.0.0.1:4545/connect?platform=*"
-        }
-      ]
-    }
+    "notification:allow-is-permission-granted"
   ]
 }

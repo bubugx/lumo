@@ -10,6 +10,10 @@ export function useAndroidUpdate() {
   const [message, setMessage] = useState("");
   const check = async (manual = true) => {
     if (Platform.OS !== "android") return;
+    if (!service) {
+      if (manual) setMessage("此版本未配置更新服务，请向发布者获取新版安装包");
+      return;
+    }
     setChecking(true);
     setMessage("");
     try {

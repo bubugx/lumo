@@ -1,6 +1,5 @@
-import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
-import { Parser } from "tar";
+import { entries as archiveEntries } from "tar";
 import contract from "@lumo/protocol/plugin-contract" with { type: "json" };
 
 export const pluginPermissions = contract.permissions;
@@ -23,56 +22,36 @@ export async function verifyPluginArchive(bytes, expectedManifest) {
     metadata,
     expanded = 0,
     count = 0;
-  const parser = new Parser({
-    onReadEntry(entry) {
-      const parts = entry.path.split("/");
-      const path = parts.slice(1).join("/").replace(/\/$/, "");
-      if (++count > contract.limits.entries) {
-        entry.resume();
-        parser.abort(invalid(`插件包超过 ${contract.limits.entries} 个条目`));
-        return;
+  for await (const entry of archiveEntries(bytes)) {
+    const parts = entry.path.split("/");
+    const path = parts.slice(1).join("/").replace(/\/$/, "");
+    if (++count > contract.limits.entries)
+      throw invalid(`插件包超过 ${contract.limits.entries} 个条目`);
+    if (
+      (expanded += entry.size) > contract.limits.expandedBytes ||
+      parts[0] !== "package" ||
+      (path && !safePath(path)) ||
+      !["File", "Directory"].includes(entry.type) ||
+      entries.has(path)
+    )
+      throw invalid("插件包包含无效路径、重复条目、链接或超大文件");
+
+    entries.set(path, { size: entry.size, type: entry.type });
+    if (["lumo.plugin.json", "package.json"].includes(path)) {
+      if (entry.size > contract.limits.manifestBytes)
+        throw invalid("插件清单过大");
+      const content = await entry.text();
+      try {
+        const value = JSON.parse(content);
+        if (path === "lumo.plugin.json") manifest = value;
+        else metadata = value;
+      } catch {
+        throw invalid("插件清单不是有效 JSON");
       }
-      if (
-        (expanded += entry.size) > contract.limits.expandedBytes ||
-        parts[0] !== "package" ||
-        (path && !safePath(path)) ||
-        !["File", "Directory"].includes(entry.type) ||
-        entries.has(path)
-      ) {
-        entry.resume();
-        parser.abort(invalid("插件包包含无效路径、重复条目、链接或超大文件"));
-        return;
-      }
-      entries.set(path, { size: entry.size, type: entry.type });
-      if (["lumo.plugin.json", "package.json"].includes(path)) {
-        if (entry.size > contract.limits.manifestBytes) {
-          entry.resume();
-          parser.abort(invalid("插件清单过大"));
-          return;
-        }
-        const pieces = [];
-        entry.on("data", (piece) => pieces.push(piece));
-        entry.on("end", () => {
-          try {
-            const value = JSON.parse(Buffer.concat(pieces).toString("utf8"));
-            if (path === "lumo.plugin.json") manifest = value;
-            else metadata = value;
-          } catch {
-            parser.abort(invalid("插件清单不是有效 JSON"));
-          }
-        });
-      } else if (/\.(svg|png|jpe?g|webp)$/.test(path) && entry.size <= contract.limits.iconBytes) {
-        const pieces = [];
-        entry.on("data", (piece) => pieces.push(piece));
-        entry.on("end", () => images.set(path, Buffer.concat(pieces)));
-      } else entry.resume();
-    },
-  });
-  await new Promise((resolve, reject) => {
-    parser.on("error", reject);
-    parser.on("end", resolve);
-    Readable.from(bytes).pipe(parser);
-  });
+    } else if (/\.(svg|png|jpe?g|webp)$/.test(path) && entry.size <= contract.limits.iconBytes) {
+      images.set(path, Buffer.from(await entry.bytes()));
+    }
+  }
   if (
     !manifest ||
     (expectedManifest && !isDeepStrictEqual(manifest, expectedManifest))

@@ -3,7 +3,7 @@ mod transport;
 pub use transport::restore;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Webview};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -70,6 +70,34 @@ fn base(server: &str) -> Result<reqwest::Url, String> {
     }
     Ok(url)
 }
+pub(crate) fn configured_service() -> &'static str {
+    option_env!("VITE_LUMO_API")
+        .filter(|value| !value.is_empty())
+        .unwrap_or("http://127.0.0.1:4545")
+}
+
+#[tauri::command]
+pub fn remote_open_mobile_download(
+    window: Webview,
+    app: AppHandle,
+    platform: String,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if window.label() != "main" || window.window().label() != "main" {
+        return Err("请在主窗口中打开移动端入口".into());
+    }
+    if !matches!(platform.as_str(), "android" | "ios") {
+        return Err("移动端平台无效".into());
+    }
+    let mut url = base(configured_service())?
+        .join("/connect")
+        .map_err(|e| e.to_string())?;
+    url.query_pairs_mut().append_pair("platform", &platform);
+    app.opener()
+        .open_url(url.as_str(), None::<String>)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn remote_pair(server: String) -> Result<Value, String> {
     let url = base(&server)?

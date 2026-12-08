@@ -35,9 +35,9 @@
 pnpm --filter @lumo/desktop exec tauri signer generate --write-keys /secure/lumo-updater.key
 ```
 
-妥善备份私钥及密码。将对应 `.pub` 文件内容设置为 `LUMO_UPDATER_PUBLIC_KEY`（也可在 `tauri.conf.json` 设置）。**公钥随客户端发布，必须先部署带此公钥的基础版本；密钥变更不能直接让旧客户端信任新密钥。** 仓库当前公钥用于本机开发验证，私钥不随源码或应用分发；正式发行请使用自己的密钥。
+妥善备份私钥及密码。将对应 `.pub` 文件内容设置为 `LUMO_UPDATER_PUBLIC_KEY`。公钥随客户端发布，必须先分发带此公钥的基础版本。若更换密钥，需要单独分发包含新公钥的安装包。
 
-开发预览从根目录 `.env` 读取服务地址。正式打包默认使用 `https://lumo.org.cn`，不会继承根目录 `.env` 的本机开发地址；其他部署通过构建进程环境变量传入 `VITE_LUMO_API=https://api.example.com`。`scripts/desktop.mjs` 会把同一个地址编译给 Rust updater，并读取 `LUMO_UPDATER_PUBLIC_KEY`。使用脚本构建，避免官网 API 和 Rust 更新地址不一致。
+桌面打包需要在构建进程明确设置 `VITE_LUMO_API` 或 `LUMO_PUBLIC_ORIGIN`。Rust updater 默认使用同一个地址，也可设置 `LUMO_UPDATE_SERVICE`。同时提供验证公钥和签名私钥时，打包脚本生成更新产物。未配置公钥的版本可从下载页手动获取新版。
 
 ```sh
 export TAURI_SIGNING_PRIVATE_KEY=/secure/lumo-updater.key

@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { deploymentEnvironment, deploymentAdmin } from './deployment-environment.mjs';
+import { deploymentEnvironment, deploymentOrigin, deploymentAdmin } from './deployment-environment.mjs';
 const environment = deploymentEnvironment();
 const admin = deploymentAdmin(environment);
 import { validateClientRelease } from '../apps/server/src/client-updates.mjs';
-const origin=environment.LUMO_PUBLIC_ORIGIN || 'https://lumo.org.cn';
+const origin=deploymentOrigin(environment);
 if(!environment.LUMO_ADMIN_PASSWORD)throw new Error('LUMO_ADMIN_PASSWORD is required to publish a client update');
 const staged=JSON.parse(await readFile(resolve('apps/web/public/downloads/updates.json'),'utf8'));
 const release={version:staged.version,notes:staged.notes,artifacts:staged.artifacts.map(a=>({target:a.target,url:new URL(a.url,origin).href,signature:a.signature}))};

@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {mkdir,writeFile,readFile,copyFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {homedir} from 'node:os';
 import assert from 'node:assert/strict';
 const install=process.argv.includes('--install');
 const installDirectory=resolve(process.env.LUMO_QA_INSTALL_PLUGIN||'plugins/figma');
@@ -74,6 +75,6 @@ try{
  let timer;const result=await Promise.race([done,new Promise((_,j)=>timer=setTimeout(()=>j(Error('Native delivery QA timeout')),60000))]).finally(()=>clearTimeout(timer));
  await writeFile(resolve(output,'result.json'),JSON.stringify({...result,identifier,checkedAt:new Date().toISOString()},null,2));
  assert.equal(result.passed,true,JSON.stringify(result));
- if(install){const state=JSON.parse(await readFile('/home/developer/.lumo/workspace.json'));const p=state.plugins.find(p=>p.id===installManifest.id);assert.equal(p.manifest.version,installManifest.version);for(const [key,f] of [['panel','panel.html'],['entry','index.js']])assert.equal(await readFile(resolve(p.path,p.manifest[key]),'utf8'),await readFile(resolve(installDirectory,f),'utf8'));}
+ if(install){const state=JSON.parse(await readFile(resolve(homedir(), '.lumo/workspace.json')));const p=state.plugins.find(p=>p.id===installManifest.id);assert.equal(p.manifest.version,installManifest.version);for(const [key,f] of [['panel','panel.html'],['entry','index.js']])assert.equal(await readFile(resolve(p.path,p.manifest[key]),'utf8'),await readFile(resolve(installDirectory,f),'utf8'));}
  console.log('PASS',result);
 }finally{native?.kill();server.close();}

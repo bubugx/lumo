@@ -1,8 +1,8 @@
 # 本机开发环境
 
-项目目录：`/path/to/Lumo`。
+以下命令在仓库根目录运行。
 
-依赖安装与更新统一使用 [pnpm 工作区](dependency-management.md)。本机已安装 pnpm workspace 依赖，并从 `.env.example` 创建 `.env`。通过根目录 pnpm workspace 命令启动时，服务端首次启动会自动创建 `apps/server/.data/lumo.sqlite`，无需手工执行数据库迁移（配置中的相对路径基于服务端工作目录）。
+依赖安装与更新统一使用 [pnpm 工作区](dependency-management.md)。运行 `pnpm install --frozen-lockfile` 安装 workspace 依赖，再执行 `cp .env.example .env` 创建本地配置。通过根目录 pnpm workspace 命令启动时，服务端首次启动会自动创建 `apps/server/.data/lumo.sqlite`，无需手工执行数据库迁移（配置中的相对路径基于服务端工作目录）。
 
 ## 启动
 
@@ -32,7 +32,7 @@ pnpm run desktop
 | `pnpm run dev:server` | <http://127.0.0.1:4545/health> | API 与 SQLite |
 | `pnpm run dev:web` | <http://127.0.0.1:1430/> | 官网与插件市场 |
 | `pnpm run dev:admin` | <http://127.0.0.1:1431/> | 管理后台 |
-| `pnpm run dev:mobile` | <http://localhost:8081/> | 移动端 Web 预览 |
+| `EXPO_PUBLIC_LUMO_API=http://127.0.0.1:4545 pnpm run dev:mobile` | <http://localhost:8081/> | 移动端 Web 预览 |
 
 `pnpm run dev:all` 同时启动服务端、官网、后台与移动端，桌面应用另行启动。停止服务时，在对应终端按 Ctrl+C。
 

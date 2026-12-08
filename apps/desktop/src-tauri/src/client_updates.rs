@@ -79,8 +79,18 @@ fn allowed_url(url: &reqwest::Url) -> bool {
                 && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
 }
 fn updater(app: &AppHandle) -> Result<Updater, String> {
+    let key = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(Value::as_str);
+    if key.is_none_or(|key| key.trim().is_empty()) {
+        return Err("此版本未配置签名更新，请向发布者获取新版安装包".into());
+    }
     let endpoint = option_env!("LUMO_UPDATE_SERVICE")
-        .unwrap_or("https://lumo.org.cn")
+        .unwrap_or_else(crate::remote::configured_service)
         .trim_end_matches('/');
     let url: reqwest::Url =
         format!("{endpoint}/v1/client-updates/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}")

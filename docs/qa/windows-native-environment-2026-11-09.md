@@ -25,8 +25,8 @@ Windows 安装、网络驱动、OpenSSH 和官方 Git 已完成，独立后端�
 已获许可，本次使用以下运行方式：
 
 ```sh
-LIMA_HOME=/path/to/Lumo/work/qa-vms/lima \
-PATH=/path/to/Lumo/.tools/qa-windows/bin:$PATH \
+LIMA_HOME="$PWD/work/qa-vms/lima" \
+PATH="$PWD/.tools/qa-windows/bin:$PATH" \
 .tools/qa-lima/v2.3.0/bin/limactl start --tty=false lumo-windows-arm64
 ```
 

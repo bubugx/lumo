@@ -60,7 +60,7 @@ Rust preparation 证明定时形态 Session 的 ask/auto/full/null/缺失进入�
 
 使用 Lumo terminal_start 启动开发服务。第一次 1420 端口已占用，服务启动失败；改用独立 1431 端口，未停止原有进程。当前服务 terminalId：`d18f56b0-79a2-40eb-be68-59803d6d60bd`，命令 `pnpm --filter @lumo/desktop exec vite --host 127.0.0.1 --port 1431`。用户可从后台终端列表接管。
 
-隔离地址：`http://127.0.0.1:1431/@fs/path/to/Lumo/work/schedule-contract-2026-11-11/browser-fixture.html?v=2`。页面渲染生产 SchedulesPage 与实际 store，种子是工作目录中的虚构计划/会话，不使用用户配置。夹具不启动 App 的全局调度。
+隔离地址：`work/schedule-contract-2026-11-11/browser-fixture.html`。页面渲染生产 SchedulesPage 与实际 store，种子是工作目录中的虚构计划/会话，不使用用户配置。夹具不启动 App 的全局调度。
 
 最初夹具缺少 React preamble，加载失败；补入 Vite preamble 后恢复。随后发现工具浏览器暴露了 Tauri 桥，直接 save_state 被 ACL 拒绝；页面正确保留输入并显示“保存未确认”。此拒绝是**浏览器原生桥 ACL**，不是自动审批拒绝，也不是原生验收成功。
 

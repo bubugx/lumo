@@ -35,7 +35,7 @@
 
 真实数据验收在独立应用标识下进行，只复制会话与轨迹用于读取，不执行任务，不改写原用户数据。调试构建耗时用于真实规模回归，不作为正式版的精确帧绘制时延。
 
-报告位于 `work/plugin-performance-20261115/`：`native/result.json`、`native/frame-analysis.json`、`catalog-benchmark.log`、`desktop-tests.log`、`agentplay-tests.log` 与 `agentplay-ui.log`。复测入口为 `scripts/verify-plugin-performance-native.mjs`，原生验收需要本机屏幕录制权限。
+报告位于 `work/plugin-performance-20261115/`：`native/result.json`、`native/frame-analysis.json`、`catalog-benchmark.log`、`desktop-tests.log`、`agentplay-tests.log` 与 `agentplay-ui.log`。原生验收需要本机屏幕录制权限。
 
 ## 本地构建及安装
 

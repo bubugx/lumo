@@ -19,7 +19,7 @@ import {
 
 // Real mobile production export + desktop dispatch/store + public encrypted relay.
 // Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
-let origin = process.env.LUMO_PUBLIC_ORIGIN || "https://lumo.org.cn";
+let origin = process.env.LUMO_PUBLIC_ORIGIN || "http://127.0.0.1:4545";
 const temp = await mkdtemp(join(tmpdir(), "lumo-mobile-features-"));
 let relay;
 if (process.env.LUMO_LOCAL_RELAY === "1") {
