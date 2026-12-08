@@ -60,6 +60,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        if: matrix.platform == 'android'
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
