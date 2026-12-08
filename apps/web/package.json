@@ -9,6 +9,7 @@
     "check": "tsc --noEmit --allowJs --checkJs false --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src/main.jsx"
   },
   "dependencies": {
+    "@lumo/protocol": "workspace:*",
     "@lumo/web-shared": "workspace:*",
     "gsap": "^3.15.1",
     "lucide-react": "^0.468.0",

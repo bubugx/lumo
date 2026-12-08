@@ -86,7 +86,7 @@ Android 安装包需要 JDK 17、Android SDK 和 Gradle。可用下方命令构�
 EXPO_PUBLIC_LUMO_API=https://lumo.example.com pnpm run mobile:android
 ```
 
-将自己构建的安装包登记到私有站点的下载清单。例如已有 Android 安装包时：
+可以用自己的 GitHub Release 分发安装包，部署方只同步下载清单和签名更新信息。没有公开 Release 地址的团队可将自己构建的安装包放到私有站点。例如已有 Android 安装包时：
 
 ```sh
 pnpm run web:release --file /absolute/path/Lumo.apk --platform android --version 0.1.19 --preview

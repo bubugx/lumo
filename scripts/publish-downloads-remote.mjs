@@ -9,8 +9,20 @@ const digest=async file=>{const hash=createHash('sha256');for await(const chunk 
 const incoming=(await read('latest.json')).artifacts;
 let updates;try{updates=await read('updates.json');}catch(error){if(error.code!=='ENOENT')throw error;}
 if(!Array.isArray(incoming)||!incoming.length)throw Error('Empty download manifest');
+const external = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+let redirects={};
+try{redirects=JSON.parse(await readFile(join(target,'github-redirects.json'),'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
 for(const item of [...incoming,...(updates?.artifacts||[])]){
- if(!/^\/downloads\/[A-Za-z0-9.-]+$/.test(item.url))throw Error('Invalid artifact URL');
+ const url=item.downloadUrl ?? item.url;
+ if (external.test(url)) {
+  if (item.downloadUrl) {
+   if(!/^\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item.url) || !url.endsWith('/'+item.url.split('/').pop()))throw Error('Invalid GitHub download alias');
+   if(redirects[item.url] && redirects[item.url]!==url)throw Error('Immutable download conflict');
+   redirects[item.url]=url;
+  }
+  continue;
+ }
+ if(item.downloadUrl || !/^\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item.url))throw Error('Invalid artifact URL');
  const file=join(source,item.url.slice('/downloads/'.length)),stat=await lstat(file);
  if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==item.bytes||await digest(file)!==item.sha256)throw Error('Artifact size/checksum mismatch');
 }
@@ -22,6 +34,7 @@ for(const filename of await readdir(source)){
  catch(error){if(error.code!=='ENOENT')throw error;const pending=destination+'.part';await copyFile(file,pending);await chmod(pending,0o644);await rename(pending,destination);}
 }
 const atomic=async(name,value)=>{const path=join(target,name+'.part');const {writeFile}=await import('node:fs/promises');await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o644});await chmod(path,0o644);await rename(path,join(target,name));};
+if (Object.keys(redirects).length) await atomic('github-redirects.json',redirects);
 if(updates)await atomic('updates.json',updates);
 let old=[];try{old=JSON.parse(await readFile(join(target,'latest.json'),'utf8')).artifacts;}catch(error){if(error.code!=='ENOENT')throw error;}
 const platforms=new Set(incoming.map(item=>item.platform)),merged=[...old.filter(item=>!platforms.has(item.platform)),...incoming];

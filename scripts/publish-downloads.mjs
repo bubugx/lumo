@@ -6,16 +6,18 @@ import { deploymentEnvironment, deploymentHost } from './deployment-environment.
 const environment = deploymentEnvironment();
 const host = deploymentHost(environment);
 const root = resolve(import.meta.dirname, '..');
-const directory = resolve(root, 'apps/web/public/downloads');
+const directory = resolve(root, environment.LUMO_CLIENT_OUTPUT || 'apps/web/public/downloads');
 const manifest = JSON.parse(await readFile(resolve(directory, 'latest.json'), 'utf8'));
 if (!manifest.artifacts?.length) throw new Error('没有已构建的安装包，不能发布下载清单');
 let updates;
 try { updates = JSON.parse(await readFile(resolve(directory, 'updates.json'), 'utf8')); } catch(error) { if(error.code !== 'ENOENT') throw error; }
 const uploads = [...manifest.artifacts, ...(updates?.artifacts || [])];
-const artifactFiles = uploads.map(item => {
+const artifactFiles = uploads.filter(item => !item.downloadUrl && !item.url.startsWith('https://github.com/')).map(item => {
   if (!/^\/downloads\/[A-Za-z0-9.-]+$/.test(item.url)) throw new Error('安装包路径无效');
   return item.url.slice('/downloads/'.length);
 });
+if (environment.LUMO_DOWNLOAD_METADATA_ONLY === '1' && artifactFiles.length)
+  throw new Error('GitHub registration accepts metadata only');
 const sshArgs = environment.LUMO_SSH_CONTROL ? ['-S', environment.LUMO_SSH_CONTROL] : [];
 const incoming = `/opt/lumo/shared/incoming/${randomUUID()}`;
 async function ssh(command, input) {

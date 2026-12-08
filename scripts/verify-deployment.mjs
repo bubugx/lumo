@@ -1,3 +1,4 @@
+import { clientDownloadURL } from '@lumo/protocol/client-download';
 import { chromium } from 'playwright';
 import WebSocket from 'ws';
 import { randomBytes, createHash } from 'node:crypto';
@@ -53,7 +54,9 @@ try {
   const manifest = await manifestResponse.json();
   report.downloadChecksSkipped = environment.LUMO_VERIFY_SKIP_DOWNLOADS === '1';
   for (const artifact of report.downloadChecksSkipped ? [] : manifest.artifacts) {
-    const response = await request(artifact.url);
+    const download = clientDownloadURL(artifact);
+    check(Boolean(download), `${artifact.platform} valid download URL`);
+    const response = download.startsWith('/') ? await request(download) : await fetch(download, { signal: AbortSignal.timeout(120000) });
     check(response.ok, `${artifact.platform} download available`);
     const bytes = Buffer.from(await response.arrayBuffer());
     check(bytes.length === artifact.bytes && createHash('sha256').update(bytes).digest('hex') === artifact.sha256, `${artifact.platform} download size and SHA-256`);
@@ -126,7 +129,7 @@ try {
   for (const artifact of manifest.artifacts) {
     await page.goto(origin + '/download?platform=' + encodeURIComponent(artifact.platform), { waitUntil: 'networkidle' });
     await page.locator('a.download-action').waitFor();
-    check(await page.locator('a.download-action').getAttribute('href') === artifact.url, `${artifact.platform} browser download entry`);
+    check(await page.locator('a.download-action').getAttribute('href') === clientDownloadURL(artifact), `${artifact.platform} browser download entry`);
     if (['android', 'ios'].includes(artifact.platform)) {
       await page.locator('.download-mobile-entry img[alt^="扫码下载"]').waitFor();
       check(true, `${artifact.platform} package QR code`);

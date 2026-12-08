@@ -50,7 +50,7 @@ if (!bytes) throw new Error("安装包为空");
 const hash = createHash("sha256");
 for await (const chunk of createReadStream(source)) hash.update(chunk);
 const sha256 = hash.digest("hex");
-const dir = fileURLToPath(
+const dir = process.env.LUMO_CLIENT_OUTPUT ? resolve(process.env.LUMO_CLIENT_OUTPUT) : fileURLToPath(
   new URL("../apps/web/public/downloads/", import.meta.url),
 );
 await mkdir(dir, { recursive: true });

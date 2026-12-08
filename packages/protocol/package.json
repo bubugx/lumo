@@ -23,6 +23,10 @@
     "./coordination": "./coordination.ts",
     "./device-registry": "./device-registry.ts",
     "./project-groups": "./project-groups.ts",
-    "./plugin-contract": "./plugin-contract.json"
+    "./plugin-contract": "./plugin-contract.json",
+    "./client-download": {
+      "types": "./client-download.d.ts",
+      "default": "./client-download.js"
+    }
   }
 }

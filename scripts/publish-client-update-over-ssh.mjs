@@ -8,9 +8,9 @@ import { deploymentEnvironment, deploymentOrigin, deploymentHost, deploymentAdmi
 import { validateClientRelease } from '../apps/server/src/client-updates.mjs';
 const environment = deploymentEnvironment();
 const origin = deploymentOrigin(environment);
-const metadata = JSON.parse(await readFile(resolve('apps/web/public/downloads/updates.json'), 'utf8'));
+const metadata = JSON.parse(await readFile(resolve(environment.LUMO_CLIENT_OUTPUT || 'apps/web/public/downloads', 'updates.json'), 'utf8'));
 const release = validateClientRelease({version:metadata.version,notes:metadata.notes,artifacts:metadata.artifacts.map(a=>({target:a.target,url:new URL(a.url,origin).href,signature:a.signature}))},true);
-const input = {release,checks:metadata.artifacts.map(a=>({target:a.target,bytes:a.bytes,sha256:a.sha256})),admin:deploymentAdmin(environment)};
+const input = {release,verifyFiles: environment.LUMO_DOWNLOAD_METADATA_ONLY !== '1',checks:metadata.artifacts.map(a=>({target:a.target,bytes:a.bytes,sha256:a.sha256})),admin:deploymentAdmin(environment)};
 const worker = `
 import {randomUUID,createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -18,7 +18,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {validateClientRelease} from './apps/server/src/client-updates.mjs';
 const input=${JSON.stringify(input)};
 const release=validateClientRelease(input.release,true);
-for(const artifact of release.artifacts){
+for(const artifact of input.verifyFiles ? release.artifacts : []){
  const response=await fetch(artifact.url,{redirect:'error',signal:AbortSignal.timeout(120000)});
  if(!response.ok)throw Error('Update artifact unavailable: '+artifact.target);
  const bytes=Buffer.from(await response.arrayBuffer()),expected=input.checks.find(a=>a.target===artifact.target);

@@ -52,6 +52,8 @@ pnpm run mobile:android
 
 ### 官网客户端下载
 
+官方安装包由 GitHub Releases 提供。官网保留下载和更新清单，具体构建及登记步骤见 [客户端发布](server-operations.md#客户端发布)。以下本地暂存方式用于本机开发或自行托管安装包。
+
 桌面自动检查、签名更新与后台发布流程见[客户端应用更新](client-updates.md)。它使用更新专用签名包，与官网首次安装的 ZIP 下载分开管理。
 
 官网 `/download` 是独立下载页，首页「开始使用 Lumo」、顶部「下载 Lumo」均指向这里；旧 `/#download` 自动替换为新路由。浏览器只识别平台，不保证可以取得真实 CPU 和操作系统版本。页面提供手动平台 / 架构选择；无法确认处理器时会提示用户核对，不会把 Apple Silicon 浏览器中的 `Intel Mac` 字样当成 Intel 机器。
@@ -63,7 +65,7 @@ pnpm run web:release --file /absolute/path/Lumo-macOS.zip --platform mac-arm64 -
 pnpm --filter @lumo/web run build
 ```
 
-脚本计算 SHA-256 / 大小，将文件复制到被 Git 忽略的 `apps/web/public/downloads/`，原子更新 `latest.json`。Vite 开发服务直接提供下载，生产构建复制到 `apps/web/dist/downloads/`。部署时必须一并上传这些文件；建议安装包长缓存、`latest.json` 使用 `Cache-Control: no-cache`。下载不要求登录，不依赖插件服务。不要把 SPA 回退页面返回给不存在的 `/downloads/*` 文件，缺失文件应返回 404。
+脚本计算 SHA-256 / 大小，将文件复制到被 Git 忽略的 `apps/web/public/downloads/`，原子更新 `latest.json`。Vite 开发服务直接提供下载，生产构建复制到 `apps/web/dist/downloads/`。自行托管安装包时可运行 `pnpm run client:publish` 一并发布这些文件，`latest.json` 使用 `Cache-Control: no-cache`。下载不要求登录，不依赖插件服务。不要把 SPA 回退页面返回给不存在的 `/downloads/*` 文件，缺失文件应返回 404。
 
 同平台的新版本替换清单条目，其他平台条目保留；带内容摘要的安装包 URL 避免旧缓存覆盖。只登记实际构建并验证的产物，未登记的平台显示「正在准备中」。清单不存在或请求失败时显示错误，不提供虚假的下载按钮。当前提供 macOS ARM64 / x64、Windows x64、Android 开发预览安装包；macOS 尚未完成 Apple 公证。iOS 提供可直接打开及扫码访问的移动 Web，不依赖安装包清单。Linux 和 Windows ARM64 不显示下载选项。正式公证签名并验证后，发布时去掉 `--preview`。
 

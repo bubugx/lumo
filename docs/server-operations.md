@@ -76,36 +76,41 @@ pnpm run deploy
 systemctl list-timers 'lumo-*'
 ```
 
-## 构建和上传客户端
+## 客户端发布
 
-完整流水线入口为 `pnpm run release`：依次构建四个原生平台、部署服务、上传下载清单，再执行访问、登录、插件、中继、安装包摘要和浏览器验收。它要求提供验证用的 `LUMO_ADMIN_PASSWORD`，默认构建 Windows x64、macOS ARM64 / x64、Android，部署时同步发布 iOS 使用的移动 Web。只发布明确选择的平台时，可以执行 `pnpm run release --platforms mac-arm64,mac-x64,windows-x64,android`。公网尚未就绪时，最后的验收会失败，不能将此状态当作发布完成。
+GitHub Actions 的 **Client release** 会构建 macOS Apple Silicon、macOS Intel、Windows x64 和 Android ARM64。iOS 通过官网的移动网页版交付。GitHub Release 附件包括安装包、桌面签名更新包、签名文件、下载清单和版本信息。官网按平台展示下载入口，并跳转到对应的 GitHub 附件。[GitHub Releases](https://github.com/bubugx/lumo/releases)
 
-桌面更新签名私钥必须在源码目录之外，或者放在被忽略的 `work/keys`。本机已生成一组专用于这个部署的更新密钥；它是 Tauri 更新签名，不等同于 Apple 开发者签名或 Windows Authenticode。
+### 配置 Actions
+
+在仓库 **Settings → Secrets and variables → Actions** 配置以下值。私有部署可以在自己的 GitHub 仓库配置同名变量。
+
+| 类型 | 名称 | 内容 |
+| --- | --- | --- |
+| Variable | `LUMO_PUBLIC_ORIGIN` | 客户端应连接的 HTTPS origin。官方构建使用 `https://lumo.org.cn` |
+| Variable | `LUMO_UPDATER_PUBLIC_KEY` | 现有桌面更新验证公钥的完整内容 |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | 对应签名私钥文件的完整内容 |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 启用密码保护时填写对应密码 |
+
+已有客户端用内置公钥验证更新，官方流水线应沿用同一对更新密钥。macOS 和 Android 沿用项目的预览分发配置，Tauri 更新签名与操作系统的开发者签名和公证是独立流程。[桌面签名更新](client-updates.md)
+
+### 打包并发布
+
+1. 更新桌面版本号，保持 `apps/desktop/package.json`、Tauri 配置和 Cargo 版本一致，提交 `docs/releases/<版本>.json`。Android 版本和 `versionCode` 独立维护。
+2. 在 GitHub Actions 的 **Client release** 从 `main` 运行。选择 `check` 验证打包，或选择 `draft` 生成可审阅的 Release 草稿。草稿附带的 `latest.json` 和 `updates.json` 保存附件 URL、字节数、SHA-256 和签名信息。
+3. 检查附件并发布草稿，也可以用 `publish` 模式在校验结束后直接发布。面向用户的下载要求仓库为 Public 且 Release 已公开发布。每个版本使用固定标签，例如 `v0.1.60`。已登记的版本应使用新版本号发布后续构建。
+
+### 登记到官网
+
+首次迁移时先部署本仓库的新版服务、官网和 Nginx 配置。现有官网下载清单和旧安装包可继续用于过渡。
 
 ```sh
-export LUMO_PUBLIC_ORIGIN=https://203.0.113.10
-export TAURI_SIGNING_PRIVATE_KEY=/secure/lumo-updater.key
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
-export LUMO_UPDATER_PUBLIC_KEY_FILE=/secure/lumo-updater.key.pub
-# 在 macOS 构建机分别执行：
-pnpm run client:build mac-arm64
-pnpm run client:build mac-x64
-# 在 Windows 构建机，或已准备 cargo-xwin / clang-cl 的跨平台构建机：
-pnpm run client:build windows-x64
-# 在准备 JDK 17 / Android SDK 的构建机：
-pnpm run client:build android
-pnpm run client:publish
+pnpm run deploy --defer-plugin-registration
+LUMO_GITHUB_REPOSITORY=bubugx/lumo pnpm run release --tag v0.1.60
 ```
 
-每个已生成安装包进入官网发布目录，计算 SHA-256 和大小；`client:publish` 上传后在服务器再次校验完整性，并以锁和原子替换合并不同平台条目。未生成的平台不会出现下载按钮。macOS ZIP 包通过 codesign 校验，当前是未公证的预览包；Android 脚本当前使用开发预览签名。Windows 预览安装包未做 Authenticode 签名。
+`release` 在操作机验证 GitHub 附件和元数据后，通过已有部署 SSH 连接登记签名更新记录和下载清单。服务端只接收 JSON 元数据。新版网页和 Android 直接访问 GitHub，旧版 Android 使用官网的同源路径并跟随重定向。官网仍从 `/downloads/latest.json` 获取清单，桌面自动更新仍查询 `/v1/client-updates/…`，实际附件由 GitHub 下载。
 
-本机的 macOS → Windows 交叉构建使用 `cargo-xwin 0.23.1`、Rust 的 `x86_64-pc-windows-msvc` target、Xcode Command Line Tools 的 clang，以及 cargo-xwin 自动缓存的 Microsoft CRT/Windows SDK。资源编译器是 `.tools/bin/llvm-rc`，通过 `scripts/zig-resource-compiler.py` 调用本地 Zig；需要将 `ziglang` 安装在 `.tools/python` venv。NSIS 3.13 位于 `.tools/makensis/makensis/3.13`，构建入口会自动启用本地包装器并设置 UTF-8 locale，修复 macOS `C` locale 下 NSIS 的 `std::bad_alloc`。NSIS ARM64 bottle 的 SHA-256 为 `02605964f5fb05003331867c10cf89dbfa0bf4eeeca7ee397787a4d8084837ac`，来自 Homebrew 官方 GHCR。上述工具都在忽略目录，不应随应用或服务器发布。Windows 本机使用原生构建工具时不需要这些交叉构建适配。
-
-Android 本机工具目录为 `.tools/jdk17/Contents/Home`、`.tools/android-sdk`、`.tools/gradle-dist/gradle-8.14.3`。构建脚本也支持外部 `JAVA_HOME`、`ANDROID_HOME`。SDK 需要 platform 36、build-tools 35.0.0 / 36.0.0、NDK 27.1.12297006、CMake 3.22.1 和 platform-tools。Gradle 8.14.3 的官方 SHA-256 为 `bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531`，镜像下载后必须与官方摘要比对。
-
-国内网络下载 Google Maven / Maven Central 较慢时，设置 `LUMO_GRADLE_MIRRORS=1`，构建会加载项目提供的 Gradle init script，优先使用阿里云镜像并保留上游仓库作为回退。Android SDK 压缩包也可以从腾讯镜像获取，但必须与 Google 官方 repository XML 的大小和摘要比对后再安装。
-
-当前 iOS 通过网页使用，无需原生签名。如未来需要原生 IPA，iOS 需要完整 Xcode、CocoaPods、Apple 开发者团队及与分发方式匹配的证书/Provisioning Profile。设置 `LUMO_IOS_EXPORT_OPTIONS` 指向已准备好的 ExportOptions.plist 后可执行 `pnpm run client:build ios`。IPA 必须按实际签名范围通过 TestFlight、App Store 或有资格的 Ad Hoc/企业分发安装；不能将 JS 导出包或未签名 IPA 当成可安装成品。手机二维码在 Android 包就绪时直接指向 APK，其余场景提供移动 Web 入口。
+若要撤下内容，先通过管理台撤下相应签名更新，并登记一个可用版本的下载清单，再撤下 GitHub Release。官网和客户端的下载入口依赖这些固定地址。
 
 ## 验证、备份和回滚
 

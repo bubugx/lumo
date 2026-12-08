@@ -384,6 +384,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@lumo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@lumo/ui':
         specifier: workspace:*
         version: link:../../packages/ui

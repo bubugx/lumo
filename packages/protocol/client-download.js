@@ -1,0 +1,19 @@
+const legacyPath = /^\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const releasePath = /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\/[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function githubDownloadURL(value) {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://github.com" && !url.username && !url.password &&
+        url.href === url.origin + url.pathname && releasePath.test(url.pathname))
+      return url.href;
+  } catch {}
+}
+
+export function clientDownloadURL(artifact) {
+  if (!artifact || typeof artifact.url !== "string" || !legacyPath.test(artifact.url)) return undefined;
+  if (artifact.downloadUrl === undefined) return artifact.url;
+  const url = githubDownloadURL(artifact.downloadUrl);
+  if (url?.endsWith("/" + artifact.url.split("/").pop())) return url;
+}

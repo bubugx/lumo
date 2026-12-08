@@ -4,7 +4,9 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import {deploymentEnvironment, deploymentOrigin} from './deployment-environment.mjs';
 const env=deploymentEnvironment(),origin=deploymentOrigin(env);
-const staged=JSON.parse(await readFile('apps/web/public/downloads/updates.json','utf8'));
+import { clientDownloadURL } from '@lumo/protocol/client-download';
+import { resolve } from 'node:path';
+const staged=JSON.parse(await readFile(resolve(env.LUMO_CLIENT_OUTPUT || 'apps/web/public/downloads','updates.json'),'utf8'));
 const resume=process.argv.includes('--resume');
 const report=resume?JSON.parse(await readFile('work/deploy/public-client-release-result.json','utf8')):{origin,version:staged.version,checkedAt:new Date().toISOString(),checks:[]};
 assert.equal(report.origin,origin);assert.equal(report.version,staged.version);
@@ -17,7 +19,8 @@ check((await request('/v1/admin/analytics')).status===401,'Administrator API rej
 check((await request('/downloads/missing-package.zip')).status===404,'Missing download returns 404');
 const manifest=await (await request('/downloads/latest.json')).json();
 for(const a of manifest.artifacts){
- const response=await request(a.url);check(response.ok,`Download available: ${a.platform} ${a.version}`);
+ const download=clientDownloadURL(a);check(Boolean(download),`Valid link: ${a.platform}`);
+ const response=await request(download);check(response.ok,`Download available: ${a.platform} ${a.version}`);
  const data=Buffer.from(await response.arrayBuffer());
  check(data.length===a.bytes&&createHash('sha256').update(data).digest('hex')===a.sha256,`Download bytes and SHA-256: ${a.platform}`);
 }

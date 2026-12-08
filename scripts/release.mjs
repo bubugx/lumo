@@ -1,46 +1,51 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { resolve } from 'node:path';
-import { deploymentEnvironment, deploymentOrigin, deploymentHost } from './deployment-environment.mjs';
-const environment = deploymentEnvironment();
+import { deploymentEnvironment, deploymentHost } from './deployment-environment.mjs';
+import { releaseBase, validateManifests, verifyBytes } from './github-release.mjs';
 
 const { values } = parseArgs({ options: {
-  platforms: { type: 'string', default: 'mac-arm64,mac-x64,windows-x64,android' },
-  help: { type: 'boolean', default: false },
+  tag: { type: 'string' },
+  help: { type: 'boolean' },
 } });
-if (values.help) {
-  console.log('pnpm run release --platforms mac-arm64,mac-x64,windows-x64,android');
-  console.log('Default: mac-arm64,mac-x64,windows-x64,android plus iOS Web. Explicit ios requires Xcode and distribution signing.');
-  console.log('Build and stage clients, deploy services, publish downloads, then verify the public site.');
-  process.exit(0);
+if (values.help || !values.tag) {
+  console.log('pnpm run release --tag v0.1.60');
+  console.log('Verify a published GitHub Release and register its download links and signed update metadata on your Lumo server.');
+  if (!values.help) process.exitCode = 1;
+} else {
+  const environment = deploymentEnvironment();
+  deploymentHost(environment);
+  const base = releaseBase(environment.LUMO_GITHUB_REPOSITORY, values.tag);
+  const get = async (url) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+    if (!response.ok) throw Error(`GitHub asset unavailable (HTTP ${response.status}): ${url}`);
+    return response;
+  };
+  const [latest, updates] = await Promise.all(['latest.json', 'updates.json']
+    .map(async file => (await get(base + file)).json()));
+  validateManifests(latest, updates, base, values.tag);
+  const unique = new Map([
+    ...latest.artifacts.map(item => [item.downloadUrl, item]),
+    ...updates.artifacts.map(item => [item.url, item]),
+  ]);
+  for (const [url, item] of unique) await verifyBytes(item, (await get(url)).body);
+  const directory = await mkdtemp(join(tmpdir(), 'lumo-release-'));
+  const run = (script) => new Promise((done, reject) => {
+    const child = spawn(process.execPath, [script], {
+      env: { ...environment, LUMO_CLIENT_OUTPUT: directory, LUMO_DOWNLOAD_METADATA_ONLY: '1' },
+      stdio: 'inherit',
+    });
+    child.once('error', reject);
+    child.once('exit', code => code === 0 ? done() : reject(Error(`${script} exited ${code}`)));
+  });
+  try {
+    await writeFile(join(directory, 'latest.json'), JSON.stringify(latest));
+    await writeFile(join(directory, 'updates.json'), JSON.stringify(updates));
+    await run('scripts/publish-client-update-over-ssh.mjs');
+    await run('scripts/publish-downloads.mjs');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
-deploymentHost(environment);
-const origin = deploymentOrigin(environment);
-const supported = new Set(['mac-arm64', 'mac-x64', 'windows-x64', 'android', 'ios']);
-const platforms = [...new Set(values.platforms.split(','))];
-if (platforms.some(platform => !supported.has(platform))) throw new Error('Unsupported release platform');
-if (!environment.LUMO_ADMIN_PASSWORD) throw new Error('LUMO_ADMIN_PASSWORD is required for final deployment verification');
-if (platforms.includes('ios') && (process.platform !== 'darwin' || !environment.LUMO_IOS_EXPORT_OPTIONS)) {
-  throw new Error('Explicit native iOS release requires Xcode/signing and LUMO_IOS_EXPORT_OPTIONS; the default release provides iOS Web');
-}
-if (platforms.some(platform => platform.startsWith('mac-')) && process.platform !== 'darwin') {
-  throw new Error('macOS releases require a macOS builder');
-}
-const root = resolve(import.meta.dirname, '..');
-const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-const run = (args, env = environment) => new Promise((done, reject) => {
-  const child = spawn(pnpm, args, { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' });
-  child.once('error', reject);
-  child.once('exit', code => code === 0 ? done() : reject(new Error(`pnpm ${args.join(' ')} exited ${code}`)));
-});
-for (const platform of platforms) await run(['run', 'client:build', platform]);
-if (['mac-arm64','mac-x64','windows-x64'].every(platform => platforms.includes(platform))) await run(['run','client:update:verify']);
-await run(['run', 'plugin:publish']);
-await run(['run', 'deploy']);
-await run(['run', 'client:publish']);
-const verificationEnv = { ...environment };
-delete verificationEnv.LUMO_VERIFY_TRANSPORT;
-delete verificationEnv.LUMO_VERIFY_SKIP_DOWNLOADS;
-await run(['run', 'deploy:verify'], verificationEnv);
-await run(['run', 'client:update:publish']);
-console.log(`Release verified: ${platforms.join(', ')} at ${origin}`);

@@ -12,6 +12,7 @@ import { database } from './database.mjs';
 import { addRegister, estimate, mergeRegisters } from './analytics.mjs';
 import { registerFeedback } from './feedback.mjs';
 import { registerClientUpdates } from './client-updates.mjs';
+import { registerDownloadRedirects } from './downloads.mjs';
 import { proxyTrust } from './proxy-trust.mjs';
 const hash = text => createHash('sha256').update(text).digest('hex');
 const token = (bytes = 32) => randomBytes(bytes).toString('base64url');
@@ -66,6 +67,7 @@ export async function createApp(options = {}) {
   }
   registerFeedback(app, { db, user, mutation, audit });
   registerClientUpdates(app, { db, user, mutation, audit, production });
+  registerDownloadRedirects(app, options.downloadDirectory ?? process.env.LUMO_DOWNLOAD_DIR ?? '/downloads');
   function login(request, reply, u) {
     if (request.cookies.lumo_session) db.prepare('DELETE FROM sessions WHERE hash=?').run(hash(request.cookies.lumo_session));
     const value = token(); db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash(value), u.id, now()+7*86400000);

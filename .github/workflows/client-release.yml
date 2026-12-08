@@ -1,0 +1,135 @@
+name: Client release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build only, prepare a draft release, or publish
+        type: choice
+        options: [check, draft, publish]
+        default: draft
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: mac-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - platform: mac-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: windows-x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - platform: android
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare Rust
+        if: matrix.target != ''
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mv .cargo/config.toml .cargo/config.local-toml
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android build tools
+        if: matrix.platform == 'android'
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+      - name: Build client and stage verified metadata
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          MODE: ${{ inputs.mode }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          if [[ "$MODE" == check ]]; then
+            export LUMO_PUBLIC_ORIGIN="${LUMO_PUBLIC_ORIGIN:-https://lumo.example.com}"
+            if [[ "$PLATFORM" != android ]]; then
+              pnpm --dir apps/desktop exec tauri signer generate --ci --write-keys "$RUNNER_TEMP/check.key" > /dev/null
+              export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/check.key")"
+              export LUMO_UPDATER_PUBLIC_KEY="$(cat "$RUNNER_TEMP/check.key.pub")"
+            fi
+          fi
+          pnpm run client:build "$PLATFORM"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.platform }}
+          path: work/client-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: inputs.mode != 'check'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: work/downloaded
+      - name: Assemble release assets
+        env:
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          mkdir -p work/release-builds
+          for platform in mac-arm64 mac-x64 windows-x64 android; do
+            mv "work/downloaded/client-$platform" "work/release-builds/$platform"
+          done
+          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
+          node scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
+          if [[ "$MODE" == publish && "$(gh repo view "$GITHUB_REPOSITORY" --json visibility -q .visibility)" != PUBLIC ]]; then
+            echo "::error::Public downloads require a public repository. Use draft to keep the artifacts private."
+            exit 1
+          fi
+          gh release create "$tag" work/release-assets/* --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
+      - name: Publish the verified release
+        if: inputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
+          gh release edit "$tag" --draft=false --latest

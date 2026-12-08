@@ -4,6 +4,7 @@ import { Download, Monitor, Smartphone, Check, ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { detectPlatform, platforms, suggestedVariant } from "./platform.mjs";
 import QRCode from "qrcode";
+import { clientDownloadURL } from "@lumo/protocol/client-download";
 const mascot = "/mascot/lumo.png";
 import "./download.css";
 
@@ -38,7 +39,10 @@ export default function DownloadPage({ mobileOnly = false }) {
         if (!response.ok) throw new Error("发布清单暂不可用");
         const data = await response.json();
         if (!Array.isArray(data.artifacts)) throw new Error("发布清单格式错误");
-        setRelease(data);
+        setRelease(data.artifacts.flatMap((item) => {
+          const url = clientDownloadURL(item);
+          return url ? [{ ...item, url }] : [];
+        }));
       })
       .catch((error) => {
         if (error.name !== "AbortError") setLoadError(true);
@@ -52,13 +56,10 @@ export default function DownloadPage({ mobileOnly = false }) {
     item.variants.some((v) => v.id === selected),
   );
   const variant = platform.variants.find((item) => item.id === selected);
-  const artifact = release?.artifacts.find(
-    (item) =>
-      item.platform === selected && /^\/downloads\/[\w.-]+$/.test(item.url),
-  );
+  const artifact = release?.find((item) => item.platform === selected);
   const mobile = ["ios", "android"].includes(platform.id);
   const iosWeb = platform.id === "ios";
-  const qrArtifact = mobile ? artifact : release?.artifacts.find(item => item.platform === "android" && /^\/downloads\/[\w.-]+$/.test(item.url));
+  const qrArtifact = mobile ? artifact : release?.find((item) => item.platform === "android");
   const qrPlatform = qrArtifact?.platform === "ios" ? "iOS" : "Android";
   const mobileURL = iosWeb ? new URL("/mobile/", window.location.origin).href : qrArtifact ? new URL(qrArtifact.url, window.location.origin).href : "";
   useEffect(() => {

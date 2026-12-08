@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import * as Linking from "expo-linking";
+import { clientDownloadURL } from "@lumo/protocol/client-download";
 import { mobileService as service } from "./service";
 export function useAndroidUpdate() {
   const current = Constants.expoConfig?.version || "0.1.5";
@@ -25,6 +26,7 @@ export function useAndroidUpdate() {
       const artifact = manifest.artifacts?.find(
         (a: any) => a.platform === "android",
       );
+      const url = clientDownloadURL(artifact);
       const newer = (a: string, b: string) => {
         const left = a.split(".").map(Number),
           right = b.split(".").map(Number);
@@ -36,12 +38,12 @@ export function useAndroidUpdate() {
       if (
         artifact &&
         /^\d+\.\d+\.\d+$/.test(artifact.version) &&
-        /^\/downloads\/[\w.-]+\.apk$/.test(artifact.url) &&
+        url?.endsWith(".apk") &&
         newer(artifact.version, current)
       ) {
         setUpdate({
           version: artifact.version,
-          url: new URL(artifact.url, service).href,
+          url: new URL(url, service).href,
         });
       } else {
         setUpdate(undefined);

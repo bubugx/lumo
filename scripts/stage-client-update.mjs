@@ -16,7 +16,7 @@ if (!trusted?.split(/\s+/).includes('version:'+version)) throw new Error('Update
 const data = await readFile(source), sha256 = createHash('sha256').update(data).digest('hex');
 const extension=platform.startsWith('mac-')?'.app.tar.gz':'.exe';
 const filename=`Lumo-${version}-${platform}-${sha256.slice(0,12)}${extension}`;
-const directory=resolve(root,'apps/web/public/downloads');
+const directory=resolve(root, process.env.LUMO_CLIENT_OUTPUT || 'apps/web/public/downloads');
 await copyFile(source,resolve(directory,filename+'.part'));await rename(resolve(directory,filename+'.part'),resolve(directory,filename));
 let metadata;
 try { metadata=JSON.parse(await readFile(resolve(directory,'updates.json'),'utf8')); } catch(error) { if(error.code!=='ENOENT')throw error; }
