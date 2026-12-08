@@ -224,6 +224,10 @@ pnpm run desktop
 
 </details>
 
+## 许可证
+
+Lumo 自有代码采用 Apache-2.0。随仓库分发的第三方组件和已有独立许可声明的插件按各自的许可证与版权声明分发。[Apache-2.0 许可证](LICENSE) · [第三方许可文件](docs/third-party/)
+
 欢迎在本仓库的 GitHub Issues 反馈体验、报告问题或讨论改进。客户端中的「问题反馈」也支持提交说明、诊断日志与截图。[问题反馈指南](docs/feedback.md)
 
 ---
