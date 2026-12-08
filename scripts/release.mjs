@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { deploymentEnvironment, deploymentHost } from './deployment-environment.mjs';
-import { releaseBase, validateManifests, verifyBytes } from './github-release.mjs';
+import { releaseBase, validateManifests } from './github-release.mjs';
 
 const { values } = parseArgs({ options: {
   tag: { type: 'string' },
@@ -17,26 +18,34 @@ if (values.help || !values.tag) {
 } else {
   const environment = deploymentEnvironment();
   deploymentHost(environment);
-  const base = releaseBase(environment.LUMO_GITHUB_REPOSITORY, values.tag);
-  const get = async (url) => {
-    const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-    if (!response.ok) throw Error(`GitHub asset unavailable (HTTP ${response.status}): ${url}`);
+  const repository = environment.LUMO_GITHUB_REPOSITORY;
+  const base = releaseBase(repository, values.tag);
+  const get = async (url, accept = 'application/vnd.github+json') => {
+    const response = await fetch(url, { headers: { Accept: accept }, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw Error(`GitHub request failed (HTTP ${response.status}): ${url}`);
     return response;
   };
-  const [latest, updates] = await Promise.all(['latest.json', 'updates.json']
-    .map(async file => (await get(base + file)).json()));
-  validateManifests(latest, updates, base, values.tag);
-  const unique = new Map([
-    ...latest.artifacts.map(item => [item.downloadUrl, item]),
-    ...updates.artifacts.map(item => [item.url, item]),
-  ]);
-  await Promise.all([...unique].map(async ([url, item]) => {
-    try {
-      await verifyBytes(item, (await get(url)).body);
-    } catch (error) {
-      throw new Error(`Could not verify GitHub release asset: ${url}`, { cause: error });
-    }
+  const release = await (await get(`https://api.github.com/repos/${repository}/releases/tags/${values.tag}`)).json();
+  if (release.draft || release.tag_name !== values.tag || !release.published_at)
+    throw Error('The release must be publicly available under the requested tag');
+  const assets = new Map(release.assets.map(asset => [asset.browser_download_url, asset]));
+  const verifyAsset = (url, size, sha256) => {
+    const asset = assets.get(url);
+    if (asset?.state !== 'uploaded' || asset.size !== size || asset.digest !== `sha256:${sha256}`)
+      throw Error(`GitHub release asset size or SHA-256 mismatch: ${url}`);
+  };
+  const [latest, updates] = await Promise.all(['latest.json', 'updates.json'].map(async file => {
+    const url = base + file;
+    const id = assets.get(url)?.id;
+    if (!Number.isSafeInteger(id) || id <= 0) throw Error(`Missing release manifest: ${url}`);
+    const assetUrl = `https://api.github.com/repos/${repository}/releases/assets/${id}`;
+    const bytes = Buffer.from(await (await get(assetUrl, 'application/octet-stream')).arrayBuffer());
+    verifyAsset(url, bytes.length, createHash('sha256').update(bytes).digest('hex'));
+    return JSON.parse(bytes.toString('utf8'));
   }));
+  validateManifests(latest, updates, base, values.tag);
+  for (const item of latest.artifacts) verifyAsset(item.downloadUrl, item.bytes, item.sha256);
+  for (const item of updates.artifacts) verifyAsset(item.url, item.bytes, item.sha256);
   const directory = await mkdtemp(join(tmpdir(), 'lumo-release-'));
   const run = (script) => new Promise((done, reject) => {
     const child = spawn(process.execPath, [script], {

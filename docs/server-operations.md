@@ -108,7 +108,7 @@ pnpm run deploy --defer-plugin-registration
 LUMO_GITHUB_REPOSITORY=bubugx/lumo pnpm run release --tag v0.1.60
 ```
 
-`release` 在操作机验证 GitHub 附件和元数据后，通过已有部署 SSH 连接登记签名更新记录和下载清单。服务端只接收 JSON 元数据。新版网页和 Android 直接访问 GitHub，旧版 Android 使用官网的同源路径并跟随重定向。官网仍从 `/downloads/latest.json` 获取清单，桌面自动更新仍查询 `/v1/client-updates/…`，实际附件由 GitHub 下载。
+`release` 获取公开的 Release 清单，核对 GitHub API 返回的附件大小和 SHA-256，再通过已有的部署 SSH 连接登记签名更新记录和下载清单。登记过程只传输 JSON 元数据。新版网页和 Android 直接访问 GitHub，旧版 Android 使用官网的同源路径并跟随重定向。官网从 `/downloads/latest.json` 获取清单，桌面客户端通过 `/v1/client-updates/…` 检查更新。
 
 若要撤下内容，先通过管理台撤下相应签名更新，并登记一个可用版本的下载清单，再撤下 GitHub Release。官网和客户端的下载入口依赖这些固定地址。
 
