@@ -95,7 +95,8 @@ impl ProviderAdapter for Codex {
                 }
             }
             p.initialize_codex().await?;
-            let (approval_policy, sandbox) = r.permission_mode.codex();
+            let draft = r.action.as_deref() == Some("textDraft");
+            let (approval_policy, sandbox) = if draft { ("never", "read-only") } else { r.permission_mode.codex() };
             let mut params = json!({"cwd":r.cwd,"approvalPolicy":approval_policy,"sandbox":sandbox,"developerInstructions":r.instructions});
             if r.native_model.is_none() && r.profile.is_none() {
                 let (config, account) = codex_model_context(&p).await;
@@ -127,6 +128,11 @@ impl ProviderAdapter for Codex {
                 }
                 config.insert("mcp_servers".into(), Value::Object(mcp));
                 params["config"] = Value::Object(config);
+            }
+            if draft {
+                params["ephemeral"] = json!(true);
+                params["config"]["mcp_servers"] = json!({});
+                params["config"]["web_search"] = json!("disabled");
             }
             let method = if let Some(id) = &r.resume_id {
                 params["threadId"] = json!(id);
@@ -167,7 +173,7 @@ impl ProviderAdapter for Codex {
                 .to_string();
             p.emit("configuration", json!({"model":result["model"],"provider":result["modelProvider"],"reasoningEffort":r.reasoning_effort.as_ref().map(|s|json!(s)).unwrap_or_else(||result["reasoningEffort"].clone())}));
             p.bind_native_thread(&id).await?;
-            let mut input = if r.action.is_none() {
+            let mut input = if r.action.is_none() || draft {
                 crate::attachments::content("codex", &prompt, &r.attachments, None)?
             } else {
                 vec![]

@@ -17,6 +17,7 @@ import {
 import { Modal } from "./Modal";
 import { Select } from "@lumo/ui/select";
 import { ManagementSearch, matchesSearch, errorText, openWorkspaceBrowser } from "./hosting-controls";
+import { SplitHandle } from "./SplitHandle.jsx";
 import { Patch } from "./patch.jsx";
 import { ForgeWriteDialog, ForgeWriteHistory } from "./ForgeWriteDialog";
 import {
@@ -293,7 +294,7 @@ function ConnectionForm({
     </Modal>
   );
 }
-export function Hosting({ sessionId, remote }: { sessionId?: string; remote?: string }) {
+export function Hosting({ sessionId, remote, sourceBranch }: { sessionId?: string; remote?: string; sourceBranch?: string }) {
   const [link, setLink] = useState<ForgeLink>();
   const [ready, setReady] = useState(false);
   const [linkError, setLinkError] = useState("");
@@ -306,15 +307,15 @@ export function Hosting({ sessionId, remote }: { sessionId?: string; remote?: st
     return () => { active = false; };
   }, [sessionId]);
   if (!ready) return <p role="status">正在打开托管仓库…</p>;
-  return <ForgeWorkbench key={JSON.stringify([sessionId, remote])} sessionId={sessionId} initialLink={link} remote={remote} linkError={linkError} />;
+  return <ForgeWorkbench key={JSON.stringify([sessionId, remote])} sessionId={sessionId} initialLink={link} remote={remote} linkError={linkError} sourceBranch={sourceBranch} />;
 }
 
-function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
-  sessionId?: string; initialLink?: ForgeLink; remote?: string; linkError: string;
+function ForgeWorkbench({sessionId, initialLink, remote, linkError, sourceBranch}: {
+  sessionId?: string; initialLink?: ForgeLink; remote?: string; linkError: string; sourceBranch?: string;
 }) {
   const visible = true;
   const [link, setLink] = useState(initialLink);
-  const initialRepository = initialLink?.repositoryUrl || remote || "";
+  const initialRepository = (sourceBranch ? remote : initialLink?.repositoryUrl || remote) || "";
   const providerFor = initialRepository.includes("gitlab.com") ? "gitlab" : initialRepository.includes("gitee.com") ? "gitee" : "github";
   const [provider, setProvider] = useState<ForgeProvider>(
     providerFor,
@@ -364,7 +365,7 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
   const [target, setTarget] = useState(detectedRepository);
   const [editingRepository, setEditingRepository] = useState(!target);
   const [filter, setFilter] = useState("open");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(sourceBranch ?? "");
   const [selected, setSelected] = useState<ForgeRequest>();
   const [validation, setValidation] = useState("");
   const [creating, setCreating] = useState(false);
@@ -546,21 +547,8 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
           {validation && <MessageFeedback id="forge-repo-error">{validation}</MessageFeedback>}
         </form>
       )}
-      <div className="forge-main git-pane-scroll" role="region" aria-label={selected ? "请求详情" : "合并请求列表"} tabIndex={0}>
-      {selected ? (
-        <RequestDetail
-          key={`${selected.id}:${connection?.identity || "anonymous"}`}
-          request={selected}
-          sessionId={sessionId}
-          link={link}
-          setLink={setLink}
-          onBack={() => setSelected(undefined)}
-          connection={connection}
-          visible={visible}
-          onWritten={() => setWriteRevision((v) => v + 1)}
-        />
-      ) : (
-        <>
+      <div className="forge-layout" data-request-open={!!selected}>
+        <div className="forge-main git-pane-scroll" role="region" aria-label="合并请求列表" tabIndex={0}>
           <div className="forge-list-toolbar">
             <ManagementSearch value={query} onChange={setQuery} label="搜索合并请求" />
             {target && connection?.identity && (
@@ -584,6 +572,7 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
               <UiButton
                 className="forge-request-item"
                 key={item.id}
+                aria-pressed={selected?.id === item.id}
                 onClick={() => setSelected(item)}
               >
                 <GitPullRequest size={17} aria-hidden="true" />
@@ -612,8 +601,6 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
               {target ? "没有符合条件的合并请求" : "输入仓库地址后查看合并请求"}
             </div>
           )}
-        </>
-      )}
       {target && (
         <ForgeWriteHistory
           key={target}
@@ -622,10 +609,28 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError}: {
           visible={visible}
         />
       )}
+        </div>
+        <SplitHandle label="调整合并请求列表和详情列宽" minimumRight={240} />
+        <div className="forge-main forge-inspector git-pane-scroll" role="region" aria-label="请求详情" tabIndex={0}>
+          {selected ? (
+        <RequestDetail
+          key={`${selected.id}:${connection?.identity || "anonymous"}`}
+          request={selected}
+          sessionId={sessionId}
+          link={link}
+          setLink={setLink}
+          onBack={() => setSelected(undefined)}
+          connection={connection}
+          visible={visible}
+          onWritten={() => setWriteRevision((v) => v + 1)}
+        />
+          ) : <div className="git-pane-empty"><GitPullRequest size={20} aria-hidden="true" /><p>选择合并请求查看详情</p></div>}
+        </div>
       </div>
       {creating && target && connection?.identity && (
         <ForgeWriteDialog
           kind="create"
+          initialSource={sourceBranch && target === detectedRepository() ? sourceBranch : undefined}
           repositoryUrl={target}
           connection={connection}
           onClose={() => setCreating(false)}

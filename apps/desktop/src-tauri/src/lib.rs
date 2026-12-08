@@ -132,15 +132,18 @@ async fn open_project(state: State<'_, Hub>, path: String, target: String) -> Re
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn import_attachment(state: State<Hub>, name: String, data: String, session_id: Option<String>) -> Result<Attachment, String> {
+async fn import_attachment(state: State<'_, Hub>, name: String, data: String, session_id: Option<String>) -> Result<Attachment, String> {
     use base64::Engine;
     if data.len() > 28 * 1024 * 1024 {
         return Err("单个附件不能超过 20 MB".into());
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|_| "附件内容无效")?;
-    attachments::save(&data_paths::attachment_root(&state.file, session_id.as_deref())?, &name, &bytes)
+    let file = state.file.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "附件内容无效")?;
+        attachments::save(&data_paths::attachment_root(&file, session_id.as_deref())?, &name, &bytes)
+    }).await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn inspect_attachment_path(path: String) -> Result<Value, String> {
@@ -1759,6 +1762,21 @@ async fn open_media_preview(view: tauri::Webview, state: State<'_, html_preview:
     state.open_media(&cwd, &path).await
 }
 #[tauri::command]
+async fn open_chat_image_preview(
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    previews: State<'_, html_preview::Previews>,
+    session_id: String,
+    attachment_id: String,
+) -> Result<Value, String> {
+    if view.label() != "main" { return Err("只有客户端可以打开文件预览".into()); }
+    let file = state.file.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        file_preview::chat_attachment_path(&file, &session_id, &attachment_id)
+    }).await.map_err(|error| error.to_string())??;
+    previews.stream_media(path, true).await
+}
+#[tauri::command]
 async fn open_preview_in_system(view: tauri::Webview, cwd: String, path: String) -> Result<(), String> {
     if view.label() != "main" { return Err("只有客户端可以打开文件".into()); }
     let file = file_access::preview_path(&cwd, &path)?;
@@ -2702,6 +2720,7 @@ pub fn run() {
             reveal_chat_attachment,
             open_html_preview,
             open_media_preview,
+            open_chat_image_preview,
             open_preview_in_system,
             close_html_preview,
             read_chat_attachment,

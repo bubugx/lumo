@@ -38,9 +38,25 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>state().ready&&state().detections.some(d=>d.id==='codex'&&d.installed),'真实应用初始化');
  if(!sessionStorage.getItem('ui-reloaded')){
-  void state().send('TASK_A');
+  const input=await until(()=>document.querySelector('[aria-label="任务输入"]'),'任务输入框');
+  const type=async text=>{
+   input.focus();
+   document.execCommand('insertText',false,text);
+   await until(()=>input.textContent===text,'输入 '+text);
+   await wait(40);
+  };
+  await type('TASK_A');
+  document.querySelector('.composer [aria-label="发送任务"]').click();
+  await until(()=>!input.textContent&&chat().status==='thinking','首条消息清空草稿，任务仍在执行');
+  check(localStorage.getItem('lumo.composer.draft.v1:chat:ui-chat')===null,'已提交草稿仍在持久缓存');
   await until(()=>chat().messages.some(m=>m.role==='assistant'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_A')),'普通任务启动');
-  await state().send('TASK_B');await state().send('TASK_C');
+  await type('TASK_B');
+  check(!!document.querySelector('.composer [aria-label="停止任务"]'),'入队按钮替换了停止操作');
+  document.querySelector('.composer [aria-label="加入等待队列"]').click();
+  await until(()=>!input.textContent&&chat().queuedMessages?.[0]?.hostQueued,'点击入队后清空草稿');
+  await type('TASK_C');
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+  await until(()=>!input.textContent&&chat().queuedMessages?.[1]?.hostQueued,'回车入队后清空草稿');
   const [b,c]=chat().queuedMessages;check(b?.hostQueued&&c?.hostQueued,'界面仍使用前端本地队列');
   sessionStorage.setItem('b',b.id);sessionStorage.setItem('c',c.id);
   await call('host_queue_lease',{sessionId:'ui-chat',messageId:b.id,owner:'ui-reload-guard',editing:true});
@@ -48,6 +64,20 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  }
  const b=sessionStorage.getItem('b'),c=sessionStorage.getItem('c');
  await until(()=>completed('TASK_A'),'重载后普通任务完成');
+ const source=document.querySelector('article.message.user .markdown p');
+ check(!!source,'找不到可引用的会话正文');
+ const selection=getSelection(), range=document.createRange();
+ range.selectNodeContents(source);selection.removeAllRanges();selection.addRange(range);
+ const add=await until(()=>[...document.querySelectorAll('.message-selection-actions button')].find(button=>button.textContent==='添加到对话'),'显示引用对话操作');
+ add.click();
+ const remove=await until(()=>document.querySelector('.composer .text-reference-remove'),'引用出现在发送框');
+ const rect=remove.getBoundingClientRect();
+ const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+ check(hit?.closest('button')===remove,'引用移除按钮被覆盖：'+JSON.stringify({hit:hit?.outerHTML.slice(0,250),rect,window:[innerWidth,innerHeight],pointerEvents:getComputedStyle(remove).pointerEvents}));
+ hit.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+ hit.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,cancelable:true}));
+ hit.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+ await until(()=>!document.querySelector('.composer .text-reference-chip'),'移除已添加的聊天引用');
  check(queued(b)&&queued(c),'重载丢失待执行消息');
  check(chat().messages.filter(m=>m.role==='user').length===1,'尚未派发任务提前插入会话');
  await state().removeQueued('ui-chat',c);check(!queued(c),'队列删除没有投影');
@@ -63,7 +93,7 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  document.querySelector('.queue-task-text').click();
  await until(()=>!queued(pending.id)&&document.querySelector('[aria-label="任务输入"]')?.textContent.includes('TASK_E'),'移回主输入框编辑');
  const input=document.querySelector('[aria-label="任务输入"]');input.focus();
- const range=document.createRange();range.selectNodeContents(input);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+ range.selectNodeContents(input);selection.removeAllRanges();selection.addRange(range);
  document.execCommand('insertText',false,'TASK_G');
  await until(()=>input.textContent==='TASK_G'&&!document.querySelector('.composer .send-button').disabled,'编辑草稿');
  await wait(80);input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
@@ -112,6 +142,14 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  document.querySelector('[aria-label="预览附件 click-preview.png"]').click();
  await until(()=>[...document.querySelectorAll('.source-viewer img')].some(i=>i.complete&&i.naturalWidth>0),'原生来源图片解码');
  check(document.querySelector('.source-viewer')?.textContent.includes('click-preview.png'),'图片没有关联到正确来源');
+ const fullscreen=await until(()=>document.querySelector('[aria-label="全屏查看图片"]:not([disabled])'),'全屏预览入口');
+ fullscreen.click();
+ const title=await until(()=>document.querySelector('.artifact-image-fullscreen h2'),'全屏文件名');
+ check(title.textContent==='click-preview.png'&&title.getBoundingClientRect().left>=84,'全屏标题侵入 macOS 窗口按钮区域');
+ const close=document.querySelector('[aria-label="关闭全屏预览"]');
+ check(close.getBoundingClientRect().left>=title.getBoundingClientRect().right,'全屏关闭按钮与标题重叠');
+ close.click();
+ await until(()=>!document.querySelector('.artifact-image-fullscreen'),'关闭全屏预览');
  document.querySelector('[aria-label="预览附件 click-preview.md"]').click();
  await until(()=>document.querySelector('.source-viewer')?.textContent.includes('CLICK_NATIVE_SOURCE_OK'),'文件卡片读取并渲染真实 Markdown');
  await post('/progress',{phase:'attachment-preview',image:true,markdown:true,thumbnailRequired:false});
@@ -119,7 +157,7 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  const preparations=logs.text.split('\\n').filter(Boolean).map(line=>JSON.parse(line)).filter(r=>r.event==='native_ok'&&['host_prepare_single','host_prepare_single_fast'].includes(r.operation)).map(r=>({operation:r.operation,durationMs:r.durationMs}));
  check(preparations.some(r=>r.operation==='host_prepare_single_fast'),'长会话没有走二进制准备入口');
  check(preparations.length>=5,'普通回话和队列没有走共享原生准备');
- await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
+ await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',composerClearsOnSend:true,composerQueuesByButtonAndEnter:true,composerRemovesQuote:true,fullscreenTitleClearance:true,attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
 try{

@@ -1210,7 +1210,7 @@ export function createHubRuntime(get: () => Hub) {
     workflowAnswers.get(sessionId)?.(null);
   }
 
-  async function runWorkflow(sessionId: string, workflow: Workflow, user: Message, input: string) {
+  async function runWorkflow(sessionId: string, workflow: Workflow, user: Message, input: string, onAccepted?: () => void) {
     const state = get();
     const session = state.sessions.find(item => item.id === sessionId);
     if (!session || session.archivedAt) throw Error("会话已移除或归档");
@@ -1237,6 +1237,7 @@ export function createHubRuntime(get: () => Hub) {
       ...current, status: "thinking", workflowInProgress: workflow.name,
       messages: [...current.messages, user, workflowTrace(workflow.name, `开始工作流「${workflow.name}」`)],
     }));
+    onAccepted?.();
     let status: Status = "error";
     try {
       await state.save();

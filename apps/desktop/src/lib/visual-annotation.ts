@@ -3,7 +3,7 @@ import type { PluginDraft } from "./plugin-composer";
 import { useHub } from "./store";
 import type { Attachment } from "./types";
 
-export async function attachVisualAnnotation(sessionId: string, name: string, data: string) {
+export async function attachVisualAnnotation(sessionId: string, name: string, image: Blob) {
   const checkSession = () => {
     const state = useHub.getState();
     if (!sessionId || state.activeSession !== sessionId ||
@@ -11,6 +11,16 @@ export async function attachVisualAnnotation(sessionId: string, name: string, da
       throw Error("请在目标会话中重新打开圈画");
     return state;
   };
+  checkSession();
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error || Error("无法读取标注图"));
+    reader.readAsDataURL(image);
+  });
   checkSession();
   const attachment = await call<Attachment>("import_attachment", { sessionId, name, data });
   checkSession().update({ page: "workbench" });

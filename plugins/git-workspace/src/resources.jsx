@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { graphRows } from "./graph.js";
 import { shortHash, errorText } from "./git.js";
 import { Patch } from "./patch.jsx";
+import { SplitHandle } from "./SplitHandle.jsx";
 
 export function useRead(read, action, args, revision) {
   const serialized = JSON.stringify(args);
@@ -73,6 +74,7 @@ export function Graph({ read, revision, onCompare }) {
       {graph.value?.hasMore && limit < 160 && <button type="button" className="git-more" onClick={() => setLimit(160)}>显示更多提交</button>}
       {graph.value?.hasMore && limit === 160 && <p className="git-empty">显示最近 160 个提交</p>}
     </section>
+    <SplitHandle label="调整提交图和提交详情列宽" />
     <section className="git-card git-inspect" aria-label="提交详情">
       <header className="git-card-title"><h2>提交详情</h2>{commit && <code>{shortHash(commit.sha)}</code>}</header>
       {commit ? <>
@@ -116,6 +118,7 @@ export function FileChanges({ read, action, args, revision }) {
             <span>{item.previous ? item.previous + " → " : ""}{item.path}</span>
           </button>)}
         </div>
+        {isCompare && <SplitHandle label="调整变更文件和比较结果列宽" minimumRight={220} />}
         {file && <div className="git-diff-preview">
           <p className="git-path" title={file.path}>{file.path}</p>
           <Loading result={diff} />
@@ -198,7 +201,11 @@ const statuses = { succeeded: "完成", failed: "失败", interrupted: "中断",
 
 export function History({ read, revision, context, onCompare, run }) {
   const entries = useRead(read, "history", {}, revision);
-  return <section className="git-card git-agent-history" aria-label="Agent 历史">
+  const [selection, setSelection] = useState("");
+  const entry = entries.value?.find(row => row.runId === selection) ?? entries.value?.[0];
+  const changed = entry?.before && entry?.after && entry.before !== entry.after;
+  return <div className="git-split git-history-layout">
+    <section className="git-card git-agent-history" aria-label="Agent 历史">
     <header className="git-card-title"><h2>Agent 历史</h2>
       <label className="git-check"><input type="checkbox" checked={context.recording} disabled={!context.canWrite}
         onChange={e => run("recordingSet", { enabled: e.target.checked })} />记录执行</label>
@@ -206,14 +213,27 @@ export function History({ read, revision, context, onCompare, run }) {
     <div className="git-pane-scroll" role="region" aria-label="执行记录" tabIndex={0}>
     <Loading result={entries} />
     {entries.value?.length === 0 && <p className="git-empty">此工作区暂无 Agent 执行记录</p>}
-    {entries.value?.map(row => <article className="git-run" key={row.runId}>
+    {entries.value?.map(row => <button type="button" className="git-run git-activity-row" key={row.runId} aria-pressed={entry?.runId === row.runId} onClick={() => setSelection(row.runId)}>
       <GitCommitHorizontal size={16} aria-hidden="true" />
       <div><strong>{row.agent}</strong> <span className="git-run-state" data-status={row.status}>{statuses[row.status] || row.status}</span>
         <p title={row.sessionId}>{formatDate(row.finishedAt)} · {row.sessionId.slice(0, 12)}</p></div>
-      <div className="git-run-hashes"><GitBranch size={14} aria-hidden="true" /><code>{shortHash(row.before)} → {shortHash(row.after)}</code></div>
-      {row.before && row.after && row.before !== row.after &&
-        <button type="button" onClick={() => onCompare(row.before, row.after)}>比较前后提交</button>}
-    </article>)}
+    </button>)}
     </div>
-  </section>;
+    </section>
+    <SplitHandle label="调整 Agent 历史和执行详情列宽" />
+    <section className="git-card git-inspect git-activity-inspector" aria-label="执行详情">
+      <header className="git-card-title"><h2>执行详情</h2></header>
+      {entry ? <>
+        <div className="git-detail">
+          <h3>{entry.agent}</h3>
+          <p>{formatDate(entry.finishedAt)} · {statuses[entry.status] || entry.status}</p>
+          <div className="git-run-hashes"><GitBranch size={14} aria-hidden="true" /><code>{shortHash(entry.before)} → {shortHash(entry.after)}</code></div>
+          {changed && <button type="button" onClick={() => onCompare(entry.before, entry.after)}>比较前后提交</button>}
+        </div>
+        {changed
+          ? <FileChanges key={entry.runId} read={read} action="compare" args={{ base: entry.before, target: entry.after, mode: "direct" }} revision={revision} />
+          : <p className="git-empty">执行前后没有可比较的提交</p>}
+      </> : <div className="git-pane-empty">选择一次执行查看详情</div>}
+    </section>
+  </div>;
 }

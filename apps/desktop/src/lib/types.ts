@@ -174,6 +174,7 @@ export interface SendOptions {
   immediate?: boolean;
   queuedMessageId?: string;
   clientMessageId?: string;
+  onAccepted?: () => void;
   commands?: import("./commands").AgentCommand[];
   sessionId?: string;
   mentionIds?: string[];

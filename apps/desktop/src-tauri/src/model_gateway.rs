@@ -636,6 +636,35 @@ async fn process_event(
     }
     Ok(terminal_event(data, api))
 }
+pub(crate) async fn draft(
+    profile: &Profile,
+    key: &str,
+    instructions: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let gateway = Gateway::start(profile, key).await?;
+    let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(48)).build()
+        .map_err(|_| "无法初始化模型连接")?
+        .post(format!("{}/chat/completions", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&json!({"model":profile.model,"messages":[
+            {"role":"system","content":instructions},{"role":"user","content":prompt}
+        ],"max_tokens":2048,"stream":false}))
+        .send().await.map_err(|_| "生成提交说明时，模型连接失败或超时")?;
+    let status = response.status();
+    let result: Value = response.json().await.map_err(|_| "模型响应格式无效")?;
+    if !status.is_success() {
+        return Err(result["error"]["message"].as_str().unwrap_or("模型生成失败").into());
+    }
+    let mut reply = Reply::default();
+    reply.accept(Api::Chat, &result)?;
+    let text = reply.text.trim();
+    if text.is_empty() {
+        return Err("模型没有返回提交说明".into());
+    }
+    Ok(text.chars().take(10_000).collect())
+}
+
 pub async fn probe(profile: &Profile, key: &str) -> Result<Value, String> {
     let gateway = Gateway::start(profile, key).await?;
     let request = json!({"model":profile.model,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":256,"stream":false});

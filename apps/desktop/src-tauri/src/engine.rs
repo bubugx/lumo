@@ -520,6 +520,53 @@ async fn launch_with_sink(
 ) -> Result<Arc<Process>, String> {
     launch_context(req, key, path, sink, None, false, None).await
 }
+pub(crate) async fn text_draft(
+    request: RunRequest,
+    key: Option<String>,
+    path: String,
+) -> Result<String, String> {
+    let text = Arc::new(std::sync::Mutex::new(Vec::<(Value, String)>::new()));
+    let buffer = text.clone();
+    let (finished, mut result) = watch::channel(None);
+    let sink = Arc::new(move |event: AgentEvent| match event.kind.as_str() {
+        "text" => {
+            let Some(chunk) = event.data["text"].as_str() else { return };
+            let mut buffer = buffer.lock().unwrap();
+            let id = &event.data["id"];
+            let delta = event.data["delta"] == true;
+            if let Some((_, output)) = buffer.iter_mut().find(|(prior, _)| prior == id) {
+                if !delta {
+                    *output = chunk.chars().take(10_000).collect();
+                } else if output.len() < 10_000 {
+                    output.extend(chunk.chars().take(10_000 - output.len()));
+                }
+            } else if buffer.len() < 16 {
+                buffer.push((id.clone(), chunk.chars().take(10_000).collect()));
+            }
+        }
+        "done" => { finished.send_replace(Some(event.data)); }
+        _ => {}
+    });
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_secs(48);
+    let process = timeout(deadline, launch_with_sink(request, key, path, sink))
+        .await.map_err(|_| "Agent 启动超时，请重试")??;
+    let outcome = timeout(deadline.saturating_sub(started.elapsed()), async {
+        execute(process.clone()).await?;
+        let outcome = result.wait_for(Option::is_some).await.map_err(|_| "Agent 已断开")?;
+        let outcome = outcome.as_ref().unwrap();
+        if outcome["status"] != "completed" {
+            return Err(outcome["error"].as_str().unwrap_or("Agent 生成失败").into());
+        }
+        Ok(text.lock().unwrap().iter().rev().find_map(|(_, text)| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }).ok_or("Agent 没有返回提交说明")?)
+    }).await;
+    let _ = timeout(Duration::from_secs(2), process.stop_probe()).await;
+    outcome.map_err(|_| "Agent 生成超时，请重试")?
+}
+
 pub(crate) fn report_skipped_mcp(process: &Process, messages: Vec<String>) {
     if !messages.is_empty() {
         process.emit("notice", json!({"message": messages.join("\n")}));
@@ -617,7 +664,9 @@ async fn launch_context(
     } else {
         None
     };
-    crate::tool_catalog::inject(&mut req.mcp_servers)?;
+    if req.action.as_deref() != Some("textDraft") {
+        crate::tool_catalog::inject(&mut req.mcp_servers)?;
+    }
     let gateway = if let Some(profile) = &req.profile {
         Some(crate::model_gateway::Gateway::start(profile, key.as_deref().unwrap_or("")).await?)
     } else {

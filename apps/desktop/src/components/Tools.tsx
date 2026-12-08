@@ -477,7 +477,7 @@ export function ToolPanel({
                 ) : tab.kind === "side-chat" ? (
                   <SideChat tab={tab} visible={visible} />
                 ) : tab.kind === "sources" ? (
-                  <SourceWorkbench tab={tab} />
+                  <SourceWorkbench tab={tab} visible={visible} />
                 ) : tab.kind === "activity" ? (
                   <ToolHistory sessionId={tab.sessionId} />
                 ) : tab.cwd || (tab.kind === "files" && !!tab.path) ? (

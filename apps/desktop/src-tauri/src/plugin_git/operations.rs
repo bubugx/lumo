@@ -1,5 +1,5 @@
 use super::{
-    command::{git, value, Output},
+    command::{git, remote as git_remote, value, Output},
     repository::{self, LOG_FORMAT, VISIBLE_REFS},
 };
 use serde_json::{json, Value};
@@ -61,15 +61,27 @@ pub(super) async fn read(cwd: &Path, action: &str, args: &Value) -> Result<Value
                 &skip,
                 &count,
             ];
-            command.extend_from_slice(VISIBLE_REFS);
-            if repository::head(cwd).await?.is_some() {
-                command.push("HEAD");
-            } else if repository::refs(cwd)
-                .await?
-                .as_array()
-                .is_some_and(|refs| refs.is_empty())
-            {
-                return Ok(json!({"commits":[],"hasMore":false}));
+            let target;
+            let exclude;
+            if args["target"].is_string() {
+                target = repository::revision(cwd, string(args, "target", 1024)?).await?;
+                command.push(&target);
+                if args["base"].is_string() {
+                    let base = repository::revision(cwd, string(args, "base", 1024)?).await?;
+                    exclude = format!("^{base}");
+                    command.push(&exclude);
+                }
+            } else {
+                command.extend_from_slice(VISIBLE_REFS);
+                if repository::head(cwd).await?.is_some() {
+                    command.push("HEAD");
+                } else if repository::refs(cwd)
+                    .await?
+                    .as_array()
+                    .is_some_and(|refs| refs.is_empty())
+                {
+                    return Ok(json!({"commits":[],"hasMore":false}));
+                }
             }
             command.push("--");
             let mut rows = repository::parse_commits(&value(cwd, &command).await?);
@@ -359,7 +371,7 @@ pub(super) async fn write(cwd: &Path, operation: &str, args: &Value) -> Result<V
             if !remotes.lines().any(|name| name == remote) {
                 return Err("找不到远程仓库".into());
             }
-            git(cwd, &["fetch", "--no-recurse-submodules", "--", remote]).await?
+            git_remote(cwd, &["fetch", "--no-recurse-submodules", "--", remote]).await?
         }
         "pull" | "push" => {
             let current = value(cwd, &["symbolic-ref", "--quiet", "HEAD"]).await?;
@@ -386,7 +398,7 @@ pub(super) async fn write(cwd: &Path, operation: &str, args: &Value) -> Result<V
                 return Err("上游分支配置无效".into());
             }
             if operation == "pull" {
-                git(
+                git_remote(
                     cwd,
                     &[
                         "pull",
@@ -412,7 +424,7 @@ pub(super) async fn write(cwd: &Path, operation: &str, args: &Value) -> Result<V
                     command.push("--set-upstream");
                 }
                 command.extend(["--", &remote, &spec]);
-                git(cwd, &command).await?
+                git_remote(cwd, &command).await?
             }
         }
         _ => return Err("未知的 Git 写操作".into()),

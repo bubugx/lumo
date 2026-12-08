@@ -698,7 +698,7 @@ export const useHub = create<Hub>((set, get) => ({
       if (id === TEAM_MENTION) return "@team";
       return `@${s.roles.find((r) => r.id === id)?.name || token.match(/\blabel="([^"]*)"/)?.[1] || id || ""}`;
     });
-    if (!text.trim() && !attachments.length) return;
+    if (!text.trim() && !attachments.length && !options.textReferences?.length) return;
     let session = s.sessions.find(
       (t) => t.id === (options.sessionId || s.activeSession),
     );
@@ -762,7 +762,7 @@ export const useHub = create<Hub>((set, get) => ({
         mentionIds: mentions,
         contextIds: options.contextIds || original?.contextIds || session.contextIds || [],
       };
-      await runtime.runWorkflow(session.id, workflow, user, input);
+      await runtime.runWorkflow(session.id, workflow, user, input, options.onAccepted);
       return;
     }
     const teamRequested = requestsTeam(text, options.mentionIds);
@@ -778,6 +778,7 @@ export const useHub = create<Hub>((set, get) => ({
     const question=session.teamRun?.governance?.interaction;
     if(session.mode === "team" && question?.kind==='question' && !options.retryMessageId && !options.editMessageId && !attachments.length && !options.mentionIds?.some(id => id.startsWith("design:"))) {
       await get().respondTeam(session.id,question.id,[text, ...references.map(reference => referenceBlock(reference).text)].join("\n\n"),true);
+      options.onAccepted?.();
       return;
     }
     const replayMessageId = options.editMessageId || options.retryMessageId;
@@ -906,6 +907,7 @@ export const useHub = create<Hub>((set, get) => ({
         await get().save();
         const { dispatchConversationDevices } = await import("./device-conversation");
         await dispatchConversationDevices(id, user.id, addressedDevices, requestText);
+        options.onAccepted?.();
       } catch (error) {
         patchSession(id, t => ({ ...t, messages: [...t.messages, { id: uid(), role: "system", name: "Lumo", time: Date.now(), blocks: [{ id: uid(), type: "text", text: errorText(error) }] }] }));
         throw error;
@@ -917,6 +919,7 @@ export const useHub = create<Hub>((set, get) => ({
     }
     if (teamRequested && session.mode === "single") {
       patchSession(id, t => ({ ...t, queuedMessages: [...(t.queuedMessages || []).filter(m => m.id !== user.id), { ...user, teamRequested: true }] }));
+      options.onAccepted?.();
       void get().save().catch(e => get().notify(errorText(e)));
       return;
     }
@@ -974,6 +977,8 @@ export const useHub = create<Hub>((set, get) => ({
           patchSession(id, t => ({ ...t, messages: t.messages.filter(m => m.id !== user.id) }));
           await get().send(text, attachments, { ...options, sessionId: id, retryMessageId: undefined,
             queuedMessageId: user.id, textReferences: references });
+        } else {
+          options.onAccepted?.();
         }
       } catch (error) {
         patchSession(id, (t) => ({
@@ -1017,6 +1022,7 @@ export const useHub = create<Hub>((set, get) => ({
           }),
         });
         diagnostic("native_ok", "queue_committed", performance.now() - queueStarted);
+        options.onAccepted?.();
         continueQueuePreparation(id, entry.messageId);
       } catch (error) {
         patchSession(id, t => ({ ...t, queuedMessages: t.queuedMessages?.filter(m => m.id !== user.id) }));
@@ -1082,6 +1088,7 @@ export const useHub = create<Hub>((set, get) => ({
           await get()
             .save()
             .catch((e) => get().notify(errorText(e)));
+          options.onAccepted?.();
           return;
         } catch {
           patchSession(id, (t) => {
@@ -1135,6 +1142,7 @@ export const useHub = create<Hub>((set, get) => ({
         get().notify("已收到补充引导，正在接续原任务和追加要求");
       }
       await get().save();
+      options.onAccepted?.();
       return;
     }
     cancellations.delete(id);
@@ -1184,6 +1192,7 @@ export const useHub = create<Hub>((set, get) => ({
             data: view as unknown as Record<string, unknown>,
           }),
         });
+        options.onAccepted?.();
         await get().save();
       } catch (error) {
         get().notify(errorText(error));
@@ -1224,9 +1233,11 @@ export const useHub = create<Hub>((set, get) => ({
           ],
         },
       }));
+      options.onAccepted?.();
       publishPet();
       return;
     }
+    options.onAccepted?.();
     publishPet();
     try {
       if (

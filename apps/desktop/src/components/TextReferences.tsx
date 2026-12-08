@@ -41,6 +41,7 @@ export function TextReferences({
                 type="button"
                 aria-label={`移除引用 ${label}`}
                 title="移除引用"
+                onMouseDown={event => event.preventDefault()}
                 onClick={() => onRemove([reference.id])}
               >
                 <X size={13} aria-hidden="true" />

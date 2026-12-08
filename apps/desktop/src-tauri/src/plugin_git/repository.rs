@@ -1,6 +1,9 @@
 use super::command::{git, value};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
     if !cwd.is_dir() {
@@ -17,6 +20,60 @@ pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
     dunce::canonicalize(output.text.trim_end_matches(['\r', '\n']))
         .map(Some)
         .map_err(|error| format!("无法打开 Git 工作区：{error}"))
+}
+
+/// Discover worktree roots (including submodules with a .git file) within the
+/// configured directory, plus the enclosing repo when opened in a subfolder.
+pub(super) async fn discover_all(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let primary = discover(directory).await?;
+    let directory = directory.to_owned();
+    let candidates = tokio::task::spawn_blocking(move || {
+        let mut queue = VecDeque::from([directory]);
+        let mut candidates = Vec::new();
+        for _ in 0..20_000 {
+            let Some(dir) = queue.pop_front() else { break };
+            if dir.join(".git").symlink_metadata().is_ok() {
+                candidates.push(dir.clone());
+                if candidates.len() == 128 {
+                    break;
+                }
+            }
+            let Ok(entries) = dir.read_dir() else {
+                continue;
+            };
+            let mut children = entries
+                .flatten()
+                .filter(|entry| {
+                    !matches!(
+                        entry.file_name().to_str(),
+                        Some(".git" | "node_modules" | "target" | ".venv" | ".lumo")
+                    ) && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                })
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>();
+            children.sort_unstable();
+            queue.extend(children);
+        }
+        candidates
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut repos = primary.into_iter().collect::<Vec<_>>();
+    for candidate in candidates {
+        if let Ok(Some(repo)) = discover(&candidate).await {
+            if !repos.contains(&repo) {
+                repos.push(repo);
+            }
+        }
+    }
+    Ok(repos)
+}
+
+pub(super) fn name(cwd: &Path) -> &str {
+    cwd.file_name()
+        .unwrap_or(cwd.as_os_str())
+        .to_str()
+        .unwrap_or("Git")
 }
 
 pub(super) async fn head(cwd: &Path) -> Result<Option<String>, String> {
@@ -131,7 +188,7 @@ pub(super) async fn summary(cwd: &Path) -> Result<Value, String> {
         })
         .collect::<Vec<_>>();
     Ok(json!({
-        "id":identity(cwd),"root":cwd,"name":cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy(),
+        "id":identity(cwd),"root":cwd,"name":name(cwd),
         "branch":branch.success().then(|| branch.text.trim().to_owned()),
         "head":head,"worktree":common != git_dir,"remotes":remotes,"upstream":upstream,
         "ahead":counts.first(),"behind":counts.get(1),"files":status["files"],"version":status["version"]

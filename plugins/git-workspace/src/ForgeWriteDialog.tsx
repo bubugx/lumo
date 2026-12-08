@@ -20,6 +20,7 @@ export function ForgeWriteDialog({
   kind,
   repositoryUrl,
   request,
+  initialSource,
   connection,
   onClose,
   onWritten,
@@ -27,6 +28,7 @@ export function ForgeWriteDialog({
   kind: Kind;
   repositoryUrl: string;
   request?: ForgeRequest;
+  initialSource?: string;
   connection: ForgeConnection;
   onClose: () => void;
   onWritten: (receipt: ForgeWriteReceipt) => void;
@@ -34,7 +36,7 @@ export function ForgeWriteDialog({
   const github = connection.provider === "github";
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [source, setSource] = useState("");
+  const [source, setSource] = useState(initialSource ?? "");
   const [target, setTarget] = useState("");
   const [draft, setDraft] = useState(connection.provider !== "gitee");
   const [decision, setDecision] = useState<

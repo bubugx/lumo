@@ -1,5 +1,6 @@
 import { VisualAnnotation } from "@lumo/ui/visual-annotation";
-import { Pencil } from "lucide-react";
+import { Maximize2, Pencil, X } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { attachVisualAnnotation } from "../lib/visual-annotation";
 import { useHub } from "../lib/store";
 import { Button as UiButton } from "@lumo/ui";
@@ -10,10 +11,15 @@ import remarkGfm from "remark-gfm";
 import { call, desktop, errorText } from "../lib/bridge";
 import { openArtifact, artifactPath, previewKind } from "../lib/file-preview";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
+import { useOverlayScope } from "../lib/overlay-scope";
+import "../file-workbench.css";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
 
 function bytes(data: string) {
-  return Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+  const decoded = atob(data);
+  const result = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index++) result[index] = decoded.charCodeAt(index);
+  return result;
 }
 function mediaMime(path: string) {
   const ext = path.split(".").pop()?.toLowerCase() || "";
@@ -75,22 +81,54 @@ export function ArtifactLink({
     </a>
   );
 }
-function ImagePreview({ url, path }: { url: string; path: string }) {
+function ImagePreview({ url, path, thumbnail }: { url: string; path: string; thumbnail?: string }) {
   const sessionId = useHub(s => s.activeSession);
+  const scope = useOverlayScope();
   const [annotation, setAnnotation] = useState<string | null>(null);
-  useEffect(() => setAnnotation(null), [sessionId, url]);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ready = !!url && loaded && !failed;
+  const name = path.split(/[\\/]/).pop() || path;
   return (
     <div className="artifact-image">
-      <img crossOrigin="anonymous" src={url} alt={path} />
-      {desktop && sessionId && url && (
-        <UiButton className="artifact-image-brush" title="圈画图片并提问" onClick={() => setAnnotation(sessionId)}>
-          <Pencil size={14} />圈画提问
-        </UiButton>
-      )}
-      {annotation && annotation === sessionId && (
+      <div className="artifact-image-actions">
+        {desktop && sessionId && <UiButton disabled={!ready} onClick={() => setAnnotation(scope)}>
+          <Pencil size={14} aria-hidden="true" />圈画提问
+        </UiButton>}
+        <Dialog.Root key={scope}>
+          <Dialog.Trigger asChild>
+            <UiButton className="icon-button" disabled={!ready} title="全屏查看图片" aria-label="全屏查看图片">
+              <Maximize2 size={15} aria-hidden="true" />
+            </UiButton>
+          </Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Content className="artifact-image-fullscreen" aria-describedby={undefined}>
+              <header>
+                <Dialog.Title title={name}>{name}</Dialog.Title>
+                <Dialog.Close asChild>
+                  <UiButton className="icon-button" title="关闭全屏预览" aria-label="关闭全屏预览">
+                    <X size={18} aria-hidden="true" />
+                  </UiButton>
+                </Dialog.Close>
+              </header>
+              <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
+      <div className="artifact-image-stage">
+        {thumbnail && !ready && <img src={thumbnail} alt="" />}
+        {url && !failed && <img crossOrigin="anonymous" src={url} alt={name} decoding="async"
+          style={{ visibility: loaded ? "visible" : "hidden" }}
+          onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
+        {!ready && <span className="artifact-image-status" role={failed ? "alert" : "status"}>
+          {failed ? "无法读取图片" : "正在加载图片…"}
+        </span>}
+      </div>
+      {annotation === scope && ready && (
         <VisualAnnotation source={url} onClose={() => setAnnotation(null)}
           onAttach={async data => {
-            await attachVisualAnnotation(annotation, "图片标注.png", data);
+            await attachVisualAnnotation(sessionId, "图片标注.png", data);
             setAnnotation(null);
           }} />
       )}
@@ -327,6 +365,8 @@ export function ArtifactPreview({
   path,
   content,
   readAsset,
+  openImage,
+  thumbnail,
   revision = 0,
   fileReferenceEnabled = false,
 }: {
@@ -334,6 +374,8 @@ export function ArtifactPreview({
   path: string;
   content: string;
   readAsset?: () => Promise<{ data: string }>;
+  openImage?: () => Promise<{ id: string; url: string }>;
+  thumbnail?: string;
   revision?: number;
   fileReferenceEnabled?: boolean;
 }) {
@@ -349,16 +391,18 @@ export function ArtifactPreview({
     setUrl("");
     setError("");
     if (["code", "markdown", "html", "unsupported"].includes(kind)) return;
-    if (desktop && !readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)) {
+    if (desktop && (openImage || (!readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)))) {
       let id = "";
-      void call<{ id: string; url: string }>("open_media_preview", { cwd, path }).then(value => {
+      const open = openImage ? openImage() : call<{ id: string; url: string }>("open_media_preview", { cwd, path });
+      const close = (id: string) => void call("close_html_preview", { id }).catch(() => {});
+      void open.then(value => {
         id = value.id;
         if (active) setUrl(value.url);
-        else void call("close_html_preview", { id });
+        else close(id);
       }).catch(reason => { if (active) setError(errorText(reason)); });
       return () => {
         active = false;
-        if (id) void call("close_html_preview", { id });
+        if (id) close(id);
       };
     }
     void (
@@ -368,21 +412,17 @@ export function ArtifactPreview({
     )
       .then((value) => {
         if (!active) return;
-        const buffer = bytes(value.data);
-        setData(buffer);
         if (["image", "audio", "video"].includes(kind)) {
-          objectURL = URL.createObjectURL(
-            new Blob([buffer as BlobPart], { type: mediaMime(path) }),
-          );
+          objectURL = URL.createObjectURL(new Blob([bytes(value.data) as BlobPart], { type: mediaMime(path) }));
           setUrl(objectURL);
-        }
+        } else setData(bytes(value.data));
       })
       .catch((e) => active && setError(errorText(e)));
     return () => {
       active = false;
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [cwd, path, kind, readAsset, revision]);
+  }, [cwd, path, kind, readAsset, openImage, revision]);
   useEffect(() => {
     if (!data || !host.current || !["docx", "pptx"].includes(kind)) return;
     let active = true;
@@ -486,6 +526,7 @@ export function ArtifactPreview({
           .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
       </div>
     );
+  if (kind === "image") return <ImagePreview key={JSON.stringify([path, url, revision])} url={url} path={path} thumbnail={thumbnail} />;
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">
@@ -501,7 +542,6 @@ export function ArtifactPreview({
         <SpreadsheetPreview data={data!} />
       </Suspense>
     );
-  if (kind === "image") return <ImagePreview url={url} path={path} />;
   if (kind === "video")
     return <video className="artifact-media" src={url} controls />;
   if (kind === "audio")

@@ -3,7 +3,7 @@ import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { File, Image, Search } from "lucide-react";
 import { useHub } from "../lib/store";
-import { call, errorText } from "../lib/bridge";
+import { call, desktop, errorText } from "../lib/bridge";
 import { executionOverview } from "../lib/execution-overview";
 import { previewKind } from "../lib/file-preview";
 import type { ToolTab } from "../lib/tool-dock";
@@ -13,7 +13,7 @@ import { WorkspaceCode } from "./WorkspaceCode";
 import { RevealFileButton } from "./RevealFileButton";
 import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 
-export function SourceWorkbench({ tab }: { tab: ToolTab }) {
+export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boolean }) {
   const session = useHub((s) => s.sessions.find((t) => t.id === tab.sessionId));
   const sources = useMemo(
     () => executionOverview(session).sources,
@@ -28,14 +28,28 @@ export function SourceWorkbench({ tab }: { tab: ToolTab }) {
     document.documentElement.dataset.theme === "dark",
   );
   const kind = previewKind(selected?.name || "");
+  const attachmentId = selected?.id;
+  const sessionId = session?.id;
   const readAsset = useCallback(async () => {
-    if (!selected || !session) throw Error("来源不存在");
+    if (!attachmentId || !sessionId) throw Error("来源不存在");
     await useHub.getState().save();
     return call<{ data: string }>("read_chat_attachment", {
-      sessionId: session.id,
-      attachmentId: selected.id,
+      sessionId,
+      attachmentId,
     });
-  }, [selected?.id, session?.id]);
+  }, [attachmentId, sessionId]);
+  const openImage = useCallback(async () => {
+    const open = () => call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
+    try {
+      return await open();
+    } catch (error) {
+      const message = errorText(error);
+      if (message !== "此来源不属于当前会话" && message !== "会话不存在") throw error;
+      // A newly sent attachment may precede its debounced workspace save.
+      await useHub.getState().save();
+      return open();
+    }
+  }, [attachmentId, sessionId]);
   const fileReference = selected && session
     ? { cwd: "", path: selected.name, sessionId: session.id, readAsset }
     : undefined;
@@ -90,9 +104,11 @@ export function SourceWorkbench({ tab }: { tab: ToolTab }) {
               </p>
             ) : kind === "code" ? (
               <WorkspaceCode path={selected.name} value={text} dark={dark} fileReference={fileReference} />
-            ) : (
+            ) : (kind !== "image" || visible) && (
               <FileReferenceMenu target={fileReference} key={selected.id}>
-                <ArtifactPreview cwd="" path={selected.name} content={text} readAsset={readAsset} fileReferenceEnabled={!!fileReference} />
+                <ArtifactPreview cwd="" path={selected.name} content={text} readAsset={readAsset}
+                  openImage={desktop && kind === "image" && !/\.svg$/i.test(selected.name) ? openImage : undefined}
+                  thumbnail={selected.preview} fileReferenceEnabled={!!fileReference} />
               </FileReferenceMenu>
             )}
           </>

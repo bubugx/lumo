@@ -47,6 +47,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     const turn = { id: randomUUID(), status: "completed" };
     reply({ id: request.id, result: { turn } });
     try {
+      if (settings.ephemeral) {
+        assert.equal(settings.sandbox, "read-only");
+        assert.deepEqual(settings.config.mcp_servers, {});
+        const text = JSON.stringify(request.params.input);
+        assert.match(text, /batchSize = 250/);
+        assert.doesNotMatch(text, /Review sample documents before release/);
+        reply({ method: "item/agentMessage/delta", params: { itemId: "draft", delta: "Tune batch size" } });
+        reply({ method: "turn/completed", params: { turn } });
+        continue;
+      }
       assert.ok((await mcp("tools_search", { query: "git" })).modules.some(item => item.module === module));
       const loaded = await mcp("tools_load", { module, tools: ["git_status", "git_graph", "git_write"] });
       assert.ok(loaded.tools.some(tool => tool.name === toolName("write")));

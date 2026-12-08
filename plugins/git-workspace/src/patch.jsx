@@ -1,5 +1,7 @@
-export function Patch({ value, truncated, compact }) {
-  if (!value) return <p className="git-empty">没有可显示的差异</p>;
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Columns2, Rows2 } from "lucide-react";
+
+function parsePatch(value, compact) {
   const lines = value.replace(/\n$/, "").split("\n");
   const firstHunk = lines.findIndex(line => line.startsWith("@@ "));
   const visibleLines = compact && firstHunk >= 0
@@ -7,22 +9,85 @@ export function Patch({ value, truncated, compact }) {
     : lines;
   let oldLine = 0, newLine = 0;
   let inHunk = false;
-  return <div className="git-patch">
+  return visibleLines.map(line => {
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      inHunk = true;
+    } else if (line.startsWith("diff --git ")) {
+      inHunk = false;
+    }
+    const prefix = inHunk && !hunk ? line[0] : "";
+    const kind = prefix === "+" ? "add" : prefix === "-" ? "remove" : prefix === " " ? "context" : "meta";
+    const oldNumber = kind === "context" || kind === "remove" ? oldLine++ : undefined;
+    const newNumber = kind === "context" || kind === "add" ? newLine++ : undefined;
+    return { line, kind, oldNumber, newNumber };
+  });
+}
+
+function splitRows(lines) {
+  const rows = [];
+  let removed = [], added = [];
+  function flush() {
+    for (let i = 0; i < Math.max(removed.length, added.length); i++) {
+      rows.push({ left: removed[i], right: added[i] });
+    }
+    removed = [];
+    added = [];
+  }
+  for (const row of lines) {
+    if (row.kind === "remove") removed.push(row);
+    else if (row.kind === "add") added.push(row);
+    else {
+      flush();
+      rows.push(row.kind === "context" ? { left: row, right: row } : { meta: row.line });
+    }
+  }
+  flush();
+  return rows;
+}
+
+function DiffCell({ row, side }) {
+  return <span className="git-patch-cell" data-kind={row?.kind ?? "blank"}>
+    <span className="git-patch-number">{side === "left" ? row?.oldNumber : row?.newNumber}</span>
+    <span className="git-patch-line">{row?.line}</span>
+  </span>;
+}
+
+export function Patch({ value, truncated, compact }) {
+  const surface = useRef(null);
+  const [wide, setWide] = useState(false);
+  const [unified, setUnified] = useState(false);
+  const lines = useMemo(() => value ? parsePatch(value, compact) : [], [value, compact]);
+  const hasValue = !!value;
+  useLayoutEffect(() => {
+    const element = surface.current;
+    if (!element) return;
+    const update = () => setWide(element.clientWidth >= 540);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasValue]);
+  const split = wide && !unified;
+  const rows = useMemo(() => split ? splitRows(lines) : [], [lines, split]);
+  if (!hasValue) return <p className="git-empty">没有可显示的差异</p>;
+  return <div className="git-patch" ref={surface}>
     {truncated && <p role="status">差异较长，已显示前 2 MiB</p>}
-    <pre tabIndex={0} aria-label="统一差异"><code>{visibleLines.map((line, index) => {
-      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      if (hunk) {
-        oldLine = Number(hunk[1]);
-        newLine = Number(hunk[2]);
-        inHunk = true;
-      } else if (line.startsWith("diff --git ")) {
-        inHunk = false;
-      }
-      const prefix = inHunk && !hunk ? line[0] : "";
-      const kind = prefix === "+" ? "add" : prefix === "-" ? "remove" : prefix === " " ? "context" : "meta";
-      const oldNumber = kind === "context" || kind === "remove" ? oldLine++ : undefined;
-      const newNumber = kind === "context" || kind === "add" ? newLine++ : undefined;
-      return <span key={index} data-kind={kind} data-old={oldNumber} data-new={newNumber}>{line}{"\n"}</span>;
-    })}</code></pre>
+    {wide && <div className="git-patch-tools">
+      {split && <div className="git-patch-labels"><span>变更前</span><span>变更后</span></div>}
+      <button type="button" className="git-icon git-quiet" aria-label={split ? "切换为统一差异" : "切换为左右对照"}
+        title={split ? "统一差异" : "左右对照"} onClick={() => setUnified(split)}>
+        {split ? <Rows2 size={15} aria-hidden="true" /> : <Columns2 size={15} aria-hidden="true" />}
+      </button>
+    </div>}
+    {split ? <div className="git-patch-paired" role="region" tabIndex={0} aria-label="左右对照差异">
+      {rows.map((row, index) => row.meta !== undefined
+        ? <div className="git-patch-meta" data-kind="meta" key={index}>{row.meta}</div>
+        : <div className="git-patch-pair" key={index}><DiffCell row={row.left} side="left" /><DiffCell row={row.right} side="right" /></div>)}
+    </div> : <pre tabIndex={0} aria-label="统一差异"><code>{lines.map(({ line, kind, oldNumber, newNumber }, index) =>
+      <span key={index} data-kind={kind} data-old={oldNumber} data-new={newNumber}>{line}{"\n"}</span>
+    )}</code></pre>}
   </div>;
 }

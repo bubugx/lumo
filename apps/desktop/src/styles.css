@@ -1,4 +1,5 @@
 :root {
+  --mac-window-controls-inset: 84px;
   font-family: -apple-system, BlinkMacSystemFont, sans-serif;
   color: var(--text);
   background: var(--surface);
@@ -165,7 +166,7 @@ kbd {
   padding-left: 14px;
 }
 .native-mac .titlebar-navigation {
-  padding-left: 84px;
+  padding-left: var(--mac-window-controls-inset);
   min-width: 218px;
 }
 .app-body {
@@ -4093,15 +4094,15 @@ html.is-dragging-float iframe {
   border-radius: 7px;
   color: var(--text-secondary);
 }
-.text-reference-trigger { min-width: 0; gap: 6px; min-height: 26px; padding: 4px 8px; border-radius: 6px; color: inherit; font-size: 12px; }
+.text-reference-trigger { flex: 1 1 auto; min-width: 0; gap: 6px; min-height: 26px; padding: 4px 8px; border-radius: 6px; color: inherit; font-size: 12px; }
 .text-reference-trigger svg { flex-shrink: 0; }
 .text-reference-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .text-reference-chip:hover,
 .text-reference-chip:focus-within { background: var(--hover); }
 .text-reference-remove {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
   margin-inline-end: 2px;
   padding: 0;
   border-radius: 5px;

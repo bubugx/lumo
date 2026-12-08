@@ -90,6 +90,9 @@ impl Previews {
     }
     pub async fn open_media(&self, cwd: &str, path: &str) -> Result<Value, String> {
         let file = crate::file_access::preview_path(cwd, path)?;
+        self.stream_media(file, false).await
+    }
+    pub async fn stream_media(&self, file: PathBuf, image_only: bool) -> Result<Value, String> {
         let mime = match file.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
             "pdf" => "application/pdf",
             "jpg" | "jpeg" => "image/jpeg",
@@ -107,6 +110,9 @@ impl Previews {
             "wav" => "audio/wav",
             _ => return Err("此格式不支持流式预览".into()),
         };
+        if image_only && !mime.starts_with("image/") {
+            return Err("请选择图片附件".into());
+        }
         if !tokio::fs::metadata(&file).await.map_err(|e| e.to_string())?.is_file() {
             return Err("请选择文件".into());
         }

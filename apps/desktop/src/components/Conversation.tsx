@@ -103,9 +103,12 @@ export const Conversation = memo(function Conversation() {
     };
   }, [workflowsEnabled]);
   const busy = !!session && ["thinking", "approval"].includes(session.status);
-  const canSteer =
-    session?.mode === "team" && session.teamRun?.status === "active";
-  const { draft: { text, mentionIds }, updateDraft } = useComposerDraft(s.activeWorkspace, session?.id);
+  const canSteer = session?.mode === "team" && (
+    session.teamRun?.status === "active" ||
+    (session.teamRun?.hostManaged && session.teamRun.status === "waiting")
+  );
+  const { draft, updateDraft } = useComposerDraft(s.activeWorkspace, session?.id);
+  const { text, mentionIds } = draft;
   const setText = useCallback((value: SetStateAction<string>) => {
     updateDraft(draft => ({ ...draft, text: typeof value === "function" ? value(draft.text) : value }));
   }, [updateDraft]);
@@ -114,6 +117,9 @@ export const Conversation = memo(function Conversation() {
   }, [updateDraft]);
   const [editing, setEditing] = useState<Role | null>(null);
   const sendingDrafts = useRef(new Set<string>());
+  const [, setSendingDrafts] = useState(0);
+  const draftOwner = session?.id ? `chat:${session.id}` : `project:${s.activeWorkspace}`;
+  const submitting = sendingDrafts.current.has(draftOwner);
   const [pendingDesignReferences, setPendingDesignReferences] = useState<
     string[]
   >([]);
@@ -171,6 +177,8 @@ export const Conversation = memo(function Conversation() {
       return next;
     });
   };
+  const hasInput = !!text.trim() || hasAttachments || references.length > 0;
+  const canSubmit = hasInput && !submitting && !importing && !pendingDesignReferences.length;
   useEffect(() => {
     setEditing(null);
     setExecutionForm(null);
@@ -361,11 +369,10 @@ export const Conversation = memo(function Conversation() {
     });
   };
   const submit = async (override?: string) => {
-    const draftOwner = session?.id || s.activeWorkspace;
     if (sendingDrafts.current.has(draftOwner)) return;
     const input = override ?? text;
     if (
-      (!input.trim() && !hasAttachments) ||
+      (!input.trim() && !hasAttachments && !references.length) ||
       importing ||
       pendingDesignReferences.length
     )
@@ -392,87 +399,61 @@ export const Conversation = memo(function Conversation() {
       s.notify("未检测到可用 Agent，请到设置中配置 CLI");
       return;
     }
-    if (!session) {
-      const projectId = s.activeWorkspace;
-      const t = s.newSession();
-      if (t) {
-        patchSession(t.id, (x) => ({
-          ...x,
-          agentId: agent.id,
-          workspaceId: projectId,
-        }));
-        s.update({ activeWorkspace: projectId });
-      }
-    }
-    if (session && session.agentId !== agent.id)
-      patchSession(session.id, (t) => ({
-        ...t,
-        agentId: agent.id,
-        profileId: "",
-      }));
-    let loaded = [...attachments, ...references.flatMap(reference => reference.attachment ? [reference.attachment] : [])];
-    const fileIds = mentionIds.filter((id) => id.startsWith("file:"));
-    if (fileIds.length) {
-      setImportingMentions(true);
-      try {
-        loaded = [
-          ...loaded,
-          ...(await Promise.all(
+    sendingDrafts.current.add(draftOwner);
+    setSendingDrafts(revision => revision + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      sendingDrafts.current.delete(draftOwner);
+      setSendingDrafts(revision => revision + 1);
+    };
+    try {
+      const loaded = [...attachments, ...references.flatMap(reference => reference.attachment ? [reference.attachment] : [])];
+      const fileIds = mentionIds.filter(id => id.startsWith("file:"));
+      if (fileIds.length) {
+        setImportingMentions(true);
+        try {
+          loaded.push(...await Promise.all(
             fileIds.map((id) =>
               call<Attachment>("import_attachment_path", {
                 path: id.slice(5),
                 sessionId: session?.id,
               }),
             ),
-          )),
-        ];
-      } catch (e) {
-        s.notify(errorText(e));
+          ));
+        } finally {
+          setImportingMentions(false);
+        }
+      }
+      if (loaded.length > 12 || loaded.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024) {
+        s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
         return;
-      } finally {
-        setImportingMentions(false);
       }
-    }
-    if (loaded.length > 12 || loaded.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024) {
-      s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
-      return;
-    }
-    const value = input;
-    const sentMentions = mentionIds;
-    const sentAttachments = attachments;
-    const sentSessionId = useHub.getState().activeSession;
-    const sentReferenceIds = references.map(reference => reference.id);
-    removeReferences(referenceSession, sentReferenceIds);
-    const submitted = { text, mentionIds };
-    // Keep the persisted text until admission returns. A reload while the
-    // host is accepting the request must leave the draft recoverable.
-    setAttachments([]);
-    sendingDrafts.current.add(draftOwner);
-    void useHub.getState().send(value, loaded, {
-      mentionIds: sentMentions.filter(id => !id.startsWith("file:")),
-      commands,
-      sessionId: session?.id,
-      textReferences: references,
-    }).then(() => {
-      updateDraft(draft => draft.text === submitted.text && draft.mentionIds === submitted.mentionIds
-        ? { text: "", mentionIds: [] }
-        : draft);
-    }).catch(e => {
-      if (useHub.getState().activeSession === sentSessionId) {
-        setText(previous => previous || value);
-        setAttachments(previous => previous.length ? previous : sentAttachments);
-        setMentionIds(previous => previous.length ? previous : sentMentions);
-      }
-      references.forEach(reference => {
-        setReferenceDrafts(drafts => ({
-          ...drafts,
-          [reference.sessionId]: [...(drafts[reference.sessionId] || []), reference],
-        }));
+      const target = session || s.newSession("single", s.activeWorkspace);
+      if (!target) return;
+      if (target.agentId !== agent.id)
+        patchSession(target.id, current => ({ ...current, agentId: agent.id, profileId: "" }));
+      const sentAttachmentIds = new Set(attachments.map(attachment => attachment.id));
+      await useHub.getState().send(input, loaded, {
+        clientMessageId: uid(),
+        mentionIds: mentionIds.filter(id => !id.startsWith("file:")),
+        commands,
+        sessionId: target.id,
+        textReferences: references,
+        onAccepted: () => {
+          updateDraft(current => current === draft ? { text: "", mentionIds: [] } : current);
+          if (sentAttachmentIds.size)
+            setAttachments(current => current.filter(attachment => !sentAttachmentIds.has(attachment.id)));
+          if (references.length) removeReferences(referenceSession, references.map(reference => reference.id));
+          release();
+        },
       });
+    } catch (e) {
       s.notify(errorText(e));
-    }).finally(() => {
-      sendingDrafts.current.delete(draftOwner);
-    });
+    } finally {
+      release();
+    }
   };
   return (
     <section
@@ -620,7 +601,10 @@ export const Conversation = memo(function Conversation() {
             <TextReferences
               key={referenceSession}
               references={references}
-              onRemove={ids => removeReferences(referenceSession, ids)}
+              onRemove={ids => {
+                removeReferences(referenceSession, ids);
+                editorRef.current?.focus();
+              }}
             />
             <ComposerContexts
               ids={session?.contextIds || []}
@@ -734,18 +718,13 @@ export const Conversation = memo(function Conversation() {
                 />
               ) : undefined}
             >
-              <ComposerSendButton
-                busy={busy}
-                title={busy ? "停止任务" : "发送任务"}
-                aria-label={busy ? "停止任务" : "发送任务"}
-                disabled={
-                  !busy &&
-                  ((!text.trim() && !hasAttachments) ||
-                    importing ||
-                    pendingDesignReferences.length > 0)
-                }
-                onClick={() => (busy ? void s.stop() : void submit())}
-              />
+              {busy && <ComposerSendButton busy onClick={() => void s.stop()} />}
+              {(!busy || hasInput) && <ComposerSendButton
+                title={busy ? (canSteer ? "发送补充要求" : "加入等待队列") : "发送任务"}
+                aria-label={busy ? (canSteer ? "发送补充要求" : "加入等待队列") : "发送任务"}
+                disabled={!canSubmit}
+                onClick={() => void submit()}
+              />}
             </ConversationComposerToolbar>
           </ComposerSurface>
           </>}

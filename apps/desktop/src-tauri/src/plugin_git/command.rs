@@ -7,6 +7,7 @@ use tokio::{
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(25);
+const REMOTE_DEADLINE: Duration = Duration::from_secs(45);
 
 pub(super) struct Output {
     pub code: Option<i32>,
@@ -74,13 +75,37 @@ pub(super) async fn git(cwd: &Path, args: &[&str]) -> Result<Output, String> {
 }
 
 pub(super) async fn run(cwd: &Path, args: &[&str], input: Option<&str>) -> Result<Output, String> {
-    run_git(cwd, args, input, None).await
+    run_git(cwd, args, input, None, false).await
+}
+
+pub(super) async fn remote(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    let custom_ssh = std::env::var_os("GIT_SSH_COMMAND").is_some()
+        || std::env::var_os("GIT_SSH").is_some()
+        || std::env::var_os("GIT_SSH_VARIANT").is_some()
+        || git(cwd, &["config", "--get", "core.sshCommand"])
+            .await?
+            .success()
+        || git(cwd, &["config", "--get", "ssh.variant"])
+            .await?
+            .success();
+    let mut options = Vec::new();
+    if !custom_ssh {
+        options.extend(["-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"]);
+    }
+    options.extend_from_slice(args);
+    run_git(cwd, &options, None, None, true).await
 }
 
 pub(super) async fn credential_fill(cwd: &Path, search_path: &str, query: &str) -> Option<String> {
-    let output = run_git(cwd, &["credential", "fill"], Some(query), Some(search_path))
-        .await
-        .ok()?;
+    let output = run_git(
+        cwd,
+        &["credential", "fill"],
+        Some(query),
+        Some(search_path),
+        false,
+    )
+    .await
+    .ok()?;
     (output.success() && !output.truncated).then_some(output.text)
 }
 
@@ -89,6 +114,7 @@ async fn run_git(
     args: &[&str],
     input: Option<&str>,
     credential_path: Option<&str>,
+    remote: bool,
 ) -> Result<Output, String> {
     let mut command = Command::new("git");
     for key in [
@@ -173,6 +199,8 @@ async fn run_git(
     };
     let deadline = if credential_path.is_some() {
         Duration::from_secs(4)
+    } else if remote {
+        REMOTE_DEADLINE
     } else {
         DEADLINE
     };
@@ -202,7 +230,14 @@ async fn run_git(
                 }
             }
             let _ = child.kill().await;
-            Err("Git 操作超时。请刷新仓库并核对实际状态后再操作".into())
+            if remote {
+                Err(format!(
+                    "远端 Git 操作超过 {} 秒。请检查网络或 SSH 登录，然后刷新核对结果",
+                    deadline.as_secs()
+                ))
+            } else {
+                Err("Git 操作超时。请刷新仓库并核对实际状态后再操作".into())
+            }
         }
     }
 }

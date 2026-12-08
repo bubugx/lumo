@@ -92,6 +92,9 @@ impl ProviderAdapter for Claude {
             "stdio",
         ]);
         cmd.args(["--permission-mode", req.permission_mode.claude()]);
+        if req.action.as_deref() == Some("textDraft") {
+            cmd.args(["--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]);
+        }
         if req.permission_mode == PermissionMode::Full {
             cmd.arg("--dangerously-skip-permissions");
         }

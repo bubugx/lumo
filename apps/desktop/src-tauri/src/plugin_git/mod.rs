@@ -1,5 +1,6 @@
 //! Native Git primitives for the installable code-hosting plugin.
 mod command;
+mod draft;
 mod forge;
 pub(crate) mod history;
 mod operations;
@@ -203,14 +204,70 @@ async fn execute(
         .or_else(|| s.and_then(|s| s["directory"].as_str()));
     let source = if manual.is_string() { "manual" } else { "auto" };
     let configured = manual.as_str().or(auto).map(Path::new);
-    let repo = match configured {
-        Some(path) => repository::discover(path).await?,
-        None => None,
+    let directory = configured.and_then(|path| dunce::canonicalize(path).ok());
+    let selection = |action, value: Option<&Path>| {
+        crate::client_storage::records(
+            root,
+            PLUGIN,
+            action,
+            &json!({
+                "collection":"git-repository-selection",
+                "key":fingerprint(&json!([key, directory])),
+                "value":value
+            }),
+        )
+    };
+    let all = match &directory {
+        Some(path) if matches!(action, "context" | "selectRepository") => {
+            Some(repository::discover_all(path).await?)
+        }
+        _ => None,
+    };
+    if action == "selectRepository" && !agent {
+        let target = all
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .find(|path| args["repositoryId"] == repository::identity(path))
+            .ok_or("未在当前项目中找到 Git 仓库")?;
+        selection("set", Some(target))?;
+        return Ok(Value::Null);
+    }
+    let selected = selection("get", None)?;
+    let selected = selected.as_str().map(Path::new);
+    let repo = match (&directory, &all) {
+        (_, Some(repos)) => repos
+            .iter()
+            .find(|path| Some(path.as_path()) == selected)
+            .or(repos.first())
+            .cloned(),
+        (Some(path), None) => {
+            let saved = selected
+                .filter(|selected| selected.starts_with(path) || path.starts_with(selected));
+            let saved = match saved {
+                Some(saved) if repository::discover(saved).await?.as_deref() == Some(saved) => {
+                    Some(saved.to_owned())
+                }
+                _ => None,
+            };
+            match saved.or(repository::discover(path).await?) {
+                Some(repo) => Some(repo),
+                None => repository::discover_all(path).await?.into_iter().next(),
+            }
+        }
+        _ => None,
     };
     if action == "context" {
         return Ok(json!({
             "repository":if let Some(cwd) = &repo {repository::summary(cwd).await?} else {Value::Null},
             "source":source,"configuredPath":configured,"sessionId":s.map(|s|&s["id"]),
+            "repositories":if !agent { all.as_ref().into_iter().flatten().map(|path| json!({
+                "id":repository::identity(path),"root":path,
+                "name":repository::name(path),
+                "label":directory.as_ref().and_then(|dir| path.strip_prefix(dir).ok())
+                    .filter(|relative| !relative.as_os_str().is_empty())
+                    .map(|relative| relative.to_string_lossy().into_owned()).unwrap_or_else(|| repository::name(path).into())
+            })).collect::<Vec<_>>() } else { Vec::new() },
             "sessionName":s.map(|s|&s["name"]),
             "canWrite":permitted(data,id,WRITE),
             "projects":if !agent { data["workspaces"].as_array().into_iter().flatten()
@@ -234,6 +291,7 @@ async fn execute(
             write(store, &cwd, &repo_id, session_id, args).await
         }
         "history" => history::list(&cwd).await,
+        "commitDraft" if !agent => draft::staged_context(&cwd, args).await,
         "recordingSet" if !agent => Ok(json!(history::recording(
             root,
             &cwd,
@@ -390,9 +448,10 @@ pub async fn plugin_git(
             };
             selected.into_path().map_err(|e| e.to_string())?
         };
-        let cwd = repository::discover(&path)
-            .await?
-            .ok_or("所选目录中没有 Git 仓库")?;
+        let directory = dunce::canonicalize(&path).map_err(|_| "所选目录不存在")?;
+        if repository::discover_all(&directory).await?.is_empty() {
+            return Err("所选目录中没有 Git 仓库".into());
+        }
         if !permitted(
             &crate::plugin_authorization::read(&state.file)?,
             &plugin_id,
@@ -400,10 +459,10 @@ pub async fn plugin_git(
         ) {
             return Err("目录选择期间插件权限已撤销".into());
         }
-        binding(root, &key, "set", Some(&cwd))?;
+        binding(root, &key, "set", Some(&directory))?;
         return Ok(json!({"bound":true}));
     }
-    execute(
+    let result = execute(
         root,
         &state.host,
         &data,
@@ -413,7 +472,12 @@ pub async fn plugin_git(
         &args,
         false,
     )
-    .await
+    .await?;
+    if action != "commitDraft" {
+        return Ok(result);
+    }
+    let message = draft::generate(&state, root, &session_id, result).await?;
+    Ok(json!({"message":message}))
 }
 
 #[cfg(test)]
