@@ -19,7 +19,7 @@ if (values.help || !values.tag) {
   deploymentHost(environment);
   const base = releaseBase(environment.LUMO_GITHUB_REPOSITORY, values.tag);
   const get = async (url) => {
-    const response = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
     if (!response.ok) throw Error(`GitHub asset unavailable (HTTP ${response.status}): ${url}`);
     return response;
   };
@@ -30,7 +30,13 @@ if (values.help || !values.tag) {
     ...latest.artifacts.map(item => [item.downloadUrl, item]),
     ...updates.artifacts.map(item => [item.url, item]),
   ]);
-  for (const [url, item] of unique) await verifyBytes(item, (await get(url)).body);
+  await Promise.all([...unique].map(async ([url, item]) => {
+    try {
+      await verifyBytes(item, (await get(url)).body);
+    } catch (error) {
+      throw new Error(`Could not verify GitHub release asset: ${url}`, { cause: error });
+    }
+  }));
   const directory = await mkdtemp(join(tmpdir(), 'lumo-release-'));
   const run = (script) => new Promise((done, reject) => {
     const child = spawn(process.execPath, [script], {
