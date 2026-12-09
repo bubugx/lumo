@@ -64,7 +64,7 @@ await run('pnpm', ['--filter', '@lumo/mobile', 'run', 'build'], { env: browserEn
 const staging = resolve(root, 'work', 'deploy', release);
 await mkdir(staging, { recursive: true });
 for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.dockerignore']) await copyFile(resolve(root, file), resolve(staging, file));
-for (const dir of ['deploy', 'apps/server', 'packages/protocol', 'apps/web/dist', 'apps/admin/dist', 'apps/mobile/dist']) {
+for (const dir of ['deploy', 'patches', 'apps/server', 'packages/protocol', 'apps/web/dist', 'apps/admin/dist', 'apps/mobile/dist']) {
   await cp(resolve(root, dir), resolve(staging, dir), { recursive: true, filter: source => deploymentAsset(source) && source !== resolve(root, 'apps/web/dist/downloads') && (dir.endsWith('/dist') || !['node_modules', '.data'].includes(basename(source))) });
 }
 await writeFile(resolve(staging, 'apps/server/scripts/official-package.json'), JSON.stringify(

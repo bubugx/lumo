@@ -23,3 +23,6 @@ overrides:
   "@expo/cli>node-forge": "1.4.4"
   "@expo/cli>tar": "8.1.5"
   "metro-minify-terser>terser@<5.51.3": "5.51.3"
+
+patchedDependencies:
+  '@expo/cli@54.0.28': patches/@expo__cli@54.0.28.patch

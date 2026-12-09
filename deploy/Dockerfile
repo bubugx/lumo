@@ -4,6 +4,7 @@ WORKDIR /app
 # Use the same pinned package manager and frozen workspace lock as development.
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches patches
 COPY apps/server/package.json apps/server/package.json
 COPY packages/protocol/package.json packages/protocol/package.json
 # Filtered installs need the isolated linker to avoid pulling the other apps'
