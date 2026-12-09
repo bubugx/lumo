@@ -94,7 +94,7 @@ button.addEventListener('click', async () => {
 
 打开「工具配置 → 插件 → 导入插件」，选择整个目录。检查权限后启用插件，点击「打开」即可验证。也可以从新增的左侧入口或右侧工具页签打开。
 
-源码仓库提供完整应用形态的 `plugins/knowledge-studio`：知识库导航、资料导入、混合检索、引用、笔记编辑与对话衔接，可直接导入该目录或独立发布为 npm 包。`examples/plugins/focus-panel` 保留为最小 API 入门示例。
+本节中的三个文件可作为最小入门示例。仓库还提供完整的 `plugins/knowledge-studio`，演示知识库导航、资料导入、混合检索、引用、笔记编辑与对话衔接。
 
 ## 3. 清单字段与校验
 

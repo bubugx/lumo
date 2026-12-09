@@ -12,6 +12,8 @@
 
 **本地优先 · 自选 Agent 与模型 · 角色协作 · 插件扩展 · 定时交付与通知**
 
+[English](README.en.md) · [参与贡献](CONTRIBUTING.md)
+
 [官网](https://lumo.org.cn) · [官网下载](https://lumo.org.cn/download) · [GitHub Releases](https://github.com/bubugx/lumo/releases) · [私有部署](docs/self-hosting.md) · [使用指南](docs/user-guide.md) · [插件市场](https://lumo.org.cn/plugins)
 
 </div>

@@ -50,6 +50,9 @@ function Header() {
         <NavLink to="/console">
           开发者控制台 <ArrowUpRight size={12} />
         </NavLink>
+        <a href="https://github.com/bubugx/lumo">
+          GitHub <ArrowUpRight size={12} aria-hidden="true" />
+        </a>
       </nav>
       <NavLink
         className={({ isActive }) =>
