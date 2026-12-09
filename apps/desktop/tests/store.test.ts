@@ -94,6 +94,29 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
+  it("keeps the startup preview separate from the writable workspace", async () => {
+    const preview = { id: "task", name: "test", messages: [], navigation: [] };
+    const canonical = useHub.getState().sessions;
+    let rejectLoad!: (error: Error) => void;
+    const reading = new Promise<never>((_, reject) => { rejectLoad = reject; });
+    const captured = vi.fn();
+    mock.call.mockImplementation(async (command, args) => {
+      if (command !== "load_state") return;
+      args?.onPreview(preview);
+      captured();
+      return reading;
+    });
+    const init = useHub.getState().init();
+    await vi.waitFor(() => expect(captured).toHaveBeenCalledOnce());
+    expect(useHub.getState().startupPreview).toEqual(preview);
+    expect(useHub.getState().sessions).toBe(canonical);
+    expect(useHub.getState().ready).toBe(false);
+    const result = expect(init).rejects.toThrow("failed after preview");
+    rejectLoad(new Error("failed after preview"));
+    await result;
+    expect(useHub.getState().startupPreview).toBeUndefined();
+    expect(mock.call.mock.calls.map(([command]) => command)).toEqual(["load_state"]);
+  });
   it("does not reconcile or write an empty workspace when the saved workspace cannot be read", async () => {
     useHub.setState({ ready: false });
     mock.call.mockRejectedValueOnce(new Error("cannot read workspace"));
@@ -101,6 +124,43 @@ describe("Agent execution lifecycle", () => {
     expect(useHub.getState().ready).toBe(false);
     expect(mock.call.mock.calls.map(([name]) => name)).toEqual(["load_state"]);
     expect(listen).not.toHaveBeenCalled();
+  });
+  it("accepts repeated retry clicks while the failed turn is still saving and launches once", async () => {
+    let launches = 0;
+    let releaseSave!: () => void;
+    let launchRetry!: () => void;
+    const saving = new Promise<void>(resolve => { releaseSave = resolve; });
+    const retried = new Promise<void>(resolve => { launchRetry = resolve; });
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "save_state" && launches === 1) await saving;
+      if (command !== "run_agent") return;
+      const request = args.request;
+      if (++launches > 1) {
+        complete(request);
+        launchRetry();
+      } else {
+        queueMicrotask(() => handleEvent({ runId: request.runId, sessionId: "task", kind: "done", data: {
+          status: "error", error: "Agent 连接已关闭",
+        }}));
+      }
+    });
+    const first = useHub.getState().send("Try this first");
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("error"));
+    const user = useHub.getState().sessions[0].messages.find(message => message.role === "user")!;
+    const retry = { sessionId: "task", retryMessageId: user.id };
+    try {
+      await useHub.getState().send("Try this first", [], retry);
+      await useHub.getState().send("Try this first", [], retry);
+      expect(launches).toBe(1);
+      expect(useHub.getState().notice).toContain("已安排重试");
+    } finally {
+      releaseSave();
+    }
+    await first;
+    await retried;
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
+    expect(launches).toBe(2);
+    expect(useHub.getState().sessions[0].messages.filter(message => message.role === "user")).toHaveLength(1);
   });
   it("cleans up and retries a failed host replay without interrupting an active run", async () => {
     const liveSession: Session = {

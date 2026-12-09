@@ -50,16 +50,18 @@ export async function verifyConversationScroll(page, output) {
   });
   await page.locator('#message-scroll-320, #message-scroll-live').first().waitFor();
   assert.equal(await page.evaluate(() => window.__qa.hub.getState().sessions[0].messages.length), 321);
-  // Opening a chat must leave older history idle. Upward scrolling prefetches
-  // it in bounded batches; every visited message then remains accessible.
+  // Opening a chat mounts the latest exchange. Jumping to an unmounted part
+  // must load that part without growing the rendered history permanently.
   await page.waitForTimeout(500);
   assert((await page.locator('.messages>.message').count()) < 100, 'opening must not eagerly drain history');
   for (let i=0;i<32 && !(await page.locator('#message-scroll-0').count());i++) {
     await page.locator('.conversation-scroll').evaluate(el=>el.scrollTop=0);
     await page.waitForTimeout(100);
   }
-  await page.waitForFunction(() => document.querySelectorAll('.messages>.message').length === 321);
+  await page.locator('#message-scroll-0').waitFor();
+  assert.ok((await page.locator('.messages>.message').count()) < 100);
   await page.locator('.conversation-scroll').evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+  await page.waitForTimeout(100);
   const anchorId = await page.locator('.conversation-scroll').evaluate(el => {
     const viewport = el.getBoundingClientRect();
     return [...el.querySelectorAll('.message')].find(message => {
@@ -79,17 +81,27 @@ export async function verifyConversationScroll(page, output) {
     const viewport = document.querySelector('.conversation-scroll').getBoundingClientRect();
     return target.bottom > viewport.top && target.top < viewport.bottom;
   });
-  await page.waitForFunction(
-    () => document.querySelectorAll(".messages>.message").length === 321,
-  );
+  await page.evaluate(() => {
+    const first = document.querySelector('#message-scroll-0 .markdown');
+    const second = document.querySelector('#message-scroll-1 .markdown');
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(second, second.childNodes.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  const selection = page.getByRole('group', { name: '引用所选对话' });
+  await selection.waitFor();
+  await selection.getByRole('button', { name: '添加到对话' }).click();
+  await page.getByRole('group', { name: '引用', exact: true }).waitFor();
   await page
     .locator(".conversation-scroll")
     .evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
   await page.waitForTimeout(150);
   await page.evaluate(() => {
-    window.__historyNode = document.getElementById("message-scroll-0");
     window.__scrollFrames = [];
     window.__lastFrame = 0;
+    window.__mountedPeak = 0;
     window.__recording = true;
     window.__scrollUpdates = 0;
     const sample = (time) => {
@@ -97,6 +109,7 @@ export async function verifyConversationScroll(page, output) {
       if (window.__lastFrame)
         window.__scrollFrames.push(time - window.__lastFrame);
       window.__lastFrame = time;
+      window.__mountedPeak = Math.max(window.__mountedPeak, document.querySelectorAll('.messages>.message').length);
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -170,14 +183,8 @@ export async function verifyConversationScroll(page, output) {
       ) < 2,
       "阅读历史时不能被新输出拖回底部",
     );
-    assert.equal(
-      await page.evaluate(
-        () =>
-          document.getElementById("message-scroll-0") === window.__historyNode,
-      ),
-      true,
-    );
-    assert.equal(await page.locator(".messages>.message").count(), 321);
+    assert.equal(await page.locator("#message-scroll-0").count(), 0);
+    assert.ok((await page.locator(".messages>.message").count()) < 100);
     await page
       .getByRole("button", { name: "滚动到最新消息", exact: true })
       .click();
@@ -185,6 +192,7 @@ export async function verifyConversationScroll(page, output) {
       const el = document.querySelector(".conversation-scroll");
       return el.scrollHeight - el.scrollTop - el.clientHeight < 45;
     });
+    await page.locator('#message-scroll-live').waitFor();
   } finally {
     await page.evaluate(() => {
       clearInterval(window.__scrollTimer);
@@ -199,6 +207,7 @@ export async function verifyConversationScroll(page, output) {
       p95FrameMs: frames[Math.floor(frames.length * 0.95)],
       maxFrameMs: frames.at(-1),
       streamUpdates: window.__scrollUpdates,
+      mountedPeak: window.__mountedPeak,
     };
   });
   await writeFile(
@@ -215,7 +224,7 @@ export async function verifyConversationScroll(page, output) {
     ),
   );
   console.log(
-    "PASS 快速双向滚动、4x CPU 限速、持续输出下保留全部历史与滚动位置，抽样截图有实际文字",
+    "PASS 快速双向滚动、4x CPU 限速与持续输出下保持阅读位置，限定历史挂载数量且截图有实际文字",
     JSON.stringify(metrics),
   );
   await page.evaluate(() => {

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   createHostStream,
   type StoredHostEvent,
@@ -31,6 +31,91 @@ const page = (
   nextCursor: events.at(-1)?.sequence || cursor,
   hasMore,
   snapshotRequired: false,
+});
+
+it("backs off at rest and catches a missing final live event when work starts", async () => {
+  vi.useFakeTimers();
+  try {
+    let cursor = 0;
+    let delay = 30000;
+    const durable: StoredHostEvent[] = [];
+    const replay = vi.fn(async (from: number) =>
+      page(durable.filter(record => record.sequence > from), from),
+    );
+    const stream = createHostStream({
+      cursor: () => cursor,
+      replay,
+      apply: record => { cursor = record.sequence; },
+      error: error => { throw error; },
+    });
+    stream.startPolling(() => delay);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(replay).not.toHaveBeenCalled();
+    delay = 1500;
+    stream.wakePolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replay).toHaveBeenCalledTimes(1);
+    durable.push({ ...event(1), kind: "agent.done" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(cursor).toBe(1);
+    delay = 30000;
+    await vi.advanceTimersByTimeAsync(1500);
+    const calls = replay.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(replay).toHaveBeenCalledTimes(calls + 1);
+    stream.stop();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(replay).toHaveBeenCalledTimes(calls + 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves immediate polling and the fixed interval for numeric callers", async () => {
+  vi.useFakeTimers();
+  try {
+    const replay = vi.fn(async () => page([]));
+    const stream = createHostStream({ cursor: () => 0, replay, apply: () => {}, error: error => { throw error; } });
+    stream.startPolling(80);
+    expect(replay).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(79);
+    expect(replay).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(replay).toHaveBeenCalledTimes(2);
+    stream.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("uses live output instead of polling and promptly recovers a missing final event", async () => {
+  vi.useFakeTimers();
+  try {
+    let cursor = 0;
+    const records: StoredHostEvent[] = [];
+    const replay = vi.fn(async (from: number) => page(records.filter(record => record.sequence > from), from));
+    const stream = createHostStream({
+      cursor: () => cursor,
+      replay,
+      apply: record => { cursor = record.sequence; },
+      error: error => { throw error; },
+    });
+    stream.startPolling(() => 1500);
+    for (let sequence = 1; sequence <= 60; sequence++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      stream.receive(delivery(event(sequence)));
+    }
+    expect(replay).not.toHaveBeenCalled();
+    records.push({ ...event(61), kind: "agent.done" });
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(replay).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(replay).toHaveBeenCalledOnce();
+    expect(cursor).toBe(61);
+    stream.stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("fills receipt gaps before live deltas and applies replay/live duplicates once", async () => {

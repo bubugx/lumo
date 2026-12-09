@@ -408,6 +408,14 @@ pub fn tool_image(
     session_id: &str,
     path: &str,
 ) -> Result<Value, String> {
+    decode_image(&tool_image_path(state_file, session_id, path)?, None)
+}
+
+pub fn tool_image_path(
+    state_file: &std::path::Path,
+    session_id: &str,
+    path: &str,
+) -> Result<std::path::PathBuf, String> {
     let snapshot: Value =
         serde_json::from_slice(&std::fs::read(state_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -456,7 +464,7 @@ pub fn tool_image(
     } else {
         std::path::Path::new(cwd).join(target)
     };
-    decode_image(&target, None)
+    Ok(target)
 }
 
 pub fn message_image(

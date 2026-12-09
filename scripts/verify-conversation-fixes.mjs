@@ -142,7 +142,7 @@ await build({
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nimport{useBrowserRequest}from'./lib/browser-navigation';import{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{EditorView}from'@codemirror/view';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,browser:useBrowserRequest,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,darkTheme:EditorView.darkTheme,codeView:EditorView.findFromDOM};`
+            `\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity};`
           );
         return code;
       },
@@ -506,7 +506,7 @@ try {
   await finish();
   await page.getByLabel("本次文件变更").waitFor();
   await page.getByRole("button", { name: /src\/main.ts.*\+7/ }).click();
-  await page.locator(".cm-deletedChunk").waitFor();
+  await page.locator(".monaco-diff-editor .line-delete").waitFor();
   await page.getByRole("button", { name: "变更 1", exact: true }).waitFor();
   pass(11, "实际变更汇总展示增删行，点击同步右侧列表及差异");
   await page.screenshot({
@@ -713,12 +713,12 @@ try {
   assert.equal(await page.locator('.message-changes button[title]').count(),10);
   pass('N11','文件变更默认10项，可展开全部并收起');
   await page.getByRole('button',{name:'查看变更',exact:true}).click();
-  await page.locator('.cm-deletedChunk').waitFor();
+  await page.locator('.monaco-diff-editor .line-delete').waitFor();
   const layout=await page.evaluate(()=>({viewer:document.querySelector('.workspace-viewer').getBoundingClientRect().x,tree:document.querySelector('.workspace-file-sidebar').getBoundingClientRect().x}));
   assert.ok(layout.viewer<layout.tree);
   await page.screenshot({path:resolve(screenshot,'nov4-file-viewer-light.png')});
   await page.evaluate(()=>{document.documentElement.dataset.theme='dark';window.dispatchEvent(new Event('lumo:theme-change'));});
-  await page.waitForFunction(()=>window.__qa.codeView(document.querySelector('.cm-editor'))?.state.facet(window.__qa.darkTheme)===true);
+  await page.waitForFunction(()=>document.querySelector('.workspace-code-shell[data-color-mode=dark] .monaco-editor.vs-dark'));
   await page.screenshot({path:resolve(screenshot,'nov4-file-viewer-dark.png')});
   await page.evaluate(()=>{document.documentElement.dataset.theme='light';window.dispatchEvent(new Event('lumo:theme-change'));});
   pass('N6','左侧代码差异、右侧列表；CodeMirror 语法与明暗主题切换正常');
@@ -843,11 +843,11 @@ try {
   await createTab('浏览器');
   await pane().getByRole('region',{name:'最近打开的网站'}).getByRole('button',{name:/127\.0\.0\.1:1430/}).waitFor();
   pass('N18-history','浏览器新标签页显示历史打开过的网站，可再次打开');
-  await page.evaluate(()=>window.__qa.openArtifact('src/first.ts'));await page.getByRole('tab',{name:'first.ts',exact:true}).waitFor();await pane().locator('.cm-editor').waitFor();
-  const content=pane().locator('.cm-content[contenteditable=true]');await content.fill('未保存的第一份修改');
-  await page.waitForFunction(()=>window.__qa.dock.getState().tabs.some(t=>t.path==='src/first.ts'&&t.dirty));
-  await page.evaluate(()=>window.__qa.openArtifact('src/second.ts'));await page.getByRole('tab',{name:'second.ts',exact:true}).waitFor();await pane().locator('.cm-editor').waitFor();
-  await page.getByRole('tab',{name:'first.ts ·',exact:true}).click();assert.ok((await pane().locator('.cm-content').innerText()).includes('未保存的第一份修改'));
+  await page.evaluate(()=>window.__qa.openArtifact('src/first.ts'));await page.getByRole('tab',{name:'first.ts',exact:true}).waitFor();await pane().locator('.workspace-file-editor:not([hidden]) .monaco-editor').waitFor();
+  await pane().locator('.workspace-file-editor:not([hidden]) .workspace-code .view-line').first().click();await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText('未保存的第一份修改');
+  await page.waitForFunction(()=>window.__qa.dock.getState().tabs.some(t=>t.files?.some(f=>f.path==='src/first.ts'&&f.dirty)));
+  await page.evaluate(()=>window.__qa.openArtifact('src/second.ts'));await page.getByRole('tab',{name:'second.ts',exact:true}).waitFor();await pane().locator('.workspace-file-editor:not([hidden]) .monaco-editor').waitFor();
+  await page.getByRole('tab',{name:'first.ts ·',exact:true}).click();await pane().locator('.workspace-file-editor:not([hidden]) .workspace-code .view-line').filter({hasText:'未保存的第一份修改'}).waitFor();
   page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'关闭标签页：first.ts',exact:true}).click();assert.equal(await page.getByRole('tab',{name:'first.ts ·',exact:true}).count(),1);
   page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'关闭标签页：first.ts',exact:true}).click();assert.equal(await page.getByRole('tab',{name:'first.ts ·',exact:true}).count(),0);
   const before=await page.evaluate(()=>window.__calls.filter(c=>c.command==='terminal_open').length);

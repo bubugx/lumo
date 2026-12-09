@@ -55,7 +55,7 @@ impl MemoryStore {
         let mut lists = vec![keyword];
         // Optional local semantic search is requested through tools, never blocks Agent startup.
         if let Some(root) = root.filter(|r| crate::embeddings::ready(r)) {
-            if let Ok(vector) = crate::embeddings::embed(root, &query, true) {
+            if let Ok(Some(vector)) = crate::embeddings::try_embed_query(root, &query) {
                 let mut q=self.db.prepare("SELECT f.id,v.embedding FROM memory_vectors v JOIN memory_facts f ON f.id=v.id WHERE f.scope IN ('',?1) AND f.state='active' AND v.version=?2 LIMIT 10000").map_err(err)?;
                 let rows = q
                     .query_map(params![scope, crate::embeddings::VERSION], |r| {
@@ -219,7 +219,7 @@ impl MemoryStore {
             .map_err(err)?;
         let mut count = 0;
         for (id, content) in rows {
-            let vector = crate::embeddings::embed(root, &content, false)?;
+            let vector = crate::embeddings::embed_passage(root, &content)?;
             self.db.execute("INSERT INTO memory_vectors(id,version,embedding) SELECT id,?2,?3 FROM memory_facts WHERE id=?1 AND content=?4 AND state='active' ON CONFLICT(id) DO UPDATE SET version=excluded.version,embedding=excluded.embedding",params![id,crate::embeddings::VERSION,crate::embeddings::encode(&vector),content]).map_err(err)?;
             count += 1;
         }

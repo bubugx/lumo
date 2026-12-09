@@ -32,49 +32,73 @@ export function Pressable({
 export function Glass({
   children,
   style,
-  floating = false,
 }: {
   children: React.ReactNode;
   style?: any;
-  floating?: boolean;
 }) {
-  const [reduced, setReduced] = useState(false);
+  return <View style={[styles.glass, style]}>{children}</View>;
+}
+
+export function GlassMaterial() {
+  const [appearance, setAppearance] = useState<"regular" | "opaque" | "contrast">("opaque");
   useEffect(() => {
-    if (!floating || Platform.OS !== "ios") return;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(setReduced);
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceTransparencyChanged",
-      setReduced,
-    );
-    return () => subscription.remove();
-  }, [floating]);
-  if (!floating || reduced || Platform.OS === "android")
-    return (
-      <View
-        style={[
-          styles.glass,
-          style,
-          reduced && { backgroundColor: colors.surface },
-        ]}
-      >
-        {children}
-      </View>
-    );
+    if (Platform.OS === "web") {
+      const reduced = window.matchMedia("(prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce)");
+      const contrast = window.matchMedia("(prefers-contrast: more), (forced-colors: active)");
+      const blurSupported = CSS.supports("backdrop-filter", "blur(1px)") ||
+        CSS.supports("-webkit-backdrop-filter", "blur(1px)");
+      const update = () => setAppearance(contrast.matches ? "contrast" : reduced.matches || !blurSupported ? "opaque" : "regular");
+      reduced.addEventListener("change", update);
+      contrast.addEventListener("change", update);
+      update();
+      return () => {
+        reduced.removeEventListener("change", update);
+        contrast.removeEventListener("change", update);
+      };
+    }
+    if (Platform.OS !== "ios") return;
+    let current = true;
+    const update = async () => {
+      const [transparency, motion, contrast] = await Promise.all([
+        AccessibilityInfo.isReduceTransparencyEnabled(),
+        AccessibilityInfo.isReduceMotionEnabled(),
+        AccessibilityInfo.isDarkerSystemColorsEnabled(),
+      ]);
+      if (current) setAppearance(contrast ? "contrast" : transparency || motion ? "opaque" : "regular");
+    };
+    const subscriptions = [
+      AccessibilityInfo.addEventListener("reduceTransparencyChanged", update),
+      AccessibilityInfo.addEventListener("reduceMotionChanged", update),
+      AccessibilityInfo.addEventListener("darkerSystemColorsChanged", update),
+    ];
+    void update();
+    return () => {
+      current = false;
+      subscriptions.forEach(subscription => subscription.remove());
+    };
+  }, []);
+
+  const translucent = appearance === "regular";
   return (
-    <BlurView
-      intensity={55}
-      tint="light"
-      style={[styles.glass, styles.liquid, style]}
-    >
-      <LinearGradient
-        pointerEvents="none"
-        colors={["#ffffffc0", "#ffffff18", "#ffffff70"]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={StyleSheet.absoluteFill}
-      />
-      {children}
-    </BlurView>
+    <View accessible={false} pointerEvents="none" testID="mobile-glass-material"
+      style={[
+        StyleSheet.absoluteFill,
+        translucent ? Platform.OS === "web" && styles.webGlassBlur : styles.opaqueGlass,
+        appearance === "contrast" && styles.highContrastGlass,
+      ]}>
+      {translucent && (
+        <>
+          {Platform.OS === "ios" && <BlurView intensity={56} tint="light" style={StyleSheet.absoluteFill} />}
+          <LinearGradient
+            colors={["#fffffff5", "#fbfaffed", "#f3eefae6"]}
+            locations={[0, 0.47, 1]}
+            start={{ x: 0.15, y: 0 }}
+            end={{ x: 0.85, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+        </>
+      )}
+    </View>
   );
 }
 export function Action({
@@ -82,6 +106,7 @@ export function Action({
   icon,
   onPress,
   secondary = false,
+  destructive = false,
   disabled = false,
   compact = false,
 }: {
@@ -89,9 +114,11 @@ export function Action({
   icon?: any;
   onPress: () => void;
   secondary?: boolean;
+  destructive?: boolean;
   disabled?: boolean;
   compact?: boolean;
 }) {
+  const foreground = destructive ? colors.danger : secondary ? colors.accent : "#fff";
   return (
     <Pressable
       accessibilityRole="button"
@@ -102,7 +129,7 @@ export function Action({
       style={({ pressed }) => [
         styles.action,
         compact && { minHeight: 36, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 9 },
-        secondary && styles.secondary,
+        (secondary || destructive) && styles.secondary,
         pressed && { opacity: 0.65 },
         disabled && { opacity: 0.4 },
       ]}
@@ -111,10 +138,10 @@ export function Action({
         <Ionicons
           name={icon}
           size={16}
-          color={secondary ? colors.accent : "#fff"}
+          color={foreground}
         />
       )}
-      <Text style={[styles.actionText, compact && { fontSize: 13 }, secondary && { color: colors.accent }]}>
+      <Text style={[styles.actionText, compact && { fontSize: 13 }, { color: foreground }]}>
         {title}
       </Text>
     </Pressable>

@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
 import { Focus, Hand, Link2, Map as MapIcon, Minus, MousePointer2, Play, Plus, Trash2, Workflow } from "lucide-react";
-import { endTypes, nodeType, portLabel } from "./model";
-import { nodeHeight as height, nodeWidth as width, nodePorts, nodePosition } from "./graph";
+import { askModes, endTypes, nodeType, portLabel } from "./model";
+import { nodeHeight as height, nodeWidth as width, nodePorts, nodePosition, portTargets } from "./graph";
 
 const offsets = { next: 0, pass: -15, fail: 15 };
+function portOffset(node, port) {
+  if (!port.startsWith("choice:")) return offsets[port];
+  const ports = nodePorts(node);
+  return (ports.indexOf(port) - (ports.length - 1) / 2) * 16;
+}
 const zoomMin = .2;
 const zoomMax = 1.6;
 
 function linkPath(from, to, kind) {
   const x = from.x + width;
-  const y = from.y + height / 2 + offsets[kind];
+  const y = from.y + height / 2 + portOffset(from, kind);
   if (to.x > x + 24) {
     const target = to.x - 8;
     const end = to.y + height / 2;
@@ -30,7 +35,7 @@ function edgeDescription(edge) {
   return `${edge.node.name || "未命名节点"} · ${portLabel(edge.node, edge.port)} → ${edge.target.name || "未命名节点"}`;
 }
 
-export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, onAdd, onDelete, onArrange, toolbar, status, palette }) {
+export function Canvas({ workflow, generated, selected, onSelect, onPosition, onConnect, onAdd, onDelete, onArrange, toolbar, status, palette }) {
   const view = useRef(null);
   const drawing = useRef(null);
   const gesture = useRef(null);
@@ -56,11 +61,10 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   };
   const canvasWidth = terminals.finish.x + width + 56;
   const canvasHeight = Math.max(385, bottom + 145, terminals.stop.y + height + 48);
-  const edges = nodes.flatMap(node => nodePorts(node).flatMap(port => {
-    const value = node[port];
+  const edges = nodes.flatMap(node => nodePorts(node).flatMap(port => portTargets(node, port).flatMap(value => {
     const target = value === "" ? terminals[port === "fail" ? "stop" : "finish"] : positioned.get(value);
-    return target ? [{ key: node.id + "/" + port, node, port, target, value, ...linkPath(node, target, port) }] : [];
-  }));
+    return target ? [{ key: JSON.stringify([node.id, port, value]), node, port, target, value, ...linkPath(node, target, port) }] : [];
+  })));
   const edge = edges.find(item => item.key === edgePick);
   const activeNode = positioned.get(selected);
   const panMode = hand || spaceDown;
@@ -95,12 +99,13 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
 
   function clearConnection() { setConnection(null); setCursor(null); }
 
-  function wire(id, port, target) {
+  function wire(id, port, target, previous) {
     clearConnection();
     if (!target || (target === "stop" && port !== "fail") || (target === "finish" && port === "fail")) return;
-    setEdgePick(id + "/" + port);
+    const value = target === "stop" || target === "finish" ? "" : target;
+    setEdgePick(JSON.stringify([id, port, value]));
     onSelect("");
-    onConnect(id, port, target === "stop" || target === "finish" ? "" : target);
+    onConnect(id, port, value, previous);
   }
 
   useEffect(() => {
@@ -123,7 +128,8 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   }
 
   function startPan(event) {
-    if (event.button !== 1 && !(event.button === 0 && panMode)) return;
+    const empty = !event.target.closest("[data-target], .edge-hit, .edge-overlay");
+    if (event.button !== 1 && !(event.button === 0 && (panMode || (empty && !connection)))) return;
     event.preventDefault();
     event.stopPropagation();
     startGesture(event, { pan: { x: event.clientX + view.current.scrollLeft, y: event.clientY + view.current.scrollTop } });
@@ -133,6 +139,8 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
     const state = gesture.current;
     if (!state || state.pointerId !== event.pointerId) return;
     if (state.pan) {
+      if (!state.moved && Math.hypot(event.clientX + view.current.scrollLeft - state.pan.x,
+        event.clientY + view.current.scrollTop - state.pan.y) < 4) return;
       state.moved = true;
       view.current.scrollLeft = state.pan.x - event.clientX;
       view.current.scrollTop = state.pan.y - event.clientY;
@@ -161,7 +169,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
     if (state.port) {
       const hovered = document.elementFromPoint(event.clientX, event.clientY);
       const target = hovered?.closest("[data-target]")?.dataset.target;
-      if (target) wire(state.node.id, state.port, target);
+      if (target) wire(state.node.id, state.port, target, state.previous);
       else {
         clearConnection();
         if (state.reconnect || !hovered?.closest(".viewport") || hovered.closest(".edge-hit, .edge-overlay")) return;
@@ -173,20 +181,39 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
     }
   }
 
-  function zoomAt(value) {
+  function zoomAt(value, anchor) {
     const next = Math.max(zoomMin, Math.min(zoomMax, value));
     const viewport = view.current;
-    const x = (viewport.scrollLeft + viewport.clientWidth / 2) / zoom;
-    const y = (viewport.scrollTop + viewport.clientHeight / 2) / zoom;
+    const x0 = anchor?.x ?? viewport.clientWidth / 2;
+    const y0 = anchor?.y ?? viewport.clientHeight / 2;
+    const x = (viewport.scrollLeft + x0) / zoom;
+    const y = (viewport.scrollTop + y0) / zoom;
     setZoom(next);
-    requestAnimationFrame(() => viewport.scrollTo(x * next - viewport.clientWidth / 2, y * next - viewport.clientHeight / 2));
+    requestAnimationFrame(() => viewport.scrollTo(x * next - x0, y * next - y0));
   }
+
+  useEffect(() => {
+    const viewport = view.current;
+    const onWheel = event => {
+      if (event.shiftKey || (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY))) return;
+      event.preventDefault();
+      const bounds = viewport.getBoundingClientRect();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
+      zoomAt(zoom * Math.exp(-delta * .002), { x: event.clientX - bounds.left, y: event.clientY - bounds.top });
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [zoom]);
 
   function fit() {
     const scale = Math.max(zoomMin, Math.min(1, (view.current.clientWidth - 16) / canvasWidth, (view.current.clientHeight - 16) / canvasHeight));
     setZoom(scale);
     view.current.scrollTo(0, 0);
   }
+
+  useEffect(() => {
+    if (generated) fit();
+  }, [generated]);
 
   function pickEdge(item) {
     if (panMode || connection || ignoreClick.current) return;
@@ -195,7 +222,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   }
 
   function removeEdge(item) {
-    onConnect(item.node.id, item.port, null);
+    onConnect(item.node.id, item.port, null, item.value);
     setEdgePick(null);
     setEdgeHover(null);
     view.current.focus();
@@ -204,9 +231,9 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
   function reconnect(event, item) {
     if (event.button !== 0) return;
     setEdgePick(item.key);
-    setConnection({ id: item.node.id, port: item.port });
+    setConnection({ id: item.node.id, port: item.port, previous: item.value });
     setCursor(null);
-    startGesture(event, { node: item.node, port: item.port, reconnect: true });
+    startGesture(event, { node: item.node, port: item.port, previous: item.value, reconnect: true });
   }
 
   function removeSelection() {
@@ -266,21 +293,23 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
               <marker key={port} id={"arrow-" + port} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                 <path d="M0 0 10 5 0 10Z" fill={color}/>
               </marker>)}</defs>
-            {edges.map(item => <g key={item.key} className={`edge-group ${edge?.key === item.key ? "selected" : ""}`}>
+            {edges.map((item, index) => <g key={item.key} className={`edge-group ${edge?.key === item.key ? "selected" : ""}`}
+              style={generated ? { animationDelay: Math.min(index * 45, 650) + 140 + "ms" } : undefined}>
               <path className="edge-hit" d={item.d} data-edge={item.key}
                 onPointerEnter={() => setEdgeHover(item.key)}
                 onPointerLeave={event => {
                   if (event.relatedTarget?.closest?.(".edge-overlay")?.dataset.edgeOverlay !== item.key)
                     setEdgeHover(current => current === item.key ? null : current);
                 }} onClick={() => pickEdge(item)}/>
-              <path className={`edge ${item.port}`} d={item.d} aria-hidden="true" markerEnd={`url(#arrow-${edge?.key === item.key ? "selected" : item.port})`}/>
+              <path className={`edge ${item.port}`} d={item.d} aria-hidden="true" markerEnd={`url(#arrow-${edge?.key === item.key ? "selected" : item.port.startsWith("choice:") ? "next" : item.port})`}/>
               {(item.port !== "next" || item.node.kind === "ask") && <g className={`edge-caption ${item.port}`} transform={`translate(${item.x} ${item.y - 18})`}>
                 <rect x="-25" y="-8" width="50" height="18" rx="5"/>
-                <text textAnchor="middle" dy="5">{portLabel(item.node, item.port)}</text>
+                <text textAnchor="middle" dy="5">{item.port.startsWith("choice:") && portLabel(item.node, item.port).length > 4
+                  ? portLabel(item.node, item.port).slice(0, 3) + "…" : portLabel(item.node, item.port)}</text>
               </g>}
             </g>)}
             {source && cursor && <path className="edge preview" aria-hidden="true"
-              d={`M ${source.x + width} ${source.y + height / 2 + offsets[connection.port]} L ${cursor.x} ${cursor.y}`}/>}
+              d={`M ${source.x + width} ${source.y + height / 2 + portOffset(source, connection.port)} L ${cursor.x} ${cursor.y}`}/>}
           </svg>
           {edges.map(item => {
             const selected = edge?.key === item.key;
@@ -299,7 +328,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                   aria-label="在线上插入节点" title="在线上插入节点" onClick={event => {
                     pickEdge(item);
                     const bounds = event.currentTarget.getBoundingClientRect();
-                    onAdd({ source: item.node.id, port: item.port, at: { x: bounds.left, y: bounds.bottom + 3 } });
+                    onAdd({ source: item.node.id, port: item.port, previous: item.value, at: { x: bounds.left, y: bounds.bottom + 3 } });
                   }}><Plus size={15} aria-hidden="true"/></Button>}
                 <Button type="button" className="icon-button danger-action" aria-label="删除连线" title="删除连线"
                   onClick={() => removeEdge(item)}><Trash2 size={15} aria-hidden="true"/></Button>
@@ -308,22 +337,23 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                 aria-label="更改连线目标" style={{ left: item.endX, top: item.endY }}
                 onPointerDown={event => reconnect(event, item)}
                 onClick={event => {
-                  if (event.detail === 0) setConnection({ id: item.node.id, port: item.port });
+                  if (event.detail === 0) setConnection({ id: item.node.id, port: item.port, previous: item.value });
                 }}><span aria-hidden="true"/></Button>}
             </div>;
           })}
-          {nodes.map(node => {
+          {nodes.map((node, index) => {
             const { icon: Icon, label } = nodeType(node.kind);
             const start = node.id === workflow.start;
-            const mode = node.kind === "ask" ? node.askMode === "confirm" ? "执行确认" : "补充内容" : label;
-            return <div className={`canvas-card kind-${node.kind}`} key={node.id} data-target={node.id} style={{ left: node.x, top: node.y }}>
+            const mode = node.kind === "ask" ? askModes.find(item => item.id === node.askMode)?.name : label;
+            return <div className={`canvas-card kind-${node.kind}`} key={node.id} data-target={node.id}
+              style={{ left: node.x, top: node.y, ...(generated ? { animationDelay: Math.min(index * 45, 650) + "ms" } : {}) }}>
               {start && <span className="entry-mark"><Play size={11} aria-hidden="true"/>入口</span>}
               <span className="input-port" aria-hidden="true"/>
               <Button type="button" className="node" data-node={node.id} title={node.name || "未命名节点"} aria-pressed={selected === node.id}
                 onFocus={() => { if (!connection) { setEdgePick(null); onSelect(node.id); } }}
                 onClick={() => {
                   if (ignoreClick.current) return;
-                  if (source) wire(source.id, connection.port, node.id);
+                  if (source) wire(source.id, connection.port, node.id, connection.previous);
                   else { setEdgePick(null); onSelect(node.id); }
                 }}
                 onPointerDown={event => { if (event.button === 0 && !connection) startGesture(event, { node }); }}
@@ -341,8 +371,9 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                 aria-label={`删除节点「${node.name}」`} title="删除节点" onClick={() => {
                   onDelete(node.id); view.current.focus();
                 }}><Trash2 size={15} aria-hidden="true"/></Button>}
-              {nodePorts(node).map(port => <Button type="button" key={port} className={`port ${port} ${node[port] === null ? "disconnected" : ""}`}
-                aria-label={node.name + " · " + portLabel(node, port) + "连线"} title={portLabel(node, port) + (node[port] === null ? " · 未连接" : "")}
+              {nodePorts(node).map(port => <Button type="button" key={port} className={`port ${port} ${portTargets(node, port).includes(null) ? "disconnected" : ""}`}
+                style={port.startsWith("choice:") ? { top: height / 2 + portOffset(node, port) } : undefined}
+                aria-label={node.name + " · " + portLabel(node, port) + "连线"} title={portLabel(node, port) + (portTargets(node, port).includes(null) ? " · 未连接" : "")}
                 aria-pressed={Boolean(source?.id === node.id && connection.port === port)}
                 onPointerDown={event => {
                   if (event.button !== 0) return;
@@ -352,6 +383,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
                 onClick={event => { if (event.detail === 0) setConnection({ id: node.id, port }); }}/>)}
               {selected === node.id && !source && nodePorts(node).map(port => <Button type="button" key={"add-" + port}
                 className={`port-add ${port}`} aria-label={`从「${portLabel(node, port)}」添加节点`} title={`从「${portLabel(node, port)}」添加节点`}
+                style={port.startsWith("choice:") ? { top: height / 2 + portOffset(node, port) - 13 } : undefined}
                 onClick={event => {
                   const bounds = event.currentTarget.getBoundingClientRect();
                   onAdd({ source: node.id, port, at: { x: bounds.left, y: bounds.bottom + 3 } });
@@ -361,7 +393,7 @@ export function Canvas({ workflow, selected, onSelect, onPosition, onConnect, on
           {Object.entries(terminals).filter(([id]) => id === "finish" || source && connection.port === "fail" || nodes.some(node => nodePorts(node).includes("fail") && node.fail === "")).map(([id, position]) => {
             const { icon: Icon, name } = position;
             return <Button type="button" className={`terminal ${id}`} key={id} data-target={id} style={{ left: position.x, top: position.y }}
-              onClick={() => { if (source) wire(source.id, connection.port, id); }}><Icon size={17} aria-hidden="true"/>{name}</Button>;
+              onClick={() => { if (source) wire(source.id, connection.port, id, connection.previous); }}><Icon size={17} aria-hidden="true"/>{name}</Button>;
           })}
         </div>
       </div>

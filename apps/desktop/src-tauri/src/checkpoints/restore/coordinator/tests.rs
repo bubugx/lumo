@@ -10,7 +10,7 @@ fn setup() -> (crate::checkpoints::tests::Repo, String, std::path::PathBuf) {
     let snapshot = json!({"version":1,"sessions":[source],"workspaces":[workspace],"agents":[],"profiles":[],"resources":[],"plugins":[],"roles":[],
         "activeSession":"session","hostEventCursor":r.store.head().unwrap(),"hostSessionRevision":0});
     let file = r.dir.join("workspace.json");
-    host_snapshot::save(&file, &r.store, &snapshot).unwrap();
+    host_snapshot::save(&file, &r.store, &mut snapshot.clone()).unwrap();
     (r, fp, file)
 }
 fn prepared(r: &crate::checkpoints::tests::Repo, fp: &str, file: &Path) {
@@ -82,7 +82,7 @@ fn stale_projection_blocks_publication_and_retry_never_reapplies_files() {
     assert!(activity::terminal(r.project.to_str().unwrap(), "another").is_err());
     let mut snapshot = host_snapshot::load(&file, &r.store).unwrap();
     snapshot["hostEventCursor"] = json!(r.store.head().unwrap());
-    host_snapshot::save(&file, &r.store, &snapshot).unwrap();
+    host_snapshot::save(&file, &r.store, &mut snapshot.clone()).unwrap();
     assert!(publish_saved(&r.store, &file, "public")
         .unwrap()
         .event
@@ -96,7 +96,7 @@ fn edited_history_during_native_preparation_is_rejected_before_any_file_change()
     provider_ready(&r.store, "public", fork()).unwrap();
     let mut snapshot = host_snapshot::load(&file, &r.store).unwrap();
     snapshot["sessions"][0]["messages"][0]["blocks"][0]["text"] = json!("edited prefix");
-    host_snapshot::save(&file, &r.store, &snapshot).unwrap();
+    host_snapshot::save(&file, &r.store, &mut snapshot.clone()).unwrap();
     let error = reserve_saved(&r.store, &file, "public").unwrap_err();
     assert!(error.contains("已经改变"), "{error}");
     saved_error(&r.store, "public", &error);
@@ -213,7 +213,7 @@ fn committed_restore_can_finish_after_source_deletion_without_republishing() {
         .as_array_mut()
         .unwrap()
         .retain(|s| s["id"] != "session");
-    host_snapshot::save(&file, &r.store, &snapshot).unwrap();
+    host_snapshot::save(&file, &r.store, &mut snapshot.clone()).unwrap();
     global.execute_batch("DROP TRIGGER reject_release").unwrap();
     let acknowledgement = publish_saved(&r.store, &file, "public").unwrap();
     assert!(acknowledgement.event.is_none());

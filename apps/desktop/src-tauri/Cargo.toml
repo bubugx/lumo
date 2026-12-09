@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.63"
+version = "0.1.64"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -22,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 tokio = { version = "1", features = ["full"] }
+notify = "8.2"
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "stream"] }
 axum = { version = "0.8", features = ["ws"] }
@@ -62,7 +63,7 @@ portable-pty = { path = "vendor/portable-pty" }
 core-foundation = "0.10"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-core-graphics", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [target.'cfg(windows)'.dependencies]

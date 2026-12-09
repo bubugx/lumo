@@ -126,9 +126,8 @@ export function discoverModels(agent: Agent, cwd?: string, force = false) {
     .then((items) => {
       if (current !== generation) return items;
       // Don't extend a restored cache entry's freshness without a real fetch.
-      const previous = cache.get(key);
-      const catalog =
-        previous?.items === items ? previous : { items, at: Date.now() };
+      if (cache.get(key)?.items === items) return items;
+      const catalog = { items, at: Date.now() };
       cache.set(key, catalog);
       void persist(key, catalog);
       return items;

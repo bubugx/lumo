@@ -2,6 +2,7 @@
 //! sandbox, while a bounded, per-instance loopback socket carries only RPC data.
 //! Plugin code is never evaluated by the main workbench webview.
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State as HttpState,
@@ -16,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
+    io::{self, Write},
+    mem::size_of,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -26,20 +29,123 @@ use tauri::{
     webview::WebviewBuilder, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State,
     Webview, WebviewUrl,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 const MAX_MESSAGE: usize = 9 * 1024 * 1024;
 const MAX_PENDING: usize = 16;
 const MAX_RATE: u32 = 64;
+const MAX_OUTGOING_BYTES: usize = 32 * 1024 * 1024;
+
+struct Outgoing {
+    message: Value,
+    bytes: OwnedSemaphorePermit,
+}
+
+impl Outgoing {
+    fn new(message: Value, budget: &Arc<Semaphore>) -> Result<Option<Self>, String> {
+        let mut remaining = MAX_OUTGOING_BYTES;
+        let message = if reserve_message_cost(&message, &mut remaining) {
+            message
+        } else {
+            let Some(id) = message["id"].as_u64() else { return Ok(None); };
+            let reply = oversized_response(id);
+            remaining = MAX_OUTGOING_BYTES;
+            reserve_message_cost(&reply, &mut remaining);
+            reply
+        };
+        let bytes = reserve_outgoing(budget, MAX_OUTGOING_BYTES - remaining)?;
+        Ok(Some(Self { message, bytes }))
+    }
+
+    async fn encode(self, budget: &Arc<Semaphore>) -> Result<Option<(String, OwnedSemaphorePermit)>, String> {
+        let Self { message, mut bytes } = self;
+        let encoded = if bytes.num_permits() >= 64 * 1024 {
+            tokio::task::spawn_blocking(move || encode_outgoing(&message))
+                .await
+                .map_err(|_| "插件响应编码中断，已停止该实例")?
+        } else {
+            encode_outgoing(&message)
+        };
+        let Some(text) = encoded else { return Ok(None); };
+        let extra = text.len().saturating_sub(bytes.num_permits());
+        if extra > 0 {
+            bytes.merge(reserve_outgoing(budget, extra)?);
+        }
+        Ok(Some((text, bytes)))
+    }
+}
+
+// Charge the queued JSON tree without reading or escaping string contents.
+fn reserve_message_cost(message: &Value, remaining: &mut usize) -> bool {
+    let cost = size_of::<Value>() + match message {
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => (items.capacity() - items.len()) * size_of::<Value>(),
+        _ => 0,
+    };
+    let Some(left) = remaining.checked_sub(cost) else { return false; };
+    *remaining = left;
+    match message {
+        Value::Array(items) => items.iter().all(|item| reserve_message_cost(item, remaining)),
+        Value::Object(items) => items.iter().all(|(key, value)| {
+            let overhead = size_of::<String>() + size_of::<usize>() + key.capacity();
+            let Some(left) = remaining.checked_sub(overhead) else { return false; };
+            *remaining = left;
+            reserve_message_cost(value, remaining)
+        }),
+        _ => true,
+    }
+}
+
+fn reserve_outgoing(budget: &Arc<Semaphore>, bytes: usize) -> Result<OwnedSemaphorePermit, String> {
+    budget
+        .clone()
+        .try_acquire_many_owned(bytes as u32)
+        .map_err(|_| "插件接收队列超过字节限制".to_owned())
+}
+
 #[derive(Default)]
-pub struct Surfaces(Mutex<HashMap<String, Arc<Surface>>>);
+struct OutgoingFrame(Vec<u8>);
+
+impl Write for OutgoingFrame {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_MESSAGE - self.0.len() {
+            return Err(io::Error::other("插件响应超过通道大小限制"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_outgoing(message: &Value) -> Option<String> {
+    let mut frame = OutgoingFrame::default();
+    if serde_json::to_writer(&mut frame, message).is_err() {
+        return message["id"].as_u64().map(|id| oversized_response(id).to_string());
+    }
+    String::from_utf8(frame.0).ok()
+}
+
+fn oversized_response(id: u64) -> Value {
+    json!({"id":id,"error":"插件响应超过通道大小限制，请分页或缩小读取范围"})
+}
+#[derive(Default)]
+pub struct Surfaces(Mutex<SurfaceRegistry>);
+#[derive(Default)]
+struct SurfaceRegistry {
+    generation: u64,
+    entries: HashMap<String, Arc<Surface>>,
+}
 struct Surface {
     label: String,
     event: String,
     origin: String,
-    document: String,
-    sender: mpsc::Sender<String>,
-    receiver: Mutex<Option<mpsc::Receiver<String>>>,
+    document: Bytes,
+    sender: mpsc::Sender<Outgoing>,
+    receiver: Mutex<Option<mpsc::Receiver<Outgoing>>>,
+    outgoing_bytes: Arc<Semaphore>,
     stop: watch::Sender<bool>,
     pending: Mutex<HashSet<u64>>,
     app: AppHandle,
@@ -54,7 +160,7 @@ struct AppliedLayout {
 }
 impl Drop for Surface {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        self.stop.send_replace(true);
     }
 }
 #[derive(Clone, Deserialize, PartialEq)]
@@ -90,20 +196,69 @@ fn entry(state: &Surfaces, id: &str) -> Result<Arc<Surface>, String> {
         .0
         .lock()
         .map_err(|_| "插件运行时锁不可用")?
+        .entries
         .get(id)
         .cloned()
         .ok_or("插件运行时已关闭".into())
 }
+fn close(surface: &Surface) -> Result<(), String> {
+    surface.stop.send_replace(true);
+    if let Some(view) = surface.app.get_webview(&surface.label) {
+        view.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+pub(crate) fn close_all(app: &AppHandle) {
+    let Some(state) = app.try_state::<Surfaces>() else {
+        return;
+    };
+    let entries = {
+        let Ok(mut registry) = state.0.lock() else {
+            return;
+        };
+        registry.generation += 1;
+        std::mem::take(&mut registry.entries)
+    };
+    for surface in entries.values() {
+        let _ = close(surface);
+    }
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn on_webview_terminated(view: &Webview) {
+    let Some(state) = view.app_handle().try_state::<Surfaces>() else {
+        return;
+    };
+    let surface = state.0.lock().ok().and_then(|registry| {
+        registry
+            .entries
+            .values()
+            .find(|surface| surface.label == view.label())
+            .cloned()
+    });
+    if let Some(surface) = surface {
+        fault(&surface, "插件进程已退出，请重新加载插件");
+    }
+}
 fn fault(surface: &Surface, error: &str) {
+    if surface.stop.send_replace(true) {
+        return;
+    }
     let _ = surface.app.emit_to(
         "main",
         &surface.event,
         json!({"event":"runtime.status","phase":"error","error":error}),
     );
-    let _ = surface.stop.send(true);
-    if let Some(view) = surface.app.get_webview(&surface.label) {
-        let _ = view.close();
+    if let Some(state) = surface.app.try_state::<Surfaces>() {
+        if let Ok(mut registry) = state.0.lock() {
+            registry
+                .entries
+                .retain(|_, entry| !std::ptr::eq(entry.as_ref(), surface));
+        }
     }
+    let _ = close(surface);
 }
 async fn socket(
     upgrade: WebSocketUpgrade,
@@ -113,7 +268,6 @@ async fn socket(
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(surface.origin.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    surface.connected.store(true, Ordering::Relaxed);
     let receiver = surface.receiver.lock().ok().and_then(|mut r| r.take());
     let Some(receiver) = receiver else {
         return StatusCode::CONFLICT.into_response();
@@ -121,10 +275,13 @@ async fn socket(
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| relay(socket, surface, receiver))
+        .on_upgrade(move |socket| {
+            surface.connected.store(true, Ordering::Relaxed);
+            relay(socket, surface, receiver)
+        })
         .into_response()
 }
-async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Receiver<String>) {
+async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Receiver<Outgoing>) {
     let (mut write, mut read) = socket.split();
     let mut stop = surface.stop.subscribe();
     let mut heartbeat = Instant::now();
@@ -135,13 +292,24 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
     loop {
         tokio::select! {
             biased;
-            _ = stop.changed() => break,
+            _ = wait_for_stop(&mut stop) => break,
             _ = timer.tick() => {
                 if heartbeat.elapsed() > Duration::from_secs(12) { fault(&surface,"插件无响应，已隔离停止。可以重新加载；已提交的操作请先核对结果。"); break; }
             }
             message = outgoing.recv() => {
                 let Some(message) = message else { break; };
-                if !matches!(tokio::time::timeout(Duration::from_secs(2), write.send(Message::Text(message.into()))).await, Ok(Ok(()))) {
+                let (text, _bytes) = match message.encode(&surface.outgoing_bytes).await {
+                    Ok(Some(encoded)) => encoded,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        fault(&surface, &error);
+                        break;
+                    }
+                };
+                if *surface.stop.borrow() {
+                    break;
+                }
+                if !matches!(tokio::time::timeout(Duration::from_secs(2), write.send(Message::Text(text.into()))).await, Ok(Ok(()))) {
                     fault(&surface,"插件通信通道无响应，已停止该插件实例"); break;
                 }
             }
@@ -163,7 +331,10 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
                     let accepted=surface.pending.lock().map(|mut p|p.len()<MAX_PENDING && p.insert(id)).unwrap_or(false);
                     if !accepted {fault(&surface,"插件并发请求超过限制或请求标识重复");break;}
                 }
-                if surface.app.emit_to("main", &surface.event, message).is_err() {break;}
+                if surface.app.emit_to("main", &surface.event, message).is_err() {
+                    fault(&surface, "主工作台通信已断开，请重新加载插件");
+                    break;
+                }
             }
         }
     }
@@ -317,6 +488,11 @@ pub async fn plugin_surface_open(
     bounds: Bounds,
 ) -> Result<(), String> {
     trusted(&view)?;
+    let generation = state
+        .0
+        .lock()
+        .map_err(|_| "插件运行时锁不可用")?
+        .generation;
     bounds.validate()?;
     let uuid = uuid::Uuid::parse_str(&instance).map_err(|_| "插件实例标识无效")?;
     if document.len() > 12 * 1024 * 1024 {
@@ -357,9 +533,10 @@ pub async fn plugin_surface_open(
         label: label.clone(),
         event: format!("plugin-surface-{uuid}"),
         origin,
-        document: html,
+        document: Bytes::from(html),
         sender,
         receiver: Mutex::new(Some(receiver)),
+        outgoing_bytes: Arc::new(Semaphore::new(MAX_OUTGOING_BYTES)),
         stop,
         pending: Mutex::new(HashSet::new()),
         app: app.clone(),
@@ -367,11 +544,14 @@ pub async fn plugin_surface_open(
         layout: Mutex::new(AppliedLayout { bounds: bounds.clone(), zoom: 1., visible: false, radius: 0. }),
     });
     {
-        let mut entries = state.0.lock().map_err(|_| "插件运行时锁不可用")?;
-        if entries.len() >= 32 || entries.contains_key(&instance) {
+        let mut registry = state.0.lock().map_err(|_| "插件运行时锁不可用")?;
+        if registry.generation != generation {
+            return Err("主工作台已重新加载".into());
+        }
+        if registry.entries.len() >= 32 || registry.entries.contains_key(&instance) {
             return Err("插件运行实例已存在或数量超过限制".into());
         }
-        entries.insert(instance.clone(), surface.clone());
+        registry.entries.insert(instance.clone(), surface.clone());
     }
     let route = Router::new()
         .route(
@@ -388,21 +568,30 @@ pub async fn plugin_surface_open(
     let mut stopped = surface.stop.subscribe();
     tauri::async_runtime::spawn(async move {
         let _ = axum::serve(listener, route)
-            .with_graceful_shutdown(async move {
-                let _ = stopped.changed().await;
-            })
+            .with_graceful_shutdown(async move { wait_for_stop(&mut stopped).await })
             .await;
     });
     let watch_surface = surface.clone();
     tauri::async_runtime::spawn(async move {
         let mut stop = watch_surface.stop.subscribe();
-        tokio::select! { _=stop.changed()=>{}, _=tokio::time::sleep(Duration::from_secs(15))=>{if !watch_surface.connected.load(Ordering::Relaxed){fault(&watch_surface,"插件启动超时，已停止该实例");}} }
+        tokio::select! {
+            _ = wait_for_stop(&mut stop) => {},
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                if !watch_surface.connected.load(Ordering::Relaxed) {
+                    fault(&watch_surface, "插件启动超时，已停止该实例");
+                }
+            }
+        }
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ui_app = app.clone();
     let ui_url = url.clone();
+    let ui_surface = surface.clone();
     let scheduled = app.run_on_main_thread(move || {
         let result = (|| {
+            if *ui_surface.stop.borrow() {
+                return Err("插件运行时已关闭".into());
+            }
             let allowed = ui_url.clone();
             let builder = isolated_builder(
                 &label,
@@ -449,10 +638,10 @@ pub async fn plugin_surface_open(
         Err(error) => Err(error.to_string()),
     };
     if result.is_err() {
-        if let Ok(mut entries) = state.0.lock() {
-            entries.remove(&instance);
+        if let Ok(mut registry) = state.0.lock() {
+            registry.entries.retain(|_, entry| !Arc::ptr_eq(entry, &surface));
         }
-        let _ = surface.stop.send(true);
+        let _ = close(&surface);
     }
     result
 }
@@ -475,13 +664,10 @@ pub fn plugin_surface_send(
             .map_err(|_| "插件请求锁不可用")?
             .remove(&id);
     }
-    let mut text = message.to_string();
-    if text.len() > MAX_MESSAGE {
-        if let Some(id)=message["id"].as_u64() {
-            text=json!({"id":id,"error":"插件响应超过通道大小限制，请分页或缩小读取范围"}).to_string();
-        } else {return Err("插件事件超过通道大小限制".into());}
-    }
-    surface.sender.try_send(text).map_err(|_| {
+    let outgoing = Outgoing::new(message, &surface.outgoing_bytes).inspect_err(|_| {
+        fault(&surface, "插件接收消息过慢，已停止该实例");
+    })?.ok_or("插件事件超过通道大小限制")?;
+    surface.sender.try_send(outgoing).map_err(|_| {
         fault(&surface, "插件接收消息过慢，已停止该实例");
         "插件接收队列已满".into()
     })
@@ -492,38 +678,51 @@ pub async fn plugin_surface_snapshot(
     view: Webview,
     state: State<'_, Surfaces>,
     instance: String,
+    mirror: Option<bool>,
 ) -> Result<Option<String>, String> {
     trusted(&view)?;
     let surface = entry(&state, &instance)?;
     let child = app.get_webview(&surface.label).ok_or("插件视图已关闭")?;
-    snapshot_webview(child, None).await
+    snapshot_webview(child, mirror.unwrap_or_default().then_some(640.)).await
+}
+
+#[cfg(target_os = "macos")]
+fn snapshot_png(bitmap: &objc2_app_kit::NSBitmapImageRep) -> Option<String> {
+    use base64::Engine;
+    use objc2_app_kit::NSBitmapImageFileType;
+    use objc2_foundation::NSDictionary;
+
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?;
+    let bytes = unsafe { png.as_bytes_unchecked() };
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// Capture actual viewport pixels without resizing or changing page zoom.
 pub(crate) async fn snapshot_webview(child: Webview, width: Option<f64>) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
+        use objc2::{AnyThread, rc::autoreleasepool};
+        use objc2_app_kit::{NSBitmapImageRep, NSImage};
+
         let (tx, rx) = tokio::sync::oneshot::channel();
         child.with_webview(move |webview| {
-            use base64::Engine;
             use objc2::{runtime::AnyObject, rc::Retained};
             let sender = Mutex::new(Some(tx));
-            let callback = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
-                let result = (|| unsafe {
-                    if image.is_null() { return None; }
-                    let tiff: Option<Retained<AnyObject>> = objc2::msg_send![image, TIFFRepresentation];
-                    let bitmap: Option<Retained<AnyObject>> = objc2::msg_send![objc2::class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-                    let properties: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSDictionary), dictionary];
-                    let png: Option<Retained<AnyObject>> = objc2::msg_send![&*bitmap?, representationUsingType: 4usize, properties: &*properties];
-                    let png = png?;
-                    let length: usize = objc2::msg_send![&*png, length];
-                    if length == 0 || length > 16 * 1024 * 1024 { return None; }
-                    let bytes: *const u8 = objc2::msg_send![&*png, bytes];
-                    if bytes.is_null() { return None; }
-                    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(std::slice::from_raw_parts(bytes, length))))
-                })();
+            let callback = block2::RcBlock::new(move |image: *mut NSImage, _error: *mut AnyObject| {
+                // Only the retained, immutable Core Graphics image crosses to the worker.
+                let pixels = unsafe { image.as_ref() }.and_then(|image| unsafe {
+                    image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+                });
                 if let Some(tx) = sender.lock().ok().and_then(|mut sender| sender.take()) {
-                    let _ = tx.send(result);
+                    let _ = tx.send(pixels);
                 }
             });
             unsafe {
@@ -538,9 +737,16 @@ pub(crate) async fn snapshot_webview(child: Webview, width: Option<f64>) -> Resu
                 let _: () = objc2::msg_send![native, takeSnapshotWithConfiguration: config, completionHandler: &*callback];
             }
         }).map_err(|e| e.to_string())?;
-        return tokio::time::timeout(Duration::from_secs(2), rx).await
+        let pixels = tokio::time::timeout(Duration::from_secs(2), rx).await
             .map_err(|_| "插件画面快照超时")?
-            .map_err(|_| "插件画面快照已中断".into());
+            .map_err(|_| "插件画面快照已中断")?;
+        let Some(pixels) = pixels else { return Ok(None); };
+        return tauri::async_runtime::spawn_blocking(move || {
+            autoreleasepool(|_| {
+                let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &pixels);
+                snapshot_png(&bitmap)
+            })
+        }).await.map_err(|error| error.to_string());
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -612,7 +818,6 @@ pub async fn plugin_surface_layout(
 }
 #[tauri::command]
 pub fn plugin_surface_close(
-    app: AppHandle,
     view: Webview,
     state: State<'_, Surfaces>,
     instance: String,
@@ -622,12 +827,78 @@ pub fn plugin_surface_close(
         .0
         .lock()
         .map_err(|_| "插件运行时锁不可用")?
+        .entries
         .remove(&instance);
     if let Some(surface) = surface {
-        let _ = surface.stop.send(true);
-        if let Some(child) = app.get_webview(&surface.label) {
-            child.close().map_err(|e| e.to_string())?;
-        }
+        close(&surface)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn response_budget_covers_queued_and_serialized_messages_until_released() {
+        let value = Value::String("\n".repeat(128));
+        let capacity = 300;
+        let budget = Arc::new(Semaphore::new(capacity));
+        let first = Outgoing::new(value.clone(), &budget).unwrap().unwrap();
+        assert!(Outgoing::new(value.clone(), &budget).is_err());
+        let (text, bytes) = first.encode(&budget).await.unwrap().unwrap();
+        assert_eq!(text, value.to_string());
+        assert_eq!(budget.available_permits(), capacity - text.len());
+        drop(bytes);
+        assert_eq!(budget.available_permits(), capacity);
+    }
+
+    #[tokio::test]
+    async fn fifo_responses_keep_order_and_report_wire_limit() {
+        let budget = Arc::new(Semaphore::new(MAX_OUTGOING_BYTES));
+        let (sender, mut receiver) = mpsc::channel(3);
+        let large = json!({"id":1,"result":"text".repeat(MAX_MESSAGE / 4)});
+        let following = json!({"event":"editor.delta","detail":{"sequence":2}});
+        for message in [large, following.clone()] {
+            sender.try_send(Outgoing::new(message, &budget).unwrap().unwrap()).ok().unwrap();
+        }
+        let (first, _) = receiver.recv().await.unwrap().encode(&budget).await.unwrap().unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["id"], 1);
+        assert!(first["error"].is_string());
+        let (second, _) = receiver.recv().await.unwrap().encode(&budget).await.unwrap().unwrap();
+        assert_eq!(second, following.to_string());
+
+        let oversized = json!({"id":3,"result":"data".repeat(MAX_OUTGOING_BYTES / 4)});
+        let (third, _) = Outgoing::new(oversized, &budget).unwrap().unwrap()
+            .encode(&budget).await.unwrap().unwrap();
+        assert_eq!(third, oversized_response(3).to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn snapshot_png_round_trips_pixels_across_threads() {
+        use base64::Engine;
+        use objc2::{rc::autoreleasepool, AnyThread};
+        use objc2_app_kit::NSBitmapImageRep;
+        use objc2_foundation::NSData;
+
+        let pixels = image::RgbaImage::from_pixel(2, 3, image::Rgba([250, 20, 5, 255]));
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+        let source = NSData::with_bytes(buffer.get_ref());
+        let bitmap = NSBitmapImageRep::imageRepWithData(&source).unwrap();
+        let cg_image = bitmap.CGImage().unwrap();
+        drop(bitmap);
+        let snapshot = std::thread::spawn(move || {
+            autoreleasepool(|_| {
+                let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg_image);
+                snapshot_png(&bitmap).unwrap()
+            })
+        }).join().unwrap();
+        let encoded = snapshot.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!(decoded.to_rgba8(), pixels);
+    }
 }

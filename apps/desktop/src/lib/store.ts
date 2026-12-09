@@ -8,13 +8,14 @@ import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
-import { rememberNavigation, restoreNavigation } from "./navigation-preference";
+import { readNavigation, rememberNavigation, restoreNavigation } from "./navigation-preference";
 import { teamTargets } from "./team-targets";
 import {asksForTeamwork} from './team-governance';
 import { migrateRoleCatalog } from "./role-catalog";
 import { projectTeam, type TeamView } from "./host-team";
 import { createHubRuntime } from "./hub-runtime";
-import { readWorkflow, workflowEnabled, WORKFLOW_MENTION } from "./workflows";
+import { readWorkflow, workflowEnabled, WORKFLOW_MENTION, WORKFLOW_PLUGIN } from "./workflows";
+import { captureWorkflowSource, workflowAssistantEnabled, WORKFLOW_CAPTURE } from "./workflow-authoring";
 import { AGENTS, initial } from "./hub-defaults";
 import { permissionPreference } from "./permission-preferences";
 import { validInstances } from "./provider-instances";
@@ -65,6 +66,7 @@ import type {
   Resource,
   Session,
   Snapshot,
+  StartupPreview,
 } from "./types";
 const scanResourceRoot = createResourceScanner(cwd => call<Resource[]>("scan_resources", { cwd }));
 let applyingReplayableOutput = false;
@@ -85,6 +87,13 @@ export async function syncHostProjection(): Promise<void> {
   await useHub.getState().save();
 }
 const sendJobs = new Set<string>();
+const pendingRetries = new Map<string, () => Promise<void>>();
+function releaseSendJob(sessionId: string) {
+  sendJobs.delete(sessionId);
+  const retry = pendingRetries.get(sessionId);
+  pendingRetries.delete(sessionId);
+  if (retry) void Promise.resolve().then(retry).catch(error => useHub.getState().notify(errorText(error)));
+}
 const teamControlJobs = new Set<string>();
 const immediateRestarts = new Set<string>();
 const pendingDeliveries = new Set<string>();
@@ -357,11 +366,27 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async init() {
     const initStarted = performance.now();
-    set({ ready: false });
+    set({ ready: false, startupPreview: undefined });
     saveAfterRecovery = false;
     await stopHostStream?.();
     const loadStarted = performance.now();
-    let saved = await call<Snapshot | null>("load_state");
+    let saved: Snapshot | null;
+    let acceptPreview = true;
+    const preferred = readNavigation();
+    try {
+      saved = await call<Snapshot | null>("load_state", {
+        preferredSession: preferred?.activeSession,
+        preferredWorkspace: preferred?.activeWorkspace,
+        onPreview: (startupPreview: StartupPreview) => {
+          if (acceptPreview) set({ startupPreview });
+        },
+      });
+    } catch (error) {
+      set({ startupPreview: undefined });
+      throw error;
+    } finally {
+      acceptPreview = false;
+    }
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
@@ -595,10 +620,32 @@ export const useHub = create<Hub>((set, get) => ({
         stopHostStream = undefined;
         await disconnect();
       };
-      stream.startPolling();
+      const needsFastReplay = (sessions: Session[]) => sessions.some(session =>
+        sessionBusy(session) || session.workflowInProgress || session.queuedMessages?.length,
+      );
+      let busy = needsFastReplay(get().sessions);
+      // Live delivery handles regular output. Keep a short recovery window for
+      // a missing final event while a task is active, and back off at rest.
+      stream.startPolling(() => busy ? 1500 : 60000);
+      listeners.push(useHub.subscribe((state, previous) => {
+        if (state.sessions === previous.sessions) return;
+        const next = needsFastReplay(state.sessions);
+        if (next === busy) return;
+        busy = next;
+        if (busy) stream.wakePolling();
+      }));
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        const onVisible = () => { if (!document.hidden) stream.wakePolling(); };
+        window.addEventListener("focus", onVisible);
+        document.addEventListener("visibilitychange", onVisible);
+        listeners.push(() => {
+          window.removeEventListener("focus", onVisible);
+          document.removeEventListener("visibilitychange", onVisible);
+        });
+      }
     }
     startupPhase("host_recovery", recoveryStarted);
-    set({ ready: true });
+    set({ ready: true, startupPreview: undefined });
     if (saveAfterRecovery) stateSave.schedule(false);
     startupPhase("store_ready", initStarted);
     void get().detect();
@@ -719,6 +766,23 @@ export const useHub = create<Hub>((set, get) => ({
     let session = s.sessions.find(
       (t) => t.id === (options.sessionId || s.activeSession),
     );
+    if (options.mentionIds?.includes(WORKFLOW_CAPTURE)) {
+      if (!desktop || !workflowAssistantEnabled(s)) throw Error("请先启用支持需求整理的工作流插件");
+      if (!session || session.id !== s.activeSession || session.archivedAt) throw Error("请打开要整理的会话");
+      if (sessionBusy(session) || sendJobs.has(session.id) || session.queuedMessages?.length ||
+        (session.execution && ["paused", "blocked"].includes(session.execution.status)) ||
+        session.teamRun?.status === "waiting" || session.teamRun?.status === "paused")
+        throw Error("请等待当前任务结束，再使用需求整理");
+      if (attachments.length || options.textReferences?.length || options.mentionIds.some(id => id !== WORKFLOW_CAPTURE))
+        throw Error("需求整理使用当前会话记录，请单独引用「需求整理」，并用文字描述整理范围");
+      const request = rawText.replace(/\[@ [^\]]+\]/g, token =>
+        token.includes(`id="${WORKFLOW_CAPTURE}"`) ? "" : token).trim();
+      if (request.length > 8000) throw Error("整理要求最多 8000 字");
+      captureWorkflowSource(session, request || "将当前会话中已完成的任务整理成可复用的工作流。");
+      options.onAccepted?.();
+      s.update({ page: "plugin", pluginId: WORKFLOW_PLUGIN, pluginSurface: "sidebar", tool: null });
+      return;
+    }
     if (options.sessionId && !session) throw new Error("会话不存在");
     if (!session)
       session =
@@ -733,6 +797,13 @@ export const useHub = create<Hub>((set, get) => ({
       throw Error(s.workflowQuestions[session.id] ? "请先在工作流卡片中回答或停止流程" : "当前工作流正在运行，请等待完成或先停止");
     const original = session.messages.find(message =>
       message.role === "user" && message.id === (options.editMessageId || options.retryMessageId));
+    if (options.retryMessageId && sendJobs.has(session.id) && !sessionBusy(session) &&
+        failedUserMessage(session, options.retryMessageId)) {
+      const sessionId = session.id;
+      if (!pendingRetries.has(sessionId)) s.notify("已安排重试，正在等待上一轮保存完成");
+      pendingRetries.set(sessionId, () => get().send(text, attachments, { ...options, sessionId }));
+      return;
+    }
     if (!original && options.mentionIds?.some(isPluginReference)) {
       const sessionId = session.id;
       const references = options.textReferences || [];
@@ -929,7 +1000,7 @@ export const useHub = create<Hub>((set, get) => ({
         patchSession(id, t => ({ ...t, messages: [...t.messages, { id: uid(), role: "system", name: "Lumo", time: Date.now(), blocks: [{ id: uid(), type: "text", text: errorText(error) }] }] }));
         throw error;
       } finally {
-        sendJobs.delete(id);
+        releaseSendJob(id);
         await get().save();
       }
       return;
@@ -965,7 +1036,7 @@ export const useHub = create<Hub>((set, get) => ({
         get().notify(errorText(error));
       } finally {
         retryTurns.delete(id);
-        sendJobs.delete(id);
+        releaseSendJob(id);
       }
       return;
     }
@@ -1324,8 +1395,8 @@ export const useHub = create<Hub>((set, get) => ({
       await get()
         .save()
         .catch((e) => get().notify(errorText(e)));
-      sendJobs.delete(id);
       retryTurns.delete(id);
+      releaseSendJob(id);
       publishPet();
       const restart = immediateRestarts.delete(id);
       const current = get().sessions.find((t) => t.id === id);

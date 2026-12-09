@@ -1,5 +1,5 @@
 //! Outbound-only connections: no public callback port is needed on the user's computer.
-use super::{adapters, cursor, ingest, save_cursor, status, SocketReply};
+use super::{accept, adapters, cursor, save_cursor, status, SocketReply};
 use crate::notifications::{providers, Channel, Notifications};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProtoMessage;
@@ -58,9 +58,9 @@ async fn send(socket: &mut Socket, v: Value) -> Result<(), String> {
         .await
         .map_err(|_| "机器人连接发送失败".into())
 }
-fn queue(app: &AppHandle, c: &Channel, v: &Value) -> Result<(), String> {
+async fn queue(app: &AppHandle, c: &Channel, v: &Value) -> Result<(), String> {
     if let Some(e) = adapters::parse(c, v) {
-        ingest(&app.state::<Notifications>(), c, e)?;
+        accept(app, c, e).await?;
     }
     Ok(())
 }
@@ -139,7 +139,7 @@ async fn telegram(app: &AppHandle, c: &Channel) -> Result<(), String> {
         }
         online(app, c).await;
         for update in v["result"].as_array().ok_or("Telegram 接收格式无效")? {
-            queue(app, c, update)?;
+            queue(app, c, update).await?;
             if let Some(id) = update["update_id"].as_i64() {
                 offset = offset.max(id + 1);
                 save_cursor(&state, &c.id, &offset.to_string())?;
@@ -171,7 +171,7 @@ async fn onebot(app: &AppHandle, c: &Channel) -> Result<(), String> {
             .ok_or("OneBot 连接关闭")?
             .map_err(|_| "OneBot 接收失败")?;
         if let Some(v) = text(msg)? {
-            queue(app, c, &v)?;
+            queue(app, c, &v).await?;
         }
         ws.flush().await.map_err(|_| "OneBot 连接断开")?;
     }
@@ -201,7 +201,7 @@ async fn slack(app: &AppHandle, c: &Channel) -> Result<(), String> {
             _=heart.tick()=>{if last.elapsed()>Duration::from_secs(100){return Err("Slack 心跳超时".into());}ws.send(Message::Ping(Vec::new().into())).await.map_err(|_|"Slack 心跳失败")?;},
             msg=ws.next()=>{last=Instant::now();let msg=msg.ok_or("Slack 连接关闭")?.map_err(|_|"Slack 接收失败")?;if let Some(v)=text(msg)?{
                 if v["type"]=="disconnect"{return Err("Slack 请求重连".into());}
-                if v["type"]=="events_api" {queue(app,c,&v)?;send(&mut ws,json!({"envelope_id":v["envelope_id"]})).await?;}
+                if v["type"]=="events_api" {queue(app,c,&v).await?;send(&mut ws,json!({"envelope_id":v["envelope_id"]})).await?;}
             }ws.flush().await.map_err(|_|"Slack 连接关闭")?;}
         }
     }
@@ -224,7 +224,7 @@ async fn dingtalk(app: &AppHandle, c: &Channel) -> Result<(), String> {
             msg=ws.next()=>{last=Instant::now();let msg=msg.ok_or("钉钉连接关闭")?.map_err(|_|"钉钉接收失败")?;if let Some(v)=text(msg)?{
                 if v["type"]=="SYSTEM" {send(&mut ws,json!({"code":200,"headers":v["headers"],"message":"OK","data":v["data"]})).await?;if v["headers"]["topic"]=="disconnect"{return Err("钉钉请求重连".into());}}
                 if v["type"]=="CALLBACK" {
-                    if v["headers"]["topic"]=="/v1.0/im/bot/messages/get"{let body:Value=serde_json::from_str(v["data"].as_str().ok_or("钉钉回调格式无效")?).map_err(|_|"钉钉回调格式无效")?;queue(app,c,&body)?;}
+                    if v["headers"]["topic"]=="/v1.0/im/bot/messages/get"{let body:Value=serde_json::from_str(v["data"].as_str().ok_or("钉钉回调格式无效")?).map_err(|_|"钉钉回调格式无效")?;queue(app,c,&body).await?;}
                     send(&mut ws,json!({"code":200,"headers":{"contentType":"application/json","messageId":v["headers"]["messageId"]},"message":"OK","data":json!({"response":{}}).to_string()})).await?;
                 }
             }ws.flush().await.map_err(|_|"钉钉连接关闭")?;}
@@ -259,7 +259,7 @@ async fn qq(app: &AppHandle, c: &Channel) -> Result<(), String> {
                 match v["op"].as_u64(){
                     Some(10)=>{let dur=Duration::from_millis(v["d"]["heartbeat_interval"].as_u64().unwrap_or(30000).clamp(1000,60000));heart=tokio::time::interval_at(tokio::time::Instant::now()+dur,dur);send(&mut ws,json!({"op":2,"d":{"token":format!("QQBot {token}"),"intents":1u64<<25,"shard":[0,1],"properties":{"$os":"lumo","$browser":"lumo","$device":"lumo"}}})).await?;},
                     Some(7)|Some(9)=>return Err("QQ 请求重新认证，请检查机器人权限".into()),
-                    Some(0)=>{if v["t"]=="READY"||v["t"]=="RESUMED"{online(app,c).await;}queue(app,c,&v)?;},_=>{}
+                    Some(0)=>{if v["t"]=="READY"||v["t"]=="RESUMED"{online(app,c).await;}queue(app,c,&v).await?;},_=>{}
                 }
             }ws.flush().await.map_err(|_|"QQ 连接关闭")?;}
         }
@@ -283,7 +283,7 @@ async fn wecom(app: &AppHandle, c: &Channel) -> Result<(), String> {
                 let req=v["headers"]["req_id"].as_str().unwrap_or("");
                 if req==auth {adapters::accepted(&v,"errcode")?;state.control.sockets.lock().await.insert(c.id.clone(),tx.clone());online(app,c).await;}
                 else if let Some((_,ack))=pending.remove(req){let _=ack.send(adapters::accepted(&v,"errcode"));}
-                else {if v["body"]["event"]["eventtype"]=="disconnected_event"{return Err("企微机器人被其他连接接管，请停用重复连接".into());}queue(app,c,&v)?;}
+                else {if v["body"]["event"]["eventtype"]=="disconnected_event"{return Err("企微机器人被其他连接接管，请停用重复连接".into());}queue(app,c,&v).await?;}
             }ws.flush().await.map_err(|_|"企微连接关闭")?;}
         }
     }
@@ -413,7 +413,7 @@ async fn feishu(app: &AppHandle, c: &Channel) -> Result<(), String> {
                 if let Message::Binary(data)=msg {
                     let mut frame=Frame::decode(data.as_ref()).map_err(|_|"飞书帧格式无效")?;
                     if frame.method==0&&header(&frame,"type")=="pong"{if let Ok(v)=serde_json::from_slice::<Value>(&frame.payload){if let Some(seconds)=v["PingInterval"].as_u64(){dur=seconds.clamp(5,120);heart=tokio::time::interval(Duration::from_secs(dur));}}}
-                    else if frame.method==1&&header(&frame,"type")=="event" {if let Some(payload)=parts.merge(&frame)?{let v:Value=serde_json::from_slice(&payload).map_err(|_|"飞书事件格式无效")?;queue(app,c,&v)?;frame.payload=json!({"code":200}).to_string().into_bytes();ws.send(Message::Binary(frame.encode_to_vec().into())).await.map_err(|_|"飞书事件确认失败")?;}}
+                    else if frame.method==1&&header(&frame,"type")=="event" {if let Some(payload)=parts.merge(&frame)?{let v:Value=serde_json::from_slice(&payload).map_err(|_|"飞书事件格式无效")?;queue(app,c,&v).await?;frame.payload=json!({"code":200}).to_string().into_bytes();ws.send(Message::Binary(frame.encode_to_vec().into())).await.map_err(|_|"飞书事件确认失败")?;}}
                 }else if matches!(msg,Message::Close(_)){return Err("飞书连接关闭".into());}
                 ws.flush().await.map_err(|_|"飞书连接关闭")?;
             }

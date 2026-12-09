@@ -138,6 +138,7 @@ impl MemoryStore {
             )
             .optional()
             .map_err(err)?;
+        let search_terms = crate::knowledge::terms(&content).join(" ");
         let tx = self.db.transaction().map_err(err)?;
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // Inferred facts require review. Only directly quoted, persistent user preferences auto-activate.
@@ -173,7 +174,7 @@ impl MemoryStore {
             .map_err(err)?;
         tx.execute(
             "INSERT INTO memory_fact_search(id,terms) VALUES(?1,?2)",
-            params![id, crate::knowledge::terms(&content).join(" ")],
+            params![id, search_terms],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
@@ -278,8 +279,9 @@ impl MemoryStore {
             for id in &turns {
                 self.remove_turn(id)?;
             }
+            // The same WAL serves live host events, so maintenance yields to other connections.
             self.db
-                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum;")
+                .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
                 .map_err(err)?;
         }
         Ok(json!({"facts":facts.len(),"turns":turns.len(),"applied":apply}))

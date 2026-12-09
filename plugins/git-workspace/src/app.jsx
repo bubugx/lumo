@@ -24,6 +24,7 @@ function App() {
   const [commitDrafts, setCommitDrafts] = useState({});
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState("");
+  const [detecting, setDetecting] = useState(true);
   const [changingScope, setChangingScope] = useState(false);
   const dismissFeedback = useRef(null);
   const [revision, refreshView] = useState(0);
@@ -33,11 +34,13 @@ function App() {
   const inFlight = useRef(false);
   const hasContext = useRef(false);
   const scopePending = useRef(false);
-  const refresh = useCallback(async (silent = false) => {
+  const refresh = useCallback(async (silent = false, force = false) => {
+    if (contextRequest.current !== null && silent && !scopePending.current) return;
     const request = ++generation.current;
     contextRequest.current = request;
+    if (!silent || !hasContext.current || scopePending.current) setDetecting(true);
     try {
-      const next = await invoke("context");
+      const next = await invoke("context", { refresh: force });
       if (request !== generation.current) return;
       hasContext.current = true;
       scopePending.current = false;
@@ -50,29 +53,42 @@ function App() {
         setError(errorText(error));
       }
     } finally {
-      if (contextRequest.current === request) contextRequest.current = null;
+      if (contextRequest.current === request) {
+        contextRequest.current = null;
+        setDetecting(false);
+      }
     }
   }, []);
   useEffect(() => {
+    let visible = true;
     void refresh();
     const unsubscribe = window.lumo.on?.("context.changed", detail => {
-      if (detail?.scopeChanged) {
-        ++contextEpoch.current;
-        scopePending.current = true;
-        setChangingScope(true);
-        dismissFeedback.current?.();
-      }
-      void refresh(true);
+      if (!detail?.scopeChanged) return;
+      ++contextEpoch.current;
+      scopePending.current = true;
+      setChangingScope(true);
+      dismissFeedback.current?.();
+      if (visible) void refresh(true);
+      else ++generation.current;
     });
     const focus = () => {
-      if (!inFlight.current && contextRequest.current === null && document.visibilityState !== "hidden") void refresh(true);
+      if (visible && !inFlight.current && contextRequest.current === null && document.visibilityState !== "hidden")
+        void refresh(true);
     };
+    const visibility = window.lumo.on?.("surface.changed", detail => {
+      if (typeof detail?.visible !== "boolean" || visible === detail.visible) return;
+      visible = detail.visible;
+      if (!visible) return;
+      if (scopePending.current) void refresh(true);
+      else focus();
+    });
     window.addEventListener("focus", focus);
-    const timer = setInterval(focus, 15000);
+    const timer = setInterval(focus, 30000);
     return () => {
       ++generation.current;
       ++contextEpoch.current;
       unsubscribe?.();
+      visibility?.();
       window.removeEventListener("focus", focus);
       clearInterval(timer);
       dismissFeedback.current?.();
@@ -110,16 +126,20 @@ function App() {
   const repository = context?.repository;
   return <main className="git-app">
     {error && <p className="git-error" role="alert">{error}</p>}
-    {context ? <Workspace key={JSON.stringify([context.sessionId, repository?.id, context.configuredPath])}
-      context={context} pendingAction={pendingAction} changingScope={changingScope} run={run} refresh={() => refresh()} revision={revision}
+    {context && !changingScope ? <Workspace key={JSON.stringify([context.sessionId, repository?.id, context.configuredPath])}
+      context={context} pendingAction={pendingAction} changingScope={changingScope} detecting={detecting} run={run} refresh={() => refresh(false, true)} revision={revision}
       commitDrafts={commitDrafts} setCommitDrafts={setCommitDrafts} /> :
-      <div className="git-discover">
-        {error ? <button type="button" onClick={() => refresh()}>重新检测</button> : <p role="status">正在检测项目仓库…</p>}
-      </div>}
+      <section className="git-discover" aria-busy={detecting}>
+        {detecting ? <div className="git-detect-status" role="status">
+          <LoaderCircle size={24} className="git-toolbar-spinner" aria-hidden="true" />
+          <h2>正在检测项目仓库</h2>
+          <p>正在查找可用的 Git 仓库并读取变更。</p>
+        </div> : <button type="button" onClick={() => refresh(false, true)}>重新检测</button>}
+      </section>}
   </main>;
 }
 
-function Workspace({ context, pendingAction, changingScope, run, refresh, revision, commitDrafts, setCommitDrafts }) {
+function Workspace({ context, pendingAction, changingScope, detecting, run, refresh, revision, commitDrafts, setCommitDrafts }) {
   const repo = context.repository;
   const busy = !!pendingAction || changingScope;
   const remotePending = remoteLabels[pendingAction];
@@ -217,7 +237,7 @@ function Workspace({ context, pendingAction, changingScope, run, refresh, revisi
             {pendingAction === "push" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />}<span>推送</span>
           </button>
         </>}
-        <button type="button" className="git-icon git-quiet" aria-label="刷新 Git" title="刷新 Git" onClick={refresh}><RefreshCw size={16} aria-hidden="true" /></button>
+        <button type="button" className="git-icon git-quiet" aria-label={detecting ? "正在刷新 Git" : "刷新 Git"} title="刷新 Git" disabled={detecting} onClick={refresh}><RefreshCw className={detecting ? "git-toolbar-spinner" : ""} size={16} aria-hidden="true" /></button>
         {context.canWrite && <button type="button" className="git-toolbar-action" aria-label="选择仓库" title="选择仓库" onClick={() => setPicker(true)}><FolderOpen size={16} aria-hidden="true" /><span>选择仓库</span></button>}
       </div>
     </header>

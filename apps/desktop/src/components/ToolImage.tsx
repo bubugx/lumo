@@ -1,8 +1,9 @@
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useState } from "react";
-import { call, errorText } from "../lib/bridge";
+import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { openConversationImageInSystem } from "../lib/file-preview";
 export { toolImagePath } from "@lumo/protocol/activity";
 export function ToolImage({
   path,
@@ -43,7 +44,8 @@ export function ToolImage({
       {error ? (
         <p role="alert">{error}</p>
       ) : url ? (
-        <ImagePreviewDialog name={name} trigger={
+        <ImagePreviewDialog name={name} sessionId={sessionId}
+          openInSystem={desktop ? () => openConversationImageInSystem(sessionId, { kind: "tool", path }) : undefined} trigger={
           <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
             <img src={url} alt={name} />
           </UiButton>

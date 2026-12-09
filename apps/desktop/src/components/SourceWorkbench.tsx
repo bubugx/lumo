@@ -5,7 +5,7 @@ import { File, Image, Search } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { executionOverview } from "../lib/execution-overview";
-import { openChatImagePreview, previewKind } from "../lib/file-preview";
+import { openChatImagePreview, openConversationImageInSystem, previewKind } from "../lib/file-preview";
 import type { ToolTab } from "../lib/tool-dock";
 import { useToolDock } from "../lib/tool-dock";
 import { ArtifactPreview } from "./ArtifactPreview";
@@ -100,6 +100,8 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
               <FileReferenceMenu target={fileReference} key={selected.id}>
                 <ArtifactPreview cwd="" path={selected.name} content={text} readAsset={readAsset}
                   openImage={desktop && kind === "image" && !/\.svg$/i.test(selected.name) ? openImage : undefined}
+                  openImageInSystem={sessionId ? () => openConversationImageInSystem(sessionId, { kind: "attachment", attachmentId: selected.id }) : undefined}
+                  imageSessionId={sessionId}
                   thumbnail={selected.preview} fileReferenceEnabled={!!fileReference} />
               </FileReferenceMenu>
             )}

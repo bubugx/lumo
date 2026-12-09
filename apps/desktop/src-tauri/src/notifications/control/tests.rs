@@ -52,8 +52,13 @@ fn sender_authorization_is_exact_and_wechat_stays_bound_to_qr_owner() {
 fn inbox_deduplicates_survives_restart_and_keeps_routes_private() {
     let c = channel("telegram");
     let state = service(&c);
-    ingest(&state, &c, event()).unwrap();
-    ingest(&state, &c, event()).unwrap();
+    assert!(pending(&state).unwrap().is_empty());
+    assert!(!state.root.join("notifications/control/inbox.sqlite").exists());
+    assert!(ingest(&state, &c, event()).unwrap());
+    assert!(!ingest(&state, &c, event()).unwrap());
+    let pending = pending(&state).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(!json!(pending[0]).to_string().contains("private-credential"));
     let conn = db(&state).unwrap();
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM inbox", [], |r| r.get::<_, i64>(0))

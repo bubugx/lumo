@@ -6,7 +6,8 @@ import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
-import { randomBytes, createHash, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
+import { randomBytes, createHash, scrypt, timingSafeEqual, createHmac } from 'node:crypto';
+import { promisify } from 'node:util';
 import semver from 'semver';
 import { database } from './database.mjs';
 import { addRegister, estimate, mergeRegisters } from './analytics.mjs';
@@ -18,8 +19,18 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const token = (bytes = 32) => randomBytes(bytes).toString('base64url');
 const now = () => Date.now();
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
-function passwordHash(password) { const salt = token(16); return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`; }
-function checkPassword(password, encoded) { const [salt, data] = encoded.split(':'); const actual = scryptSync(password, salt, 64); const expected = Buffer.from(data, 'hex'); return actual.length === expected.length && timingSafeEqual(actual, expected); }
+const derivePassword = promisify(scrypt);
+async function passwordHash(password) {
+  const salt = token(16);
+  const key = await derivePassword(password, salt, 64);
+  return `${salt}:${key.toString('hex')}`;
+}
+async function checkPassword(password, encoded) {
+  const [salt, data] = encoded.split(':');
+  const actual = await derivePassword(password, salt, 64);
+  const expected = Buffer.from(data, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
 function text(value, min, max, label) { if (typeof value !== 'string' || value.trim().length < min || value.length > max) throw fail(`${label}格式不正确`); return value.trim(); }
 async function registryMetadata(response) {
   const limit=256*1024, pieces=[];let size=0;
@@ -78,7 +89,12 @@ export async function createApp(options = {}) {
     if (bootstrap.password.length < 12) throw new Error('管理员密码至少需要 12 位');
     const existingAdmin = db.prepare('SELECT role FROM users WHERE email=?').get(bootstrap.email.toLowerCase());
     if (existingAdmin && existingAdmin.role !== 'admin') throw new Error('管理员邮箱已被发布者账户使用，请指定独立的管理员邮箱');
-    if (!existingAdmin) db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(token(16),bootstrap.email.toLowerCase(),'管理员',passwordHash(bootstrap.password),'admin',now());
+    if (!existingAdmin) {
+      const email = bootstrap.email.toLowerCase();
+      const password = await passwordHash(bootstrap.password);
+      db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO NOTHING').run(token(16),email,'管理员',password,'admin',now());
+      if (db.prepare('SELECT role FROM users WHERE email=?').get(email)?.role !== 'admin') throw new Error('管理员邮箱已被发布者账户使用，请指定独立的管理员邮箱');
+    }
   }
   // Existing pairing capabilities remain valid until explicitly revoked.
   db.prepare('UPDATE rooms SET expires=0 WHERE expires<>0').run();
@@ -98,16 +114,19 @@ export async function createApp(options = {}) {
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw fail('邮箱格式不正确');
     const name=text(request.body.name || email.split('@')[0],1,50,'昵称');
     if(db.prepare('SELECT 1 FROM users WHERE email=?').get(email))throw fail('邮箱已注册',409);
-    const u={id:token(16),email,name,password:passwordHash(request.body.password),role:'publisher',created:now()};
-    db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(u.id,u.email,u.name,u.password,u.role,u.created);return login(request,reply,u);
+    const password = await passwordHash(request.body.password);
+    const u={id:token(16),email,name,password,role:'publisher',created:now()};
+    const inserted = db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO NOTHING').run(u.id,u.email,u.name,u.password,u.role,u.created);
+    if (!inserted.changes) throw fail('邮箱已注册',409);
+    return login(request,reply,u);
   });
   app.post('/v1/auth/login',{schema:authSchema,config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(request,reply)=>{
     mutation(request);const u=db.prepare('SELECT * FROM users WHERE email=?').get(request.body.email.trim().toLowerCase());
-    if(!u || !checkPassword(request.body.password,u.password))throw fail('邮箱或密码不正确',401);return login(request,reply,u);
+    if(!u || !(await checkPassword(request.body.password,u.password)))throw fail('邮箱或密码不正确',401);return login(request,reply,u);
   });
   app.post('/v1/auth/admin/login',{schema:authSchema,config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(request,reply)=>{
     mutation(request);const u=db.prepare('SELECT * FROM users WHERE email=?').get(request.body.email.trim().toLowerCase());
-    if(!u || !checkPassword(request.body.password,u.password))throw fail('邮箱或密码不正确',401);
+    if(!u || !(await checkPassword(request.body.password,u.password)))throw fail('邮箱或密码不正确',401);
     if(u.role!=='admin')throw fail('这个账户没有管理员权限',403);
     return login(request,reply,u);
   });
@@ -116,14 +135,21 @@ export async function createApp(options = {}) {
   function publicPlugins(where = "p.status='published' AND r.status='published'", params = []) {
     return db.prepare(`SELECT p.id,p.package_name AS packageName,p.official,p.status,p.owner,p.updated,r.version,r.manifest,r.icon_data AS iconData,r.tarball,r.integrity,r.notes,r.created AS submittedAt,r.review_notes AS reviewNotes,r.reviewed_at AS reviewedAt,r.status AS releaseStatus,u.name AS author FROM plugins p JOIN releases r ON r.plugin_id=p.id JOIN users u ON u.id=p.owner WHERE ${where} ORDER BY r.created DESC,r.version DESC`).all(...params).map(p=>({...p,official:!!p.official,manifest:JSON.parse(p.manifest)}));
   }
-  function newest(rows){return [...new Set(rows.map(r=>r.id))].map(id=>rows.filter(r=>r.id===id).sort((a,b)=>semver.rcompare(a.version,b.version))[0]);}
+  function newest(rows) {
+    const plugins = new Map();
+    for (const release of rows) {
+      const previous = plugins.get(release.id);
+      if (!previous || semver.gt(release.version, previous.version)) plugins.set(release.id, release);
+    }
+    return plugins;
+  }
   app.get('/v1/plugins',async request=>{
     const query=String(request.query.q || '').toLowerCase().slice(0,100);
-    return {plugins:newest(publicPlugins()).filter(p=>`${p.manifest.name} ${p.manifest.description} ${p.packageName}`.toLowerCase().includes(query))};
+    return {plugins:[...newest(publicPlugins()).values()].filter(p=>`${p.manifest.name} ${p.manifest.description} ${p.packageName}`.toLowerCase().includes(query))};
   });
-  app.get('/v1/plugins/:id',async request=>{const versions=publicPlugins().filter(p=>p.id===request.params.id).sort((a,b)=>semver.rcompare(a.version,b.version));if(!versions.length)throw fail('插件不存在',404);return{plugin:versions[0],versions};});
+  app.get('/v1/plugins/:id',async request=>{const versions=publicPlugins("p.status='published' AND r.status='published' AND p.id=?",[request.params.id]).sort((a,b)=>semver.rcompare(a.version,b.version));if(!versions.length)throw fail('插件不存在',404);return{plugin:versions[0],versions};});
   app.post('/v1/plugins/updates',{schema:{body:{type:'object',required:['installed'],additionalProperties:false,properties:{installed:{type:'array',maxItems:200,items:{type:'object',required:['id','version'],additionalProperties:false,properties:{id:{type:'string',maxLength:100},version:{type:'string',maxLength:50}}}}}}}},async request=>{
-    const catalog=newest(publicPlugins());return{updates:request.body.installed.flatMap(current=>{const p=catalog.find(p=>p.id===current.id);return p&&semver.valid(current.version)&&semver.gt(p.version,current.version)?[p]:[];})};
+    const catalog=newest(publicPlugins());return{updates:request.body.installed.flatMap(current=>{const p=catalog.get(current.id);return p&&semver.valid(current.version)&&semver.gt(p.version,current.version)?[p]:[];})};
   });
   app.get('/v1/publisher/plugins',async request=>{const u=user(request);return{plugins:publicPlugins('p.owner=?',[u.id])};});
   // npm is the distribution source. The package must publish its assigned account

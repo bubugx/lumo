@@ -75,13 +75,16 @@ snapshot.sessions[0].permissionMode='auto';await invoke('save_state',{snapshot})
 window.__qaState={...snapshot,activeSession:'s',notify:message=>report({check:'notice',message}),save:()=>invoke('save_state',{snapshot}),update:()=>{}};
 let change;function App(){const[p,setP]=useState(path);change=setP;return <div id="file"><FileWorkbench cwd={cwd} tab={{id:'qa-file',kind:'files',sessionId:'s',path:p,revision:p}}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 await wait(()=>document.querySelector('.artifact-markdown')?.textContent.includes('完全访问保存成功'),'readonly markdown in viewer');
-await sleep(300);assert(document.querySelector('[title^="只读查看"]')?.disabled,'readonly save enabled');
+await sleep(300);assert(document.querySelector('button[aria-label="保存文件"]')?.disabled,'readonly save enabled');
 await report({check:'external-markdown-ui',capture:'external-markdown'});
 change(external+'/index.html');await wait(()=>html?.color==='rgb(12, 34, 56)','external HTML CSS/modules/storage');
 await report({check:'external-html',capture:'external-html',html});
 await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,externalMarkdown:true,externalAssets:true,fullWrite:true,noProjectWrite:true,html})});
 }catch(error){await report({check:'failed',capture:'failed',body:document.body.innerText.slice(0,500)});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:false,error:String(error.message||error),stack:error.stack})});}})();
 ` }, bundle: true, format: 'iife', outfile: output + '/test.js', plugins: [{ name: 'qa-store', setup(b) {
+  // This fixture exercises Markdown and HTML previews. Monaco workers are bundled by Vite.
+  b.onResolve({ filter: /^\.\/WorkspaceCodeEditor$/ }, () => ({ path: 'editor', namespace: 'qa-editor' }));
+  b.onLoad({ filter: /.*/, namespace: 'qa-editor' }, () => ({ contents: 'export function WorkspaceCode() { throw Error("Unexpected code editor in file preview fixture"); }', loader: 'js' }));
   b.onResolve({ filter: /(?:^|\/)store$/ }, () => ({ path: 'store', namespace: 'qa' }));
   b.onLoad({ filter: /.*/, namespace: 'qa' }, () => ({ contents: 'export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};', loader: 'js' }));
 } }] });

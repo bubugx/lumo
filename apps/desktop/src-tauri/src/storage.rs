@@ -15,12 +15,45 @@ pub fn set_key(root: &Path, id: &str, key: &str) -> Result<(), String> {
     )
 }
 pub fn save(path: &Path, value: &Value) -> Result<(), String> {
+    prepare_save(path, value)?.commit(value)
+}
+
+pub(crate) struct PreparedSave {
+    temporary: PathBuf,
+    path: PathBuf,
+    written: fs::Metadata,
+    committed: bool,
+}
+
+impl PreparedSave {
+    pub(crate) fn commit(mut self, value: &Value) -> Result<(), String> {
+        fs::rename(&self.temporary, &self.path).map_err(|e| e.to_string())?;
+        self.committed = true;
+        #[cfg(unix)]
+        if let Some(parent) = self.path.parent() {
+            fs::File::open(parent)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        crate::plugin_authorization::remember(&self.path, &self.written, value);
+        Ok(())
+    }
+}
+
+impl Drop for PreparedSave {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+pub(crate) fn prepare_save(path: &Path, value: &Value) -> Result<PreparedSave, String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -30,19 +63,17 @@ pub fn save(path: &Path, value: &Value) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
-        let written = file.metadata().map_err(|e|e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            fs::File::open(parent)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())?;
+        if path.file_name().is_some_and(|name| name == "workspace.json") {
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut file);
+            serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        } else {
+            let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
         }
-        crate::plugin_authorization::remember(path, &written, value);
-        Ok(())
+        file.sync_all().map_err(|e| e.to_string())?;
+        let written = file.metadata().map_err(|e| e.to_string())?;
+        Ok(PreparedSave { temporary: tmp.clone(), path: path.to_path_buf(), written, committed: false })
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -424,6 +455,57 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
     Ok(
         json!({"id":id,"path":fs::canonicalize(directory).map_err(|e|e.to_string())?,"manifest":manifest,"iconData":icon_data,"panelHtml":panel,"script":entry,"enabled":false}),
     )
+}
+
+pub(crate) fn sync_dev_plugins(file: &Path, host: &crate::host_store::HostStore, paths: &[String]) -> Result<(), String> {
+    let local = paths.iter().map(|path| {
+        load_plugin(path).map_err(|error| format!("无法加载本地插件 {path}：{error}"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let root = file.parent().ok_or("应用目录不存在")?;
+    let mut snapshot = crate::host_snapshot::load_compact(file, host)?;
+    if snapshot.is_null() {
+        snapshot = json!({"version":1,"sessions":[],"workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[]});
+    }
+    let installed = snapshot["plugins"].as_array_mut().ok_or("插件列表格式无效")?;
+    let mut changed = false;
+    for mut plugin in local {
+        let existing = installed.iter_mut().find(|item| item["id"] == plugin["id"]);
+        let dir = root.join("plugins").join(plugin["id"].as_str().ok_or("插件 ID 无效")?);
+        let current = load_plugin(&dir.to_string_lossy()).ok();
+        let matches = current.as_ref().is_some_and(|current| {
+            let mut manifest = current["manifest"].clone();
+            for asset in ["entry", "panel", "icon"] {
+                if let Some(path) = manifest[asset].as_str() {
+                    manifest[asset] = json!(path.rsplit('/').next());
+                }
+            }
+            manifest == plugin["manifest"] && ["script", "panelHtml", "iconData"].iter().all(|key| current[*key] == plugin[*key])
+        });
+        if let Some(current) = current.filter(|_| matches) {
+            plugin = current;
+        } else {
+            persist_plugin(root, &mut plugin)?;
+        }
+        if let Some(existing) = existing {
+            for key in ["manifest", "path", "iconData"] {
+                if existing[key] != plugin[key] {
+                    existing[key] = plugin[key].clone();
+                    changed = true;
+                }
+            }
+        } else {
+            plugin["enabled"] = json!(true);
+            installed.push(plugin);
+            changed = true;
+        }
+    }
+    if changed {
+        defer_managed_plugin_assets(file, &mut snapshot);
+        let prepared = crate::host_snapshot::prepare_save(file, &mut snapshot)?;
+        crate::host_snapshot::publish_save(file, host, &snapshot, prepared)?;
+    }
+    eprintln!("[Lumo] Loaded {} local development plugins.", paths.len());
+    Ok(())
 }
 pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), String> {
     if let Some(required) = manifest.get("minimumClientVersion") {

@@ -28,7 +28,7 @@ export function DeviceList({
   return (
     <View style={[styles.list, compact && { marginTop: 0, gap: 2 }]}>
       {devices.map((device) => (
-        <View key={device.id} style={styles.row}>
+        <View key={device.id} style={[styles.row, device.id === activeId && styles.active]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`切换设备：${device.name}`}
@@ -42,7 +42,7 @@ export function DeviceList({
               <Text numberOfLines={1} style={[styles.name, compact && { fontSize: 14, flex: 1 }]}>
                 {device.name}
               </Text>
-              <Text style={styles.status}>
+              <Text numberOfLines={1} style={styles.status}>
                 {!compact && device.id === activeId ? "当前设备 · " : ""}
                 {statusText[device.status]}
               </Text>
@@ -71,20 +71,23 @@ export function DeviceList({
 }
 const styles = StyleSheet.create({
   list: { gap: 8, marginTop: 16 },
-  row: { flexDirection: "row", alignItems: "center", gap: 8 },
+  row: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 10 },
+  active: { backgroundColor: palette.brandSoft },
   select: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingVertical: 8,
+    paddingLeft: 8,
+    minHeight: 48,
   },
   copy: { flex: 1, minWidth: 0 },
   name: { fontSize: 15, color: palette.text, lineHeight: 22 },
-  status: { fontSize: 12, color: palette.muted, lineHeight: 18 },
+  status: { flexShrink: 1, fontSize: 12, color: palette.muted, lineHeight: 18 },
   manage: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
   },

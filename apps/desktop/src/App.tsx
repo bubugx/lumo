@@ -1,3 +1,4 @@
+import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
 import {
   pluginContributions,
@@ -9,7 +10,7 @@ import { PluginRuntimes } from "./components/PluginRuntimes";
 import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
-import { MessageNotice, Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { MessageNotice, Button as UiButton } from "@lumo/ui";
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,16 +20,14 @@ import {
   Home,
   ListTree,
   MessageCircleQuestion,
-  MessageSquare,
   PanelLeft,
   PanelRight,
   Search,
   Settings,
   SlidersHorizontal,
   SquarePen,
-  Users,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
@@ -37,6 +36,7 @@ import {
   ClientUpdateEntry,
 } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
+import { ConversationSearch } from "./components/ConversationSearch";
 const Feedback = lazyView(() =>
   import("./components/Feedback").then((m) => ({ default: m.Feedback })),
   null,
@@ -69,7 +69,6 @@ import {
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
 import { runDueSchedules } from "./lib/schedules";
-import { executionStarted } from "./lib/sessions";
 import { useHub } from "./lib/store";
 import { initUsageMetrics } from "./lib/usage";
 const SettingsPage = lazyView(() =>
@@ -117,6 +116,12 @@ function startWorkbench() {
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
+  const [gitDiff, setGitDiff] = useState<{ path: string; original: string; modified: string } | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => setGitDiff((event as CustomEvent).detail);
+    window.addEventListener("lumo:git-diff", open);
+    return () => window.removeEventListener("lumo:git-diff", open);
+  }, []);
   const [feedback, setFeedback] = useState(false);
   const feedbackButton = useRef<HTMLButtonElement>(null);
   const s = useHub(useShallow(state => ({
@@ -133,6 +138,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     pluginSurface: state.pluginSurface,
     plugins: state.plugins,
     ready: state.ready,
+    startupPreview: state.startupPreview,
     scan: state.scan,
     sessions: navigationSessions(state),
     sidebarCollapsed: state.sidebarCollapsed,
@@ -144,10 +150,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   })));
   const floatState = useExecutionFloat();
   const floatVisible =
-    executionStarted(s.sessions.find((t) => t.id === s.activeSession)) &&
+    s.sessions.find((t) => t.id === s.activeSession)?.started &&
     executionFloatVisible(floatState, s.activityFloatEnabled !== false);
-  const [search, setSearch] = useState(false),
-    [query, setQuery] = useState("");
+  const [search, setSearch] = useState(false);
+  const selectSearchResult = useCallback((id: string) => {
+    selectChat(id);
+    setSearch(false);
+  }, []);
   const [onboarding, setOnboarding] = useState(initialOnboarding);
   const [startupError, setStartupError] = useState("");
   const [startupAttempt, setStartupAttempt] = useState(0);
@@ -364,37 +373,47 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   useEffect(() => {
     if (isPet || !s.ready || s.detecting) return;
     void runDueSchedules();
-    const pollChannels = () => void import("./lib/channel-tasks").then(m => m.pollChannelTasks());
-    if (desktop) pollChannels();
-    const channelTimer = desktop ? window.setInterval(pollChannels, 3000) : undefined;
-    const taskTimer = window.setInterval(
-      () => void useHub.getState().tickExecutions(),
-      1000,
-    );
-    if (!desktop) return () => clearInterval(taskTimer);
+    let taskTimer: number | undefined;
+    const refreshTaskTimer = (state: ReturnType<typeof useHub.getState>) => {
+      const needsTick = state.sessions.some(session =>
+        session.queuedMessages?.[0]?.teamRequested ||
+        (session.execution?.status === "active" && !session.execution.hostManaged),
+      );
+      if (needsTick && taskTimer === undefined)
+        taskTimer = window.setInterval(() => void useHub.getState().tickExecutions(), 1000);
+      else if (!needsTick && taskTimer !== undefined) {
+        window.clearInterval(taskTimer);
+        taskTimer = undefined;
+      }
+    };
+    refreshTaskTimer(useHub.getState());
+    const offTasks = useHub.subscribe((state, previous) => {
+      if (state.sessions !== previous.sessions) refreshTaskTimer(state);
+    });
     let off: (() => void) | undefined;
+    let offChannels: (() => void) | undefined;
     let disposed = false;
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen("scheduler-tick", () => void runDueSchedules(), {
-          target: "main",
-        }),
-      )
-      .then((fn) => {
-        if (disposed) fn();
-        else off = fn;
-      });
+    if (desktop) {
+      void import("./lib/channel-tasks").then(({ watchChannelTasks }) => {
+        if (!disposed) offChannels = watchChannelTasks();
+      }).catch(error => useHub.getState().notify(errorText(error)));
+      void import("@tauri-apps/api/event")
+        .then(({ listen }) => listen("scheduler-tick", () => void runDueSchedules(), { target: "main" }))
+        .then((fn) => { if (disposed) fn(); else off = fn; })
+        .catch(error => useHub.getState().notify(errorText(error)));
+    }
     return () => {
       disposed = true;
       clearInterval(taskTimer);
-      clearInterval(channelTimer);
+      offTasks();
+      offChannels?.();
       off?.();
     };
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
   if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (!s.ready) return (
-    <StartupScreen error={startupError} onRetry={() => {
+    <StartupScreen error={startupError} preview={s.startupPreview} onRetry={() => {
       setStartupError("");
       setStartupAttempt((attempt) => attempt + 1);
     }} />
@@ -700,46 +719,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       </div>
       <MessageNotice content={s.notice} onClose={() => s.notify("")} />
       <SessionDialogs />
+      {gitDiff && <Modal title={gitDiff.path} className="git-monaco-modal" onClose={() => setGitDiff(null)}>
+        <WorkspaceCode path={gitDiff.path} value={gitDiff.modified} original={gitDiff.original}
+          dark={document.documentElement.dataset.theme === "dark"} />
+      </Modal>}
       <ClientUpdateDialog />
       {feedback && <Feedback onClose={() => {
         setFeedback(false);
         requestAnimationFrame(() => feedbackButton.current?.focus());
       }} />}
-      {search && (
-        <Modal title="搜索会话" onClose={() => setSearch(false)}>
-          <UiInput
-            autoFocus
-            placeholder="搜索标题和对话内容"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="search-results">
-            {useHub.getState().sessions
-              .filter((t) => !t.archivedAt && !t.scheduleId)
-              .filter((t) =>
-                `${t.name} ${t.messages.flatMap((m) => m.blocks.map((b) => b.text)).join(" ")}`
-                  .toLowerCase()
-                  .includes(query.toLowerCase()),
-              )
-              .map((t) => (
-                <UiButton
-                  key={t.id}
-                  onClick={() => {
-                    selectChat(t.id);
-                    setSearch(false);
-                  }}
-                >
-                  {t.mode === "team" ? (
-                    <Users size={16} />
-                  ) : (
-                    <MessageSquare size={16} />
-                  )}
-                  <span>{t.name}</span>
-                </UiButton>
-              ))}
-          </div>
-        </Modal>
-      )}
+      <ConversationSearch open={search} sessions={s.sessions} onClose={() => setSearch(false)} onSelect={selectSearchResult} />
       <RemoteConsent />
       <RemoteConsent kind="mobile" />
       <PluginRuntimes plugins={s.plugins} />

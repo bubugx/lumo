@@ -39,6 +39,18 @@ describe('isolated plugin transport lifecycle', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(mocks.call.mock.calls.filter(c => c[0] === 'plugin_surface_send')).toHaveLength(2);
   });
+  it('preserves a scope change when another context event is coalesced', async () => {
+    const transport = new NativePluginTransport();
+    await transport.open('<html/>', vi.fn());
+    transport.send({ event: 'context.changed', detail: { scopeChanged: true } });
+    transport.send({ event: 'context.changed', detail: { scopeChanged: false } });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mocks.call).toHaveBeenCalledWith('plugin_surface_send', {
+      instance: transport.instance,
+      message: { event: 'context.changed', detail: { scopeChanged: true } },
+    });
+    transport.dispose();
+  });
   it('keeps only the latest layout requested while the native view is opening', async () => {
     let release!: () => void;
     mocks.call.mockImplementation(command => command === 'plugin_surface_open' ? new Promise<void>(resolve => release = resolve) : Promise.resolve());
@@ -67,6 +79,11 @@ describe('isolated plugin transport lifecycle', () => {
     mocks.call.mockImplementation(command => Promise.resolve(command === 'plugin_surface_snapshot' ? 'data:image/png;base64,cGl4ZWxz' : undefined));
     expect(await transport.snapshot()).toBe('data:image/png;base64,cGl4ZWxz');
     expect(mocks.call).toHaveBeenCalledWith('plugin_surface_snapshot', { instance: transport.instance });
+    await transport.snapshot(true);
+    expect(mocks.call).toHaveBeenLastCalledWith('plugin_surface_snapshot', {
+      instance: transport.instance,
+      mirror: true,
+    });
     transport.dispose(); mocks.call.mockClear();
     expect(await transport.snapshot()).toBeNull();
     expect(mocks.call).not.toHaveBeenCalledWith('plugin_surface_snapshot', expect.anything());

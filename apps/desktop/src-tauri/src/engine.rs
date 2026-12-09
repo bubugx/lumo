@@ -244,8 +244,8 @@ impl Process {
         let receive = async {
             tokio::select! {
                 biased;
-                _ = cancellation.wait_for(|cancelled| *cancelled) => Err("任务已停止，协议请求已取消".to_string()),
                 result = rx => result.map_err(|_| "Agent 连接已关闭".to_string())?,
+                _ = cancellation.wait_for(|cancelled| *cancelled) => Err("任务已停止，协议请求已取消".to_string()),
             }
         };
         let result = if let Some(s) = seconds {
@@ -473,7 +473,7 @@ pub async fn launch(
     store: crate::host_store::HostStore,
     native_context: Option<Arc<dyn context::NativeContext>>,
 ) -> Result<Arc<Process>, String> {
-    let (publisher, mut failed) = crate::host_events::for_app(app.clone(), store);
+    let (publisher, mut failed) = crate::host_events::for_app(app.clone(), store.clone());
     let process = launch_context(
         req,
         key,
@@ -508,6 +508,20 @@ pub async fn launch(
             };
             app.state::<crate::diagnostics::Diagnostics>().outcome(match failure {3=>"host_event_queue_full",4=>"host_event_oversize",5=>"host_event_database_busy",6=>"host_event_disk_full",7=>"host_event_permission",_=>"host_event_store_failed"},std::time::Instant::now(),false);
             let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"done".into(),data:json!({"status":"error","error":reason})});
+            let run_id = running.request.run_id.clone();
+            // Once the writer is available again, give replay and the queue
+            // the same terminal result. A committed completion stays final.
+            let _ = tokio::task::spawn_blocking(move || {
+                store.record_agent_events(&[AgentEvent {
+                    run_id,
+                    session_id: running.request.session_id.clone(),
+                    kind: "done".into(),
+                    data: json!({"status":"error", "error":reason}),
+                }])
+            }).await;
+            app.state::<Arc<crate::host_queue_runtime::Runtime>>().changed.notify_waiters();
+            app.state::<Arc<crate::host_team_runtime::Runtime>>().changed.notify_waiters();
+            app.state::<Arc<crate::host_execution::Runtime>>().changed.notify_waiters();
         }
     });
     Ok(process)

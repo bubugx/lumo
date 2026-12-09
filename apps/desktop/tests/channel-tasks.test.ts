@@ -5,10 +5,13 @@ const fixture = vi.hoisted(() => ({
   claimed: new Set<string>(),
   receipts: new Map<string, any>(),
   call: vi.fn(),
+  listen: vi.fn(),
+  subscribe: vi.fn(() => () => {}),
 }));
 vi.mock("../src/lib/store", () => ({
-  useHub: { getState: () => fixture.state },
+  useHub: { getState: () => fixture.state, subscribe: fixture.subscribe },
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: fixture.listen }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: true,
   call: fixture.call,
@@ -18,6 +21,7 @@ import {
   channelTaskResult,
   parseChannelCommand,
   pollChannelTasks,
+  watchChannelTasks,
   type ChannelIncoming,
 } from "../src/lib/channel-tasks";
 const incoming = (patch: Partial<ChannelIncoming> = {}): ChannelIncoming => ({
@@ -121,6 +125,40 @@ beforeEach(() => {
   };
 });
 describe("client chat task runtime", () => {
+  it("checks the durable inbox twice per idle minute and wakes for pushed or overlapping arrivals", async () => {
+    vi.useFakeTimers();
+    const off = vi.fn();
+    fixture.listen.mockResolvedValue(off);
+    const stop = watchChannelTasks();
+    let stopped = false;
+    try {
+      const pendingCalls = () => fixture.call.mock.calls.filter(([command]) => command === "notification_control_pending");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingCalls()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(pendingCalls()).toHaveLength(3);
+
+      let completeRead!: (items: ChannelIncoming[]) => void;
+      fixture.call.mockImplementationOnce(() => new Promise(resolve => { completeRead = resolve; }));
+      const receive = fixture.listen.mock.calls[0][1];
+      receive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingCalls()).toHaveLength(4);
+      receive();
+      receive();
+      completeRead([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingCalls()).toHaveLength(5);
+      stop();
+      stopped = true;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(pendingCalls()).toHaveLength(5);
+      expect(off).toHaveBeenCalledOnce();
+    } finally {
+      if (!stopped) stop();
+      vi.useRealTimers();
+    }
+  });
   it("parses commands while preserving goal instructions and multiline task contents", () => {
     expect(parseChannelCommand("/task 内容\n第二行")).toEqual({
       command: "task",

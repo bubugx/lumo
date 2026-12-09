@@ -328,7 +328,7 @@ impl Writing {
         writes::initialize(&sandbox.tools.store).unwrap();
         let file = sandbox.root.join("private/workspace.json");
         let snapshot = sandbox.snapshot.lock().unwrap();
-        crate::host_snapshot::save(&file, &sandbox.tools.store, &snapshot).unwrap();
+        crate::host_snapshot::save(&file, &sandbox.tools.store, &mut snapshot.clone()).unwrap();
         drop(snapshot);
         Self { sandbox, file }
     }
@@ -425,7 +425,7 @@ fn creation_retry_never_resurrects_a_deleted_thread_and_receipts_survive_compact
             .unwrap()
             .retain(|v| v["id"] != result["threadId"]);
         snapshot["hostEventCursor"] = json!(s.sandbox.tools.store.head().unwrap());
-        crate::host_snapshot::save(&s.file, &s.sandbox.tools.store, &snapshot).unwrap();
+        crate::host_snapshot::save(&s.file, &s.sandbox.tools.store, &mut snapshot.clone()).unwrap();
         crate::host_snapshot::compact(&s.file, &s.sandbox.tools.store, 0).unwrap();
     }
     let retried = s.create(s.args("one")).unwrap();

@@ -25,6 +25,7 @@ export function ProjectOpenMenu({
   return (
       <Popover
         label="项目打开方式"
+        tooltip={project.filePath || project.path}
         open={open}
         onOpenChange={(value) => {
           setOpen(value);
@@ -34,7 +35,6 @@ export function ProjectOpenMenu({
           <UiButton
             className="project-button project-actions"
             aria-label={`项目：${project.name}`}
-            title={project.filePath || project.path}
           >
             {project.filePath ? <FileText size={15} /> : <FolderOpen size={15} />}
             <span>{project.filePath?.split(/[\\/]/).pop() || project.name}</span>

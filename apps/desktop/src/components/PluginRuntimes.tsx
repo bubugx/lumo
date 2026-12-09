@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { call, desktop } from "../lib/bridge";
 import type { Plugin } from "../lib/types";
 import { lazyView } from "./lazy-view";
@@ -11,10 +12,17 @@ const hasTools = (plugin: Plugin) =>
     (t) => t.method === "plugin.command",
   );
 
-/** Poll metadata once for all tool plugins; start their isolated process only
- * when a queued job needs it. Keep the process so later calls reuse warm code. */
-export function PluginRuntimes({ plugins }: { plugins: Plugin[] }) {
-  const [started, setStarted] = useState<Set<string>>(() => new Set());
+/** Wake tool runtimes on durable queue changes and keep started processes warm. */
+export const PluginRuntimes = memo(function PluginRuntimes({
+  plugins,
+}: {
+  plugins: Plugin[];
+}) {
+  const [jobs, setJobs] = useState(() => ({
+    started: new Set<string>(),
+    queued: new Set<string>(),
+    wake: 0,
+  }));
   const [backgroundReady, setBackgroundReady] = useState(false);
   const tools = plugins.filter((p) => p.enabled && hasTools(p));
   const toolIds = tools
@@ -23,30 +31,53 @@ export function PluginRuntimes({ plugins }: { plugins: Plugin[] }) {
     .join("\n");
   useEffect(() => {
     if (!desktop || !toolIds) return;
+    const enabled = new Set(toolIds.split("\n"));
     let stopped = false,
-      polling = false;
-    const poll = async () => {
-      if (polling || stopped) return;
-      polling = true;
+      reading = false,
+      refreshAgain = false;
+    let unlisten: (() => void) | undefined;
+    const refresh = async () => {
+      if (stopped) return;
+      if (reading) {
+        refreshAgain = true;
+        return;
+      }
+      reading = true;
       try {
         const pending = await call<string[]>("plugin_tool_pending");
-        const ids = pending.filter((id) => toolIds.split("\n").includes(id));
-        if (!stopped && ids.length)
-          setStarted((previous) =>
-            ids.every((id) => previous.has(id))
-              ? previous
-              : new Set([...previous, ...ids]),
-          );
+        if (stopped) return;
+        const queued = new Set(pending.filter((id) => enabled.has(id)));
+        setJobs((previous) =>
+          !queued.size && !previous.queued.size
+            ? previous
+            : {
+                started: new Set([...previous.started, ...queued]),
+                queued,
+                wake: previous.wake + 1,
+              },
+        );
       } catch {
-        /* A subsequent poll recovers transient native failures. */
+        /* The next event or fallback read retries after a transient failure. */
       } finally {
-        polling = false;
+        reading = false;
+        if (refreshAgain) {
+          refreshAgain = false;
+          void refresh();
+        }
       }
     };
-    void poll();
-    const timer = setInterval(poll, 1000);
+    void listen("plugin-tool-queued", refresh)
+      .then((off) => {
+        if (stopped) off();
+        else unlisten = off;
+      })
+      .catch(() => {})
+      .finally(refresh);
+    // Recover jobs from producers without a watcher notification.
+    const timer = setInterval(refresh, 15_000);
     return () => {
       stopped = true;
+      unlisten?.();
       clearInterval(timer);
     };
   }, [toolIds]);
@@ -58,9 +89,15 @@ export function PluginRuntimes({ plugins }: { plugins: Plugin[] }) {
   return (
     <>
       {tools
-        .filter((p) => started.has(p.id))
+        .filter((p) => jobs.started.has(p.id))
         .map((p) => (
-          <PluginHost key={"tools:" + p.id} plugin={p} hidden runtimeOnly />
+          <PluginHost
+            key={"tools:" + p.id}
+            plugin={p}
+            hidden
+            runtimeOnly
+            toolWake={jobs.queued.has(p.id) ? jobs.wake : 0}
+          />
         ))}
       {backgroundReady &&
         plugins
@@ -74,4 +111,4 @@ export function PluginRuntimes({ plugins }: { plugins: Plugin[] }) {
           .map((p) => <PluginHost key={p.id} plugin={p} hidden />)}
     </>
   );
-}
+});

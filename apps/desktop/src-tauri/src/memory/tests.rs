@@ -331,6 +331,33 @@ fn failed_run_discards_success_notes_and_stale_pending_writes_are_rejected() {
     assert!(!turn.summary.contains("全部修复"));
 }
 #[test]
+fn summary_waits_for_a_concurrent_host_writer() {
+    let f = Fixture::new();
+    begin(&f, "a", "/a", "修复 Redis 缓存");
+    let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
+    host.claim("a", "session", "agent.run", &json!({})).unwrap();
+    host.transition("a", "running", &Value::Null).unwrap();
+    let memory = f.store();
+    let writer = host.connection().unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    let result = memory.summarize(
+        "a",
+        &scope("/a"),
+        "session",
+        "Redis 缓存修复并通过本地测试",
+    );
+    release.join().unwrap();
+    result.unwrap();
+    assert_eq!(
+        memory.turn("a").unwrap().unwrap().summary_method,
+        "agent_pending"
+    );
+}
+#[test]
 fn explicit_correction_retires_old_preference_and_preserves_revision_sources() {
     let f = Fixture::new();
     begin(&f, "a", "/a", "以后默认用中文回答");

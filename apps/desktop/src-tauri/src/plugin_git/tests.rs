@@ -58,6 +58,30 @@ async fn perform(cwd: &Path, store: &HostStore, op: &str, fields: Value) -> Valu
 }
 
 #[tokio::test]
+async fn editor_diffs_use_head_index_and_worktree_as_separate_revisions() {
+    let fixture = Fixture::new();
+    let cwd = &fixture.0;
+    setup(cwd);
+    let path = "src/base.txt";
+    fs::write(cwd.join(path), "index\n").unwrap();
+    git(cwd, &["add", path]);
+    fs::write(cwd.join(path), "worktree\n").unwrap();
+    for (section, original, modified) in [
+        ("index", "root\n", "index\n"),
+        ("tree", "index\n", "worktree\n"),
+    ] {
+        let diff = operations::read(cwd, "diff", &json!({"path":path,"section":section,"editor":true}))
+            .await.unwrap();
+        assert_eq!(diff, json!({"path":path,"original":original,"modified":modified}));
+    }
+    fs::remove_file(cwd.join(path)).unwrap();
+    let diff = operations::read(cwd, "diff", &json!({"path":path,"section":"tree","editor":true}))
+        .await.unwrap();
+    assert_eq!(diff["original"], "index\n");
+    assert_eq!(diff["modified"], "");
+}
+
+#[tokio::test]
 async fn discard_is_limited_to_the_confirmed_file_and_preserves_the_index() {
     let fixture = Fixture::new();
     let cwd = fixture.0.join("repo");

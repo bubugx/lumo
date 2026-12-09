@@ -21,7 +21,7 @@ impl Executing {
             saved["sessions"][0]["nativeIds"] = json!({});
             saved["sessions"][0]["messages"][0]["blocks"] =
                 json!([{"id":"saved-text","type":"text","text":"保存的回答"}]);
-            crate::host_snapshot::save(&s.file, &s.sandbox.tools.store, &saved).unwrap();
+            crate::host_snapshot::save(&s.file, &s.sandbox.tools.store, &mut saved.clone()).unwrap();
         }
         Self(s)
     }
@@ -81,7 +81,7 @@ impl Executing {
     fn change(&self, f: impl FnOnce(&mut Value)) {
         let mut saved = self.0.sandbox.snapshot.lock().unwrap();
         f(&mut saved);
-        crate::host_snapshot::save(&self.0.file, self.store(), &saved).unwrap();
+        crate::host_snapshot::save(&self.0.file, self.store(), &mut saved.clone()).unwrap();
     }
 }
 

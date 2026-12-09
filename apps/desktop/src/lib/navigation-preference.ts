@@ -14,10 +14,15 @@ export function restoreNavigation(state: Navigation & {
   sessions: { id: string; workspaceId: string }[];
   workspaces: { id: string }[];
 }): Navigation | undefined {
+  const value = readNavigation();
+  if (!value || !state.workspaces.some(w => w.id === value.activeWorkspace)) return;
+  if (value.activeSession && !state.sessions.some(s => s.id === value.activeSession && s.workspaceId === value.activeWorkspace)) return;
+  return value;
+}
+export function readNavigation(): Navigation | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(key) || "null") as Navigation | null;
-    if (!value || !state.workspaces.some(w => w.id === value.activeWorkspace)) return;
-    if (value.activeSession && !state.sessions.some(s => s.id === value.activeSession && s.workspaceId === value.activeWorkspace)) return;
+    if (typeof value?.activeSession !== "string" || typeof value.activeWorkspace !== "string") return;
     return { activeSession: value.activeSession, activeWorkspace: value.activeWorkspace };
   } catch { return; }
 }

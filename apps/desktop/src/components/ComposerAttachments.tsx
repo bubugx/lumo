@@ -1,10 +1,11 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Button } from "@lumo/ui";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileText, Loader2, X } from "lucide-react";
-import { call, errorText } from "../lib/bridge";
+import { call, desktop, errorText } from "../lib/bridge";
 import type { Attachment } from "../lib/types";
 import type { RichEditorHandle } from "./RichEditor";
+import { ImagePreviewDialog } from "./ImagePreviewDialog";
 
 export function useComposerAttachments(
   sessionId: string | undefined,
@@ -78,10 +79,12 @@ export function ComposerAttachments({
   attachments,
   importing,
   onRemove,
+  sessionId,
 }: {
   attachments: Attachment[];
   importing: boolean;
   onRemove: (id: string) => void;
+  sessionId?: string;
 }) {
   if (!attachments.length && !importing) return null;
   return (
@@ -93,7 +96,14 @@ export function ComposerAttachments({
           title={attachment.name}
         >
           {attachment.preview ? (
-            <img src={attachment.preview} alt={attachment.name} />
+            <ImagePreviewDialog name={attachment.name} sessionId={sessionId}
+              openInSystem={desktop ? () => call("open_preview_in_system", { cwd: "", path: attachment.path }) : undefined} trigger={
+              <button type="button" className="composer-image-trigger" aria-label={`预览 ${attachment.name}`}>
+                <img src={attachment.preview} alt="" />
+              </button>
+            }>
+              <DraftImage attachment={attachment} />
+            </ImagePreviewDialog>
           ) : (
             <>
               <FileText size={23} />
@@ -116,4 +126,36 @@ export function ComposerAttachments({
       {importing && <span className="attachment-loading"><Loader2 className="spin" size={15} />正在添加…</span>}
     </div>
   );
+}
+
+function DraftImage({ attachment }: { attachment: Attachment }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let alive = true;
+    let previewId = "";
+    let objectUrl = "";
+    const close = () => {
+      if (previewId) void call("close_html_preview", { id: previewId }).catch(() => {});
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    const target = { cwd: "", path: attachment.path };
+    async function load() {
+      if (attachment.mime !== "image/svg+xml" && !/\.svg$/i.test(attachment.name)) {
+        const source = await call<{ id: string; url: string }>("open_media_preview", target);
+        previewId = source.id;
+        if (alive) setUrl(source.url);
+        else close();
+        return;
+      }
+      const { data } = await call<{ data: string }>("read_preview_asset", target);
+      if (!alive) return;
+      const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+      objectUrl = URL.createObjectURL(new Blob([bytes], { type: "image/svg+xml" }));
+      setUrl(objectUrl);
+    }
+    void load().catch(() => {});
+    return () => { alive = false; close(); };
+  }, [attachment.path, attachment.mime, attachment.name]);
+  return <img crossOrigin="anonymous" src={url || attachment.preview} alt={attachment.name} data-thumbnail={!url || undefined}
+    onError={() => { if (url) setUrl(""); }} />;
 }

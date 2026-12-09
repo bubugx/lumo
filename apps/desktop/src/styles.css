@@ -2038,7 +2038,7 @@ html.is-dragging-float iframe {
   font-size: 11px;
 }
 .context-bar .project-button {
-  padding: 1px 0;
+  padding: 1px 8px;
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2154,6 +2154,9 @@ html.is-dragging-float iframe {
   gap: 9px;
   align-items: center;
   padding: 10px 5px 14px;
+}
+.navigation-rail:has(+ .sidebar) {
+  border-inline-end: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .navigation-rail > button {
   position: relative;
@@ -3406,7 +3409,8 @@ html.is-dragging-float iframe {
 
 /* Conversation controls share one vertical center and preserve literal input. */
 .composer-wrap > .context-bar { padding: 6px 12px; min-height: 42px; height: 42px; align-items: center; }
-.context-bar .project-button { display: inline-flex; align-items: center; gap: 6px; line-height: 28px; }
+.context-bar .project-button { display: inline-flex; align-items: center; gap: 6px; line-height: 28px; min-width: 0; }
+.context-bar .project-button > svg { flex: none; }
 .rich-editor .tiptap { letter-spacing: normal; font-variant-ligatures: none; }
 .rich-editor .tiptap, .rich-editor .tiptap * { -webkit-user-select: text; user-select: text; }
 .composer-area { position: relative; }
@@ -3483,10 +3487,6 @@ html.is-dragging-float iframe {
 .tool-image img {max-width:100%;max-height:400px;object-fit:contain;border-radius:8px;}
 .tool-image-thumbnail {display:block;padding:0;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--soft);cursor:zoom-in;max-width:160px;}
 .tool-image .tool-image-thumbnail img {display:block;width:auto;height:auto;max-width:158px;max-height:150px;object-fit:contain;border-radius:0;}
-.modal.tool-image-modal {width:max-content;max-width:calc(100vw - 48px);padding:16px;}
-.tool-image-modal .modal-header {gap:24px;margin-bottom:12px;}
-.tool-image-modal .modal-header h2 {font-size:13px;font-weight:500;margin:0;overflow-wrap:anywhere;}
-.tool-image-modal > img {display:block;max-width:calc(100vw - 80px);max-height:calc(100dvh - 140px);width:auto;height:auto;object-fit:contain;}
 
 /* Resource tabs share one strip; each pane stays mounted until its tab is closed. */
 .dock-header {display:flex;align-items:center;gap:6px;min-height:48px;padding:5px 8px;border-bottom:1px solid var(--border);background:var(--surface);position:relative;z-index:2;}
@@ -3913,7 +3913,7 @@ html.is-dragging-float iframe {
 .lumo-button.primary.danger:hover { background:#912018; }
 :root[data-theme="dark"] .lumo-button.primary.danger { background:#b42318; color:#fff !important; }
 
-.history-load-sentinel {height:1px;flex-shrink:0;}
+.message-history { display: flex; flex-direction: column; }
 .message-inline-editor {width:100%;min-width:0;}
 .message-inline-editor textarea {width:100%;min-height:160px;max-height:60vh;resize:vertical;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;line-height:1.7;}
 .message-more-actions {display:flex;justify-content:flex-end;margin-top:4px;}
@@ -3947,7 +3947,7 @@ html.is-dragging-float iframe {
 .schedule-weekdays button {padding:6px 10px;background:var(--soft);color:var(--text);border:1px solid var(--border);border-radius:7px;}
 .schedule-weekdays button[aria-pressed="true"] {background:var(--text);color:var(--surface);}
 
-/* History is incrementally mounted near the viewport. Keep mounted messages
+/* History is mounted near the viewport. Keep mounted messages
    painted: WebKit's asynchronous fling can outrun content-visibility:auto and
    expose unpainted rows even though their content is already loaded. */
 .markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere;}
@@ -4143,3 +4143,12 @@ html.is-dragging-float iframe {
 .project-git-branches { display: grid; gap: 4px; width: min(300px, calc(100vw - 32px)); max-height: 320px; overflow: auto; }
 .project-git-branches button { display: flex; justify-content: space-between; gap: 8px; min-height: 32px; text-align: start; overflow-wrap: anywhere; }
 .project-git-branches p { margin: 4px 8px; overflow-wrap: anywhere; }
+.tool-tooltip { z-index:10020; max-width:min(360px, calc(100vw - 16px)); padding:5px 9px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0002; font-size:12px; line-height:1.4; overflow-wrap:anywhere; pointer-events:none; }
+.tool-tooltip-disabled { display:inline-flex; flex:none; }
+.tool-tooltip-disabled > button { pointer-events:none; }
+
+.composer-attachments .composer-image-trigger { display:block;padding:0;border:0;border-radius:8px;background:none;cursor:zoom-in; }
+
+.modal.git-monaco-modal { width:min(1120px, calc(100vw - 48px)); height:min(760px, calc(100dvh - 48px)); display:flex; flex-direction:column; }
+
+.git-monaco-modal > .modal-body { display:flex; flex:1; overflow:hidden; }

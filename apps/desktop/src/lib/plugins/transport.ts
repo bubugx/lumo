@@ -10,8 +10,8 @@ const invalidations = new Set([
   "artifact.changed",
   "resource.changed",
 ]);
-/** Streaming updates invalidate a projection; only the latest invalidation of
- * each kind is needed. Replies and streamed payloads always bypass this queue. */
+/** Batch projection invalidations without losing a scope change.
+ * Replies and streamed payloads always bypass this queue. */
 class EventCoalescer {
   private pending = new Map<string, PluginMessage>();
   private timer?: ReturnType<typeof setTimeout>;
@@ -20,6 +20,10 @@ class EventCoalescer {
     if (!invalidations.has(message.event)) {
       this.deliver(message);
       return;
+    }
+    const pending = this.pending.get(message.event);
+    if (message.event === "context.changed" && pending?.detail?.scopeChanged) {
+      message = { ...message, detail: { ...message.detail, scopeChanged: true } };
     }
     this.pending.set(message.event, message);
     if (!this.timer)
@@ -111,10 +115,13 @@ export class NativePluginTransport {
       });
   }
 
-  async snapshot(): Promise<string | null> {
+  async snapshot(mirror = false): Promise<string | null> {
     if (!this.opened) await this.opening;
     if (this.stopped) return null;
-    return call<string | null>("plugin_surface_snapshot", { instance: this.instance });
+    return call<string | null>("plugin_surface_snapshot", {
+      instance: this.instance,
+      ...(mirror ? { mirror } : {}),
+    });
   }
 
   private async closeNative(): Promise<void> {
@@ -125,6 +132,7 @@ export class NativePluginTransport {
   }
 
   dispose(): void {
+    if (this.stopped) return;
     this.stopped = true;
     this.events.dispose();
     this.unlisten?.();

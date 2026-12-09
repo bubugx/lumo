@@ -470,9 +470,9 @@ pub fn start_worker(app: tauri::AppHandle) {
             }
             let file = hub.file.clone();
             let host = hub.host.clone();
-            let _guard = hub.save_lock.lock().await;
+            let Ok(_guard) = hub.save_lock.try_lock() else { continue };
             let value = tauri::async_runtime::spawn_blocking(move || {
-                crate::host_snapshot::load(&file, &host)
+                crate::host_snapshot::load_compact(&file, &host)
             })
             .await;
             drop(_guard);

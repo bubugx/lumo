@@ -1,3 +1,4 @@
+import { ToolIconButton } from "./Tooltip";
 import { PagedFilePreview } from "./PagedFilePreview";
 import { VisualAnnotation } from "@lumo/ui/visual-annotation";
 import { attachVisualAnnotation } from "../lib/visual-annotation";
@@ -226,7 +227,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         const top = Math.max(rect.top, pane.top, 0);
         const right = Math.min(rect.right, pane.right, window.innerWidth);
         const bottom = Math.min(rect.bottom, pane.bottom, window.innerHeight);
-        const blocked = !!document.querySelector(".modal-shade, [data-radix-popper-content-wrapper]");
+        const blocked = !!document.querySelector(".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip))");
         const bounds = { x: left, y: top, width: right - left, height: bottom - top };
         const show = element.isConnected && !blocked && bounds.width > 0 && bounds.height > 0;
         const signature = show ? JSON.stringify(bounds) : "hidden";
@@ -240,7 +241,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     observer.observe(element);
     const shell = element.closest(".app-shell");
     if (shell) observer.observe(shell);
-    const overlay = ".modal-shade, [data-radix-popper-content-wrapper]";
+    const overlay = ".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip))";
     const mutations = new MutationObserver(records => {
       if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
         node instanceof Element && (node.matches(overlay) || node.querySelector(overlay))))) update();
@@ -320,8 +321,9 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       if (file) {
         setLoading(false);
         await setNativeLayout(hiddenBounds, false);
-      } else if (desktop && host.current) {
-        const r = host.current.getBoundingClientRect();
+      } else if (desktop) {
+        const r = host.current?.getBoundingClientRect();
+        setLoading(true);
         await browserOperation(tabId, () => {
           if (requestId !== navigationId.current) return Promise.resolve();
           return call("browser_open", {
@@ -329,8 +331,8 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             url: target,
             bounds: {
               x: 0, y: 0,
-              width: mirror || !r.width ? surfaceSize.width : r.width,
-              height: mirror || !r.height ? surfaceSize.height : r.height,
+              width: mirror || !r?.width ? surfaceSize.width : r.width,
+              height: mirror || !r?.height ? surfaceSize.height : r.height,
             },
             mirror,
             visible: false,
@@ -404,26 +406,27 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         }}
       >
         <div className="browser-history">
-          <UiButton
-            type="button"
+          <ToolIconButton
+            tooltipSide="top"
             className="icon-button"
-            title="后退"
+            tooltip="后退"
             disabled={!current}
             onClick={() => void action("back")}
           >
             <ArrowLeft size={15} />
-          </UiButton>
-          <UiButton
-            type="button"
+          </ToolIconButton>
+          <ToolIconButton
+            tooltipSide="top"
             className="icon-button"
-            title="前进"
+            tooltip="前进"
             disabled={!current}
             onClick={() => void action("forward")}
           >
             <ArrowRight size={15} />
-          </UiButton>
+          </ToolIconButton>
           <RefreshButton
             title="刷新网页"
+            tooltipSide="top"
             disabled={!current}
             loading={loading}
             size={15}
@@ -433,28 +436,28 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             }}
           />
         </div>
-        <UiButton
-          type="button"
+        <ToolIconButton
+          tooltipSide="top"
           className={`icon-button browser-pick ${picking ? "selected" : ""}`}
-          title={desktop ? "选择并标注节点" : "节点选择请在桌面应用中使用"}
+          tooltip={desktop ? "选择并标注节点" : "节点选择请在桌面应用中使用"}
           aria-label="选择并标注节点"
           aria-pressed={picking}
           disabled={!desktop || !current || !!localFile || !!annotation || capturing}
           onClick={() => void action("pick")}
         >
           <MousePointer2 size={15} />
-        </UiButton>
-        <UiButton
-          type="button"
+        </ToolIconButton>
+        <ToolIconButton
+          tooltipSide="top"
           className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
-          title={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
+          tooltip={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
           aria-label="圈画网页并提问"
           aria-pressed={!!annotation}
           disabled={!captureSupported || !current || !!localFile || loading || capturing || !activeSession}
           onClick={() => void startAnnotation()}
         >
           {capturing ? <Loader2 size={15} className="spin" /> : <Pencil size={15} />}
-        </UiButton>
+        </ToolIconButton>
         <UiInput
           aria-label="浏览器地址"
           value={url}
@@ -464,11 +467,11 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           autoCorrect="off"
           spellCheck={false}
         />
-        <FileReferenceButton target={fileReference} />
-        <UiButton
-          type="button"
+        <FileReferenceButton target={fileReference} tooltipSide="top" />
+        <ToolIconButton
+          tooltipSide="top"
           className="icon-button"
-          title="在系统浏览器中打开"
+          tooltip="在系统浏览器中打开"
           disabled={!current}
           onClick={() => {
             if (desktop)
@@ -482,7 +485,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           }}
         >
           <ExternalLink size={15} />
-        </UiButton>
+        </ToolIconButton>
       </form>
       {picking && (
         <div className="browser-picker-hint">
@@ -500,7 +503,8 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             ? <FileReferenceMenu target={fileReference}><PagedFilePreview cwd="" path={localFile.path} key={revision} /></FileReferenceMenu>
             : previewKind(localFile.path) === "code"
             ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} fileReference={fileReference} />
-            : <FileReferenceMenu target={fileReference}><ArtifactPreview cwd="" path={localFile.path} content={localFile.content} revision={revision} /></FileReferenceMenu>}
+            : <FileReferenceMenu target={fileReference}><ArtifactPreview cwd="" path={localFile.path} content={localFile.content}
+                revision={revision} imageSessionId={fileReference?.sessionId} /></FileReferenceMenu>}
         </div>}
         {pixelMirror && current && !localFile && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
         {!current && (

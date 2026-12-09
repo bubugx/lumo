@@ -1,10 +1,10 @@
-import React from "react";
-import { View, Text } from "react-native";
+import React, { useId } from "react";
+import { Platform, View, Text } from "react-native";
 import { projectGroups } from "@lumo/protocol/project-groups";
 import type { MobileSession, Snapshot } from "./connection-types";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { colors, navigationColors as nav } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 export type SessionFilter = "all" | "active" | "archived";
 export function filterSessions(
@@ -51,34 +51,30 @@ export function SessionFilters({
           }
           accessibilityState={{ selected: value === filter }}
           onPress={() => onChange(filter)}
-          style={[
-            styles.sessionFilter,
-            value === filter && styles.filterActive,
-          ]}
+          style={styles.sessionFilter}
         >
-          <Text
-            style={[
-              styles.filterText,
-              value === filter && { color: colors.text },
-            ]}
-          >
-            {filter === "all"
-              ? "全部"
-              : filter === "active"
-                ? "进行中"
-                : "已归档"}
+          <Text style={[styles.sessionFilterLabel, value === filter && styles.sessionFilterLabelSelected]}>
+            {filter === "all" ? "全部" : filter === "active" ? "进行中" : "已归档"}
           </Text>
+          {value === filter && <View style={styles.sessionFilterIndicator} />}
         </Pressable>
       ))}
     </View>
   );
 }
+const sessionStatuses = {
+  approval: { label: "待授权", icon: "alert-circle-outline", color: "#805612", fill: "#fff2d9", size: 13 },
+  running: { label: "执行中", icon: "ellipse", color: colors.mint, fill: colors.mintSoft, size: 7 },
+  archived: { label: "已归档", icon: "archive-outline", color: nav.secondary, fill: nav.grouped, size: 12 },
+} as const;
+
 export function SessionList({
   sessions,
   workspaces,
   selected,
   connected,
   onOpen,
+  onManage,
   empty = "还没有会话",
 }: {
   sessions: MobileSession[];
@@ -86,8 +82,10 @@ export function SessionList({
   selected: string;
   connected: boolean;
   onOpen: (session: MobileSession) => void;
+  onManage?: (session: MobileSession) => void;
   empty?: string;
 }) {
+  const listId = useId();
   const { groups, unassigned } = projectGroups(
     workspaces,
     sessions,
@@ -105,49 +103,55 @@ export function SessionList({
     <View>
       {all.map((group) => (
         <View key={group.workspace.id}>
-          <Text style={styles.sessionGroup}>{group.workspace.name}</Text>
-          {group.sessions.map((session) => {
+          <View style={styles.sessionGroupHeading}>
+            <Ionicons name="folder-outline" size={14} color={nav.secondary} />
+            <Text accessibilityRole="header" numberOfLines={2} style={styles.sessionGroup}>{group.workspace.name}</Text>
+          </View>
+          {group.sessions.map((session, index) => {
             const approval = session.status === "approval" || !!session.pendingApprovals?.length;
-            const running = !approval && (!!session.busy || session.status === "thinking");
+            const running = !!session.busy || session.status === "thinking";
+            const status = approval ? sessionStatuses.approval : running ? sessionStatuses.running
+              : session.archivedAt ? sessionStatuses.archived : undefined;
+            const team = session.mode === "team";
+            const description = [team ? "角色协作" : "普通会话", session.pinnedAt ? "已置顶" : "", status?.label]
+              .filter(Boolean).join("，");
+            const descriptionId = `${listId}-${session.id}-description`;
+            const selectedSession = session.id === selected;
+            const iconColor = selectedSession ? nav.accent : nav.secondary;
             return (
-            <Pressable
-              key={session.id}
-              accessibilityRole="button"
-              accessibilityLabel={`打开会话：${session.name}`}
-              accessibilityState={{
-                selected: session.id === selected,
-                disabled: !connected,
-              }}
-              disabled={!connected}
-              style={[
-                styles.sheetOption,
-                session.id === selected && {
-                  backgroundColor: colors.brandSoft,
-                },
-              ]}
-              onPress={() => onOpen(session)}
-            >
-              <Ionicons
-                name="chatbubble-outline"
-                size={18}
-                color={colors.muted}
-              />
-              <Text numberOfLines={1} style={styles.sheetOptionText}>
-                {session.pinnedAt ? "置顶 · " : ""}
-                {session.name}
-              </Text>
-              {(approval || running) && (
-                <Text accessibilityLabel={approval ? "等待授权" : "正在执行"} style={{
-                  fontSize: 11, color: approval ? "#875513" : colors.secondary,
-                  backgroundColor: approval ? "#fbf1e2" : colors.rail, borderRadius: 5,
-                  paddingHorizontal: 6, paddingVertical: 3,
-                }}>{approval ? "待授权" : "执行中"}</Text>
-              )}
-              {session.id === selected && (
-                <Ionicons name="checkmark" size={18} color={colors.accent} />
-              )}
-            </Pressable>
-          ); })}
+              <View key={session.id} style={[
+                styles.sessionRow,
+                index > 0 && styles.sessionRowDivider,
+                selectedSession && styles.sessionRowSelected,
+              ]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`打开会话：${session.name}`}
+                  accessibilityHint={description}
+                  aria-describedby={Platform.OS === "web" ? descriptionId : undefined}
+                  accessibilityState={{ selected: selectedSession }}
+                  disabled={!connected}
+                  style={styles.sessionOpen}
+                  onPress={() => onOpen(session)}
+                  onLongPress={onManage ? () => onManage(session) : undefined}
+                >
+                  <Ionicons aria-hidden name={team ? "people-outline" : "chatbubble-outline"} size={16} color={iconColor} />
+                  <Text numberOfLines={1} style={[styles.sessionName, selectedSession && { color: nav.accent }]}>{session.name}</Text>
+                  {!!session.pinnedAt && <Ionicons aria-hidden name="pin" size={12} color={nav.accent} />}
+                  {status && (
+                    <View aria-hidden style={[styles.sessionStatus, { backgroundColor: status.fill }]}>
+                      <Ionicons name={status.icon} size={status.size} color={status.color} />
+                    </View>
+                  )}
+                </Pressable>
+                {Platform.OS === "web" && <Text nativeID={descriptionId} style={{ display: "none" }}>{description}</Text>}
+                {onManage && <Pressable accessibilityRole="button" accessibilityLabel={`管理会话：${session.name}`}
+                  disabled={!connected} style={styles.iconButton} onPress={() => onManage(session)}>
+                  <Ionicons name="ellipsis-horizontal" size={16} color={iconColor} />
+                </Pressable>}
+              </View>
+            );
+          })}
         </View>
       ))}
       {!sessions.length && <Text style={styles.empty}>{empty}</Text>}

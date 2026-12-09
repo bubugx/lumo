@@ -3,7 +3,7 @@
 use crate::{embeddings, storage, types::Resource};
 use quick_xml::{events::Event, Reader};
 use reqwest::Url;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -83,7 +83,7 @@ pub fn database(root: &Path) -> PathBuf {
 pub(crate) fn open(path: &Path) -> Result<Connection, String> {
     let root=path.parent().and_then(Path::parent).ok_or("客户端数据目录不存在")?;
     let mut db=crate::client_storage::open(root)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS knowledge_collections(id TEXT PRIMARY KEY,name TEXT NOT NULL,fingerprint TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks USING fts5(id UNINDEXED, collection UNINDEXED, title UNINDEXED, source UNINDEXED, position UNINDEXED, body UNINDEXED, terms, tokenize='unicode61'); CREATE TABLE IF NOT EXISTS knowledge_vectors(chunk_id TEXT PRIMARY KEY,model TEXT NOT NULL,content_hash TEXT NOT NULL,embedding BLOB NOT NULL);").map_err(|e|e.to_string())?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS knowledge_collections(id TEXT PRIMARY KEY,name TEXT NOT NULL,fingerprint TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks USING fts5(id UNINDEXED, collection UNINDEXED, title UNINDEXED, source UNINDEXED, position UNINDEXED, body UNINDEXED, terms, tokenize='unicode61'); CREATE TABLE IF NOT EXISTS knowledge_vectors(chunk_id TEXT PRIMARY KEY,model TEXT NOT NULL,content_hash TEXT NOT NULL,embedding BLOB NOT NULL);").map_err(|e|e.to_string())?;
     crate::client_storage::migrate(root,&mut db,"knowledge-v1",&root.join("knowledge/index.sqlite"),&[("collections","knowledge_collections"),("chunks","knowledge_chunks"),("vectors","knowledge_vectors")],None)?;
     Ok(db)
 }
@@ -539,19 +539,28 @@ fn index(
     fingerprint: &str,
 ) -> Result<(), String> {
     let mut db = open(db_path)?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM knowledge_chunks WHERE collection=?1", [&manifest.id])
-        .map_err(|e| e.to_string())?;
+    db.execute_batch(
+        "CREATE TEMP TABLE staged_chunks (
+            id TEXT NOT NULL UNIQUE, title TEXT, source TEXT, position INTEGER, body TEXT, terms TEXT
+         );
+         CREATE TEMP TABLE previous_chunks (
+            rowid INTEGER PRIMARY KEY, id TEXT, unchanged INTEGER NOT NULL
+         );",
+    )
+    .map_err(|e| e.to_string())?;
+    // Prepare chunks in the connection's temporary database before locking the host writer.
+    let staging = db.transaction().map_err(|e| e.to_string())?;
     let mut count = 0;
     {
-        let mut insert=tx.prepare("INSERT INTO knowledge_chunks(id,collection,title,source,position,body,terms) VALUES (?1,?2,?3,?4,?5,?6,?7)").map_err(|e|e.to_string())?;
+        let mut insert = staging
+            .prepare("INSERT INTO staged_chunks VALUES (?1,?2,?3,?4,?5,?6)")
+            .map_err(|e| e.to_string())?;
         for doc in docs {
             for (i, body) in chunks(&doc.text).iter().enumerate() {
                 let id = hash(&format!("{}:{}:{i}", manifest.id, doc.source));
                 insert
                     .execute(params![
                         id,
-                        manifest.id,
                         doc.title,
                         doc.source,
                         (i + 1) as i64,
@@ -563,14 +572,41 @@ fn index(
             }
         }
     }
+    staging.commit().map_err(|e| e.to_string())?;
+
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT OR REPLACE INTO knowledge_collections(id,name,fingerprint) VALUES (?1,?2,?3)",
-        params![manifest.id, manifest.name, fingerprint],
+        "INSERT INTO previous_chunks
+         SELECT c.rowid,c.id,s.id IS NOT NULL AND c.title IS s.title AND c.source IS s.source
+            AND c.position IS s.position AND c.body IS s.body AND c.terms IS s.terms
+         FROM knowledge_chunks c LEFT JOIN staged_chunks s ON s.id=c.id
+         WHERE c.collection=?1",
+        [&manifest.id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute_batch(
+        "DELETE FROM knowledge_vectors WHERE chunk_id IN (
+            SELECT p.id FROM previous_chunks p
+             WHERE NOT EXISTS(SELECT 1 FROM staged_chunks s WHERE s.id=p.id)
+         );
+         DELETE FROM knowledge_chunks WHERE rowid IN (
+            SELECT rowid FROM previous_chunks WHERE unchanged=0
+         );",
     )
     .map_err(|e| e.to_string())?;
     tx.execute(
-        "DELETE FROM knowledge_vectors WHERE chunk_id NOT IN (SELECT id FROM knowledge_chunks)",
-        [],
+        "INSERT INTO knowledge_chunks(id,collection,title,source,position,body,terms)
+         SELECT id,?1,title,source,position,body,terms FROM staged_chunks
+         WHERE id NOT IN (SELECT id FROM previous_chunks WHERE unchanged=1)
+         ORDER BY rowid",
+        [&manifest.id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO knowledge_collections(id,name,fingerprint) VALUES (?1,?2,?3)",
+        params![manifest.id, manifest.name, fingerprint],
     )
     .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -581,6 +617,19 @@ fn index(
         .unwrap_or_default()
         .as_secs();
     Ok(())
+}
+async fn rebuild_index(
+    db_path: PathBuf,
+    mut manifest: Manifest,
+    docs: Vec<Document>,
+    fingerprint: String,
+) -> Result<Manifest, String> {
+    tokio::task::spawn_blocking(move || {
+        index(&db_path, &mut manifest, &docs, &fingerprint)?;
+        Ok(manifest)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn manifest(path: &Path) -> Result<Manifest, String> {
     let content = storage::read_text(path)?;
@@ -661,7 +710,7 @@ pub async fn save(
     let (docs, warnings) = ingest(&m.sources).await?;
     m.warnings = warnings;
     let fingerprint = hash(&serde_json::to_string(&m.sources).map_err(|e| e.to_string())?);
-    index(&database(root), &mut m, &docs, &fingerprint)?;
+    let m = rebuild_index(database(root), m, docs, fingerprint).await?;
     update_embeddings(root, &[m.id.clone()]).await;
     storage::save(&path, &serde_json::to_value(&m).map_err(|e| e.to_string())?)?;
     Ok(Resource {
@@ -720,7 +769,7 @@ pub async fn prepare(
         if !exists {
             let (docs, warnings) = ingest(&m.sources).await?;
             m.warnings = warnings;
-            index(&database(root), &mut m, &docs, &fingerprint)?;
+            m = rebuild_index(database(root), m, docs, fingerprint).await?;
         }
         ids.push(m.id);
     }
@@ -794,91 +843,186 @@ fn keyword_search(
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
+struct EmbeddingChunk {
+    rowid: i64,
+    id: String,
+    title: String,
+    body: String,
+    content_hash: String,
+}
+
+fn write_embeddings(
+    db: &mut Connection,
+    batch: &[(&EmbeddingChunk, Vec<u8>)],
+) -> Result<usize, String> {
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut written = 0;
+    {
+        // FTS rowids provide a direct seek and can be reused after a refresh.
+        let mut insert = tx
+            .prepare_cached(
+                "INSERT INTO knowledge_vectors(chunk_id,model,content_hash,embedding)
+                 SELECT id,?1,?2,?3 FROM knowledge_chunks WHERE rowid=?4 AND id=?5 AND title=?6 AND body=?7
+                 ON CONFLICT(chunk_id) DO UPDATE SET model=excluded.model,
+                    content_hash=excluded.content_hash,embedding=excluded.embedding
+                 WHERE knowledge_vectors.model<>excluded.model
+                    OR knowledge_vectors.content_hash<>excluded.content_hash",
+            )
+            .map_err(|e| e.to_string())?;
+        for (chunk, vector) in batch {
+            written += insert
+                .execute(params![
+                    embeddings::VERSION,
+                    chunk.content_hash,
+                    vector,
+                    chunk.rowid,
+                    chunk.id,
+                    chunk.title,
+                    chunk.body
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(written)
+}
+
 pub fn backfill_embeddings(root: &Path, ids: Option<&[String]>) -> Result<usize, String> {
     if !embeddings::ready(root) {
         return Ok(0);
     }
-    let db = open(&database(root))?;
-    let mut statement=db.prepare("SELECT c.id,c.title,c.body,v.model,v.content_hash FROM knowledge_chunks c LEFT JOIN knowledge_vectors v ON v.chunk_id=c.id WHERE (?1 IS NULL OR c.collection IN (SELECT value FROM json_each(?1))) ORDER BY c.rowid").map_err(|e|e.to_string())?;
-    let allowed = ids.map(|ids| serde_json::to_string(ids).unwrap());
-    let rows = statement
-        .query_map([allowed], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    let pending = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|(_, title, body, model, existing)| {
-            model.as_deref() != Some(embeddings::VERSION)
-                || existing.as_deref() != Some(hash(&format!("{title}\n{body}")).as_str())
-        })
-        .collect::<Vec<_>>();
-    drop(statement);
-    drop(db);
-    for (i, (id, title, body, _, _)) in pending.iter().enumerate() {
-        embeddings::indexing(root, i, pending.len());
-        let content = format!("{title}\n{body}");
-        let vector = embeddings::embed(root, &content, false)?;
-        let db = open(&database(root))?;
-        // Refresh may run concurrently: never attach a vector to a changed chunk.
-        db.execute("INSERT OR REPLACE INTO knowledge_vectors(chunk_id,model,content_hash,embedding) SELECT id,?1,?2,?3 FROM knowledge_chunks WHERE id=?4 AND title=?5 AND body=?6",params![embeddings::VERSION,hash(&content),embeddings::encode(&vector),id,title,body]).map_err(|e|e.to_string())?;
+    let mut db = open(&database(root))?;
+    let mut pending = Vec::new();
+    {
+        let allowed = ids.map(|ids| serde_json::to_string(ids).unwrap());
+        let mut statement = db
+            .prepare(
+                "SELECT c.rowid,c.id,c.title,c.body,v.model,v.content_hash
+                 FROM knowledge_chunks c LEFT JOIN knowledge_vectors v ON v.chunk_id=c.id
+                 WHERE (?1 IS NULL OR c.collection IN (SELECT value FROM json_each(?1)))
+                 ORDER BY c.rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = statement.query([allowed]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let title: String = row.get(2).map_err(|e| e.to_string())?;
+            let body: String = row.get(3).map_err(|e| e.to_string())?;
+            let content_hash = hash(&format!("{title}\n{body}"));
+            let model: Option<String> = row.get(4).map_err(|e| e.to_string())?;
+            let existing: Option<String> = row.get(5).map_err(|e| e.to_string())?;
+            if model.as_deref() != Some(embeddings::VERSION)
+                || existing.as_deref() != Some(content_hash.as_str())
+            {
+                pending.push(EmbeddingChunk {
+                    rowid: row.get(0).map_err(|e| e.to_string())?,
+                    id: row.get(1).map_err(|e| e.to_string())?,
+                    title,
+                    body,
+                    content_hash,
+                });
+            }
+        }
     }
+    const BATCH_SIZE: usize = 16;
+    let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut written = 0;
+    for (i, chunk) in pending.iter().enumerate() {
+        embeddings::indexing(root, i, pending.len());
+        let content = format!("{}\n{}", chunk.title, chunk.body);
+        let vector = match embeddings::embed_passage(root, &content) {
+            Ok(vector) => vector,
+            Err(error) => {
+                write_embeddings(&mut db, &batch)?;
+                return Err(error);
+            }
+        };
+        batch.push((chunk, embeddings::encode(&vector)));
+        if batch.len() == BATCH_SIZE {
+            written += write_embeddings(&mut db, &batch)?;
+            batch.clear();
+        }
+    }
+    written += write_embeddings(&mut db, &batch)?;
     embeddings::finish(root);
-    Ok(pending.len())
+    Ok(written)
 }
+const SEMANTIC_SCOPE: &str = "FROM knowledge_chunks c JOIN knowledge_vectors v ON v.chunk_id=c.id
+                              WHERE v.model=?1 AND c.collection IN (SELECT value FROM json_each(?2))";
+
 fn semantic_search(
     path: &Path,
     ids: &[String],
     query: &str,
     limit: usize,
-) -> Result<Vec<Hit>, String> {
+) -> Result<Option<Vec<Hit>>, String> {
     let db = read_only(path)?;
     let allowed = serde_json::to_string(ids).unwrap();
-    let mut statement=db.prepare("SELECT c.id,c.collection,c.title,c.source,c.position,c.body,v.embedding,v.content_hash FROM knowledge_chunks c JOIN knowledge_vectors v ON v.chunk_id=c.id WHERE v.model=?1 AND c.collection IN (SELECT value FROM json_each(?2))").map_err(|e|e.to_string())?;
+    let indexed: bool = db
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 {SEMANTIC_SCOPE})"),
+            params![embeddings::VERSION, allowed],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !indexed {
+        return Ok(Some(vec![]));
+    }
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("知识库目录无效")?;
+    let Some(vector) = embeddings::try_embed_query(root, query)? else {
+        return Ok(None);
+    };
+    rank_semantic_matches(&db, &allowed, &vector, limit).map(Some)
+}
+
+fn rank_semantic_matches(
+    db: &Connection,
+    allowed: &str,
+    vector: &[f32],
+    limit: usize,
+) -> Result<Vec<Hit>, String> {
+    let mut statement = db.prepare(
+        &format!("SELECT c.id,c.collection,c.title,c.source,c.position,c.body,v.embedding,v.content_hash {SEMANTIC_SCOPE}"),
+    ).map_err(|e| e.to_string())?;
     let mut rows = statement
         .query(params![embeddings::VERSION, allowed])
         .map_err(|e| e.to_string())?;
-    let mut candidates = vec![];
+    let limit = limit.clamp(1, 32);
+    let mut ranked: Vec<(Hit, f32)> = Vec::with_capacity(limit + 1);
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let candidate = hit(row).map_err(|e| e.to_string())?;
         let expected: String = row.get(7).map_err(|e| e.to_string())?;
         if expected != hash(&format!("{}\n{}", candidate.title, candidate.text)) {
             continue;
         }
-        if let Some(vector) =
+        if let Some(stored) =
             embeddings::decode(&row.get::<_, Vec<u8>>(6).map_err(|e| e.to_string())?)
         {
-            candidates.push((candidate, vector));
+            let similarity = vector.iter().zip(stored).map(|(a, b)| a * b).sum::<f32>();
+            if similarity.is_finite() {
+                let rank = ranked.partition_point(|(hit, score)| {
+                    score
+                        .total_cmp(&similarity)
+                        .reverse()
+                        .then(hit.id.cmp(&candidate.id))
+                        .is_lt()
+                });
+                if rank < limit {
+                    ranked.insert(rank, (candidate, similarity));
+                    ranked.truncate(limit);
+                }
+            }
         }
     }
-    if candidates.is_empty() {
-        return Ok(vec![]);
-    }
-    let root = path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("知识库目录无效")?;
-    let vector = embeddings::embed(root, query, true)?;
-    let mut ranked: Vec<_> = candidates
-        .into_iter()
-        .map(|(hit, stored)| {
-            let similarity = vector.iter().zip(stored).map(|(a, b)| a * b).sum::<f32>();
-            (hit, similarity)
-        })
-        .filter(|(_, score)| score.is_finite())
-        .collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.id.cmp(&b.0.id)));
     Ok(ranked
         .into_iter()
-        .take(limit)
         .map(|(mut hit, _)| {
             hit.retrieval = vec!["semantic".into()];
             hit
@@ -915,7 +1059,8 @@ pub fn search_detailed(
         .ok_or("知识库目录无效")?;
     let (semantic, notice) = if embeddings::ready(root) && !ids.is_empty() {
         match semantic_search(path, ids, query, 32) {
-            Ok(hits) => (hits, None),
+            Ok(Some(hits)) => (hits, None),
+            Ok(None) => (vec![], Some("本地模型正在处理其他任务，当前使用全文检索".into())),
             Err(error) => {
                 embeddings::failed(root, &error);
                 (

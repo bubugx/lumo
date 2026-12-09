@@ -1,4 +1,5 @@
 import { call, desktop, errorText } from "./bridge";
+import { listen } from "@tauri-apps/api/event";
 import { useHub } from "./store";
 import { sessionBusy } from "./sessions";
 import { messageText } from "./message-text";
@@ -34,6 +35,7 @@ export interface ChannelTask {
 }
 const executing = new Set<string>();
 let polling = false;
+let rescan = false;
 function patch(id: string, update: (s: Session) => Session) {
   const hub = useHub.getState();
   hub.update({
@@ -202,8 +204,8 @@ async function launch(item: ChannelIncoming, session: Session, text: string) {
       patchTask(session.id, { error: errorText(error) });
     })
     .finally(() => {
-      patchTask(session.id, { dispatch: "returned" });
       executing.delete(session.id);
+      patchTask(session.id, { dispatch: "returned" });
       void useHub
         .getState()
         .save()
@@ -418,7 +420,11 @@ async function flushResults() {
   }
 }
 export async function pollChannelTasks() {
-  if (!desktop || polling) return;
+  if (!desktop) return;
+  if (polling) {
+    rescan = true;
+    return;
+  }
   polling = true;
   try {
     await flushResults();
@@ -444,5 +450,35 @@ export async function pollChannelTasks() {
     console.warn("[channel-tasks]", errorText(e));
   } finally {
     polling = false;
+    if (rescan) {
+      rescan = false;
+      void pollChannelTasks();
+    }
   }
+}
+
+export function watchChannelTasks() {
+  let disposed = false;
+  const wake = () => { if (!disposed) void pollChannelTasks(); };
+  const listening = listen("notification-control-incoming", wake, { target: "main" });
+  // Inspect persisted work after subscribing, including commits during startup.
+  void listening.catch(error => console.warn("[channel-tasks]", errorText(error))).then(wake);
+  const unsubscribe = useHub.subscribe((state, previous) => {
+    if (state.sessions === previous.sessions) return;
+    if (state.sessions.some((session, index) => {
+      const task = session.channelTask;
+      const before = previous.sessions[index];
+      return task && !task.resultReceipt && before?.id === session.id &&
+        (session.status === "approval" && before.status !== "approval" ||
+          sessionBusy(before) && !sessionBusy(session) ||
+          task.dispatch === "returned" && before.channelTask?.dispatch !== "returned");
+    })) wake();
+  });
+  const fallback = setInterval(wake, 30000);
+  return () => {
+    disposed = true;
+    clearInterval(fallback);
+    unsubscribe();
+    void listening.then(off => off(), () => {});
+  };
 }

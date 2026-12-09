@@ -334,7 +334,7 @@ export const MessageView = memo(function MessageView({
                         contextIds: m.contextIds,
                         commands: m.commands,
                       },
-                    )
+                    ).catch(error => s.notify(errorText(error)))
                   }
                 >
                   <RotateCcw size={13} />

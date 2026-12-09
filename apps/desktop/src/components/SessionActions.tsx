@@ -24,20 +24,25 @@ import { sessionBusy } from "../lib/sessions";
 import { useProjectApps, openProject } from "../lib/project-apps";
 import { useOverlayScope, useScopeDismiss } from "../lib/overlay-scope";
 export type SessionDialog = { kind: "rename" | "delete" | "deployment"; id: string };
+type SessionActionTarget = Pick<Session, "id" | "name" | "pinnedAt" | "archivedAt">;
 function Actions({
   session,
   project,
   context,
   action,
 }: {
-  session: Session;
+  session: SessionActionTarget;
   project?: Workspace;
   context?: boolean;
   action: (fn: () => void) => void;
 }) {
   const M = context ? Context : Dropdown;
-  const s = useHub(),
-    apps = useProjectApps();
+  const s = useHub.getState();
+  const apps = useProjectApps();
+  const busy = useHub(state => {
+    const current = state.sessions.find(item => item.id === session.id);
+    return !!current && sessionBusy(current);
+  });
   return (
     <>
       <M.Item
@@ -131,7 +136,7 @@ function Actions({
       </M.Item>
       <M.Item
         className="menu-item session-menu-item danger"
-        disabled={sessionBusy(session)}
+        disabled={busy}
         onSelect={() =>
           action(() =>
             window.dispatchEvent(
@@ -156,7 +161,7 @@ export function SessionContext({
   project,
   children,
 }: {
-  session: Session;
+  session: SessionActionTarget;
   project?: Workspace;
   children: ReactNode;
 }) {
@@ -243,7 +248,7 @@ export function SessionMore({
   session,
   project,
 }: {
-  session: Session;
+  session: SessionActionTarget;
   project?: Workspace;
 }) {
   const pending = useRef<(() => void) | null>(null);

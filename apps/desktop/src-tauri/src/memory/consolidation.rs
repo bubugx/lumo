@@ -77,12 +77,17 @@ impl MemoryStore {
         session: &str,
         text: &str,
     ) -> Result<(), String> {
-        let tx = self.db.unchecked_transaction().map_err(err)?;
-        self.writable_turn(run, scope, session)?;
         let summary = sanitize(text, 700);
         if summary.trim().chars().count() < 10 || summary.contains("[已移除敏感信息]") {
             return Err("执行摘要须包含实际结果、可复用经验及待核验事项，且不能含敏感配置".into());
         }
+        // A deferred reader can fail immediately when another connection holds the writer lock.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(err)?;
+        self.writable_turn(run, scope, session)?;
         tx.execute("INSERT INTO memory_summaries VALUES(?1,?2,'agent_pending',?3) ON CONFLICT(turn_id) DO UPDATE SET content=excluded.content,method='agent_pending',updated_at=excluded.updated_at",params![run,summary,now()]).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -104,20 +109,18 @@ impl MemoryStore {
                 "extractive",
             )
         };
+        let search_terms = crate::knowledge::terms(&format!(
+            "{} {} {}",
+            turn.user_text, summary, turn.assistant_text
+        ))
+        .join(" ");
         let tx = self.db.transaction().map_err(err)?;
         tx.execute("INSERT INTO memory_summaries VALUES(?1,?2,?3,?4) ON CONFLICT(turn_id) DO UPDATE SET content=excluded.content,method=excluded.method,updated_at=excluded.updated_at", params![run,summary,method,now()]).map_err(err)?;
         tx.execute("DELETE FROM memory_scene_search WHERE id=?1", [run])
             .map_err(err)?;
         tx.execute(
             "INSERT INTO memory_scene_search(id,terms) VALUES(?1,?2)",
-            params![
-                run,
-                crate::knowledge::terms(&format!(
-                    "{} {} {}",
-                    turn.user_text, summary, turn.assistant_text
-                ))
-                .join(" ")
-            ],
+            params![run, search_terms],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;

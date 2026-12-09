@@ -223,7 +223,7 @@ async fn execute(
     };
     let all = match &directory {
         Some(path) if matches!(action, "context" | "selectRepository") => {
-            Some(repository::discover_all(path).await?)
+            Some(repository::discover_context(path, action == "selectRepository" || args["refresh"] == true).await?)
         }
         _ => None,
     };

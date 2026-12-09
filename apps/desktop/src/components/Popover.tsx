@@ -2,6 +2,7 @@ import { Button as UiButton } from "@lumo/ui";
 import * as RPopover from "@radix-ui/react-popover";
 import type { ReactNode } from "react";
 import { useScopeDismiss } from "../lib/overlay-scope";
+import { Tooltip } from "./Tooltip";
 export function Popover({
   trigger,
   children,
@@ -12,6 +13,7 @@ export function Popover({
   side = "top",
   align = "start",
   onOpenAutoFocus,
+  tooltip,
 }: {
   trigger?: ReactNode;
   children: ReactNode;
@@ -22,13 +24,13 @@ export function Popover({
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
   onOpenAutoFocus?: RPopover.PopoverContentProps["onOpenAutoFocus"];
+  tooltip?: string;
 }) {
   const scope = useScopeDismiss(() => onOpenChange?.(false));
+  const button = <RPopover.Trigger asChild>{trigger || <UiButton aria-label={label}>选择</UiButton>}</RPopover.Trigger>;
   return (
     <RPopover.Root key={scope} open={open} onOpenChange={onOpenChange}>
-      <RPopover.Trigger asChild>
-        {trigger || <UiButton aria-label={label}>选择</UiButton>}
-      </RPopover.Trigger>
+      {tooltip ? <Tooltip label={tooltip}>{button}</Tooltip> : button}
       <RPopover.Portal>
         <RPopover.Content
           onOpenAutoFocus={onOpenAutoFocus}

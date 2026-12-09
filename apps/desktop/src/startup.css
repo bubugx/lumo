@@ -1,5 +1,5 @@
 :root {
-  background: #f7f6f2;
+  background: #fff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -14,7 +14,7 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background: var(--surface, #f7f6f2);
+  background: var(--surface, #fff);
   color: var(--text, #35383e);
   font:
     14px -apple-system,
@@ -40,6 +40,55 @@
 .startup-screen p {
   margin: 0;
   color: var(--muted, #747984);
+}
+.startup-conversation {
+  display: grid;
+  grid-template-columns: min(25%, 248px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100dvh;
+  align-items: stretch;
+  gap: 0;
+  padding-top: 44px;
+}
+.startup-conversation aside {
+  overflow: auto;
+  border-inline-end: 1px solid var(--border, #d9d8d4);
+  padding: 12px;
+}
+:root[data-theme="light"] .startup-conversation aside {
+  background: var(--soft, #fafafa);
+}
+.startup-conversation ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.startup-conversation li {
+  overflow: hidden;
+  padding: 7px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.startup-conversation li[aria-current] {
+  background: var(--hover, #e9e8e4);
+  border-radius: 6px;
+}
+.startup-conversation section {
+  width: min(100%, 720px);
+  margin-inline: auto;
+  overflow: auto;
+  padding: 16px 24px;
+}
+.startup-conversation h1 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+.startup-conversation article {
+  margin-bottom: 14px;
+}
+.startup-conversation article p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 @media (prefers-color-scheme: dark) {
   .startup-screen {

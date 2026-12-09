@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@lumo/ui";
 import { FileText } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
-import { openChatImagePreview, previewKind } from "../lib/file-preview";
+import { openChatImagePreview, openConversationImageInSystem, previewKind } from "../lib/file-preview";
 import { useHub } from "../lib/store";
 import { openSources } from "../lib/tool-resources";
 import type { Attachment } from "../lib/types";
@@ -24,7 +24,8 @@ export function MessageAttachment({ attachment, sessionId }: { attachment: Attac
   );
   if (!image || !sessionId) return card;
   return (
-    <ImagePreviewDialog name={name} trigger={card}>
+    <ImagePreviewDialog name={name} trigger={card} sessionId={sessionId}
+      openInSystem={desktop ? () => openConversationImageInSystem(sessionId, { kind: "attachment", attachmentId: id }) : undefined}>
       <AttachmentImage attachment={attachment} sessionId={sessionId} />
     </ImagePreviewDialog>
   );
@@ -40,14 +41,26 @@ function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; se
     const svg = /\.svg$/i.test(name) || mime === "image/svg+xml";
     async function load() {
       if (desktop && previewKind(name) === "image" && !svg) {
-        const source = await openChatImagePreview(sessionId, id);
+        let source;
+        try {
+          source = await openChatImagePreview(sessionId, id);
+        } catch (error) {
+          if (!active) return;
+          // A just-sent attachment may still be in the pending workspace save.
+          await useHub.getState().save();
+          if (!active) return;
+          source = await openChatImagePreview(sessionId, id);
+        }
         release = () => { void call("close_html_preview", { id: source.id }).catch(() => {}); };
         if (active) setUrl(source.url);
         else release();
         return;
       }
-      await useHub.getState().save();
-      const { data } = await call<{ data: string }>("read_chat_attachment", { sessionId, attachmentId: id });
+      const read = () => call<{ data: string }>("read_chat_attachment", { sessionId, attachmentId: id });
+      const { data } = await read().catch(async () => {
+        await useHub.getState().save();
+        return read();
+      });
       if (!active) return;
       const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
       const source = URL.createObjectURL(new Blob([bytes], { type: svg ? "image/svg+xml" : mime }));
@@ -61,8 +74,8 @@ function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; se
   return (
     <>
       {url && !error
-        ? <img src={url} alt={name} onError={() => setError("无法读取图片")} />
-        : preview && <img src={preview} alt="" />}
+        ? <img crossOrigin="anonymous" src={url} alt={name} onError={() => setError("无法读取图片")} />
+        : preview && <img src={preview} alt="" data-thumbnail />}
       {error ? <p role="alert">{error}</p> : !url && <p role="status">正在加载图片…</p>}
     </>
   );

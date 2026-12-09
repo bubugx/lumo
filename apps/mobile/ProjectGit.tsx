@@ -30,10 +30,10 @@ export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceI
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
       </Pressable>
       {expanded && <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
-        <Text selectable style={styles.smallMuted}>
+        <Text selectable style={styles.glassMenuDetail}>
           {error || (info ? info.repository ? `分支 · ${info.branch || "未知"}` : "当前项目未使用 Git" : "正在读取 Git 信息…")}
         </Text>
-        {!!info?.worktree && <Text selectable style={styles.smallMuted}>工作树 · {info.worktree}</Text>}
+        {!!info?.worktree && <Text selectable style={styles.glassMenuDetail}>工作树 · {info.worktree}</Text>}
       </View>}
     </View>
   );

@@ -15,7 +15,7 @@ impl Sandbox {
         let store = HostStore::open(&root.join("host")).unwrap();
         let file = root.join("workspace.json");
         let base = json!({"version":1,"sessions":[{"id":"original","name":"原会话","messages":[{"id":"kept","text":"历史"}]}],"workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[],"hostEventCursor":0,"activeSession":"original","activityFloatEnabled":false});
-        host_snapshot::save(&file, &store, &base).unwrap();
+        host_snapshot::save(&file, &store, &mut base.clone()).unwrap();
         Self {
             root,
             file,
@@ -84,7 +84,7 @@ fn unread_agent_output_survives_creation_commit_and_projection_repair() {
     );
     let mut old = s.base.clone();
     old["hostEventCursor"] = json!(s.store.head().unwrap());
-    assert!(host_snapshot::save(&s.file, &s.store, &old).is_err());
+    assert!(host_snapshot::save(&s.file, &s.store, &mut old.clone()).is_err());
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn sequential_creation_reopen_and_duplicates_preserve_renames_and_deletions() {
     let original = s.publish("one", &s.base).unwrap().publication;
     let mut loaded = host_snapshot::load(&s.file, &s.store).unwrap();
     loaded["sessions"][1]["name"] = json!("手动重命名");
-    host_snapshot::save(&s.file, &s.store, &loaded).unwrap();
+    host_snapshot::save(&s.file, &s.store, &mut loaded.clone()).unwrap();
     s.publish("two", &loaded).unwrap();
     let mut fresh = host_snapshot::load(&s.file, &s.store).unwrap();
     assert_eq!(fresh["sessions"][1]["name"], "手动重命名");
@@ -102,14 +102,14 @@ fn sequential_creation_reopen_and_duplicates_preserve_renames_and_deletions() {
         .as_array_mut()
         .unwrap()
         .retain(|v| v["id"] != "one");
-    host_snapshot::save(&s.file, &s.store, &fresh).unwrap();
+    host_snapshot::save(&s.file, &s.store, &mut fresh.clone()).unwrap();
     let replay = s.publish("one", &s.base).unwrap();
     assert_eq!(replay.publication, original);
     assert!(replay.event.is_none());
     let reopened = HostStore::open(&s.root.join("host")).unwrap();
     assert_eq!(host_snapshot::load(&s.file, &reopened).unwrap(), fresh);
     fresh["hostEventCursor"] = json!(s.store.head().unwrap());
-    host_snapshot::save(&s.file, &s.store, &fresh).unwrap();
+    host_snapshot::save(&s.file, &s.store, &mut fresh.clone()).unwrap();
     host_snapshot::compact(&s.file, &s.store, 0).unwrap();
     assert_eq!(
         s.store

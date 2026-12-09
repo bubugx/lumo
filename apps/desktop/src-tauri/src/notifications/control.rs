@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 pub type SocketReply = (Value, oneshot::Sender<Result<(), String>>);
@@ -159,20 +159,33 @@ pub(super) fn save_cursor(state: &Notifications, id: &str, value: &str) -> Resul
     db(state)?.execute("INSERT INTO cursors VALUES(?1,?2) ON CONFLICT(channel) DO UPDATE SET value=excluded.value", params![id,value]).map_err(storage_error)?;
     Ok(())
 }
-pub(super) fn ingest(state: &Notifications, source: &Channel, event: Event) -> Result<(), String> {
+pub(super) async fn accept(app: &AppHandle, source: &Channel, event: Event) -> Result<(), String> {
+    let app = app.clone();
+    let source = source.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if ingest(&app.state::<Notifications>(), &source, event)? {
+            let _ = app.emit_to("main", "notification-control-incoming", ());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn ingest(state: &Notifications, source: &Channel, event: Event) -> Result<bool, String> {
     let Some(c) = state
         .read()?
         .into_iter()
         .find(|c| c.id == source.id && c.kind == source.kind)
     else {
-        return Ok(());
+        return Ok(false);
     };
     // Re-check current policy; a disabled or reconfigured connection cannot enqueue work.
     if !enabled(&c)
         || !authorized(&c, &event.sender)
         || c.get("controlSince") != source.get("controlSince")
     {
-        return Ok(());
+        return Ok(false);
     }
     let since = c
         .get("controlSince")
@@ -181,7 +194,7 @@ pub(super) fn ingest(state: &Notifications, source: &Channel, event: Event) -> R
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     if event.at > 0 && event.at.saturating_add(5000) < since {
-        return Ok(());
+        return Ok(false);
     }
     if event.id.is_empty()
         || event.id.len() > 512
@@ -190,7 +203,7 @@ pub(super) fn ingest(state: &Notifications, source: &Channel, event: Event) -> R
         || event.sender.len() > 512
         || event.conversation.len() > 512
     {
-        return Ok(());
+        return Ok(false);
     }
     let id = format!(
         "{:x}",
@@ -227,7 +240,7 @@ pub(super) fn ingest(state: &Notifications, source: &Channel, event: Event) -> R
     {
         return Err("待处理任务过多，请先处理本机收件箱".into());
     }
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO inbox(id,channel,envelope,route,created) VALUES(?1,?2,?3,?4,?5)",
         params![
             id,
@@ -238,7 +251,7 @@ pub(super) fn ingest(state: &Notifications, source: &Channel, event: Event) -> R
         ],
     )
     .map_err(storage_error)?;
-    Ok(())
+    Ok(inserted != 0)
 }
 fn load(state: &Notifications, id: &str) -> Result<(Incoming, Value), String> {
     db(state)?
@@ -266,34 +279,49 @@ fn load(state: &Notifications, id: &str) -> Result<(Incoming, Value), String> {
         })
 }
 fn current_channel(state: &Notifications, incoming: &Incoming) -> Result<Channel, String> {
-    state
-        .read()?
-        .into_iter()
-        .find(|c| {
-            c.id == incoming.channel_id
-                && enabled(c)
-                && authorized(c, &incoming.sender)
-                && c.get("controlSince") == incoming.control_since
-        })
+    let channels = state.read()?;
+    allowed_channel(&channels, incoming)
+        .cloned()
         .ok_or("渠道已关闭或发送者授权已撤销".into())
+}
+fn allowed_channel<'a>(channels: &'a [Channel], incoming: &Incoming) -> Option<&'a Channel> {
+    channels.iter().find(|c| {
+        c.id == incoming.channel_id
+            && enabled(c)
+            && authorized(c, &incoming.sender)
+            && c.get("controlSince") == incoming.control_since
+    })
 }
 #[tauri::command]
 pub async fn notification_control_pending(
-    state: State<'_, Notifications>,
+    app: AppHandle,
 ) -> Result<Vec<Incoming>, String> {
-    let conn = db(&state)?;
+    tauri::async_runtime::spawn_blocking(move || pending(&app.state::<Notifications>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn pending(state: &Notifications) -> Result<Vec<Incoming>, String> {
+    if !state.root.join("notifications/control/inbox.sqlite").try_exists().map_err(|_| "任务收件箱不可用")? {
+        return Ok(Vec::new());
+    }
+    let conn = db(state)?;
     let mut query = conn
-        .prepare("SELECT id FROM inbox WHERE state='pending' ORDER BY CASE WHEN json_extract(envelope,'$.text') GLOB '/stop*' OR json_extract(envelope,'$.text') GLOB '/status*' OR json_extract(envelope,'$.text') GLOB '/result*' OR json_extract(envelope,'$.text') GLOB '/help*' THEN 0 ELSE 1 END, created LIMIT 20")
+        .prepare("SELECT id,envelope FROM inbox WHERE state='pending' ORDER BY CASE WHEN json_extract(envelope,'$.text') GLOB '/stop*' OR json_extract(envelope,'$.text') GLOB '/status*' OR json_extract(envelope,'$.text') GLOB '/result*' OR json_extract(envelope,'$.text') GLOB '/help*' THEN 0 ELSE 1 END, created LIMIT 20")
         .map_err(storage_error)?;
-    let ids = query
-        .query_map([], |r| r.get::<_, String>(0))
+    let rows = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(storage_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage_error)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let channels = state.read()?;
     let mut result = Vec::new();
-    for id in ids {
-        let (mut item, _) = load(&state, &id)?;
-        if let Ok(c) = current_channel(&state, &item) {
+    for (id, envelope) in rows {
+        let mut item: Incoming = serde_json::from_str(&envelope).map_err(|_| "任务消息损坏")?;
+        if let Some(c) = allowed_channel(&channels, &item) {
             item.agent_id = c.get("controlAgentId").into();
             item.workspace_id = c.get("controlWorkspaceId").into();
             item.permission_mode = if c.get("controlPermissionMode").is_empty() {
@@ -304,7 +332,7 @@ pub async fn notification_control_pending(
             .into();
             result.push(item);
         } else {
-            conn.execute("UPDATE inbox SET state='revoked' WHERE id=?1", [id])
+            conn.execute("UPDATE inbox SET state='revoked' WHERE id=?1 AND state='pending'", [id])
                 .map_err(storage_error)?;
         }
     }
@@ -445,17 +473,18 @@ pub(super) async fn status(state: &Notifications, id: &str, kind: &str, detail: 
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut workers: BTreeMap<String, (String, tokio::task::JoinHandle<()>)> = BTreeMap::new();
+        let state = app.state::<Notifications>();
+        let mut changes = state.configuration_changed.subscribe();
         loop {
-            let state = app.state::<Notifications>();
-            let channels = state
-                .read()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|c| enabled(c) && c.kind != "wechat")
-                .collect::<Vec<_>>();
+            let handle = app.clone();
+            let channels = tauri::async_runtime::spawn_blocking(move || {
+                handle.state::<Notifications>().read().unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             workers.retain(|id, (fingerprint, worker)| {
                 let keep = channels.iter().any(|c| {
-                    &c.id == id
+                    enabled(c) && c.kind != "wechat" && &c.id == id
                         && serde_json::to_string(&c.config).ok().as_ref() == Some(fingerprint)
                 });
                 if !keep {
@@ -463,13 +492,14 @@ pub fn start(app: AppHandle) {
                 }
                 keep
             });
-            for c in channels {
+            for c in channels.iter().filter(|c| enabled(c) && c.kind != "wechat") {
                 if workers.contains_key(&c.id) {
                     continue;
                 }
                 let fingerprint = serde_json::to_string(&c.config).unwrap_or_default();
                 let handle = app.clone();
                 let id = c.id.clone();
+                let c = c.clone();
                 let worker = tokio::spawn(async move {
                     let mut failures = 0u32;
                     loop {
@@ -498,14 +528,10 @@ pub fn start(app: AppHandle) {
                 let mut statuses = state.control.statuses.lock().await;
                 statuses.retain(|id, _| {
                     workers.contains_key(id)
-                        || state
-                            .read()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|c| c.id == *id && c.kind == "wechat" && enabled(c))
+                        || channels.iter().any(|c| c.id == *id && c.kind == "wechat" && enabled(c))
                 });
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(30), changes.changed()).await;
         }
     });
 }

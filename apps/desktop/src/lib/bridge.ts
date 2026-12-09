@@ -1,7 +1,8 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { diagnostic } from "./diagnostics";
 import { encodeSnapshot } from "./snapshot-encoding";
+import type { StartupPreview } from "./types";
 export const desktop = isTauri();
 const quietCommands = new Set([
   "client_log",
@@ -12,6 +13,11 @@ const quietCommands = new Set([
   "notification_control_pending",
   "notification_control_status",
 ]);
+const pollingCommands = new Set([
+  "host_event_replay",
+  "terminal_list",
+  "project_git_branch",
+]);
 export async function call<T>(
   command: string,
   args?: Record<string, unknown>,
@@ -21,22 +27,21 @@ export async function call<T>(
     try {
       const value =
         command === "load_state"
-          ? await invoke<ArrayBuffer | number[]>("load_state_fast", {
-              ...args,
-              gzip: typeof DecompressionStream === "function",
-            }).then(decodeWorkspaceSnapshot<T>)
+          ? await loadWorkspaceSnapshot<T>(args)
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
           : command === "save_state"
-            ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot, true))
+            ? await saveWorkspaceSnapshot<T>(args?.snapshot)
             : command === "host_prepare_single_fast"
               ? await invoke<T>(command, await encodeSnapshot(args?.input))
               : await invoke<T>(command, args);
+      const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&
+        (!pollingCommands.has(command) || elapsed >= 250) &&
         !(command === "plugin_tool_runtime" && args?.action === "claim")
       )
-        diagnostic("native_ok", command, performance.now() - started);
+        diagnostic("native_ok", command, elapsed);
       return value;
     } catch (error) {
       if (command !== "client_log")
@@ -59,6 +64,24 @@ export async function call<T>(
   throw new Error(
     "请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。",
   );
+}
+
+function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
+  const { onPreview, ...request } = args || {};
+  const preview = typeof onPreview === "function" ? new Channel<StartupPreview>(onPreview as (preview: StartupPreview) => void) : undefined;
+  return invoke<ArrayBuffer | number[]>("load_state_fast", {
+    ...request,
+    onPreview: preview,
+    gzip: typeof DecompressionStream === "function",
+  }).then(decodeWorkspaceSnapshot<T>);
+}
+
+async function saveWorkspaceSnapshot<T>(snapshot: unknown): Promise<T> {
+  const started = performance.now();
+  const bytes = await encodeSnapshot(snapshot, true);
+  const elapsed = performance.now() - started;
+  if (elapsed >= 1000) diagnostic("native_ok", "snapshot_save_encode", elapsed);
+  return invoke<T>("save_state_fast", bytes);
 }
 
 function decodeWorkspaceSnapshot<T>(bytes: ArrayBuffer | number[]): Promise<T> {

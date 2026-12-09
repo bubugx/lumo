@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { bindWorkflow, executeWorkflow, parseWorkflow, type WorkflowNode } from "../src/lib/workflows";
+import { bindWorkflow, executeWorkflow, parseWorkflow, runWorkflowGraph, type WorkflowNode } from "../src/lib/workflows";
 import type { Hub } from "../src/lib/hub-types";
 import type { Session } from "../src/lib/types";
 
@@ -37,6 +37,40 @@ describe("workflow graph", () => {
     expect(decision.mock.calls.map(([, passed, next]) => [passed, next.id])).toEqual([[false, "draft"], [true, "deliver"]]);
   });
 
+  it("runs parallel branches together and joins all selected inputs exactly once", async () => {
+    const workflow = graph([
+      node("draft", { routes: { next: ["review", "fast"] } }),
+      node("review", { kind: "review", pass: "join", fail: "skipped" }),
+      node("fast", { next: "join" }),
+      node("skipped", { next: "join" }),
+      node("join", { prompt: "{{previous}}" }),
+    ]);
+    expect(workflow.version).toBe(3);
+    let releaseReview!: () => void;
+    let fastStarted!: () => void;
+    const review = new Promise<void>(resolve => { releaseReview = resolve; });
+    const fast = new Promise<void>(resolve => { fastStarted = resolve; });
+    const seen: string[] = [];
+    const result = runWorkflowGraph(workflow, new Map(), "", async visit => {
+      seen.push(visit.node.id);
+      if (visit.node.id === "review") {
+        await review;
+        return "review result\nWORKFLOW_DECISION: PASS";
+      }
+      if (visit.node.id === "fast") fastStarted();
+      if (visit.node.id === "join") {
+        expect(visit.prompt).toContain("review result");
+        expect(visit.prompt).toContain("fast result");
+      }
+      return visit.node.id + " result";
+    }, vi.fn(), () => false);
+    await fast;
+    expect(seen).toEqual(["draft", "review", "fast"]);
+    releaseReview();
+    await expect(result).resolves.toMatchObject({ steps: 4, output: "join result" });
+    expect(seen).toEqual(["draft", "review", "fast", "join"]);
+  });
+
   it("requires a correct decision and stops within the configured step limit", async () => {
     const execute = vi.fn(async ({ node }) => node.kind === "review"
       ? "needs revision\nWORKFLOW_DECISION: FAIL" : "draft");
@@ -56,6 +90,29 @@ describe("workflow graph", () => {
     });
     await expect(executeWorkflow(graph(cycle), execute, vi.fn(), () => stopped)).resolves.toBeNull();
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles unselected choice branches before a parallel join", async () => {
+    const workflow = graph([
+      node("draft", { routes: { next: ["choose", "fast"] } }),
+      node("choose", { kind: "ask", askMode: "choice", choices: [
+        { id: "preview", label: "预览", next: "preview" },
+        { id: "production", label: "生产", next: "production" },
+      ] }),
+      node("fast", { next: "join" }),
+      node("preview", { next: "join" }),
+      node("production", { next: "join" }),
+      node("join", { prompt: "{{previous}}" }),
+    ]);
+    const execute = vi.fn(async ({ node, prompt }) => node.id === "join" ? prompt : node.id);
+    const decision = vi.fn();
+    const run = (choiceIds: string[]) => runWorkflowGraph(workflow, new Map(), "", execute, decision,
+      () => false, undefined, async () => ({ text: "预览", choiceIds }));
+    await expect(run(["preview"])).resolves.toMatchObject({ steps: 5, output: expect.stringContaining("preview") });
+    expect(decision.mock.calls[0][4]).toBe("预览");
+    expect(execute.mock.calls.map(([visit]) => visit.node.id)).not.toContain("production");
+    await expect(run(["preview", "production"])).rejects.toThrow("有效的工作流选项");
+    await expect(run(["missing"])).rejects.toThrow("有效的工作流选项");
   });
 
   it("rejects missing links, unreachable nodes and graphs without a successful exit", () => {

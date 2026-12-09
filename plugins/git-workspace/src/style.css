@@ -53,7 +53,7 @@ html body { padding: 0; margin: 0; background: var(--git-bg); color: var(--git-i
 .git-app h2 { font-size: 14px; font-weight: 600; line-height: 20px; }
 .git-app h3 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .git-app code { font: 12px/1.5 var(--git-mono); }
-.git-app button:not([data-ui]), .git-app input:not([data-ui]), .git-app select, .git-app textarea:not([data-ui]) {
+.git-app button:not([data-ui]), .git-app input:not([data-ui], .lumo-composite-input), .git-app select, .git-app textarea:not([data-ui]) {
   min-height: 36px;
   font: inherit;
   color: var(--git-ink);
@@ -72,8 +72,8 @@ html body { padding: 0; margin: 0; background: var(--git-bg); color: var(--git-i
 }
 .git-app button:not([data-ui]):enabled:hover { background: var(--git-raised); }
 .git-app button:disabled { cursor: default; opacity: .48; }
-.git-app :is(button, input, textarea, select, pre):focus-visible { outline: 2px solid var(--git-accent); outline-offset: 2px; }
-.git-app :is(input:not([type="checkbox"]), select, textarea) {
+.git-app :is(button, input:not(.lumo-composite-input), textarea, select, pre):focus-visible { outline: 2px solid var(--git-accent); outline-offset: 2px; }
+.git-app :is(input:not([type="checkbox"], .lumo-composite-input), select, textarea) {
   max-width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--git-control);
@@ -81,7 +81,7 @@ html body { padding: 0; margin: 0; background: var(--git-bg); color: var(--git-i
   background: var(--git-panel);
 }
 .git-app textarea:not([data-ui]) { resize: vertical; width: 100%; min-height: 72px; }
-.git-app label:not(.git-check) > :is(input:not([type="checkbox"]),textarea,select) { display: block; width: 100%; margin-top: 4px; }
+.git-app label:not(.git-check) > :is(input:not([type="checkbox"], .lumo-composite-input),textarea,select) { display: block; width: 100%; margin-top: 4px; }
 .git-app button.git-primary:not([data-ui]) { background: var(--git-accent); color: var(--git-accent-ink); border-color: var(--git-accent); }
 .git-app button.git-primary:not([data-ui]):enabled:hover { background: var(--git-primary-hover); border-color: var(--git-primary-hover); }
 .git-app button.git-quiet:not([data-ui]) { background: transparent; border-color: transparent; color: var(--git-secondary); }

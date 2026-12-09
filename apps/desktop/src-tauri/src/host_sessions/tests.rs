@@ -37,7 +37,7 @@ fn setup() -> Setup {
     let data = fixture();
     let base = data["snapshot"].clone();
     let file = root.join("workspace.json");
-    host_snapshot::save(&file, &store, &base).unwrap();
+    host_snapshot::save(&file, &store, &mut base.clone()).unwrap();
     Setup {
         root,
         store,
@@ -107,12 +107,12 @@ fn equal_cursor_stale_save_and_compaction_cannot_discard_publication() {
     // This is the previously unprotected case: matching the event cursor does
     // not mean the old window actually possesses the new conversation.
     stale["hostEventCursor"] = json!(4);
-    assert!(host_snapshot::save(&s.file, &s.store, &stale)
+    assert!(host_snapshot::save(&s.file, &s.store, &mut stale.clone())
         .unwrap_err()
         .contains("会话列表尚未同步"));
     assert!(s.store.compact(&stale, 0).is_err());
     stale["hostSessionRevision"] = json!(2);
-    assert!(host_snapshot::save(&s.file, &s.store, &stale).is_err());
+    assert!(host_snapshot::save(&s.file, &s.store, &mut stale.clone()).is_err());
     assert_eq!(
         s.store.checkpoint().unwrap().unwrap().snapshot,
         fixture()["expected"]
@@ -126,7 +126,7 @@ fn deliberate_edits_and_deletion_survive_duplicate_publication_and_compaction() 
     let mut current = host_snapshot::load(&s.file, &s.store).unwrap();
     current["sessions"][2]["name"] = json!("用户重命名");
     current["activityFloatEnabled"] = json!(true);
-    host_snapshot::save(&s.file, &s.store, &current).unwrap();
+    host_snapshot::save(&s.file, &s.store, &mut current.clone()).unwrap();
     let duplicate = publish(&s.store, &s.base, &s.mutation).unwrap();
     assert_eq!(duplicate.publication, publication);
     assert!(duplicate.event.is_none());
@@ -135,7 +135,7 @@ fn deliberate_edits_and_deletion_survive_duplicate_publication_and_compaction() 
         .as_array_mut()
         .unwrap()
         .retain(|v| v["id"] != "restored");
-    host_snapshot::save(&s.file, &s.store, &current).unwrap();
+    host_snapshot::save(&s.file, &s.store, &mut current.clone()).unwrap();
     assert_eq!(host_snapshot::compact(&s.file, &s.store, 0).unwrap(), 4);
     assert!(s.store.replay(0, None, 20).unwrap().snapshot_required);
     let duplicate = publish(&s.store, &s.base, &s.mutation).unwrap();
@@ -353,7 +353,7 @@ fn native_publication_fixture() {
                     message["blocks"] = json!([{"id":"text","type":"text","text":"原始历史"}]);
                 }
             }
-            host_snapshot::save(&file, &store, &base).unwrap();
+            host_snapshot::save(&file, &store, &mut base.clone()).unwrap();
             publish(&store, &base, &mutation).unwrap();
             // Leave workspace.json stale, exactly as a process exit between
             // the SQLite commit and JSON replacement would do.

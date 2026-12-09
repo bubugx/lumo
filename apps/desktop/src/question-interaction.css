@@ -277,3 +277,22 @@
 .workflow-question .decision-body {
   grid-auto-rows: max-content;
 }
+
+.workflow-answer-options {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.workflow-answer-options legend { margin-bottom: 6px; }
+.workflow-answer-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.workflow-answer-options input { flex: none; }

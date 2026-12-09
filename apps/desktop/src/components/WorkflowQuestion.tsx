@@ -9,12 +9,15 @@ import "../question-interaction.css";
 export function WorkflowQuestion({ sessionId, question }: { sessionId: string; question: Question }) {
   const field = useId();
   const [text, setText] = useState("");
+  const [choiceIds, setChoiceIds] = useState<string[]>([]);
   const [error, setError] = useState("");
   const confirm = question.mode === "confirm";
+  const multiple = question.mode === "multiple";
+  const ready = question.choices ? choiceIds.length > 0 : confirm || !!text.trim();
 
   function respond(approved?: boolean) {
     try {
-      useHub.getState().answerWorkflow(sessionId, question.id, { text, approved });
+      useHub.getState().answerWorkflow(sessionId, question.id, { text, approved, choiceIds });
     } catch (error) {
       setError(errorText(error));
     }
@@ -34,16 +37,28 @@ export function WorkflowQuestion({ sessionId, question }: { sessionId: string; q
     </header>
     <div className="decision-body">
       <p className="decision-question">{question.prompt}</p>
-      <label className="decision-note" htmlFor={field}>
+      {question.choices ? <fieldset className="workflow-answer-options">
+        <legend>{multiple ? "选择一项或多项" : "选择一项"}</legend>
+        {question.choices.map(option => <label key={option.id}>
+          <input type={multiple ? "checkbox" : "radio"} name={field} value={option.id}
+            checked={choiceIds.includes(option.id)} onChange={event => {
+              const checked = event.target.checked;
+              setChoiceIds(ids => multiple
+                ? checked ? [...ids, option.id] : ids.filter(id => id !== option.id)
+                : [option.id]);
+            }}/>
+          {option.label}
+        </label>)}
+      </fieldset> : <label className="decision-note" htmlFor={field}>
         {confirm ? "补充说明（可选）" : "你的回答"}
         <Textarea id={field} value={text} rows={3} maxLength={12000} required={!confirm} onChange={event => setText(event.target.value)}/>
-      </label>
+      </label>}
       {error && <p role="alert">{error}</p>}
     </div>
     <footer className="decision-footer">
       <Button type="button" className="secondary" onClick={() => void useHub.getState().stop(sessionId)}>停止流程</Button>
       {confirm && <Button type="button" className="secondary" onClick={() => respond(false)}>拒绝执行</Button>}
-      <Button type="submit" className="primary" disabled={!confirm && !text.trim()}>{confirm ? "确认执行" : "提交回答"}</Button>
+      <Button type="submit" className="primary" disabled={!ready}>{confirm ? "确认执行" : "提交回答"}</Button>
     </footer>
   </form>;
 }

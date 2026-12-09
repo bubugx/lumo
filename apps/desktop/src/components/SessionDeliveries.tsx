@@ -11,6 +11,7 @@ import { RefreshButton } from "./RefreshButton";
 import "../session-deliveries.css";
 
 const kinds = { requirement: "需求文档", design: "设计稿", deployment: "部署记录" };
+const deliveryPermissions = ["requirements.read", "design.read", "deploy.read"];
 const statuses: Record<string, string> = { draft: "草稿", ready: "待开发", developing: "开发中", testing: "测试中", done: "已完成", queued: "排队中", running: "执行中", cancelling: "取消中", succeeded: "已成功", failed: "失败", cancelled: "已取消", interrupted: "已中断", timed_out: "超时" };
 export function DeliveryCard({ resource, sessionId }: { resource: SessionDelivery; sessionId: string }) {
   const Icon = resource.kind === "design" ? Layers : resource.kind === "deployment" ? Server : FileText;
@@ -31,12 +32,15 @@ export function SessionDeliveries({ session }: { session?: Session }) {
   const [failure, setFailure] = useState<{ id: string; text: string }>();
   const [expanded, setExpanded] = useState(false);
   const id = session?.id;
-  const signature = plugins.filter((p) => p.enabled).map((p) => p.id + p.manifest.version + p.manifest.permissions.join(",")).join("|");
+  const signature = plugins
+    .filter((p) => p.enabled && p.manifest.permissions.some((permission) => deliveryPermissions.includes(permission)))
+    .map((p) => p.id + p.manifest.version + p.manifest.permissions.join(","))
+    .join("|");
   const status = session?.status;
   const context = session?.pluginContexts;
   useEffect(() => setExpanded(false), [id]);
   const read = useCallback(() => {
-    if (!desktop || !id) return Promise.resolve();
+    if (!desktop || !id || !signature) return Promise.resolve();
     return refreshSessionDeliveries(id, async () => {
       await syncPluginState(useHub.getState());
       return call<DeliverySnapshot>("session_deliveries", { sessionId: id });
@@ -44,9 +48,9 @@ export function SessionDeliveries({ session }: { session?: Session }) {
       () => { if (useHub.getState().activeSession === id) setFailure(undefined); },
       error => { if (useHub.getState().activeSession === id) setFailure({ id, text: errorText(error) }); },
     );
-  }, [id]);
+  }, [id, signature]);
   useEffect(() => {
-    if (!desktop || !id) return;
+    if (!desktop || !id || !signature) return;
     const refresh = () => {
       if (!document.hidden) void read();
     };
@@ -59,7 +63,7 @@ export function SessionDeliveries({ session }: { session?: Session }) {
   }, [id, status, signature, context, read]);
   const error = failure?.id === id ? failure?.text : "";
   const resources = snapshot?.resources.filter((r) => plugins.some((p) => p.id === r.pluginId && p.enabled)) || [];
-  if (!id || (!resources.length && !error && !snapshot?.errors.length)) return null;
+  if (!id || !signature || (!resources.length && !error && !snapshot?.errors.length)) return null;
   return <section className="session-deliveries" aria-label="会话成果">
     <header><strong>会话成果 <span>{resources.length}</span></strong>
       <RefreshButton key={id} className="" title="刷新会话成果" size={13} onRefresh={read} />

@@ -595,7 +595,7 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
             return Err("工作区包含嵌套仓库或特殊文件，本轮检查点未创建".into());
         };
         total
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |size| {

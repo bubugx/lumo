@@ -26,28 +26,6 @@ fn generation(file: &Path) -> Result<Generation, String> {
     Ok(Generation { modified: meta.modified().map_err(|e| e.to_string())?, len: meta.len(), identity })
 }
 static CATALOGS: OnceLock<Mutex<HashMap<PathBuf, (Generation, Value)>>> = OnceLock::new();
-fn permitted(snapshot: &Value) -> bool {
-    snapshot["plugins"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|p| {
-            p["enabled"] == true
-                && p["manifest"]["permissions"]
-                    .as_array()
-                    .is_some_and(|ps| ps.contains(&json!("execution.read")))
-        })
-}
-pub fn sync(root: &Path, snapshot: &Value) -> Result<(), String> {
-    let file = root.join("execution-traces/sessions.json");
-    if !permitted(snapshot) {
-        if file.exists() {
-            std::fs::remove_file(file).map_err(|e| e.to_string())?;
-        }
-        return Ok(());
-    }
-    crate::storage::save(&file, &catalog(snapshot))
-}
 // Only the explicit history request needs message metadata. Authorization reads
 // deliberately omit messages; never build a catalog from that projection.
 pub(crate) fn read_catalog(file: &Path) -> Result<Value, String> {
@@ -196,13 +174,6 @@ mod tests {
         assert_eq!(value["sessions"][0]["records"][0]["agentId"], "kiro");
         assert_eq!(value["sessions"][0]["records"][3]["file_path"], "/tmp/a");
     }
-    #[test]
-    fn inactive_plugins_do_not_export_a_catalog() {
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        sync(&root, &json!({"sessions":[]})).unwrap();
-        assert!(!root.exists());
-    }
-
     #[test]
     #[ignore = "read-only benchmark against an explicitly selected local snapshot"]
     fn real_catalog_latency() {

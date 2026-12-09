@@ -158,7 +158,7 @@ fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>)
                 }
                 Err(error) => {
                     let error=error.to_lowercase();
-                    let code=if error.contains("locked") || error.contains("busy") {5}
+                    let code=if crate::host_store::is_busy_error(&error) {5}
                         else if error.contains("disk is full") || error.contains("disk full") {6}
                         else if error.contains("readonly") || error.contains("permission") {7}
                         else {1};

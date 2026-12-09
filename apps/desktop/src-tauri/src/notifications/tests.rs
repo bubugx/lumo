@@ -31,7 +31,11 @@ fn notice() -> Notice {
 #[tokio::test]
 async fn credentials_are_redacted_preserved_replaced_and_cleared() {
     let service = fixture();
+    let mut changes = service.configuration_changed.subscribe();
+    assert!(!changes.has_changed().unwrap());
     let public = service.save(channel()).await.unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
     let serialized = serde_json::to_string(&public).unwrap();
     assert!(!serialized.contains("fixture-secret"));
     assert!(!serialized.contains("private=secret"));
@@ -40,6 +44,7 @@ async fn credentials_are_redacted_preserved_replaced_and_cleared() {
     edited.name = "改名".into();
     edited.config.insert("token".into(), "".into());
     service.save(edited).await.unwrap();
+    assert!(changes.has_changed().unwrap());
     assert_eq!(service.read().unwrap()[0].get("token"), "fixture-secret");
     let mut replacement = public;
     replacement

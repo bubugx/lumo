@@ -857,7 +857,7 @@ mod tests {
         let pid_file = f.root.join("pid");
         fs::write(
             &command,
-            "#!/bin/sh\necho $$ > \"$LUMO_TEST_PID\"\nexec sleep 30\n",
+            "#!/bin/sh\necho $$ > \"$LUMO_TEST_PID.tmp\"\nmv \"$LUMO_TEST_PID.tmp\" \"$LUMO_TEST_PID\"\nexec sleep 30\n",
         )
         .unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();

@@ -1,4 +1,4 @@
-import { Button } from "@lumo/ui";
+import { ToolIconButton } from "./Tooltip";
 import { FolderOpen } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -16,10 +16,10 @@ export function RevealFileButton({
 }) {
   if (!desktop || (!path && !(sessionId && attachmentId))) return null;
   return (
-    <Button
+    <ToolIconButton
       type="button"
       className="icon-button"
-      title="在文件夹中显示"
+      tooltip="在文件夹中显示"
       aria-label="在文件夹中显示"
       onClick={() =>
         void (async () => {
@@ -31,6 +31,6 @@ export function RevealFileButton({
       }
     >
       <FolderOpen size={15} aria-hidden="true" />
-    </Button>
+    </ToolIconButton>
   );
 }

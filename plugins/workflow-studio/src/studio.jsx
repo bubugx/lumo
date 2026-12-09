@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Button, Empty, Input, LoadingOverlay, SearchInput, confirmAction } from "@lumo/ui";
-import { ArrowLeft, ArrowUpRight, ChevronDown, GitBranch, Layers3, Plus, Redo2, Settings2, Trash2, Undo2, Workflow } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown, GitBranch, Layers3, Plus, Redo2, Settings2, Sparkles, Trash2, Undo2, Workflow } from "lucide-react";
 import { invoke, on } from "@lumo/plugin-sdk";
 import { createWorkflow, makeNode, nodeType, portLabel, types } from "./model";
 import { Canvas } from "./canvas";
-import { arrangeNodes, graphIssues, insertNode, removeNode } from "./graph";
+import { connectPort, arrangeNodes, graphIssues, insertNode, removeNode } from "./graph";
 import { Inspector, Settings } from "./inspector";
+import { WorkflowAssistant } from "./assistant";
 
 const initialCatalog = { agents: [], roles: [], resources: [] };
 const order = (a, b) => a.name.localeCompare(b.name, "zh-CN");
@@ -15,7 +16,7 @@ const emptyHistory = { current: null, saved: null, past: [], future: [] };
 function editHistory(state, action) {
   const { current, past, future } = state;
   if (action.type === "open") {
-    return { ...emptyHistory, current: action.workflow, saved: action.workflow?.name ? action.workflow : null };
+    return { ...emptyHistory, current: action.workflow, saved: action.workflow?.name && !action.generated ? action.workflow : null };
   }
   if (action.type === "save") return { ...state, current: action.workflow, saved: action.workflow, group: undefined };
   if (action.type === "undo" && past.length) {
@@ -79,6 +80,9 @@ export function Studio() {
   const dirty = draft !== history.saved;
   const [notice, setNotice] = useState(null);
   const [palette, setPalette] = useState(null);
+  const [assistant, setAssistant] = useState(null);
+  const [generated, setGenerated] = useState(false);
+  const handledSource = useRef("");
   const addButton = useRef(null);
   const noticeRef = useRef(null);
   const nameRef = useRef(null);
@@ -100,6 +104,30 @@ export function Studio() {
     const unsubscribe = on("surface.changed", ({ visible }) => { if (visible) void refresh(); });
     return () => { active = false; unsubscribe(); };
   }, []);
+
+  useEffect(() => {
+    if (!catalog.authoring) return;
+    let active = true;
+    async function checkSource() {
+      try {
+        const context = await invoke("workflow.assistantContext");
+        if (!active || !context.source || context.source.id === handledSource.current) return;
+        handledSource.current = context.source.id;
+        setAssistant(context);
+      } catch (error) {
+        if (active) setNotice({ text: String(error?.message || error), error: true });
+      }
+    }
+    const off = on("surface.changed", ({ visible }) => { if (visible) void checkSource(); });
+    void checkSource();
+    return () => { active = false; off(); };
+  }, [catalog.authoring]);
+
+  useEffect(() => {
+    if (!generated) return;
+    const timer = setTimeout(() => setGenerated(false), 1200);
+    return () => clearTimeout(timer);
+  }, [generated]);
 
   const node = draft?.nodes.find(item => item.id === selected);
   const issues = draft ? graphIssues(draft) : [];
@@ -126,8 +154,9 @@ export function Studio() {
       nodes: current.nodes.map(item => item.id === id ? { ...item, ...values } : item),
     }), group ? id + "/" + Object.keys(values).join("/") : undefined);
   }
-  function open(workflow) {
-    dispatch({ type: "open", workflow: structuredClone(workflow) });
+  function open(workflow, generated = false) {
+    dispatch({ type: "open", workflow: structuredClone(workflow), generated });
+    setGenerated(generated);
     setSelected(workflow.start);
     setPanel("node");
     setNotice(null);
@@ -158,6 +187,21 @@ export function Studio() {
     closePalette();
     setNotice(null);
     setTimeout(() => libraryHeading.current?.focus(), 0);
+  }
+
+  async function startAssistant() {
+    try {
+      const context = await invoke("workflow.assistantContext");
+      setAssistant({ ...context, source: undefined });
+      setNotice(null);
+    } catch (error) {
+      setNotice({ text: String(error?.message || error), error: true });
+    }
+  }
+
+  function closeAssistant() {
+    if (assistant?.source) void invoke("workflow.releaseCapture", { sourceId: assistant.source.id }).catch(() => {});
+    setAssistant(null);
   }
 
   async function save() {
@@ -227,10 +271,18 @@ export function Studio() {
           <span className="heading-icon"><Workflow size={26} /></span>
           <div><h1 ref={libraryHeading} tabIndex={-1}>工作流</h1><p>管理可复用的流程。在对话中输入 <kbd>@</kbd> 选择并运行。</p></div>
         </div>
-        <Button type="button" className="primary" disabled={loading} onClick={() => open(createWorkflow())}><Plus size={17} />新建工作流</Button>
+        {!assistant && <div className="management-actions">
+          {catalog.authoring && <Button type="button" className="primary" disabled={loading} onClick={() => void startAssistant()}><Sparkles size={16}/>Agent 编排</Button>}
+          <Button type="button" className={catalog.authoring ? "secondary" : "primary"} disabled={loading}
+            onClick={() => open(createWorkflow())}><Plus size={17} />新建工作流</Button>
+        </div>}
       </header>
       {feedback}
-      <section className="collection" aria-label="我的工作流">
+      {assistant ? <WorkflowAssistant key={assistant.source?.id || "manual"} context={assistant} source={assistant.source}
+        onClose={closeAssistant} onWorkflow={workflow => {
+          closeAssistant();
+          open({ ...workflow, nodes: arrangeNodes(workflow) }, true);
+        }}/> : <section className="collection" aria-label="我的工作流">
         <div className="collection-head"><h2>我的工作流 <span>{library.length}</span></h2>
           <SearchInput className="library-search" aria-label="搜索工作流" placeholder="搜索工作流" value={query}
           onChange={event => setQuery(event.target.value)}/>
@@ -248,7 +300,7 @@ export function Studio() {
               <Button type="button" className="icon-button" aria-label={`删除 ${workflow.name}`} disabled={busy} onClick={() => void remove(workflow)}><Trash2 size={16}/></Button></footer>
           </article>;
         })}</div> : <Empty title={query ? "没有匹配的工作流" : "还没有工作流"} description={query ? "试试按名称或说明搜索。" : "新建工作流后，可在独立画布编排节点和数据流。"} image={false}/>}
-      </section>
+      </section>}
     </main>;
   }
 
@@ -260,17 +312,19 @@ export function Studio() {
         <Input ref={nameRef} id="workflow-name" aria-label="工作流名称" placeholder="未命名工作流" maxLength={80} value={draft.name} disabled={busy} onChange={event => change({ name: event.target.value })}/>
       </div>
       <div className="editor-actions">
+        {assistant?.source && <Button type="button" className="secondary" disabled={busy} onClick={() => void back()}><Sparkles size={16}/>开始需求整理</Button>}
         <span className="save-state">{dirty ? "有未保存的更改" : "已保存"}</span>
         <Button type="button" className="secondary" disabled={busy} aria-pressed={panel === "settings"} onClick={() => setPanel(panel === "settings" ? "node" : "settings")}><Settings2 size={16}/>流程设置</Button>
         <Button type="button" id="save-workflow" className="primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存工作流"}</Button>
       </div>
     </header>
     <div className="editor-grid" inert={busy}>
-      <section className="graph" aria-label="流水线画布">
+      <section className={`graph ${generated ? "generated-graph" : ""}`} aria-label="流水线画布">
         {feedback}
-        <Canvas workflow={draft} selected={panel === "node" ? node?.id : undefined} onSelect={select}
+        <Canvas workflow={draft} generated={generated} selected={panel === "node" ? node?.id : undefined} onSelect={select}
           onPosition={(id, x, y) => patchNode(id, { x, y })}
-          onConnect={(id, port, target) => patchNode(id, { [port]: target })}
+          onConnect={(id, port, target, previous) => commit(current => ({ ...current, nodes: current.nodes.map(node =>
+            node.id === id ? connectPort(node, port, target, previous) : node) }))}
           onAdd={setPalette} onDelete={deleteNode}
           onArrange={() => commit(current => ({ ...current, nodes: arrangeNodes(current) }))}
           toolbar={<div className="tool-group">

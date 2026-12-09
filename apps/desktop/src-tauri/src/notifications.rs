@@ -15,7 +15,7 @@ use std::{
 };
 use tauri::{AppHandle, State};
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 const SECRET_FIELDS: &[&str] = &[
     "webhookUrl",
@@ -84,6 +84,7 @@ pub struct Notifications {
     wechat_logins: Mutex<BTreeMap<String, wechat::Login>>,
     root: PathBuf,
     configuration: Mutex<()>,
+    configuration_changed: watch::Sender<()>,
     delivery: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>,
 }
 impl Notifications {
@@ -93,6 +94,7 @@ impl Notifications {
             wechat_logins: Mutex::new(BTreeMap::new()),
             root,
             configuration: Mutex::new(()),
+            configuration_changed: watch::channel(()).0,
             delivery: Mutex::new(BTreeMap::new()),
         }
     }
@@ -105,7 +107,9 @@ impl Notifications {
     }
     fn write(&self, channels: &[Channel]) -> Result<(), String> {
         let value = serde_json::to_string(channels).map_err(|_| "通知配置序列化失败")?;
-        crate::credentials::write(&self.root, STORE, Some(&value))
+        crate::credentials::write(&self.root, STORE, Some(&value))?;
+        self.configuration_changed.send_replace(());
+        Ok(())
     }
     async fn save(&self, mut channel: Channel) -> Result<Channel, String> {
         let _lock = self.configuration.lock().await;

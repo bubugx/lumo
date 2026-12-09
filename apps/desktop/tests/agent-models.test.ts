@@ -66,7 +66,7 @@ it("restores a catalog after a module restart without persisting Agent credentia
     mock.call.mockClear();
     mock.call.mockResolvedValue(models);
     await discoverModels(agent, "/test-project");
-    await vi.waitFor(() => expect(storage.size).toBe(1));
+    await vi.waitFor(() => expect([...storage.values()][0]).toContain("catalog-model"));
     const saved = [...storage.values()][0];
     expect(saved).not.toContain("private-test-credential");
     expect(saved).not.toContain("/test-project");

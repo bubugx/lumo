@@ -93,6 +93,22 @@ export function Graph({ read, revision, onCompare }) {
   </div>;
 }
 
+export function OpenDiffEditor({ read, action, args, disabled }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  return <div className="git-open-diff">
+    <button type="button" disabled={disabled || pending}
+      onClick={async () => {
+        setError("");
+        setPending(true);
+        try { await read("openDiff", { ...args, action }); }
+        catch (error) { setError(errorText(error)); }
+        finally { setPending(false); }
+      }}><FileDiff size={15} aria-hidden="true"/>{pending ? "正在打开差异…" : "在编辑器中查看差异"}</button>
+    {error && <p className="git-error" role="alert">{error}</p>}
+  </div>;
+}
+
 export function FileChanges({ read, action, args, revision }) {
   const [selection, setSelection] = useState("");
   const result = useRead(read, action, args, revision);
@@ -124,6 +140,7 @@ export function FileChanges({ read, action, args, revision }) {
         {isCompare && <SplitHandle label="调整变更文件和比较结果列宽" minimumRight={220} />}
         {file && <div className="git-diff-preview">
           <p className="git-path" title={file.path}>{file.path}</p>
+          <OpenDiffEditor key={file.path} read={read} action={action} args={{ ...range, path: file.path, previous: file.previous }} />
           <Loading result={diff} />
           {diff.value && <Patch key={file.path} value={diff.value.patch} truncated={diff.value.truncated} compact />}
         </div>}

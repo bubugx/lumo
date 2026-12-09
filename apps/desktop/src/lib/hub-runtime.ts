@@ -28,7 +28,7 @@ import {
 import { emit } from "@tauri-apps/api/event";
 import { call, uid, desktop, errorText } from "./bridge";
 import { agentFailureText } from "./agent-health";
-import { bindWorkflow, readWorkflow, runWorkflowGraph, workflowEnabled, workflowLibrary, workflowToolOutput, type Workflow, type WorkflowAnswer, type WorkflowBinding, type WorkflowQuestion, type WorkflowVisit } from "./workflows";
+import { bindWorkflow, readWorkflow, runWorkflowGraph, selectedWorkflowChoices, workflowEnabled, workflowLibrary, workflowToolOutput, type Workflow, type WorkflowAnswer, type WorkflowBinding, type WorkflowQuestion, type WorkflowVisit } from "./workflows";
 import type {
   AgentEvent,
   Message,
@@ -63,30 +63,35 @@ export function createHubRuntime(get: () => Hub) {
     });
   }
   function patchMessages(
+    sessionId: string,
     runId: string,
     fn: (m: Message) => Message,
     all = true,
   ) {
-    const s = get();
-    s.update({
-      sessions: s.sessions.map((t) => {
-        let last = -1;
-        for (let i = t.messages.length - 1; i >= 0; i--)
-          if (t.messages[i].runId === runId) {
-            last = i;
-            break;
-          }
-        if (last < 0) return t;
-        return {
-          ...t,
-          messages: t.messages.map((m, i) =>
-            m.runId === runId && !m.segmentClosed && (all || i === last)
-              ? fn(m)
-              : m,
-          ),
-        };
-      }),
-    });
+    const state = get();
+    const sessionIndex = state.sessions.findIndex(session => session.id === sessionId);
+    if (sessionIndex < 0) return;
+    const session = state.sessions[sessionIndex];
+    const messages = session.messages;
+    let next: Message[] | undefined;
+    let index = all ? 0 : messages.length - 1;
+    if (!all) while (index >= 0 && messages[index].runId !== runId) index--;
+    for (; index >= 0 && index < messages.length; index++) {
+      const message = messages[index];
+      if (message.runId !== runId) continue;
+      if (!message.segmentClosed) {
+        const updated = fn(message);
+        if (updated !== message) {
+          next ??= messages.slice();
+          next[index] = updated;
+        }
+      }
+      if (!all) break;
+    }
+    if (!next) return;
+    const sessions = state.sessions.slice();
+    sessions[sessionIndex] = { ...session, messages: next };
+    state.update({ sessions });
   }
 
   function transcript(messages: Message[]) {
@@ -1071,6 +1076,7 @@ export function createHubRuntime(get: () => Hub) {
           )
           .map(({ fingerprint: _fingerprint, stamp: _stamp, ...file }) => file);
         patchMessages(
+          sessionId,
           runId,
           (m) =>
             JSON.stringify(m.fileChanges || []) === JSON.stringify(changed)
@@ -1122,7 +1128,7 @@ export function createHubRuntime(get: () => Hub) {
         ?.messages.find((m) => m.runId === runId);
       if (current && ["thinking", "approval"].includes(current.status || ""))
         recordAgentOutcome("error");
-      patchMessages(runId, (m) => ({
+      patchMessages(sessionId, runId, (m) => ({
         ...m,
         status: "error",
         blocks: [...m.blocks, { id: uid(), type: "text", text: errorText(e) }],
@@ -1153,6 +1159,7 @@ export function createHubRuntime(get: () => Hub) {
         ) || [];
       if (changed.length) {
         patchMessages(
+          sessionId,
           runId,
           (m) => ({
             ...m,
@@ -1164,7 +1171,7 @@ export function createHubRuntime(get: () => Hub) {
         );
         if (typeof window !== "undefined")
           window.dispatchEvent(
-            new CustomEvent("lumo:files-changed", { detail: { sessionId } }),
+            new CustomEvent("lumo:files-changed", { detail: { sessionId, cwd } }),
           );
       }
     }
@@ -1192,10 +1199,13 @@ export function createHubRuntime(get: () => Hub) {
         !state.sessions.some(session => session.id === sessionId && !session.archivedAt))
       throw Error("此工作流已经结束或问题已回答");
     const text = answer.text.trim();
-    if (question.mode === "text" ? !text : typeof answer.approved !== "boolean")
+    if ((question.mode === "text" && !text) ||
+        (question.mode === "confirm" && typeof answer.approved !== "boolean"))
       throw Error("请先回答工作流问题");
     if (text.length > 12000) throw Error("回答最多 12000 字");
-    const choice = answer.approved === undefined ? "" : answer.approved ? "确认执行" : "拒绝执行";
+    const choices = selectedWorkflowChoices(question.mode, question.choices, answer.choiceIds);
+    const choice = question.mode === "confirm" ? (answer.approved ? "确认执行" : "拒绝执行")
+      : choices.map(option => option.label).join("、");
     const response = [choice, text].filter(Boolean).join("\n\n");
     patchSession(sessionId, current => ({
       ...current, status: "thinking", messages: [...current.messages, {
@@ -1203,7 +1213,7 @@ export function createHubRuntime(get: () => Hub) {
         blocks: [{ id: uid(), type: "text", text: response }],
       }],
     }));
-    settle({ text: response, approved: answer.approved });
+    settle({ text: response, approved: answer.approved, choiceIds: choices.map(option => option.id) });
   }
 
   function cancelWorkflowQuestion(sessionId: string) {
@@ -1239,6 +1249,8 @@ export function createHubRuntime(get: () => Hub) {
     }));
     onAccepted?.();
     let status: Status = "error";
+    let questions = Promise.resolve<unknown>(undefined);
+    let branchFailed = false;
     try {
       await state.save();
       const result = await runWorkflowGraph(
@@ -1263,28 +1275,39 @@ export function createHubRuntime(get: () => Hub) {
           if (visit.node.tool) return workflowToolOutput(visit.node.tool, messages);
           return messages.flatMap(message => message.blocks.filter(block => block.type === "text").map(block => block.text)).join("\n");
         },
-        (node, passed, next, path) => trace(
-          `${path ? path + " / " : ""}「${node.name}」${node.kind === "ask" ? (passed ? "已确认" : "已拒绝") : (passed ? "通过" : "未通过")}${next ? `，转到「${next.name}」` : passed ? "，结束工作流" : "，停止工作流"}`,
+        (node, passed, next, path, choice) => trace(
+          `${path ? path + " / " : ""}「${node.name}」${choice ? `选择了「${choice}」` : node.kind === "ask" ? (passed ? "已确认" : "已拒绝") : (passed ? "通过" : "未通过")}${next ? `，转到「${next.name}」` : passed ? "，结束工作流" : "，停止工作流"}`,
         ),
         stopped,
         (node, child) => trace(`「${node.name}」启动子工作流「${child.name}」`),
-        async visit => {
-          if (!workflowEnabled(get())) throw Error("工作流插件已停用");
-          const question: WorkflowQuestion = {
-            id: uid(), workflowName: workflow.name, nodeName: visit.node.name,
-            prompt: visit.prompt || visit.node.prompt, mode: visit.node.askMode || "text",
-          };
-          trace(`「${question.nodeName}」等待你${question.mode === "confirm" ? "确认" : "补充内容"}\n\n${question.prompt}`);
-          const response = new Promise<WorkflowAnswer | null>(resolve => {
-            workflowAnswers.set(sessionId, answer => {
-              workflowAnswers.delete(sessionId);
-              clearWorkflowQuestion(sessionId);
-              resolve(answer);
+        visit => {
+          const questionJob = questions.then(async () => {
+            if (branchFailed || stopped()) return null;
+            if (!workflowEnabled(get())) throw Error("工作流插件已停用");
+            const question: WorkflowQuestion = {
+              id: uid(), workflowName: workflow.name, nodeName: visit.node.name,
+              prompt: visit.prompt || visit.node.prompt, mode: visit.node.askMode || "text",
+              choices: visit.node.choices?.map(({ id, label }) => ({ id, label })),
+            };
+            const action = question.choices ? "选择" : question.mode === "confirm" ? "确认" : "补充内容";
+            trace(`「${question.nodeName}」等待你${action}\n\n${question.prompt}`);
+            const response = new Promise<WorkflowAnswer | null>(resolve => {
+              workflowAnswers.set(sessionId, answer => {
+                workflowAnswers.delete(sessionId);
+                clearWorkflowQuestion(sessionId);
+                resolve(answer);
+              });
+              get().update({ workflowQuestions: { ...get().workflowQuestions, [sessionId]: question } });
             });
-            get().update({ workflowQuestions: { ...get().workflowQuestions, [sessionId]: question } });
+            void get().save().catch(error => get().notify(errorText(error)));
+            return response;
           });
-          void get().save().catch(error => get().notify(errorText(error)));
-          return response;
+          questions = questionJob.catch(() => {});
+          return questionJob;
+        },
+        () => {
+          branchFailed = true;
+          cancelWorkflowQuestion(sessionId);
         },
       );
       status = result === null ? "cancelled" : "completed";
@@ -1318,12 +1341,14 @@ export function createHubRuntime(get: () => Hub) {
   }
 
   function handleEvent(event: AgentEvent) {
-    const { runId, kind, data } = event;
+    const { sessionId, runId, kind, data } = event;
     const s = get();
-    let session = s.sessions.find((t) => t.id === event.sessionId);
-    let message =
-      session && [...session.messages].reverse().find((m) => m.runId === runId);
-    if (!session || !message) return;
+    let session = s.sessions.find((t) => t.id === sessionId);
+    if (!session) return;
+    let index = session.messages.length - 1;
+    while (index >= 0 && session.messages[index].runId !== runId) index--;
+    if (index < 0) return;
+    let message = session.messages[index];
     if (kind === "session_title") {
       const next = applySessionTitle(session, data.title);
       if (next !== session) patchSession(session.id, current => applySessionTitle(current, data.title));
@@ -1389,7 +1414,7 @@ export function createHubRuntime(get: () => Hub) {
     }
     if (["session", "commands"].includes(kind) && !message.agentReadyAt) {
       diagnostic("native_ok", "agent_ready", Date.now() - message.time);
-      patchMessages(runId, (m) => ({
+      patchMessages(sessionId, runId, (m) => ({
         ...m,
         agentReadyAt: m.agentReadyAt || Date.now(),
       }));
@@ -1400,14 +1425,13 @@ export function createHubRuntime(get: () => Hub) {
     ) {
       diagnostic("native_ok", "agent_first_output", Date.now() - message.time);
       const at = Date.now();
-      patchMessages(runId, (m) => ({
+      patchMessages(sessionId, runId, (m) => ({
         ...m,
         agentFirstOutputAt: m.agentFirstOutputAt || at,
       }));
       message = { ...message, agentFirstOutputAt: at };
     }
     if (["text", "tool", "thought", "plan", "log", "notice"].includes(kind)) {
-      const index = session.messages.map((m) => m.runId).lastIndexOf(runId);
       if (
         !message.retryOf &&
         !retryTurns.has(session.id) &&
@@ -1440,7 +1464,7 @@ export function createHubRuntime(get: () => Hub) {
             continuation,
           ],
         }));
-        session = get().sessions.find((t) => t.id === event.sessionId)!;
+        session = get().sessions.find((t) => t.id === sessionId)!;
         message = continuation;
       }
     }
@@ -1533,7 +1557,7 @@ export function createHubRuntime(get: () => Hub) {
           (session.messages.find((m) => m.runId === runId)?.time ||
             message.time),
       );
-      patchMessages(runId, (m) => {
+      patchMessages(sessionId, runId, (m) => {
         let blocks = m.blocks;
         if (data.error)
           blocks = [
@@ -1583,7 +1607,7 @@ export function createHubRuntime(get: () => Hub) {
           : workflowJobs.has(t.id) && !cancellations.has(t.id) ? "thinking" : status,
       }));
     } else if (kind === "approval") {
-      patchMessages(runId, (m) => ({
+      patchMessages(sessionId, runId, (m) => ({
         ...m,
         status: "approval",
         approval: {
@@ -1595,7 +1619,7 @@ export function createHubRuntime(get: () => Hub) {
       }));
       patchSession(session.id, (t) => ({ ...t, status: "approval" }));
     } else if (kind === "approval_resolved") {
-      patchMessages(runId, (m) =>
+      patchMessages(sessionId, runId, (m) =>
         m.approval?.id === String(data.id)
           ? { ...m, approval: undefined, status: "thinking" }
           : m,
@@ -1608,14 +1632,15 @@ export function createHubRuntime(get: () => Hub) {
       }));
     } else if (kind === "configuration") {
       const configuration = Object.fromEntries(['model','provider','reasoningEffort'].flatMap(key=>typeof data[key]==='string'?[[key,data[key]]]:[]));
-      patchMessages(runId, m=>({...m,agentConfiguration:{...m.agentConfiguration,...configuration}}));
+      patchMessages(sessionId, runId, m=>({...m,agentConfiguration:{...m.agentConfiguration,...configuration}}));
     } else if (kind === "health") {
-      patchMessages(runId, (m) => ({ ...m, agentHealth: { state: String(data.state || "active"), detail: String(data.detail || ""), at: event.at ?? Date.now(), idleMs: Number(data.idleMs || 0) } }));
+      patchMessages(sessionId, runId, (m) => ({ ...m, agentHealth: { state: String(data.state || "active"), detail: String(data.detail || ""), at: event.at ?? Date.now(), idleMs: Number(data.idleMs || 0) } }));
     } else if (kind === "status") {
-      patchMessages(runId, (m) => ({ ...m, status: "thinking" }));
+      patchMessages(sessionId, runId, (m) => ({ ...m, status: "thinking" }));
       patchSession(session.id, (t) => ({ ...t, status: "thinking" }));
     } else if (kind === "text") {
       patchMessages(
+        sessionId,
         runId,
         (m) => {
           const sourceId = String(data.id || "response");
@@ -1649,6 +1674,7 @@ export function createHubRuntime(get: () => Hub) {
       );
     } else if (["tool", "thought", "plan", "log", "notice"].includes(kind)) {
       patchMessages(
+        sessionId,
         runId,
         (m) => {
           const id =

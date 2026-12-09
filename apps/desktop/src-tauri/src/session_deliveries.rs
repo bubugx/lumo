@@ -39,9 +39,14 @@ pub(crate) fn read(root: &Path, data: &Value, session_id: &str) -> Result<Value,
 #[tauri::command]
 pub async fn session_deliveries(view: tauri::Webview, state: State<'_, crate::Hub>, session_id: String) -> Result<Value, String> {
     if view.label() != "main" { return Err("只有主工作台能读取会话成果".into()); }
-    let data = crate::plugin_authorization::read(&state.file)?;
-    let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
-    tokio::task::spawn_blocking(move || read(&root, &data, &session_id)).await.map_err(|e|e.to_string())?
+    let file = state.file.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = file.parent().ok_or("应用目录不存在")?;
+        let data = crate::plugin_authorization::read(&file)?;
+        read(root, &data, &session_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -69,6 +74,34 @@ mod tests {
         data["plugins"][0]["enabled"]=json!(false);
         assert_eq!(read(&root,&data,"chat").unwrap()["resources"].as_array().unwrap().len(),1);
         data["sessions"][0]["archivedAt"]=json!(1);assert!(read(&root,&data,"chat").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn requirement_metadata_reads_while_the_host_writer_is_open() {
+        let root = std::env::temp_dir().join(format!("lumo-deliveries-{}", uuid::Uuid::new_v4()));
+        let host = crate::host_store::HostStore::open(&root.join("host-runtime")).unwrap();
+        let plugin = "lumo.requirements";
+        let data = json!({
+            "sessions":[{"id":"chat"}],
+            "plugins":[{"id":plugin,"enabled":true,"manifest":{"permissions":["requirements.read"]}}]
+        });
+        crate::requirements::execute(&root, plugin, "create", &json!({
+            "title":"当前需求", "text":"fixture", "commandId":"create"
+        }), "chat", Value::Null).unwrap();
+
+        let writer = host.connection().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = root.clone();
+        let reader = std::thread::spawn(move || tx.send(read(&path, &data, "chat")).unwrap());
+        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        writer.execute_batch("ROLLBACK").unwrap();
+        reader.join().unwrap();
+        let result = result.expect("delivery metadata must not wait for the writer").unwrap();
+        assert_eq!(result["resources"][0]["title"], "当前需求");
+        assert_eq!(result["errors"], json!([]));
+        drop(writer);
+        drop(host);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -325,10 +325,14 @@ async fn refresh(c: &Channel, fixture: Option<&str>) -> Result<BTreeMap<String, 
 }
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let state = app.state::<Notifications>();
+        let mut changes = state.configuration_changed.subscribe();
         loop {
-            let state = app.state::<Notifications>();
-            let channels = state
-                .read()
+            let handle = app.clone();
+            let channels = tauri::async_runtime::spawn_blocking(move || {
+                handle.state::<Notifications>().read().unwrap_or_default()
+            })
+                .await
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|c| {
@@ -338,6 +342,10 @@ pub fn start(app: AppHandle) {
                         && c.get("connectionError").is_empty()
                 })
                 .collect::<Vec<_>>();
+            if channels.is_empty() {
+                let _ = tokio::time::timeout(Duration::from_secs(30), changes.changed()).await;
+                continue;
+            }
             futures_util::future::join_all(channels.into_iter().map(|channel| {
                 let app = &app;
                 async move {
@@ -349,7 +357,7 @@ pub fn start(app: AppHandle) {
                                 if let Some(event) =
                                     super::control::adapters::parse(&channel, message)
                                 {
-                                    if super::control::ingest(&state, &channel, event).is_err() {
+                                    if super::control::accept(app, &channel, event).await.is_err() {
                                         return;
                                     }
                                 }

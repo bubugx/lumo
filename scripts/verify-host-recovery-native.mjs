@@ -7,7 +7,7 @@ import {resolve,join} from 'node:path';
 import assert from 'node:assert/strict';
 const output=resolve('work/deploy/host-recovery-native');
 const temp=await mkdtemp(join(tmpdir(),'lumo-host-recovery-'));
-const identifier='studio.lumo.qa.host-recovery';
+const identifier='studio.lumo.qa.host-recovery-'+Date.now();
 const qaRoot=join(homedir(),'.lumo/instances',identifier);
 await rm(qaRoot,{recursive:true,force:true});
 const project=join(temp,'project');await mkdir(project);
@@ -35,6 +35,15 @@ const state=()=>useHub.getState();const capture=()=>Object.fromEntries(Object.ke
 const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});
 (async()=>{try{
  const phase=await(await fetch(${JSON.stringify(endpoint+'/phase')})).json();
+ if(phase.phase===1 && sessionStorage.getItem('qa-reload')==='1'){
+  useHub.setState({detect:async()=>{},scan:async()=>{}});
+  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
+  await until(()=>state().ready && state().sessions[0]?.messages.some(message=>message.status==='thinking'&&message.blocks.some(b=>b.text.includes('RECOVERY_PENDING'))),'WebView 重载后继续在途任务');
+  const instance=sessionStorage.getItem('qa-plugin-instance');
+  const stale=await call('plugin_surface_diagnostic',{instance}).then(()=>true,()=>false);
+  check(instance&&!stale,'重载后旧插件实例仍可用');
+  await post('/stage',{ready:true,rendererReloadPreservedRun:true,rendererReloadClosedPlugin:true,cursor:state().hostEventCursor});return;
+ }
  if(phase.phase===2){
   useHub.setState({detect:async()=>{},scan:async()=>{}});
   createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
@@ -78,7 +87,12 @@ const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',b
  void state().send('HALT_NOW');
  await until(()=>state().sessions[0].messages.some(m=>m.blocks.some(b=>b.text==='RECOVERY_PENDING')),'宿主中断前部分输出');
  await stream.sync();await state().save();stream.stop();
- await post('/stage',{ready:true,cursor:state().hostEventCursor});
+ const instance=crypto.randomUUID();
+ await call('plugin_surface_open',{instance,document:'<!doctype html><title>Lumo QA</title><p>插件隔离验收</p>',bounds:{x:20,y:100,width:300,height:200}});
+ const main=await call('plugin_surface_diagnostic',{instance:null});
+ await until(async()=>{const plugin=await call('plugin_surface_diagnostic',{instance});return plugin.webProcessId>0 && plugin.webProcessId!==main.webProcessId;},'插件使用独立 WebContent');
+ sessionStorage.setItem('qa-plugin-instance',instance);
+ sessionStorage.setItem('qa-reload','1');location.reload();
 }catch(error){await post('/result',{passed:false,error:String(error)+' '+String(error.stack||''),body:document.body.innerText.slice(-3000)});}})();`;
 let native;
 const launch=()=>spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
@@ -89,6 +103,11 @@ try{
  await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
  native=launch();
  const first=await timeout(Promise.race([stage,result]),'first native recovery stage timeout');assert.equal(first.ready,true,JSON.stringify(first));
+ const duplicate=launch();
+ try {
+  const stopped=await timeout(new Promise((done,reject)=>{duplicate.once('error',reject);duplicate.once('exit',done);}), 'duplicate native process did not release');
+  assert.equal(stopped,0,'Duplicate process accessed the running data root');
+ } finally { duplicate.kill(); }
  const exited=new Promise(r=>native.once('exit',r));native.kill('SIGKILL');await exited;
  phase=2;native=launch();
  const report=await timeout(result,'restart native recovery timeout');
@@ -98,7 +117,10 @@ try{
  assert.ok(backups.some(name=>name.includes('recovery-ui-')),'Missing stale UI backup');
  const originals=await Promise.all(backups.map(name=>readFile(join(qaRoot,name),'utf8')));
  assert.ok(originals.includes('{corrupt fixture bytes'),'Corrupt original was overwritten without backup');
- const final={...report,launchCount:launches.length,backups:backups.length,checkedAt:new Date().toISOString()};
+ const final={...report,rendererReloadPreservedRun:first.rendererReloadPreservedRun,rendererReloadClosedPlugin:first.rendererReloadClosedPlugin,sameDataRootRejected:true,launchCount:launches.length,backups:backups.length,checkedAt:new Date().toISOString()};
  await writeFile('work/agent-install-research/host-recovery-native-result.json',JSON.stringify(final,null,2));
  assert.equal(report.passed,true,JSON.stringify(report));console.log('PASS',final);
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+}finally{
+ if(native&&native.exitCode===null){const stopped=new Promise(done=>native.once('exit',done));native.kill();await stopped;}
+ server.close();await rm(temp,{recursive:true,force:true});await rm(qaRoot,{recursive:true,force:true});
+}

@@ -9,7 +9,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, TryLockError},
 };
 use tokenizers::Tokenizer;
 
@@ -304,18 +304,33 @@ fn normalize(mut vector: Vec<f32>) -> Result<Vec<f32>, String> {
     vector.iter_mut().for_each(|v| *v /= length);
     Ok(vector)
 }
-pub fn embed(root: &Path, text: &str, query: bool) -> Result<Vec<f32>, String> {
+fn infer(
+    cache: &mut Option<(PathBuf, Embedder)>,
+    root: &Path,
+    text: &str,
+    query: bool,
+) -> Result<Vec<f32>, String> {
     if !ready(root) {
         return Err("本地语义模型尚未准备".into());
     }
-    let mut cache = EMBEDDER
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "语义模型不可用")?;
     if cache.as_ref().is_none_or(|(path, _)| path != root) {
         *cache = Some((root.into(), Embedder::load(root)?));
     }
     cache.as_ref().unwrap().1.embed(text, query)
+}
+pub fn embed_passage(root: &Path, text: &str) -> Result<Vec<f32>, String> {
+    let mut cache = EMBEDDER
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "语义模型不可用")?;
+    infer(&mut cache, root, text, false)
+}
+pub fn try_embed_query(root: &Path, text: &str) -> Result<Option<Vec<f32>>, String> {
+    match EMBEDDER.get_or_init(Default::default).try_lock() {
+        Ok(mut cache) => infer(&mut cache, root, text, true).map(Some),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err("语义模型不可用".into()),
+    }
 }
 pub fn encode(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -334,6 +349,18 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interactive_query_returns_while_background_inference_holds_model() {
+        let active = EMBEDDER.get_or_init(Default::default).lock().unwrap();
+        let (sender, result) = std::sync::mpsc::channel();
+        let query = std::thread::spawn(move || {
+            sender.send(try_embed_query(Path::new("."), "query")).unwrap();
+        });
+        let finished = result.recv_timeout(std::time::Duration::from_secs(2));
+        drop(active);
+        query.join().unwrap();
+        assert_eq!(finished.unwrap().unwrap(), None);
+    }
     #[test]
     fn cpu_matrix_backend_preserves_f32_and_f16_values() {
         // Exercise Candle's real CPU/GEMM dispatch without downloading a model.

@@ -110,7 +110,8 @@ struct Hub {
     runs: Mutex<HashMap<String, Arc<engine::Process>>>,
     terminals: terminal::Terminals,
     file: PathBuf,
-    save_lock: Mutex<()>,
+    save_lock: Arc<Mutex<()>>,
+    save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
     checkpoint_ops: Mutex<()>,
     path: String,
@@ -385,47 +386,95 @@ async fn load_state_fast(
     view: tauri::Webview,
     state: State<'_, Hub>,
     gzip: Option<bool>,
+    preferred_session: Option<String>,
+    preferred_workspace: Option<String>,
+    on_preview: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<tauri::ipc::Response, String> {
-    if !matches!(view.label(), "main"|"pet") {return Err("只有客户端能读取工作台状态".into());}
-    let root=state.file.parent().ok_or("会话目录不存在")?.to_owned();
-    let mut snapshot=load_state(app.clone(), state).await?;
+    if !matches!(view.label(), "main" | "pet") {
+        return Err("只有客户端能读取工作台状态".into());
+    }
+    // Optional IPC arguments deserialize the channel ID before it is bound to this view.
+    let channel = on_preview.map(|id| id.channel_on(view));
+    let snapshot = load_state(app.clone(), state).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let phase_started=std::time::Instant::now();
-        transcript_payload::compact(&root, &mut snapshot)?;
-        let bytes=startup_payload::encode(&snapshot, gzip.unwrap_or(false))?;
-        app.state::<diagnostics::Diagnostics>().phase("startup_encode", phase_started);
-        Ok(tauri::ipc::Response::new(bytes))
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
-async fn save_state(state: State<'_, Hub>, mut snapshot: Value) -> Result<(), String> {
-    let _lock = state.save_lock.lock().await;
-    let file = state.file.clone();
-    let host = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        pet_preferences::apply(&file, &mut snapshot)?;
-        storage::defer_managed_plugin_assets(&file, &mut snapshot);
-        host_snapshot::save(&file, &host, &snapshot)?;
-        if let Some(root) = file.parent() {
-            execution_snapshot::sync(root, &snapshot)?;
+        if let Some(channel) = channel {
+            if let Some(preview) = startup_payload::preview(
+                &snapshot,
+                preferred_session.as_deref(),
+                preferred_workspace.as_deref(),
+            ) {
+                let _ = channel.send(preview);
+            }
         }
-        Ok(())
+        let phase_started = std::time::Instant::now();
+        let bytes = startup_payload::encode(&snapshot, gzip.unwrap_or(false))?;
+        app.state::<diagnostics::Diagnostics>()
+            .phase("startup_encode", phase_started);
+        Ok(tauri::ipc::Response::new(bytes))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn save_state_fast(state: State<'_, Hub>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let bytes=match request.body() {tauri::ipc::InvokeBody::Raw(bytes)=>bytes.clone(),_=>return Err("状态保存需要二进制数据".into())};
-    let _lock=state.save_lock.lock().await;
-    let file=state.file.clone();let host=state.host.clone();
+async fn save_state(app: AppHandle, state: State<'_, Hub>, snapshot: Value) -> Result<(), String> {
+    save_workspace(&app, &state, || Ok(snapshot)).await
+}
+
+#[tauri::command]
+async fn save_state_fast(app: AppHandle, state: State<'_, Hub>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("状态保存需要二进制数据".into());
+    };
+    let bytes = bytes.clone();
+    let decoder_app = app.clone();
+    save_workspace(&app, &state, move || {
+        let decoding = std::time::Instant::now();
+        let snapshot = startup_payload::decode(&bytes);
+        if snapshot.is_err() || decoding.elapsed() >= std::time::Duration::from_secs(1) {
+            decoder_app.state::<diagnostics::Diagnostics>().outcome("snapshot_save_decode", decoding, snapshot.is_ok());
+        }
+        snapshot
+    }).await
+}
+
+async fn save_workspace(
+    app: &AppHandle,
+    hub: &Hub,
+    decode: impl FnOnce() -> Result<Value, String> + Send + 'static,
+) -> Result<(), String> {
+    // Keep IPC saves ordered while readers and native publishers can use the
+    // committed workspace during compression, archive creation and disk writes.
+    let _order = hub.save_preparation.lock().await;
+    let file = hub.file.clone();
+    let preparing = std::time::Instant::now();
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        let mut snapshot = decode()?;
+        pet_preferences::apply(&file, &mut snapshot)?;
+        storage::defer_managed_plugin_assets(&file, &mut snapshot);
+        let prepared = host_snapshot::prepare_save(&file, &mut snapshot)?;
+        Ok::<_, String>((snapshot, prepared))
+    }).await.map_err(|e| e.to_string())?;
+    if prepared.is_err() || preparing.elapsed() >= std::time::Duration::from_secs(1) {
+        app.state::<diagnostics::Diagnostics>().outcome("snapshot_save_prepare", preparing, prepared.is_ok());
+    }
+    let (snapshot, prepared) = prepared?;
+    let waiting = std::time::Instant::now();
+    let lock = hub.save_lock.clone().lock_owned().await;
+    let file = hub.file.clone();
+    let host = hub.host.clone();
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut snapshot = startup_payload::decode(&bytes)?;
-        pet_preferences::apply(&file,&mut snapshot)?;
-        storage::defer_managed_plugin_assets(&file,&mut snapshot);
-        host_snapshot::save(&file,&host,&snapshot)?;
-        if let Some(root)=file.parent(){execution_snapshot::sync(root,&snapshot)?;}
-        Ok(())
+        let _lock = lock;
+        let log = app.state::<diagnostics::Diagnostics>();
+        if waiting.elapsed() >= std::time::Duration::from_secs(1) {
+            log.phase("snapshot_save_wait", waiting);
+        }
+        let started = std::time::Instant::now();
+        let saved = host_snapshot::publish_save(&file, &host, &snapshot, prepared);
+        if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
+            log.outcome("snapshot_save_persist", started, saved.is_ok());
+        }
+        saved
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -1380,25 +1429,27 @@ async fn search_knowledge(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn knowledge_embedding_status(state: State<Hub>) -> Result<Value, String> {
-    let root = state.file.parent().ok_or("应用目录不存在")?;
-    let mut status = serde_json::to_value(embeddings::status(root)).map_err(|e| e.to_string())?;
-    if let Ok(db) = rusqlite::Connection::open_with_flags(
-        knowledge::database(root),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
-        status["chunks"] = json!(db
-            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))
-            .unwrap_or(0));
-        status["indexed"] = json!(db
-            .query_row(
-                "SELECT COUNT(*) FROM vectors WHERE model=?1",
-                [embeddings::VERSION],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap_or(0));
-    }
-    Ok(status)
+async fn knowledge_embedding_status(state: State<'_, Hub>) -> Result<Value, String> {
+    let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = serde_json::to_value(embeddings::status(&root)).map_err(|e| e.to_string())?;
+        if let Ok(db) = rusqlite::Connection::open_with_flags(
+            knowledge::database(&root),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) {
+            status["chunks"] = json!(db
+                .query_row("SELECT COUNT(*) FROM knowledge_chunks", [], |r| r.get::<_, i64>(0))
+                .unwrap_or(0));
+            status["indexed"] = json!(db
+                .query_row(
+                    "SELECT COUNT(*) FROM knowledge_vectors WHERE model=?1",
+                    [embeddings::VERSION],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap_or(0));
+        }
+        Ok(status)
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn prepare_knowledge_embeddings(
@@ -1434,7 +1485,7 @@ async fn prepare_knowledge_embeddings(
         embeddings::failed(&root, &error);
         return Err(error);
     }
-    knowledge_embedding_status(state)
+    knowledge_embedding_status(state).await
 }
 #[tauri::command]
 async fn pick_skill_sources(app: AppHandle) -> Result<Vec<String>, String> {
@@ -1788,6 +1839,57 @@ async fn open_preview_in_system(view: tauri::Webview, cwd: String, path: String)
     if !file.is_file() { return Err("文件不存在或无法打开".into()); }
     tauri_plugin_opener::open_path(file, None::<&str>).map_err(|error| error.to_string())
 }
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum ConversationImage {
+    Attachment { attachment_id: String },
+    Tool { path: String },
+}
+
+#[tauri::command]
+async fn open_conversation_image_in_system(
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    session_id: String,
+    source: ConversationImage,
+) -> Result<(), String> {
+    if view.label() != "main" { return Err("只有客户端可以打开图片".into()); }
+    let snapshot = state.file.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = match source {
+            ConversationImage::Attachment { attachment_id } =>
+                file_preview::chat_attachment_path(&snapshot, &session_id, &attachment_id)?,
+            ConversationImage::Tool { path } => file_preview::tool_image_path(&snapshot, &session_id, &path)?,
+        };
+        let file = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        let extension = file.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !file.is_file() || !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif") {
+            return Err("请选择受支持的图片文件".into());
+        }
+        tauri_plugin_opener::open_path(file, None::<&str>).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn export_image_copy(view: tauri::Webview, name: String, data: String) -> Result<(), String> {
+    use base64::Engine;
+    use tauri_plugin_dialog::DialogExt;
+    if view.label() != "main" { return Err("只有客户端可以导出图片".into()); }
+    if name.contains(['/', '\\']) || !name.ends_with(".png") { return Err("图片名称无效".into()); }
+    if data.len() > 96 * 1024 * 1024 { return Err("图片副本过大".into()); }
+    let app = view.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "图片内容无效")?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Err("图片副本必须为 PNG".into()); }
+        if let Some(file) = app.dialog().file().set_title("导出图片副本").set_file_name(&name)
+            .add_filter("PNG 图片", &["png"]).blocking_save_file() {
+            let path = file.into_path().map_err(|error| error.to_string())?;
+            std::fs::write(path, bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 fn close_html_preview(state: State<'_, html_preview::Previews>, id: String) {
     state.close(&id);
@@ -1859,37 +1961,57 @@ async fn read_preview_asset(view: tauri::Webview, cwd: String, path: String) -> 
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     tauri::async_runtime::spawn_blocking(move || file_preview::preview_asset(&cwd,&path)).await.map_err(|e|e.to_string())?
 }
-async fn file_access_snapshot(state: &State<'_, Hub>, session_id: Option<&str>) -> Result<Value,String> {
+async fn file_access_snapshot(state: &State<'_, Hub>, session_id: &str) -> Result<Value,String> {
     let _lock=state.save_lock.lock().await;
     let file=state.file.clone();let host=state.host.clone();
-    let mut snapshot=tauri::async_runtime::spawn_blocking(move || host_snapshot::load(&file,&host)).await.map_err(|e|e.to_string())??;
-    if let Some(id)=session_id {
-        if let Some(session)=snapshot["sessions"].as_array_mut().and_then(|items|items.iter_mut().find(|s|s["id"]==id)) {
-            if session["directory"].as_str().is_none_or(str::is_empty) {
-                session["directory"]=json!(managed_directory(state,"chats",id)?);
-            }
-        }
-    }
+    let mut snapshot=tauri::async_runtime::spawn_blocking(move || host_snapshot::load_compact(&file,&host)).await.map_err(|e|e.to_string())??;
+    add_managed_session_directory(state, &mut snapshot, session_id)?;
     Ok(snapshot)
 }
+fn add_managed_session_directory(state: &Hub, snapshot: &mut Value, id: &str) -> Result<(), String> {
+    if let Some(session) = snapshot["sessions"].as_array_mut().and_then(|items| items.iter_mut().find(|s| s["id"] == id)) {
+        if session["directory"].as_str().is_none_or(str::is_empty) {
+            session["directory"] = json!(managed_directory(state, "chats", id)?);
+        }
+    }
+    Ok(())
+}
 #[tauri::command]
-async fn file_preview_access(view: tauri::Webview, state: State<'_, Hub>, cwd: String, path: String, session_id: Option<String>) -> Result<Value,String> {
+async fn file_preview_access(app: AppHandle, view: tauri::Webview, cwd: String, path: String, session_id: Option<String>) -> Result<Value,String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
-    let snapshot=file_access_snapshot(&state,session_id.as_deref()).await?;
-    Ok(json!({"editable":file_access::write_path(&snapshot,session_id.as_deref(),&cwd,&path).is_ok()}))
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = if let Some(id) = &session_id {
+            let state = app.state::<Hub>();
+            let mut snapshot = plugin_authorization::read(&state.file)?;
+            add_managed_session_directory(&state, &mut snapshot, id)?;
+            snapshot
+        } else {
+            Value::Null
+        };
+        Ok(json!({"editable":file_access::write_path(&snapshot,session_id.as_deref(),&cwd,&path).is_ok()}))
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn write_workspace_file(view: tauri::Webview, state: State<'_, Hub>, cwd: String, path: String, content: String, session_id: Option<String>) -> Result<(), String> {
     if view.label() != "main" { return Err("只有客户端可以编辑本地文件".into()); }
-    let snapshot=file_access_snapshot(&state,session_id.as_deref()).await?;
+    let snapshot = if let Some(id) = &session_id {
+        file_access_snapshot(&state, id).await?
+    } else {
+        Value::Null
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let path=file_access::write_path(&snapshot,session_id.as_deref(),&cwd,&path)?;
         std::fs::write(path,content).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String> {
-    let path = storage::within(&cwd, &path)?;
+async fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || workspace_files(&cwd, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+fn workspace_files(cwd: &str, path: &str) -> Result<Vec<Value>, String> {
+    let path = storage::within(cwd, path)?;
     let mut list = vec![];
     for e in std::fs::read_dir(path)
         .map_err(|e| e.to_string())?
@@ -1901,10 +2023,10 @@ fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String>
         if [".git", "node_modules", "target", ".DS_Store"].contains(&name.as_str()) {
             continue;
         }
-        if storage::within(&cwd, &p.to_string_lossy()).is_err() {
+        if storage::within(cwd, &p.to_string_lossy()).is_err() {
             continue;
         }
-        list.push(json!({"name":name,"path":p.strip_prefix(&cwd).unwrap_or(&p).to_string_lossy(),"directory":p.is_dir()}));
+        list.push(json!({"name":name,"path":p.strip_prefix(cwd).unwrap_or(&p).to_string_lossy(),"directory":p.is_dir()}));
     }
     list.sort_by_key(|v| {
         (
@@ -2390,9 +2512,22 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
+    let context = tauri::generate_context!();
+    let home = user_home::directory().expect("Lumo 无法读取用户目录");
+    let destination = data_home::root(&home, &context.config().identifier);
+    // Startup recovery owns every interrupted receipt in this data root.
+    let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
+        eprintln!("Lumo 已在运行，此实例未打开共享数据目录。");
+        return;
+    };
+    let mut lease = Some(lease);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|view| {
+        if view.label().starts_with("plugin-") {
+            plugin_surface::on_webview_terminated(&view);
+            return;
+        }
         let app = view.app_handle().clone();
         let label = view.label().to_owned();
         if label == "main" {
@@ -2419,6 +2554,7 @@ pub fn run() {
                 // The previous renderer may disappear without running React
                 // cleanup. Its native child views can still be attached.
                 browser::hide_workspace_browsers(view.app_handle());
+                plugin_surface::close_all(view.app_handle());
                 if main_loaded.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     let app = view.app_handle().clone();
                     tauri::async_runtime::spawn_blocking(move || {
@@ -2450,8 +2586,6 @@ pub fn run() {
                 macos::align_titlebar(app.handle());
             }
             let previous = app.path().app_data_dir()?;
-            let home = user_home::directory()?;
-            let destination = data_home::root(&home, &app.config().identifier);
             let previous = if !previous.join("workspace.json").exists()
                 && app.config().identifier == "studio.lumo.desktop"
             {
@@ -2488,6 +2622,12 @@ pub fn run() {
             checkpoints::recover(&host).map_err(std::io::Error::other)?;
             control_mcp::initialize(&host).map_err(std::io::Error::other)?;
             remote_tasks::initialize(&host).map_err(std::io::Error::other)?;
+            if tauri::is_dev() {
+                if let Ok(paths) = std::env::var("LUMO_DESKTOP_DEV_PLUGINS") {
+                    let paths: Vec<String> = serde_json::from_str(&paths)?;
+                    storage::sync_dev_plugins(&file, &host, &paths).map_err(std::io::Error::other)?;
+                }
+            }
             app.state::<diagnostics::Diagnostics>().phase("startup_native_recovery", phase_started);
             app.manage(Arc::new(host_team_runtime::Runtime::default()));
             app.manage(Arc::new(host_execution::Runtime::default()));
@@ -2505,7 +2645,8 @@ pub fn run() {
                 runs: Mutex::new(HashMap::new()),
                 terminals: Default::default(),
                 file,
-                save_lock: Mutex::new(()),
+                save_lock: Arc::new(Mutex::new(())),
+                save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 checkpoint_ops: Mutex::new(()),
                 path,
@@ -2515,11 +2656,14 @@ pub fn run() {
             let maintenance_root = destination.clone();
             let maintenance_installations = app.state::<Hub>().installations.clone();
             tauri::async_runtime::spawn_blocking(move || {
+                // Older releases exported a second catalog that the plugin never reads.
+                let _ = std::fs::remove_file(maintenance_root.join("execution-traces/sessions.json"));
                 let bytes=maintenance_installations.maintain_logs().unwrap_or(0);
                 storage_maintenance::maintain(&maintenance_root,bytes);
             });
             remote_availability::start(app.handle(), destination.clone());
             remote::restore(app.handle().clone());
+            plugin_tool_runtime::watch_queue(app.handle().clone(), destination.clone());
             if std::env::args().any(|arg| arg == "--background") {
                 if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
             }
@@ -2541,8 +2685,7 @@ pub fn run() {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     let hub = app_handle.state::<Hub>();
-                    {
-                        let _lock = hub.save_lock.lock().await;
+                    if let Ok(_lock) = hub.save_lock.try_lock() {
                         let file = hub.file.clone();
                         let host = hub.host.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -2727,6 +2870,8 @@ pub fn run() {
             open_media_preview,
             open_chat_image_preview,
             open_preview_in_system,
+            open_conversation_image_in_system,
+            export_image_copy,
             close_html_preview,
             read_chat_attachment,
             read_tool_image,
@@ -2829,9 +2974,9 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Lumo 无法启动")
-        .run(|app, event| {
+        .run(move |app, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
                 let _ = focus_main(app.clone());
@@ -2850,6 +2995,8 @@ pub fn run() {
                         let _ = p.cancel.send(true);
                     }
                 };
+                // Tauri starts an updater relaunch immediately after this callback.
+                drop(lease.take());
             }
         });
 }

@@ -1,32 +1,434 @@
-import type { ReactElement, ReactNode } from "react";
+import { ToolIconButton } from "./Tooltip";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Button } from "@lumo/ui";
-import { X } from "lucide-react";
+import {
+  Crop, Download, Eraser, ExternalLink, MessageSquarePlus, Minus, Pencil, Plus, Redo2, Scaling, Undo2, WandSparkles, X,
+} from "lucide-react";
 import { useOverlayScope } from "../lib/overlay-scope";
+import { call, desktop, errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
+import { attachVisualAnnotation, imageBlobData } from "../lib/visual-annotation";
+import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
+import {
+  cropBetween, imageComments, imageEditsPng, imageEditSize, maxImagePixels, maxImageSide, paintImageStroke, renderImageEdits,
+  type ImageAnnotation, type ImageCrop, type ImageEdit, type ImagePoint, type ImageSize,
+} from "../lib/image-edits";
+import "../image-viewer.css";
 
-export function ImagePreviewDialog({ name, trigger, children }: {
+const scales = [1, 1.25, 1.5, 2, 3, 4];
+const tools = [
+  ["draw", "标注", Pencil], ["comment", "添加评论", MessageSquarePlus],
+  ["background", "移除背景", WandSparkles], ["erase", "擦除", Eraser],
+  ["resize", "调整大小", Scaling], ["crop", "裁切", Crop],
+] as const;
+type Tool = typeof tools[number][0];
+const fullCrop = { x: 0, y: 0, width: 1, height: 1 };
+const noAnnotations: ImageAnnotation[] = [];
+
+type ViewerProps = {
   name: string;
-  trigger: ReactElement;
+  sessionId?: string;
+  openInSystem?: () => Promise<unknown>;
   children: ReactNode;
-}) {
-  const scope = useOverlayScope();
+};
+
+export function ImagePreviewDialog(props: ViewerProps & { trigger: ReactElement }) {
+  return <ScopedImagePreview key={useOverlayScope()} {...props} />;
+}
+
+function ScopedImagePreview({ trigger, ...viewer }: ViewerProps & { trigger: ReactElement }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Dialog.Root key={scope}>
+    <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-shade" />
-        <Dialog.Content className="modal tool-image-modal" aria-describedby={undefined}>
-          <div className="modal-header">
-            <Dialog.Title>{name}</Dialog.Title>
-            <Dialog.Close asChild>
-              <Button className="icon-button" aria-label="关闭图片预览">
-                <X size={18} aria-hidden="true" />
-              </Button>
-            </Dialog.Close>
-          </div>
-          {children}
-        </Dialog.Content>
+        <Dialog.Overlay className="modal-shade image-viewer-backdrop" />
+        <ImageViewer {...viewer} onClose={() => setOpen(false)} />
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+function ImageViewer({ name, sessionId, openInSystem, children, onClose }: ViewerProps & { onClose: () => void }) {
+  const canAttach = useHub(state => !!sessionId && state.activeSession === sessionId);
+  const dialog = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const annotationToolbar = useRef<HTMLDivElement>(null);
+  const commentInput = useRef<HTMLTextAreaElement>(null);
+  const center = useRef({ x: .5, y: .5 });
+  const gesture = useRef<{ id: number; kind: "erase" | "crop"; points: ImagePoint[]; thickness: number }>(null);
+  const [level, setLevel] = useState(0);
+  const [bounds, setBounds] = useState<ImageSize>({ width: 0, height: 0 });
+  const [image, setImage] = useState<HTMLImageElement>();
+  const [tool, setTool] = useState<Tool>();
+  const [history, setHistory] = useState<{ edits: ImageEdit[]; cursor: number }>({ edits: [], cursor: 0 });
+  const [crop, setCrop] = useState<ImageCrop>(fullCrop);
+  const [dimensions, setDimensions] = useState({ width: "", height: "" });
+  const [keepAspect, setKeepAspect] = useState(true);
+  const [commentAt, setCommentAt] = useState<ImagePoint>();
+  const [comment, setComment] = useState("");
+  const [tolerance, setTolerance] = useState(24);
+  const [brush, setBrush] = useState(24);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const edits = useMemo(() => history.edits.slice(0, history.cursor), [history]);
+  const lastEdit = edits.at(-1);
+  const editingAnnotations = tool === "draw" && lastEdit?.kind === "annotations";
+  const initialAnnotations = editingAnnotations ? lastEdit.items : noAnnotations;
+  let baseEnd = edits.length;
+  if (editingAnnotations) {
+    while (edits[baseEnd - 1]?.kind === "annotations") baseEnd--;
+  }
+  const size = image && imageEditSize({ width: image.naturalWidth, height: image.naturalHeight }, edits);
+  const scale = scales[level];
+  const fit = size ? Math.min(bounds.width / size.width, bounds.height / size.height) * scale : 0;
+  const comments = imageComments(edits);
+  const painted = !!image && (baseEnd > 0 || tool === "erase");
+  const resized = { width: Number(dimensions.width), height: Number(dimensions.height) };
+  const validResize = [resized.width, resized.height].every(value => Number.isInteger(value) && value > 0 && value <= maxImageSide)
+    && resized.width * resized.height <= maxImagePixels;
+
+  useLayoutEffect(() => {
+    const view = viewport.current!;
+    const update = () => {
+      const width = view.offsetWidth, height = view.offsetHeight;
+      setBounds(previous => previous.width === width && previous.height === height ? previous : { width, height });
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(view);
+    update();
+    return () => observer.disconnect();
+  }, [tool]);
+
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    if (view) view.scrollTo(
+      center.current.x * view.scrollWidth - view.clientWidth / 2,
+      center.current.y * view.scrollHeight - view.clientHeight / 2,
+    );
+  }, [scale, fit, size?.width, size?.height]);
+
+  useLayoutEffect(() => {
+    if (!image || !painted || !canvas.current) return;
+    try {
+      renderImageEdits(image, edits.slice(0, baseEnd), canvas.current, true);
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  }, [image, painted, edits, baseEnd]);
+
+  useLayoutEffect(() => {
+    if (commentAt) commentInput.current?.focus({ preventScroll: true });
+  }, [commentAt]);
+
+  function zoom(next: number) {
+    const view = viewport.current;
+    if (view?.scrollWidth && view.scrollHeight) center.current = {
+      x: (view.scrollLeft + view.clientWidth / 2) / view.scrollWidth,
+      y: (view.scrollTop + view.clientHeight / 2) / view.scrollHeight,
+    };
+    setLevel(next);
+  }
+
+  function selectTool(next?: Tool) {
+    gesture.current = null;
+    setTool(next);
+    setError("");
+    setCommentAt(undefined);
+    setComment("");
+    if (next === "crop") setCrop(fullCrop);
+    if (next === "resize" && size) setDimensions({ width: String(size.width), height: String(size.height) });
+  }
+
+  function commit(edit: ImageEdit) {
+    setError("");
+    setHistory(previous => ({
+      edits: [...previous.edits.slice(0, previous.cursor), edit], cursor: previous.cursor + 1,
+    }));
+  }
+
+  function stepHistory(delta: number) {
+    selectTool();
+    setHistory(previous => ({
+      ...previous, cursor: Math.max(0, Math.min(previous.edits.length, previous.cursor + delta)),
+    }));
+  }
+
+  function pointAt(event: PointerEvent<HTMLDivElement>): ImagePoint {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+    };
+  }
+
+  function markPoint(point: ImagePoint) {
+    if (tool === "comment") setCommentAt(point);
+    if (tool === "background") commit({ kind: "background", point, tolerance });
+  }
+
+  function addComment() {
+    if (!commentAt || !comment.trim()) return;
+    const number = edits.reduce((last, edit) => edit.kind === "comment" ? edit.number : last, 0) + 1;
+    commit({ kind: "comment", point: commentAt, number, text: comment.trim() });
+    setComment("");
+    setCommentAt(undefined);
+  }
+
+  function startPointer(event: PointerEvent<HTMLDivElement>) {
+    if (!tool || busy || event.button !== 0 || tool === "resize" || tool === "draw") return;
+    event.preventDefault();
+    const point = pointAt(event);
+    if (tool === "comment" || tool === "background") {
+      markPoint(point);
+      return;
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const { clientWidth, clientHeight } = event.currentTarget;
+    const thickness = brush / Math.min(clientWidth, clientHeight);
+    gesture.current = { id: event.pointerId, kind: tool, points: [point], thickness };
+    if (tool === "crop") setCrop(cropBetween(point, point));
+  }
+
+  function movePointer(event: PointerEvent<HTMLDivElement>) {
+    const active = gesture.current;
+    if (active?.id !== event.pointerId) return;
+    const point = pointAt(event);
+    if (active.kind === "crop") {
+      setCrop(cropBetween(active.points[0], point));
+      return;
+    }
+    const last = active.points.at(-1)!;
+    if (last.x === point.x && last.y === point.y) return;
+    active.points.push(point);
+    const context = canvas.current?.getContext("2d");
+    if (context) paintImageStroke(context, [last, point], active.thickness, null);
+  }
+
+  function endPointer(event: PointerEvent<HTMLDivElement>, apply: boolean) {
+    const active = gesture.current;
+    if (active?.id !== event.pointerId) return;
+    if (apply) movePointer(event);
+    gesture.current = null;
+    if (active.kind === "crop") {
+      if (!apply) setCrop(fullCrop);
+    } else if (apply) {
+      commit({ kind: active.kind, points: active.points, thickness: active.thickness });
+    } else {
+      setHistory(previous => ({ ...previous }));
+    }
+  }
+
+  function updateDimension(axis: keyof ImageSize, value: string) {
+    const other = axis === "width" ? "height" : "width";
+    const linked = keepAspect && size && Number(value) > 0
+      ? { [other]: String(Math.max(1, Math.round(Number(value) * size[other] / size[axis]))) } : {};
+    setDimensions(current => ({ ...current, [axis]: value, ...linked }));
+  }
+
+  async function run(action: () => Promise<unknown>) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError("");
+    try { await action(); }
+    catch (reason) { setError(errorText(reason)); }
+    finally { running.current = false; setBusy(false); }
+  }
+
+  function output(attach: boolean) {
+    if (!image) return;
+    void run(async () => {
+      const blob = await imageEditsPng(image, edits);
+      const filename = name.replace(/\.[^.]+$/, "") + (edits.length ? " - 已编辑.png" : ".png");
+      if (attach && sessionId) {
+        const text = comments.map(item => `${item.number}. ${item.text}`).join("\n");
+        await attachVisualAnnotation(sessionId, filename, blob, text);
+        onClose();
+      } else if (desktop) {
+        await call("export_image_copy", { name: filename, data: await imageBlobData(blob) });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    });
+  }
+
+  return (
+    <Dialog.Content ref={dialog} className="image-viewer" aria-describedby={undefined}
+      onOpenAutoFocus={event => { event.preventDefault(); dialog.current?.focus(); }}
+      onEscapeKeyDown={event => {
+        if (event.target instanceof Element && event.target.closest("[data-inline-image-editor]")) {
+          event.preventDefault();
+          return;
+        }
+        if (busy || tool) {
+          event.preventDefault();
+          if (!busy) selectTool();
+        }
+      }}
+      onKeyDown={event => {
+        if (busy || event.defaultPrevented || tool === "draw" || (event.target as Element).closest("input, textarea")) return;
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+          event.preventDefault();
+          stepHistory(event.shiftKey ? 1 : -1);
+        }
+      }}>
+      <header className="image-viewer-header">
+        <Dialog.Title>{name}</Dialog.Title>
+        <div className="image-viewer-actions" role="group" aria-label="图片操作">
+          <ToolIconButton className="icon-button" tooltip="缩小图片" disabled={!level} onClick={() => zoom(level - 1)}>
+            <Minus size={16} aria-hidden="true" />
+          </ToolIconButton>
+          <ToolIconButton className="image-viewer-fit" tooltip="适合窗口" onClick={() => zoom(0)}>
+            {level ? `${Math.round(scale * 100)}%` : "适合窗口"}
+          </ToolIconButton>
+          <ToolIconButton className="icon-button" tooltip="放大图片" disabled={level === scales.length - 1} onClick={() => zoom(level + 1)}>
+            <Plus size={16} aria-hidden="true" />
+          </ToolIconButton>
+          {openInSystem && <ToolIconButton className="image-viewer-open" tooltip="在系统图片查看器中打开原图"
+            disabled={busy} onClick={() => void run(openInSystem)}>
+            <ExternalLink size={16} aria-hidden="true" /><span>系统打开</span>
+          </ToolIconButton>}
+          <ToolIconButton className="icon-button" tooltip="导出 PNG 副本" disabled={busy || !image || tool === "draw"} onClick={() => output(false)}>
+            <Download size={16} aria-hidden="true" />
+          </ToolIconButton>
+          <ToolIconButton className="icon-button" tooltip="关闭图片预览" disabled={busy} onClick={onClose}>
+            <X size={18} aria-hidden="true" />
+          </ToolIconButton>
+        </div>
+      </header>
+      <div className="image-viewer-surface" onClick={event => {
+        if (!busy && !edits.length && !tool && !(event.target as Element).closest(".image-viewer-viewport")) onClose();
+      }}>
+        <div ref={viewport} className="image-viewer-viewport" role="region" aria-label="图片" tabIndex={level ? 0 : undefined}>
+          <div className="image-viewer-stage" style={size && fit > 0 ? {
+            width: `max(100%, ${Math.round(size.width * fit)}px)`,
+            height: `max(100%, ${Math.round(size.height * fit)}px)`,
+          } : undefined}>
+            <div className="image-viewer-frame" data-tool={tool} data-painted={painted || undefined}
+              style={size && fit > 0 ? { width: size.width * fit, height: size.height * fit } : undefined}
+              onLoadCapture={event => {
+                if (event.target instanceof HTMLImageElement && !event.target.hasAttribute("data-thumbnail") && event.target.naturalWidth) {
+                  setImage(event.target);
+                }
+              }}
+              onErrorCapture={event => {
+                if (event.target instanceof HTMLImageElement && !event.target.hasAttribute("data-thumbnail")) {
+                  setImage(undefined);
+                  setError("无法读取图片");
+                }
+              }}
+              onPointerDown={startPointer} onPointerMove={movePointer} onPointerUp={event => endPointer(event, true)}
+              onPointerCancel={event => endPointer(event, false)} onLostPointerCapture={event => endPointer(event, false)}>
+              {children}
+              {painted && <canvas ref={canvas} role="img" aria-label={name + "编辑预览"} />}
+              {tool === "draw" && size && annotationToolbar.current && <ImageAnnotationEditor initialItems={initialAnnotations}
+                frameSize={{ width: size.width * fit, height: size.height * fit }}
+                toolbarHost={annotationToolbar.current} onCancel={() => selectTool()} onSave={items => {
+                  if (items !== initialAnnotations) commit({ kind: "annotations", items });
+                  selectTool();
+                }} />}
+              {tool === "crop" && <div className="image-viewer-crop" style={{
+                left: `${crop.x * 100}%`, top: `${crop.y * 100}%`,
+                width: `${crop.width * 100}%`, height: `${crop.height * 100}%`,
+              }} />}
+              {tool === "comment" && commentAt && <>
+                <span className="image-viewer-pin" aria-hidden="true"
+                  style={{ left: `${commentAt.x * 100}%`, top: `${commentAt.y * 100}%` }}>+</span>
+                <form className="image-comment-editor" data-inline-image-editor
+                  data-left={commentAt.x >= .5 || undefined} data-above={commentAt.y >= .5 || undefined}
+                  style={{ "--comment-x": `${commentAt.x * 100}%`, "--comment-y": `${commentAt.y * 100}%` } as CSSProperties}
+                  onPointerDown={event => event.stopPropagation()}
+                  onSubmit={event => { event.preventDefault(); addComment(); }}
+                  onKeyDown={event => {
+                    if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                      event.preventDefault();
+                      setComment("");
+                      setCommentAt(undefined);
+                    }
+                  }}>
+                  <textarea ref={commentInput} aria-label="图片评论" placeholder="写下这处评论…" rows={2} maxLength={500}
+                    value={comment} onChange={event => setComment(event.target.value)} required />
+                  <button type="submit" disabled={!comment.trim()}>添加</button>
+                </form>
+              </>}
+            </div>
+          </div>
+        </div>
+      </div>
+      <footer className="image-viewer-footer">
+        {error && <p className="image-viewer-feedback" role="alert">{error}</p>}
+        <div ref={annotationToolbar} className="image-annotation-toolbar-host" />
+        {tool && tool !== "draw" && size && <div className="image-viewer-options">
+          {tool === "erase" && <label>橡皮大小 <input aria-label="橡皮大小" type="range" min={8} max={80}
+            value={brush} onChange={event => setBrush(Number(event.target.value))} /></label>}
+          {tool === "background" && <>
+            <span>点击图片中要移除的背景色</span>
+            <label>容差 <input aria-label="背景色容差" type="range" min={0} max={100}
+              value={tolerance} onChange={event => setTolerance(Number(event.target.value))} /></label>
+            <button type="button" onClick={() => markPoint({ x: 0, y: 0 })}>取左上角颜色</button>
+          </>}
+          {tool === "comment" && <>
+            <span>点击图片放置评论</span>
+            <button type="button" onClick={() => markPoint({ x: .5, y: .5 })}>在中央添加</button>
+            {!!comments.length && <ol aria-label="已有图片评论">
+              {comments.map(item => <li key={item.number} value={item.number}>{item.text}</li>)}
+            </ol>}
+          </>}
+          {tool === "resize" && <form onSubmit={event => {
+            event.preventDefault();
+            if (validResize) { commit({ kind: "resize", size: resized }); selectTool(); }
+          }}>
+            <label>宽 <input type="number" min={1} max={maxImageSide} value={dimensions.width}
+              onChange={event => updateDimension("width", event.target.value)} /> px</label>
+            <label>高 <input type="number" min={1} max={maxImageSide} value={dimensions.height}
+              onChange={event => updateDimension("height", event.target.value)} /> px</label>
+            <label><input type="checkbox" checked={keepAspect} onChange={event => setKeepAspect(event.target.checked)} />保持比例</label>
+            <button type="submit" disabled={!validResize}>应用</button>
+            {!validResize && <small>最长边 8192 px，总像素不超过 1678 万</small>}
+          </form>}
+          {tool === "crop" && <form onSubmit={event => {
+            event.preventDefault();
+            if (crop.width > 0 && crop.height > 0) { commit({ kind: "crop", area: crop }); selectTool(); }
+          }}>
+            <span>拖动选择裁切区域</span>
+            <label>宽 <input type="number" min={1} max={Math.floor(size.width * (1 - crop.x))}
+              value={Math.round(crop.width * size.width)} onChange={event => {
+                const width = Math.min(1 - crop.x, Math.max(0, Number(event.target.value) / size.width));
+                setCrop(current => ({ ...current, width }));
+              }} /> px</label>
+            <label>高 <input type="number" min={1} max={Math.floor(size.height * (1 - crop.y))}
+              value={Math.round(crop.height * size.height)} onChange={event => {
+                const height = Math.min(1 - crop.y, Math.max(0, Number(event.target.value) / size.height));
+                setCrop(current => ({ ...current, height }));
+              }} /> px</label>
+            <button type="submit" disabled={!Math.round(crop.width * size.width) || !Math.round(crop.height * size.height)}>裁切</button>
+          </form>}
+          <button type="button" onClick={() => selectTool()}>完成</button>
+        </div>}
+        {tool !== "draw" && <div className="image-viewer-tools" role="group" aria-label="编辑图片">
+          {tools.map(([id, label, Icon]) => <ToolIconButton key={id} tooltip={label} tooltipSide="top" disabled={!image || busy}
+            aria-pressed={tool === id} onClick={() => selectTool(tool === id ? undefined : id)}>
+            <Icon size={17} aria-hidden="true" /><span>{label}</span>
+          </ToolIconButton>)}
+          <span className="image-viewer-divider" aria-hidden="true" />
+          <ToolIconButton tooltip="撤销" tooltipSide="top" disabled={!history.cursor || busy} onClick={() => stepHistory(-1)}>
+            <Undo2 size={17} aria-hidden="true" />
+          </ToolIconButton>
+          <ToolIconButton tooltip="重做" tooltipSide="top" disabled={history.cursor === history.edits.length || busy} onClick={() => stepHistory(1)}>
+            <Redo2 size={17} aria-hidden="true" />
+          </ToolIconButton>
+          {desktop && canAttach && <button type="button" className="image-viewer-attach"
+            disabled={!image || busy || !edits.length} onClick={() => output(true)}>加入会话</button>}
+        </div>}
+      </footer>
+    </Dialog.Content>
   );
 }

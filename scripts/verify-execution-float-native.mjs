@@ -96,7 +96,7 @@ const state=()=>useHub.getState();
  document.querySelector('.execution-float [title="source.png"]').click();await until(()=>shown(document.querySelector('.source-viewer img')),'真实来源图片预览');
  check(document.querySelector('.source-viewer img').src.startsWith('blob:'),'来源没有读取原图');
  state().update({tool:null});await wait(150);
- document.querySelector('.composer-changes-summary').click();await until(()=>document.querySelector('.cm-deletedChunk'),'文件变更定位');
+ document.querySelector('.composer-changes-summary').click();await until(()=>document.querySelector('.monaco-diff-editor .line-delete'),'文件变更定位');
  state().update({tool:null});
  let htmlProof;const htmlListener=e=>{if(e.source===document.querySelector('iframe.artifact-html')?.contentWindow&&e.data?.htmlPreviewProof)htmlProof=e.data.htmlPreviewProof;};window.addEventListener('message',htmlListener);
  openArtifact('preview.html');await until(()=>!!htmlProof,'真实 HTML 样式与模块加载');

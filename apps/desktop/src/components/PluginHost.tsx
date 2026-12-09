@@ -4,7 +4,7 @@ import { usePluginResourceFocus, useSessionDeliveries } from "../lib/session-del
 import { Channel } from "@tauri-apps/api/core";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import { pluginDocument, pluginTheme } from "../lib/plugins/sandbox";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -20,18 +20,20 @@ import { usePluginArtifact } from "../lib/plugin-artifact";
 import { registerPluginOverlay } from "../lib/plugins/overlay";
 const overlaySelector =
   ".modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog]";
-export function PluginHost({
+export const PluginHost = memo(function PluginHost({
   plugin,
   hidden = false,
   visible = true,
   runtimeOnly = false,
   mirrored = false,
+  toolWake = 0,
 }: {
   plugin: Plugin;
   hidden?: boolean;
   visible?: boolean;
   runtimeOnly?: boolean;
   mirrored?: boolean;
+  toolWake?: number;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -60,63 +62,86 @@ export function PluginHost({
     return () => clearTimeout(timer);
   }, [phase, plugin.id, runtimeGeneration]);
   const activeJob = useRef<ToolJob | null>(null);
-  const jobStarted = useRef(0);
+  const queuedJob = useRef(toolWake);
+  queuedJob.current = toolWake;
+  const runNextJob = useRef<() => void>(() => {});
+  const completeJob = useRef<(job: ToolJob) => void>(() => {});
+  const retriedFault = useRef(0);
   useEffect(() => {
-    if (!runtimeOnly || !loaded) return;
-    let stopped = false,
-      polling = false;
-    const poll = async () => {
-      if (stopped || polling) return;
-      if (activeJob.current) {
-        if (Date.now() - jobStarted.current > 46000) {
-          activeJob.current = null;
-          setLoaded(false);
-          setRuntimeGeneration((g) => g + 1);
-        }
-        return;
-      }
-      polling = true;
+    if (runtimeOnly && failed && toolWake > retriedFault.current) {
+      retriedFault.current = toolWake;
+      setRuntimeGeneration((g) => g + 1);
+    }
+  }, [runtimeOnly, toolWake, failed]);
+  useEffect(() => {
+    if (!runtimeOnly || !loaded || failed) return;
+    let stopped = false;
+    let claiming = false;
+    let drain = false;
+    let lastWake = 0;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const claimNext = async () => {
+      if (stopped || claiming || activeJob.current) return;
+      if (!drain && queuedJob.current <= lastWake) return;
+      drain = false;
+      lastWake = Math.max(lastWake, queuedJob.current);
+      claiming = true;
       try {
         const job = await call<ToolJob | null>("plugin_tool_runtime", {
           pluginId: plugin.id,
           action: "claim",
           args: {},
         });
-        if (job && !stopped) {
-          activeJob.current = job;
-          jobStarted.current = Date.now();
-          try {
-            await call("plugin_tool_runtime", {
-              pluginId: plugin.id,
-              action: "authorize",
-              args: job,
-            });
-          } catch {
-            await call("plugin_tool_runtime", {
-              pluginId: plugin.id,
-              action: "respond",
-              args: { ...job, error: "插件会话授权已撤销" },
-            });
-            if (activeJob.current?.claim === job.claim)
-              activeJob.current = null;
-            return;
-          }
-          if (stopped) return;
-          post({ event: "tools.request", detail: job });
+        if (!job || stopped) return;
+        activeJob.current = job;
+        timeout = setTimeout(() => {
+          stopped = true;
+          activeJob.current = null;
+          setLoaded(false);
+          setRuntimeGeneration((g) => g + 1);
+        }, 46_000);
+        try {
+          await call("plugin_tool_runtime", {
+            pluginId: plugin.id,
+            action: "authorize",
+            args: job,
+          });
+        } catch {
+          await call("plugin_tool_runtime", {
+            pluginId: plugin.id,
+            action: "respond",
+            args: { ...job, error: "插件会话授权已撤销" },
+          });
+          if (!stopped) completeJob.current(job);
+          return;
         }
+        if (!stopped && activeJob.current?.claim === job.claim)
+          post({ event: "tools.request", detail: job });
       } catch {
-        /* A disabled plugin is unmounted by the store. */
+        /* Queued work is checked again after a notification or fallback scan. */
       } finally {
-        polling = false;
+        claiming = false;
+        if (drain || queuedJob.current > lastWake) void claimNext();
       }
     };
-    const timer = setInterval(poll, 700);
-    void poll();
+    runNextJob.current = claimNext;
+    completeJob.current = (job) => {
+      if (activeJob.current?.claim !== job.claim) return;
+      clearTimeout(timeout);
+      activeJob.current = null;
+      drain = true;
+      void claimNext();
+    };
     return () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timeout);
+      runNextJob.current = () => {};
+      completeJob.current = () => {};
     };
-  }, [runtimeOnly, loaded, plugin.id]);
+  }, [runtimeOnly, loaded, failed, plugin.id]);
+  useEffect(() => {
+    runNextJob.current();
+  }, [toolWake, loaded, failed]);
   const syncVisibility = () =>
     post({ event: "surface.changed", detail: { visible: visible && !hidden } });
   useEffect(() => {
@@ -138,7 +163,8 @@ export function PluginHost({
       let timer: ReturnType<typeof setTimeout> | undefined;
       const capture = async () => {
         try {
-          const source = await native.snapshot();
+          if (disposed || document.hidden) return;
+          const source = await native.snapshot(true);
           if (!source || disposed) return;
           const image = new Image();
           image.alt = "工具实时画面";
@@ -366,9 +392,7 @@ export function PluginHost({
       syncState: syncPluginState,
       call,
       activeJob: () => activeJob.current,
-      completeJob: (job) => {
-        if (activeJob.current?.claim === job.claim) activeJob.current = null;
-      },
+      completeJob: (job) => completeJob.current(job),
       createChannel: () => new Channel<Record<string, unknown>>(),
       postEvent: (event, detail) => connection.send({ event, detail }),
       emit: (event, detail) =>
@@ -394,7 +418,9 @@ export function PluginHost({
           setPhase(data.phase);
           if (data.phase === "error") {
             setLoadError(String(data.error || "插件执行失败"));
+            setLoaded(false);
             connection.dispose();
+            dispatcher.dispose();
           }
         }
         return;
@@ -459,41 +485,51 @@ export function PluginHost({
             setPhase("error");
             setLoadError(errorText(error));
             connection.dispose();
+            dispatcher.dispose();
           }
         });
     }
     const unsubscribe = useHub.subscribe((state, previous) => {
-      if (
-        state.sessions !== previous.sessions ||
-        state.roles !== previous.roles ||
-        state.activeSession !== previous.activeSession
-      ) {
-        if (plugin.manifest.permissions.includes("session.read"))
-          connection.send({ event: "collaboration.changed" });
-      }
-      const activeSession = state.sessions.find(s => s.id === state.activeSession);
-      const previousSession = previous.sessions.find(s => s.id === previous.activeSession);
-      const projectId = activeSession ? activeSession.workspaceId : state.activeWorkspace;
-      const previousProjectId = previousSession ? previousSession.workspaceId : previous.activeWorkspace;
-      const directory = state.workspaces.find(w => w.id === projectId)?.path ?? activeSession?.directory;
-      const previousDirectory = previous.workspaces.find(w => w.id === previousProjectId)?.path ?? previousSession?.directory;
-      const scopeChanged =
-        state.activeSession !== previous.activeSession ||
-        projectId !== previousProjectId ||
-        directory !== previousDirectory;
-      if (
-        scopeChanged || state.activeWorkspace !== previous.activeWorkspace ||
-        state.workspaces !== previous.workspaces ||
-        state.page !== previous.page
-      ) {
-        connection.send({ event: "context.changed", detail: { scopeChanged } });
-      }
+      const activeChanged = state.activeSession !== previous.activeSession;
       if (
         state.resources !== previous.resources &&
         plugin.manifest.permissions.includes("knowledge.read")
       ) {
         connection.send({ event: "knowledge.changed" });
       }
+      const sessionsChanged = state.sessions !== previous.sessions;
+      const workspacesChanged = state.workspaces !== previous.workspaces;
+      const workspaceChanged = state.activeWorkspace !== previous.activeWorkspace;
+      const pageChanged = state.page !== previous.page;
+      const rolesChanged = state.roles !== previous.roles;
+      if (!activeChanged && !sessionsChanged && !workspacesChanged && !workspaceChanged && !pageChanged && !rolesChanged)
+        return;
+      const activeSession = state.sessions.find(s => s.id === state.activeSession);
+      const previousSession = activeChanged || sessionsChanged
+        ? previous.sessions.find(s => s.id === previous.activeSession)
+        : activeSession;
+      if (
+        plugin.manifest.permissions.includes("session.read") &&
+        (activeChanged || activeSession !== previousSession || rolesChanged)
+      ) {
+        connection.send({ event: "collaboration.changed" });
+      }
+      const projectId = activeSession ? activeSession.workspaceId : state.activeWorkspace;
+      const previousProjectId = previousSession ? previousSession.workspaceId : previous.activeWorkspace;
+      let scopeChanged = activeChanged || projectId !== previousProjectId;
+      if (!scopeChanged) {
+        const directoryChanged = activeSession?.directory !== previousSession?.directory;
+        if (directoryChanged || workspacesChanged) {
+          const workspacePath = state.workspaces.find(w => w.id === projectId)?.path;
+          const previousWorkspacePath = workspacesChanged
+            ? previous.workspaces.find(w => w.id === previousProjectId)?.path
+            : workspacePath;
+          scopeChanged = (workspacePath ?? activeSession?.directory) !==
+            (previousWorkspacePath ?? previousSession?.directory);
+        }
+      }
+      if (scopeChanged || workspaceChanged || workspacesChanged || pageChanged)
+        connection.send({ event: "context.changed", detail: { scopeChanged } });
     });
     const unsubscribeDesignFocus = useDesignFocus.subscribe((request) => {
       if (!runtimeOnly && request.pluginId === plugin.id)
@@ -620,4 +656,4 @@ export function PluginHost({
       )}
     </div>
   );
-}
+});

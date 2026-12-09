@@ -8,11 +8,27 @@ export const WORKFLOW_MENTION = "workflow:";
 const COLLECTION = "workflows";
 const idPattern = /^[a-z0-9_-]{1,100}$/i;
 
+type WorkflowPort = "next" | "pass" | "fail" | `choice:${string}`;
+type AskMode = "text" | "confirm" | "choice" | "multiple";
+type WorkflowChoice = { id: string; label: string; next?: string };
+
+function nodePorts(node: WorkflowNode): WorkflowPort[] {
+  if (node.askMode === "choice") return node.choices!.map<WorkflowPort>(option => `choice:${option.id}`);
+  return node.kind === "review" || node.askMode === "confirm" ? ["pass", "fail"] : ["next"];
+}
+
+function destinations(node: WorkflowNode, port: WorkflowPort) {
+  if (port !== "next" && port !== "pass" && port !== "fail")
+    return [node.choices!.find(option => `choice:${option.id}` === port)!.next!];
+  return node.routes?.[port] ?? [node[port]];
+}
+
 export interface WorkflowNode {
   id: string;
   name: string;
   kind: "task" | "role" | "workflow" | "tool" | "review" | "custom" | "ask";
-  askMode?: "text" | "confirm";
+  askMode?: AskMode;
+  choices?: WorkflowChoice[];
   prompt: string;
   roleId: string;
   agentId: string;
@@ -24,6 +40,7 @@ export interface WorkflowNode {
   tool?: { resourceId: string; server: string; name: string };
   outputKey?: string;
   shareKey?: string;
+  routes?: Partial<Record<WorkflowPort, string[]>>;
   next: string;
   pass: string;
   fail: string;
@@ -36,12 +53,23 @@ export type WorkflowQuestion = {
   workflowName: string;
   nodeName: string;
   prompt: string;
-  mode: "text" | "confirm";
+  mode: AskMode;
+  choices?: Pick<WorkflowChoice, "id" | "label">[];
 };
-export type WorkflowAnswer = { text: string; approved?: boolean };
+export type WorkflowAnswer = { text: string; approved?: boolean; choiceIds?: string[] };
+
+export function selectedWorkflowChoices(mode: AskMode | undefined, choices: WorkflowQuestion["choices"], ids: unknown) {
+  if (mode !== "choice" && mode !== "multiple") return [];
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 4 ||
+      (mode === "choice" && ids.length !== 1) || new Set(ids).size !== ids.length)
+    throw Error("请选择有效的工作流选项");
+  const selected = choices?.filter(option => ids.includes(option.id)) || [];
+  if (selected.length !== ids.length) throw Error("请选择有效的工作流选项");
+  return selected;
+}
 
 export interface Workflow {
-  version: 1 | 2;
+  version: 1 | 2 | 3 | 4;
   id: string;
   name: string;
   description: string;
@@ -82,7 +110,8 @@ function number(value: unknown, min: number, max: number, field: string) {
 
 export function parseWorkflow(value: unknown): Workflow {
   const data = fields(value);
-  if (data.version !== 1 && data.version !== 2) throw Error("当前客户端无法读取此版本的工作流");
+  if (data.version !== 1 && data.version !== 2 && data.version !== 3 && data.version !== 4)
+    throw Error("当前客户端无法读取此版本的工作流");
   if (!Array.isArray(data.nodes) || data.nodes.length < 1 || data.nodes.length > 40)
     throw Error("工作流需要 1 至 40 个节点");
   const nodes: WorkflowNode[] = data.nodes.map((input, index) => {
@@ -91,9 +120,26 @@ export function parseWorkflow(value: unknown): Workflow {
     const field = `节点「${name}」的`;
     const kind = node.kind as WorkflowNode["kind"];
     if (!["task", "role", "workflow", "tool", "review", "custom", "ask"].includes(kind)) throw Error(`${field}类型无效`);
-    const askMode = kind === "ask" && (node.askMode === "text" || node.askMode === "confirm") ? node.askMode : undefined;
+    const mode = node.askMode as AskMode;
+    const askMode = kind === "ask" && (["text", "confirm", "choice", "multiple"] as const).includes(mode) ? mode : undefined;
     if (kind === "ask" && !askMode) throw Error(field + "询问方式无效");
-    const branches = kind === "review" || askMode === "confirm";
+    const decisions = kind === "review" || askMode === "confirm";
+    let choices: WorkflowChoice[] | undefined;
+    if (askMode === "choice" || askMode === "multiple") {
+      if (!Array.isArray(node.choices) || node.choices.length < 2 || node.choices.length > 4)
+        throw Error(field + "选项数量必须为 2 至 4 个");
+      choices = node.choices.map(value => {
+        const option = fields(value);
+        return {
+          id: reference(option.id, field + "选项标识", true),
+          label: string(option.label, field + "选项名称", 40, true),
+          ...(askMode === "choice" ? { next: reference(option.next, field + "选项路线") } : {}),
+        };
+      });
+      if (new Set(choices.map(option => option.id)).size !== choices.length ||
+          new Set(choices.map(option => option.label)).size !== choices.length)
+        throw Error(field + "选项标识和名称不能重复");
+    }
     const roleId = string(node.roleId, field + "角色", 250, kind === "role");
     const agentId = string(node.agentId, field + " Agent", 250);
     const selection = kind !== "workflow" && kind !== "ask" && node.model !== undefined ? fields(node.model) : undefined;
@@ -111,11 +157,26 @@ export function parseWorkflow(value: unknown): Workflow {
       server: string(toolFields.server, field + " MCP 服务", 120, true),
       name: string(toolFields.name, field + "工具名称", 160, true),
     };
+    const routes: WorkflowNode["routes"] = {};
+    if (node.routes !== undefined) {
+      const raw = fields(node.routes);
+      const ports = decisions ? ["pass", "fail"] as const : askMode === "choice" ? [] : ["next"] as const;
+      for (const port of ports) {
+        if (raw[port] === undefined) continue;
+        const values = raw[port];
+        if (!Array.isArray(values) || values.length < 2 || values.length > 40)
+          throw Error(field + "并发连线数量无效");
+        const ids = values.map(id => reference(id, field + "并发连线", true));
+        if (new Set(ids).size !== ids.length) throw Error(field + "并发连线重复");
+        routes[port] = ids;
+      }
+    }
     return {
       id: reference(node.id, field + "标识", true),
       name,
       kind,
       ...(askMode ? { askMode } : {}),
+      ...(choices ? { choices } : {}),
       prompt: string(node.prompt, field + (kind === "review" ? "审核标准" : kind === "ask" ? "提问内容" : "任务指令"), 8000, kind !== "workflow"),
       roleId,
       agentId,
@@ -127,9 +188,10 @@ export function parseWorkflow(value: unknown): Workflow {
       tool,
       outputKey: reference(node.outputKey ?? "", field + "输出变量"),
       shareKey: reference(node.shareKey ?? "", field + "共享变量"),
-      next: branches ? "" : reference(node.next, field + "下一步"),
-      pass: branches ? reference(node.pass, field + "通过分支") : "",
-      fail: branches ? reference(node.fail, field + "未通过分支") : "",
+      ...(Object.keys(routes).length ? { routes } : {}),
+      next: decisions || askMode === "choice" ? "" : routes.next?.[0] ?? reference(node.next, field + "下一步"),
+      pass: decisions ? routes.pass?.[0] ?? reference(node.pass, field + "通过分支") : "",
+      fail: decisions ? routes.fail?.[0] ?? reference(node.fail, field + "未通过分支") : "",
       x: number(node.x, 0, 16000, field + "横坐标"),
       y: number(node.y, 0, 16000, field + "纵坐标"),
     };
@@ -140,8 +202,7 @@ export function parseWorkflow(value: unknown): Workflow {
   if (!byId.has(start)) throw Error("请选择有效的入口节点");
   const outputKeys = nodes.flatMap(node => node.outputKey ? [node.outputKey] : []);
   if (new Set(outputKeys).size !== outputKeys.length) throw Error("同一工作流的节点输出变量名不能重复");
-  const branched = (node: WorkflowNode) => node.kind === "review" || node.askMode === "confirm";
-  const targets = (node: WorkflowNode) => branched(node) ? [node.pass, node.fail] : [node.next];
+  const targets = (node: WorkflowNode) => nodePorts(node).flatMap(port => destinations(node, port));
   for (const node of nodes)
     if (targets(node).some(id => id && !byId.has(id))) throw Error(`节点「${node.name}」连到了不存在的节点`);
 
@@ -153,14 +214,27 @@ export function parseWorkflow(value: unknown): Workflow {
     if (visited.has(id)) continue;
     visited.add(id);
     const node = byId.get(id)!;
-    if ((branched(node) ? node.pass : node.next) === "") canFinish = true;
+    if (nodePorts(node).some(port => port !== "fail" && destinations(node, port).includes(""))) canFinish = true;
     pending.push(...targets(node).filter(Boolean));
   }
   const unreachable = nodes.find(node => !visited.has(node.id));
   if (unreachable) throw Error(`入口无法到达「${unreachable.name}」，请检查连线`);
   if (!canFinish) throw Error("至少需要一条从入口到达「完成工作流」的路线");
+  if (nodes.some(node => node.routes)) {
+    const checking = new Set<string>();
+    const checked = new Set<string>();
+    function checkCycles(id: string) {
+      if (checking.has(id)) throw Error("包含并发出口的工作流不能形成循环，请拆分返工流程");
+      if (checked.has(id)) return;
+      checking.add(id);
+      for (const target of targets(byId.get(id)!).filter(Boolean)) checkCycles(target);
+      checking.delete(id);
+      checked.add(id);
+    }
+    checkCycles(start);
+  }
   return {
-    version: data.version,
+    version: nodes.some(node => node.choices) ? 4 : nodes.some(node => node.routes) ? 3 : data.version,
     id: reference(data.id, "工作流标识", true),
     name: string(data.name, "工作流名称", 80, true),
     description: string(data.description, "工作流说明", 300),
@@ -255,7 +329,8 @@ export function workflowAgent(
   };
 }
 
-export function bindWorkflow(workflow: Workflow, state: Hub, session: Session, inherited: string[] = []) {
+export function bindWorkflow(workflow: Workflow, state: Hub, session: Pick<Session, "workspaceId" | "agentId" | "providerInstanceId">,
+  inherited: string[] = [], allowUnavailableInheritedAgent = false) {
   const resources = workflowResources(state, session);
   return new Map(workflow.nodes.map(node => {
     const fail = (reason: string): never => {
@@ -267,7 +342,8 @@ export function bindWorkflow(workflow: Workflow, state: Hub, session: Session, i
     const { agentId } = agent;
     if (node.model && node.model.agentId !== agentId)
       fail("配置的模型不属于当前执行 Agent，请重新选择模型");
-    if (node.kind !== "workflow" && node.kind !== "ask" && (!state.agents.some(agent => agent.id === agentId) ||
+    if (node.kind !== "workflow" && node.kind !== "ask" &&
+        (!allowUnavailableInheritedAgent || node.agentId || node.roleId) && (!state.agents.some(agent => agent.id === agentId) ||
         !state.detections.some(detection => detection.id === agentId && detection.installed)))
       fail("绑定的 Agent 不可用，请检查 Agent 配置");
     const bindings = [
@@ -339,7 +415,7 @@ export async function workflowLibrary(root: Workflow, read: (id: string) => Prom
 }
 
 type Output = NonNullable<WorkflowVisit["previous"]>;
-type Decision = (node: WorkflowNode, passed: boolean, next?: WorkflowNode, path?: string) => void;
+type Decision = (node: WorkflowNode, passed: boolean, next?: WorkflowNode, path?: string, choice?: string) => void;
 
 export async function runWorkflowGraph(
   root: Workflow,
@@ -350,6 +426,7 @@ export async function runWorkflowGraph(
   stopped: () => boolean,
   childStarted?: (node: WorkflowNode, child: Workflow) => void,
   ask?: (visit: WorkflowVisit) => Promise<WorkflowAnswer | null>,
+  branchFailed?: () => void,
 ) {
   let steps = 0;
   const shared = new Map<string, string>();
@@ -361,16 +438,14 @@ export async function runWorkflowGraph(
     const attempts = new Map<string, number>();
     const outputs = new Map<string, string>();
     const named = new Map<string, string>();
-    let previous: Output | undefined;
-    let finalOutput = "";
-    let review: string | undefined;
-    let current = workflow.start;
-    for (let number = 1; number <= workflow.maxSteps; number++) {
+    let localSteps = 0;
+    async function runNode(node: WorkflowNode, previous?: Output, review?: string) {
       if (stopped()) return null;
-      const node = nodes.get(current)!;
+      const number = ++localSteps;
+      if (number > workflow.maxSteps) throw Error(`工作流「${workflow.name}」已达到 ${workflow.maxSteps} 步运行上限`);
       if (++steps > root.maxSteps) throw Error(`已达到 ${root.maxSteps} 步运行上限`);
-      const attempt = (attempts.get(current) || 0) + 1;
-      attempts.set(current, attempt);
+      const attempt = (attempts.get(node.id) || 0) + 1;
+      attempts.set(node.id, attempt);
       const prompt = node.prompt.replace(/\{\{\s*(input|previous|outputs\.[a-z0-9_-]+|context\.[a-z0-9_-]+)\s*\}\}/g, (_, token: string) => {
         if (token === "input") return input.slice(-16000);
         if (token === "previous") return previous?.output || "（暂无上一步输出）";
@@ -378,16 +453,18 @@ export async function runWorkflowGraph(
         return (scope === "outputs" ? named : shared).get(key) ?? `（${token} 尚无值）`;
       }).slice(0, 100000);
       const visit = {
-        node, number, attempt, previous, review, priorOutput: outputs.get(current),
+        node, number, attempt, previous, review, priorOutput: outputs.get(node.id),
         prompt, path, shared: Array.from(shared, ([key, value]) => `${key}: ${value.slice(-4000)}`).reverse().join("\n\n").slice(0, 24000),
       };
       let output: string | null;
       let approved: boolean | undefined;
+      let choiceIds: string[] | undefined;
       if (node.kind === "ask") {
         if (!ask) throw Error("当前执行环境无法询问用户");
         const answer = await ask(visit);
         output = answer?.text ?? null;
         approved = answer?.approved;
+        choiceIds = answer?.choiceIds;
       } else if (node.childId) {
         const child = definitions.get(node.childId);
         if (!child) throw Error(`节点「${node.name}」引用的子工作流无法读取`);
@@ -397,32 +474,107 @@ export async function runWorkflowGraph(
       } else output = await execute(visit, workflow, input, inheritedFrom);
       if (stopped() || output === null) return null;
       let value = output.slice(-16000);
-      if (node.kind === "review") {
-        const match = output.trimEnd().match(/(?:^|\n)WORKFLOW_DECISION:[ \t]*(PASS|FAIL)$/);
-        if (!match) throw Error(`审核「${node.name}」未返回有效结论，工作流已停止`);
-        const passed = match[1] === "PASS";
-        current = passed ? node.pass : node.fail;
-        review = output.slice(0, match.index).trim().slice(-8000);
-        value = review;
-        decision(node, passed, nodes.get(current), path);
-        if (!passed && !current) throw Error(`审核「${node.name}」未通过`);
-      } else {
-        previous = { name: node.name, output: value };
-        if (node.askMode === "confirm") {
+      let port: WorkflowPort = "next";
+      const choices = selectedWorkflowChoices(node.askMode, node.choices, choiceIds);
+      if (node.askMode === "choice") {
+        const [choice] = choices;
+        port = `choice:${choice.id}`;
+        decision(node, true, nodes.get(destinations(node, port)[0]), path, choice.label);
+      }
+      if (node.kind === "review" || node.askMode === "confirm") {
+        let passed: boolean;
+        if (node.kind === "review") {
+          const match = output.trimEnd().match(/(?:^|\n)WORKFLOW_DECISION:[ \t]*(PASS|FAIL)$/);
+          if (!match) throw Error(`审核「${node.name}」未返回有效结论，工作流已停止`);
+          passed = match[1] === "PASS";
+          value = output.slice(0, match.index).trim().slice(-8000);
+        } else {
           if (typeof approved !== "boolean") throw Error("缺少用户的确认结果");
-          current = approved ? node.pass : node.fail;
-          decision(node, approved, nodes.get(current), path);
-          if (!approved && !current) throw Error(`用户拒绝了「${node.name}」，工作流已停止`);
-        } else current = node.next;
-        review = undefined;
+          passed = approved;
+        }
+        port = passed ? "pass" : "fail";
+        const next = destinations(node, port);
+        for (const id of next) decision(node, passed, nodes.get(id), path);
+        if (!passed && next.includes("")) throw Error(node.kind === "review"
+          ? `审核「${node.name}」未通过`
+          : `用户拒绝了「${node.name}」，工作流已停止`);
       }
       outputs.set(node.id, value);
       if (node.outputKey) named.set(node.outputKey, value);
       if (node.shareKey) shared.set(node.shareKey, value);
-      if (value) finalOutput = value;
-      if (!current) return finalOutput;
+      return { value, targets: destinations(node, port).filter(Boolean) };
     }
-    throw Error(`工作流「${workflow.name}」已达到 ${workflow.maxSteps} 步运行上限`);
+
+    if (!workflow.nodes.some(node => node.routes)) {
+      let previous: Output | undefined;
+      let finalOutput = "";
+      let review: string | undefined;
+      let current = workflow.start;
+      while (current) {
+        const node = nodes.get(current)!;
+        const result = await runNode(node, previous, review);
+        if (!result) return null;
+        if (node.kind === "review") review = result.value;
+        else {
+          previous = { name: node.name, output: result.value };
+          review = undefined;
+        }
+        if (result.value) finalOutput = result.value;
+        current = result.targets[0];
+      }
+      return finalOutput;
+    }
+
+    // A conditional route that wasn't selected settles without an output.
+    // Every selected predecessor must finish before a join can run.
+    type VisitResult = NonNullable<Awaited<ReturnType<typeof runNode>>>;
+    const parents = new Map<string, WorkflowNode[]>();
+    for (const node of workflow.nodes) {
+      for (const id of new Set(nodePorts(node).flatMap(port => destinations(node, port)).filter(Boolean))) {
+        const incoming = parents.get(id) ?? [];
+        incoming.push(node);
+        parents.set(id, incoming);
+      }
+    }
+    const jobs = new Map<string, Promise<VisitResult | null>>();
+    let failure: { error: unknown } | undefined;
+    const schedule = (node: WorkflowNode): Promise<VisitResult | null> => {
+      const existing = jobs.get(node.id);
+      if (existing) return existing;
+      const job = Promise.resolve().then(async () => {
+        const incoming = parents.get(node.id) ?? [];
+        const results = await Promise.all(incoming.map(schedule));
+        const inputs = incoming.flatMap((parent, index) => {
+          const result = results[index];
+          return result?.targets.includes(node.id) ? [{ parent, value: result.value }] : [];
+        });
+        if (failure || stopped() || (node.id !== workflow.start && !inputs.length)) return null;
+        const previous = inputs.length === 1
+          ? { name: inputs[0].parent.name, output: inputs[0].value }
+          : inputs.length > 1 ? {
+            name: "并发分支",
+            output: inputs.map(input => {
+              const allowance = Math.floor(16_000 / inputs.length) - input.parent.name.length - 5;
+              return `【${input.parent.name}】\n${input.value.slice(-allowance)}`;
+            }).join("\n\n"),
+          } : undefined;
+        const review = inputs.filter(input => input.parent.kind === "review").map(input => input.value).join("\n\n");
+        return runNode(node, previous, review || undefined);
+      }).catch(error => {
+        if (!failure) {
+          failure = { error };
+          branchFailed?.();
+        }
+        return null;
+      });
+      jobs.set(node.id, job);
+      return job;
+    };
+    const results = await Promise.all(workflow.nodes.map(schedule));
+    if (failure) throw failure.error;
+    if (stopped()) return null;
+    return results.filter(result => result && !result.targets.length).map(result => result!.value)
+      .filter(Boolean).join("\n\n").slice(-16000);
   }
   const output = await drive(root, input, "", []);
   return output === null ? null : { steps, output, shared };

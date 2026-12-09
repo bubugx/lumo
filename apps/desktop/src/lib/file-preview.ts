@@ -6,6 +6,20 @@ import { resolvePluginSurface } from "./plugin-surfaces";
 import { canFocusTool } from "./tool-navigation";
 import { call, errorText } from "./bridge";
 
+export async function openConversationImageInSystem(
+  sessionId: string,
+  source: { kind: "attachment"; attachmentId: string } | { kind: "tool"; path: string },
+) {
+  const open = () => call("open_conversation_image_in_system", { sessionId, source });
+  try {
+    await open();
+  } catch (error) {
+    if (!["此来源不属于当前会话", "会话不存在"].includes(errorText(error))) throw error;
+    await useHub.getState().save();
+    await open();
+  }
+}
+
 export async function openChatImagePreview(sessionId: string, attachmentId: string) {
   const open = () => call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
   try {

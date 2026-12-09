@@ -11,7 +11,7 @@ export function pluginAuthorizationKey(
     | "resources"
     | "activeWorkspace"
     | "activeSession"
-  >,
+  > & Partial<Pick<Hub, "profiles" | "roles">>,
 ) {
   return JSON.stringify({
     plugins: state.plugins.map((p) => ({
@@ -24,12 +24,16 @@ export function pluginAuthorizationKey(
       archivedAt: s.archivedAt,
       directory: s.directory,
       workspaceId: s.workspaceId,
+      profileId: s.profileId,
+      permissionMode: s.permissionMode,
       pluginContexts: s.pluginContexts,
     })),
     workspaces: state.workspaces.map((w) => ({ id: w.id, path: w.path })),
     resources: state.resources,
     activeWorkspace: state.activeWorkspace,
     activeSession: state.activeSession,
+    profiles: state.profiles?.map(({ id, name, model, protocol, baseUrl }) => ({ id, name, model, protocol, baseUrl })),
+    roles: state.roles?.map(({ id, name, identity }) => ({ id, name, identity })),
   });
 }
 const synced = new WeakMap<object, Promise<void>>();
@@ -44,6 +48,8 @@ export function syncPluginState(
       | "resources"
       | "activeWorkspace"
       | "activeSession"
+      | "profiles"
+      | "roles"
     >
   >,
 ): Promise<void> {

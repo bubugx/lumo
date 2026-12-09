@@ -133,10 +133,10 @@ export async function verifyMobileSearchNavigation(page) {
   assert.ok(
     await page.evaluate(
       () =>
-        getComputedStyle(
+        ["hidden", "clip"].includes(getComputedStyle(
           document.querySelector('[data-testid="mobile-search-page"]')
             .parentElement,
-        ).overflow === "hidden",
+        ).overflow),
     ),
     "navigation pages must remain clipped to one surface",
   );

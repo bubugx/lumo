@@ -57,25 +57,76 @@ const acpAgent = {
   protocol: "acp",
   args: [...agent.args, "acp"],
 };
+const fileToolsOnly = process.env.LUMO_QA_FILE_TOOLS_ONLY === "1";
 const qaSource = `
 import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{listen}from'@tauri-apps/api/event';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{getAllWebviews}from'@tauri-apps/api/webview';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import { openArtifact } from './lib/file-preview';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const report=async(data)=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.stringify(data)});
 const progress=async(text)=>fetch(${JSON.stringify(endpoint + "/progress")},{method:'POST',body:JSON.stringify({text})});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const check=(v,label)=>{if(!v)throw Error(label);};
-const until=async(fn,label)=>{for(let i=0;i<300;i++){if(fn())return;await sleep(40);}throw Error('等待超时：'+label);};
+const until=async(fn,label)=>{for(let i=0;i<300;i++){const result=await fn();if(result)return result;await sleep(40);}throw Error('等待超时：'+label);};
 const session=()=>useHub.getState().sessions[0];
 (async()=>{try{
  await listen('agent-event',e=>handleEvent(e.payload));
  useHub.setState({ready:true,init:async()=>{},agents:[${JSON.stringify(agent)},${JSON.stringify(acpAgent)}],detections:[{id:'codex',installed:true},{id:'cursor',installed:true}],resources:[],roles:[],profiles:[],plugins:[],workspaces:[{id:'project',name:'原生测试项目',path:${JSON.stringify(project)}}],sessions:[{id:'qa',name:'原生验收',workspaceId:'project',agentId:'codex',mode:'single',roleIds:[],profileId:'',nativeIds:{},messages:[],status:'idle',created:Date.now()}],activeSession:'qa',activeWorkspace:'project',petEnabled:false});
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>document.querySelector('.tiptap'),'输入框');
+ if (${fileToolsOnly}) {
+   const invoke=window.__TAURI_INTERNALS__.invoke;
+   openArtifact('src/main.ts');
+   const pane=()=>document.querySelector('.tool-pane:not([hidden]) .file-workbench');
+   await until(()=>pane()?.querySelector('.monaco-editor'),'文件编辑器');
+   check((await invoke('terminal_list')).length===0,'项目终端默认已启动');
+   const tabs=useToolDock.getState().tabs.length;
+   const toggle=await until(()=>pane()?.querySelector('[aria-label="打开项目终端"]'),'项目终端按钮');
+   toggle.click();
+   const terminal=await until(async()=>(await invoke('terminal_list')).find(item=>item.sessionId==='qa'),'真实项目终端');
+   const panel=await until(()=>pane()?.querySelector('.workspace-inline-terminal .xterm'),'内嵌终端');
+   check(terminal.cwd.endsWith('/project'),'终端未使用项目目录');
+   check(useToolDock.getState().tabs.length===tabs,'内嵌终端创建了新建标签页');
+   check(panel.getBoundingClientRect().top>=pane().querySelector('.workspace-code-shell').getBoundingClientRect().bottom,'终端未显示在代码下方');
+   const output=[];
+   const unlisten=await listen('terminal-output',({payload})=>{
+     if(payload.id===terminal.id)output.push(...payload.bytes);
+   });
+   await invoke('terminal_write',{id:terminal.id,data:"printf '\\nLUMO_INLINE_TERMINAL_%s\\n' OK\\n"});
+   await until(()=>new TextDecoder().decode(new Uint8Array(output)).includes('LUMO_INLINE_TERMINAL_OK'),'项目终端命令输出');
+   unlisten();
+   pane().querySelector('.workspace-inline-terminal button').click();
+   await until(()=>pane()?.querySelector('.workspace-inline-terminal')?.hidden,'终端收起');
+   toggle.click();
+   await until(()=>pane()?.querySelector('.workspace-inline-terminal')?.hidden === false,'终端再次展开');
+   const terminals=await invoke('terminal_list');
+   check(terminals.length===1&&terminals[0].id===terminal.id,'收起后没有复用同一终端');
+   document.querySelector('[aria-label="关闭标签页：文件查看器"]').click();
+   await until(async()=>!(await invoke('terminal_list')).some(item=>item.id===terminal.id),'关闭文件标签释放终端');
+   await report({passed:true,inlineProjectTerminal:true});
+   return;
+ }
  const editor=document.querySelector('.tiptap');editor.focus();document.execCommand('insertText',false,'1. ');await sleep(100);check(editor.textContent==='1. ','WebKit 列表前缀丢失');
  for(let i=0;i<20;i++){editor.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));editor.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));}
  check(editor.textContent==='1. ','WebKit 光标操作修改文本');
  window.dispatchEvent(new CustomEvent('lumo:compose',{detail:''}));await sleep(80);editor.focus();editor.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));editor.dispatchEvent(new CompositionEvent('compositionupdate',{data:'mpc',bubbles:true}));document.execCommand('insertText',false,'m p c');editor.dispatchEvent(new CompositionEvent('compositionend',{data:'mpc',bubbles:true}));await sleep(80);check(editor.textContent==='mpc','WebKit 组合英文被插入空格');document.execCommand('insertText',false,' hello world');await sleep(40);check(editor.textContent==='mpc hello world','WebKit 正常英文空格被修改');window.dispatchEvent(new CustomEvent('lumo:compose',{detail:''}));
  await progress('真实 WebKit 输入、组合输入与光标检查通过');
+ const conversationUrl=${JSON.stringify(endpoint+'/browser-fixture?page=conversation')};
+ const stopLinkObserver=await listen('browser-state',({payload})=>{
+   if(payload.url===conversationUrl&&payload.loading===false) window.__qaConversationPageLoaded=true;
+ });
+ const linkSession=session();
+ useHub.getState().update({sessions:useHub.getState().sessions.map(t=>t.id===linkSession.id?{
+   ...t,messages:[...t.messages,{id:'browser-link-qa',role:'assistant',name:'Codex',agentId:'codex',time:Date.now(),status:'completed',blocks:[{id:'browser-link-text',type:'text',text:'[打开验收页面]('+conversationUrl+')'}]}],
+ }:t)});
+ const workspaceLink=()=>document.querySelector('.markdown a[href="'+conversationUrl+'"]');
+ await until(workspaceLink,'会话页面链接');
+ workspaceLink().click();
+ await until(()=>window.__qaConversationPageLoaded,'会话链接首次打开并加载');
+ stopLinkObserver();
+ const openedLink=useToolDock.getState().tabs.find(t=>t.kind==='browser'&&t.url===conversationUrl);
+ check(openedLink,'会话链接没有打开浏览器标签');useToolDock.getState().close(openedLink.id);
+ useHub.getState().update({sessions:useHub.getState().sessions.map(t=>t.id===linkSession.id?{...t,messages:t.messages.filter(m=>m.id!=='browser-link-qa')}:t)});
+ await progress('会话链接首次点击直接加载原生网页');
  const first=useHub.getState().send('启动原生执行');
  await until(()=>session().messages.some(m=>m.blocks.some(b=>b.id==='shell')),'原生工具输出');
  const active=session().messages.find(m=>m.runId);openToolActivity('qa',active.id,'shell');
@@ -87,20 +138,20 @@ const session=()=>useHub.getState().sessions[0];
  await first;await until(()=>session().status==='completed'&&!session().queuedMessages.length,'原生队列接续');
  check(session().messages.filter(m=>m.role==='user').length===3,'原生队列重复或丢失');
  check(session().messages.some(m=>m.fileChanges?.some(f=>f.path==='src/main.ts'&&f.additions===1)),'真实 Git 变更摘要缺失');
- const changes=[...document.querySelectorAll('.message-changes button')].find(e=>e.textContent.includes('src/main.ts'));check(changes,'变更按钮缺失');changes.click();await until(()=>document.querySelector('.cm-deletedChunk'),'原生文件差异');
+ const changes=[...document.querySelectorAll('.message-changes button')].find(e=>e.textContent.includes('src/main.ts'));check(changes,'变更按钮缺失');changes.click();await until(()=>document.querySelector('.monaco-diff-editor .line-delete'),'原生文件差异');
  await sleep(300);
- check(getComputedStyle(document.querySelector('.cm-scroller')).display==='flex','CodeMirror 基础样式被 CSP 阻止');
- const gutter=document.querySelector('.cm-gutters').getBoundingClientRect(),code=document.querySelector('.cm-content').getBoundingClientRect();check(code.x>=gutter.right-1&&Math.abs(code.y-gutter.y)<4,'行号和代码没有并排对齐');
+ check([...document.querySelectorAll('style.monaco-colors')].some(style=>style.nonce&&style.sheet),'Monaco 主题样式被 CSP 阻止');
+ const original=document.querySelector('.monaco-diff-editor .editor.original').getBoundingClientRect(),modified=document.querySelector('.monaco-diff-editor .editor.modified').getBoundingClientRect();check(original.width>0&&modified.width>0&&modified.x>original.x,'Monaco 差异未双栏对齐');
  check(document.querySelector('.dock-header').getBoundingClientRect().y===0,'工具面板没有顶到窗口顶部');
  check(!document.querySelector('.dock-tool-actions'),'顶部仍存在工具名列表');
- const primary=document.querySelector('.app-primary').getBoundingClientRect(), tools=document.querySelector('.app-tools .tool-slot').getBoundingClientRect();check(tools.x-primary.right<=1.1,'会话和工具面板之间仍有额外空隙');check(document.querySelector('.tool-resize-slot').getBoundingClientRect().width===0,'拖拽区域占用了布局空间');check(document.querySelector('.tool-resize-slot .resize-handle').getBoundingClientRect().width>=9,'移除间隙后拖拽命中区域丢失');check(getComputedStyle(document.querySelector('.workspace-file-title')).borderTopWidth==='0px','文件标题仍有粗黑线');
+ const primary=document.querySelector('.app-primary').getBoundingClientRect(), tools=document.querySelector('.app-tools .tool-slot').getBoundingClientRect();check(tools.x-primary.right<=1.1,'会话和工具面板之间仍有额外空隙');check(document.querySelector('.tool-resize-slot').getBoundingClientRect().width===0,'拖拽区域占用了布局空间');check(document.querySelector('.tool-resize-slot .resize-handle').getBoundingClientRect().width>=9,'移除间隙后拖拽命中区域丢失');check(getComputedStyle(document.querySelector('.workspace-file-tab > [role=tab]')).borderTopWidth==='0px','文件标题仍有粗黑线');
  const titlebar=document.querySelector('.desktop-titlebar').getBoundingClientRect(), dockHeader=document.querySelector('.dock-header').getBoundingClientRect(),title=document.querySelector('.header-title').getBoundingClientRect(),nav=document.querySelector('.titlebar-navigation').getBoundingClientRect();
  check(titlebar.y===0&&titlebar.height===48&&dockHeader.height===48,'三栏顶栏没有同高对齐');check(getComputedStyle(document.querySelector('.header-title')).justifyContent==='flex-start'&&title.x>=nav.right-1,'会话标题未在导航分隔线后左对齐');
  document.querySelector('[title="收起侧边栏"]').click();await sleep(80);const buttons=[...document.querySelectorAll('.titlebar-navigation button')].map(b=>b.getBoundingClientRect());check(buttons.every(b=>b.right<=document.querySelector('.header-title').getBoundingClientRect().x),'收起侧栏后导航按钮和标题重叠');document.querySelector('[title="展开侧边栏"]').click();
  await progress('真实协议、Git 差异、CSP 代码布局及单行顶栏与全高工具面板通过');
  const savedSession=session();useHub.getState().update({sessions:useHub.getState().sessions.map(t=>t.id===savedSession.id?{...t,messages:[...t.messages,{id:'image-msg',role:'assistant',name:'Codex',agentId:'codex',time:Date.now(),status:'completed',blocks:[{id:'image-block',type:'tool',title:'view_image',text:JSON.stringify({type:'imageView',path:${JSON.stringify(screenshotPath)}}),status:'completed'}]}]}:t)});
  openToolActivity('qa','image-msg','image-block');await until(()=>document.querySelector('[data-tool-id="image-block"][open]'),'图片工具定位');await until(()=>document.querySelector('.tool-history .tool-image img')?.naturalWidth===3,'真实原生图片渲染');
- const thumbnail=document.querySelector('.tool-history .tool-image-thumbnail');check(thumbnail.getBoundingClientRect().width<=160,'原生缩略图过大');check(!document.querySelector('[data-tool-id="image-block"] pre, [data-tool-id="image-block"] figcaption'),'图片元数据未移除');thumbnail.click();await until(()=>document.querySelector('.tool-image-modal img')?.naturalWidth===3,'原生大图预览');document.querySelector('[aria-label="关闭图片预览"]').click();await until(()=>!document.querySelector('.tool-image-modal'),'原生关闭预览');
+ const thumbnail=document.querySelector('.tool-history .tool-image-thumbnail');check(thumbnail.getBoundingClientRect().width<=160,'原生缩略图过大');check(!document.querySelector('[data-tool-id="image-block"] pre, [data-tool-id="image-block"] figcaption'),'图片元数据未移除');thumbnail.click();await until(()=>document.querySelector('.image-viewer img')?.naturalWidth===3,'原生大图预览');document.querySelector('[aria-label="关闭图片预览"]').click();await until(()=>!document.querySelector('.image-viewer'),'原生关闭预览');
  await progress('原生 IPC 读取会话临时图片，WebKit 图片渲染通过');
  document.querySelector('.permission-trigger').click();await until(()=>document.querySelector('.permission-option'),'权限菜单');[...document.querySelectorAll('.permission-option')].find(b=>b.textContent.includes('完全访问')).click();await until(()=>useHub.getState().defaultPermissionMode==='full','权限默认值');await useHub.getState().save();const disk=await window.__TAURI_INTERNALS__.invoke('load_state');check(disk.defaultPermissionMode==='full','权限未原生保存');
  const hub=useHub.getState();hub.newSession('single','project');const id=useHub.getState().activeSession;
@@ -188,7 +239,7 @@ try {
         "--config",
         config,
       ],
-      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+      { cwd: resolve("apps/desktop"), stdio: "inherit", env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" } },
     );
     child.on("error", reject);
     child.on("exit", (code) =>
@@ -215,9 +266,9 @@ try {
     JSON.stringify(report, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
-  console.log(
-    "PASS actual macOS WebKit input, live steering, FIFO queue, tool history, actual Git changes, goal guidance",
-  );
+  console.log(fileToolsOnly
+    ? "PASS macOS WebKit and native inline project terminal, including collapse, reuse and cleanup"
+    : "PASS actual macOS WebKit input, live steering, FIFO queue, tool history, actual Git changes, goal guidance");
 } finally {
   native?.kill();
   server.close();

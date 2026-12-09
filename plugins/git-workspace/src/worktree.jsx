@@ -1,7 +1,8 @@
+import { SearchInput } from "@lumo/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRightLeft, Check, File, FileDiff, GitBranch, GitGraph, GitPullRequest, LoaderCircle, Minus, Plus, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { changes, shortHash } from "./git.js";
-import { FileChanges, Loading, useRead } from "./resources.jsx";
+import { FileChanges, Loading, OpenDiffEditor, useRead } from "./resources.jsx";
 import { Patch } from "./patch.jsx";
 import { SplitHandle } from "./SplitHandle.jsx";
 
@@ -11,7 +12,7 @@ function pathsFor(file, section) {
     ? [file.path, file.previous] : [file.path];
 }
 
-function FileGroup({ files, section, selection, setSelection, canWrite, operate, busy, startDrag, endDrag, moveFile, discardFile }) {
+function FileGroup({ files, section, selection, setSelection, canWrite, operate, busy, startDrag, endDrag, moveFile, discardFile, filtering }) {
   const staged = section === "index";
   const verb = staged ? "取消暂存" : "暂存";
   const eligible = files.filter(file => !file.conflict);
@@ -20,7 +21,7 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
     <div className="git-group-heading">
       <h3>{staged ? "已暂存" : "工作区变更"} <span>{files.length}</span></h3>
       {eligible.length > 1 && paths.length <= 500 && canWrite && <button type="button" className="git-quiet" disabled={busy}
-        onClick={() => operate(staged ? "unstage" : "stage", { paths })}>{verb}全部</button>}
+        onClick={() => operate(staged ? "unstage" : "stage", { paths })}>{verb}{filtering ? "搜索结果" : "全部"}</button>}
     </div>
     {staged && !files.length && <p className="git-lane-empty">{canWrite ? "将变更拖到这里，或使用文件旁的加号" : "没有已暂存的变更"}</p>}
     {!!files.length && <div className="git-file-rows">{files.map(file => {
@@ -56,6 +57,7 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
 }
 
 export function Worktree({ repo, context, read, revision, busy, operate, message, setMessage, generateDraft, generatingDraft, refs, onCreate, onCompare, onNavigate, onReview, confirm }) {
+  const [query, setQuery] = useState("");
   const [selection, select] = useState(null);
   const [commitSelection, setCommitSelection] = useState(null);
   const [pane, setPane] = useState("changes");
@@ -73,7 +75,11 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
     focusNextPane.current = preview;
     setPane("inspect");
   }
-  const { index, tree } = changes(repo.files);
+  const all = changes(repo.files);
+  const term = query.trim().toLowerCase();
+  const matches = file => !term || [file.path, file.previous].some(path => path?.toLowerCase().includes(term));
+  const index = all.index.filter(matches);
+  const tree = all.tree.filter(matches);
   const selected = selection && (selection.section === "index" ? index : tree).find(file => file.path === selection.path);
   const file = selected ?? tree[0] ?? index[0];
   const activeSection = selected ? selection.section : tree.length ? "tree" : "index";
@@ -103,7 +109,7 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
   }
   async function moveFile(from) {
     const staged = from.section === "index";
-    const file = (staged ? index : tree).find(file => file.path === from.path && !file.conflict);
+    const file = (staged ? all.index : all.tree).find(file => file.path === from.path && !file.conflict);
     if (!file) return;
     const moveSelection = activeSelection?.path === from.path && activeSection === from.section;
     if (await operate(staged ? "unstage" : "stage", { paths: pathsFor(file, from.section) }) && moveSelection) {
@@ -138,7 +144,7 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
       },
     };
   }
-  const groups = { selection: activeSelection, setSelection: selectFile, operate, canWrite: context.canWrite, busy, startDrag, endDrag, moveFile, discardFile };
+  const groups = { filtering: !!term, selection: activeSelection, setSelection: selectFile, operate, canWrite: context.canWrite, busy, startDrag, endDrag, moveFile, discardFile };
   function prepareCommit() {
     if (composer.current?.getClientRects().length) {
       composer.current.focus();
@@ -154,11 +160,15 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
     </div>
     <section className="git-card git-files" aria-label="本地变更">
       <header className="git-card-title"><h2>本地变更</h2><span>{repo.files.length} 个文件</span></header>
+      <div className="git-file-search">
+        <SearchInput aria-label="搜索变更文件" placeholder="搜索文件名或路径…" value={query}
+          onChange={event => setQuery(event.target.value)} />
+      </div>
       <div className="git-file-scroll git-pane-scroll" role="region" aria-label="变更文件列表" tabIndex={0} {...dropTarget("tree")}>
         <FileGroup files={tree} section="tree" {...groups} />
-        {!tree.length && <div className="git-pane-empty"><Check size={18} aria-hidden="true" /><p>没有未暂存的变更</p></div>}
+        {!tree.length && <div className="git-pane-empty"><Check size={18} aria-hidden="true" /><p>{term ? "没有匹配的工作区变更" : "没有未暂存的变更"}</p></div>}
       </div>
-      {context.canWrite && <div className="git-prepare"><button type="button" onClick={prepareCommit}>准备提交{index.length > 0 ? `（${index.length}）` : ""}</button></div>}
+      {context.canWrite && <div className="git-prepare"><button type="button" onClick={prepareCommit}>准备提交{all.index.length > 0 ? `（${all.index.length}）` : ""}</button></div>}
     </section>
     <SplitHandle label="调整本地变更和分支列宽" minimumLeft={180} minimumRight={205} />
     <BranchLane repo={repo} refs={refs} read={read} revision={revision} busy={busy} canWrite={context.canWrite}
@@ -173,11 +183,11 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
             {repo.branch && <span className="git-commit-branch" title={repo.branch}><GitBranch size={13} aria-hidden="true" /><span>{repo.branch}</span></span>}
             <button type="button" className="git-icon git-quiet git-draft-button" aria-label={generatingDraft ? "正在生成提交说明" : "Agent 生成提交说明"}
               title={generateDraft ? "Agent 生成提交说明" : "打开 Agent 会话后可生成提交说明"}
-              disabled={!generateDraft || generatingDraft || busy || !index.length} onClick={generateDraft}>
+              disabled={!generateDraft || generatingDraft || busy || !all.index.length} onClick={generateDraft}>
               {generatingDraft ? <LoaderCircle size={15} className="git-toolbar-spinner" aria-hidden="true" /> : <WandSparkles size={15} aria-hidden="true" />}
             </button>
           </div>
-          <button type="submit" className="git-primary" disabled={busy || !message.trim() || !index.length || repo.files.some(file => file.conflict)}>提交已暂存文件</button>
+          <button type="submit" className="git-primary" disabled={busy || !message.trim() || !all.index.length || repo.files.some(file => file.conflict)}>提交已暂存文件</button>
         </div>
       </form>}>
       <div className="git-staging">
@@ -200,6 +210,7 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
         <FileChanges key={commitSelection.sha} read={read} action="commitDiff" args={{ target: commitSelection.sha }} revision={revision} />
       </> : file ? <>
         <p className="git-path" title={file.previous ? file.previous + " → " + file.path : file.path}>{file.previous ? file.previous + " → " : ""}{file.path}</p>
+        <OpenDiffEditor key={section + file.path} read={read} action="diff" args={{ path: file.path, previous: file.previous, section }} />
         <Loading result={diff} />
         {diff.value && <Patch key={section + ":" + file.path} value={diff.value.patch} truncated={diff.value.truncated} compact />}
     </> : <div className="git-pane-empty">

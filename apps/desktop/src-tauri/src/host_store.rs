@@ -5,14 +5,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone)]
 pub struct HostStore {
     file: PathBuf,
+    _anchor: Arc<Mutex<Connection>>,
 }
+
+type Anchors = HashMap<PathBuf, Weak<Mutex<Connection>>>;
+static ANCHORS: OnceLock<Mutex<Anchors>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +76,11 @@ pub(crate) fn now() -> u64 {
 }
 fn err(e: impl std::fmt::Display) -> String {
     format!("本机执行存储失败：{e}")
+}
+
+pub(crate) fn is_busy_error(error: &str) -> bool {
+    ["database is locked", "database is busy", "database table is locked"]
+        .iter().any(|message| error.contains(message))
 }
 
 fn retry_setup<T>(mut setup: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
@@ -194,10 +205,14 @@ impl HostStore {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
         }
-        let store = Self {
-            file: root.join("host.sqlite"),
-        };
-        let connection = store.connection()?;
+        let file = root.join("host.sqlite");
+        // Checkpoint namespaces already depend on the configured path returned by identity().
+        let anchor_key = dunce::canonicalize(root).map_err(err)?.join("host.sqlite");
+        let mut anchors = ANCHORS.get_or_init(Default::default).lock().map_err(err)?;
+        if let Some(anchor) = anchors.get(&anchor_key).and_then(Weak::upgrade) {
+            return Ok(Self { file, _anchor: anchor });
+        }
+        let connection = Self::open_connection(&file).map_err(err)?;
         retry_setup(|| {
             let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
             if mode != "wal" {
@@ -209,6 +224,8 @@ impl HostStore {
                 fingerprint TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT 'null',
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS host_commands_session ON host_commands(session_id, created_at);
+            CREATE INDEX IF NOT EXISTS host_commands_live ON host_commands(kind, command_id)
+                WHERE status IN ('accepted','running');
             CREATE TABLE IF NOT EXISTS host_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 command_id TEXT NOT NULL REFERENCES host_commands(command_id),
@@ -231,18 +248,26 @@ impl HostStore {
         {
             use std::os::unix::fs::PermissionsExt;
             // SQLite WAL and SHM files inherit the database's restrictive mode.
-            std::fs::set_permissions(&store.file, std::fs::Permissions::from_mode(0o600))
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
                 .map_err(err)?;
         }
-        Ok(store)
+        // Keep one idle connection open while the host is live. Otherwise each
+        // IPC burst can race the last connection's exclusive WAL close/checkpoint.
+        let anchor = Arc::new(Mutex::new(connection));
+        anchors.retain(|_, weak| weak.strong_count() > 0);
+        anchors.insert(anchor_key, Arc::downgrade(&anchor));
+        Ok(Self { file, _anchor: anchor })
     }
     pub(crate) fn connection(&self) -> Result<Connection, String> {
+        Self::open_connection(&self.file).map_err(err)
+    }
+    fn open_connection(file: &Path) -> rusqlite::Result<Connection> {
         retry_setup(|| {
-            let db = Connection::open(&self.file)?;
+            let db = Connection::open(file)?;
             db.busy_timeout(Duration::from_secs(5))?;
             db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
             Ok(db)
-        }).map_err(err)
+        })
     }
     pub fn checkpoint(&self) -> Result<Option<Checkpoint>, String> {
         self.connection()?
@@ -276,6 +301,13 @@ impl HostStore {
                 |r| r.get::<_, i64>(0).map(|v| v as u64),
             )
             .map_err(err)
+    }
+    pub fn has_running_agents(&self) -> Result<bool, String> {
+        self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_commands WHERE kind='agent.run' AND status IN ('accepted','running'))",
+            [],
+            |row| row.get(0),
+        ).map_err(err)
     }
     /// Refuse an obsolete WebView's save after compaction. Otherwise that save
     /// could overwrite the only recoverable transcript with an older prefix.
@@ -324,9 +356,15 @@ impl HostStore {
             return Err("不能使用更旧的投影替换恢复快照".into());
         }
         let through = cursor.saturating_sub(keep_events);
-        // Retain a contiguous prefix for every still-live command. It must be
-        // possible to recover a pending approval even if a later run completed.
-        let boundary:u64=tx.query_row("SELECT COALESCE(MIN(e.sequence)-1,?1) FROM host_events e JOIN host_commands c ON c.command_id=e.command_id WHERE e.sequence<=?1 AND c.status IN ('accepted','running')",[through as i64],|r|r.get::<_,i64>(0).map(|v|v as u64)).map_err(err)?;
+        // Probe the first event of each live command to avoid walking historical events under the writer lock.
+        let boundary: u64 = tx.query_row(
+            "SELECT COALESCE(MIN((
+                SELECT sequence FROM host_events WHERE command_id=c.command_id AND sequence<=?1
+                 ORDER BY sequence LIMIT 1
+            ))-1,?1) FROM host_commands c WHERE c.status IN ('accepted','running')",
+            [through as i64],
+            |row| row.get::<_, i64>(0).map(|value| value as u64),
+        ).map_err(err)?;
         if boundary <= retained {
             return Ok(retained);
         }
@@ -507,11 +545,24 @@ impl HostStore {
         &self,
         events: &[crate::types::AgentEvent],
     ) -> Result<Vec<StoredEvent>, String> {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            match self.record_agent_batch(events) {
+                Err(error) if is_busy_error(&error) && Instant::now() < deadline => {
+                    // An unsuccessful transaction rolls back in full before
+                    // retry. The publisher emits only the committed batch.
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                result => return result,
+            }
+        }
+    }
+    fn record_agent_batch(&self, events: &[crate::types::AgentEvent]) -> Result<Vec<StoredEvent>, String> {
         let mut db = self.connection()?;
         // Large recovery checkpoints may briefly hold the SQLite writer. The
         // bounded publisher coalesces queued deltas while this worker waits;
         // a short shared connection timeout must not abort healthy CLI output.
-        db.busy_timeout(Duration::from_secs(20)).map_err(err)?;
+        db.busy_timeout(Duration::from_secs(4)).map_err(err)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
@@ -588,7 +639,12 @@ impl HostStore {
             });
         }
         let limit = limit.clamp(1, 1000);
-        let mut query = db.prepare("SELECT sequence,command_id,session_id,kind,data,at FROM host_events WHERE sequence>?1 AND (?2 IS NULL OR session_id=?2) ORDER BY sequence LIMIT ?3").map_err(err)?;
+        let columns = "SELECT sequence,command_id,session_id,kind,data,at FROM host_events";
+        let predicate = match session {
+            Some(_) => "WHERE session_id=?2 AND sequence>?1",
+            None => "WHERE sequence>?1",
+        };
+        let mut query = db.prepare(&format!("{columns} {predicate} ORDER BY sequence LIMIT ?3")).map_err(err)?;
         let rows = query
             .query_map(params![cursor as i64, session, limit as i64 + 1], |row| {
                 let raw: String = row.get(4)?;
@@ -670,6 +726,39 @@ mod tests {
         let root = std::env::temp_dir().join(format!("lumo-host-test-{}", uuid::Uuid::new_v4()));
         let store = HostStore::open(&root).unwrap();
         (root, store)
+    }
+
+    #[test]
+    fn a_busy_writer_preserves_the_batch_and_commits_each_event_once() {
+        let (root, store) = store();
+        store.claim("run", "session", "agent.run", &Value::Null).unwrap();
+        store.transition("run", "running", &Value::Null).unwrap();
+        let mut blocker = store.connection().unwrap();
+        let transaction = blocker.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let writer = std::thread::spawn({
+            let store = store.clone();
+            move || store.record_agent_events(&[
+                crate::types::AgentEvent {
+                    run_id: "run".into(), session_id: "session".into(), kind: "text".into(),
+                    data: json!({"text":"kept"}),
+                },
+                crate::types::AgentEvent {
+                    run_id: "run".into(), session_id: "session".into(), kind: "done".into(),
+                    data: json!({"status":"completed"}),
+                },
+            ]).unwrap()
+        });
+        // Hold the writer beyond one SQLite wait so the entire batch is retried.
+        std::thread::sleep(Duration::from_millis(4200));
+        transaction.commit().unwrap();
+        let stored = writer.join().unwrap();
+        assert_eq!(stored.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["agent.text", "agent.done"]);
+        let replay = store.replay(0, Some("session"), 100).unwrap();
+        assert_eq!(replay.events.iter().filter(|e| e.kind == "agent.text").count(), 1);
+        assert_eq!(store.get("run").unwrap().unwrap().status, "succeeded");
+        drop(blocker);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

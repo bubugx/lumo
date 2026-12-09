@@ -1,5 +1,5 @@
+import { ToolIconButton } from "./Tooltip";
 import * as Context from "@radix-ui/react-context-menu";
-import { Button } from "@lumo/ui";
 import { Copy, FilePlus2, Quote } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { call, errorText, uid } from "../lib/bridge";
@@ -46,15 +46,16 @@ async function addFileReference(target: FileReferenceTarget, selection = "") {
   window.dispatchEvent(new CustomEvent("lumo:compose", { detail: draft }));
 }
 
-export function FileReferenceButton({ target }: { target?: FileReferenceTarget }) {
+export function FileReferenceButton({ target, tooltipSide }: { target?: FileReferenceTarget; tooltipSide?: "top" | "bottom" }) {
   const [busy, setBusy] = useState(false);
   if (!target?.sessionId) return null;
   return (
-    <Button
+    <ToolIconButton
       type="button"
       className="icon-button"
       aria-label="将文件添加到会话"
-      title="将文件添加到会话"
+      tooltip="将文件添加到会话"
+      tooltipSide={tooltipSide}
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -68,7 +69,7 @@ export function FileReferenceButton({ target }: { target?: FileReferenceTarget }
       }}
     >
       <FilePlus2 size={14} aria-hidden="true" />
-    </Button>
+    </ToolIconButton>
   );
 }
 

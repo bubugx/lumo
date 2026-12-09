@@ -1,10 +1,53 @@
 //! Durable relay between the MCP subprocess and a sandboxed plugin runtime.
 //! Claimed jobs are never silently re-executed after a timeout or app restart.
 use crate::{plugin_api, Hub};
+use notify::{Event, RecursiveMode, Watcher};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::path::Path;
-use tauri::State;
+use std::{path::{Path, PathBuf}, sync::Mutex, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const QUEUE_WAKE: &str = "plugin-tool-queue.wake";
+
+fn queue_directory(root: &Path) -> PathBuf {
+    root.join("host-runtime").join("plugin-tool-queue")
+}
+
+fn queue_watcher(directory: &Path, wake: impl Fn() + Send + 'static) -> notify::Result<notify::RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        if event.is_ok_and(|event| event.need_rescan() || (
+            (event.kind.is_create() || event.kind.is_modify())
+            && event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == QUEUE_WAKE))
+        )) {
+            wake();
+        }
+    })?;
+    watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+pub(crate) fn watch_queue(app: AppHandle, root: PathBuf) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let directory = queue_directory(&root);
+        if std::fs::create_dir_all(&directory).is_err() {
+            return;
+        }
+        let (send, mut receive) = tokio::sync::mpsc::channel::<()>(1);
+        let Ok(watcher) = queue_watcher(&directory, move || {
+            let _ = send.try_send(());
+        }) else {
+            return;
+        };
+        app.manage(Mutex::new(watcher));
+        tauri::async_runtime::spawn(async move {
+            while receive.recv().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                let _ = receive.try_recv();
+                let _ = app.emit_to("main", "plugin-tool-queued", ());
+            }
+        });
+    });
+}
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -14,7 +57,9 @@ fn now() -> i64 {
 pub(crate) fn db(root: &Path) -> Result<Connection, String> {
     let mut db = crate::client_storage::open(root)?;
     for attempt in 0..40 {
-        match db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS plugin_jobs(plugin TEXT, session TEXT, command TEXT, hash TEXT, request TEXT, state TEXT, result TEXT, deadline INTEGER, claim TEXT, PRIMARY KEY(plugin,session,command));") {
+        match db.execute_batch("
+            CREATE TABLE IF NOT EXISTS plugin_jobs(plugin TEXT, session TEXT, command TEXT, hash TEXT, request TEXT, state TEXT, result TEXT, deadline INTEGER, claim TEXT, PRIMARY KEY(plugin,session,command));
+            CREATE INDEX IF NOT EXISTS plugin_jobs_queued ON plugin_jobs(plugin,deadline) WHERE state='queued';") {
             Ok(())=>break,
             Err(rusqlite::Error::SqliteFailure(error,_)) if attempt<39 && matches!(error.code,rusqlite::ErrorCode::DatabaseBusy|rusqlite::ErrorCode::DatabaseLocked)=>std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(error)=>return Err(error.to_string()),
@@ -30,12 +75,16 @@ pub fn enqueue(
     command: &str,
     request: &Value,
 ) -> Result<(), String> {
-    if command.is_empty() || command.len() > 160 || request.to_string().len() > 1024 * 1024 {
+    let raw = request.to_string();
+    if command.is_empty() || command.len() > 160 || raw.len() > 1024 * 1024 {
         return Err("工具命令 ID 或参数无效".into());
     }
-    let db = db(root)?;
     let hash = crate::host_store::fingerprint(request);
-    let prior: Option<String> = db
+    let mut db = db(root)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let prior: Option<String> = tx
         .query_row(
             "SELECT hash FROM plugin_jobs WHERE plugin=?1 AND session=?2 AND command=?3",
             params![plugin, session, command],
@@ -50,38 +99,28 @@ pub fn enqueue(
             Err("工具 commandId 已用于其他参数".into())
         };
     }
-    db.execute(
-        "DELETE FROM plugin_jobs WHERE deadline<?1 AND state IN ('done','failed','expired')",
-        [now() - 7 * 24 * 60 * 60 * 1000],
+    let time = now();
+    tx.execute(
+        "DELETE FROM plugin_jobs WHERE deadline<?1 AND state IN ('queued','done','failed','expired')",
+        [time - 7 * 24 * 60 * 60 * 1000],
     )
     .map_err(|e| e.to_string())?;
-    let count: i64 = db
+    let count: i64 = tx
         .query_row("SELECT COUNT(*) FROM plugin_jobs", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     if count >= 1000 {
         return Err("工具回执存储已满，请先核对未完成的调用".into());
     }
-    db.execute(
-        "INSERT OR IGNORE INTO plugin_jobs VALUES(?1,?2,?3,?4,?5,'queued',NULL,?6,NULL)",
-        params![
-            plugin,
-            session,
-            command,
-            hash,
-            request.to_string(),
-            now() + 45000
-        ],
+    tx.execute(
+        "INSERT INTO plugin_jobs VALUES(?1,?2,?3,?4,?5,'queued',NULL,?6,NULL)",
+        params![plugin, session, command, hash, raw, time + 45000],
     )
     .map_err(|e| e.to_string())?;
-    let stored: String = db
-        .query_row(
-            "SELECT hash FROM plugin_jobs WHERE plugin=?1 AND session=?2 AND command=?3",
-            params![plugin, session, command],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if stored != hash {
-        return Err("工具 commandId 已用于其他参数".into());
+    tx.commit().map_err(|e| e.to_string())?;
+    // The MCP producer can be in another process. The queue remains durable if the wake fails.
+    let directory = queue_directory(root);
+    if std::fs::create_dir_all(&directory).is_ok() {
+        let _ = std::fs::write(directory.join(QUEUE_WAKE), b"1");
     }
     Ok(())
 }
@@ -132,24 +171,34 @@ pub fn runtime(root: &Path, plugin: &str, action: &str, args: &Value) -> Result<
             Ok(json!({"authorized":true}))
         }
         "claim" => {
-            db.execute(
-                "UPDATE plugin_jobs SET state='expired' WHERE state='queued' AND deadline<?1",
-                [now()],
-            )
-            .map_err(|e| e.to_string())?;
+            let queued: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM plugin_jobs WHERE plugin=?1 AND state='queued' AND deadline>?2)",
+                params![plugin, now()],
+                |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !queued {
+                return Ok(Value::Null);
+            }
+            let claim = uuid::Uuid::new_v4().to_string();
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
-            let row:Option<(String,String,String)>=tx.query_row("SELECT session,command,request FROM plugin_jobs WHERE plugin=?1 AND state='queued' AND deadline>?2 ORDER BY rowid LIMIT 1",params![plugin,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
-            let Some((session, command, request)) = row else {
+            let job: Option<(String, String, String)> = tx
+                .query_row(
+                    "UPDATE plugin_jobs SET state='running',claim=?3 WHERE rowid=(
+                        SELECT rowid FROM plugin_jobs WHERE plugin=?1 AND state='queued' AND deadline>?2 ORDER BY rowid LIMIT 1
+                     ) RETURNING session,command,request",
+                    params![plugin, now(), claim],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((session, command, request)) = job else {
                 return Ok(Value::Null);
             };
-            let claim = uuid::Uuid::new_v4().to_string();
-            tx.execute("UPDATE plugin_jobs SET state='running',claim=?4 WHERE plugin=?1 AND session=?2 AND command=?3 AND state='queued'",params![plugin,session,command,claim]).map_err(|e|e.to_string())?;
+            let request = serde_json::from_str::<Value>(&request).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
-            Ok(
-                json!({"sessionId":session,"commandId":command,"claim":claim,"request":serde_json::from_str::<Value>(&request).map_err(|e|e.to_string())?}),
-            )
+            Ok(json!({"sessionId":session,"commandId":command,"claim":claim,"request":request}))
         }
         "respond" => {
             let result = args["result"].to_string();
@@ -168,14 +217,13 @@ pub fn runtime(root: &Path, plugin: &str, action: &str, args: &Value) -> Result<
         _ => Err("不支持的运行时操作".into()),
     }
 }
-/// A single lightweight poll wakes only plugins with unclaimed work. Running
-/// claims are intentionally excluded: a restart must never replay accepted work.
+/// Read pending work on startup, after a queue notification, or on the fallback timer.
 #[tauri::command]
 pub async fn plugin_tool_pending(view: tauri::Webview, state: State<'_, Hub>) -> Result<Vec<String>, String> {
     if view.label() != "main" { return Err("只有主工作台能查询插件任务".into()); }
-    let root = state.file.parent().ok_or("应用目录不存在")?.to_owned();
+    let host = state.host.clone();
     tokio::task::spawn_blocking(move || {
-        let db = db(&root)?;
+        let db = host.connection()?;
         let mut query = db.prepare("SELECT DISTINCT plugin FROM plugin_jobs WHERE state='queued' AND deadline>?1").map_err(|e|e.to_string())?;
         let rows = query.query_map([now()], |row|row.get::<_,String>(0)).map_err(|e|e.to_string())?;
         rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
@@ -199,6 +247,23 @@ pub async fn plugin_tool_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_watch_uses_committed_marker_for_new_jobs() {
+        let root = std::env::temp_dir().join(format!("lumo-tools-{}", uuid::Uuid::new_v4()));
+        let directory = queue_directory(&root);
+        std::fs::create_dir_all(&directory).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let watcher = queue_watcher(&directory, move || { let _ = send.send(()); }).unwrap();
+        let request = json!({"tool":"sum"});
+        enqueue(&root, "demo.plugin", "session", "one", &request).unwrap();
+        receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let job = runtime(&root, "demo.plugin", "claim", &json!({})).unwrap();
+        assert_eq!(job["commandId"], "one");
+        drop(watcher);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn durable_claims_and_exact_receipts() {
         let root = std::env::temp_dir().join(format!("lumo-tools-{}", uuid::Uuid::new_v4()));
@@ -233,6 +298,54 @@ mod tests {
             Some(json!({"sum":2}))
         );
         assert!(runtime(&root, "demo.plugin", "respond", &response).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_claims_only_pick_live_jobs_once() {
+        let root = std::env::temp_dir().join(format!("lumo-tools-{}", uuid::Uuid::new_v4()));
+        let host = crate::host_store::HostStore::open(&root.join("host-runtime")).unwrap();
+        let request = json!({"tool":"sum"});
+        for id in ["expired", "live"] {
+            enqueue(&root, "demo.plugin", "session", id, &request).unwrap();
+        }
+        let db = host.connection().unwrap();
+        db.execute(
+            "UPDATE plugin_jobs SET deadline=0 WHERE command='expired'",
+            [],
+        )
+        .unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let claim = || {
+                start.wait();
+                runtime(&root, "demo.plugin", "claim", &json!({})).unwrap()
+            };
+            let first = scope.spawn(claim);
+            let second = claim();
+            let claims = [first.join().unwrap(), second];
+            assert_eq!(
+                claims.iter().filter(|job| job["commandId"] == "live").count(),
+                1
+            );
+            assert_eq!(claims.iter().filter(|job| job.is_null()).count(), 1);
+        });
+        db.execute(
+            "UPDATE plugin_jobs SET deadline=0 WHERE command='live'",
+            [],
+        )
+        .unwrap();
+        enqueue(&root, "demo.plugin", "session", "new", &request).unwrap();
+        let commands: String = db
+            .query_row(
+                "SELECT group_concat(command,',') FROM (SELECT command FROM plugin_jobs ORDER BY command)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(commands, "live,new");
+        drop(db);
+        drop(host);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

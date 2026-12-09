@@ -45,6 +45,39 @@ const DIFF: &[&str] = &[
     "--no-textconv",
 ];
 
+async fn diff_blob(cwd: &Path, revision: Option<&str>, path: &str) -> Result<String, String> {
+    let Some(revision) = revision else { return Ok(String::new()) };
+    let object = format!("{revision}:{path}");
+    let output = git(cwd, &["cat-file", "blob", &object]).await?;
+    if !output.success() {
+        return Ok(String::new());
+    }
+    if output.truncated || output.text.contains(['\0', '\u{fffd}']) {
+        return Err("二进制或超过 2 MiB 的文件请使用补丁预览".into());
+    }
+    Ok(output.text)
+}
+
+async fn working_text(cwd: &Path, selected: &str) -> Result<String, String> {
+    let path = cwd.join(selected);
+    let check = |error: std::io::Error| error.to_string();
+    if std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(String::new());
+    }
+    let path = crate::storage::within(cwd.to_str().ok_or("仓库路径无效")?, selected)?;
+    if !std::fs::metadata(&path).map_err(check)?.is_file() {
+        return Err("仅支持普通文本文件".into());
+    }
+    use tokio::io::AsyncReadExt;
+    let mut raw = Vec::new();
+    tokio::fs::File::open(path).await.map_err(check)?
+        .take(2 * 1024 * 1024 + 1).read_to_end(&mut raw).await.map_err(check)?;
+    if raw.len() > 2 * 1024 * 1024 || raw.contains(&0) {
+        return Err("二进制或超过 2 MiB 的文件请使用补丁预览".into());
+    }
+    String::from_utf8(raw).map_err(|_| "此文件不是 UTF-8 文本".into())
+}
+
 pub(super) async fn read(cwd: &Path, action: &str, args: &Value) -> Result<Value, String> {
     match action {
         "refs" => repository::refs(cwd).await,
@@ -92,6 +125,16 @@ pub(super) async fn read(cwd: &Path, action: &str, args: &Value) -> Result<Value
         "diff" => {
             let selected = path(string(args, "path", 4096)?)?;
             let section = string(args, "section", 16)?;
+            if args["editor"] == true {
+                let previous = args["previous"].as_str().map(path).transpose()?.unwrap_or(selected);
+                let (original, modified) = match section {
+                    "index" => tokio::try_join!(diff_blob(cwd, Some("HEAD"), previous), diff_blob(cwd, Some(""), selected))?,
+                    "tree" => tokio::try_join!(diff_blob(cwd, Some(""), previous), working_text(cwd, selected))?,
+                    "untracked" => (String::new(), working_text(cwd, selected).await?),
+                    _ => return Err("未知的工作区差异类型".into()),
+                };
+                return Ok(json!({"path":selected,"original":original,"modified":modified}));
+            }
             let mut command = DIFF.to_vec();
             match section {
                 "index" => command.push("--cached"),
@@ -179,6 +222,15 @@ pub(super) async fn read(cwd: &Path, action: &str, args: &Value) -> Result<Value
                 };
                 (base, target)
             };
+            if args["editor"] == true {
+                let selected = path(string(args, "path", 4096)?)?;
+                let previous = args["previous"].as_str().map(path).transpose()?.unwrap_or(selected);
+                let (original, modified) = tokio::try_join!(
+                    diff_blob(cwd, base.as_deref(), previous),
+                    diff_blob(cwd, Some(&target), selected)
+                )?;
+                return Ok(json!({"path":selected,"original":original,"modified":modified}));
+            }
             let mut command = if base.is_some() {
                 DIFF.to_vec()
             } else {

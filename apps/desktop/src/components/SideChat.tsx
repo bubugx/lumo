@@ -14,6 +14,7 @@ import { MessageView } from "./Message";
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ComposerContexts, type ContextKind } from "./ComposerControls";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
+import { Tooltip } from "./Tooltip";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 
@@ -211,17 +212,16 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           patch={patch}
           disabled={sending || savingPermission}
         >
-          <ComposerSendButton
+          <Tooltip label={running ? "停止侧边任务" : "发送侧边问题"} side="top"><ComposerSendButton
             type="button"
             busy={running}
             disabled={!running && (sending || !canSend)}
             aria-label={running ? "停止侧边任务" : "发送侧边问题"}
-            title={running ? "停止侧边任务" : "发送侧边问题"}
             onClick={() => {
               if (running && session) void useHub.getState().stop(session.id).catch((error) => notify(errorText(error)));
               else void send();
             }}
-          />
+          /></Tooltip>
         </ConversationComposerToolbar>
       </ComposerSurface>
     </section>

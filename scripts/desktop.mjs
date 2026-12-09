@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { parseEnv } from "node:util";
 import { resolve, delimiter } from "node:path";
 import { serviceOrigin } from "./deployment-environment.mjs";
+import { buildDevPlugins } from "./desktop-dev-plugins.mjs";
 const root = resolve(import.meta.dirname, "..");
 const desktop = resolve(root, "apps/desktop");
 const env = { ...process.env };
@@ -54,6 +55,7 @@ function availablePort(port) {
 }
 
 if (args[0] === "dev") {
+  env.LUMO_DESKTOP_DEV_PLUGINS = JSON.stringify(await buildDevPlugins(root, env));
   const configuredPort = env.LUMO_DESKTOP_DEV_PORT;
   if (configuredPort !== undefined) {
     const port = Number(configuredPort);

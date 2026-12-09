@@ -62,7 +62,12 @@ test("streamed messages and navigation share authorization, permission changes r
   expect(save).toHaveBeenCalledTimes(1);
   await syncPluginState({
     ...initial,
-    plugins: [{ ...initial.plugins[0], enabled: false }],
+    sessions: [{ ...initial.sessions[0], permissionMode: "full" }],
   });
   expect(save).toHaveBeenCalledTimes(2);
+  await syncPluginState({
+    ...initial,
+    plugins: [{ ...initial.plugins[0], enabled: false }],
+  });
+  expect(save).toHaveBeenCalledTimes(3);
 });

@@ -85,7 +85,7 @@ export function TeamTasks({
               color={colors.muted}
             />
           </Pressable>
-          {team.hostManaged && team.status !== "complete" && (
+          {team.hostManaged && (team.status === "active" || team.status === "paused") && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
@@ -96,8 +96,8 @@ export function TeamTasks({
                 void control(team.status === "active" ? "pause" : "resume")
               }
               style={{
-                minWidth: 40,
-                minHeight: 40,
+                minWidth: 44,
+                minHeight: 44,
                 alignItems: "center",
                 justifyContent: "center",
                 opacity: connected ? 1 : 0.4,
@@ -137,11 +137,8 @@ export function TeamTasks({
             accessibilityLabel="成员工作状态"
           >
             {team.members.map((member) => (
-              <Pressable
+              <View
                 key={member.roleId}
-                accessibilityRole="button"
-                accessibilityLabel={member.name + "：" + member.label}
-                onPress={() => setExpanded(true)}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
@@ -173,7 +170,7 @@ export function TeamTasks({
                 <Text style={[styles.contextText, { fontSize: 12 }]}>
                   {member.name} · {member.label}
                 </Text>
-              </Pressable>
+              </View>
             ))}
           </ScrollView>
         )}

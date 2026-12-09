@@ -282,3 +282,10 @@
 .git-app .git-commit-composer .git-draft-button:not([data-ui]) { width: 28px; padding: 0; }
 .git-app .git-repository-select { min-width: 0; max-width: 100%; }
 .git-app button.git-repository-select:not([data-ui]) { min-height: 30px; font-weight: 600; padding: 2px 6px; }
+
+.git-app .git-file-search { padding: 8px 12px; }
+
+.git-app .git-open-diff { padding: 0 12px 6px; }
+.git-app .git-open-diff button { display:inline-flex; align-items:center; gap:6px; }
+
+.git-app .git-detect-status { display:grid; justify-items:center; gap:8px; }

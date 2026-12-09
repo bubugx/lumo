@@ -8,6 +8,13 @@ export type ToolKind =
   | "plugin"
   | "sources"
   | "side-chat";
+export interface FileTab {
+  id: string;
+  path: string;
+  diff?: boolean;
+  diffRunId?: string;
+  dirty?: boolean;
+}
 export interface ToolTab {
   id: string;
   kind: ToolKind;
@@ -15,13 +22,11 @@ export interface ToolTab {
   cwd?: string;
   sessionId?: string;
   pluginId?: string;
-  path?: string;
-  diff?: boolean;
-  diffRunId?: string;
+  files?: FileTab[];
+  activeFileId?: string;
   url?: string;
   browserId?: string;
   revision?: number;
-  dirty?: boolean;
   shell?: boolean;
   terminalId?: string;
   attachmentId?: string;
@@ -30,7 +35,7 @@ export interface ToolTab {
 }
 const names: Record<ToolKind, string> = {
   browser: "新标签页",
-  files: "文件与变更",
+  files: "文件查看器",
   terminal: "终端",
   activity: "执行记录",
   plugin: "插件",
@@ -55,6 +60,10 @@ export const useToolDock = create<{
     options?: Partial<Omit<ToolTab, "id" | "kind">>,
   ) => ToolTab | undefined;
   select: (id: string) => void;
+  openFile: (file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId">, foreground?: boolean) => void;
+  selectFile: (viewerId: string, fileId: string) => void;
+  markFileDirty: (viewerId: string, fileId: string, dirty: boolean) => void;
+  closeFile: (viewerId: string, fileId: string) => void;
   patch: (id: string, patch: Partial<ToolTab>) => void;
   close: (id: string) => void;
 }>((set, get) => ({
@@ -125,6 +134,45 @@ export const useToolDock = create<{
   select(id) {
     if (get().tabs.some((t) => t.id === id && t.sessionId === get().context))
       set({ activeId: id });
+  },
+  openFile({ cwd, sessionId, path, diff, diffRunId }, foreground = true) {
+    set(state => {
+      const viewer = state.tabs.find(tab => tab.kind === "files" && tab.sessionId === sessionId && tab.cwd === cwd);
+      const files = viewer?.files ?? [];
+      const existing = files.find(file => file.path === path && file.diffRunId === diffRunId);
+      const file = existing ? { ...existing, diff } : { id: crypto.randomUUID(), path, diff, diffRunId };
+      const next: ToolTab = {
+        id: viewer?.id ?? crypto.randomUUID(), kind: "files", title: names.files, cwd, sessionId,
+        files: existing ? files.map(item => item.id === file.id ? file : item) : [...files, file],
+        activeFileId: foreground ? file.id : viewer?.activeFileId ?? file.id,
+      };
+      return {
+        tabs: viewer ? state.tabs.map(tab => tab.id === viewer.id ? next : tab) : [...state.tabs, next],
+        activeId: foreground && state.context === sessionId ? next.id : state.activeId,
+      };
+    });
+  },
+  selectFile(viewerId, fileId) {
+    const viewer = get().tabs.find(tab => tab.id === viewerId);
+    if (viewer?.files?.some(file => file.id === fileId)) get().patch(viewerId, { activeFileId: fileId });
+  },
+  markFileDirty(viewerId, fileId, dirty) {
+    const viewer = get().tabs.find(tab => tab.id === viewerId);
+    const files = viewer?.files;
+    const file = files?.find(item => item.id === fileId);
+    if (file && !!file.dirty !== dirty)
+      get().patch(viewerId, { files: files?.map(item => item.id === fileId ? { ...item, dirty } : item) });
+  },
+  closeFile(viewerId, fileId) {
+    const viewer = get().tabs.find(tab => tab.id === viewerId);
+    const files = viewer?.files;
+    const index = files?.findIndex(file => file.id === fileId) ?? -1;
+    if (!files || index < 0) return;
+    const remaining = files.filter(file => file.id !== fileId);
+    get().patch(viewerId, {
+      files: remaining,
+      activeFileId: viewer?.activeFileId === fileId ? (remaining[index] ?? remaining[index - 1])?.id : viewer?.activeFileId,
+    });
   },
   patch(id, patch) {
     set((s) => ({

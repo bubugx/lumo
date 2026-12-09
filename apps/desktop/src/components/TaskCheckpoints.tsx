@@ -1,3 +1,4 @@
+import { ToolIconButton } from "./Tooltip";
 import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
@@ -206,9 +207,9 @@ export function TaskCheckpoints({
                 onRefresh={() => refresh((value) => value + 1)}
               />
               <Dialog.Close asChild>
-                <UiButton className="icon-button" aria-label="关闭检查点">
+                <ToolIconButton className="icon-button" tooltip="关闭检查点">
                   <X size={17} />
-                </UiButton>
+                </ToolIconButton>
               </Dialog.Close>
             </div>
           </div>

@@ -25,14 +25,15 @@ import {
   ShieldAlert,
   Users,
 } from "lucide-react";
-import type { Session, Workspace } from "../lib/types";
+import type { Workspace } from "../lib/types";
+import type { NavigationSession } from "../lib/navigation-sessions";
 import { SessionContext } from "./SessionActions";
 import { useHub } from "../lib/store";
 import { ProjectContext } from "./ProjectContext";
 import { projectGroups } from "@lumo/protocol/project-groups";
-import { sessionBusy } from "../lib/sessions";
 
-const activity = (s: Session) => s.messages.at(-1)?.time || s.created;
+const activity = (s: NavigationSession) => s.activity;
+const sessionBusy = (s: NavigationSession) => s.busy;
 
 const orderKey = "lumo.sidebar-order.v1";
 type Orders = Record<string, string[]>;
@@ -198,7 +199,7 @@ export const SessionList = memo(function SessionList({
   onSelect,
   onAddProject,
 }: {
-  sessions: Session[];
+  sessions: NavigationSession[];
   workspaces: Workspace[];
   activeId: string;
   onSelect: (id: string) => void;
@@ -237,7 +238,7 @@ export const SessionList = memo(function SessionList({
     sessionBusy,
     activity,
   );
-  const sortedProjects = [
+  const manualProjects = [
     ...manualOrder(
       projects.filter(({ workspace }) => workspace.pinnedAt),
       (p) => p.workspace.id,
@@ -249,11 +250,17 @@ export const SessionList = memo(function SessionList({
       orders.projects,
     ),
   ];
+  const runningProjects = new Set(projects.filter(project => project.sessions.some(sessionBusy))
+    .map(project => project.workspace.id));
+  const sortedProjects = [
+    ...manualProjects.filter(project => runningProjects.has(project.workspace.id)),
+    ...manualProjects.filter(project => !runningProjects.has(project.workspace.id)),
+  ];
   const projectOrders = {
-    pinnedProjects: sortedProjects
+    pinnedProjects: manualProjects
       .filter(({ workspace }) => workspace.pinnedAt)
       .map((p) => p.workspace.id),
-    projects: sortedProjects
+    projects: manualProjects
       .filter(({ workspace }) => !workspace.pinnedAt)
       .map((p) => p.workspace.id),
   };
@@ -266,7 +273,7 @@ export const SessionList = memo(function SessionList({
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
   );
-  const row = (session: Session) => (
+  const row = (session: NavigationSession) => (
     <SessionRow
       key={session.id}
       session={session}
@@ -596,13 +603,13 @@ const SessionRow = memo(function SessionRow({
   active,
   onSelect,
 }: {
-  session: Session;
+  session: NavigationSession;
   project?: Workspace;
   active: boolean;
   onSelect: (id: string) => void;
 }) {
-  const approval = t.status === "approval" || t.messages.some(m => m.status === "approval" && m.approval);
-  const busy = !approval && sessionBusy(t);
+  const approval = t.approval;
+  const busy = !approval && t.busy;
   const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
   return (
     <SessionContext session={t} project={project}>

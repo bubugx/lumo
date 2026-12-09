@@ -3,12 +3,11 @@ import { composerReferenceSources } from "../lib/composer-references";
 import { availableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { listWorkflows, workflowEnabled, WORKFLOW_CHANGED, WORKFLOW_MENTION, type Workflow } from "../lib/workflows";
+import { workflowAssistantEnabled, WORKFLOW_CAPTURE } from "../lib/workflow-authoring";
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
-import { historyWindowStart } from "../lib/history-window";
 import { rememberAgentSelection } from "../lib/agent-selection";
-import { useMessageFocus } from "../lib/message-focus";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -18,12 +17,12 @@ import {
   ArrowDown,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { patchSession, setSessionMode, setSessionPermission, useHub } from "../lib/store";
-import type { Attachment, Role, Session } from "../lib/types";
+import type { Attachment, Role } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
 import { useComposerDraft } from "../lib/composer-draft";
 import { ChangesSummary } from "./ActivityFloat";
@@ -34,12 +33,12 @@ import {
   type ContextKind,
 } from "./ComposerControls";
 import { ExecutionForm } from "./ExecutionBar";
-import { MessageView } from "./Message";
-import { MessageSelection } from "./MessageSelection";
+import { MessageHistory } from "./MessageHistory";
 import { TextReferences } from "./TextReferences";
-import type { DraftReference, TextReference } from "../lib/text-references";
+import type { DraftReference } from "../lib/text-references";
 import { ProjectGitBranch } from "./ProjectGitBranch";
 import { ProjectOpenMenu } from "./ProjectOpenMenu";
+import { ToolIconButton } from "./Tooltip";
 import { QuickStarts } from "./QuickStarts";
 import {
   RichEditor,
@@ -49,7 +48,7 @@ import { Select } from "./Select";
 import { WorkflowQuestion } from "./WorkflowQuestion";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
-import { TeamPreparation, TeamProgress } from "./TeamProgress";
+import { TeamProgress } from "./TeamProgress";
 const RoleForm = lazyView(() =>
   import("./Management").then((m) => ({ default: m.RoleForm })),
 );
@@ -395,7 +394,7 @@ export const Conversation = memo(function Conversation() {
       setText("");
       return;
     }
-    if (!agent) {
+    if (!agent && !mentionIds.includes(WORKFLOW_CAPTURE)) {
       s.notify("未检测到可用 Agent，请到设置中配置 CLI");
       return;
     }
@@ -432,7 +431,7 @@ export const Conversation = memo(function Conversation() {
       }
       const target = session || s.newSession("single", s.activeWorkspace);
       if (!target) return;
-      if (target.agentId !== agent.id)
+      if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
         patchSession(target.id, current => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map(attachment => attachment.id));
       await useHub.getState().send(input, loaded, {
@@ -579,10 +578,10 @@ export const Conversation = memo(function Conversation() {
             {project && <ProjectGitBranch key={JSON.stringify([project.id, project.path, session?.id])}
               projectId={project.id} sessionId={session?.id} busy={busy} />}
             {project && (
-              <UiButton
+              <ToolIconButton
                 className="icon-button"
                 disabled={busy}
-                title="移除项目关联"
+                tooltip="移除项目关联"
                 onClick={() => {
                   patch({
                     workspaceId: "",
@@ -594,7 +593,7 @@ export const Conversation = memo(function Conversation() {
                 }}
               >
                 <X size={13} />
-              </UiButton>
+              </ToolIconButton>
             )}
           </div>
           <ComposerSurface>
@@ -617,6 +616,7 @@ export const Conversation = memo(function Conversation() {
             <ComposerAttachments
               attachments={attachments}
               importing={importing}
+              sessionId={session?.id}
               onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
             />
             {session && (
@@ -642,7 +642,10 @@ export const Conversation = memo(function Conversation() {
                   ])],
                 }));
               }}
-              resources={[...(workflowsEnabled ? workflows.map(workflow => ({
+              resources={[...(desktop && session && workflowAssistantEnabled(s) ? [{
+                id: WORKFLOW_CAPTURE, name: "需求整理", kind: "workflow",
+                description: "把当前会话中已完成的任务整理成可复用的工作流",
+              }] : []), ...(workflowsEnabled ? workflows.map(workflow => ({
                 id: WORKFLOW_MENTION + workflow.id, name: workflow.name, kind: "workflow",
                 description: workflow.description || "按已配置的步骤执行",
               })) : []), { id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
@@ -747,76 +750,5 @@ export const Conversation = memo(function Conversation() {
       )}
       {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
     </section>
-  );
-});
-
-// Scroll-position UI and composer keystrokes must not reconcile every message.
-const MessageHistory = memo(function MessageHistory({
-  session,
-  onReference,
-}: {
-  session: Session;
-  onReference: (reference: TextReference) => void;
-}) {
-  const [start, setStart] = useState(() =>
-    historyWindowStart(session.messages),
-  );
-  const focus = useMessageFocus((state) =>
-    state.sessionId === session.id ? state.messageId : "",
-  );
-  const target = focus
-    ? session.messages.findIndex((message) => message.id === focus)
-    : -1;
-  const first = Math.min(
-    start,
-    Math.max(0, session.messages.length - 2),
-    target < 0 ? Infinity : target,
-  );
-  const anchor = useRef<{
-    node: HTMLElement;
-    height: number;
-    top: number;
-  } | null>(null);
-  useLayoutEffect(() => {
-    if (first < start) setStart(first);
-    const previous = anchor.current;
-    if (previous) {
-      previous.node.scrollTop =
-        previous.top + previous.node.scrollHeight - previous.height;
-      anchor.current = null;
-    }
-  }, [first]);
-  const earlierRef = useRef<HTMLDivElement>(null);
-  const messageList = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const sentinel = earlierRef.current;
-    const node = sentinel?.closest<HTMLElement>(".conversation-scroll");
-    if (!sentinel || !node || first <= 0) return;
-    let scheduled = false;
-    const prepare = () => {
-      if (scheduled) return;
-      scheduled = true;
-      anchor.current = { node, height: node.scrollHeight, top: node.scrollTop };
-      setStart(historyWindowStart(session.messages, first, { messages: 12, characters: 256 * 1024 }));
-    };
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) prepare();
-    }, { root: node, rootMargin: `${Math.max(2400, node.clientHeight * 4)}px 0px 0px 0px` });
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [first, session.id, session.messages.length]);
-  return (
-    <div className="messages" ref={messageList}>
-      <MessageSelection host={messageList} sessionId={session.id} onReference={onReference} />
-      {first > 0 && <div ref={earlierRef} className="history-load-sentinel" aria-hidden="true" />}
-      {session.messages.slice(first).map((message) => (
-        <MessageView
-          key={message.id}
-          message={message}
-          sessionId={session.id}
-        />
-      ))}
-      <TeamPreparation session={session} />
-    </div>
   );
 });

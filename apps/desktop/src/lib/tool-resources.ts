@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
 import { call, desktop, errorText } from "./bridge";
 import { useHub } from "./store";
 import { useToolDock, type ToolTab } from "./tool-dock";
@@ -23,14 +24,22 @@ export function watchTerminals() {
   references++;
   if (references === 1 && desktop) {
     let active = true,
-      inFlight = false;
+      inFlight = false,
+      dirty = false;
     const refresh = async () => {
-      if (!active || inFlight) return;
+      if (!active) return;
+      if (inFlight) {
+        dirty = true;
+        return;
+      }
       inFlight = true;
       try {
         const items = await call<TerminalResource[]>("terminal_list");
         if (active) {
-          useTerminals.setState({ items, error: "" });
+          const previousItems = useTerminals.getState().items;
+          const unchanged = previousItems.length === items.length &&
+            items.every((item, index) => shallow(item, previousItems[index]));
+          if (!unchanged || useTerminals.getState().error) useTerminals.setState({ items, error: "" });
           const dock = useToolDock.getState(),
             previous = dock.activeId;
           for (const item of items.filter((t) => t.runId && t.running)) {
@@ -47,21 +56,30 @@ export function watchTerminals() {
                 shell: true,
               });
           }
-          if (previous) dock.select(previous);
+          if (previous && useToolDock.getState().activeId !== previous) dock.select(previous);
         }
       } catch (error) {
         if (active) useTerminals.setState({ error: errorText(error) });
       } finally {
         inFlight = false;
+        if (dirty) {
+          dirty = false;
+          void refresh();
+        }
       }
     };
     const off = listen("terminal-state", () => void refresh());
-    void refresh();
-    const timer = setInterval(() => void refresh(), 3000);
+    void off.catch(error => {
+      if (active) useTerminals.setState({ error: errorText(error) });
+    }).then(refresh);
+    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("focus", refreshVisible);
+    const timer = setInterval(refreshVisible, 30000);
     dispose = () => {
       active = false;
       clearInterval(timer);
-      void off.then((fn) => fn());
+      window.removeEventListener("focus", refreshVisible);
+      void off.then((fn) => fn(), () => {});
     };
   }
   return () => {

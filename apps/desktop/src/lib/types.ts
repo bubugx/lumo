@@ -417,6 +417,12 @@ export interface Snapshot {
   sidebarCollapsed?: boolean;
   schedules?: ScheduledTask[];
 }
+export interface StartupPreview {
+  id: string;
+  name: string;
+  messages: { id: string; name: string; text: string }[];
+  navigation: { id: string; name: string }[];
+}
 export interface AgentEvent extends Omit<NativeWire.AgentEvent, "data"> {
   at?: number;
   data: Record<string, unknown>;

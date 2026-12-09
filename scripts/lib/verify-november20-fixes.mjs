@@ -55,7 +55,7 @@ export async function verifyNovember20Fixes(page,output) {
  await details.getByRole('link',{name:'查看合并请求'}).click();
  await details.waitFor({state:'hidden'});
  await page.waitForFunction(()=>window.__qa.hub.getState().tool==='browser');
- await page.waitForFunction(()=>window.__qa.browser.getState().url==='https://example.com/merge_requests/42');
+ await page.waitForFunction(()=>{const dock=window.__qa.dock.getState();return dock.tabs.find(tab=>tab.id===dock.activeId)?.url==='https://example.com/merge_requests/42';});
  checks.push('scheduled local file links reveal and scroll preview; web links open built-in browser');
  await writeFile(resolve(output,'nov20-fixes.json'),JSON.stringify({passed:true,checks},null,2));
  console.log('PASS NOV20',JSON.stringify(checks));

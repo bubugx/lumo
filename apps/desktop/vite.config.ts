@@ -15,6 +15,22 @@ export default defineConfig({
   plugins: [
     react(),
     {
+      name: "monaco-style-nonce",
+      enforce: "pre",
+      transform(source, id) {
+        const file = id.split("?")[0].replaceAll("\\", "/");
+        if (!file.endsWith("/monaco-editor/esm/vs/base/browser/domStylesheets.js") &&
+            !file.endsWith("/monaco-editor/esm/vs/base/browser/ui/contextview/contextview.js")) return;
+        // These are Monaco's dynamic theme and context-menu style factories.
+        const marker = "const style = document.createElement('style');";
+        if (!source.includes(marker)) throw Error("Monaco style factory changed");
+        return source.replace(marker, marker + `
+          const nonce = document.querySelector('meta[name="lumo-plugin-style-nonce"]')?.content;
+          if (nonce) style.nonce = nonce;
+        `);
+      },
+    },
+    {
       name: "native-model-single-copy",
       async closeBundle() {
         // The native load_companion command already embeds these exact bytes.
@@ -31,8 +47,12 @@ export default defineConfig({
       },
     },
   ],
+  optimizeDeps: { entries: ["index.html"], exclude: ["monaco-editor"] },
   clearScreen: false,
-  server: { port: Number(process.env.LUMO_DESKTOP_DEV_PORT ?? 1420) },
+  server: {
+    port: Number(process.env.LUMO_DESKTOP_DEV_PORT ?? 1420),
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: { target: "es2022", chunkSizeWarningLimit: 1000 },
 });

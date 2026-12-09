@@ -881,32 +881,37 @@ fn dispatch_as(
     let command = text(args, "commandId")?;
     let hash =
         crate::host_store::fingerprint(&json!({"action":action,"args":args,"source":source}));
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let prior: Option<(String, String)> = tx
+    let read = db.transaction().map_err(|e| e.to_string())?;
+    if let Some(result) = command_result(&read, plugin, command, &hash)? {
+        drop(read);
+        return serde_json::from_str(&result).map_err(|e| e.to_string());
+    }
+    let base: Option<(i64, String)> = read
         .query_row(
-            "SELECT hash,result FROM design_commands WHERE plugin=?1 AND id=?2",
-            params![plugin, command],
+            "SELECT revision,document FROM design_projects WHERE plugin=?1 AND id=?2",
+            params![plugin, id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if let Some((old, result)) = prior {
-        if old != hash {
-            return Err("设计命令 ID 已用于不同操作".into());
-        }
-        return serde_json::from_str(&result).map_err(|e| e.to_string());
-    }
-    let result = if action == "create" {
-        if tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM design_projects WHERE plugin=?1 AND id=?2)",
-                params![plugin, id],
-                |r| r.get::<_, bool>(0),
-            )
+    let undo = action == "undo";
+    let history: Option<(i64, String)> = if matches!(action, "undo" | "redo") {
+        let query = if undo {
+            "SELECT revision,before_doc FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=0 ORDER BY revision DESC LIMIT 1"
+        } else {
+            "SELECT revision,after_doc FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=1 ORDER BY revision ASC LIMIT 1"
+        };
+        read.query_row(query, params![plugin, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
             .map_err(|e| e.to_string())?
-        {
+    } else {
+        None
+    };
+    drop(read);
+
+    let mut edit_after = None;
+    let result = if action == "create" {
+        if base.is_some() {
             return Err("设计项目已存在".into());
         }
         let mut doc = if args["document"].is_object() {
@@ -921,33 +926,16 @@ fn dispatch_as(
         for page in doc["pageIds"].as_array().unwrap().clone() {
             layout(&mut doc, page.as_str().unwrap())?;
         }
-        doc["updatedAt"] = json!(std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64);
+        doc["updatedAt"] = json!(crate::host_store::now());
         doc["lastEdit"] = json!({"source":source,"commandId":command,"revision":1,"nodeIds":[]});
         validate(&doc)?;
-        tx.execute(
-            "INSERT INTO design_projects VALUES(?1,?2,1,?3)",
-            params![plugin, id, doc.to_string()],
-        )
-        .map_err(|e| e.to_string())?;
-        if source == "agent" {
-            if let Some(session) = args["ownerSession"].as_str() {
-                let key = id.trim_start_matches("agent-");
-                tx.execute(
-                    "INSERT INTO design_agent_projects VALUES(?1,?2,?3,?4)",
-                    params![plugin, session, id, format!("design-{key}")],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
         doc
     } else {
-        let before = load(&tx, plugin, id)?;
+        let (stored_revision, raw) = base.as_ref().ok_or("设计项目不存在")?;
+        let before: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
         let revision = before["revision"]
             .as_i64()
-            .filter(|v| *v > 0 && *v < i64::MAX)
+            .filter(|v| v == stored_revision && *v > 0 && *v < i64::MAX)
             .ok_or("文档版本无效或已达到上限")?;
         if args["expectedRevision"].as_i64() != Some(revision) {
             return Err(format!(
@@ -969,59 +957,17 @@ fn dispatch_as(
                 for p in pages {
                     layout(&mut doc, p.as_str().unwrap())?
                 }
-                tx.execute(
-                    "DELETE FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=1",
-                    params![plugin, id],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "INSERT INTO design_edits VALUES(?1,?2,?3,?4,?5,0)",
-                    params![
-                        plugin,
-                        id,
-                        revision + 1,
-                        before.to_string(),
-                        doc.to_string()
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute("DELETE FROM design_edits WHERE plugin=?1 AND project=?2 AND revision NOT IN (SELECT revision FROM design_edits WHERE plugin=?1 AND project=?2 ORDER BY revision DESC LIMIT 50)",params![plugin,id]).map_err(|e|e.to_string())?;
+                edit_after = Some(doc.to_string());
             }
             "undo" | "redo" => {
-                let undo = action == "undo";
-                let query = if undo {
-                    "SELECT revision,before_doc FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=0 ORDER BY revision DESC LIMIT 1"
-                } else {
-                    "SELECT revision,after_doc FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=1 ORDER BY revision ASC LIMIT 1"
-                };
-                let old: Option<(i64, String)> = tx
-                    .query_row(query, params![plugin, id], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                let (rev, raw) = old.ok_or(if undo {
+                let (_, raw) = history.as_ref().ok_or(if undo {
                     "没有可撤销的操作"
                 } else {
                     "没有可重做的操作"
                 })?;
-                doc = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE design_edits SET undone=?4 WHERE plugin=?1 AND project=?2 AND revision=?3",
-                    params![plugin, id, rev, undo],
-                )
-                .map_err(|e| e.to_string())?;
+                doc = serde_json::from_str(raw).map_err(|e| e.to_string())?;
             }
-            "delete" => {
-                tx.execute(
-                    "DELETE FROM design_projects WHERE plugin=?1 AND id=?2",
-                    params![plugin, id],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "DELETE FROM design_edits WHERE plugin=?1 AND project=?2",
-                    params![plugin, id],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            "delete" => {}
             _ => return Err("不支持的设计文档接口".into()),
         }
         doc["revision"] = json!(revision + 1);
@@ -1033,32 +979,127 @@ fn dispatch_as(
             .take(64)
             .map(|(id, _)| id.clone())
             .collect();
-        doc["updatedAt"] = json!(std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64);
+        doc["updatedAt"] = json!(crate::host_store::now());
         doc["lastEdit"] =
             json!({"source":source,"commandId":command,"revision":revision+1,"nodeIds":changed});
         validate(&doc)?;
-        if action != "delete" {
+        doc
+    };
+    let revision = result["revision"].as_i64().ok_or("设计文档版本无效")?;
+    let serialized = result.to_string();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if let Some(result) = command_result(&tx, plugin, command, &hash)? {
+        drop(tx);
+        return serde_json::from_str(&result).map_err(|e| e.to_string());
+    }
+    if let Some((expected, raw)) = base {
+        // The exact base also detects a project deleted and recreated at the same revision.
+        let (current, matches): (i64, bool) = tx
+            .query_row(
+                "SELECT revision,document=?3 FROM design_projects WHERE plugin=?1 AND id=?2",
+                params![plugin, id, raw],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("设计项目不存在")?;
+        if current != expected || !matches {
+            return Err(format!(
+                "设计版本冲突：当前为 {current}，请重新读取后编辑。你的操作尚未写入。"
+            ));
+        }
+        if let Some(after) = edit_after {
+            tx.execute(
+                "DELETE FROM design_edits WHERE plugin=?1 AND project=?2 AND undone=1",
+                params![plugin, id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO design_edits VALUES(?1,?2,?3,?4,?5,0)",
+                params![plugin, id, revision, raw, after],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM design_edits WHERE plugin=?1 AND project=?2 AND revision NOT IN (SELECT revision FROM design_edits WHERE plugin=?1 AND project=?2 ORDER BY revision DESC LIMIT 50)",params![plugin,id]).map_err(|e|e.to_string())?;
+        }
+        if let Some((edit_revision, _)) = history {
+            let changed = tx.execute(
+                "UPDATE design_edits SET undone=?4 WHERE plugin=?1 AND project=?2 AND revision=?3 AND undone<>?4",
+                params![plugin, id, edit_revision, undo],
+            ).map_err(|e| e.to_string())?;
+            if changed == 0 {
+                return Err("设计编辑历史已更新，请重新读取".into());
+            }
+        }
+        if action == "delete" {
+            tx.execute(
+                "DELETE FROM design_projects WHERE plugin=?1 AND id=?2",
+                params![plugin, id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM design_edits WHERE plugin=?1 AND project=?2",
+                params![plugin, id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
             tx.execute(
                 "UPDATE design_projects SET revision=?3,document=?4 WHERE plugin=?1 AND id=?2",
-                params![plugin, id, revision + 1, doc.to_string()],
+                params![plugin, id, revision, serialized],
             )
             .map_err(|e| e.to_string())?;
         }
-        doc
-    };
+    } else {
+        let inserted = tx
+            .execute(
+                "INSERT INTO design_projects VALUES(?1,?2,1,?3) ON CONFLICT(plugin,id) DO NOTHING",
+                params![plugin, id, serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        if inserted == 0 {
+            return Err("设计项目已存在".into());
+        }
+        if let Some(session) = args["ownerSession"].as_str().filter(|_| source == "agent") {
+            let key = id.trim_start_matches("agent-");
+            tx.execute(
+                "INSERT INTO design_agent_projects VALUES(?1,?2,?3,?4)",
+                params![plugin, session, id, format!("design-{key}")],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
     tx.execute(
         "INSERT INTO design_commands VALUES(?1,?2,?3,?4)",
-        params![plugin, command, hash, result.to_string()],
+        params![plugin, command, hash, serialized],
     )
     .map_err(|e| e.to_string())?;
     // Bound retained response/history size; recent command IDs support transport retries.
-    tx.execute("DELETE FROM design_commands WHERE plugin=?1 AND id<>?2 AND rowid NOT IN (SELECT rowid FROM (SELECT rowid,SUM(LENGTH(result)) OVER (ORDER BY rowid DESC) AS bytes,ROW_NUMBER() OVER (ORDER BY rowid DESC) AS num FROM design_commands WHERE plugin=?1) WHERE bytes<=134217728 AND num<=128)",params![plugin,command]).map_err(|e|e.to_string())?;
-    tx.execute("DELETE FROM design_edits WHERE plugin=?1 AND rowid NOT IN (SELECT rowid FROM (SELECT rowid,SUM(LENGTH(before_doc)+LENGTH(after_doc)) OVER (ORDER BY rowid DESC) AS bytes FROM design_edits WHERE plugin=?1) WHERE bytes<=134217728)",[plugin]).map_err(|e|e.to_string())?;
+    tx.execute("DELETE FROM design_commands WHERE plugin=?1 AND id<>?2 AND rowid NOT IN (SELECT rowid FROM (SELECT rowid,SUM(OCTET_LENGTH(result)) OVER (ORDER BY rowid DESC) AS bytes,ROW_NUMBER() OVER (ORDER BY rowid DESC) AS num FROM design_commands WHERE plugin=?1) WHERE bytes<=134217728 AND num<=128)",params![plugin,command]).map_err(|e|e.to_string())?;
+    tx.execute("DELETE FROM design_edits WHERE plugin=?1 AND rowid NOT IN (SELECT rowid FROM (SELECT rowid,SUM(OCTET_LENGTH(before_doc)+OCTET_LENGTH(after_doc)) OVER (ORDER BY rowid DESC) AS bytes FROM design_edits WHERE plugin=?1) WHERE bytes<=134217728)",[plugin]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(result)
+}
+
+fn command_result(
+    db: &Connection,
+    plugin: &str,
+    command: &str,
+    hash: &str,
+) -> Result<Option<String>, String> {
+    let prior: Option<(String, String)> = db
+        .query_row(
+            "SELECT hash,result FROM design_commands WHERE plugin=?1 AND id=?2",
+            params![plugin, command],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match prior {
+        Some((old, _)) if old != hash => Err("设计命令 ID 已用于不同操作".into()),
+        Some((_, result)) => Ok(Some(result)),
+        None => Ok(None),
+    }
 }
 #[tauri::command]
 pub async fn plugin_design(
@@ -1182,6 +1223,56 @@ mod tests {
             &json!({"projectId":"demo"})
         )
         .is_err());
+    }
+    #[test]
+    fn simultaneous_design_edits_fence_revision_conflicts_and_keep_retry_receipts() {
+        let dir = root();
+        create(dir.path());
+        let barrier = std::sync::Barrier::new(3);
+        let attempts = [
+            ("left", json!([{"op":"rename","name":"left"}])),
+            ("left", json!([{"op":"rename","name":"left"}])),
+            ("right", json!([{"op":"rename","name":"right"}])),
+        ];
+        let results = std::thread::scope(|scope| {
+            let jobs: Vec<_> = attempts
+                .iter()
+                .map(|(id, ops)| {
+                    let root = dir.path();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        edit(root, 1, id, ops.clone())
+                    })
+                })
+                .collect();
+            jobs
+                .into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(results[0], results[1]);
+        assert_ne!(results[0].is_ok(), results[2].is_ok());
+        let winner = results
+            .iter()
+            .find_map(|result| result.as_ref().ok())
+            .unwrap();
+        assert_eq!(winner["revision"], 2);
+        assert!(results
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .all(|error| error.contains("版本冲突")));
+        assert_eq!(
+            load(&db(dir.path()).unwrap(), "lumo.figma", "demo").unwrap(),
+            *winner
+        );
+        let committed = db(dir.path()).unwrap();
+        assert_eq!(
+            committed
+                .query_row("SELECT count(*) FROM design_edits", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
     #[test]
     fn undo_redo_branch_and_restart() {

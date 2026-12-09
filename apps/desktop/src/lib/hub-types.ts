@@ -1,5 +1,6 @@
 import type {
   Snapshot,
+  StartupPreview,
   Page,
   Detection,
   Session,
@@ -15,6 +16,7 @@ export interface Hub extends Snapshot {
   answerWorkflow: (sessionId: string, questionId: string, answer: WorkflowAnswer) => void;
   archiveWorkspaceId?: string;
   ready: boolean;
+  startupPreview?: StartupPreview;
   libraryRoot: string;
   page: Page;
   notice: string;

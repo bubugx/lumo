@@ -1,7 +1,6 @@
-import { VisualAnnotation } from "@lumo/ui/visual-annotation";
-import { Maximize2, Pencil, X } from "lucide-react";
-import * as Dialog from "@radix-ui/react-dialog";
-import { attachVisualAnnotation } from "../lib/visual-annotation";
+import { ToolIconButton } from "./Tooltip";
+import { Maximize2 } from "lucide-react";
+import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { useHub } from "../lib/store";
 import { Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -11,7 +10,6 @@ import remarkGfm from "remark-gfm";
 import { call, desktop, errorText } from "../lib/bridge";
 import { openArtifact, artifactPath, previewKind } from "../lib/file-preview";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
-import { useOverlayScope } from "../lib/overlay-scope";
 import "../file-workbench.css";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
 
@@ -81,10 +79,9 @@ export function ArtifactLink({
     </a>
   );
 }
-function ImagePreview({ url, path, thumbnail }: { url: string; path: string; thumbnail?: string }) {
-  const sessionId = useHub(s => s.activeSession);
-  const scope = useOverlayScope();
-  const [annotation, setAnnotation] = useState<string | null>(null);
+function ImagePreview({ url, path, thumbnail, sessionId, openInSystem }: {
+  url: string; path: string; thumbnail?: string; sessionId?: string; openInSystem?: () => Promise<unknown>;
+}) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const ready = !!url && loaded && !failed;
@@ -92,29 +89,13 @@ function ImagePreview({ url, path, thumbnail }: { url: string; path: string; thu
   return (
     <div className="artifact-image">
       <div className="artifact-image-actions">
-        {desktop && sessionId && <UiButton disabled={!ready} onClick={() => setAnnotation(scope)}>
-          <Pencil size={14} aria-hidden="true" />圈画提问
-        </UiButton>}
-        <Dialog.Root key={scope}>
-          <Dialog.Trigger asChild>
-            <UiButton className="icon-button" disabled={!ready} title="全屏查看图片" aria-label="全屏查看图片">
-              <Maximize2 size={15} aria-hidden="true" />
-            </UiButton>
-          </Dialog.Trigger>
-          <Dialog.Portal>
-            <Dialog.Content className="artifact-image-fullscreen" aria-describedby={undefined}>
-              <header>
-                <Dialog.Title title={name}>{name}</Dialog.Title>
-                <Dialog.Close asChild>
-                  <UiButton className="icon-button" title="关闭全屏预览" aria-label="关闭全屏预览">
-                    <X size={18} aria-hidden="true" />
-                  </UiButton>
-                </Dialog.Close>
-              </header>
-              <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <ImagePreviewDialog name={name} sessionId={sessionId} openInSystem={openInSystem} trigger={
+          <ToolIconButton className="icon-button" disabled={!ready} tooltip="全屏查看图片">
+            <Maximize2 size={15} aria-hidden="true" />
+          </ToolIconButton>
+        }>
+          <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
+        </ImagePreviewDialog>
       </div>
       <div className="artifact-image-stage">
         {thumbnail && !ready && <img src={thumbnail} alt="" />}
@@ -125,13 +106,6 @@ function ImagePreview({ url, path, thumbnail }: { url: string; path: string; thu
           {failed ? "无法读取图片" : "正在加载图片…"}
         </span>}
       </div>
-      {annotation === scope && ready && (
-        <VisualAnnotation source={url} onClose={() => setAnnotation(null)}
-          onAttach={async data => {
-            await attachVisualAnnotation(sessionId, "图片标注.png", data);
-            setAnnotation(null);
-          }} />
-      )}
     </div>
   );
 }
@@ -366,6 +340,8 @@ export function ArtifactPreview({
   content,
   readAsset,
   openImage,
+  openImageInSystem,
+  imageSessionId,
   thumbnail,
   revision = 0,
   fileReferenceEnabled = false,
@@ -375,6 +351,8 @@ export function ArtifactPreview({
   content: string;
   readAsset?: () => Promise<{ data: string }>;
   openImage?: () => Promise<{ id: string; url: string }>;
+  openImageInSystem?: () => Promise<unknown>;
+  imageSessionId?: string;
   thumbnail?: string;
   revision?: number;
   fileReferenceEnabled?: boolean;
@@ -526,7 +504,9 @@ export function ArtifactPreview({
           .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
       </div>
     );
-  if (kind === "image") return <ImagePreview key={JSON.stringify([path, url, revision])} url={url} path={path} thumbnail={thumbnail} />;
+  if (kind === "image") return <ImagePreview key={JSON.stringify([path, url, revision])} url={url} path={path} thumbnail={thumbnail}
+    sessionId={imageSessionId}
+    openInSystem={desktop ? openImageInSystem ?? (!readAsset ? () => call("open_preview_in_system", { cwd, path }) : undefined) : undefined} />;
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">

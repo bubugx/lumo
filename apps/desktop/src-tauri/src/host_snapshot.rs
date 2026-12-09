@@ -1,4 +1,4 @@
-//! Workspace projection recovery. Every entry point holds Hub.save_lock.
+//! Workspace projection recovery. Publishing and recovery hold Hub.save_lock.
 //! The JSON file serves routine saves; SQLite stores a checkpoint only when
 //! compacting, so large transcripts are not duplicated on every UI update.
 use crate::host_store::{projection_cursor, Checkpoint, HostStore};
@@ -61,17 +61,17 @@ pub fn load_compact(file: &Path, store: &HostStore) -> Result<Value,String> {
     load_profiled(file,store,|_,_|{})
 }
 pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::time::Instant)) -> Result<Value,String> {
+    let root = file.parent().ok_or("会话目录不存在")?;
     let current = read_profiled(file,&phase);
     let started=std::time::Instant::now();
     let failure = match current {
         Ok(Some(snapshot)) => match crate::host_sessions::rebase_owned(store, snapshot) {
-            Ok((projected, changed)) => {
+            Ok((mut projected, changed)) => {
                 phase("startup_projection",started);
+                crate::transcript_payload::compact(root, &mut projected)?;
                 if changed {
                     crate::storage::save(file, &projected)?;
                 }
-                let mut projected=projected;
-                crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?,&mut projected)?;
                 return Ok(projected);
             }
             Err(error) => error.clone(),
@@ -87,6 +87,7 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
     // Validate the complete recovery source before producing any backup. A
     // broken checkpoint/delta must not create another private copy per read.
     let mut snapshot = crate::host_sessions::rebase(store, &checkpoint.snapshot)?;
+    crate::transcript_payload::compact(root, &mut snapshot)?;
     // Keep the exact original bytes before replacing any stale/corrupt file.
     // Backups may contain conversations, so copy into a private new file.
     let backup = if file.exists() {
@@ -116,21 +117,86 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
     });
     Ok(snapshot)
 }
-pub fn save(file: &Path, store: &HostStore, snapshot: &Value) -> Result<(), String> {
-    valid(store, snapshot)?;
+pub(crate) struct PreparedSnapshot {
+    staged: crate::storage::PreparedSave,
+    #[cfg(unix)]
+    previous: Option<(std::fs::Metadata, Result<Option<u64>, String>)>,
+}
+
+fn validated_cursor(snapshot: &Value) -> Result<Option<u64>, String> {
+    valid_workspace(snapshot)?;
+    projection_cursor(snapshot)
+}
+
+#[cfg(unix)]
+fn previous_generation(file: &Path) -> Option<(std::fs::Metadata, Result<Option<u64>, String>)> {
+    let mut handle = std::fs::File::open(file).ok()?;
+    let metadata = handle.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let cursor = std::io::Read::read_to_end(&mut handle, &mut bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|_| serde_json::from_slice(&bytes).map_err(|_| "本地会话快照无法读取，原数据已保留".into()))
+        .and_then(|snapshot| validated_cursor(&snapshot));
+    Some((metadata, cursor))
+}
+
+#[cfg(unix)]
+fn same_generation(file: &Path, old: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(file).is_ok_and(|new| {
+        (old.dev(), old.ino(), old.len(), old.ctime(), old.ctime_nsec(), old.mtime(), old.mtime_nsec()) ==
+        (new.dev(), new.ino(), new.len(), new.ctime(), new.ctime_nsec(), new.mtime(), new.mtime_nsec())
+    })
+}
+
+pub(crate) fn prepare_save(file: &Path, snapshot: &mut Value) -> Result<PreparedSnapshot, String> {
+    valid_workspace(snapshot)?;
+    crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?, snapshot)?;
+    let staged = crate::storage::prepare_save(file, snapshot)?;
+    Ok(PreparedSnapshot {
+        staged,
+        #[cfg(unix)]
+        previous: previous_generation(file),
+    })
+}
+
+pub(crate) fn publish_save(
+    file: &Path,
+    store: &HostStore,
+    snapshot: &Value,
+    prepared: PreparedSnapshot,
+) -> Result<(), String> {
+    store.validate_projection(snapshot)?;
     // An obsolete WebView must not roll back an already saved projection,
     // even before it reaches the compaction horizon.
-    if let Some(previous) = read(file)? {
-        valid_workspace(&previous)?;
-        if let Some(cursor) = projection_cursor(&previous)? {
-            if projection_cursor(snapshot)?.is_none_or(|next| next < cursor) {
-                return Err("当前执行投影落后于已保存会话，正在恢复；原数据未被覆盖".into());
-            }
+    let read_previous = || -> Result<Option<u64>, String> {
+        match read(file)? {
+            Some(previous) => validated_cursor(&previous),
+            None => Ok(None),
+        }
+    };
+    #[cfg(unix)]
+    let previous = match prepared.previous {
+        Some((stamp, cursor)) if same_generation(file, &stamp) => cursor?,
+        _ => read_previous()?,
+    };
+    #[cfg(not(unix))]
+    let previous = read_previous()?;
+    if let Some(cursor) = previous {
+        if projection_cursor(snapshot)?.is_none_or(|next| next < cursor) {
+            return Err("当前执行投影落后于已保存会话，正在恢复；原数据未被覆盖".into());
         }
     }
-    let mut projected=snapshot.clone();
-    crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?,&mut projected)?;
-    crate::storage::save(file, &projected)
+    prepared.staged.commit(snapshot)
+}
+
+#[cfg(test)]
+pub fn save(file: &Path, store: &HostStore, snapshot: &mut Value) -> Result<(), String> {
+    let prepared = prepare_save(file, snapshot)?;
+    publish_save(file, store, snapshot, prepared)
 }
 pub fn recovery(file: &Path, store: &HostStore) -> Result<Checkpoint, String> {
     let snapshot = load(file, store)?;
@@ -152,13 +218,22 @@ pub fn compact(file: &Path, store: &HostStore, keep_events: u64) -> Result<u64, 
     store.compact(&snapshot, keep_events)
 }
 pub fn maintain(file: &Path, store: &HostStore) -> Result<(), String> {
+    let retained = store.retained_after()?;
+    if store.head()?.saturating_sub(retained) <= KEEP_EVENTS + 5_000 {
+        return Ok(());
+    }
+    // Compaction takes the writer lock across checkpoint replacement and event
+    // deletion. Let live event streams finish before that maintenance.
+    if store.has_running_agents()? {
+        return Ok(());
+    }
     let Some(snapshot) = read(file)? else {
         return Ok(());
     };
     let Some(cursor) = projection_cursor(&snapshot)? else {
         return Ok(());
     };
-    if cursor.saturating_sub(store.retained_after()?) > KEEP_EVENTS + 5_000 {
+    if cursor.saturating_sub(retained) > KEEP_EVENTS + 5_000 {
         valid(store, &snapshot)?;
         store.compact(&snapshot, KEEP_EVENTS)?;
     }
@@ -212,20 +287,34 @@ mod tests {
         }
     }
     #[test]
+    fn checkpoint_recovery_archives_large_tool_output_before_returning_to_the_renderer() {
+        let (root, store, mut snapshot) = setup();
+        let file = root.join("workspace.json");
+        let text = "output ".repeat(10_000);
+        snapshot["sessions"][0]["messages"][0] = json!({"blocks":[{"type":"tool","text":text} ]});
+        store.compact(&snapshot, 0).unwrap();
+        let compact = load_compact(&file, &store).unwrap();
+        let block = &compact["sessions"][0]["messages"][0]["blocks"][0];
+        assert!(block["textSource"].is_string());
+        assert!(block["text"].as_str().unwrap().len() < text.len());
+        assert_eq!(load(&file, &store).unwrap(), snapshot);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn routine_save_does_not_create_checkpoint_and_rejects_stale_or_future_state() {
         let (root, store, snapshot) = setup();
         let file = root.join("workspace.json");
-        save(&file, &store, &snapshot).unwrap();
+        save(&file, &store, &mut snapshot.clone()).unwrap();
         assert!(store.checkpoint().unwrap().is_none());
         for cursor in [0, 2, 4] {
             let mut stale = snapshot.clone();
             stale["hostEventCursor"] = json!(cursor);
-            assert!(save(&file, &store, &stale).is_err());
+            assert!(save(&file, &store, &mut stale.clone()).is_err());
             assert_eq!(load(&file, &store).unwrap(), snapshot);
         }
         let mut legacy = snapshot.clone();
         legacy.as_object_mut().unwrap().remove("hostEventCursor");
-        assert!(save(&file, &store, &legacy).is_err());
+        assert!(save(&file, &store, &mut legacy.clone()).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -237,10 +326,35 @@ mod tests {
         let mut fresh = snapshot;
         fresh["hostEventCursor"] = json!(4);
         fresh["activityFloatEnabled"] = json!(false);
-        save(&file, &store, &fresh).unwrap();
+        save(&file, &store, &mut fresh.clone()).unwrap();
         let recovery = recovery(&file, &store).unwrap();
         assert_eq!(recovery.cursor, 4);
         assert_eq!(recovery.snapshot, fresh);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn staged_save_checks_the_latest_workspace_and_discards_a_stale_temporary_file() {
+        let (root, store, mut snapshot) = setup();
+        let file = root.join("workspace.json");
+        save(&file, &store, &mut snapshot).unwrap();
+        let old = prepare_save(&file, &mut snapshot).unwrap();
+        assert_eq!(read(&file).unwrap().unwrap(), snapshot);
+
+        store.claim("b", "s", "agent.run", &json!({})).unwrap();
+        let mut fresh = snapshot.clone();
+        fresh["hostEventCursor"] = json!(4);
+        save(&file, &store, &mut fresh).unwrap();
+        let error = publish_save(&file, &store, &snapshot, old).unwrap_err();
+        assert!(error.contains("落后于已保存会话"));
+        assert_eq!(read(&file).unwrap().unwrap(), fresh);
+        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|entry| {
+            entry.path().extension().is_some_and(|extension| extension == "tmp")
+        }));
+
+        let prepared = prepare_save(&file, &mut fresh).unwrap();
+        std::fs::write(&file, "corrupted by external replacement").unwrap();
+        assert!(publish_save(&file, &store, &fresh, prepared).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "corrupted by external replacement");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -249,7 +363,7 @@ mod tests {
         let file = root.join("workspace.json");
         std::fs::write(&file, "original broken bytes").unwrap();
         assert!(load(&file, &store).is_err());
-        assert!(save(&file, &store, &snapshot).is_err());
+        assert!(save(&file, &store, &mut snapshot.clone()).is_err());
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "original broken bytes"

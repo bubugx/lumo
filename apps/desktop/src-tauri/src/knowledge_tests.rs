@@ -260,6 +260,161 @@ fn extracts_a_real_pdf_text_stream() {
 }
 
 #[test]
+fn rebuild_replaces_its_chunks_and_prunes_only_removed_vectors_atomically() {
+    let fixture = Fixture::new();
+    let path = database(&fixture.0);
+    let collection = |id: &str| Manifest {
+        lumo_knowledge: 1,
+        id: id.into(),
+        name: id.into(),
+        sources: vec![],
+        documents: 0,
+        chunks: 0,
+        indexed_at: 0,
+        warnings: vec![],
+    };
+    let document = |source: &str, text: &str| Document {
+        title: source.into(),
+        source: source.into(),
+        text: text.into(),
+    };
+    let mut first = collection("first");
+    let mut second = collection("second");
+    index(
+        &path,
+        &mut first,
+        &[
+            document("kept", "OLD_MARKER"),
+            document("removed", "REMOVED_MARKER"),
+            document("unchanged", "STABLE_MARKER"),
+        ],
+        "original",
+    )
+    .unwrap();
+    index(&path, &mut second, &[document("kept", "OTHER_MARKER")], "other").unwrap();
+
+    let db = open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO knowledge_vectors SELECT id,'fixture','hash',X'01' FROM knowledge_chunks;
+         CREATE TRIGGER reject_failed_rebuild BEFORE INSERT ON knowledge_collections
+         WHEN NEW.fingerprint='failure'
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )
+    .unwrap();
+    let ids = vec![first.id.clone()];
+    let refreshed = [
+        document("kept", "NEW_MARKER"),
+        document("unchanged", "STABLE_MARKER"),
+    ];
+    let stable_row = || -> i64 {
+        db.query_row(
+            "SELECT rowid FROM knowledge_chunks WHERE collection='first' AND body='STABLE_MARKER'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let before = stable_row();
+
+    assert!(index(&path, &mut first, &refreshed, "failure").is_err());
+    assert_eq!(keyword_search(&path, &ids, "REMOVED_MARKER", 8).unwrap().len(), 1);
+    let vectors = || -> i64 {
+        db.query_row("SELECT count(*) FROM knowledge_vectors", [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(vectors(), 4);
+
+    index(&path, &mut first, &refreshed, "refresh").unwrap();
+    assert_eq!(first.chunks, 2);
+    assert_eq!(stable_row(), before);
+    assert_eq!(keyword_search(&path, &ids, "NEW_MARKER", 8).unwrap().len(), 1);
+    assert!(keyword_search(&path, &ids, "REMOVED_MARKER", 8).unwrap().is_empty());
+    assert_eq!(vectors(), 3);
+    for id in ["first", "second"] {
+        assert!(db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM knowledge_vectors WHERE chunk_id=?1)",
+                [hash(&format!("{id}:kept:0"))],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap());
+    }
+}
+
+#[test]
+fn vector_batches_require_current_chunk_content_and_skip_duplicate_results() {
+    let fixture = Fixture::new();
+    let mut db = open(&database(&fixture.0)).unwrap();
+    db.execute_batch(
+        "INSERT INTO knowledge_chunks(rowid,id,collection,title,body) VALUES
+            (1,'different-id','collection','title','old text'),
+            (2,'updated','collection','title','updated text'),
+            (3,'current','collection','title','old text');",
+    )
+    .unwrap();
+    let chunk = |rowid, id: &str| EmbeddingChunk {
+        rowid,
+        id: id.into(),
+        title: "title".into(),
+        body: "old text".into(),
+        content_hash: hash("title\nold text"),
+    };
+    let (reused, updated, current) = (chunk(1, "old-id"), chunk(2, "updated"), chunk(3, "current"));
+    let batch = [(&reused, vec![1]), (&updated, vec![2]), (&current, vec![3])];
+    assert_eq!(write_embeddings(&mut db, &batch).unwrap(), 1);
+    assert_eq!(write_embeddings(&mut db, &[(&current, vec![4])]).unwrap(), 0);
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM knowledge_vectors", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let saved: Vec<u8> = db
+        .query_row(
+            "SELECT embedding FROM knowledge_vectors WHERE chunk_id='current'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, vec![3]);
+}
+
+#[test]
+fn semantic_ranking_keeps_the_best_scoped_matches_and_checks_content() {
+    let f = Fixture::new();
+    let db = open(&database(&f.0)).unwrap();
+    let query = vec![1.; embeddings::DIM];
+    for (id, collection, score, stale) in [
+        ("low", "allowed", 0.2, false),
+        ("tie-b", "allowed", 0.7, false),
+        ("tie-a", "allowed", 0.7, false),
+        ("first", "allowed", 0.9, false),
+        ("stale", "allowed", 1., true),
+        ("other", "private", 1., false),
+    ] {
+        db.execute(
+            "INSERT INTO knowledge_chunks VALUES(?1,?2,'title','source',1,'body','terms')",
+            params![id, collection],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO knowledge_vectors VALUES(?1,?2,?3,?4)",
+            params![
+                id,
+                embeddings::VERSION,
+                hash(if stale { "previous content" } else { "title\nbody" }),
+                embeddings::encode(&vec![score; embeddings::DIM])
+            ],
+        )
+        .unwrap();
+    }
+    let hits = rank_semantic_matches(&db, r#"["allowed"]"#, &query, 2).unwrap();
+    assert_eq!(
+        hits.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>(),
+        ["first", "tie-a"]
+    );
+    assert!(hits.iter().all(|hit| hit.retrieval == ["semantic"]));
+}
+
+#[test]
 fn reciprocal_rank_fusion_deduplicates_and_rewards_both_retrievers() {
     let candidate = |id: &str| Hit {
         id: id.into(),
@@ -382,7 +537,7 @@ async fn real_local_hybrid_retrieval_finds_paraphrases_and_preserves_scope_and_i
         .all(|hit| !hit.text.contains("PRIVATE_OTHER_SECRET")));
     let secret = search_detailed(&database(&f.0), &other_ids, "PRIVATE_OTHER_SECRET", 1).unwrap();
     assert!(read_chunk(&database(&f.0), &ids, &secret.results[0].id, 0).is_err());
-    let before:Vec<u8>=open(&database(&f.0)).unwrap().query_row("SELECT embedding FROM vectors JOIN chunks ON chunks.id=vectors.chunk_id WHERE chunks.body LIKE '%GARDEN_GUIDE%'",[],|r|r.get(0)).unwrap();
+    let before:Vec<u8>=open(&database(&f.0)).unwrap().query_row("SELECT embedding FROM knowledge_vectors v JOIN knowledge_chunks c ON c.id=v.chunk_id WHERE c.body LIKE '%GARDEN_GUIDE%'",[],|r|r.get(0)).unwrap();
     let mut changed = texts.clone();
     changed[0] = "身份认证异常时，请联系管理员重置账号。AUTH_UPDATED";
     save(
@@ -398,7 +553,7 @@ async fn real_local_hybrid_retrieval_finds_paraphrases_and_preserves_scope_and_i
     )
     .await
     .unwrap();
-    let after:Vec<u8>=open(&database(&f.0)).unwrap().query_row("SELECT embedding FROM vectors JOIN chunks ON chunks.id=vectors.chunk_id WHERE chunks.body LIKE '%GARDEN_GUIDE%'",[],|r|r.get(0)).unwrap();
+    let after:Vec<u8>=open(&database(&f.0)).unwrap().query_row("SELECT embedding FROM knowledge_vectors v JOIN knowledge_chunks c ON c.id=v.chunk_id WHERE c.body LIKE '%GARDEN_GUIDE%'",[],|r|r.get(0)).unwrap();
     assert_eq!(before, after);
     assert_eq!(backfill_embeddings(&f.0, Some(&ids)).unwrap(), 0);
     let updated =

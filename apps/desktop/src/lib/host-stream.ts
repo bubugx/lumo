@@ -36,6 +36,10 @@ export function createHostStream(options: Options) {
   let stopped = false;
   let pumping: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pollDelay: (() => number) | undefined;
+  let pollingAdaptive = false;
+  let lastLiveAt = -Infinity;
+  let polling = false;
   let dirty = false;
   const pending = new Map<number, StoredHostEvent>();
   const cursor = () => options.cursor() || 0;
@@ -112,6 +116,22 @@ export function createHostStream(options: Options) {
   // Live delivery keeps polling on errors. Startup and structural mutations
   // await replay directly so they can stop if the projection is incomplete.
   const sync = () => replay().catch(options.error);
+  const poll = async (force = false) => {
+    if (stopped || !pollDelay || polling) return;
+    clearTimeout(timer);
+    const remaining = lastLiveAt + pollDelay() - performance.now();
+    if (!force && pollingAdaptive && remaining > 0) {
+      timer = setTimeout(poll, remaining);
+      return;
+    }
+    polling = true;
+    try {
+      await sync();
+    } finally {
+      polling = false;
+      if (!stopped) timer = setTimeout(poll, pollDelay());
+    }
+  };
   return {
     sync,
     replay,
@@ -120,7 +140,10 @@ export function createHostStream(options: Options) {
       if(JSON.stringify(event).length>32768){void sync();return;}
       pending.set(event.sequence,event);
       if (pending.size > 128) pending.clear();
-      try {if (!pumping) drain();} catch (error) {options.error(error);}
+      try {
+        if (!pumping) drain();
+        if (event.sequence <= cursor()) lastLiveAt = performance.now();
+      } catch (error) {options.error(error);}
       if (pending.size) void sync();
     },
     receive(delivery: HostDelivery) {
@@ -136,6 +159,7 @@ export function createHostStream(options: Options) {
       if (!pumping && event.sequence === cursor() + 1) {
         try {
           apply(event);
+          lastLiveAt = performance.now();
           return;
         } catch (error) {
           options.error(error);
@@ -156,12 +180,17 @@ export function createHostStream(options: Options) {
       }
       if (pending.size) void sync();
     },
-    startPolling(interval = 1500) {
-      const poll = async () => {
-        await sync();
-        if (!stopped) timer = setTimeout(() => void poll(), interval);
-      };
-      void poll();
+    startPolling(delay: number | (() => number) = 1500) {
+      if (stopped || pollDelay) return;
+      pollingAdaptive = typeof delay === "function";
+      pollDelay = typeof delay === "number" ? () => delay : delay;
+      if (typeof delay === "number") void poll();
+      else timer = setTimeout(poll, pollDelay());
+    },
+    wakePolling() {
+      if (stopped || !pollDelay || polling) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void poll(true), 0);
     },
     stop() {
       stopped = true;

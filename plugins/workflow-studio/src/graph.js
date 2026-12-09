@@ -3,7 +3,33 @@ export const nodeHeight = 72;
 export const columnGap = 112;
 const rowGap = 88;
 export const maxPosition = 16000;
-export const nodePorts = node => node.kind === "review" || node.askMode === "confirm" ? ["pass", "fail"] : ["next"];
+export function nodePorts(node) {
+  if (node.askMode === "choice") return node.choices.map(option => "choice:" + option.id);
+  return node.kind === "review" || node.askMode === "confirm" ? ["pass", "fail"] : ["next"];
+}
+
+export function portTargets(node, port) {
+  if (port.startsWith("choice:")) return [node.choices.find(option => "choice:" + option.id === port).next];
+  return node.routes?.[port] ?? [node[port]];
+}
+
+export function connectPort(node, port, target, previous) {
+  if (port.startsWith("choice:")) {
+    return { ...node, choices: node.choices.map(option =>
+      "choice:" + option.id === port ? { ...option, next: target } : option) };
+  }
+  const current = portTargets(node, port);
+  let targets;
+  if (target === null) targets = current.filter(value => value !== previous);
+  else if (target === "") targets = [""];
+  else if (previous !== undefined) targets = current.map(value => value === previous ? target : value);
+  else targets = [...current.filter(Boolean), target];
+  const values = [...new Set(targets)];
+  const routes = { ...node.routes };
+  if (values.length > 1) routes[port] = values;
+  else delete routes[port];
+  return { ...node, [port]: values[0] ?? null, routes: Object.keys(routes).length ? routes : undefined };
+}
 
 export function nodePosition(point) {
   return {
@@ -21,10 +47,10 @@ export function graphIssues(workflow) {
     if (reachable.has(id) || !nodes.has(id)) continue;
     reachable.add(id);
     const node = nodes.get(id);
-    pending.push(...nodePorts(node).map(port => node[port]).filter(Boolean));
+    pending.push(...nodePorts(node).flatMap(port => portTargets(node, port)).filter(Boolean));
   }
   return workflow.nodes.flatMap(node => {
-    const ports = nodePorts(node).filter(port => node[port] === null);
+    const ports = nodePorts(node).filter(port => portTargets(node, port).includes(null));
     if (!reachable.has(node.id)) return [{ node, reason: "入口无法到达" }];
     return ports.map(port => ({ node, port, reason: "输出未连接" }));
   });
@@ -42,8 +68,8 @@ export function arrangeNodes(workflow) {
     column.push(byId.get(id));
     columns.set(depth, column);
     for (const port of nodePorts(byId.get(id))) {
-      const target = byId.get(id)[port];
-      if (target && !seen.has(target)) queue.push([target, depth + 1]);
+      for (const target of portTargets(byId.get(id), port))
+        if (target && !seen.has(target)) queue.push([target, depth + 1]);
     }
   }
   const positions = new Map();
@@ -71,28 +97,26 @@ function availablePosition(nodes, point) {
 }
 
 export function insertNode(workflow, node, placement = {}) {
-  const { source, port, point } = placement;
+  const { source, port, point, previous } = placement;
   const from = workflow.nodes.find(item => item.id === source);
   if (!from || !nodePorts(from).includes(port)) {
     return [...workflow.nodes, { ...node, ...availablePosition(workflow.nodes, point || { x: 64, y: 104 }) }];
   }
-  const target = from[port];
-  const outgoing = target || "";
+  const outgoing = previous || "";
   const inserted = {
     ...node,
     ...availablePosition(workflow.nodes, point || { x: from.x + nodeWidth + columnGap, y: from.y }),
     ...(node.kind === "review" ? { pass: outgoing } : { next: outgoing }),
   };
-  return [...workflow.nodes.map(item => item.id === source ? { ...item, [port]: node.id } : item), inserted];
+  return [...workflow.nodes.map(item => item.id === source ? connectPort(item, port, node.id, previous) : item), inserted];
 }
 
 export function removeNode(workflow, id) {
   const removed = workflow.nodes.find(node => node.id === id);
   if (!removed || workflow.nodes.length < 2) return workflow;
-  const nodes = workflow.nodes.filter(node => node.id !== id).map(node => {
-    const incoming = nodePorts(node).filter(port => node[port] === id);
-    return incoming.length ? { ...node, ...Object.fromEntries(incoming.map(port => [port, null])) } : node;
-  });
-  const successor = nodePorts(removed).map(port => removed[port]).find(target => nodes.some(node => node.id === target));
+  const nodes = workflow.nodes.filter(node => node.id !== id).map(node =>
+    nodePorts(node).reduce((current, port) => portTargets(current, port).includes(id)
+      ? connectPort(current, port, null, id) : current, node));
+  const successor = nodePorts(removed).flatMap(port => portTargets(removed, port)).find(target => nodes.some(node => node.id === target));
   return { ...workflow, nodes, start: workflow.start === id ? successor || nodes[0].id : workflow.start };
 }

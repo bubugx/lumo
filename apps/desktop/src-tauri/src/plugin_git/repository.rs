@@ -1,8 +1,10 @@
 use super::command::{git, value};
 use serde_json::{json, Value};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
@@ -20,6 +22,25 @@ pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
     dunce::canonicalize(output.text.trim_end_matches(['\r', '\n']))
         .map(Some)
         .map_err(|error| format!("无法打开 Git 工作区：{error}"))
+}
+
+type DirectoryCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+static REPOSITORIES: LazyLock<Mutex<DirectoryCache>> = LazyLock::new(Default::default);
+
+pub(super) async fn discover_context(directory: &Path, refresh: bool) -> Result<Vec<PathBuf>, String> {
+    if !refresh {
+        let cache = REPOSITORIES.lock().map_err(|_| "Git 仓库缓存不可用")?;
+        if let Some((at, paths)) = cache.get(directory) {
+            if at.elapsed() < Duration::from_secs(if paths.is_empty() { 3 } else { 60 }) {
+                return Ok(paths.clone());
+            }
+        }
+    }
+    let paths = discover_all(directory).await?;
+    let mut cache = REPOSITORIES.lock().map_err(|_| "Git 仓库缓存不可用")?;
+    if cache.len() >= 64 { cache.clear(); }
+    cache.insert(directory.to_owned(), (Instant::now(), paths.clone()));
+    Ok(paths)
 }
 
 /// Discover worktree roots (including submodules with a .git file) within the
@@ -46,7 +67,7 @@ pub(super) async fn discover_all(directory: &Path) -> Result<Vec<PathBuf>, Strin
                 .filter(|entry| {
                     !matches!(
                         entry.file_name().to_str(),
-                        Some(".git" | "node_modules" | "target" | ".venv" | ".lumo")
+                        Some(".git" | "node_modules" | "target" | ".venv" | ".lumo" | ".cache" | ".next")
                     ) && entry.file_type().is_ok_and(|kind| kind.is_dir())
                 })
                 .map(|entry| entry.path())
@@ -58,13 +79,16 @@ pub(super) async fn discover_all(directory: &Path) -> Result<Vec<PathBuf>, Strin
     })
     .await
     .map_err(|e| e.to_string())?;
+    use futures_util::{stream, StreamExt};
     let mut repos = primary.into_iter().collect::<Vec<_>>();
-    for candidate in candidates {
-        if let Ok(Some(repo)) = discover(&candidate).await {
-            if !repos.contains(&repo) {
-                repos.push(repo);
-            }
-        }
+    let nested = stream::iter(candidates.into_iter().filter(|path| !repos.contains(path)))
+        .map(|path| async move { discover(&path).await.ok().flatten() })
+        .buffered(8)
+        .filter_map(std::future::ready)
+        .collect::<Vec<_>>()
+        .await;
+    for repo in nested {
+        if !repos.contains(&repo) { repos.push(repo); }
     }
     Ok(repos)
 }

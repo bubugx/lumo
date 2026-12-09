@@ -1,10 +1,11 @@
 import { Button } from "@lumo/ui";
 import { GitBranch } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { useToolDock } from "../lib/tool-dock";
 import { Popover } from "./Popover";
+import { Tooltip } from "./Tooltip";
 
 const pluginId = "lumo.git-workspace";
 type BranchInfo = { branch: string | null; branches: string[] };
@@ -21,22 +22,35 @@ export function ProjectGitBranch({ projectId, sessionId, busy }: {
   const [branches, setBranches] = useState<string[]>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const branchWrite = useRef({ pending: false, revision: 0 });
 
   useEffect(() => {
     if (!desktop) return;
     let active = true;
-    function refresh() {
-      void call<BranchInfo | null>("project_git_branch", { projectId, sessionId, list: false })
-        .then(result => { if (active) setInfo(result); })
-        .catch(() => {});
+    let reading = false;
+    async function refresh() {
+      if (document.hidden || reading || branchWrite.current.pending) return;
+      const revision = branchWrite.current.revision;
+      reading = true;
+      try {
+        const result = await call<BranchInfo | null>("project_git_branch", { projectId, sessionId, list: false });
+        if (active && branchWrite.current.revision === revision)
+          setInfo(previous => previous?.branch === result?.branch ? previous : result);
+      } catch {
+        // Keep the last branch until the next refresh.
+      } finally {
+        reading = false;
+      }
     }
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
+    void refresh();
+    const timer = window.setInterval(refresh, 30000);
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [projectId, sessionId]);
 
@@ -52,6 +66,8 @@ export function ProjectGitBranch({ projectId, sessionId, busy }: {
   }, [open, projectId, sessionId]);
 
   async function switchBranch(branch: string) {
+    branchWrite.current.pending = true;
+    branchWrite.current.revision++;
     setPending(true);
     setError("");
     try {
@@ -62,6 +78,7 @@ export function ProjectGitBranch({ projectId, sessionId, busy }: {
     } catch (err) {
       setError(errorText(err));
     } finally {
+      branchWrite.current.pending = false;
       setPending(false);
     }
   }
@@ -78,14 +95,14 @@ export function ProjectGitBranch({ projectId, sessionId, busy }: {
 
   if (!info) return null;
   const name = info.branch || "分离的 HEAD";
+  const label = plugin ? `当前分支 ${name}，打开代码托管` : `当前分支 ${name}，切换分支`;
   const trigger = <Button type="button" className="project-button project-git-branch"
-    aria-label={plugin ? `当前分支 ${name}，打开代码托管` : `当前分支 ${name}，切换分支`}
-    title={name} disabled={!plugin && busy} onClick={plugin ? openPlugin : undefined}>
+    aria-label={label} disabled={!plugin && busy} onClick={plugin ? openPlugin : undefined}>
     <GitBranch size={14} aria-hidden="true" /><span>{name}</span>
   </Button>;
 
-  if (plugin) return trigger;
-  return <Popover label="Git 分支" open={open} onOpenChange={setOpen} trigger={trigger} className="project-git-branches">
+  if (plugin) return <Tooltip label={label}>{trigger}</Tooltip>;
+  return <Popover label="Git 分支" tooltip={label} open={open} onOpenChange={setOpen} trigger={trigger} className="project-git-branches">
     {error && <p role="alert">{error}</p>}
     {!branches && !error && <p role="status">正在读取分支…</p>}
     {branches?.length === 0 && <p>还没有本地分支</p>}

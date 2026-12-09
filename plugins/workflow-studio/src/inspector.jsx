@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from "react";
-import { Button, Input, InputNumber } from "@lumo/ui";
+import { Button, Input, InputNumber, SearchInput } from "@lumo/ui";
 import { Select } from "@lumo/ui/select";
 import { invoke } from "@lumo/plugin-sdk";
 import { ArrowRight, Braces, GitBranch } from "lucide-react";
-import { nodeType, portLabel } from "./model";
-import { nodePorts } from "./graph";
+import { askModes, nodeType, portLabel } from "./model";
+import { connectPort, nodePorts, portTargets } from "./graph";
 import { PromptEditor } from "./prompt-editor";
 import { WorkflowKnowledge } from "./knowledge";
 
@@ -19,7 +19,51 @@ function Options({ label, value = "", options, empty, onChange }) {
   return <div className="field"><span>{label}</span><Select label={label} value={value} options={choices} onValueChange={onChange}/></div>;
 }
 
+function QuestionOptions({ node, workflow, onChange }) {
+  const hints = {
+    text: "收到非空回答后沿「已回答」继续。",
+    confirm: "确认和拒绝各有一条路线。拒绝也可以停止流程。",
+    choice: "每个选项可接到不同节点，也可以完成工作流。",
+    multiple: "用户可以勾选多项，所选内容会一起传给下一步。",
+  };
+  const add = () => ({ id: crypto.randomUUID(), label: "", ...(node.askMode === "choice" ? { next: "" } : {}) });
+  function changeMode(askMode) {
+    const firstPort = nodePorts(node)[0];
+    const targets = portTargets(node, firstPort);
+    const first = targets[0];
+    const choices = (askMode === "choice" || askMode === "multiple")
+      ? (node.choices || [add(), add()]).map(({ id, label }, index) => ({
+          id, label, ...(askMode === "choice" ? { next: index === 0 ? first : "" } : {}),
+        }))
+      : undefined;
+    const port = askMode === "confirm" ? "pass" : "next";
+    onChange({
+      askMode, choices, next: port === "next" && askMode !== "choice" ? first : "",
+      pass: port === "pass" ? first : "", fail: "",
+      routes: askMode !== "choice" && targets.length > 1 ? { [port]: targets } : undefined,
+    });
+  }
+  return <>
+    <Options label="询问方式" value={node.askMode} options={askModes} onChange={changeMode}/>
+    <p className="help">{hints[node.askMode]}</p>
+    {node.choices?.map((option, index) => <div className="question-option-editor" key={option.id}>
+      <Field label={`选项 ${index + 1}`}><Input value={option.label} maxLength={40}
+        onChange={event => onChange({ choices: node.choices.map(item =>
+          item.id === option.id ? { ...item, label: event.target.value } : item) })}/></Field>
+      {node.askMode === "choice" && <Options label={`选项 ${index + 1} 的路线`} value={option.next ?? ":disconnected"} options={[
+        { id: ":disconnected", name: "待连接", disabled: true },
+        { id: "", name: "完成工作流" }, ...workflow.nodes.map(({ id, name }) => ({ id, name })),
+      ]} onChange={target => onChange({ choices: connectPort(node, "choice:" + option.id, target).choices })}/>}
+      {node.choices.length > 2 && <Button type="button" onClick={() =>
+        onChange({ choices: node.choices.filter(item => item.id !== option.id) })}>移除选项 {index + 1}</Button>}
+    </div>)}
+    {node.choices && node.choices.length < 4 && <Button type="button" onClick={() =>
+      onChange({ choices: [...node.choices, add()] })}>添加选项</Button>}
+  </>;
+}
+
 function ModelOptions({ node, agent, catalog, onChange }) {
+  const [query, setQuery] = useState("");
   const [request, setRequest] = useState(0);
   const [result, setResult] = useState(null);
   const { roleId, agentId } = node;
@@ -42,9 +86,11 @@ function ModelOptions({ node, agent, catalog, onChange }) {
   const needsSelection = selected && node.model.agentId !== agent?.id;
   const missing = selected && !models.some(model => model.id === selected);
   const value = selected ? (needsSelection ? "saved:" : "model:") + selected : "";
+  const term = query.trim().toLowerCase();
+  const visible = models.filter(model => model.id === selected || [model.name, model.id].some(text => text?.toLowerCase().includes(term)));
   const options = [
     { value: "", label: "使用默认设置" },
-    ...models.map(model => ({ value: "model:" + model.id, label: model.name })),
+    ...visible.map(model => ({ value: "model:" + model.id, label: model.name })),
   ];
   if (needsSelection || missing) options.push({ value, label: "已保存 · " + selected, disabled: true });
   const hint = !catalog.modelSelection ? "请更新客户端以配置执行模型。"
@@ -58,6 +104,10 @@ function ModelOptions({ node, agent, catalog, onChange }) {
     : "";
   return <div className="field">
     <span>执行模型</span>
+    <SearchInput aria-label="搜索执行模型" placeholder="搜索模型名称或 ID" value={query}
+      disabled={!available} onChange={event => setQuery(event.target.value)} />
+    {term && !models.some(model => [model.name, model.id].some(text => text?.toLowerCase().includes(term))) &&
+      <p className="help" role="status">没有匹配的模型</p>}
     <Select label="执行模型" value={value} options={options}
       disabled={!available && !selected} onValueChange={choice => onChange({ model: choice ? { agentId: agent.id, id: choice.slice(6) } : undefined })}/>
     {hint && <p className="help" role="status">{hint}</p>}
@@ -86,14 +136,8 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
     <div className="inspector-scroll">
       {tab === "settings" ? <div className="inspector-fields">
         <Field label="节点名称"><Input value={node.name} maxLength={80} onChange={event => onChange({ name: event.target.value })}/></Field>
-        {node.kind === "ask" ? <>
-          <Options label="询问方式" value={node.askMode} options={[
-            { id: "text", name: "补充内容" }, { id: "confirm", name: "执行确认" },
-          ]} onChange={askMode => onChange(askMode === "confirm"
-            ? { askMode, pass: node.next, fail: "", next: "" }
-            : { askMode, next: node.pass, pass: "", fail: "" })}/>
-          <p className="help">{node.askMode === "confirm" ? "对话中提供确认和拒绝两个操作。拒绝路线可接到处理节点，也可结束流程。" : "流程暂停，收到非空回答后沿「已回答」继续。"}</p>
-        </> : node.kind === "workflow" ? <Options label="子工作流" value={node.childId} empty="请选择子工作流"
+        {node.kind === "ask" ? <QuestionOptions node={node} workflow={workflow} onChange={onChange}/>
+          : node.kind === "workflow" ? <Options label="子工作流" value={node.childId} empty="请选择子工作流"
           options={library.filter(item => item.id !== workflow.id)} onChange={childId => onChange({ childId })}/>
           : <>
             <Options label="角色" value={node.roleId} empty={node.kind === "role" ? "请选择角色" : "使用通用助手"} options={catalog.roles} onChange={changeRole}/>
@@ -121,14 +165,15 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
         <PromptEditor node={node} workflow={workflow} library={library} resources={node.kind === "ask" ? [] : catalog.resources} onChange={onChange}/>
         <section className="node-routes" aria-label="后续路线">
           <h3><GitBranch size={15} aria-hidden="true"/>后续路线</h3>
-          {nodePorts(node).map(port => {
-            const target = workflow.nodes.find(item => item.id === node[port]);
-            const destination = target?.name ?? (node[port] === "" ? (port === "fail" ? "停止工作流" : "完成工作流") : "待连接");
+          {nodePorts(node).flatMap(port => portTargets(node, port).map(id => {
+            const key = JSON.stringify([port, id]);
+            const target = workflow.nodes.find(item => item.id === id);
+            const destination = target?.name ?? (id === "" ? (port === "fail" ? "停止工作流" : "完成工作流") : "待连接");
             const row = <><span className={`route-tag ${port}`}>{portLabel(node, port)}</span><ArrowRight size={14} aria-hidden="true"/><span title={destination}>{destination}</span></>;
             return target
-              ? <Button type="button" key={port} className="route-row" onClick={() => onSelect(target.id)}>{row}</Button>
-              : <div key={port} className="route-row">{row}</div>;
-          })}
+              ? <Button type="button" key={key} className="route-row" onClick={() => onSelect(target.id)}>{row}</Button>
+              : <div key={key} className="route-row">{row}</div>;
+          }))}
         </section>
       </div> : <div className="inspector-fields">
         <div className="output-info"><Braces size={17}/><p>{node.kind === "ask" ? "用户的回答会传给下一步。执行确认还会包含用户的选择。" : "节点结果会自动传给下一个执行节点。"}设置变量名后，可在其他节点用 <kbd>@</kbd> 引用。</p></div>

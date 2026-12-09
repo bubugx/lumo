@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { colors, navigationColors as nav } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import {
   SessionFilters,
@@ -25,6 +25,7 @@ import type { MobileSession } from "./connection";
 /** Shares the drawer's modal and layout viewport; keyboard resizing only affects results. */
 export function MobileSearch({
   active,
+  covered,
   presented,
   width,
   left,
@@ -43,10 +44,12 @@ export function MobileSearch({
   selected,
   connected,
   onOpen,
+  onManage,
   onBack,
   onExited,
 }: {
   active: boolean;
+  covered: boolean;
   presented: boolean;
   width: number;
   left: number;
@@ -65,24 +68,29 @@ export function MobileSearch({
   selected: string;
   connected: boolean;
   onOpen: (session: MobileSession) => void;
+  onManage: (session: MobileSession) => void;
   onBack: () => void;
   onExited: () => void;
 }) {
   const progress = useRef(new Animated.Value(0)).current;
   const panel = useRef<View>(null);
   const input = useRef<TextInput>(null);
+  const wasCovered = useRef(false);
   const exited = useRef(onExited);
   exited.current = onExited;
   useLayoutEffect(() => {
     // Retained off-screen controls must not enter the modal's keyboard focus trap.
-    if (Platform.OS === "web" && panel.current)
-      (panel.current as unknown as HTMLElement).inert = !active;
-    if (!active) {
+    const root = Platform.OS === "web" ? panel.current as unknown as HTMLElement | null : null;
+    if (root) {
+      root.inert = !active || covered;
+      if (active && !covered && wasCovered.current) root.focus({ preventScroll: true });
+    }
+    if (!active || covered) {
       input.current?.blur();
       Keyboard.dismiss();
-      return;
     }
-  }, [active]);
+    wasCovered.current = covered;
+  }, [active, covered]);
   useEffect(() => {
     const animation = Animated.timing(progress, {
       toValue: active ? 1 : 0,
@@ -111,6 +119,7 @@ export function MobileSearch({
   return (
     <Animated.View
       ref={panel}
+      tabIndex={-1}
       testID="mobile-search-page"
       {...(Platform.OS === "web"
         ? {
@@ -120,15 +129,16 @@ export function MobileSearch({
           }
         : {})}
       accessibilityLabel="会话搜索页面"
-      aria-hidden={!active}
-      pointerEvents={active ? "auto" : "none"}
+      aria-hidden={!active || covered}
+      importantForAccessibility={!active || covered ? "no-hide-descendants" : "auto"}
+      pointerEvents={active && !covered ? "auto" : "none"}
       style={[
         StyleSheet.absoluteFill,
         {
           width,
           left,
           height,
-          backgroundColor: colors.canvas,
+          backgroundColor: colors.surface,
           ...(Platform.OS === "web"
             ? ({ willChange: "transform", backfaceVisibility: "hidden" } as any)
             : {}),
@@ -182,10 +192,10 @@ export function MobileSearch({
             style={styles.searchCancel}
             onPress={cancel}
           >
-            <Text style={{ color: colors.text, fontSize: 14 }}>取消</Text>
+            <Text style={{ color: nav.accent, fontSize: 16, fontWeight: "500" }}>取消</Text>
           </Pressable>
         </View>
-        <View style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
+        <View style={{ paddingVertical: 6 }}>
           <SessionFilters value={filter} onChange={onFilter} />
         </View>
         <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
@@ -195,6 +205,7 @@ export function MobileSearch({
             selected={selected}
             connected={connected}
             onOpen={onOpen}
+            onManage={onManage}
             empty={query ? "没有找到匹配的会话" : "暂无符合条件的会话"}
           />
         </ScrollView>

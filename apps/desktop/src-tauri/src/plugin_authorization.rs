@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
@@ -16,6 +18,24 @@ struct Projection {
     workspaces: Vec<Value>,
     resources: Vec<Value>,
     active_workspace: Value,
+    profiles: Vec<ModelProfile>,
+    roles: Vec<EditorRole>,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ModelProfile {
+    id: Value,
+    name: Value,
+    model: Value,
+    protocol: Value,
+    base_url: Value,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct EditorRole {
+    id: Value,
+    name: Value,
+    identity: Value,
 }
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -32,6 +52,7 @@ struct Session {
     directory: Value,
     archived_at: Value,
     workspace_id: Value,
+    profile_id: Value,
     permission_mode: Value,
     plugin_contexts: Value,
     forge: Value,
@@ -66,15 +87,27 @@ pub(crate) fn read(file: &Path) -> Result<Value, String> {
         .map_err(|_| "插件授权缓存不可用")?;
     // Atomic workspace replacement changes the file identity. Re-stat every
     // call so revocations, removals and external saves invalidate immediately.
-    let current = stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)?;
-    if let Some((old, value)) = cache.get(file) {
-        if *old == current {
-            return Ok(value.clone());
+    for _ in 0..3 {
+        let current = stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)?;
+        if let Some((old, value)) = cache.get(file) {
+            if *old == current {
+                return Ok(value.clone());
+            }
+        }
+        let handle = File::open(file).map_err(|e| e.to_string())?;
+        if let Some((opened, value)) = read_current_projection(file, handle)? {
+            if cache.len() >= 16 {
+                cache.clear();
+            }
+            cache.insert(file.to_path_buf(), (opened, value.clone()));
+            return Ok(value);
         }
     }
-    let handle = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    Err("插件授权正在更新，请重试".into())
+}
+
+fn read_current_projection(file: &Path, handle: File) -> Result<Option<(Stamp, Value)>, String> {
     let opened = stamp(&handle.metadata().map_err(|e| e.to_string())?)?;
-    use std::io::Read;
     let mut bytes = Vec::with_capacity(opened.len as usize);
     handle
         .take(opened.len.saturating_add(1))
@@ -82,14 +115,11 @@ pub(crate) fn read(file: &Path) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let projection: Projection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let value = serde_json::to_value(projection).map_err(|e| e.to_string())?;
-    // Do not cache across a concurrent atomic replacement.
-    if opened == stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)? {
-        if cache.len() >= 16 {
-            cache.clear();
-        }
-        cache.insert(file.to_path_buf(), (opened, value.clone()));
+    // A replaced generation may contain permissions that have been revoked.
+    if opened != stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)? {
+        return Ok(None);
     }
-    Ok(value)
+    Ok(Some((opened, value)))
 }
 /// Publish the small authorization projection from a workspace write that
 /// already has parsed data. Bind it to that exact file generation, never a
@@ -110,7 +140,9 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
     };
     let selected = serde_json::json!({
         "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest"])).collect::<Vec<_>>(),
-        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
+        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId","profileId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
+        "profiles":snapshot["profiles"].as_array().into_iter().flatten().map(|p|fields(p,&["id","name","protocol","model","baseUrl"])).collect::<Vec<_>>(),
+        "roles":snapshot["roles"].as_array().into_iter().flatten().map(|r|fields(r,&["id","name","identity"])).collect::<Vec<_>>(),
         "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"]
     });
     let Ok(projection) = serde_json::from_value::<Projection>(selected) else {
@@ -122,10 +154,9 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
     let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() else {
         return;
     };
-    if std::fs::metadata(file).ok().and_then(|m| stamp(&m).ok()) != Some(written) {
+    if std::fs::metadata(file).ok().and_then(|m| stamp(&m).ok()).as_ref() != Some(&written) {
         return;
     }
-    let Ok(written) = stamp(metadata) else { return };
     if cache.len() >= 16 {
         cache.clear();
     }
@@ -141,17 +172,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("workspace.json");
         let mut state = json!({"plugins":[{"id":"p","enabled":true,"manifest":{"permissions":["storage"]},"script":"private-js"}],"sessions":[{"id":"s","directory":"/project","messages":[{"text":"private-transcript"}],"archivedAt":42}],"workspaces":[{"path":"/project"}],"resources":[],"activeWorkspace":"w"});
+        state["profiles"] = json!([{"id":"model","name":"Model","protocol":"openai","model":"configured","baseUrl":"https://example.com","apiKey":"private-key"}]);
+        state["sessions"][0]["profileId"] = json!("model");
         crate::storage::save(&file, &state).unwrap();
         let first = read(&file).unwrap();
         assert!(!first.to_string().contains("private"));
         assert_eq!(first["sessions"][0]["archivedAt"], 42);
+        assert_eq!(first["sessions"][0]["profileId"], "model");
+        assert_eq!(first["profiles"][0]["model"], "configured");
         assert_eq!(first["plugins"][0]["enabled"], true);
         assert_eq!(read(&file).unwrap(), first);
         // Simulate an external/older process that cannot publish our cache.
+        let old_generation = File::open(&file).unwrap();
         state["plugins"][0]["enabled"] = json!(false);
         let replacement = dir.join("external.json");
         std::fs::write(&replacement, serde_json::to_vec(&state).unwrap()).unwrap();
         std::fs::rename(replacement, &file).unwrap();
+        assert!(read_current_projection(&file, old_generation).unwrap().is_none());
         assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], false);
         // Publishing the prior generation cannot resurrect that permission.
         let stale_metadata = std::fs::metadata(&file).unwrap();

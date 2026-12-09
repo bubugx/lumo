@@ -66,17 +66,21 @@ test("live bounded snapshots preserve paged mobile history and update active chu
 test("switching tool contexts preserves each file/tab and background opens cannot steal focus", () => {
   const dock = useToolDock.getState();
   dock.activateContext("a");
-  const a = dock.open("files", { path: "/a/file.ts", dirty: true });
+  dock.openFile({ sessionId: "a", cwd: "/a", path: "/a/file.ts" });
+  const a = useToolDock.getState().tabs[0];
+  const draft = a.files![0].id;
+  dock.markFileDirty(a.id, draft, true);
   dock.activateContext("b");
   expect(useToolDock.getState().activeId).toBe("");
   const b = dock.open("browser", { url: "http://localhost:3000" });
   dock.open("terminal", { sessionId: "a", terminalId: "bg", shell: true });
+  dock.openFile({ sessionId: "a", cwd: "/a", path: "/a/other.ts" }, false);
   expect(useToolDock.getState().activeId).toBe(b.id);
   dock.activateContext("a");
   expect(useToolDock.getState().activeId).toBe(a.id);
-  expect(useToolDock.getState().tabs.find((t) => t.id === a.id)?.dirty).toBe(
-    true,
-  );
+  const viewer = useToolDock.getState().tabs.find((t) => t.id === a.id);
+  expect(viewer?.activeFileId).toBe(draft);
+  expect(viewer?.files?.map(file => [file.path, !!file.dirty])).toEqual([["/a/file.ts", true], ["/a/other.ts", false]]);
   dock.activateContext("b");
   expect(useToolDock.getState().activeId).toBe(b.id);
 });

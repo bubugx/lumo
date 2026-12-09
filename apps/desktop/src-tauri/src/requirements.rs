@@ -23,9 +23,13 @@ pub(crate) fn database(root:&Path,plugin:&str)->Result<Connection,String>{
     db.execute_batch("CREATE TABLE IF NOT EXISTS requirement_documents(plugin TEXT NOT NULL,id TEXT NOT NULL,doc TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(plugin,id)); CREATE TABLE IF NOT EXISTS requirement_bindings(plugin TEXT NOT NULL,session TEXT NOT NULL,requirement TEXT NOT NULL,PRIMARY KEY(plugin,session)); CREATE TABLE IF NOT EXISTS requirement_commands(plugin TEXT NOT NULL,owner TEXT,id TEXT,hash TEXT,result TEXT,PRIMARY KEY(plugin,owner,id));").map_err(err)?;
     crate::client_storage::migrate(root,&mut db,&format!("requirements-v1:{plugin}"),&root.join("plugins").join(plugin).join("data/requirements.sqlite"),&[("requirements","requirement_documents"),("bindings","requirement_bindings"),("commands","requirement_commands")],Some(plugin))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS requirement_links(plugin TEXT NOT NULL,requirement TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('session','project')),target TEXT NOT NULL,PRIMARY KEY(plugin,requirement,kind,target)); CREATE INDEX IF NOT EXISTS requirement_links_target ON requirement_links(plugin,kind,target);").map_err(err)?;
-    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
     let namespace=format!("requirement-links-v1:{plugin}");
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM client_migrations WHERE namespace=?1)",[&namespace],|r|r.get::<_,bool>(0)).map_err(err)? {
+    const MIGRATED: &str = "SELECT EXISTS(SELECT 1 FROM client_migrations WHERE namespace=?1)";
+    if db.query_row(MIGRATED, [&namespace], |row| row.get::<_, bool>(0)).map_err(err)? {
+        return Ok(db);
+    }
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    if !tx.query_row(MIGRATED, [&namespace], |row| row.get::<_, bool>(0)).map_err(err)? {
         let rows=tx.execute("INSERT OR IGNORE INTO requirement_links SELECT plugin,requirement,'session',session FROM requirement_bindings WHERE plugin=?1 AND session<>''",[plugin]).map_err(err)?;
         tx.execute("INSERT INTO client_migrations VALUES(?1,'requirement_bindings','',?2,?3)",params![namespace,rows as i64,now()]).map_err(err)?;
     }

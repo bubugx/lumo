@@ -73,8 +73,10 @@ export function Modal({
   title,
   children,
   onClose,
+  className = "",
 }: {
   title: string;
+  className?: string;
   children: React.ReactNode;
   onClose: () => void;
 }) {
@@ -91,7 +93,7 @@ export function Modal({
         <Dialog.Content
           ref={drag.ref}
           style={drag.style}
-          className="modal"
+          className={`modal ${className}`}
           aria-describedby={undefined}
           onEscapeKeyDown={event => {
             // The editor owns the first Escape while its portalled suggestions are open.

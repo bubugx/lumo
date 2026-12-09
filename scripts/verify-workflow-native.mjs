@@ -50,8 +50,8 @@ for (const name of ["lumo.plugin.json", "panel.html", "icon.svg"])
 const pluginQA = String.raw`
 ;(async () => {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const until = async (predicate, name) => {
-    for (let i = 0; i < 200; i++) {
+  const until = async (predicate, name, attempts = 200) => {
+    for (let i = 0; i < attempts; i++) {
       const value = predicate();
       if (value) return value;
       await wait(30);
@@ -96,11 +96,41 @@ const pluginQA = String.raw`
         stored.nodes[1].fail !== "writer" || stored.nodes[3].childId !== "delivery-workflow") throw Error("Reloaded workflow differs from saved graph");
     const button = name => Array.from(document.querySelectorAll("button")).find(item =>
       (item.getAttribute("aria-label") || item.textContent.trim()) === name);
+    const enter = (field, value) => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    button("Agent 编排").click();
+    const request = await until(() => document.querySelector(".assistant-form textarea"), "assistant input");
+    enter(request, "QA_NAME_FLOW");
+    await until(() => !button("发送给 Agent")?.disabled, "authoring request enabled");
+    button("发送给 Agent").click();
+    const animation = await until(() => document.querySelector(".assistant-diagram span"), "generation animation");
+    if (getComputedStyle(animation).animationName !== "assistant-node-pulse") throw Error("Missing generation animation");
+    const option = await until(() => button("询问目标环境"), "Agent clarification options");
+    option.click();
+    await until(() => document.querySelectorAll(".generated-graph .canvas-card").length === 4, "generated graph reveal");
+    if (document.querySelector(".save-state").textContent !== "有未保存的更改") throw Error("Generated graph was marked saved");
+    button("保存工作流").click();
+    await until(() => document.querySelector(".save-state")?.textContent === "已保存", "saved generated graph");
+    const generated = (await lumo.invoke("workflow.list")).find(item => item.name === "生成的发布流程");
+    if (generated?.version !== 4 || generated.nodes[0].choices[1].next !== "decline") throw Error("Generated choice graph roundtrip differs");
+    button("返回工作流管理").click();
+    await until(() => button("新建工作流"), "library after generation");
     button("新建工作流").click();
     await until(() => button("添加节点"), "editor");
     await choose("执行 Agent", "验收 Agent author");
     await until(() => button("刷新模型列表"), "model catalog loaded");
+    const modelSearch = document.querySelector('[aria-label="搜索执行模型"]');
+    const enterModelSearch = value => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(modelSearch, value);
+      modelSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    enterModelSearch("missing-model");
+    await until(() => modelSearch.closest(".field")?.querySelector('[role="status"]')?.textContent === "没有匹配的模型", "unmatched model search");
+    enterModelSearch("author-fixture-model");
     await choose("执行模型", "author workflow model");
+    enterModelSearch("");
     await choose("执行 Agent", "验收 Agent reviewer");
     await until(() => document.querySelector('[aria-label="执行模型"]')?.textContent.includes("使用默认设置"), "Agent change resets model");
     button("添加节点").click();
@@ -156,10 +186,6 @@ const pluginQA = String.raw`
     button("文本").click();
     const name = document.querySelector(".knowledge-import input");
     const text = await until(() => document.querySelector(".knowledge-import textarea"), "text source field");
-    const enter = (field, value) => {
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, value);
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    };
     enter(name, "工作流验收导入资料");
     enter(text, "workflowimportorbit 工作流导入资料内容。");
     button("导入并关联").click();
@@ -173,7 +199,15 @@ const pluginQA = String.raw`
       row.innerText.includes(imported.name) && row.querySelector("input").checked)) {
       throw Error("Imported knowledge was not listed and selected");
     }
-    await lumo.invoke("qa.done", { saved, editor: true, imported: imported.name });
+    await lumo.invoke("qa.done", { saved, generated, editor: true, imported: imported.name });
+    await until(() => button("开始需求整理"), "capture entry while dirty editor exists", 2600);
+    button("开始需求整理").click();
+    (await until(() => button("放弃更改"), "confirm discarding old editor")).click();
+    await until(() => document.querySelector(".generated-graph .canvas-card"), "capture automatically generated");
+    if (document.querySelector("#workflow-name")?.value !== "会话整理流程") throw Error("Did not generate the captured workflow");
+    button("保存工作流").click();
+    await until(() => document.querySelector(".save-state")?.textContent === "已保存", "capture persisted");
+    await lumo.invoke("qa.done", { capture: true });
   } catch (error) {
     await lumo.invoke("qa.done", { error: String(error.message || error), stack: String(error.stack || ""), body: document.body.innerText });
   }
@@ -195,10 +229,40 @@ const roles = ["reviewer", "author"].map(id => ({
 }));
 let finish;
 const result = new Promise(resolve => { finish = resolve; });
+const modelRequests = [];
 const server = createServer(async (request, response) => {
   response.setHeader("Access-Control-Allow-Origin", "*");
   let raw = "";
   for await (const chunk of request) raw += chunk;
+  if (request.url === "/v1/chat/completions") {
+    const body = JSON.parse(raw);
+    modelRequests.push(body);
+    const prompt = body.messages.at(-1).content;
+    const isCapture = body.messages.some(message => message.content.includes("最终交付通过"));
+    const data = isCapture ? { workflow: {
+      name: "会话整理流程", start: "delivery", nodes: [
+        { id: "delivery", kind: "custom", name: "整理交付", prompt: "根据输入复用验证和交付步骤。", next: "" },
+      ],
+    } } : prompt === "QA_NAME_FLOW" ? { question: "需要按目标环境分流吗？", options: ["询问目标环境", "使用默认环境"] }
+      : { workflow: { name: "生成的发布流程", start: "env", nodes: [
+        { id: "env", name: "选择目标环境", kind: "ask", askMode: "choice", prompt: "选择目标环境",
+          choices: [{ id: "staging", label: "预览", next: "scope" }, { id: "prod", label: "生产", next: "decline" }] },
+        { id: "scope", name: "选择检查项", kind: "ask", askMode: "multiple", prompt: "选择检查项", next: "report",
+          choices: [{ id: "tests", label: "测试" }, { id: "logs", label: "日志" }] },
+        { id: "report", kind: "ask", name: "检查交接", askMode: "text", prompt: "勾选了 {{previous}}，请补充说明", next: "" },
+        { id: "decline", kind: "ask", name: "生产交接", askMode: "text", prompt: "请补充生产环境的交接说明", next: "" },
+      ] } };
+    response.setHeader("Content-Type", "text/event-stream");
+    response.flushHeaders();
+    const frames = (payload, reason) => "data: " + JSON.stringify({
+      id: "fixture", object: "chat.completion.chunk", model: body.model,
+      choices: [{ index: 0, delta: { content: payload }, finish_reason: reason }],
+    }) + "\n\n";
+    await new Promise(resolve => setTimeout(resolve, 360));
+    response.write(frames(JSON.stringify(data), null));
+    response.end(frames("", "stop") + "data: [DONE]\n\n");
+    return;
+  }
   response.end("ok");
   if (request.url === "/result") finish(JSON.parse(raw));
   else console.log(raw);
@@ -236,31 +300,31 @@ const check = (value, label) => { if (!value) throw Error(label) };
 const content = () => session().messages.flatMap(message => message.blocks.map(block => block.text)).join("\\n");
 const agents = ${JSON.stringify(agents)};
 const detections = agents.map(agent => ({ id: agent.id, installed: true }));
-const request = async extra => {
-  await until(async () => (await listWorkflows(call)).length > 0, "workflow database available to the conversation");
+const request = async (extra, optionName = "验收返工流程") => {
   const composer = await until(() => Array.from(document.querySelectorAll(".tiptap")).find(editor => editor.getClientRects().length), "visible conversation composer");
-  await getCurrentWindow().setFocus();
-  composer.focus();
-  await until(() => document.activeElement === composer, "workbench editor focus");
-  await wait(250);
-  document.execCommand("insertText", false, "@");
-  await until(() => document.querySelector(".mention-popup"), "@ suggestions popup");
-  document.execCommand("insertText", false, "验收返工");
+  check(composer.editor?.commands, "TipTap editor command surface is unavailable");
+  composer.editor.view.focus();
+  composer.editor.commands.clearContent();
+  composer.editor.commands.insertContent("@" + optionName);
   await until(() => [...document.querySelectorAll('[role="option"][aria-selected="true"]')]
-    .find(option => option.textContent.includes("验收返工流程")), "@ workflow suggestion filtered and selected");
+    .find(option => option.textContent.includes(optionName)), "@ workflow suggestion filtered and selected");
   composer.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter" }));
-  await until(() => composer.querySelector('[data-type="mention"]'), "rich-text workflow mention");
-  document.execCommand("insertText", false, extra);
+  await until(() => composer.querySelector('[data-type="mention"]') && !document.querySelector(".mention-popup"), "rich-text workflow mention");
+  await wait(100);
+  composer.editor.commands.setTextSelection(composer.editor.state.doc.content.size - 1);
+  composer.editor.commands.insertContent([{ type: "text", text: " " + extra }]);
   await until(() => composer.textContent.includes(extra), "workflow task input");
   await wait(100);
-  composer.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter" }));
+  const send = await until(() => document.querySelector('button[aria-label="发送任务"]:not([disabled])'), "send button with current draft");
+  send.click();
 };
 (async () => {
   try {
     const plugin = await call("install_plugin", { directory: ${JSON.stringify(packaged)} });
+    await call("save_model_key", { profileId: "fixture-custom", key: "workflow-fixture-key" });
     const seed = {
       agents, detections, libraryRoot: await call("library_directory"), roles: ${JSON.stringify(roles)},
-      profiles: [{ id: "fixture-custom", name: "继承模型", model: "inherited-model", baseUrl: "http://127.0.0.1:1", apiKey: "fixture" }], plugins: [{...plugin, enabled: true}],
+      profiles: [{ id: "fixture-custom", name: "继承模型", model: "inherited-model", baseUrl: ${JSON.stringify(endpoint + "/v1")}, protocol: "openai", hasKey: true }], plugins: [{...plugin, enabled: true}],
       workspaces: [{id: "qa-project", name: "工作流隔离验收", path: ${JSON.stringify(project)}}],
       resources: ${JSON.stringify(resources)},
       activeWorkspace: "qa-project", activeSession: "workflow-qa",
@@ -281,7 +345,7 @@ const request = async extra => {
     if (state().page !== "plugin") state().update({ page: "plugin", pluginId: WORKFLOW_PLUGIN, pluginSurface: "sidebar" });
     const panel = await until(() => window.__workflowQA, "native plugin panel");
     check(!panel.error, panel.error + " " + panel.body);
-    const { saved, imported } = panel;
+    const { saved, generated, imported } = panel;
     check(panel.editor && imported, "Hosted editor and knowledge import validation did not run");
     await report("/progress", { checked: "native canvas, inline reference insertion, undo and redo, dangling-edge validation, numeric steppers, native knowledge import and binding, SQLite save and reload" });
     state().update({ page: "workbench" });
@@ -293,7 +357,8 @@ const request = async extra => {
     check(content().includes("未通过，转到「撰写」") && content().includes("通过，转到「核对工具」"), content());
     check(content().includes("最终交付通过") && content().includes("共执行 7 步"), content());
     await report("/progress", { checked: "rich-text @ execution, fail loop, pass branch and final delivery" });
-    await request("暂停验收");
+    void state().send('[@ id="workflow:qa-workflow" label="验收返工流程"] 暂停验收', [],
+      { mentionIds: ["workflow:qa-workflow"] }).catch(error => console.error(error));
     await until(() => session().messages.filter(message => message.role === "assistant").length === 7, "active second run");
     await state().stop("workflow-qa");
     await until(() => session().status === "cancelled" && !session().workflowInProgress, "cancellation");
@@ -334,7 +399,25 @@ const request = async extra => {
     await waitStatus("cancelled");
     check(!state().workflowQuestions["workflow-qa"] && !document.querySelector(".workflow-question"), "Question did not clear on stop");
     await report("/progress", { checked: "native chat form, wait for text, variable substitution, confirm and reject branches, cancellation while waiting" });
-    await report("/result", { passed: true, saved: saved.name, imported, questions: true, nodes: steps.map(step => ({ name: step.name, agentId: step.agentId, roleId: step.roleId })), cancellation: true, editor: true });
+    void state().send('[@ id="workflow:' + generated.id + '" label="生成的发布流程"] 运行生成结果', [], { mentionIds: ["workflow:" + generated.id] });
+    await question("选择目标环境");
+    check(cardButton("提交回答").disabled, "Empty radio selection should be disabled");
+    document.querySelector('.workflow-question input[value="staging"]').click();
+    cardButton("提交回答").click();
+    await question("选择检查项");
+    document.querySelector('.workflow-question input[value="tests"]').click();
+    document.querySelector('.workflow-question input[value="logs"]').click();
+    cardButton("提交回答").click();
+    await question("检查交接");
+    check(document.querySelector(".workflow-question .decision-question").textContent.includes("测试、日志"), "Selected labels were not passed downstream");
+    await fillAnswer("完成");
+    await waitStatus("completed");
+    check(content().includes("选择了「预览」，转到「选择检查项」") && !content().includes("等待你补充内容\\n\\n请补充生产环境"), content());
+    await request("整理最初的报告任务", "需求整理");
+    await until(() => window.__workflowQA?.capture || window.__workflowQA?.error, "captured workflow saved");
+    check(window.__workflowQA.capture, JSON.stringify(window.__workflowQA));
+    check((await listWorkflows(call)).some(workflow => workflow.name === "会话整理流程"), "Captured workflow missing from library");
+    await report("/result", { passed: true, saved: saved.name, generated: generated.name, capture: true, imported, questions: true, nodes: steps.map(step => ({ name: step.name, agentId: step.agentId, roleId: step.roleId })), cancellation: true, editor: true });
   } catch (error) {
     await report("/result", { passed: false, error: String(error.message || error), stack: String(error.stack || ""), popup: document.querySelector(".mention-popup")?.innerText, plugins: state().plugins.map(plugin => ({id: plugin.id, enabled: plugin.enabled, permissions: plugin.manifest.permissions})), activeElement: document.activeElement?.outerHTML.slice(0, 200), content: session() && content(), body: document.body.innerText.slice(-5000) });
   }
@@ -388,8 +471,16 @@ try {
     timer = setTimeout(() => resolve({ passed: false, error: "Native test exceeded 90 seconds" }), 90000);
   })]);
   const turns = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
-  await writeFile(join(output, "result.json"), JSON.stringify({ ...report, turns }, null, 2));
+  const modelTurns = modelRequests.map(body => ({
+    prompt: body.messages.at(-1).content,
+    includesPriorDelivery: body.messages.some(message => message.content.includes("最终交付通过")),
+  }));
+  await writeFile(join(output, "result.json"), JSON.stringify({ ...report, modelTurns, turns }, null, 2));
   assert.equal(report.passed, true, JSON.stringify(report));
+  assert.equal(modelRequests.length, 3);
+  assert.ok(modelRequests[1].messages.some(message => message.role === "assistant" && message.content === "需要按目标环境分流吗？"));
+  assert.ok(modelRequests[2].messages.some(message => message.content.includes("最终交付通过")));
+  assert.ok(modelRequests[2].messages.at(-1).content.includes("整理最初的报告任务"));
   assert.deepEqual(turns.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
     [["撰写", 1], ["审核", 1], ["撰写", 2], ["审核", 2], ["核对工具", 1], ["交付", 1]]);
   assert.ok(turns[0].prompt.includes("请生成带来源的报告"));

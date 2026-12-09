@@ -8,10 +8,11 @@ import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
 import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
 import { refreshSessionDeliveries, usePluginResourceFocus, type DeliverySnapshot } from "../session-deliveries";
 import { openSessionDelivery } from "../delivery-navigation";
-import { deleteWorkflow, listWorkflows, saveWorkflow, workflowAgent, workflowResources, WORKFLOW_CHANGED, WORKFLOW_PLUGIN } from "../workflows";
+import { bindWorkflow, deleteWorkflow, listWorkflows, readWorkflow, saveWorkflow, workflowAgent, workflowLibrary, workflowResources, WORKFLOW_CHANGED, WORKFLOW_PLUGIN } from "../workflows";
 import { parseMcpDocument } from "../mcp-config";
 import { discoverModels } from "../agent-models";
 import { instanceAgent } from "../provider-instances";
+import { parseWorkflowSuggestion, releaseWorkflowCapture, workflowAssistantEnabled, workflowAuthoringContext, workflowAuthoringData, workflowAuthoringInstructions, workflowCapture } from "../workflow-authoring";
 
 export interface PluginDispatcherDependencies {
   getState: () => Hub;
@@ -86,6 +87,18 @@ export class PluginDispatcher {
       "workflow.catalog",
       "workflow.models",
       "workflow.list",
+      "workflow.assistantContext",
+      "workflow.cancelGeneration",
+      "workflow.releaseCapture",
+      "git.context",
+      "git.refs",
+      "git.graph",
+      "git.diff",
+      "git.compare",
+      "git.commitDiff",
+      "git.stashes",
+      "git.history",
+      "git.openDiff",
     ].includes(method);
     if (
       method !== "designReference.read" &&
@@ -257,12 +270,26 @@ export class PluginDispatcher {
       };
     } else if (method.startsWith("git.")) {
       if (this.runtimeOnly) throw Error("Git 工具由宿主执行");
-      result = await this.dependencies.call("plugin_git", {
-        pluginId: this.pluginId,
-        action: method.slice(4),
-        args,
-        sessionId: state.activeSession || "",
-      });
+      const sessionId = state.activeSession || "";
+      if (method === "git.openDiff") {
+        if (this.pluginId !== "lumo.git-workspace" || !permissions.includes("git.read"))
+          throw Error("插件缺少 Git 差异查看权限");
+        const action = String(args.action);
+        if (!["diff", "compare", "commitDiff"].includes(action))
+          throw Error("未知的 Git 差异类型");
+        const diff = await this.dependencies.call<{ path: string; original: string; modified: string }>("plugin_git", {
+          pluginId: this.pluginId, action, args: { ...args, editor: true }, sessionId,
+        });
+        this.assertActive();
+        if ((this.dependencies.getState().activeSession || "") !== sessionId)
+          throw Error("会话已切换，请重新打开");
+        this.dependencies.emit("lumo:git-diff", diff);
+        result = true;
+      } else {
+        result = await this.dependencies.call("plugin_git", {
+          pluginId: this.pluginId, action: method.slice(4), args, sessionId,
+        });
+      }
     } else if (method.startsWith("deploy.")) {
       const action = method.slice(7);
       const permission = ["catalog", "context", "job", "history"].includes(
@@ -309,6 +336,7 @@ export class PluginDispatcher {
         result = {
           modelSelection: true,
           userQuestions: true,
+          authoring: workflowAssistantEnabled(state),
           agents: state.agents.map(agent => ({
             ...label(agent), installed: state.detections.some(d => d.id === agent.id && d.installed),
           })),
@@ -323,6 +351,67 @@ export class PluginDispatcher {
               return { ...label(resource), kind: resource.kind, servers };
             }),
         };
+      } else if (method === "workflow.assistantContext") {
+        if (!workflowAssistantEnabled(state)) throw Error("工作流插件缺少模型辅助权限");
+        const source = workflowCapture(session);
+        result = {
+          ...workflowAuthoringContext(state, session),
+          source: source ? { id: source.id, name: source.name, request: source.request } : undefined,
+        };
+      } else if (method === "workflow.releaseCapture") {
+        if (workflowCapture(session)?.id === args.sourceId) releaseWorkflowCapture(args.sourceId);
+        result = null;
+      } else if (method === "workflow.generate" || method === "workflow.cancelGeneration") {
+        if (!workflowAssistantEnabled(state)) throw Error("工作流插件缺少模型辅助权限");
+        const { requestId } = args;
+        if (typeof requestId !== "string" || !/^[a-z0-9-]{1,100}$/i.test(requestId))
+          throw Error("工作流生成请求无效");
+        if (method === "workflow.cancelGeneration") {
+          return call("plugin_editor", { pluginId: this.pluginId, action: "cancel", args: { requestId }, sessionId: "" });
+        }
+        const { profileId, prompt, history = [], sourceId } = args;
+        const source = sourceId ? workflowCapture(session) : undefined;
+        if (sourceId && source?.id !== sourceId) throw Error("来源会话已切换，请重新发起 @需求整理");
+        if (!workflowAuthoringContext(state, session).profiles.some(profile => profile.id === profileId))
+          throw Error("请先在模型设置中添加可用的客户端模型");
+        if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 8000 ||
+          !Array.isArray(history) || history.length > 16 ||
+          history.some(turn => !["user", "assistant"].includes(turn?.role) ||
+            typeof turn?.content !== "string" || turn.content.length > 8000))
+          throw Error("工作流生成对话无效");
+        const library = await listWorkflows(call);
+        const assertScope = () => {
+          this.assertActive();
+          const latest = this.dependencies.getState();
+          if (!workflowAssistantEnabled(latest) || latest.activeSession !== state.activeSession ||
+            latest.activeWorkspace !== state.activeWorkspace ||
+            (source && workflowCapture(latest.sessions.find(item => item.id === latest.activeSession))?.id !== source.id))
+            throw Error("工作流生成的会话或项目已变化，请重试");
+        };
+        assertScope();
+        const onEvent = this.dependencies.createChannel();
+        let streaming = false;
+        onEvent.onmessage = payload => {
+          if (streaming || !payload.delta) return;
+          streaming = true;
+          this.dependencies.postEvent("workflow.generation.delta", { requestId, active: true });
+        };
+        const reply = await call<{ text: string }>("plugin_editor", {
+          pluginId: this.pluginId, action: "workflow", sessionId: session?.id || "", onEvent,
+          args: { requestId, profileId, prompt, history, instructions: workflowAuthoringInstructions,
+            text: workflowAuthoringData(state, session, library, source?.transcript) },
+        });
+        assertScope();
+        const suggestion = parseWorkflowSuggestion(reply.text);
+        if (suggestion.workflow) {
+          const definitions = await workflowLibrary(suggestion.workflow, id => readWorkflow(call, id));
+          assertScope();
+          const latest = this.dependencies.getState();
+          const installed = latest.detections.find(agent => agent.installed)?.id || "";
+          const execution = session || { workspaceId: latest.activeWorkspace, agentId: installed };
+          for (const workflow of definitions.values()) bindWorkflow(workflow, latest, execution, [], true);
+        }
+        result = suggestion;
       } else if (method === "workflow.models") {
         const { agentId = "", roleId = "", refresh = false } = args;
         if (typeof agentId !== "string" || typeof roleId !== "string" || typeof refresh !== "boolean")

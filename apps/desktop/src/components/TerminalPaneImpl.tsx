@@ -13,20 +13,30 @@ export function TerminalPane({
   visible,
   terminalId,
   sessionId,
+  closeOnUnmount = false,
 }: {
   cwd: string;
   visible: boolean;
   terminalId: string;
   sessionId?: string;
+  closeOnUnmount?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerminal | null>(null);
+  const opening = useRef<Promise<unknown> | undefined>(undefined);
+  const shown = useRef(visible);
+  shown.current = visible;
   const [exited,setExited] = useState(false);
   const [restart,setRestart] = useState(0);
   const notify = useHub((s) => s.notify);
   useEffect(() => {
     if (visible) terminal.current?.focus();
   }, [visible]);
+  useEffect(() => () => {
+    if (!closeOnUnmount || !opening.current) return;
+    void opening.current.catch(() => {}).then(() => call("terminal_close", { id: terminalId }))
+      .catch(error => notify(errorText(error)));
+  }, [closeOnUnmount, terminalId, notify]);
   useEffect(() => {
     if (!ref.current) return;
     let alive = true;
@@ -103,12 +113,14 @@ export function TerminalPane({
         return;
       }
       try {
-        const snapshot = await call<{
+        const pending = call<{
           bytes: number[];
           start: number;
           end: number;
           running: boolean;
         }>("terminal_open", { cwd, id, sessionId });
+        opening.current = pending;
+        const snapshot = await pending;
         if (!alive) return;
         term.write(new Uint8Array(snapshot.bytes));
         cursor = snapshot.end;
@@ -123,9 +135,10 @@ export function TerminalPane({
         }
         fit.fit();
         await call("terminal_resize", { id, rows: term.rows, cols: term.cols });
-        if (ref.current?.offsetParent && visible) term.focus();
+        if (!alive) return;
+        if (ref.current?.offsetParent && shown.current) term.focus();
       } catch (e) {
-        term.writeln(errorText(e));
+        if (alive) term.writeln(errorText(e));
       }
     })();
     const resize = new ResizeObserver(() => {
