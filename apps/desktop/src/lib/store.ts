@@ -73,8 +73,9 @@ const stateSave = createScheduledSave(
   () => call("save_state", { snapshot: snapshot(useHub.getState()) }),
   error => useHub.getState().notify(errorText(error)),
 );
-let stopHostStream: (() => void) | undefined;
+let stopHostStream: (() => Promise<void>) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
+let saveAfterRecovery = false;
 /** Structural host mutations require a fully consumed and persisted projection.
  * The native commit checks the actual head again, so a racing event is retried
  * without ever repeating its preceding filesystem operation. */
@@ -331,6 +332,12 @@ export const useHub = create<Hub>((set, get) => ({
     if ("activeSession" in data || "activeWorkspace" in data) rememberNavigation(get());
     // Workbench navigation is transient; it must not serialize a large history.
     if (!persist) return;
+    // A failed recovery leaves the last durable snapshot and cursor available
+    // for retry. Schedule one save once reconciliation succeeds.
+    if (!get().ready) {
+      saveAfterRecovery = true;
+      return;
+    }
     stateSave.schedule(applyingReplayableOutput);
   },
   notify(text) {
@@ -350,80 +357,79 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async init() {
     const initStarted = performance.now();
-    let hydrateStarted = initStarted;
-    try {
-      const loadStarted = performance.now();
-      let saved = await call<Snapshot | null>("load_state");
-      startupPhase("load_state", loadStarted);
-      hydrateStarted = performance.now();
-      if (saved?.version === 1) saved = migrateRoleCatalog(saved);
-      // Versions before durable projection had no cursor. Keep their existing
-      // transcript and usage intact instead of replaying already-applied deltas.
-      if (desktop && saved && saved.hostEventCursor === undefined)
-        saved.hostEventCursor = await call<number>("host_event_head");
-      if (saved?.version === 1)
-        set({
-          ...initial,
-          ...saved,
-          providerInstances: validInstances(saved),
-          defaultPermissionMode: permissionPreference(saved),
-          agentStateVersion: 1,
-          resources: saved.resources.map((r) =>
-            r.kind === "map" ? { ...r, kind: "rule" as const } : r,
-          ),
-          agents: [
-            ...saved.agents,
-            ...AGENTS.filter((a) => !saved.agents.some((x) => x.id === a.id)),
-          ],
-          roles: saved.roles.map((r) => ({
-            ...r,
-            profileId: saved.profiles.some((p) => p.id === r.profileId)
-              ? r.profileId
-              : "",
-          })),
-          sessions: saved.sessions.map((s) => ({
-            ...s,
-            queuedMessages: s.queuedMessages?.map(m => m.queuePending ? { ...m, queuePending: false } : m),
-            deviceTask: s.deviceTask && !s.messages.length ? { ...s.deviceTask, error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。" } : s.deviceTask,
-            nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
-            teamRun:
-              s.teamRun?.status === "active" && !s.teamRun.hostManaged
-                ? {
-                    ...s.teamRun,
-                    status: "paused",
-                    detail: "应用重新启动，点击继续恢复协作。",
-                    tasks: s.teamRun.tasks.map((task) =>
-                      task.status === "running"
-                        ? { ...task, status: "cancelled" }
-                        : task,
-                    ),
-                  }
-                : s.teamRun,
-            execution:
-              s.execution?.status === "active"
-                ? {
-                    ...pausedExecution(s.execution),
-                    detail: "应用重新启动，点击继续恢复任务",
-                  }
-                : s.execution,
-            profileId: saved.profiles.some((p) => p.id === s.profileId)
-              ? s.profileId
-              : "",
-            // The host receipt, rather than a WebView restart, determines
-            // whether an in-flight run/approval is still valid.
-            messages: s.messages,
-          })),
-        });
-      const navigation = restoreNavigation(get());
-      if (navigation) set(navigation);
-      if (saved?.recoveryNotice) get().notify(saved.recoveryNotice);
-    } catch (e) {
-      get().notify(errorText(e));
-    }
+    set({ ready: false });
+    saveAfterRecovery = false;
+    await stopHostStream?.();
+    const loadStarted = performance.now();
+    let saved = await call<Snapshot | null>("load_state");
+    startupPhase("load_state", loadStarted);
+    const hydrateStarted = performance.now();
+    if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
+    if (saved?.version === 1) saved = migrateRoleCatalog(saved);
+    // Versions before durable projection had no cursor. Keep their existing
+    // transcript and usage intact instead of replaying already-applied deltas.
+    if (desktop && saved && saved.hostEventCursor === undefined)
+      saved.hostEventCursor = await call<number>("host_event_head");
+    if (saved?.version === 1)
+      set({
+        ...initial,
+        ...saved,
+        providerInstances: validInstances(saved),
+        defaultPermissionMode: permissionPreference(saved),
+        agentStateVersion: 1,
+        resources: saved.resources.map((r) =>
+          r.kind === "map" ? { ...r, kind: "rule" as const } : r,
+        ),
+        agents: [
+          ...saved.agents,
+          ...AGENTS.filter((a) => !saved.agents.some((x) => x.id === a.id)),
+        ],
+        roles: saved.roles.map((r) => ({
+          ...r,
+          profileId: saved.profiles.some((p) => p.id === r.profileId)
+            ? r.profileId
+            : "",
+        })),
+        sessions: saved.sessions.map((s) => ({
+          ...s,
+          queuedMessages: s.queuedMessages?.map(m => m.queuePending ? { ...m, queuePending: false } : m),
+          deviceTask: s.deviceTask && !s.messages.length ? { ...s.deviceTask, error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。" } : s.deviceTask,
+          nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
+          teamRun:
+            s.teamRun?.status === "active" && !s.teamRun.hostManaged
+              ? {
+                  ...s.teamRun,
+                  status: "paused",
+                  detail: "应用重新启动，点击继续恢复协作。",
+                  tasks: s.teamRun.tasks.map((task) =>
+                    task.status === "running"
+                      ? { ...task, status: "cancelled" }
+                      : task,
+                  ),
+                }
+              : s.teamRun,
+          execution:
+            s.execution?.status === "active"
+              ? {
+                  ...pausedExecution(s.execution),
+                  detail: "应用重新启动，点击继续恢复任务",
+                }
+              : s.execution,
+          profileId: saved.profiles.some((p) => p.id === s.profileId)
+            ? s.profileId
+            : "",
+          // The host receipt, rather than a WebView restart, determines
+          // whether an in-flight run/approval is still valid.
+          messages: s.messages,
+        })),
+      });
+    else if (saved === null) set(initial);
+    const navigation = restoreNavigation(get());
+    if (navigation) set(navigation);
+    if (saved?.recoveryNotice) get().notify(saved.recoveryNotice);
     startupPhase("hydrate", hydrateStarted);
     const recoveryStarted = performance.now();
     if (desktop) {
-      stopHostStream?.();
       const stream = createHostStream({
         cursor: () => get().hostEventCursor || 0,
         replay: (cursor) =>
@@ -478,74 +484,74 @@ export const useHub = create<Hub>((set, get) => ({
         },
         error: (error) => get().notify(errorText(error)),
       });
-      const unlisten = await listen<HostDelivery>("host-event", (event) =>
-        stream.receive(event.payload),
-      );
-      const unlistenRecord = await listen<StoredHostEvent>(
-        "host-record",
-        (event) => stream.receiveRecord(event.payload),
-      );
-      const unlistenFailure = await listen<AgentEvent>(
-        "host-stream-failure",
-        (event) => handleEvent(event.payload),
-      );
-      stopHostStream = () => {
-        syncHostStream = undefined;
+      const listeners: (() => void)[] = [];
+      const disconnect = async () => {
         stream.stop();
-        unlisten();
-        unlistenRecord();
-        unlistenFailure();
+        await Promise.allSettled(listeners.map(async off => off()));
       };
-      syncHostStream = stream.sync;
-      await stream.sync();
-      const queueSnapshot = await call<QueueSnapshot>("host_queue_snapshot");
-      await stream.sync();
-      if (queueSnapshot)
-        get().update({ sessions: hydrateQueue(get().sessions, queueSnapshot) });
-      const hostTeams = await call<TeamView[]>("host_team_list");
-      // Replay after the snapshot read before applying unsequenced views.
-      await stream.sync();
-      for (const view of hostTeams || [])
-        get().update({
-          sessions: projectTeam(get().sessions, {
-            kind: "team.state",
-            sessionId: view.sessionId,
-            data: view as unknown as Record<string, unknown>,
-          }),
-        });
-      const hostExecutions = await call<ExecutionView[]>(
-        "host_execution_list",
-      ).catch(() => []);
-      for (const view of Array.isArray(hostExecutions) ? hostExecutions : [])
-        get().update({
-          sessions: projectExecution(get().sessions, {
-            kind: "execution.state",
-            sessionId: view.sessionId,
-            data: view as unknown as Record<string, unknown>,
-          }),
-        });
-      const runs = [
-        ...new Set(
-          get().sessions.flatMap((s) =>
-            s.messages
-              .filter(
-                (m) =>
-                  m.runId && ["thinking", "approval"].includes(m.status || ""),
-              )
-              .map((m) => m.runId!),
+      try {
+        listeners.push(await listen<HostDelivery>("host-event", (event) =>
+          stream.receive(event.payload),
+        ));
+        listeners.push(await listen<StoredHostEvent>("host-record", (event) =>
+          stream.receiveRecord(event.payload),
+        ));
+        listeners.push(await listen<AgentEvent>("host-stream-failure", (event) =>
+          handleEvent(event.payload),
+        ));
+        await stream.replay();
+        const queueSnapshot = await call<QueueSnapshot>("host_queue_snapshot");
+        await stream.replay();
+        if (queueSnapshot)
+          get().update({ sessions: hydrateQueue(get().sessions, queueSnapshot) });
+        const hostTeams = await call<TeamView[]>("host_team_list");
+        // Replay after the snapshot read before applying unsequenced views.
+        await stream.replay();
+        for (const view of hostTeams || [])
+          get().update({
+            sessions: projectTeam(get().sessions, {
+              kind: "team.state",
+              sessionId: view.sessionId,
+              data: view as unknown as Record<string, unknown>,
+            }),
+          });
+        const hostExecutions = await call<ExecutionView[]>(
+          "host_execution_list",
+        );
+        for (const view of Array.isArray(hostExecutions) ? hostExecutions : [])
+          get().update({
+            sessions: projectExecution(get().sessions, {
+              kind: "execution.state",
+              sessionId: view.sessionId,
+              data: view as unknown as Record<string, unknown>,
+            }),
+          });
+        const runs = [
+          ...new Set(
+            get().sessions.flatMap((s) =>
+              s.messages
+                .filter(
+                  (m) =>
+                    m.runId && ["thinking", "approval"].includes(m.status || ""),
+                )
+                .map((m) => m.runId!),
+            ),
           ),
-        ),
-      ];
-      await Promise.all(
-        runs.map(async (runId) => {
-          const receipt = await call<{
-            status: string;
-            result?: { reason?: string };
-          } | null>("host_command_receipt", { commandId: runId });
+        ];
+        const receipts = await Promise.all(
+          runs.map(async (runId) => {
+            const receipt = await call<{
+              status: string;
+              result?: { reason?: string };
+            } | null>("host_command_receipt", { commandId: runId });
+            return { runId, receipt };
+          }),
+        );
+        for (const { runId, receipt } of receipts) {
           if (receipt && ["accepted", "running"].includes(receipt.status))
-            return;
+            continue;
           const session = get().sessions.find((s) =>
-            s.messages.some((m) => m.runId === runId),
+            s.messages.some((m) => m.runId === runId && ["thinking", "approval"].includes(m.status || "")),
           );
           if (session)
             handleEvent({
@@ -562,27 +568,38 @@ export const useHub = create<Hub>((set, get) => ({
                 error: receipt?.result?.reason,
               },
             });
-        }),
-      );
-      runtime.recoverWorkflows();
+        }
+        listeners.push(await listen("pet-ready", () => publishPet()));
+        listeners.push(await listen<boolean>("pet-visibility-changed", (event) => {
+          get().update({ petEnabled: event.payload });
+        }));
+        listeners.push(await listen<string>("pet-open-session", (e) => {
+          if (!get().ready) return;
+          const t = get().sessions.find((t) => t.id === e.payload);
+          if (t?.archivedAt) get().archiveSession(t.id, false);
+          if (t)
+            get().update({
+              activeSession: t.id,
+              activeWorkspace: t.workspaceId,
+              page: "workbench",
+            });
+        }));
+        runtime.recoverWorkflows();
+      } catch (error) {
+        await disconnect();
+        throw error;
+      }
+      syncHostStream = stream.replay;
+      stopHostStream = async () => {
+        syncHostStream = undefined;
+        stopHostStream = undefined;
+        await disconnect();
+      };
       stream.startPolling();
-      await listen("pet-ready", () => publishPet());
-      await listen<boolean>("pet-visibility-changed", (event) => {
-        get().update({ petEnabled: event.payload });
-      });
-      await listen<string>("pet-open-session", (e) => {
-        const t = get().sessions.find((t) => t.id === e.payload);
-        if (t?.archivedAt) get().archiveSession(t.id, false);
-        if (t)
-          get().update({
-            activeSession: t.id,
-            activeWorkspace: t.workspaceId,
-            page: "workbench",
-          });
-      });
     }
     startupPhase("host_recovery", recoveryStarted);
     set({ ready: true });
+    if (saveAfterRecovery) stateSave.schedule(false);
     startupPhase("store_ready", initStarted);
     void get().detect();
     void get().scan();

@@ -30,6 +30,8 @@ beforeEach(() => {
   mock.call.mockImplementation(async (command: string, args?: any) => {
     if (command === "save_state") mock.saved = structuredClone(args.snapshot);
     if (command === "load_state") return structuredClone(mock.saved);
+    if (command === "host_event_replay")
+      return { events: [], nextCursor: args.cursor, snapshotRequired: false, hasMore: false };
     if (command === "detect_agents") return [];
     if (command === "scan_resources") return { resources: [], libraryRoot: "" };
   });

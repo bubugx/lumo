@@ -380,14 +380,19 @@ async fn load_state(app: AppHandle, state: State<'_, Hub>) -> Result<Value, Stri
 /// Serialize large local snapshots on the blocking pool and send their UTF-8
 /// bytes through native IPC, preserving every field without a UI-thread encode.
 #[tauri::command]
-async fn load_state_fast(app: AppHandle, view: tauri::Webview, state: State<'_, Hub>) -> Result<tauri::ipc::Response, String> {
+async fn load_state_fast(
+    app: AppHandle,
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    gzip: Option<bool>,
+) -> Result<tauri::ipc::Response, String> {
     if !matches!(view.label(), "main"|"pet") {return Err("只有客户端能读取工作台状态".into());}
     let root=state.file.parent().ok_or("会话目录不存在")?.to_owned();
     let mut snapshot=load_state(app.clone(), state).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let phase_started=std::time::Instant::now();
         transcript_payload::compact(&root, &mut snapshot)?;
-        let bytes=startup_payload::encode(&snapshot)?;
+        let bytes=startup_payload::encode(&snapshot, gzip.unwrap_or(false))?;
         app.state::<diagnostics::Diagnostics>().phase("startup_encode", phase_started);
         Ok(tauri::ipc::Response::new(bytes))
     }).await.map_err(|e|e.to_string())?
@@ -415,7 +420,7 @@ async fn save_state_fast(state: State<'_, Hub>, request: tauri::ipc::Request<'_>
     let _lock=state.save_lock.lock().await;
     let file=state.file.clone();let host=state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut snapshot:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+        let mut snapshot = startup_payload::decode(&bytes)?;
         pet_preferences::apply(&file,&mut snapshot)?;
         storage::defer_managed_plugin_assets(&file,&mut snapshot);
         host_snapshot::save(&file,&host,&snapshot)?;

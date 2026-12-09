@@ -58,7 +58,7 @@ export function createHostStream(options: Options) {
       pending.delete(next.sequence);
     }
   };
-  const sync = (): Promise<void> => {
+  const replay = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     dirty = true;
     if (!pumping) {
@@ -103,16 +103,18 @@ export function createHostStream(options: Options) {
           drain();
           dirty ||= page.hasMore;
         } while (!stopped && dirty);
-      })()
-        .catch(options.error)
-        .finally(() => {
-          pumping = undefined;
-        });
+      })().finally(() => {
+        pumping = undefined;
+      });
     }
     return pumping;
   };
+  // Live delivery keeps polling on errors. Startup and structural mutations
+  // await replay directly so they can stop if the projection is incomplete.
+  const sync = () => replay().catch(options.error);
   return {
     sync,
+    replay,
     receiveRecord(event: StoredHostEvent) {
       if (stopped || event.sequence <= cursor()) return;
       if(JSON.stringify(event).length>32768){void sync();return;}

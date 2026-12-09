@@ -94,6 +94,28 @@ function selectChat(id: string) {
 
 const navigationSessions = createNavigationSelector();
 
+let workbenchStartup: Promise<void> | undefined;
+function startWorkbench() {
+  return (workbenchStartup ??= useHub.getState().init().then(
+    () => {
+      initUsageMetrics();
+      void import("./lib/device-conversation").then(m => m.initDeviceConversations());
+      if (desktop) {
+        void import("./lib/device-tool-bridge").then(m => m.initDeviceToolBridge()).catch(e => useHub.getState().notify(errorText(e)));
+        void devices
+          .restore()
+          .then(() => deviceCoordinator.restore())
+          .catch(() => {});
+      }
+      void initRemote().catch(e => useHub.getState().notify(errorText(e)));
+    },
+    (error) => {
+      workbenchStartup = undefined;
+      throw error;
+    },
+  ));
+}
+
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [feedback, setFeedback] = useState(false);
   const feedbackButton = useRef<HTMLButtonElement>(null);
@@ -127,6 +149,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [search, setSearch] = useState(false),
     [query, setQuery] = useState("");
   const [onboarding, setOnboarding] = useState(initialOnboarding);
+  const [startupError, setStartupError] = useState("");
+  const [startupAttempt, setStartupAttempt] = useState(0);
   const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
   if (s.tool) lastTool.current = s.tool;
   useEffect(() => {
@@ -256,29 +280,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     if (!isPet && s.ready && !onboarding) void initClientUpdates();
   }, [isPet, s.ready, onboarding]);
   useEffect(() => {
-    if (!isPet)
-      void useHub
-        .getState()
-        .init()
-        .then(() => {
-          initUsageMetrics();
-          void import("./lib/device-conversation").then(m => m.initDeviceConversations());
-          if (desktop) void import("./lib/device-tool-bridge").then(m => m.initDeviceToolBridge()).catch(e => useHub.getState().notify(errorText(e)));
-          if (desktop)
-            void devices
-              .restore()
-              .then(() => deviceCoordinator.restore())
-              .catch(() => {});
-          return initRemote();
-        });
-  }, [isPet]);
+    if (isPet) return;
+    let disposed = false;
+    void startWorkbench().catch((e) => {
+      if (!disposed) setStartupError(errorText(e) || "读取会话状态失败。");
+    });
+    return () => { disposed = true; };
+  }, [isPet, startupAttempt]);
   useEffect(() => {
     const reopen = () => setOnboarding(true);
     window.addEventListener("lumo:onboarding", reopen);
     return () => window.removeEventListener("lumo:onboarding", reopen);
   }, []);
   useEffect(() => {
-    if (!desktop || isPet) return;
+    if (!desktop || isPet || !s.ready) return;
     let disposed = false;
     let off: (() => void) | undefined;
     void import("@tauri-apps/api/event")
@@ -325,8 +340,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       disposed = true;
       off?.();
     };
-  }, [isPet]);
+  }, [isPet, s.ready]);
   useEffect(() => {
+    if (!s.ready) return;
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "n") {
         e.preventDefault();
@@ -339,7 +355,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, []);
+  }, [s.ready]);
   useEffect(() => {
     if (!s.notice) return;
     const timer = setTimeout(() => s.notify(""), 7000);
@@ -376,8 +392,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     };
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
-  if (onboarding) return <Onboarding onClose={() => setOnboarding(false)} />;
-  if (!s.ready) return <StartupScreen />;
+  if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
+  if (!s.ready) return (
+    <StartupScreen error={startupError} onRetry={() => {
+      setStartupError("");
+      setStartupAttempt((attempt) => attempt + 1);
+    }} />
+  );
 
   return (
     <div

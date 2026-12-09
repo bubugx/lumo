@@ -21,16 +21,14 @@ export async function call<T>(
     try {
       const value =
         command === "load_state"
-          ? await invoke<ArrayBuffer | number[]>("load_state_fast", args).then(
-              (bytes) =>
-                new Response(
-                  Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes,
-                ).json() as Promise<T>,
-            )
+          ? await invoke<ArrayBuffer | number[]>("load_state_fast", {
+              ...args,
+              gzip: typeof DecompressionStream === "function",
+            }).then(decodeWorkspaceSnapshot<T>)
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
           : command === "save_state"
-            ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot))
+            ? await invoke<T>("save_state_fast", await encodeSnapshot(args?.snapshot, true))
             : command === "host_prepare_single_fast"
               ? await invoke<T>(command, await encodeSnapshot(args?.input))
               : await invoke<T>(command, args);
@@ -62,6 +60,19 @@ export async function call<T>(
     "请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。",
   );
 }
+
+function decodeWorkspaceSnapshot<T>(bytes: ArrayBuffer | number[]): Promise<T> {
+  const buffer = Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes;
+  const response = new Response(buffer);
+  const prefix = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 2));
+  if (prefix[0] === 0x1f && prefix[1] === 0x8b && response.body) {
+    return new Response(
+      response.body.pipeThrough(new DecompressionStream("gzip")),
+    ).json() as Promise<T>;
+  }
+  return response.json() as Promise<T>;
+}
+
 export async function chooseDirectory(
   title = "选择工作区",
 ): Promise<string | null> {

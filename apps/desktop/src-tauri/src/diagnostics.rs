@@ -152,7 +152,29 @@ impl Diagnostics {
                             {
                                 continue;
                             }
-                            let safe = json!({"timestamp":t,"event":event,"operation":operation,"durationMs":v["durationMs"].as_u64().unwrap_or(0),"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS});
+                            // SemVer suffixes and invalid platform names can contain private text.
+                            let version = v["version"]
+                                .as_str()
+                                .filter(|value| value.len() <= 64)
+                                .and_then(|value| semver::Version::parse(value).ok())
+                                .map(|version| {
+                                    format!("{}.{}.{}", version.major, version.minor, version.patch)
+                                })
+                                .unwrap_or_else(|| "unknown".to_owned());
+                            let platform = match v["platform"].as_str() {
+                                Some(
+                                    value @ ("macos" | "windows" | "linux" | "android" | "ios"),
+                                ) => value,
+                                _ => "unknown",
+                            };
+                            let safe = json!({
+                                "timestamp": t,
+                                "event": event,
+                                "operation": operation,
+                                "durationMs": v["durationMs"].as_u64().unwrap_or(0),
+                                "version": version,
+                                "platform": platform,
+                            });
                             let line = format!("{safe}\n");
                             bytes += line.len();
                             lines.push_back(line);
@@ -312,6 +334,48 @@ mod tests {
                 duration: 0
             })
             .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn collection_preserves_recorded_release_metadata() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        fs::create_dir_all(&log.root).unwrap();
+        let time = now();
+        let file = log.root.join(format!("{}.jsonl", time / DAY));
+        let mut file = fs::File::create(file).unwrap();
+        for (version, platform) in [
+            ("0.1.57", "windows"),
+            ("0.1.58+private-build", "macos"),
+            ("invalid-version", "private-platform"),
+        ] {
+            writeln!(
+                file,
+                "{}",
+                json!({
+                    "timestamp": time,
+                    "event": "app_start",
+                    "operation": "startup",
+                    "version": version,
+                    "platform": platform,
+                })
+            )
+            .unwrap();
+        }
+
+        let logs = log.collect(time, time).unwrap();
+        let rows: Vec<Value> = logs
+            .text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["version"], "0.1.57");
+        assert_eq!(rows[0]["platform"], "windows");
+        assert_eq!(rows[1]["version"], "0.1.58");
+        assert_eq!(rows[1]["platform"], "macos");
+        assert_eq!(rows[2]["version"], "unknown");
+        assert_eq!(rows[2]["platform"], "unknown");
         fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

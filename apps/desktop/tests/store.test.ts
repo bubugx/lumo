@@ -28,8 +28,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 import { useHub, handleEvent, publishPet, setSessionMode, setSessionPermission, restoreHostSnapshot } from "../src/lib/store";
 import { permissionPreference } from "../src/lib/permission-preferences";
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 const seed = useHub.getState();
+function emptyReplay(cursor: unknown) {
+  return { events: [], nextCursor: cursor, snapshotRequired: false, hasMore: false };
+}
 function session(mode: "single" | "team" = "single"): Session {
   return {
     id: "task",
@@ -91,6 +94,71 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
+  it("does not reconcile or write an empty workspace when the saved workspace cannot be read", async () => {
+    useHub.setState({ ready: false });
+    mock.call.mockRejectedValueOnce(new Error("cannot read workspace"));
+    await expect(useHub.getState().init()).rejects.toThrow("cannot read workspace");
+    expect(useHub.getState().ready).toBe(false);
+    expect(mock.call.mock.calls.map(([name]) => name)).toEqual(["load_state"]);
+    expect(listen).not.toHaveBeenCalled();
+  });
+  it("cleans up and retries a failed host replay without interrupting an active run", async () => {
+    const liveSession: Session = {
+      ...session(),
+      status: "thinking",
+      messages: [{
+        id: "pending", role: "assistant", name: "Codex", agentId: "codex",
+        runId: "running-command", status: "thinking", blocks: [], time: 1,
+      }],
+    };
+    const listeners = new Set<string>();
+    vi.mocked(listen).mockImplementation(async (name) => {
+      expect(listeners.has(name)).toBe(false);
+      listeners.add(name);
+      return () => { listeners.delete(name); };
+    });
+    let replayFails = true;
+    mock.call.mockImplementation(async (name, args) => {
+      if (name === "load_state")
+        return { ...seed, hostEventCursor: 0, sessions: [liveSession] };
+      if (name === "host_event_replay") {
+        if (args.cursor === 0) {
+          return {
+            events: [{
+              sequence: 1, commandId: "running-command", sessionId: liveSession.id,
+              kind: "command.running", data: {}, at: 1,
+            }],
+            nextCursor: 1, snapshotRequired: false, hasMore: replayFails,
+          };
+        }
+        if (replayFails) throw new Error("host replay unavailable");
+        return emptyReplay(args.cursor);
+      }
+      if (name === "host_command_receipt") return { status: "running" };
+    });
+    vi.useFakeTimers();
+    try {
+      await expect(useHub.getState().init()).rejects.toThrow("host replay unavailable");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(listeners.size).toBe(0);
+      expect(useHub.getState().ready).toBe(false);
+      expect(useHub.getState().hostEventCursor).toBe(1);
+      expect(mock.call).not.toHaveBeenCalledWith("host_command_receipt", expect.anything());
+      expect(mock.call).not.toHaveBeenCalledWith("save_state", expect.anything());
+      replayFails = false;
+      await useHub.getState().init();
+      expect(useHub.getState().ready).toBe(true);
+      expect(useHub.getState().sessions[0].messages[0].status).toBe("thinking");
+      expect(listeners.size).toBe(6);
+      expect(mock.call).not.toHaveBeenCalledWith("run_agent", expect.anything());
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(listen).mockImplementation(async (_name, handler) => {
+        mock.listener = handler as typeof mock.listener;
+        return () => {};
+      });
+    }
+  });
   it('shows effective model and provider failure as readable text without replaying the turn',()=>{
     useHub.setState({sessions:[{...session(),messages:[{id:'pending',role:'assistant',name:'统筹',runId:'r',blocks:[],status:'thinking',time:1}]}]});
     handleEvent({sessionId:'task',runId:'r',kind:'configuration',data:{model:'native-model',reasoningEffort:'medium',provider:'local',secret:'NEVER EXPOSE'}});
@@ -140,14 +208,14 @@ describe("Agent execution lifecycle", () => {
   });
   it("saves the one-time role catalog migration and keeps removed specialists removed after restart", async () => {
     const original = { ...seed, roleCatalogVersion: undefined, roles: seed.roles.slice(0, 3), hostEventCursor: 0 };
-    mock.call.mockImplementation(async command => command === "load_state" ? original : command === "detect_agents" || command === "scan_resources" ? [] : "");
+    mock.call.mockImplementation(async (command, args) => command === "load_state" ? original : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" || command === "scan_resources" ? [] : "");
     await useHub.getState().init();
     expect(useHub.getState().roles.some(r => r.id === "qa-lead")).toBe(true);
     useHub.getState().update({ roles: useHub.getState().roles.filter(r => r.id !== "qa-lead") });
     await useHub.getState().save();
     const saved = structuredClone(mock.call.mock.calls.filter(c => c[0] === "save_state").at(-1)![1].snapshot);
     expect(saved.roleCatalogVersion).toBe(ROLE_CATALOG_VERSION);
-    mock.call.mockImplementation(async command => command === "load_state" ? saved : command === "detect_agents" || command === "scan_resources" ? [] : "");
+    mock.call.mockImplementation(async (command, args) => command === "load_state" ? saved : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" || command === "scan_resources" ? [] : "");
     await useHub.getState().init();
     expect(useHub.getState().roles.some(r => r.id === "qa-lead")).toBe(false);
     useHub.setState({ detections: [{ id: "codex", installed: true }] });
@@ -181,7 +249,7 @@ describe("Agent execution lifecycle", () => {
     expect(saved.sessions.find((s: Session) => s.id === "task").permissionMode).toBe("full");
     expect(saved.sessions.find((s: Session) => s.id === "other").permissionMode).toBe("ask");
     useHub.setState({ ...seed });
-    mock.call.mockImplementation(async command => command === "load_state" ? saved : command === "detect_agents" ? [] : command === "scan_resources" ? [] : "");
+    mock.call.mockImplementation(async (command, args) => command === "load_state" ? saved : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" ? [] : command === "scan_resources" ? [] : "");
     await useHub.getState().init();
     expect(useHub.getState().defaultPermissionMode).toBe("full");
     expect(useHub.getState().newSession()?.permissionMode).toBe("full");
@@ -385,9 +453,11 @@ describe("Agent execution lifecycle", () => {
         },
       ],
     };
-    mock.call.mockImplementation(async (command: string) =>
+    mock.call.mockImplementation(async (command: string, args) =>
       command === "load_state"
         ? saved
+        : command === "host_event_replay"
+          ? emptyReplay(args.cursor)
         : command === "detect_agents"
           ? []
           : command === "scan_resources"

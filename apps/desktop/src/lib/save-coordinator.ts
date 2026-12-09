@@ -60,7 +60,7 @@ export function createScheduledSave(write: () => Promise<void>, onError: (error:
       if (replayableOutput) {
         // The host can replay this output after a reload. Keep a fixed deadline
         // so a continuous stream can share a snapshot without delaying it forever.
-        outputTimer ??= setTimeout(autoSave, 4000);
+        outputTimer ??= setTimeout(autoSave, 20_000);
       } else {
         clearTimeout(editTimer);
         editTimer = setTimeout(autoSave, 400);

@@ -77,11 +77,14 @@ it("batches replayable output without postponing edits or explicit saves", async
     const snapshots: number[] = [];
     const onError = vi.fn();
     const save = createScheduledSave(async () => { snapshots.push(cursor); }, onError);
-    for (cursor = 1; cursor <= 9; cursor++) {
+    for (let event = 1; event <= 10; event++) {
+      cursor = event;
       save.schedule(true);
-      await vi.advanceTimersByTimeAsync(450);
+      await vi.advanceTimersByTimeAsync(1900);
     }
-    expect(snapshots).toEqual([9]);
+    expect(snapshots).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(snapshots).toEqual([10]);
 
     save.schedule(true);
     save.schedule(false);
@@ -89,13 +92,13 @@ it("batches replayable output without postponing edits or explicit saves", async
     cursor = 11;
     save.schedule(true);
     await vi.advanceTimersByTimeAsync(50);
-    expect(snapshots).toEqual([9, 11]);
+    expect(snapshots).toEqual([10, 11]);
 
     cursor = 12;
     save.schedule(true);
     await save.flush();
-    await vi.advanceTimersByTimeAsync(4000);
-    expect(snapshots).toEqual([9, 11, 12]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(snapshots).toEqual([10, 11, 12]);
     expect(onError).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
