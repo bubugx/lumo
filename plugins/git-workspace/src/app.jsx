@@ -24,32 +24,49 @@ function App() {
   const [commitDrafts, setCommitDrafts] = useState({});
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState("");
+  const [changingScope, setChangingScope] = useState(false);
   const dismissFeedback = useRef(null);
   const [revision, refreshView] = useState(0);
   const generation = useRef(0);
+  const contextRequest = useRef(null);
   const contextEpoch = useRef(0);
   const inFlight = useRef(false);
-  const refresh = useCallback(async (reset = false, reload = true) => {
+  const hasContext = useRef(false);
+  const scopePending = useRef(false);
+  const refresh = useCallback(async (silent = false) => {
     const request = ++generation.current;
-    if (reset) {
-      ++contextEpoch.current;
-      setContext(null);
-      dismissFeedback.current?.();
-    }
+    contextRequest.current = request;
     try {
       const next = await invoke("context");
       if (request !== generation.current) return;
+      hasContext.current = true;
+      scopePending.current = false;
+      setChangingScope(false);
       setContext(next);
       setError("");
-      if (reload) refreshView(value => value + 1);
+      refreshView(value => value + 1);
     } catch (error) {
-      if (request === generation.current) setError(errorText(error));
+      if (request === generation.current && (!silent || !hasContext.current || scopePending.current)) {
+        setError(errorText(error));
+      }
+    } finally {
+      if (contextRequest.current === request) contextRequest.current = null;
     }
   }, []);
   useEffect(() => {
     void refresh();
-    const unsubscribe = window.lumo.on?.("context.changed", () => { void refresh(true); });
-    const focus = () => { if (!inFlight.current && document.visibilityState !== "hidden") void refresh(false, false); };
+    const unsubscribe = window.lumo.on?.("context.changed", detail => {
+      if (detail?.scopeChanged) {
+        ++contextEpoch.current;
+        scopePending.current = true;
+        setChangingScope(true);
+        dismissFeedback.current?.();
+      }
+      void refresh(true);
+    });
+    const focus = () => {
+      if (!inFlight.current && contextRequest.current === null && document.visibilityState !== "hidden") void refresh(true);
+    };
     window.addEventListener("focus", focus);
     const timer = setInterval(focus, 15000);
     return () => {
@@ -63,7 +80,7 @@ function App() {
   }, [refresh]);
 
   async function run(action, args = {}) {
-    if (inFlight.current) return false;
+    if (inFlight.current || scopePending.current) return false;
     inFlight.current = true;
     setPendingAction(action === "write" ? args.operation : action);
     dismissFeedback.current?.();
@@ -94,7 +111,7 @@ function App() {
   return <main className="git-app">
     {error && <p className="git-error" role="alert">{error}</p>}
     {context ? <Workspace key={JSON.stringify([context.sessionId, repository?.id, context.configuredPath])}
-      context={context} pendingAction={pendingAction} run={run} refresh={() => refresh()} revision={revision}
+      context={context} pendingAction={pendingAction} changingScope={changingScope} run={run} refresh={() => refresh()} revision={revision}
       commitDrafts={commitDrafts} setCommitDrafts={setCommitDrafts} /> :
       <div className="git-discover">
         {error ? <button type="button" onClick={() => refresh()}>重新检测</button> : <p role="status">正在检测项目仓库…</p>}
@@ -102,9 +119,9 @@ function App() {
   </main>;
 }
 
-function Workspace({ context, pendingAction, run, refresh, revision, commitDrafts, setCommitDrafts }) {
+function Workspace({ context, pendingAction, changingScope, run, refresh, revision, commitDrafts, setCommitDrafts }) {
   const repo = context.repository;
-  const busy = !!pendingAction;
+  const busy = !!pendingAction || changingScope;
   const remotePending = remoteLabels[pendingAction];
   const [page, setPage] = useState("worktree");
   const [compare, setCompare] = useState(null);
@@ -153,7 +170,7 @@ function Workspace({ context, pendingAction, run, refresh, revision, commitDraft
     setCompare({ base, target });
     navigate("compare");
   };
-  const confirm = (title, summary, action) => setDialog({ title, summary, action });
+  const confirm = (title, summary, action, destructiveLabel) => setDialog({ title, summary, action, destructiveLabel });
   const refs = useRead(read, repo ? "refs" : "", {}, revision);
   const currentBranch = "local:" + (repo?.branch ?? "");
   const branchOptions = (refs.value ?? []).filter(entry => entry.ref.startsWith("refs/heads/"))
@@ -236,7 +253,7 @@ function Workspace({ context, pendingAction, run, refresh, revision, commitDraft
       {context.canWrite && <button type="button" className="git-primary" disabled={busy} onClick={() => setPicker(true)}>选择目录</button>}
     </section>}
       {repo && page === "worktree" && <Worktree context={context} repo={repo} read={read} revision={revision} busy={busy} operate={operate}
-        refs={refs.value} onCreate={() => setCreateBranch(true)} onCompare={onCompare} onNavigate={navigate}
+        refs={refs.value} onCreate={() => setCreateBranch(true)} onCompare={onCompare} onNavigate={navigate} confirm={confirm}
         onReview={hostedRemote(repo.remotes) ? branch => { setReviewBranch(branch); navigate("hosting"); } : undefined}
         generateDraft={context.sessionId ? generateDraft : undefined} generatingDraft={generatingDraft}
         message={commitDrafts[draftKey] ?? ""} setMessage={value => setCommitDrafts(previous => ({ ...previous, [draftKey]: value }))} />}
@@ -262,8 +279,9 @@ function Workspace({ context, pendingAction, run, refresh, revision, commitDraft
     </Modal>}
     {dialog && <Modal title={dialog.title} onClose={() => setDialog(null)}>
       <p>{dialog.summary}</p>
-      <footer><button type="button" onClick={() => setDialog(null)}>取消</button>
-        <button className="git-primary" type="button" onClick={() => { setDialog(null); void dialog.action(); }}>确认</button></footer>
+      <footer><button type="button" autoFocus onClick={() => setDialog(null)}>取消</button>
+        <button className={dialog.destructiveLabel ? "git-danger" : "git-primary"} type="button" disabled={busy}
+          onClick={() => { setDialog(null); void dialog.action(); }}>{dialog.destructiveLabel || "确认"}</button></footer>
     </Modal>}
   </>;
 }

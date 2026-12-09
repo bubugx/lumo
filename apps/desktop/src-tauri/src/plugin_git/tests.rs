@@ -58,6 +58,41 @@ async fn perform(cwd: &Path, store: &HostStore, op: &str, fields: Value) -> Valu
 }
 
 #[tokio::test]
+async fn discard_is_limited_to_the_confirmed_file_and_preserves_the_index() {
+    let fixture = Fixture::new();
+    let cwd = fixture.0.join("repo");
+    fs::create_dir(&cwd).unwrap();
+    setup(&cwd);
+    let store = HostStore::open(&fixture.0.join("data")).unwrap();
+    let tracked = "src/base.txt";
+    let untracked = "src/image [1].png";
+    fs::write(cwd.join(tracked), "staged\n").unwrap();
+    git(&cwd, &["add", tracked]);
+    fs::write(cwd.join(tracked), "working\n").unwrap();
+    fs::write(cwd.join(untracked), "image").unwrap();
+    fs::write(cwd.join("src/keep.png"), "keep").unwrap();
+
+    let status = repository::status(&cwd).await.unwrap();
+    let version = |path: &str| {
+        status["files"].as_array().unwrap().iter()
+            .find(|file| file["path"] == path).unwrap()["worktreeVersion"].clone()
+    };
+    fs::write(cwd.join(untracked), "new image contents").unwrap();
+    let stale = json!({"path":untracked,"expectedWorktreeVersion":version(untracked)});
+    assert!(operations::discard(&cwd, &status["files"], &stale).await.is_err());
+    assert_eq!(fs::read_to_string(cwd.join(untracked)).unwrap(), "new image contents");
+
+    perform(&cwd, &store, "discard", json!({"path":tracked,"expectedWorktreeVersion":version(tracked)})).await;
+    assert_eq!(fs::read_to_string(cwd.join(tracked)).unwrap(), "staged\n");
+    assert_eq!(git(&cwd, &["show", ":src/base.txt"]), "staged");
+
+    let approved = repository::worktree_version(&cwd.join(untracked), "?").unwrap();
+    perform(&cwd, &store, "discard", json!({"path":untracked,"expectedWorktreeVersion":approved})).await;
+    assert!(!cwd.join(untracked).exists());
+    assert_eq!(fs::read_to_string(cwd.join("src/keep.png")).unwrap(), "keep");
+}
+
+#[tokio::test]
 async fn real_repository_operations_graph_and_remote_round_trip() {
     let fixture = Fixture::new();
     let cwd = fixture.0.join("River");

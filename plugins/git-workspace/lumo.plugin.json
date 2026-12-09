@@ -2,8 +2,8 @@
   "apiVersion": 1,
   "id": "lumo.git-workspace",
   "name": "代码托管",
-  "version": "0.1.8",
-  "minimumClientVersion": "0.1.59",
+  "version": "0.1.9",
+  "minimumClientVersion": "0.1.63",
   "description": "打开项目 Git 工作区，查看提交图与差异、管理分支和合并请求，并为 Agent 提供仓库工具与执行记录。",
   "permissions": [
     "git.read",

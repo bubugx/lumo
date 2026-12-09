@@ -4,14 +4,37 @@ import { useHub } from "./store";
 import { isDesignArtifact, usePluginArtifact } from "./plugin-artifact";
 import { resolvePluginSurface } from "./plugin-surfaces";
 import { canFocusTool } from "./tool-navigation";
+import { call, errorText } from "./bridge";
+
+export async function openChatImagePreview(sessionId: string, attachmentId: string) {
+  const open = () => call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
+  try {
+    return await open();
+  } catch (error) {
+    const message = errorText(error);
+    if (message !== "此来源不属于当前会话" && message !== "会话不存在") throw error;
+    // Newly sent images can be clicked before the conversation save finishes.
+    await useHub.getState().save();
+    return open();
+  }
+}
 
 export const useFileRequest = create<{
   path: string;
   sessionId: string;
   revision: number;
   diff: boolean;
+  diffRunId?: string;
   foreground: boolean;
 }>(() => ({ path: "", sessionId: "", revision: 0, diff: false, foreground: false }));
+
+export interface CheckpointFilePreview {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  binary: boolean;
+  reason?: string | null;
+}
 export function artifactPath(href: string): string | null {
   if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href))
     return null;
@@ -31,6 +54,7 @@ export function openArtifact(
   diff = false,
   sessionId = useHub.getState().activeSession,
   source: "user" | "agent" = "user",
+  diffRunId?: string,
 ) {
   const hub = useHub.getState();
   const foreground = canFocusTool(sessionId, source);
@@ -61,6 +85,7 @@ export function openArtifact(
     sessionId,
     revision: s.revision + 1,
     diff,
+    diffRunId,
     foreground,
   }));
   if (!foreground) return;

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRightLeft, Check, File, FileDiff, GitBranch, GitGraph, GitPullRequest, LoaderCircle, Minus, Plus, WandSparkles } from "lucide-react";
+import { ArrowLeft, ArrowRightLeft, Check, File, FileDiff, GitBranch, GitGraph, GitPullRequest, LoaderCircle, Minus, Plus, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { changes, shortHash } from "./git.js";
 import { FileChanges, Loading, useRead } from "./resources.jsx";
 import { Patch } from "./patch.jsx";
@@ -11,7 +11,7 @@ function pathsFor(file, section) {
     ? [file.path, file.previous] : [file.path];
 }
 
-function FileGroup({ files, section, selection, setSelection, canWrite, operate, busy, startDrag, endDrag, moveFile }) {
+function FileGroup({ files, section, selection, setSelection, canWrite, operate, busy, startDrag, endDrag, moveFile, discardFile }) {
   const staged = section === "index";
   const verb = staged ? "取消暂存" : "暂存";
   const eligible = files.filter(file => !file.conflict);
@@ -28,6 +28,7 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
       const parentEnd = file.path.lastIndexOf("/");
       const movable = canWrite && !busy && !file.conflict;
       const selected = selection?.path === file.path && selection.section === section;
+      const discardLabel = (flag === "?" ? "删除未跟踪文件" : "丢弃未暂存更改") + " " + file.path;
       return <div className="git-file-row" data-selected={selected || undefined} key={file.path}>
         <button type="button" className="git-file-link" title={file.path} aria-label={file.path} aria-pressed={selected}
           draggable={movable}
@@ -42,6 +43,10 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
           </span>
           <code className="git-file-status" data-status={flag} aria-label={states[flag]} title={states[flag]}>{flag}</code>
         </button>
+        {canWrite && !staged && file.worktreeVersion && <button type="button" className="git-icon git-quiet git-danger"
+          title={discardLabel} aria-label={discardLabel} disabled={busy} onClick={() => discardFile(file)}>
+          {flag === "?" ? <Trash2 size={15} aria-hidden="true" /> : <Undo2 size={15} aria-hidden="true" />}
+        </button>}
         {canWrite && <button type="button" className="git-icon git-quiet" title={verb + " " + file.path}
           aria-label={verb + " " + file.path} disabled={!movable}
           onClick={() => moveFile({ path: file.path, section })}>{staged ? <Minus size={16} /> : <Plus size={16} />}</button>}
@@ -50,7 +55,7 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
   </section>;
 }
 
-export function Worktree({ repo, context, read, revision, busy, operate, message, setMessage, generateDraft, generatingDraft, refs, onCreate, onCompare, onNavigate, onReview }) {
+export function Worktree({ repo, context, read, revision, busy, operate, message, setMessage, generateDraft, generatingDraft, refs, onCreate, onCompare, onNavigate, onReview, confirm }) {
   const [selection, select] = useState(null);
   const [commitSelection, setCommitSelection] = useState(null);
   const [pane, setPane] = useState("changes");
@@ -89,6 +94,13 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
     event.preventDefault();
     if (await operate("commit", { message: message.trim() })) setMessage("");
   }
+  function discardFile(file) {
+    const untracked = file.tree === "?";
+    confirm(untracked ? "删除未跟踪文件" : "丢弃未暂存更改",
+      untracked ? `将永久删除「${file.path}」。` : `将「${file.path}」恢复到暂存区中的版本。`,
+      () => operate("discard", { path: file.path, expectedWorktreeVersion: file.worktreeVersion }),
+      untracked ? "删除文件" : "丢弃更改");
+  }
   async function moveFile(from) {
     const staged = from.section === "index";
     const file = (staged ? index : tree).find(file => file.path === from.path && !file.conflict);
@@ -126,7 +138,7 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
       },
     };
   }
-  const groups = { selection: activeSelection, setSelection: selectFile, operate, canWrite: context.canWrite, busy, startDrag, endDrag, moveFile };
+  const groups = { selection: activeSelection, setSelection: selectFile, operate, canWrite: context.canWrite, busy, startDrag, endDrag, moveFile, discardFile };
   function prepareCommit() {
     if (composer.current?.getClientRects().length) {
       composer.current.focus();

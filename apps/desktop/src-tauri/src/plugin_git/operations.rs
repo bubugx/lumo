@@ -280,6 +280,35 @@ pub(super) const WRITES: &[&str] = &[
     "push",
 ];
 
+pub(super) async fn discard(cwd: &Path, files: &Value, args: &Value) -> Result<Value, String> {
+    let selected = path(string(args, "path", 4096)?)?;
+    let expected = string(args, "expectedWorktreeVersion", 64)?;
+    let file = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|file| file["path"] == selected && file["worktreeVersion"] == expected)
+        .ok_or("文件状态已变化，请刷新后重新确认")?;
+    let flag = file["tree"].as_str().unwrap_or_default();
+    let target = cwd.join(selected);
+    if repository::worktree_version(&target, flag).as_deref() != Some(expected) {
+        return Err("文件状态已变化，请刷新后重新确认".into());
+    }
+    if flag == "?" {
+        let parent = target.parent().ok_or("文件目录无效")?;
+        if !dunce::canonicalize(parent).is_ok_and(|resolved| resolved == parent) {
+            return Err("文件目录已变化，请刷新后重新确认".into());
+        }
+        // Remove only the selected file or symlink, even if the path becomes a directory.
+        tokio::fs::remove_file(target).await.map_err(|error| error.to_string())?;
+        return Ok(json!({"message":"已删除未跟踪文件"}));
+    }
+    git(cwd, &["--literal-pathspecs", "restore", "--worktree", "--", selected])
+        .await?
+        .check()?;
+    Ok(json!({"message":"已丢弃未暂存更改"}))
+}
+
 pub(super) async fn write(cwd: &Path, operation: &str, args: &Value) -> Result<Value, String> {
     let args_for_files = || -> Result<Vec<&str>, String> {
         let files = args["paths"]

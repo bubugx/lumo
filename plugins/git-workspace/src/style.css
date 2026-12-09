@@ -12,6 +12,7 @@
   --git-control: var(--input-border, var(--border));
   --git-accent: var(--accent);
   --git-accent-ink: var(--on-accent);
+  --git-primary-hover: color-mix(in srgb, var(--git-accent) 87%, black);
   --git-selection: var(--workbench-selection, var(--soft));
   --git-danger: var(--diff-removed-text, #942b36);
   --git-danger-bg: var(--diff-removed-surface, #fcedeb);
@@ -25,6 +26,7 @@
   --git-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
 }
 :root[data-theme="dark"] {
+  --git-primary-hover: color-mix(in srgb, var(--git-accent) 87%, white);
   --git-lane-0: #81c2a4;
   --git-lane-1: #e69b75;
   --git-lane-2: #8fb9e1;
@@ -81,8 +83,10 @@ html body { padding: 0; margin: 0; background: var(--git-bg); color: var(--git-i
 .git-app textarea:not([data-ui]) { resize: vertical; width: 100%; min-height: 72px; }
 .git-app label:not(.git-check) > :is(input:not([type="checkbox"]),textarea,select) { display: block; width: 100%; margin-top: 4px; }
 .git-app button.git-primary:not([data-ui]) { background: var(--git-accent); color: var(--git-accent-ink); border-color: var(--git-accent); }
-.git-app button.git-primary:not([data-ui]):enabled:hover { filter: brightness(.92); }
+.git-app button.git-primary:not([data-ui]):enabled:hover { background: var(--git-primary-hover); border-color: var(--git-primary-hover); }
 .git-app button.git-quiet:not([data-ui]) { background: transparent; border-color: transparent; color: var(--git-secondary); }
+.git-app button.git-danger:not([data-ui]) { color: var(--git-danger); }
+.git-app button.git-danger:not([data-ui]):enabled:hover { background: var(--git-danger-bg); }
 .git-app button.git-icon:not([data-ui]) { width: 36px; padding: 0; flex-shrink: 0; }
 .git-app button svg { flex-shrink: 0; }
 .git-header {

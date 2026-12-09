@@ -1,10 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { languages } from "@codemirror/language-data";
-import { unifiedMergeView } from "@codemirror/merge";
+import { getChunks, unifiedMergeView } from "@codemirror/merge";
 import { FileReferenceMenu, type FileReferenceTarget } from "./FileReferenceMenu";
 import "../workspace-code.css";
 
@@ -25,6 +25,7 @@ export function WorkspaceCode({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | undefined>(undefined);
+  const [changeCount, setChangeCount] = useState<number>();
   const latestValue = useRef(value);
   latestValue.current = value;
   const change = useRef(onChange);
@@ -32,6 +33,7 @@ export function WorkspaceCode({
   useEffect(() => {
     let alive = true;
     let editor: EditorView | undefined;
+    setChangeCount(undefined);
     void (async () => {
       const language = LanguageDescription.matchFilename(languages, path);
       const support = await language?.load();
@@ -73,6 +75,8 @@ export function WorkspaceCode({
           EditorView.updateListener.of((update) => {
             if (update.docChanged)
               change.current?.(update.state.doc.toString());
+            if (update.docChanged && original !== undefined)
+              setChangeCount(getChunks(update.state)?.chunks.length ?? 0);
           }),
           EditorView.theme(
             {
@@ -98,10 +102,8 @@ export function WorkspaceCode({
               ".cm-content": {padding:"14px 0",lineHeight:"1.65"},
               ".cm-line": {padding:"0 14px"},
               ".cm-gutterElement": {padding:"0 10px 0 12px"},
-              ".cm-changedLine": {backgroundColor:dark?"#173c2b66":"#e8f5e9"},
-              ".cm-deletedChunk": {backgroundColor:dark?"#542c3066":"#fcebec"},
-              ".cm-insertedLine": {backgroundColor:dark?"#173c2b66":"#e8f5e9"},
-              ".cm-deletedLine": {backgroundColor:dark?"#542c3066":"#fcebec"},
+              "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--diff-added-surface)" },
+              ".cm-deletedChunk": { backgroundColor: "var(--diff-removed-surface)" },
               ".cm-cursor": { borderLeftColor: "var(--text)" },
               "&.cm-focused": { outline: "none" },
               ".cm-selectionBackground,&.cm-focused .cm-selectionBackground": {
@@ -113,6 +115,15 @@ export function WorkspaceCode({
         ],
       });
       view.current = editor;
+      if (original !== undefined) {
+        const chunks = getChunks(editor.state)?.chunks ?? [];
+        setChangeCount(chunks.length);
+        const first = chunks[0];
+        if (first) {
+          const position = Math.min(first.fromB, editor.state.doc.length);
+          editor.dispatch({ effects: EditorView.scrollIntoView(position, { y: "center" }) });
+        }
+      }
     })();
     return () => {
       alive = false;
@@ -138,7 +149,11 @@ export function WorkspaceCode({
   const code = <div className="workspace-code-shell" data-color-mode={dark ? "dark" : "light"}>
     <div className="workspace-code-breadcrumb" title={path}>{path.split(/[\\/]/).join("  ›  ")}</div>
     <div ref={host} className="workspace-code" />
-    <div className="workspace-code-status"><span>{original !== undefined ? "差异 · 只读" : onChange ? "可编辑" : "只读"}</span><span>{value.split("\n").length} 行</span><span>UTF-8</span><span>{language}</span></div>
+    <div className="workspace-code-status">
+      <span>{original !== undefined ? "差异 · 只读" : onChange ? "可编辑" : "只读"}</span>
+      {original !== undefined && changeCount !== undefined && <span role="status">{changeCount ? `${changeCount} 处差异` : "无内容差异"}</span>}
+      <span>{value.split("\n").length} 行</span><span>UTF-8</span><span>{language}</span>
+    </div>
   </div>;
   return fileReference ? <FileReferenceMenu target={fileReference} getSelection={selectedCode}>{code}</FileReferenceMenu> : code;
 }

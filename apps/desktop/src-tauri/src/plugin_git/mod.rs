@@ -101,7 +101,7 @@ fn agent_can_write(session: &Value) -> bool {
 fn write_args(args: &Value) -> Result<&str, String> {
     args["operation"]
         .as_str()
-        .filter(|operation| operations::WRITES.contains(operation))
+        .filter(|operation| *operation == "discard" || operations::WRITES.contains(operation))
         .ok_or("未知的 Git 写操作".into())
 }
 
@@ -163,7 +163,11 @@ async fn write(
         {
             return Err("工作区或分支已变化，请刷新 Git 状态后重试".into());
         }
-        operations::write(cwd, operation, args).await
+        if operation == "discard" {
+            operations::discard(cwd, &state["files"], args).await
+        } else {
+            operations::write(cwd, operation, args).await
+        }
     }
     .await;
     match &result {
@@ -285,7 +289,9 @@ async fn execute(
     }
     match action {
         "write" => {
-            if args["repositoryId"] != repo_id || (agent && !s.is_some_and(agent_can_write)) {
+            if args["repositoryId"] != repo_id
+                || (agent && (args["operation"] == "discard" || !s.is_some_and(agent_can_write)))
+            {
                 return Err("当前会话的审批模式或仓库范围不允许此操作".into());
             }
             write(store, &cwd, &repo_id, session_id, args).await

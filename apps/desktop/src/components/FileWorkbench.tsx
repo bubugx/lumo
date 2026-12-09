@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { call, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import { previewKind, useFileRequest } from "../lib/file-preview";
+import { previewKind, useFileRequest, type CheckpointFilePreview } from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ResizeHandle } from "./ResizeHandle";
@@ -57,6 +57,8 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const [content, setContent] = useState("");
   const [saved, setSaved] = useState("");
   const [original, setOriginal] = useState("");
+  const [diffError, setDiffError] = useState("");
+  const [checkpointDiff, setCheckpointDiff] = useState<CheckpointFilePreview>();
   const [view, setView] = useState<"code" | "diff" | "preview">("code");
   const [error, setError] = useState("");
   const [listError,setListError] = useState("");
@@ -73,6 +75,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   const kind = previewKind(selected);
   const text = ["code", "markdown", "html"].includes(kind);
   const previewable = kind !== "code";
+  const showingCheckpoint = view === "diff" && !!checkpointDiff;
   const fileReference = selected && sessionId ? { cwd, path: selected, sessionId } : undefined;
 
   async function directory(path: string) {
@@ -94,27 +97,38 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
       .finally(() => { refreshing.current = null; });
     return refreshing.current;
   }
+  async function readText(path: string) {
+    const [working, base] = await Promise.allSettled([
+      call<string>("read_preview_file", { cwd, path }),
+      call<string | null>("git_file_original", { cwd, path }),
+    ]);
+    if (working.status === "rejected" && (base.status !== "fulfilled" || base.value == null)) {
+      throw working.reason;
+    }
+    return {
+      value: working.status === "fulfilled" ? working.value : "",
+      original: base.status === "fulfilled" ? base.value ?? "" : "",
+      diffError: base.status === "rejected" ? errorText(base.reason) : "",
+      removed: working.status === "rejected",
+    };
+  }
   async function reloadFile() {
     if (!selected || saving) return;
     if (dirty && !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？")) return;
     const current = ++revision.current;
     if (text && !paged) {
-      const [working, base] = await Promise.allSettled([
-        call<string>("read_preview_file", { cwd, path: selected }),
-        call<string>("git_file_original", { cwd, path: selected }),
-      ]);
+      const next = await readText(selected);
       if (revision.current !== current) return;
-      if (working.status === "rejected" && !(base.status === "fulfilled" && base.value)) throw working.reason;
-      const value = working.status === "fulfilled" ? working.value : "";
-      setSaved(value);
-      if (stateRef.current.content === content) setContent(value);
-      setOriginal(base.status === "fulfilled" ? base.value : "");
-      if (working.status === "rejected") setView("diff");
+      setSaved(next.value);
+      if (stateRef.current.content === content) setContent(next.value);
+      setOriginal(next.original);
+      setDiffError(next.diffError);
+      if (next.removed) setView("diff");
     }
     setError("");
     setPreviewVersion(version => version + 1);
   }
-  async function open(path: string, force = false, asDiff = false) {
+  async function open(path: string, force = false, asDiff = false, diffRunId?: string) {
     if (
       !force &&
       stateRef.current.dirty &&
@@ -134,29 +148,31 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
     setContent("");
     setSaved("");
     setOriginal("");
+    setDiffError("");
+    setCheckpointDiff(undefined);
     try {
       if (isText) {
-        const size = await call<number>("read_preview_size", { cwd, path }).catch(() => 0);
+        const [size, snapshot] = await Promise.all([
+          call<number>("read_preview_size", { cwd, path }).catch(() => 0),
+          asDiff && diffRunId && sessionId
+            ? call<CheckpointFilePreview>("task_checkpoint_file", { sessionId, runId: diffRunId, path }).catch(() => undefined)
+            : undefined,
+        ]);
         if (revision.current !== current) return;
+        if (snapshot && (snapshot.binary || snapshot.before != null || snapshot.after != null)) {
+          setCheckpointDiff(snapshot);
+        }
         if (size > (nextKind === "html" ? 3.5 : 4) * 1024 * 1024) {
           setPaged(true);
           return;
         }
-        const [working, base] = await Promise.allSettled([
-          call<string>("read_preview_file", { cwd, path }),
-          call<string>("git_file_original", { cwd, path }),
-        ]);
+        const next = await readText(path);
         if (revision.current !== current) return;
-        if (
-          working.status === "rejected" &&
-          !(base.status === "fulfilled" && base.value)
-        )
-          throw working.reason;
-        const value = working.status === "fulfilled" ? working.value : "";
-        setContent(value);
-        setSaved(value);
-        setOriginal(base.status === "fulfilled" ? base.value : "");
-        if (working.status === "rejected") setView("diff");
+        setContent(next.value);
+        setSaved(next.value);
+        setOriginal(next.original);
+        setDiffError(next.diffError);
+        if (next.removed) setView("diff");
       }
     } catch (e) {
       if (revision.current === current) setError(errorText(e));
@@ -180,11 +196,11 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
   }, [cwd, expanded, visible]);
   useEffect(()=>()=>{revision.current++;},[cwd]);
   useEffect(()=>{if(tab){useToolDock.getState().patch(tab.id,{dirty});}},[dirty,tab?.id]);
-  useEffect(()=>{if(tab?.path){void open(tab.path,false,tab.diff);if(tab.diff)setList("changes");}},[tab?.revision,cwd]);
+  useEffect(()=>{if(tab?.path){void open(tab.path,false,tab.diff,tab.diffRunId);if(tab.diff)setList("changes");}},[tab?.revision,cwd]);
   useEffect(() => {
     if(tab)return;
     if (request.path && request.sessionId === activeSession)
-      void open(request.path, false, request.diff);
+      void open(request.path, false, request.diff, request.diffRunId);
     if (request.sessionId === activeSession && request.diff)
       setList("changes");
   }, [request.revision, cwd]);
@@ -254,6 +270,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
         <div className="workspace-viewer-header">
           <span className="workspace-file-title" title={selected}>
             {selected.split(/[\\/]/).pop() || "文件与变更"}
+            {showingCheckpoint ? " · 执行前后" : ""}
             {dirty ? " · 未保存" : ""}
             {selected && text && !editable ? " · 只读" : ""}
           </span>
@@ -271,7 +288,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
                   代码
                 </UiButton>
               )}
-              {text && !paged && (
+              {text && (!paged || checkpointDiff) && (
                 <UiButton
                   aria-pressed={view === "diff"}
                   onClick={() => setView("diff")}
@@ -290,7 +307,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             </div>
           )}
           {selected && <RevealFileButton cwd={cwd} path={selected} />}
-          {!loading && !error && <FileReferenceButton target={fileReference} />}
+          {!loading && !error && !showingCheckpoint && <FileReferenceButton target={fileReference} />}
           {text && !paged && selected && (
             <UiButton
               className="icon-button"
@@ -327,7 +344,7 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             onRefresh={() => Promise.all([refresh(), reloadFile()])}
           />
         </div>
-        {error ? (
+        {error && !showingCheckpoint ? (
           <div className="tool-empty" role="alert">
             {error}
           </div>
@@ -341,7 +358,11 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
             <strong>选择文件查看</strong>
             <span>从右侧文件列表打开代码、差异或任务产物</span>
           </div>
-        ) : paged ? (
+        ) : showingCheckpoint && checkpointDiff.binary ? (
+          <div className="tool-empty">{checkpointDiff.reason || "此文件没有可显示的文本差异"}</div>
+        ) : view === "diff" && !showingCheckpoint && diffError ? (
+          <div className="tool-empty" role="alert">{diffError}</div>
+        ) : paged && !showingCheckpoint ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <PagedFilePreview cwd={cwd} path={selected} key={previewVersion} />
           </FileReferenceMenu>
@@ -352,11 +373,11 @@ export function FileWorkbench({ cwd,visible=true,tab,onOpen }: { cwd: string;vis
         ) : (
           <WorkspaceCode
             path={selected}
-            value={content}
-            original={view === "diff" ? original : undefined}
+            value={showingCheckpoint ? checkpointDiff.after ?? "" : content}
+            original={showingCheckpoint ? checkpointDiff.before ?? "" : view === "diff" ? original : undefined}
             onChange={view === "code" && editable ? setContent : undefined}
             dark={dark}
-            fileReference={fileReference}
+            fileReference={showingCheckpoint ? undefined : fileReference}
           />
         )}
       </section>

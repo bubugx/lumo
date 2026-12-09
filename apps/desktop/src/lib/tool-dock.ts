@@ -17,6 +17,7 @@ export interface ToolTab {
   pluginId?: string;
   path?: string;
   diff?: boolean;
+  diffRunId?: string;
   url?: string;
   browserId?: string;
   revision?: number;

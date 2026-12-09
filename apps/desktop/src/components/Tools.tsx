@@ -198,7 +198,7 @@ export function ToolPanel({
     const prior = dock.tabs
       .filter((t) => t.sessionId === sessionId)
       .find(
-        (t) => t.kind === "files" && t.cwd === cwd && t.path === files.path,
+        (t) => t.kind === "files" && t.cwd === cwd && t.path === files.path && t.diffRunId === files.diffRunId,
       );
     const empty = dock.tabs
       .filter((t) => t.sessionId === sessionId)
@@ -210,6 +210,7 @@ export function ToolPanel({
         sessionId,
         path: files.path,
         diff: files.diff,
+        diffRunId: files.diffRunId,
         title: files.path.split(/[\\/]/).pop(),
       },
       prior?.id || empty?.id,
@@ -502,7 +503,7 @@ export function ToolPanel({
                             (t) =>
                               t.kind === "files" &&
                               t.cwd === tab.cwd &&
-                              t.path === path,
+                              t.path === path && !t.diffRunId,
                           );
                         dock.open(
                           "files",

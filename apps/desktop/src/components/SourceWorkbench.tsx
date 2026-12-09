@@ -5,7 +5,7 @@ import { File, Image, Search } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { executionOverview } from "../lib/execution-overview";
-import { previewKind } from "../lib/file-preview";
+import { openChatImagePreview, previewKind } from "../lib/file-preview";
 import type { ToolTab } from "../lib/tool-dock";
 import { useToolDock } from "../lib/tool-dock";
 import { ArtifactPreview } from "./ArtifactPreview";
@@ -39,16 +39,8 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
     });
   }, [attachmentId, sessionId]);
   const openImage = useCallback(async () => {
-    const open = () => call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
-    try {
-      return await open();
-    } catch (error) {
-      const message = errorText(error);
-      if (message !== "此来源不属于当前会话" && message !== "会话不存在") throw error;
-      // A newly sent attachment may precede its debounced workspace save.
-      await useHub.getState().save();
-      return open();
-    }
+    if (!attachmentId || !sessionId) throw Error("来源不存在");
+    return openChatImagePreview(sessionId, attachmentId);
   }, [attachmentId, sessionId]);
   const fileReference = selected && session
     ? { cwd: "", path: selected.name, sessionId: session.id, readAsset }

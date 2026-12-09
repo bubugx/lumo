@@ -89,9 +89,36 @@ pub(super) fn identity(path: &Path) -> String {
     crate::host_store::fingerprint(&json!(path))
 }
 
+pub(super) fn worktree_version(file: &Path, flag: &str) -> Option<String> {
+    if !matches!(flag, "?" | "M" | "D" | "T") {
+        return None;
+    }
+    let metadata = match std::fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.is_file() || metadata.is_symlink() => metadata,
+        Err(error) if flag == "D" && error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(crate::host_store::fingerprint(&json!([flag, null])));
+        }
+        _ => return None,
+    };
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let identity = metadata.created().ok();
+    Some(crate::host_store::fingerprint(&json!([
+        flag,
+        metadata.len(),
+        metadata.modified().ok(),
+        metadata.is_symlink(),
+        identity,
+    ])))
+}
+
 pub(super) async fn status(cwd: &Path) -> Result<Value, String> {
     let (data, index_path) = tokio::try_join!(
-        value(cwd, &["status", "--porcelain=v1", "-z", "-uall"]),
+        value(cwd, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"]),
         value(cwd, &["rev-parse", "--git-path", "index"]),
     )?;
     let index = std::fs::metadata(cwd.join(index_path.trim_end_matches(['\r', '\n'])))
@@ -123,10 +150,11 @@ pub(super) async fn status(cwd: &Path) -> Result<Value, String> {
         } else {
             None
         };
-        files.push(
-            json!({"path":path,"previous":previous,"index":&xy[..1],"tree":&xy[1..],
-            "conflict":(["DD","AU","UD","UA","DU","AA","UU"].contains(&xy))}),
-        );
+        let conflict = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].contains(&xy);
+        let tree = &xy[1..];
+        let worktree_version = if conflict { None } else { worktree_version(&cwd.join(path), tree) };
+        files.push(json!({"path":path,"previous":previous,"index":&xy[..1],"tree":tree,
+            "conflict":conflict,"worktreeVersion":worktree_version}));
     }
     Ok(json!({
         "version": crate::host_store::fingerprint(&json!([data,index])),

@@ -187,7 +187,7 @@ fn asset_file(file: &std::path::Path) -> Result<Value, String> {
     encoded_asset(bytes)
 }
 
-pub async fn original(cwd: String, path: String) -> Result<String, String> {
+pub async fn original(cwd: String, path: String) -> Result<Option<String>, String> {
     let file = crate::file_access::preview_path(&cwd, &path)?;
     let base = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -196,7 +196,7 @@ pub async fn original(cwd: String, path: String) -> Result<String, String> {
         .await
         .map_err(|e| e.to_string())?;
     if !base.status.success() {
-        return Ok(String::new());
+        return Ok(None);
     }
     let base = std::fs::canonicalize(String::from_utf8_lossy(&base.stdout).trim())
         .map_err(|e| e.to_string())?;
@@ -223,9 +223,12 @@ pub async fn original(cwd: String, path: String) -> Result<String, String> {
         return Err("原始文件超过 50 MiB".into());
     }
     if !child.wait().await.map_err(|error| error.to_string())?.success() {
-        return Ok(String::new());
+        return Ok(None);
     }
-    String::from_utf8(bytes).map_err(|_| "二进制文件不支持代码差异预览".into())
+    if bytes.contains(&0) {
+        return Err("二进制文件不支持代码差异预览".into());
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| "二进制文件不支持代码差异预览".into())
 }
 
 #[cfg(test)]

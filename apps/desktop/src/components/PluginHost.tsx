@@ -471,15 +471,22 @@ export function PluginHost({
         if (plugin.manifest.permissions.includes("session.read"))
           connection.send({ event: "collaboration.changed" });
       }
-      if (
+      const activeSession = state.sessions.find(s => s.id === state.activeSession);
+      const previousSession = previous.sessions.find(s => s.id === previous.activeSession);
+      const projectId = activeSession ? activeSession.workspaceId : state.activeWorkspace;
+      const previousProjectId = previousSession ? previousSession.workspaceId : previous.activeWorkspace;
+      const directory = state.workspaces.find(w => w.id === projectId)?.path ?? activeSession?.directory;
+      const previousDirectory = previous.workspaces.find(w => w.id === previousProjectId)?.path ?? previousSession?.directory;
+      const scopeChanged =
         state.activeSession !== previous.activeSession ||
-        state.activeWorkspace !== previous.activeWorkspace ||
+        projectId !== previousProjectId ||
+        directory !== previousDirectory;
+      if (
+        scopeChanged || state.activeWorkspace !== previous.activeWorkspace ||
         state.workspaces !== previous.workspaces ||
-        state.sessions.find(s => s.id === state.activeSession)?.workspaceId !==
-          previous.sessions.find(s => s.id === previous.activeSession)?.workspaceId ||
         state.page !== previous.page
       ) {
-        connection.send({ event: "context.changed" });
+        connection.send({ event: "context.changed", detail: { scopeChanged } });
       }
       if (
         state.resources !== previous.resources &&

@@ -32,7 +32,7 @@ import {AgentRunStatus} from './AgentRunStatus';
 import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
-import { openSources } from "../lib/tool-resources";
+import { MessageAttachment } from "./MessageAttachment";
 import { memo, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
@@ -101,6 +101,7 @@ export const MessageView = memo(function MessageView({
   );
   const s = useHub.getState();
   const session = getSession(s);
+  const viewChange = (path: string) => openArtifact(path, true, ownerId, "user", m.runId);
   const copy = () =>
     void navigator.clipboard
       .writeText(
@@ -172,24 +173,9 @@ export const MessageView = memo(function MessageView({
         </div>}
         {!!m.attachments?.length && (
           <div className="message-attachments">
-            {m.attachments.map((a) => (
-              <UiButton className="attachment-card attachment-preview" key={a.id} title={`预览 ${a.name}`}
-                aria-label={`预览附件 ${a.name}`} disabled={!ownerId || !!m.deviceExecution}
-                onClick={() => ownerId && openSources(ownerId, a.id)}>
-                {a.preview ? (
-                  <img src={a.preview} alt="" />
-                ) : (
-                  <FileText size={23} />
-                )}
-                <span>
-                  {a.name}
-                  <small>
-                    {a.size < 1024 * 1024
-                      ? `${Math.ceil(a.size / 1024)} KB`
-                      : `${(a.size / 1024 / 1024).toFixed(1)} MB`}
-                  </small>
-                </span>
-              </UiButton>
+            {m.attachments.map(attachment => (
+              <MessageAttachment key={attachment.id} attachment={attachment}
+                sessionId={m.deviceExecution ? undefined : ownerId} />
             ))}
           </div>
         )}
@@ -276,7 +262,7 @@ export const MessageView = memo(function MessageView({
             <header>
               <strong>已修改 {m.fileChanges.length} 个文件</strong>
               <UiButton
-                onClick={() => openArtifact(m.fileChanges![0].path, true)}
+                onClick={() => viewChange(m.fileChanges![0].path)}
               >
                 查看变更
               </UiButton>
@@ -286,7 +272,7 @@ export const MessageView = memo(function MessageView({
                 <UiButton
                   key={f.path}
                   title={f.path}
-                  onClick={() => openArtifact(f.path, true)}
+                  onClick={() => viewChange(f.path)}
                 >
                   <span>{f.path}</span>
                   {typeof f.additions === "number" && <ins>+{f.additions}</ins>}

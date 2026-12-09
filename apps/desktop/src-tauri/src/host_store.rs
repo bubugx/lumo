@@ -1,12 +1,12 @@
 //! Transactional command receipts and local event outbox. UI listeners are
 //! consumers of this store; a lost response must never cause a second command.
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone)]
@@ -70,6 +70,23 @@ pub(crate) fn now() -> u64 {
 }
 fn err(e: impl std::fmt::Display) -> String {
     format!("本机执行存储失败：{e}")
+}
+
+fn retry_setup<T>(mut setup: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match setup() {
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(error.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                    && Instant::now() < deadline =>
+            {
+                // SQLite may skip the busy handler when opening a WAL snapshot
+                // or upgrading the journal lock. Setup is safe to retry.
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
 }
 pub(crate) fn valid_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
@@ -181,7 +198,12 @@ impl HostStore {
             file: root.join("host.sqlite"),
         };
         let connection = store.connection()?;
-        connection.execute_batch("PRAGMA journal_mode=WAL;
+        retry_setup(|| {
+            let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            if mode != "wal" {
+                connection.pragma_update(None, "journal_mode", "WAL")?;
+            }
+            connection.execute_batch("
             CREATE TABLE IF NOT EXISTS host_commands (
                 command_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT 'null',
@@ -203,7 +225,8 @@ impl HostStore {
             CREATE TABLE IF NOT EXISTS host_session_creations (
                 revision INTEGER PRIMARY KEY CHECK(revision>0),
                 command_id TEXT NOT NULL UNIQUE REFERENCES host_commands(command_id),
-                mutation TEXT NOT NULL);").map_err(err)?;
+                mutation TEXT NOT NULL);")
+        }).map_err(err)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -214,11 +237,12 @@ impl HostStore {
         Ok(store)
     }
     pub(crate) fn connection(&self) -> Result<Connection, String> {
-        let db = Connection::open(&self.file).map_err(err)?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(err)?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
-            .map_err(err)?;
-        Ok(db)
+        retry_setup(|| {
+            let db = Connection::open(&self.file)?;
+            db.busy_timeout(Duration::from_secs(5))?;
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+            Ok(db)
+        }).map_err(err)
     }
     pub fn checkpoint(&self) -> Result<Option<Checkpoint>, String> {
         self.connection()?
@@ -647,6 +671,31 @@ mod tests {
         let store = HostStore::open(&root).unwrap();
         (root, store)
     }
+
+    #[test]
+    fn initializes_wal_after_a_concurrent_reader_releases_the_legacy_database() {
+        let root = std::env::temp_dir().join(format!("lumo-host-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut legacy = Connection::open(root.join("host.sqlite")).unwrap();
+        legacy.execute_batch("CREATE TABLE retained (value INTEGER); INSERT INTO retained VALUES (42);").unwrap();
+        let reader = legacy.transaction().unwrap();
+        assert_eq!(reader.query_row("SELECT value FROM retained", [], |row| row.get::<_, u32>(0)).unwrap(), 42);
+        let opening = std::thread::spawn({
+            let root = root.clone();
+            move || HostStore::open(&root)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        reader.commit().unwrap();
+        drop(legacy);
+        let store = opening.join().unwrap().unwrap();
+        let db = store.connection().unwrap();
+        assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(), "wal");
+        assert_eq!(db.query_row("SELECT value FROM retained", [], |row| row.get::<_, u32>(0)).unwrap(), 42);
+        assert_eq!(store.head().unwrap(), 0);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn negative_receipt_fences_delayed_admission_and_survives_restart() {
         let (root, s) = store();

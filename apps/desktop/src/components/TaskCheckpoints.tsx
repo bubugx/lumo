@@ -6,6 +6,7 @@ import { History, Loader2, RefreshCw, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useOverlayScope } from "../lib/overlay-scope";
+import type { CheckpointFilePreview } from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { CheckpointRestore } from "./CheckpointRestore";
 import { syncHostProjection } from "../lib/store";
@@ -31,13 +32,6 @@ interface Preview {
   canRestore: boolean;
   restoreReason: string;
 }
-interface FilePreview {
-  path: string;
-  before?: string;
-  after?: string;
-  binary: boolean;
-  reason?: string;
-}
 interface FilePreflight {
   fingerprint: string;
   fileReady: boolean;
@@ -61,7 +55,7 @@ export function TaskCheckpoints({
   const [records, setRecords] = useState<Checkpoint[]>([]);
   const [preview, setPreview] = useState<Preview>();
   const [selected, select] = useState("");
-  const [file, setFile] = useState<FilePreview>();
+  const [file, setFile] = useState<CheckpointFilePreview>();
   const [loading, setLoading] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [error, setError] = useState("");
@@ -170,7 +164,7 @@ export function TaskCheckpoints({
       return;
     }
     setFileLoading(true);
-    void call<FilePreview>("task_checkpoint_file", {
+    void call<CheckpointFilePreview>("task_checkpoint_file", {
       sessionId,
       runId,
       path: selected,

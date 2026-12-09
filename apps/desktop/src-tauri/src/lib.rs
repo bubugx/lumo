@@ -1816,7 +1816,7 @@ async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn git_file_original(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
+async fn git_file_original(view: tauri::Webview, cwd: String, path: String) -> Result<Option<String>, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     file_preview::original(cwd, path).await
 }
@@ -2948,15 +2948,19 @@ mod git_tests {
         assert_eq!(
             file_preview::original(root.to_string_lossy().into(), "project/src/a.txt".into())
                 .await
-                .unwrap(),
-            "one\n"
+                .unwrap()
+                .as_deref(),
+            Some("one\n")
         );
         assert_eq!(
             file_preview::original(repo.join("src").to_string_lossy().into(), "a.txt".into())
                 .await
-                .unwrap(),
-            "one\n"
+                .unwrap()
+                .as_deref(),
+            Some("one\n")
         );
+        assert!(file_preview::original(root.to_string_lossy().into(), "project/new-folder/new.txt".into())
+            .await.unwrap().is_none());
         std::fs::write(
             repo.join("src/a.txt"),
             "later content with a different size\n",

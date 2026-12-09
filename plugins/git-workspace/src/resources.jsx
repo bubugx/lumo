@@ -8,17 +8,20 @@ import { SplitHandle } from "./SplitHandle.jsx";
 
 export function useRead(read, action, args, revision) {
   const serialized = JSON.stringify(args);
-  const identity = action ? JSON.stringify([action, serialized, revision]) : "";
+  const identity = action ? JSON.stringify([action, serialized]) : "";
   const [result, setResult] = useState({});
   useEffect(() => {
     if (!identity) return;
     let active = true;
     read(action, JSON.parse(serialized)).then(
       value => { if (active) setResult({ identity, value }); },
-      error => { if (active) setResult({ identity, error: errorText(error) }); },
+      error => {
+        if (active) setResult(previous => previous.identity === identity && "value" in previous
+          ? previous : { identity, error: errorText(error) });
+      },
     );
     return () => { active = false; };
-  }, [read, identity, action, serialized]);
+  }, [read, identity, action, serialized, revision]);
   return result.identity === identity ? result : { busy: !!identity };
 }
 
