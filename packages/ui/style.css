@@ -27,8 +27,13 @@
 .lumo-select-icon > svg{display:block}
 
 .lumo-select-menu{z-index:10000;min-width:var(--radix-select-trigger-width);max-width:calc(100vw - 24px);box-sizing:border-box;padding:5px;border:1px solid var(--border,#ddd);border-radius:var(--ui-radius);background:var(--surface,#fff);color:var(--text,#34383e);box-shadow:0 6px 24px #0002;max-height:var(--radix-select-content-available-height);overflow:auto}
+.lumo-select-group + .lumo-select-group:has(> .lumo-select-label) { margin-top: 4px; }
+.lumo-select-label { padding: 5px 10px 3px; color: var(--muted, #686d75); font-size: 11px; font-weight: 500; line-height: 1.4; }
 .lumo-select-option{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:7px 10px;border-radius:5px;cursor:pointer;outline:none;user-select:none}
 .lumo-select-option[data-highlighted]{background:var(--soft,#f5f6f7)}.lumo-select-option[data-disabled]{opacity:.4;pointer-events:none}
+.lumo-tooltip { z-index: 10020; max-width: min(360px, calc(100vw - 16px)); padding: 5px 9px; border: 1px solid var(--border, #ddd); border-radius: 6px; background: var(--surface, #fff); color: var(--text, #34383e); box-shadow: 0 3px 12px #0002; font: 12px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; pointer-events: none; }
+.lumo-tooltip-disabled { display: inline-flex; flex: none; }
+.lumo-tooltip-disabled > button { pointer-events: none; }
 
 /* Explicit checkbox styling avoids platform-dependent blue native controls. */
 input.lumo-checkbox{appearance:none;-webkit-appearance:none;display:inline-block;vertical-align:middle;flex-shrink:0;box-sizing:border-box;width:16px;height:16px;min-height:0;margin:0;padding:0;border:1px solid var(--input-border,var(--border,#b8bdc5));border-radius:4px;background-color:var(--surface,#fff);cursor:pointer}

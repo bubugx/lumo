@@ -10,13 +10,15 @@ import { WorkflowAssistant } from "./assistant";
 
 const initialCatalog = { agents: [], roles: [], resources: [] };
 const order = (a, b) => a.name.localeCompare(b.name, "zh-CN");
+const minSidebarWidth = 280;
+const minCanvasWidth = 300;
 
 const emptyHistory = { current: null, saved: null, past: [], future: [] };
 
 function editHistory(state, action) {
   const { current, past, future } = state;
   if (action.type === "open") {
-    return { ...emptyHistory, current: action.workflow, saved: action.workflow?.name && !action.generated ? action.workflow : null };
+    return { ...emptyHistory, current: action.workflow, saved: action.workflow?.name ? action.workflow : null };
   }
   if (action.type === "save") return { ...state, current: action.workflow, saved: action.workflow, group: undefined };
   if (action.type === "undo" && past.length) {
@@ -73,6 +75,7 @@ export function Studio() {
   const [history, dispatch] = useReducer(editHistory, emptyHistory);
   const draft = history.current;
   const [selected, setSelected] = useState("");
+  const [focusRequest, setFocusRequest] = useState(null);
   const [panel, setPanel] = useState("node");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -81,7 +84,11 @@ export function Studio() {
   const [notice, setNotice] = useState(null);
   const [palette, setPalette] = useState(null);
   const [assistant, setAssistant] = useState(null);
+  const [capture, setCapture] = useState(null);
+  const [sidebarWidth, setSidebarWidth] = useState();
   const [generated, setGenerated] = useState(false);
+  const assistantRequest = useRef(null);
+  const sidebarDrag = useRef(null);
   const handledSource = useRef("");
   const addButton = useRef(null);
   const noticeRef = useRef(null);
@@ -113,7 +120,7 @@ export function Studio() {
         const context = await invoke("workflow.assistantContext");
         if (!active || !context.source || context.source.id === handledSource.current) return;
         handledSource.current = context.source.id;
-        setAssistant(context);
+        setCapture(context);
       } catch (error) {
         if (active) setNotice({ text: String(error?.message || error), error: true });
       }
@@ -122,6 +129,10 @@ export function Studio() {
     void checkSource();
     return () => { active = false; off(); };
   }, [catalog.authoring]);
+
+  useEffect(() => {
+    if (!draft && capture) openCapture();
+  }, [draft, capture]);
 
   useEffect(() => {
     if (!generated) return;
@@ -154,23 +165,24 @@ export function Studio() {
       nodes: current.nodes.map(item => item.id === id ? { ...item, ...values } : item),
     }), group ? id + "/" + Object.keys(values).join("/") : undefined);
   }
-  function open(workflow, generated = false) {
-    dispatch({ type: "open", workflow: structuredClone(workflow), generated });
-    setGenerated(generated);
+  function open(workflow, context = null) {
+    assistantRequest.current = null;
+    setAssistant(context);
+    dispatch({ type: "open", workflow: structuredClone(workflow) });
+    setGenerated(false);
+    setFocusRequest(null);
     setSelected(workflow.start);
-    setPanel("node");
+    setPanel(context ? "assistant" : "node");
     setNotice(null);
-    setTimeout(() => nameRef.current?.focus(), 0);
+    if (!context) setTimeout(() => nameRef.current?.focus(), 0);
   }
   function select(id) {
     setSelected(id);
-    setPanel("node");
+    setPanel(current => current === "assistant" ? current : "node");
   }
   function revealNode(id) {
     select(id);
-    const card = document.querySelector(`[data-node="${CSS.escape(id)}"]`);
-    card?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    card?.focus({ preventScroll: true });
+    setFocusRequest({ id });
   }
   const closePalette = useCallback((restoreFocus = false) => {
     setPalette(null);
@@ -183,25 +195,56 @@ export function Studio() {
 
   async function back() {
     if (dirty && !await confirmAction("返回后，本次尚未保存的更改将丢失。", { title: "放弃本次更改", confirmText: "放弃更改" })) return;
+    closeAssistant();
     dispatch({ type: "open", workflow: null });
     closePalette();
     setNotice(null);
     setTimeout(() => libraryHeading.current?.focus(), 0);
   }
 
-  async function startAssistant() {
+  async function toggleAssistant() {
+    if (panel === "assistant") {
+      setPanel("node");
+      return;
+    }
+    setPanel("assistant");
+    if (assistant || assistantRequest.current) return;
+    const request = {};
+    assistantRequest.current = request;
     try {
       const context = await invoke("workflow.assistantContext");
+      if (assistantRequest.current !== request) return;
       setAssistant({ ...context, source: undefined });
       setNotice(null);
     } catch (error) {
-      setNotice({ text: String(error?.message || error), error: true });
+      if (assistantRequest.current === request) {
+        setPanel(current => current === "assistant" ? "node" : current);
+        setNotice({ text: String(error?.message || error), error: true });
+      }
+    } finally {
+      if (assistantRequest.current === request) assistantRequest.current = null;
     }
   }
 
   function closeAssistant() {
+    assistantRequest.current = null;
     if (assistant?.source) void invoke("workflow.releaseCapture", { sourceId: assistant.source.id }).catch(() => {});
     setAssistant(null);
+  }
+
+  async function openCapture() {
+    if (dirty && !await confirmAction("开始需求整理会放弃当前工作流尚未保存的更改。", { title: "放弃本次更改", confirmText: "放弃更改" })) return;
+    closeAssistant();
+    closePalette();
+    open(createWorkflow(), capture);
+    setCapture(null);
+  }
+
+  function resizeSidebar(handle, width) {
+    const available = handle.parentElement.clientWidth - 1;
+    const minimum = Math.min(minSidebarWidth, available * .45);
+    const maximum = Math.max(available * .54, available - minCanvasWidth);
+    setSidebarWidth(Math.round(Math.max(minimum, Math.min(maximum, width))));
   }
 
   async function save() {
@@ -271,18 +314,11 @@ export function Studio() {
           <span className="heading-icon"><Workflow size={26} /></span>
           <div><h1 ref={libraryHeading} tabIndex={-1}>工作流</h1><p>管理可复用的流程。在对话中输入 <kbd>@</kbd> 选择并运行。</p></div>
         </div>
-        {!assistant && <div className="management-actions">
-          {catalog.authoring && <Button type="button" className="primary" disabled={loading} onClick={() => void startAssistant()}><Sparkles size={16}/>Agent 编排</Button>}
-          <Button type="button" className={catalog.authoring ? "secondary" : "primary"} disabled={loading}
-            onClick={() => open(createWorkflow())}><Plus size={17} />新建工作流</Button>
-        </div>}
+        <Button type="button" className="primary" disabled={loading}
+          onClick={() => open(createWorkflow())}><Plus size={17} />新建工作流</Button>
       </header>
       {feedback}
-      {assistant ? <WorkflowAssistant key={assistant.source?.id || "manual"} context={assistant} source={assistant.source}
-        onClose={closeAssistant} onWorkflow={workflow => {
-          closeAssistant();
-          open({ ...workflow, nodes: arrangeNodes(workflow) }, true);
-        }}/> : <section className="collection" aria-label="我的工作流">
+      <section className="collection" aria-label="我的工作流">
         <div className="collection-head"><h2>我的工作流 <span>{library.length}</span></h2>
           <SearchInput className="library-search" aria-label="搜索工作流" placeholder="搜索工作流" value={query}
           onChange={event => setQuery(event.target.value)}/>
@@ -300,7 +336,7 @@ export function Studio() {
               <Button type="button" className="icon-button" aria-label={`删除 ${workflow.name}`} disabled={busy} onClick={() => void remove(workflow)}><Trash2 size={16}/></Button></footer>
           </article>;
         })}</div> : <Empty title={query ? "没有匹配的工作流" : "还没有工作流"} description={query ? "试试按名称或说明搜索。" : "新建工作流后，可在独立画布编排节点和数据流。"} image={false}/>}
-      </section>}
+      </section>
     </main>;
   }
 
@@ -312,16 +348,18 @@ export function Studio() {
         <Input ref={nameRef} id="workflow-name" aria-label="工作流名称" placeholder="未命名工作流" maxLength={80} value={draft.name} disabled={busy} onChange={event => change({ name: event.target.value })}/>
       </div>
       <div className="editor-actions">
-        {assistant?.source && <Button type="button" className="secondary" disabled={busy} onClick={() => void back()}><Sparkles size={16}/>开始需求整理</Button>}
+        {capture && <Button type="button" className="secondary" disabled={busy} onClick={() => void openCapture()}>开始需求整理</Button>}
         <span className="save-state">{dirty ? "有未保存的更改" : "已保存"}</span>
-        <Button type="button" className="secondary" disabled={busy} aria-pressed={panel === "settings"} onClick={() => setPanel(panel === "settings" ? "node" : "settings")}><Settings2 size={16}/>流程设置</Button>
+        <Button type="button" className="editor-panel-toggle" disabled={busy} aria-pressed={panel === "settings"} onClick={() => setPanel(panel === "settings" ? "node" : "settings")}><Settings2 size={16}/>流程设置</Button>
         <Button type="button" id="save-workflow" className="primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存工作流"}</Button>
+        {catalog.authoring && <Button type="button" className="editor-panel-toggle" disabled={busy} aria-pressed={panel === "assistant"}
+          aria-controls="workflow-assistant-panel" onClick={() => void toggleAssistant()}><Sparkles size={16}/>Agent 编排</Button>}
       </div>
     </header>
-    <div className="editor-grid" inert={busy}>
+    <div className="editor-grid" style={sidebarWidth ? { "--sidebar-width": sidebarWidth + "px" } : undefined} inert={busy}>
       <section className={`graph ${generated ? "generated-graph" : ""}`} aria-label="流水线画布">
         {feedback}
-        <Canvas workflow={draft} generated={generated} selected={panel === "node" ? node?.id : undefined} onSelect={select}
+        <Canvas key={draft.id} workflow={draft} generated={generated} focusRequest={focusRequest} selected={panel === "node" ? node?.id : undefined} onSelect={select}
           onPosition={(id, x, y) => patchNode(id, { x, y })}
           onConnect={(id, port, target, previous) => commit(current => ({ ...current, nodes: current.nodes.map(node =>
             node.id === id ? connectPort(node, port, target, previous) : node) }))}
@@ -336,9 +374,46 @@ export function Studio() {
           status={<span className="graph-status">{draft.nodes.length} 个节点{issues.length ? <span className="graph-warning" role="status"> · {issues.length} 处待连接</span> : ""}</span>}
           palette={palette && <NodePalette canAsk={catalog.userQuestions} key={palette.source ? palette.source + palette.port : "root"} placement={palette} anchor={addButton} onClose={closePalette} onAdd={add}/>}/>
       </section>
-      <aside className="inspector" aria-label="编排设置">
+      <div className="sidebar-resize" role="separator" aria-label="调整右侧面板宽度"
+        aria-orientation="vertical" aria-controls="workflow-sidebar" tabIndex={0}
+        onDoubleClick={() => setSidebarWidth(undefined)}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          const handle = event.currentTarget;
+          handle.focus({ preventScroll: true });
+          handle.setPointerCapture(event.pointerId);
+          sidebarDrag.current = { pointer: event.pointerId, x: event.clientX, width: handle.nextElementSibling.clientWidth };
+          handle.dataset.dragging = "true";
+        }}
+        onPointerMove={event => {
+          const drag = sidebarDrag.current;
+          if (drag?.pointer === event.pointerId) resizeSidebar(event.currentTarget, drag.width + drag.x - event.clientX);
+        }}
+        onLostPointerCapture={event => {
+          sidebarDrag.current = null;
+          delete event.currentTarget.dataset.dragging;
+        }}
+        onKeyDown={event => {
+          const adjustment = { ArrowLeft: 16, ArrowRight: -16, Home: -Infinity, End: Infinity }[event.key];
+          if (adjustment === undefined) return;
+          event.preventDefault();
+          const handle = event.currentTarget;
+          resizeSidebar(handle, handle.nextElementSibling.clientWidth + adjustment);
+        }}/>
+      <aside id="workflow-sidebar" className="inspector" aria-label={panel === "assistant" ? "Agent 编排" : "编排设置"}>
+        <div id="workflow-assistant-panel" className="editor-assistant" hidden={panel !== "assistant"}>
+          {assistant ? <WorkflowAssistant key={assistant.source?.id || draft.id} context={assistant} draft={draft}
+            visible={panel === "assistant"}
+            onWorkflow={workflow => {
+              commit(current => ({ ...workflow, id: current.id, nodes: arrangeNodes(workflow) }));
+              setSelected(workflow.start);
+              setGenerated(true);
+              setNotice({ text: "已将 Agent 的编排应用到画布，可继续对话修改或保存工作流。" });
+            }}/> : <LoadingOverlay />}
+        </div>
         {panel === "settings" ? <Settings workflow={draft} catalog={catalog} onChange={change} onKnowledgeImport={bindImportedKnowledge}/>
-          : node && <Inspector key={node.id} node={node} onSelect={revealNode} workflow={draft} catalog={catalog} library={library}
+          : panel === "node" && node && <Inspector key={node.id} node={node} onSelect={revealNode} workflow={draft} catalog={catalog} library={library}
             onChange={values => patchNode(node.id, values, true)}/>}
         {panel === "node" && !node && <Empty size="compact" title="选择一个节点" description="点击画布上的节点来编辑配置和输出。" image={false}/> }
       </aside>

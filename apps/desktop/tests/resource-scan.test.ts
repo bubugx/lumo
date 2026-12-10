@@ -1,5 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it, test, vi} from 'vitest';
 import {createResourceScanner, mergeScannedResources} from '../src/lib/resource-scan';
+import {mentionGroup, mentionMatches, resourceMentions} from '../src/lib/mention-suggestions';
 import type {Resource} from '../src/lib/types';
 
 const resource = (id: string, path: string, content = 'rule'): Resource => ({id, path, content, name:id, kind:'rule', enabled:true});
@@ -37,4 +38,15 @@ describe('resource scan during navigation', () => {
     expect(next[0]).toBe(other);
     expect(next[1]).toMatchObject({content:'changed',enabled:false});
   });
+});
+
+test("mention search finds a skill by its folder and a MCP config by its server name", () => {
+  const root = "/work/project";
+  const skill = { id: "s", name: "代码评审", kind: "skill" as const,
+    path: root + "/skills/engineering/Gongfeng/SKILL.md", content: "", enabled: true };
+  const mcp = { id: "m", name: "内网服务", kind: "mcp" as const, path: root + "/mcp/config.json",
+    content: JSON.stringify({mcpServers: { gongfeng: { url: "https://example.test" } }}), enabled: true };
+  const rows = resourceMentions([skill, mcp, { ...skill, id: "outside", path: root + "-other/skills/SKILL.md" }], root);
+  expect(rows.filter(row => mentionMatches(row, "ＧＯＮＧＦＥＮＧ")).map(row => row.id)).toEqual(["resource:s", "resource:m"]);
+  expect(mentionGroup(rows[1])).toBe("MCP");
 });

@@ -1,4 +1,4 @@
-import { verifyMobileSearchNavigation } from './lib/verify-mobile-search.mjs';
+import { verifyMobileComposerViewport, verifyMobileSearchNavigation } from './lib/verify-mobile-search.mjs';
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -158,6 +158,21 @@ try {
     }),
   );
   await ready;
+  const backgroundTasks = [];
+  let deviceTask;
+  const availability = {
+    settings: { onPower: true, duringTasks: true, launchAtLogin: false, wakeBridge: false, wakeMac: "", wakeBroadcast: "" },
+    platform: "macos",
+    supported: true,
+    powerSource: "ac",
+    preventingSleep: true,
+    activeTasks: 0,
+    error: "",
+    loginRecovery: false,
+    unattendedLogout: false,
+    nativeTasks: true,
+    checkedAt: Date.now(),
+  };
   let chain = Promise.resolve();
   let delayedSnapshot;
   let firstSendId;
@@ -192,7 +207,39 @@ try {
             }, 1600);
             await new Promise(resolve => setTimeout(resolve, 500));
           }
-          const result = await dispatch(request);
+          const fixtures = {
+            agent_models: { native: [{ id: "qa-model", name: "QA Model" }], profiles: [] },
+            availability_status: availability,
+            native_catalog: {
+              agents: [{ id: "codex", name: "Codex" }],
+              workspaces: [{ id: "qa-project", name: "示例项目" }],
+            },
+            native_tasks: { tasks: backgroundTasks },
+            device_task_result: { text: "来自电脑的协作结果", nextOffset: null },
+          };
+          let result;
+          if (request.method === "native_run") {
+            assert.equal(request.args.text, "整理今天的后台记录");
+            const task = { id: "qa-native-task", sessionId: "qa-background-chat", runId: "qa-background-run",
+              text: request.args.text, createdAt: Date.now(), status: "completed", approvals: [],
+              result: { status: "completed", text: "后台执行结果已同步" } };
+            if (!backgroundTasks.length) backgroundTasks.push(task);
+            result = { id: task.id, sessionId: task.sessionId, runId: task.runId, accepted: true };
+          } else if (request.method === "dispatch_device_task") {
+            assert.equal(request.args.text, "在电脑上检查构建状态");
+            assert.equal(request.args.origin.deviceName, "手机");
+            deviceTask = request.args.taskId;
+            result = await dispatch(request);
+            const session = useHub.getState().sessions.find(item => item.id === result.id);
+            useHub.setState({ sessions: useHub.getState().sessions.map(item => item === session ? {
+              ...item, status: "completed", messages: [...item.messages, {
+                id: "qa-device-reply", name: "Codex", role: "assistant", time: Date.now(), status: "completed",
+                blocks: [{ id: "qa-result", type: "text", text: "来自电脑的协作结果" }],
+              }],
+            } : item) });
+          } else {
+            result = fixtures[request.method] ?? await dispatch(request);
+          }
           send({ type: "response", id: request.id, result: request.method === "snapshot" && delayedSnapshot ? delayedSnapshot : result });
         } catch (e) {
           send({ type: "response", id: request.id, error: e.message });
@@ -239,7 +286,8 @@ try {
   const closePanel = async () => {
     const close = page.getByRole("button", { name: "关闭选择", exact: true });
     if (await page.getByRole("dialog",{name:"会话列表",exact:true}).count()) await page.mouse.click(page.viewportSize().width-4,200);
-    else if (await close.count()) await close.last().click();
+    else if (await close.count() > 1) await close.last().click();
+    else if (await close.count()) await page.mouse.click(8, 65);
     else await page.getByRole("button", { name: "返回", exact: true }).click();
   };
   const manageCurrent = async () => {
@@ -256,6 +304,8 @@ try {
   await more();
   await page.getByText("连接管理", { exact: true }).click();
   await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  assert.equal(await page.getByText("离开电脑后工作", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("多电脑协作", { exact: true }).count(), 0);
   assert.equal(
     await page.getByRole("button", { name: "重新连接", exact: true }).count(),
     0,
@@ -381,10 +431,30 @@ try {
   console.log(
     "PASS: focused composer has no border, background, outline or shadow",
   );
+  await verifyMobileComposerViewport(page, capture("mobile-composer-keyboard-viewport"));
   await page.getByRole("button", { name: "任务配置", exact: true }).click();
   await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
   await capturePanel("mobile-task-settings");
+  const settings = page.getByRole("dialog", { name: "选择面板", exact: true });
+  await settings.getByRole("button", { name: "选择模型", exact: true }).click();
+  await settings.getByRole("button", { name: "QA Model", exact: true }).waitFor();
+  await capturePanel("mobile-task-settings-model");
+  await settings.getByRole("button", { name: "QA Model", exact: true }).click();
+  await settings.getByRole("button", { name: "选择模型", exact: true }).getByText("QA Model", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "访问权限", exact: true }).click();
+  await settings.getByRole("button", { name: /^自动审批/ }).click();
+  await settings.getByRole("button", { name: "访问权限", exact: true }).getByText("自动审批", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: "选择项目", exact: true }).click();
+  await settings.getByRole("button", { name: "浏览电脑目录", exact: true }).click();
+  await settings.getByRole("button", { name: "返回选择项目", exact: true }).click();
+  await settings.getByRole("button", { name: "返回任务配置", exact: true }).click();
+  await settings.getByRole("heading", { name: "任务配置", exact: true }).waitFor();
+  await settings.getByRole("button", { name: "访问权限", exact: true }).click();
+  await settings.getByRole("button", { name: /^请求批准/ }).click();
+  await settings.getByRole("button", { name: "选择模型", exact: true }).click();
+  await settings.getByRole("button", { name: "跟随 CLI 默认", exact: true }).click();
   await closePanel();
+  console.log("PASS: model and permission selection return to task settings, and project browser returns through the project picker");
   await page.getByRole("button", { name: "会话模式", exact: true }).click();
   await page.getByRole("button", { name: "切换为角色协作", exact: true }).waitFor();
   await capturePanel("mobile-mode");
@@ -1536,6 +1606,39 @@ try {
   assert.equal(await editModal.getByRole("button", { name: "保存名称", exact: true }).isDisabled(), true);
   assert.deepEqual(errors, []);
   console.log("PASS: single-line ellipsis and accessible status icons at 320px, search keeps its query, and management remains usable with 44px targets");
+
+  await page.goto(address);
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.getByRole("button", { name: "会话模式", exact: true }).click();
+  await page.getByRole("button", { name: "后台执行", exact: true }).click();
+  await page.getByRole("button", { name: "选择项目", exact: true }).click();
+  await page.getByText("示例项目", { exact: true }).click();
+  await composer.fill("整理今天的后台记录");
+  await capturePanel("mobile-background-composer");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.getByText("后台执行结果已同步", { exact: true }).waitFor();
+  await capturePanel("mobile-background-conversation");
+  await page.reload();
+  await page.getByText("后台执行结果已同步", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await page.getByRole("button", { name: "选择项目", exact: true }).click();
+  await page.getByText("浏览电脑目录", { exact: true }).click();
+  await page.getByText("report.pdf", { exact: true }).click();
+  await composer.click();
+  await composer.press("@");
+  await page.getByRole("button", { name: "@电脑 1", exact: true }).waitFor();
+  await capturePanel("mobile-computer-suggestions");
+  await page.getByRole("button", { name: "@电脑 1", exact: true }).click();
+  await page.getByRole("button", { name: "移除 @电脑 1", exact: true }).waitFor();
+  await composer.fill("在电脑上检查构建状态");
+  await capturePanel("mobile-computer-mentioned");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.getByText("来自电脑的协作结果", { exact: true }).waitFor();
+  assert.ok(deviceTask);
+  await capturePanel("mobile-computer-conversation");
+  await page.reload();
+  await page.getByText("来自电脑的协作结果", { exact: true }).waitFor();
+  console.log("PASS: background send and computer mention send from the composer, with replies restored after reload");
 
   const privacyContext = await browser.newContext({
     viewport: { width: 393, height: 852 },

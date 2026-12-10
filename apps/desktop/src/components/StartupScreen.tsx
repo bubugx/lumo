@@ -1,35 +1,5 @@
 import { Button } from "@lumo/ui";
-import { useEffect } from "react";
-import { startupPhase } from "../lib/startup";
-import type { StartupPreview } from "../lib/types";
-
-export function StartupScreen({ error, onRetry, preview }: { error: string; onRetry: () => void; preview?: StartupPreview }) {
-  useEffect(() => {
-    if (!preview || error) return;
-    const frame = requestAnimationFrame(() => startupPhase("conversation_preview"));
-    return () => cancelAnimationFrame(frame);
-  }, [error, preview]);
-  if (preview && !error) return (
-    <main className="startup-screen startup-conversation" aria-busy="true" data-tauri-drag-region>
-      <aside aria-label="会话列表">
-        <ul>
-          {preview.navigation.map(session => (
-            <li key={session.id} aria-current={session.id === preview.id ? "true" : undefined}>{session.name}</li>
-          ))}
-        </ul>
-      </aside>
-      <section aria-label="当前会话">
-        <h1>{preview.name}</h1>
-        {preview.messages.map(message => (
-          <article key={message.id}>
-            <b>{message.name}</b>
-            <p>{message.text}</p>
-          </article>
-        ))}
-        <p role="status">正在恢复会话…</p>
-      </section>
-    </main>
-  );
+export function StartupScreen({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
     <main
       className="startup-screen"

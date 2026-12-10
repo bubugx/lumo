@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "lumo.office",
   "name": "协作办公室",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "查看角色模式的自动分工、实际参与角色、上下文来源和交接，回放 Agent 执行过程。",
   "permissions": [
     "session.read"

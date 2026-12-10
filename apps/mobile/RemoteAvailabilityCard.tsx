@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { View, Text, TextInput, Switch, AppState } from "react-native";
-import * as Crypto from "expo-crypto";
+import React, { useEffect, useState } from "react";
+import { View, Text, TextInput, Switch } from "react-native";
 import type {
   ConnectionState,
   NativeRemoteTask,
@@ -215,220 +214,10 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
           </Text>
         )}
       </Glass>
-      {connected && available?.nativeTasks && (
-        <BackgroundTasks deviceId={state.activeDeviceId || ""} />
-      )}
     </>
   );
 }
 
-function BackgroundTasks({ deviceId }: { deviceId: string }) {
-  const [catalog, setCatalog] = useState<{
-    agents: { id: string; name: string }[];
-    workspaces: { id: string; name: string }[];
-  }>({ agents: [], workspaces: [] });
-  const [agent, setAgent] = useState("");
-  const [project, setProject] = useState("");
-  const [text, setText] = useState("");
-  const [tasks, setTasks] = useState<NativeRemoteTask[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [receipt, setReceipt] = useState("");
-  const [picker, setPicker] = useState<"project" | "agent" | null>(null);
-  const request = useRef<{ signature: string; requestId: string } | undefined>(
-    undefined,
-  );
-  useEffect(() => {
-    let active = true;
-    let pending = false;
-    const refresh = async () => {
-      if (pending || AppState.currentState === "background") return;
-      pending = true;
-      try {
-        const result = await connection.requestToDevice<{
-          tasks: NativeRemoteTask[];
-        }>(deviceId, "native_tasks");
-        if (active) setTasks(result.tasks);
-      } catch (e) {
-        if (active) setError(String(e));
-      } finally {
-        pending = false;
-      }
-    };
-    void connection
-      .requestToDevice<typeof catalog>(deviceId, "native_catalog")
-      .then((value) => {
-        if (active) {
-          setCatalog(value);
-          setAgent(value.agents[0]?.id || "");
-          setProject(value.workspaces[0]?.id || "");
-        }
-      })
-      .catch((e) => {
-        if (active) setError(String(e));
-      });
-    void refresh();
-    const timer = setInterval(() => void refresh(), 3000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [deviceId]);
-  async function submit() {
-    const signature = JSON.stringify({ agent, project, text });
-    if (request.current?.signature !== signature)
-      request.current = { signature, requestId: Crypto.randomUUID() };
-    setBusy(true);
-    setError("");
-    setReceipt("");
-    try {
-      const result = await connection.requestToDevice<{ accepted: boolean }>(
-        deviceId,
-        "native_run",
-        {
-          requestId: request.current.requestId,
-          agentId: agent,
-          workspaceId: project,
-          text,
-        },
-      );
-      if (!result.accepted) throw new Error("电脑尚未受理任务");
-      setReceipt("电脑已保存并受理任务，可以离开此页面。");
-      setText("");
-      request.current = undefined;
-      const resultTasks = await connection.requestToDevice<{
-        tasks: NativeRemoteTask[];
-      }>(deviceId, "native_tasks");
-      setTasks(resultTasks.tasks);
-    } catch (e) {
-      setError(
-        `${String(e)}。若未收到回执，保持内容不变重试会查询同一任务，不会重复执行。`,
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Glass style={d.card}>
-      <View style={d.row}>
-        <Text style={d.heading}>后台任务</Text>
-        <Text style={d.caption}>关闭电脑窗口也可执行</Text>
-      </View>
-      <View style={d.fields}>
-        <TaskSelector
-          label="项目"
-          accessibilityLabel="后台任务项目"
-          value={
-            catalog.workspaces.find((w) => w.id === project)?.name ||
-            "请先添加项目"
-          }
-          expanded={picker === "project"}
-          onPress={() => setPicker(picker === "project" ? null : "project")}
-        />
-        <TaskSelector
-          label="Agent"
-          accessibilityLabel="后台任务 Agent"
-          value={
-            catalog.agents.find((a) => a.id === agent)?.name || "选择 Agent"
-          }
-          expanded={picker === "agent"}
-          onPress={() => setPicker(picker === "agent" ? null : "agent")}
-        />
-      </View>
-      {!!picker && (
-        <View style={d.options}>
-          {(picker === "project" ? catalog.workspaces : catalog.agents).map(
-            (item) => (
-              <Choice
-                key={item.id}
-                label={item.name}
-                selected={(picker === "project" ? project : agent) === item.id}
-                onPress={() => {
-                  if (picker === "project") setProject(item.id);
-                  else setAgent(item.id);
-                  setPicker(null);
-                }}
-              />
-            ),
-          )}
-        </View>
-      )}
-      {!catalog.workspaces.length && (
-        <Text style={d.caption}>请先在电脑端添加一个项目。</Text>
-      )}
-      <TextInput
-        accessibilityLabel="后台任务内容"
-        placeholder="希望电脑完成什么工作？"
-        placeholderTextColor={colors.muted}
-        multiline
-        value={text}
-        onChangeText={setText}
-        style={[
-          inputStyle,
-          { minHeight: 76, maxHeight: 160, textAlignVertical: "top" },
-        ]}
-      />
-      <View style={d.row}>
-        <Text style={[d.caption, { flex: 1 }]}>需要授权时在此确认</Text>
-        <Action
-          compact
-          title={busy ? "正在提交…" : "提交后台任务"}
-          disabled={busy || !text.trim() || !agent || !project}
-          onPress={() => void submit()}
-        />
-      </View>
-      {!!receipt && (
-        <Text accessibilityRole="alert" style={d.caption}>
-          {receipt}
-        </Text>
-      )}
-      {!!error && (
-        <Text accessibilityRole="alert" style={d.error}>
-          {error}
-        </Text>
-      )}
-      {tasks.map((task) => (
-        <Task key={task.id} task={task} deviceId={deviceId} />
-      ))}
-    </Glass>
-  );
-}
-function TaskSelector({
-  label,
-  accessibilityLabel,
-  value,
-  expanded,
-  onPress,
-}: {
-  label: string;
-  accessibilityLabel: string;
-  value: string;
-  expanded: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <View style={d.field}>
-      <Text style={d.fieldLabel}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityValue={{ text: value }}
-        accessibilityState={{ expanded }}
-        style={[d.fieldButton, expanded && d.fieldFocused]}
-        onPress={onPress}
-      >
-        <Text numberOfLines={1} style={d.fieldValue}>
-          {value}
-        </Text>
-        <Ionicons
-          name={expanded ? "chevron-up" : "chevron-down"}
-          size={14}
-          color={expanded ? colors.accent : colors.muted}
-        />
-      </Pressable>
-    </View>
-  );
-}
 function Choice({
   label,
   selected,
@@ -449,12 +238,14 @@ function Choice({
     </Pressable>
   );
 }
-function Task({
+export function BackgroundTaskReply({
   task,
   deviceId,
+  onUpdate,
 }: {
   task: NativeRemoteTask;
   deviceId: string;
+  onUpdate: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -467,6 +258,7 @@ function Task({
         id: task.id,
         ...args,
       });
+      onUpdate();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -476,15 +268,9 @@ function Task({
   return (
     <View style={d.task}>
       <View style={d.row}>
-        <Text
-          style={[d.label, { flex: 1, fontWeight: "500" }]}
-          numberOfLines={2}
-        >
-          {task.text}
-        </Text>
+        <Text style={d.label}>后台执行</Text>
         <Text style={d.badge}>{statusLabels[task.status] || task.status}</Text>
       </View>
-      <Text style={d.caption}>{new Date(task.createdAt).toLocaleString()}</Text>
       {!!task.result?.text && (
         <>
           <Text

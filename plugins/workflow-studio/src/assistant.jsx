@@ -1,19 +1,44 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUp, Sparkles, Workflow } from "lucide-react";
+import { ArrowUp, ArrowUpLeft, GitBranch, GitPullRequest, Sparkles, Square, UserRoundCheck, Workflow } from "lucide-react";
 import { Button, Textarea } from "@lumo/ui";
 import { Select } from "@lumo/ui/select";
 import { invoke, on } from "@lumo/plugin-sdk";
 
-export function WorkflowAssistant({ context, source, onClose, onWorkflow }) {
+const starterPrompts = [
+  { label: "创建审核流程", detail: "初稿、审核与返工", icon: GitPullRequest, prompt: "创建一个审核流程：先生成初稿，再按验收标准审核，通过后交付，未通过则返工。" },
+  { label: "并行执行并汇总", detail: "多项任务同时执行，完成后汇总", icon: GitBranch, prompt: "把资料收集和数据核对拆成并行节点，等两项都完成后再生成汇总报告。" },
+  { label: "补充人工确认", detail: "在关键步骤等待你的确认", icon: UserRoundCheck, prompt: "在当前流程的最后一步前添加人工确认，通过时继续，拒绝时收集修改意见。" },
+];
+
+export function WorkflowAssistant({ context, draft, visible, onWorkflow }) {
+  const source = context.source;
+  const agents = context.agents || [];
   const [turns, setTurns] = useState([]);
   const [input, setInput] = useState(source?.request || "");
-  const [profileId, setProfileId] = useState(context.profileId || "");
+  const [agentId, setAgentId] = useState(context.agentId || "");
+  const [model, setModel] = useState(() => context.profileId ? `custom:${context.profileId}`
+    : context.nativeModel ? `native:${context.nativeModel}` : "");
+  const [catalog, setCatalog] = useState(null);
   const [phase, setPhase] = useState("");
   const [error, setError] = useState("");
   const current = useRef(null);
   const inputRef = useRef(null);
   const log = useRef(null);
   const autoStarted = useRef(false);
+  const generatedFromSource = useRef(false);
+  const profileId = model.startsWith("custom:") ? model.slice(7) : "";
+  const nativeModel = model.startsWith("native:") ? model.slice(7) : undefined;
+  const hasModel = Boolean(profileId || agentId);
+
+  useEffect(() => {
+    if (!agentId || !visible) return;
+    let active = true;
+    invoke("workflow.models", { agentId }).then(
+      models => { if (active) setCatalog({ agentId, models }); },
+      () => { if (active) setCatalog({ agentId, models: [], failed: true }); },
+    );
+    return () => { active = false; };
+  }, [agentId, visible]);
 
   useEffect(() => {
     const unsubscribe = on("workflow.generation.delta", event => {
@@ -27,16 +52,16 @@ export function WorkflowAssistant({ context, source, onClose, onWorkflow }) {
   }, []);
 
   useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [turns.length]);
+    if (visible && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [turns.length, phase, visible]);
 
   useEffect(() => {
-    if (!source) inputRef.current?.focus();
-  }, [source]);
+    if (visible) inputRef.current?.focus({ preventScroll: true });
+  }, [visible]);
 
   async function send(value) {
     const prompt = value.trim();
-    if (!prompt || !profileId || current.current) return;
+    if (!prompt || !hasModel || current.current) return;
     const requestId = crypto.randomUUID();
     current.current = requestId;
     setPhase("thinking");
@@ -45,11 +70,15 @@ export function WorkflowAssistant({ context, source, onClose, onWorkflow }) {
     try {
       const history = (turns.length > 16 ? [...turns.slice(0, 2), ...turns.slice(-14)] : turns)
         .map(({ role, content }) => ({ role, content }));
-      const result = await invoke("workflow.generate", { requestId, profileId, prompt, history, sourceId: source?.id });
+      const sourceId = generatedFromSource.current ? undefined : source?.id;
+      const result = await invoke("workflow.generate", { requestId, ...(profileId ? { profileId } : { agentId, nativeModel }), prompt, history, sourceId,
+        draft: sourceId ? undefined : draft });
       if (current.current !== requestId) return;
       if (result.workflow) {
-        current.current = null;
-        setPhase("");
+        generatedFromSource.current = true;
+        setTurns(previous => [...previous, { role: "user", content: prompt },
+          { role: "assistant", content: "已更新画布：" + result.workflow.name }]);
+        setInput("");
         onWorkflow(result.workflow);
         return;
       }
@@ -62,16 +91,16 @@ export function WorkflowAssistant({ context, source, onClose, onWorkflow }) {
       if (current.current === requestId) {
         current.current = null;
         setPhase("");
-        requestAnimationFrame(() => inputRef.current?.focus());
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }
     }
   }
 
   useEffect(() => {
-    if (!source || autoStarted.current || !profileId) return;
+    if (!source || autoStarted.current || !hasModel) return;
     autoStarted.current = true;
     void send(source.request);
-  }, [source, profileId]);
+  }, [source, hasModel]);
 
   function stop() {
     const requestId = current.current;
@@ -80,52 +109,84 @@ export function WorkflowAssistant({ context, source, onClose, onWorkflow }) {
     if (requestId) void invoke("workflow.cancelGeneration", { requestId }).catch(() => {});
   }
 
-  const canSend = Boolean(profileId && input.trim() && !phase);
+  const activeAgent = agents.find(agent => agent.id === agentId);
+  const activeCatalog = catalog?.agentId === agentId ? catalog : null;
+  const nativeModels = activeCatalog?.models || [];
+  const defaultModel = nativeModels.find(model => model.isDefault);
+  const modelOptions = activeAgent ? [
+    { value: "", label: defaultModel ? `自动 · ${defaultModel.name}` : "自动（Agent 默认）", group: activeAgent.name },
+    ...nativeModels.map(item => ({ value: `native:${item.id}`, label: item.name, group: activeAgent.name })),
+  ] : [];
+  if (activeAgent && nativeModel && !nativeModels.some(item => item.id === nativeModel)) {
+    modelOptions.push({ value: model, label: nativeModel, group: activeAgent.name });
+  }
+  modelOptions.push(...context.profiles.map(profile => ({ value: `custom:${profile.id}`, label: profile.name, group: "自定义模型" })));
+  const canSend = hasModel && Boolean(input.trim()) && !phase;
   const question = turns.at(-1);
+  const inputLabel = turns.length ? "继续对话" : source ? "整理范围" : "描述要编排的工作流";
   return <section className="workflow-assistant" aria-labelledby="workflow-assistant-title">
     <header className="assistant-header">
-      <Button type="button" className="secondary" onClick={() => { stop(); onClose(); }}><ArrowLeft size={16}/>工作流列表</Button>
-      <div>
-        <h2 id="workflow-assistant-title">{source ? "需求整理" : "Agent 编排"}</h2>
-        <p>{source ? `来源会话 · ${source.name}` : "描述想复用的流程，Agent 会补问关键细节并生成可编辑的工作流。"}</p>
-      </div>
+      <h2 id="workflow-assistant-title">{source ? "需求整理" : "Agent 编排"}</h2>
+      {source && <p>来源会话 · {source.name}</p>}
     </header>
     <div className="assistant-log" ref={log} role="log" aria-label="编排对话">
+      {!turns.length && !phase && !source && <div className="assistant-empty">
+        <h3>用对话编排工作流</h3>
+        <p>描述目标与步骤，Agent 会将流程整理到画布。</p>
+        <div className="assistant-starters" aria-label="预设提示词">
+          {starterPrompts.map(({ label, detail, icon: Icon, prompt }) => <Button key={label} type="button" className="assistant-starter" aria-label={label}
+            onClick={() => { setInput(prompt); inputRef.current?.focus({ preventScroll: true }); }}>
+            <Icon size={17} strokeWidth={1.6} aria-hidden="true"/>
+            <span><strong>{label}</strong><small>{detail}</small></span>
+            <ArrowUpLeft className="starter-arrow" size={14} aria-hidden="true"/>
+          </Button>)}
+        </div>
+      </div>}
       {turns.map(({ role, content }, index) => <article className={`assistant-turn ${role}`} key={index}>
         <strong>{role === "user" ? "你" : "编排助手"}</strong><p>{content}</p>
       </article>)}
-      {question?.options?.length > 0 && <div className="assistant-suggestions">
-        {question.options.map(option => <Button key={option} type="button" className="secondary" disabled={Boolean(phase)}
+      {!phase && question?.options?.length > 0 && <div className="assistant-suggestions">
+        {question.options.map(option => <Button key={option} type="button" className="secondary"
           onClick={() => void send(option)}>{option}</Button>)}
       </div>}
-      {phase && <div className="assistant-construction" role="status">
-        <div className="assistant-diagram" aria-hidden="true">
-          <span><Sparkles size={16}/></span><i/><span><Workflow size={16}/></span><i/><span><Workflow size={16}/></span>
+      {phase && <>
+        <article className="assistant-turn user"><strong>你</strong><p>{input.trim()}</p></article>
+        <div className="assistant-construction" role="status">
+          <div className="assistant-diagram" aria-hidden="true">
+            <span><Sparkles size={16}/></span><i/><span><Workflow size={16}/></span><i/><span><Workflow size={16}/></span>
+          </div>
+          <p>{phase === "thinking" ? (source && !generatedFromSource.current ? "正在梳理会话中的执行过程…" : "正在梳理流程与关键条件…") : "正在接收 Agent 的编排结果…"}</p>
         </div>
-        <p>{phase === "thinking" ? (source ? "正在梳理会话中的执行过程…" : "正在梳理流程与关键条件…") : "正在接收 Agent 的编排结果…"}</p>
-      </div>}
+      </>}
     </div>
     <form className="assistant-form" onSubmit={event => { event.preventDefault(); void send(input); }}>
       {error && <p className="assistant-error" role="alert">{error}</p>}
-      {!context.profiles.length && <p role="status">请在「模型」中配置客户端模型和 API 密钥，再打开编排助手。</p>}
-      <label className="field"><span>{turns.length ? "回答编排助手" : source ? "整理范围" : "你想配置怎样的工作流？"}</span>
-        <Textarea ref={inputRef} rows={3} maxLength={8000} value={input} disabled={Boolean(phase)}
+      {!hasModel && <p role="status">请先连接 Codex、Claude Code 或配置客户端模型。</p>}
+      {activeAgent && !activeCatalog && <p role="status">正在读取 {activeAgent.name} 的模型…</p>}
+      {activeCatalog?.failed && <p role="status">暂时无法读取模型列表，可以使用 Agent 默认模型。</p>}
+      <div className="assistant-composer">
+        <Textarea ref={inputRef} rows={2} maxLength={8000} value={phase ? "" : input} disabled={Boolean(phase)}
+          aria-label={inputLabel}
           onChange={event => setInput(event.target.value)}
-          placeholder={turns.length ? "也可以直接输入自己的答案" : "例如：先整理需求并让用户确认，再实现、测试和交付。"}
+          placeholder={turns.length ? "继续对话…" : "描述要创建或修改的流程…"}
           onKeyDown={event => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && canSend) {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
-              void send(input);
+              if (canSend) void send(input);
             }
           }}/>
-      </label>
-      <footer>
-        {context.profiles.length > 0 && <Select label="编排模型" value={profileId}
-          options={context.profiles.map(profile => ({ value: profile.id, label: profile.name }))}
-          disabled={Boolean(phase)} onValueChange={setProfileId}/>}
-        {phase ? <Button type="button" className="secondary" onClick={stop}>停止生成</Button>
-          : <Button type="submit" className="primary" disabled={!canSend}><ArrowUp size={15}/>{turns.length ? "提交回答" : "发送给 Agent"}</Button>}
-      </footer>
+        <footer>
+          <div className="assistant-models">
+            {agents.length > 0 && <Select label="选择编排 Agent" className="assistant-agent-select" value={agentId}
+              options={agents.map(agent => ({ value: agent.id, label: agent.name }))}
+              disabled={Boolean(phase)} onValueChange={next => { setAgentId(next); setModel(""); setCatalog(null); }}/>}
+            {modelOptions.length > 0 && <Select label="编排模型" className="assistant-model-select" value={model} options={modelOptions}
+              classes={{ menu: "assistant-model-menu" }} disabled={Boolean(phase)} onValueChange={setModel}/>}
+          </div>
+          {phase ? <Button type="button" className="primary assistant-send" aria-label="停止生成" onClick={stop}><Square size={13}/></Button>
+            : <Button type="submit" className="primary assistant-send" aria-label="发送给 Agent" disabled={!canSend}><ArrowUp size={17}/></Button>}
+        </footer>
+      </div>
     </form>
   </section>;
 }

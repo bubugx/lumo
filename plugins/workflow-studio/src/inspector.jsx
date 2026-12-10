@@ -139,7 +139,8 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
         {node.kind === "ask" ? <QuestionOptions node={node} workflow={workflow} onChange={onChange}/>
           : node.kind === "workflow" ? <Options label="子工作流" value={node.childId} empty="请选择子工作流"
           options={library.filter(item => item.id !== workflow.id)} onChange={childId => onChange({ childId })}/>
-          : <>
+          : <section className="inspector-section" aria-label="执行设置">
+            <h3>执行设置</h3>
             <Options label="角色" value={node.roleId} empty={node.kind === "role" ? "请选择角色" : "使用通用助手"} options={catalog.roles} onChange={changeRole}/>
             {unavailableAgent ? <div className="field">
               <span>执行 Agent</span>
@@ -151,7 +152,7 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
               options={detected} onChange={changeAgent}/>}
             <ModelOptions key={JSON.stringify([node.roleId, node.agentId, executionAgent?.id])}
               node={node} agent={executionAgent} catalog={catalog} onChange={onChange}/>
-          </>}
+          </section>}
         {node.kind === "tool" && <>
           <Options label="MCP 配置" value={tool.resourceId} empty="请选择 MCP 配置" options={mcp}
             onChange={resourceId => {

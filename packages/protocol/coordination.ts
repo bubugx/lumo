@@ -1,6 +1,7 @@
 import type { ConnectionState } from "./remote-types";
 
 export interface DeviceTaskOrigin {
+  deviceId?: string;
   sessionId: string;
   userMessageId: string;
   sessionName: string;

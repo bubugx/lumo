@@ -91,7 +91,7 @@ export function TaskTray({ session }: { session?: Session }) {
               <div>
                 <strong>队列已暂停</strong>
                 <p>
-                  {session.queueDetail ||
+                  {session.queueDetail === "队列已暂停" ? "当前任务已停止，待执行任务已保留。" : session.queueDetail ||
                     "待执行任务已保留，检查当前结果后可继续。"}
                 </p>
               </div>

@@ -4143,9 +4143,6 @@ html.is-dragging-float iframe {
 .project-git-branches { display: grid; gap: 4px; width: min(300px, calc(100vw - 32px)); max-height: 320px; overflow: auto; }
 .project-git-branches button { display: flex; justify-content: space-between; gap: 8px; min-height: 32px; text-align: start; overflow-wrap: anywhere; }
 .project-git-branches p { margin: 4px 8px; overflow-wrap: anywhere; }
-.tool-tooltip { z-index:10020; max-width:min(360px, calc(100vw - 16px)); padding:5px 9px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); box-shadow:0 3px 12px #0002; font-size:12px; line-height:1.4; overflow-wrap:anywhere; pointer-events:none; }
-.tool-tooltip-disabled { display:inline-flex; flex:none; }
-.tool-tooltip-disabled > button { pointer-events:none; }
 
 .composer-attachments .composer-image-trigger { display:block;padding:0;border:0;border-radius:8px;background:none;cursor:zoom-in; }
 

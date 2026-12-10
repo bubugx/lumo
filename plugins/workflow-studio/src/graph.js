@@ -33,8 +33,8 @@ export function connectPort(node, port, target, previous) {
 
 export function nodePosition(point) {
   return {
-    x: Math.min(maxPosition, Math.max(16, Math.round(point.x))),
-    y: Math.min(maxPosition, Math.max(16, Math.round(point.y))),
+    x: Math.min(maxPosition, Math.max(-maxPosition, Math.round(point.x))),
+    y: Math.min(maxPosition, Math.max(-maxPosition, Math.round(point.y))),
   };
 }
 

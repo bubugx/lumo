@@ -12,15 +12,19 @@ import { TeamTasks } from "./TeamTasks";
 import { colors, navigationColors as nav, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import { DevicePage } from "./DevicePage";
+import { DeviceTaskReply } from "./DeviceCoordination";
+import { DeviceMentions, type DeviceMention } from "./DeviceMentions";
+import { backgroundSession, useBackgroundCatalog, useBackgroundTasks } from "./background-tasks";
+import { BackgroundTaskReply, RemoteAvailabilityCard } from "./RemoteAvailabilityCard";
 import { deviceCoordinator } from "./device-coordination";
 import { useUsageMetrics } from "./usage";
 import * as Clipboard from "expo-clipboard";
 import { useAndroidUpdate } from "./client-updates";
 import { useMobileNavigation } from "./navigation";
 import { MobileSearch } from "./MobileSearch";
-import { useLayoutViewportHeight } from "./layout-viewport";
-import { isOnDesktop, type OutgoingMessage } from "./outgoing-message";
-import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
+import { useLayoutViewportHeight, useVisualViewport } from "./layout-viewport";
+import { isOnDesktop, outgoingByAnchor, type OutgoingMessage } from "./outgoing-message";
+import React, { useEffect, useLayoutEffect, useState, useRef, useMemo, useSyncExternalStore } from "react";
 import {
   View,
   Text,
@@ -38,6 +42,7 @@ import {
   AppState,
   useWindowDimensions,
   PanResponder,
+  type ViewStyle,
 } from "react-native";
 import {
   SafeAreaProvider,
@@ -68,8 +73,12 @@ const statusLabel = (s: string) =>
 function Mobile() {
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
-  const layoutHeight = useLayoutViewportHeight(height);
+  const { width, height: windowHeight } = useWindowDimensions();
+  const layoutHeight = useLayoutViewportHeight(windowHeight);
+  const viewport = useVisualViewport();
+  const height = viewport?.height ?? windowHeight;
+  const viewportTop = viewport?.top ?? 0;
+  const bottomInset = viewport && layoutHeight - height > 100 ? 0 : inset.bottom;
   const appWidth = Math.min(width, 720);
   const drawerWidth = Math.min(appWidth - 42, 336);
   const wide = appWidth >= 600;
@@ -81,7 +90,7 @@ function Mobile() {
   } | null>(null);
   const measureMore = () =>
     moreAnchor.current?.measureInWindow((x, y, w, h) =>
-      setMorePosition({ top: y + h + 4, right: Math.max(12, width - x - w) }),
+      setMorePosition({ top: y - viewportTop + h + 4, right: Math.max(12, width - x - w) }),
     );
   const [picker, setPickerState] = useState<
     | "agent"
@@ -94,6 +103,7 @@ function Mobile() {
     | "sessions"
     | "projects"
     | "device"
+    | "availability"
     | "permission"
     | "composer"
     | "more"
@@ -114,7 +124,10 @@ function Mobile() {
   const manageOrigin = useRef<"sessions" | "search" | null>(null);
   const drawerOpen = picker === "sessions" || (picker === "manage" && manageOrigin.current !== null);
   const drawerProgress = useRef(new Animated.Value(0)).current;
+  const configurationFromOverview = useRef(false);
   const setPicker = (next: typeof picker) => {
+    if (next === null || picker === null) configurationFromOverview.current = false;
+    if (next !== null && picker === null) Keyboard.dismiss();
     drawerProgress.stopAnimation();
     if (picker === "sessions" && next === null) {
       Animated.timing(drawerProgress, {
@@ -125,6 +138,12 @@ function Mobile() {
         if (finished) setPickerState(null);
       });
     } else setPickerState(next);
+  };
+  const configurationParent = picker === "projects" ? "workspace"
+    : configurationFromOverview.current && picker !== "composer" ? "composer" : null;
+  const finishConfiguration = () => {
+    const next = configurationFromOverview.current ? "composer" : null;
+    setPickerState(previous => previous === picker ? next : previous);
   };
   useEffect(() => {
     if (!drawerOpen) return;
@@ -185,7 +204,7 @@ function Mobile() {
     if (picker !== "more") return;
     const frame = requestAnimationFrame(measureMore);
     return () => cancelAnimationFrame(frame);
-  }, [picker, width, height]);
+  }, [picker, width, height, viewportTop]);
   useEffect(() => {
     followMessages.current = true;
     historyAnchor.current = null;
@@ -196,7 +215,18 @@ function Mobile() {
   const [scanning, setScanning] = useState(false);
   const incomingLink = useRef<string | null>(null);
   const usage = useUsageMetrics();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftText] = useState("");
+  const [mentions, setMentions] = useState<DeviceMention[]>([]);
+  const [background, setBackground] = useState(false);
+  const [caret, setCaret] = useState(0);
+  const setDraft = (text: string | ((previous: string) => string)) => {
+    setDraftText(text);
+    if (typeof text === "string") {
+      setMentions([]);
+      setBackground(false);
+      setCaret(text.length);
+    }
+  };
   const [sourceMessageId, setSourceMessageId] = useState("");
   const requestInFlight = useRef(false);
   const composerInput = useRef<TextInput>(null);
@@ -277,7 +307,7 @@ function Mobile() {
       }>("select_project", { path });
       connection.update({ snapshot: result.snapshot });
       setWorkspace(result.workspace.id);
-      setPicker(null);
+      finishConfiguration();
     } catch (error) {
       warn((error as Error).message);
     } finally {
@@ -344,11 +374,57 @@ function Mobile() {
     };
   }, []);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const current = state.snapshot.sessions.find((s) => s.id === sessionId);
   const deviceId = state.activeDeviceId;
   const connected = state.status === "connected";
+  const supportsBackground = !!state.availability?.nativeTasks;
+  const { catalog: backgroundCatalog, error: backgroundCatalogError } = useBackgroundCatalog(deviceId, connected && background);
+  const { tasks: backgroundTasks, refresh: refreshBackground, add: addBackground } = useBackgroundTasks(deviceId, connected && supportsBackground);
+  const backgroundTask = backgroundTasks.find(task => task.sessionId === sessionId);
+  const desktopSession = state.snapshot.sessions.find(session => session.id === sessionId);
+  const runs = useSyncExternalStore(deviceCoordinator.subscribe, () => deviceCoordinator.runs);
+  const oldRuns = runs.filter(run => !run.origin && run.tasks[0]?.deviceId === deviceId);
+  const currentOldRun = oldRuns.find(run => run.id === sessionId);
+  const current = desktopSession ?? (backgroundTask ? backgroundSession(backgroundTask) : undefined);
+  const displaySessions = [
+    ...state.snapshot.sessions,
+    ...backgroundTasks.filter(task => !state.snapshot.sessions.some(session => session.id === task.sessionId)).map(backgroundSession),
+    ...oldRuns.map(run => ({
+      id: run.id, name: run.title, status: "completed", mode: "single" as const, created: run.created,
+      agentId: "", workspaceId: "", messages: [],
+    })),
+  ];
+  const coordinationRuns = runs.filter(run => run.origin?.deviceId === deviceId && run.origin?.sessionId === sessionId);
+  const coordinationTurns: MobileSession["messages"] = coordinationRuns.flatMap(run => run.origin ? [{
+    id: run.origin.userMessageId, role: "user", name: "你", time: run.created,
+    text: run.tasks.map(task => "@" + task.deviceName).join(" ") + " " + run.tasks[0].instruction,
+  }] : []);
+  const messages = coordinationTurns.length
+    ? coordinationTurns.reduce((rows, turn) => {
+        const position = rows.findIndex(message => message.time > turn.time);
+        return position < 0 ? [...rows, turn] : [...rows.slice(0, position), turn, ...rows.slice(position)];
+      }, current?.messages || [])
+    : current?.messages || [];
+  const canManageSession = (session: MobileSession) =>
+    state.snapshot.sessions.some(item => item.id === session.id);
   const visibleOutgoing = outgoing.filter(turn => turn.deviceId === deviceId &&
     turn.sessionId === sessionId && !isOnDesktop(turn, current));
+  const outgoingRows = outgoingByAnchor(messages, visibleOutgoing);
+  const renderOutgoing = (turns: OutgoingMessage[] = []) => turns.map(turn => (
+    <View key={turn.id} style={[styles.message, { alignSelf: "flex-end" }]}>
+      <View style={styles.userMessage}>
+        {!!turn.text.trim() && <Text style={styles.messageText} selectable>{turn.text.trim()}</Text>}
+        {turn.attachments.map(file => (
+          <View key={file.id} style={[styles.attachmentChip, { marginTop: 4 }]}>
+            <Ionicons name="document-outline" size={16} color={colors.accent} />
+            <Text numberOfLines={1} style={[styles.smallMuted, { flexShrink: 1 }]}>{file.name}</Text>
+          </View>
+        ))}
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.outgoingStatus}>
+        {turn.accepted ? "电脑已接收 · 正在同步" : "发送中…"}
+      </Text>
+    </View>
+  ));
   const [sessionLoadError, setSessionLoadError] = useState("");
   const refreshSession = async (id: string, targetDevice: string) => {
     await connection.viewSession(targetDevice, id);
@@ -365,13 +441,13 @@ function Mobile() {
   }, [state.snapshot, deviceId, outgoing.length]);
   useEffect(() => {
     setSessionLoadError("");
-    if (!sessionId || !deviceId || !connected || utilityPage) return;
+    if (!sessionId || !deviceId || !connected || utilityPage || currentOldRun || (backgroundTask && !desktopSession)) return;
     let cancelled = false;
     void refreshSession(sessionId, deviceId).catch((error: Error) => {
       if (!cancelled) setSessionLoadError(error.message);
     });
     return () => { cancelled = true; };
-  }, [sessionId, deviceId, connected, utilityPage]);
+  }, [sessionId, deviceId, connected, utilityPage, backgroundTask?.sessionId, desktopSession?.id, currentOldRun?.id]);
   const historyInFlight = useRef<string | null>(null);
   const loadHistory = (preservePosition = true) => {
     const latest = connection.state.snapshot.sessions.find(
@@ -455,13 +531,15 @@ function Mobile() {
   const pendingApprovals = current?.pendingApprovals ?? current?.messages.flatMap(message =>
     message.approval && message.status === "approval" ? [{ messageId: message.id, approval: message.approval }] : [],
   ) ?? [];
-  const showComposer = !current?.archivedAt && (current || (connected && !sessionId));
+  const showComposer = !current?.archivedAt && (desktopSession || (connected && !sessionId));
   const composerOverlap = showComposer && current?.messages.length && !pendingApprovals.length ? 16 : 0;
   const selectedPermission = permissions.find(item => item.id === activePermission)?.name;
-  const agentId = current?.agentId || agent || state.snapshot.agents[0]?.id;
+  const availableAgents = background ? backgroundCatalog?.agents || [] : state.snapshot.agents;
+  const availableWorkspaces = background ? backgroundCatalog?.workspaces || [] : state.snapshot.workspaces;
+  const agentId = current?.agentId || availableAgents.find(item => item.id === agent)?.id || availableAgents[0]?.id;
   const workspaceId = current?.workspaceId ?? workspace;
-  const workspaceName = state.snapshot.workspaces.find(item => item.id === workspaceId)?.name || "无项目";
-  const agentName = state.snapshot.agents.find(item => item.id === agentId)?.name || "选择 Agent";
+  const workspaceName = availableWorkspaces.find(item => item.id === workspaceId)?.name || "无项目";
+  const agentName = availableAgents.find(item => item.id === agentId)?.name || "选择 Agent";
   const roles = state.snapshot.roles ?? [];
   const teamStatus = current?.teamRun?.status;
   const teamHasOwnControls = !!current?.teamRun?.hostManaged &&
@@ -479,6 +557,20 @@ function Mobile() {
     ? current.profileId ? "custom:" + current.profileId : current.nativeModel ? "native:" + current.nativeModel : ""
     : model;
   const canConfigureAgent = !!state.snapshot.capabilities?.includes("session_agent");
+  const canMention = !!state.devices?.length && !current?.deviceTask && !sourceMessageId && !background && !files.length;
+  const mentionToken = canMention && picker === null
+    ? /(?:^|\s)[@＠]([^\s@＠]*)$/u.exec(draft.slice(0, caret)) : null;
+  const selectDeviceMention = (target: DeviceMention) => {
+    if (!mentionToken) return;
+    const start = caret - mentionToken[1].length - 1;
+    setDraftText(draft.slice(0, start) + draft.slice(caret));
+    setCaret(start);
+    setMentions(previous => previous.some(item => item.deviceId === target.deviceId) ? previous : [...previous, target]);
+    composerInput.current?.focus();
+  };
+  const backgroundEnabled = !sessionId && supportsBackground && selectedMode === "single" && !mentions.length
+    && !files.length && !providerInstanceId && !model && draftPermission === "ask";
+  const backgroundReady = backgroundEnabled && availableWorkspaces.some(item => item.id === workspaceId);
   const agentSettingsDisabled = busy || !connected || !!current?.archivedAt;
   useEffect(() => {
     if (picker !== "model" || !agentId || !connected) return;
@@ -520,7 +612,7 @@ function Mobile() {
       setAgent(nextAgent);
       setProviderInstanceId(nextAccount);
       setModel(nextModel);
-      setPicker(null);
+      finishConfiguration();
       return;
     }
     if (!canConfigureAgent) {
@@ -536,7 +628,7 @@ function Mobile() {
       };
       const snapshot = await connection.request<Snapshot>("set_session_agent", { ...selection, sessionId: current.id });
       connection.update({ snapshot });
-      setPicker(null);
+      finishConfiguration();
     });
   };
   const forkConversation = (session: MobileSession) => {
@@ -583,6 +675,7 @@ function Mobile() {
         setPicker(null);
       });
     } else {
+      setBackground(false);
       setMode(nextMode);
       setPicker(null);
     }
@@ -685,6 +778,17 @@ function Mobile() {
     setTab("new");
     setDraft("");
   };
+  const openTaskSession = (targetDeviceId: string, id: string) =>
+    void run(async () => {
+      clearFiles();
+      await connection.viewSession(targetDeviceId, id);
+      await connection.switchDevice(targetDeviceId);
+      previousDevice.current = targetDeviceId;
+      followMessages.current = true;
+      setSessionId(id);
+      setTab("new");
+      setDraft("");
+    });
   const submit = () =>
     void run(async () => {
       if ((!draft.trim() && !files.length) || !deviceId) return;
@@ -692,6 +796,27 @@ function Mobile() {
       setSendError("");
       let turn: OutgoingMessage | undefined;
       try {
+        if (background) {
+          if (!backgroundReady || !agentId || !draft.trim())
+            throw new Error("请选择项目和 Agent 后发送后台任务。");
+          const key = JSON.stringify([deviceId, workspaceId, agentId, draft]);
+          if (pendingSend.current?.key !== key) pendingSend.current = { key, id: Crypto.randomUUID() };
+          const result = await connection.request<{ id: string; sessionId: string; runId: string; accepted: boolean }>(
+            "native_run", { requestId: pendingSend.current.id, workspaceId, agentId, text: draft },
+          );
+          if (!result.accepted || !result.sessionId) throw new Error("电脑尚未确认受理任务，请重试。");
+          if (connection.state.activeDeviceId !== deviceId) return;
+          addBackground({ ...result, text: draft, status: "queued", approvals: [], result: null, createdAt: Date.now() });
+          followMessages.current = true;
+          setSessionId(result.sessionId);
+          setDraft("");
+          pendingSend.current = null;
+          void refreshBackground().catch(() => {});
+          return;
+        }
+        if (mentionToken) throw new Error("请先选择要提及的电脑，或继续输入消息。");
+        if (mentions.length && (!draft.trim() || files.length || current?.busy || current?.deviceTask))
+          throw new Error("电脑协作需要一条文字任务。请等待当前任务结束，并移除附件后发送。");
         let id = sessionId;
         if (!id) {
           const result = await connection.request<{ id: string }>("new_session", {
@@ -709,6 +834,16 @@ function Mobile() {
         followMessages.current = true;
         historyAnchor.current = null;
         setShowLatest(false);
+        if (mentions.length) {
+          const userMessageId = Crypto.randomUUID();
+          await deviceCoordinator.start(draft, mentions.map(target => ({ ...target, instruction: draft })), false, {
+            deviceId, sessionId: id, userMessageId, sessionName: current?.name || "新对话", deviceName: "手机",
+          });
+          if (connection.state.activeDeviceId === deviceId) setDraft("");
+          Keyboard.dismiss();
+          void refreshSession(id, deviceId).catch(() => {});
+          return;
+        }
         const attachmentIds = files.map(file => file.id);
         const key = JSON.stringify([deviceId, id, draft, sourceMessageId, attachmentIds]);
         if (pendingSend.current?.key !== key)
@@ -717,6 +852,7 @@ function Mobile() {
         turn = {
           deviceId, sessionId: id, id: pendingSend.current.id, text: draft,
           attachments: files, accepted: false,
+          afterId: current?.messages.at(-1)?.id,
           initialIds: supportsReceipt ? undefined : [
             ...(current?.messages.map(message => message.id) ?? []),
             ...(current?.queuedMessages?.map(message => message.id) ?? []),
@@ -829,7 +965,6 @@ function Mobile() {
       connected={connected}
       busy={busy}
       uploading={!!uploading}
-      appUpdate={appUpdate}
       onReconnect={() => void run(() => connection.connect())}
       onScan={() => {
         incomingLink.current = null;
@@ -841,18 +976,6 @@ function Mobile() {
         setDeviceName(device.name);
         setPicker("device");
       }}
-      onOpenTask={(deviceId, id) =>
-        void run(async () => {
-          clearFiles();
-          await connection.switchDevice(deviceId);
-          await connection.viewSession(deviceId, id);
-          followMessages.current = true;
-          setSessionId(id);
-          setTab("new");
-          setDraft("");
-          setPicker(null);
-        })
-      }
     />
   );
   const settingsContent = (
@@ -879,6 +1002,21 @@ function Mobile() {
         </View>
       </Pressable>
       </Glass>
+      {Platform.OS === "android" && (
+        <View style={{ marginTop: 16, gap: 8 }}>
+          <Text style={styles.utilitySection}>应用更新</Text>
+          <Action
+            secondary
+            compact
+            title={appUpdate.update
+              ? `下载 Android ${appUpdate.update.version} 更新`
+              : `v${appUpdate.current} · ${appUpdate.checking ? "正在检查…" : "检查更新"}`}
+            disabled={appUpdate.checking}
+            onPress={() => void (appUpdate.update ? appUpdate.download() : appUpdate.check())}
+          />
+          {!!appUpdate.message && <Text style={styles.smallMuted}>{appUpdate.message}</Text>}
+        </View>
+      )}
     </View>
   );
   const deviceNameLabel = state.devices?.find(device => device.id === deviceId)?.name || "电脑";
@@ -889,7 +1027,9 @@ function Mobile() {
         styles.root,
         !utilityPage && { backgroundColor: colors.surface },
         { width: "100%", maxWidth: 720, alignSelf: "center" },
-        Platform.OS === "web" && { flexBasis: height, flexGrow: 0, flexShrink: 0 },
+        Platform.OS === "web" && ({
+          position: "fixed", top: viewportTop, left: 0, right: 0, marginHorizontal: "auto", height,
+        } as unknown as ViewStyle),
       ]}
     >
       <StatusBar style="dark" />
@@ -898,7 +1038,7 @@ function Mobile() {
           styles.container,
           {
             paddingTop: inset.top + 4,
-            paddingBottom: inset.bottom + 8,
+            paddingBottom: bottomInset + 8,
             paddingHorizontal: pagePadding,
           },
         ]}
@@ -977,7 +1117,7 @@ function Mobile() {
               contentContainerStyle={[
                 styles.messages,
                 composerOverlap > 0 && { paddingBottom: composerOverlap + 18 },
-                !current?.messages.length && !visibleOutgoing.length && styles.emptyChatScroll,
+                !messages.length && !currentOldRun && !visibleOutgoing.length && styles.emptyChatScroll,
               ]}
               keyboardShouldPersistTaps="handled"
               maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
@@ -1021,7 +1161,7 @@ function Mobile() {
                 scrollPosition.current.height = nextHeight;
               }}
             >
-              {current?.messages.length ? (
+              {current && messages.length ? (
                 <>
                   {!!current.messages.length &&
                     (current.messageTotal || 0) > current.messages.length && (
@@ -1041,9 +1181,10 @@ function Mobile() {
                         </Text>
                       </Pressable>
                     )}
-                  {current.messages.map((m) => (
+                  {renderOutgoing(outgoingRows.get(""))}
+                  {messages.map((m) => (
+                    <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
                     <View
-                      key={`${state.activeDeviceId}:${current.id}:${m.id}`}
                       style={[
                         styles.message,
                         m.role === "user" && { alignSelf: "flex-end" },
@@ -1128,7 +1269,7 @@ function Mobile() {
                               hour12: false,
                             })}
                           </Text>
-                          <Pressable
+                          {desktopSession?.messages.some(message => message.id === m.id) && <Pressable
                             accessibilityRole="button"
                             accessibilityLabel="复制消息"
                             hitSlop={8}
@@ -1139,7 +1280,7 @@ function Mobile() {
                               size={15}
                               color={colors.muted}
                             />
-                          </Pressable>
+                          </Pressable>}
                           {m.failed && (
                             <>
                               <Pressable
@@ -1191,9 +1332,14 @@ function Mobile() {
                         </View>
                       )}
                     </View>
+                      {coordinationRuns.find(run => run.origin?.userMessageId === m.id)?.tasks.map(task => (
+                        <DeviceTaskReply key={task.id} task={task} onOpen={openTaskSession} />
+                      ))}
+                    {renderOutgoing(outgoingRows.get(m.id))}
+                    </React.Fragment>
                   ))}
                 </>
-              ) : (!sessionId || current) && !visibleOutgoing.length ? (
+              ) : (!sessionId || current) && !currentOldRun && !visibleOutgoing.length ? (
                 <View style={styles.emptyChat}>
                   <View style={styles.emptyChatIcon}>
                     <Ionicons
@@ -1217,7 +1363,7 @@ function Mobile() {
                     />
                   )}
                 </View>
-              ) : !visibleOutgoing.length ? (
+              ) : !currentOldRun && !visibleOutgoing.length ? (
                 <View style={styles.emptyChat}>
                   {connected && !sessionLoadError && <ActivityIndicator color={colors.accent} />}
                   <Text style={styles.emptyChatBody}>
@@ -1229,22 +1375,14 @@ function Mobile() {
                   }} />}
                 </View>
               ) : null}
-              {visibleOutgoing.map(turn => (
-                <View key={turn.id} style={[styles.message, { alignSelf: "flex-end" }]}>
-                  <View style={styles.userMessage}>
-                    {!!turn.text.trim() && <Text style={styles.messageText} selectable>{turn.text.trim()}</Text>}
-                    {turn.attachments.map(file => (
-                      <View key={file.id} style={[styles.attachmentChip, { marginTop: 4 }]}>
-                        <Ionicons name="document-outline" size={16} color={colors.accent} />
-                        <Text numberOfLines={1} style={[styles.smallMuted, { flexShrink: 1 }]}>{file.name}</Text>
-                      </View>
-                    ))}
-                  </View>
-                  <Text accessibilityLiveRegion="polite" style={styles.outgoingStatus}>
-                    {turn.accepted ? "电脑已接收 · 正在同步" : "发送中…"}
-                  </Text>
-                </View>
+              {currentOldRun && [...currentOldRun.tasks, ...(currentOldRun.summary ? [currentOldRun.summary] : [])].map(task => (
+                <DeviceTaskReply key={task.id} task={task} onOpen={openTaskSession} />
               ))}
+              {backgroundTask && deviceId && (!desktopSession?.messages.some(message => message.role === "assistant") ||
+                (backgroundTask.approvals.length > 0 && !pendingApprovals.length)) && (
+                <BackgroundTaskReply task={backgroundTask} deviceId={deviceId} onUpdate={() => void refreshBackground().catch(() => {})} />
+              )}
+              {!messages.length && renderOutgoing(visibleOutgoing)}
             </ScrollView>
             <LinearGradient pointerEvents="none" colors={["#ffffff00", composerOverlap ? "#ffffff66" : colors.surface]} style={styles.messageFade} />
             {showLatest && (
@@ -1306,13 +1444,27 @@ function Mobile() {
               <TaskQueue session={current} connected={connected} />
             )}
               <View style={styles.chatComposer}>
+                {mentionToken && <DeviceMentions devices={state.devices || []} selected={mentions} query={mentionToken[1]}
+                  projectName={workspaceName} agentId={agentId} onSelect={selectDeviceMention} />}
+                {!!mentions.length && (
+                  <ScrollView horizontal keyboardShouldPersistTaps="always" style={{ flexGrow: 0 }}
+                    contentContainerStyle={{ gap: 5, paddingHorizontal: 5 }}>
+                    {mentions.map(target => <Pressable key={target.deviceId} accessibilityRole="button"
+                      accessibilityLabel={`移除 @${target.deviceName}`} style={[styles.attachmentChip, { minHeight: 34 }]}
+                      onPress={() => setMentions(previous => previous.filter(item => item.deviceId !== target.deviceId))}>
+                      <Ionicons name="desktop-outline" size={14} color={colors.accent} />
+                      <Text style={styles.contextText} numberOfLines={1}>@{target.deviceName}</Text>
+                      <Ionicons name="close" size={12} color={colors.muted} />
+                    </Pressable>)}
+                  </ScrollView>
+                )}
                 <View style={styles.composerContext}>
                   <Pressable accessibilityRole="button" accessibilityLabel="会话模式"
                     disabled={busy || !connected} onPress={() => setPicker("mode")}
                     style={styles.contextButton}>
                     <Ionicons name={selectedMode === "team" ? "people-outline" : "terminal-outline"}
                       size={15} color={colors.accent} />
-                    <Text numberOfLines={1} style={styles.contextText}>{modeName}</Text>
+                    <Text numberOfLines={1} style={styles.contextText}>{background ? "后台执行" : modeName}</Text>
                     <Ionicons name="chevron-down" size={12} color={colors.muted} />
                   </Pressable>
                   {selectedMode === "team" ? (
@@ -1367,9 +1519,9 @@ function Mobile() {
                     ))}
                   </ScrollView>
                 )}
-                {!!(sendError || (!connected && state.error)) && (
+                {!!(sendError || (background && backgroundCatalogError) || (!connected && state.error)) && (
                   <View style={{ paddingHorizontal: 8, paddingBottom: 5 }}>
-                    <Text accessibilityRole="alert" style={styles.smallMuted}>{sendError || state.error}</Text>
+                    <Text accessibilityRole="alert" style={styles.smallMuted}>{sendError || (background && backgroundCatalogError) || state.error}</Text>
                     {!connected && state.pairing && (
                       <Pressable accessibilityRole="button" onPress={() => void run(() => connection.connect())}>
                         <Text style={[styles.smallMuted, { color: colors.accent, paddingVertical: 6 }]}>重新连接</Text>
@@ -1390,7 +1542,7 @@ function Mobile() {
                     accessibilityRole="button"
                     accessibilityLabel="添加文件或图片"
                     style={styles.iconButton}
-                    disabled={busy || !connected || !!current?.archivedAt}
+                    disabled={busy || !connected || !!current?.archivedAt || background || !!mentions.length}
                     onPress={attach}
                   >
                     <Ionicons
@@ -1399,16 +1551,33 @@ function Mobile() {
                       color={colors.accent}
                     />
                   </Pressable>
+                  {canMention && (
+                    <Pressable accessibilityRole="button" accessibilityLabel="提及电脑" style={styles.iconButton}
+                      disabled={busy || !connected} onPress={() => {
+                        const next = draft + (draft && !/\s$/u.test(draft) ? " @" : "@");
+                        setDraftText(next);
+                        setCaret(next.length);
+                        composerInput.current?.focus();
+                      }}>
+                      <Ionicons name="at-outline" size={17} color={colors.secondary} />
+                    </Pressable>
+                  )}
                   <TextInput
                     ref={composerInput}
                     value={draft}
-                    onChangeText={setDraft}
+                    onChangeText={text => {
+                      setDraftText(text);
+                      if (text.length !== draft.length && caret === draft.length) setCaret(text.length);
+                    }}
+                    onSelectionChange={event => setCaret(event.nativeEvent.selection.end)}
                     placeholder={
                       current?.execution?.kind === "goal" &&
                       current.execution.status === "active"
                         ? "补充要求，直接引导当前目标…"
                         : current?.busy
                           ? "发送后加入任务队列…"
+                          : mentions.length ? "描述协作任务…"
+                          : background ? "描述后台任务…"
                           : current
                             ? "继续这个对话…"
                             : selectedMode === "team" ? "描述协作任务…" : "给 Agent 发送消息…"
@@ -1437,7 +1606,10 @@ function Mobile() {
                       busy ||
                       (!draft.trim() && !files.length) || (selectedMode === "team" && !roles.length && !current?.busy) ||
                       !connected ||
-                      !agentId ||
+                      (!agentId && !mentions.length) ||
+                      (background && !backgroundReady) ||
+                      !!mentionToken ||
+                      (!!mentions.length && (!draft.trim() || !!files.length || !!current?.busy)) ||
                       !!current?.archivedAt
                     }
                     onPress={submit}
@@ -1476,6 +1648,7 @@ function Mobile() {
               if (manageStep !== "actions" && !busy) changeManageStep("actions");
               else closePicker();
             } else if (tab === "search") back();
+            else if (configurationParent) setPicker(configurationParent);
             else closePicker();
           }}
         >
@@ -1540,10 +1713,10 @@ function Mobile() {
                   </Pressable>
                   <SessionFilters value={filter} onChange={setFilter} />
                   <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1 }}>
-                    <SessionList sessions={filterSessions(state.snapshot.sessions, filter)}
+                    <SessionList sessions={filterSessions(displaySessions, filter)}
                       workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected}
                       onOpen={session => { open(session); setPicker(null); }}
-                      onManage={session => manage(session, "sessions")}
+                      onManage={session => { if (canManageSession(session)) manage(session, "sessions"); }}
                       empty={connected ? "暂无符合条件的会话" : "连接电脑后查看会话"} />
                   </ScrollView>
                   <View style={styles.drawerFooter}>
@@ -1571,6 +1744,7 @@ function Mobile() {
               style={[
                 styles.sheetOverlay,
                 { paddingHorizontal: Math.max(0, (width - appWidth) / 2) },
+                Platform.OS === "web" && { position: "absolute", top: viewportTop, height, left: 0, right: 0 },
                 (presentedPicker === "device" || (presentedPicker === "manage" && wide)) && styles.modalOverlay,
                 presentedPicker === "manage" && { backgroundColor: "#24182b50", zIndex: 1 },
                 presentedPicker === "more" && { backgroundColor: "#00000018" },
@@ -1588,18 +1762,19 @@ function Mobile() {
                 role={Platform.OS === "web" ? "dialog" : undefined}
                 accessibilityLabel={
                   presentedPicker === "device" ? "编辑设备"
-                    : presentedPicker === "manage" ? "编辑会话" : "选择面板"
+                    : presentedPicker === "manage" ? "编辑会话"
+                      : presentedPicker === "availability" ? "远程可用性" : "选择面板"
                 }
                 style={[
                   styles.sheet,
                   (presentedPicker === "manage" || presentedPicker === "more") && styles.floatingSurface,
                   {
-                    paddingBottom: inset.bottom + 20,
-                    maxHeight: height - inset.top - inset.bottom - 24,
+                    paddingBottom: bottomInset + 20,
+                    maxHeight: height - inset.top - bottomInset - 24,
                   },
                   presentedPicker === "manage" && [
                     styles.sessionActionSheet,
-                    { paddingBottom: Math.max(16, inset.bottom + 10) },
+                    { paddingBottom: Math.max(16, bottomInset + 10) },
                     wide && { borderRadius: 28, paddingBottom: 22 },
                   ],
                   presentedPicker === "more" && {
@@ -1618,7 +1793,7 @@ function Mobile() {
                     styles.managementModal,
                     {
                       width: Math.min(width - 40, 420),
-                      maxHeight: height - inset.top - inset.bottom - 48,
+                      maxHeight: height - inset.top - bottomInset - 48,
                     },
                   ],
                 ]}
@@ -1626,7 +1801,17 @@ function Mobile() {
                 {(presentedPicker === "more" || presentedPicker === "manage") && <GlassMaterial />}
                 {presentedPicker !== "more" && presentedPicker !== "manage" && (
                   <View style={styles.sheetHeader}>
-                    <Text style={styles.sectionTitle}>
+                    {configurationParent && (
+                      <Pressable
+                        accessibilityLabel={configurationParent === "workspace" ? "返回选择项目" : "返回任务配置"}
+                        accessibilityRole="button"
+                        style={styles.iconButton}
+                        onPress={() => setPicker(configurationParent)}
+                      >
+                        <Ionicons name="chevron-back" size={20} color={colors.accent} />
+                      </Pressable>
+                    )}
+                    <Text accessibilityRole="header" style={[styles.sectionTitle, { flex: 1 }]}>
                       {
                         {
                           agent: "选择 Agent",
@@ -1639,6 +1824,7 @@ function Mobile() {
                           members: "角色目录",
                           projects: "电脑上的文件与文件夹",
                           device: "设备管理",
+                          availability: "远程可用性",
                           more: "更多",
                         }[presentedPicker || "agent"]
                       }
@@ -1670,7 +1856,7 @@ function Mobile() {
                     </Pressable>
                   </View>
                 )}
-                <ScrollView keyboardShouldPersistTaps="handled">
+                <ScrollView key={presentedPicker} keyboardShouldPersistTaps="handled">
                   {presentedPicker === "more" ? (
                     <View>
                       {current?.workspaceId && state.snapshot.capabilities?.includes("project_git") && (
@@ -1698,6 +1884,12 @@ function Mobile() {
                           {connected ? "已连接" : "未连接"}
                         </Text>
                       </Pressable>
+                      {state.pairing && (
+                        <Pressable accessibilityRole="button" accessibilityLabel="远程可用性" style={styles.sheetOption} onPress={() => setPicker("availability")}>
+                          <Ionicons name="power-outline" size={20} color={colors.secondary} />
+                          <Text style={styles.sheetOptionText}>远程可用性</Text>
+                        </Pressable>
+                      )}
                       <Pressable
                         accessibilityRole="button"
                         style={styles.sheetOption}
@@ -1741,18 +1933,21 @@ function Mobile() {
                       )}
                     </View>
                   ) : presentedPicker === "composer" ? (
-                    [
+                    ([
                       { id: "agent", label: "选择 Agent", value: agentName, icon: "terminal-outline" },
-                      ...(canConfigureAgent && agentId ? [{ id: "model", label: "选择模型", value: modelName, icon: "options-outline" } as const] : []),
-                      ...(current?.providerInstanceId || state.snapshot.providerInstances?.some(item => item.agentId === agentId)
+                      ...(!background && canConfigureAgent && agentId ? [{ id: "model", label: "选择模型", value: modelName, icon: "options-outline" } as const] : []),
+                      ...(!background && (current?.providerInstanceId || state.snapshot.providerInstances?.some(item => item.agentId === agentId))
                         ? [{ id: "account", label: "选择账号实例", value: state.snapshot.providerInstances?.find(item => item.id === accountId)?.name || (accountId ? "账号已移除" : "默认账号"), icon: "person-outline" } as const] : []),
-                      ...(state.snapshot.capabilities?.includes("session_permission")
+                      ...(!background && state.snapshot.capabilities?.includes("session_permission")
                         ? [{ id: "permission", label: "访问权限", value: selectedPermission, icon: "shield-outline" } as const] : []),
                       { id: "workspace", label: current ? "项目" : "选择项目", value: workspaceName, icon: "folder-outline" },
-                    ].map(item => (
+                    ] as const).map(item => (
                       <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.label}
                         disabled={agentSettingsDisabled || (item.id === "workspace" && !!current)}
-                        style={styles.sheetOption} onPress={() => setPicker(item.id as typeof picker)}>
+                        style={styles.sheetOption} onPress={() => {
+                          configurationFromOverview.current = true;
+                          setPicker(item.id);
+                        }}>
                         <Ionicons name={item.icon as React.ComponentProps<typeof Ionicons>["name"]} size={19} color={colors.accent} />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.sheetOptionText}>{item.label}</Text>
@@ -1761,6 +1956,8 @@ function Mobile() {
                         <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                       </Pressable>
                     ))
+                  ) : presentedPicker === "availability" ? (
+                    <RemoteAvailabilityCard key={state.activeDeviceId} state={state} />
                   ) : presentedPicker === "device" ? (
                     <View style={{ gap: 16 }}>
                       <TextInput
@@ -1821,11 +2018,11 @@ function Mobile() {
                       {permissions.map(item => (
                         <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: item.id === activePermission }}
                           style={styles.sheetOption} onPress={() => {
-                            if (!current) { setDraftPermission(item.id); setPicker(null); return; }
+                            if (!current) { setDraftPermission(item.id); finishConfiguration(); return; }
                             void run(async () => {
                               const snapshot = await connection.request<Snapshot>("set_session_permission", { sessionId: current.id, mode: item.id });
                               connection.update({ snapshot });
-                              setPicker(null);
+                              finishConfiguration();
                             });
                           }}>
                           <View style={{ flex: 1, gap: 4 }}>
@@ -1861,9 +2058,9 @@ function Mobile() {
                           key={item.id}
                           accessibilityRole="button"
                           accessibilityLabel={"切换为" + item.name}
-                          accessibilityState={{ selected: selectedMode === item.id }}
+                          accessibilityState={{ selected: !background && selectedMode === item.id }}
                           disabled={busy || (!!modeLock && item.id !== selectedMode) || (item.id === "team" && !roles.length && item.id !== selectedMode)}
-                          style={[styles.modeOption, selectedMode === item.id && styles.teamContext]}
+                          style={[styles.modeOption, !background && selectedMode === item.id && styles.teamContext]}
                           onPress={() => void configure(item.id)}
                         >
                           <Ionicons name={item.icon} size={22} color={colors.accent} />
@@ -1875,9 +2072,28 @@ function Mobile() {
                               {item.description}
                             </Text>
                           </View>
-                          {selectedMode === item.id && <Ionicons name="checkmark" size={20} color={colors.accent} />}
+                          {!background && selectedMode === item.id && <Ionicons name="checkmark" size={20} color={colors.accent} />}
                         </Pressable>
                       ))}
+                      {(!sessionId && supportsBackground) && (
+                        <Pressable accessibilityRole="button" accessibilityLabel="后台执行"
+                          accessibilityState={{ selected: background }} disabled={busy || !!files.length || !!mentions.length}
+                          style={[styles.modeOption, background && styles.teamContext]} onPress={() => {
+                            setMode("single");
+                            setDraftPermission("ask");
+                            setProviderInstanceId("");
+                            setModel("");
+                            setBackground(true);
+                            setPicker(null);
+                          }}>
+                          <Ionicons name="moon-outline" size={22} color={colors.accent} />
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <Text style={styles.sheetOptionText}>后台执行</Text>
+                            <Text style={styles.smallMuted}>选择项目后发送，关闭电脑窗口后继续执行。</Text>
+                          </View>
+                          {background && <Ionicons name="checkmark" size={20} color={colors.accent} />}
+                        </Pressable>
+                      )}
                       {!!(modeLock || !roles.length) && <Text style={styles.smallMuted}>
                         {modeLock || "请先在电脑端配置至少一个可用角色。"}
                       </Text>}
@@ -2063,6 +2279,8 @@ function Mobile() {
                         <Pressable
                           key={item.id}
                           accessibilityRole="button"
+                          accessibilityLabel={item.name}
+                          disabled={busy}
                           accessibilityState={{ selected: selectedModel === item.id }}
                           style={styles.sheetOption}
                           onPress={() => selectAgentSettings(agentId, accountId, item.id)}
@@ -2076,8 +2294,8 @@ function Mobile() {
                         : !models.native.length && !models.profiles.length ? <Text style={styles.empty}>当前 Agent 使用 CLI 默认模型。</Text> : null}
                     </>
                   ) : presentedPicker === "agent" ? (
-                    state.snapshot.agents.length ? (
-                      state.snapshot.agents.map((a) => (
+                    availableAgents.length ? (
+                      availableAgents.map((a) => (
                         <Pressable
                           key={a.id}
                           accessibilityRole="button"
@@ -2106,23 +2324,27 @@ function Mobile() {
                     )
                   ) : (
                     <>
-                      <Action
+                      {!background && <Action
                         secondary
                         title="浏览电脑目录"
                         icon="folder-open-outline"
                         disabled={!connected}
                         onPress={() => void browseProjects()}
-                      />
+                      />}
+                      {background && !backgroundCatalog && !backgroundCatalogError && <ActivityIndicator color={colors.accent} />}
+                      {background && backgroundCatalog && !availableWorkspaces.length && (
+                        <Text style={styles.empty}>请先在电脑端添加项目。</Text>
+                      )}
                       {[
                         { id: "", name: "无项目" },
-                        ...state.snapshot.workspaces,
+                        ...availableWorkspaces,
                       ].map((w) => (
                         <Pressable
                           key={w.id}
                           accessibilityRole="button"
                           onPress={() => {
                             setWorkspace(w.id);
-                            setPicker(null);
+                            finishConfiguration();
                           }}
                           style={styles.sheetOption}
                         >
@@ -2146,7 +2368,7 @@ function Mobile() {
                 </ScrollView>
               </Animated.View>
             </KeyboardAvoidingView>}
-            {searchMounted.current && <MobileSearch active={tab === "search"} covered={picker === "manage"} presented={searchPresented} width={appWidth} left={(width - appWidth) / 2} height={layoutHeight} visibleHeight={height} top={inset.top} bottom={inset.bottom} padding={pagePadding} reduceMotion={reduceMotion} query={search} onQuery={setSearch} filter={searchFilter} onFilter={setSearchFilter} sessions={state.snapshot.sessions} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={open} onManage={session => manage(session, "search")} onBack={back} onExited={() => setSearchPresented(false)} />}
+            {searchMounted.current && <MobileSearch active={tab === "search"} covered={picker === "manage"} presented={searchPresented} width={appWidth} left={(width - appWidth) / 2} height={layoutHeight} visibleHeight={height} top={inset.top} bottom={inset.bottom} padding={pagePadding} reduceMotion={reduceMotion} query={search} onQuery={setSearch} filter={searchFilter} onFilter={setSearchFilter} sessions={displaySessions} workspaces={state.snapshot.workspaces} selected={sessionId} connected={connected} onOpen={open} onManage={session => { if (canManageSession(session)) manage(session, "search"); }} onBack={back} onExited={() => setSearchPresented(false)} />}
           </View>)}
         </Modal>
       )}

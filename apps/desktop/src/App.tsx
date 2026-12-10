@@ -138,7 +138,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     pluginSurface: state.pluginSurface,
     plugins: state.plugins,
     ready: state.ready,
-    startupPreview: state.startupPreview,
     scan: state.scan,
     sessions: navigationSessions(state),
     sidebarCollapsed: state.sidebarCollapsed,
@@ -413,7 +412,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   if (isPet) return <Pet />;
   if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (!s.ready) return (
-    <StartupScreen error={startupError} preview={s.startupPreview} onRetry={() => {
+    <StartupScreen error={startupError} onRetry={() => {
       setStartupError("");
       setStartupAttempt((attempt) => attempt + 1);
     }} />

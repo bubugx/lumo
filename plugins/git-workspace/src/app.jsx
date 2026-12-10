@@ -10,6 +10,7 @@ import { Compare, Graph, History } from "./resources.jsx";
 import { Hosting } from "./Hosting";
 import { Modal } from "./Modal";
 import { Select } from "@lumo/ui/select";
+import { Tooltip, ToolIconButton } from "@lumo/ui/tooltip";
 import { message as showMessage } from "@lumo/ui/dom";
 import { useRead } from "./resources.jsx";
 
@@ -95,7 +96,7 @@ function App() {
     };
   }, [refresh]);
 
-  async function run(action, args = {}) {
+  async function run(action, args = {}, { quiet = false } = {}) {
     if (inFlight.current || scopePending.current) return false;
     inFlight.current = true;
     setPendingAction(action === "write" ? args.operation : action);
@@ -104,7 +105,7 @@ function App() {
     try {
       const result = await invoke(action, { ...args, expectedSession: context?.sessionId ?? "" });
       if (epoch === contextEpoch.current) {
-        if (action === "write") {
+        if (action === "write" && !quiet) {
           dismissFeedback.current = showMessage(result.message || "Git 操作已完成", "success", { container: document.body });
         }
         await refresh();
@@ -159,10 +160,10 @@ function Workspace({ context, pendingAction, changingScope, detecting, run, refr
   const selectedRemote = repo?.remotes.some(item => item.name === remote) ? remote : origin;
   const sessionId = context.sessionId ?? "";
   const read = useCallback((method, args) => invoke(method, { ...args, repositoryId: repo?.id, expectedSession: sessionId }), [repo?.id, sessionId]);
-  const operate = (operation, args = {}) => run("write", {
+  const operate = (operation, args = {}, feedback) => run("write", {
     ...args, operation, commandId: crypto.randomUUID(), repositoryId: repo.id,
     expectedHead: repo.head, expectedBranch: repo.branch, expectedVersion: repo.version,
-  });
+  }, feedback);
   async function generateDraft() {
     const version = repo.version;
     const previous = commitDrafts[draftKey] ?? "";
@@ -217,30 +218,8 @@ function Workspace({ context, pendingAction, changingScope, detecting, run, refr
             value={repo?.id ?? ""} disabled={busy || generatingDraft}
             onValueChange={repositoryId => { void run("selectRepository", { repositoryId }); }} />
             : <h1>{repo?.name ?? "Git 仓库"}</h1>}
-          {(repo?.root || context.configuredPath) && <div className="git-repo-path" title={repo?.root || context.configuredPath}>{repo?.root || context.configuredPath}</div>}
         </div>
       </div>
-      <div className="git-header-actions">
-        {repo && context.canWrite && <>
-          {repo.remotes.length > 1 && <Select label="远程仓库" className="git-remote-select"
-            value={selectedRemote} disabled={busy} options={repo.remotes.map(item => ({ value: item.name, label: item.name }))}
-            onValueChange={setRemote} />}
-          <button type="button" className="git-toolbar-action" aria-label="获取" title="获取" disabled={busy || !selectedRemote} onClick={() => operate("fetch", { remote: selectedRemote })}>
-            {pendingAction === "fetch" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <CloudDownload size={15} aria-hidden="true" />}<span>获取</span>
-          </button>
-          <button type="button" className="git-toolbar-action" aria-label="拉取" title="拉取" disabled={busy || !repo.upstream} onClick={() => operate("pull")}>
-            {pendingAction === "pull" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}<span>拉取</span>
-          </button>
-          <button type="button" className="git-toolbar-action" aria-label="推送" title="推送" disabled={busy || !repo.head || !repo.branch || (!repo.upstream && !selectedRemote)}
-            onClick={() => confirm("推送当前分支", repo.branch + " → " + (repo.upstream || selectedRemote + "/" + repo.branch),
-              () => operate("push", repo.upstream ? {} : { remote: selectedRemote }))}>
-            {pendingAction === "push" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />}<span>推送</span>
-          </button>
-        </>}
-        <button type="button" className="git-icon git-quiet" aria-label={detecting ? "正在刷新 Git" : "刷新 Git"} title="刷新 Git" disabled={detecting} onClick={refresh}><RefreshCw className={detecting ? "git-toolbar-spinner" : ""} size={16} aria-hidden="true" /></button>
-        {context.canWrite && <button type="button" className="git-toolbar-action" aria-label="选择仓库" title="选择仓库" onClick={() => setPicker(true)}><FolderOpen size={16} aria-hidden="true" /><span>选择仓库</span></button>}
-      </div>
-    </header>
     {repo && <div className="git-summary">
       <span className="git-branch">
         <GitBranch size={15} aria-hidden="true" />
@@ -254,15 +233,37 @@ function Workspace({ context, pendingAction, changingScope, detecting, run, refr
       {(context.source === "manual" || repo.worktree) && <span className="git-summary-source">
         {context.source === "manual" ? (repo.worktree ? "手动绑定 · Worktree" : "手动绑定") : "Worktree"}
       </span>}
-      {repo.upstream && <span className="git-upstream"><span>{repo.upstream}</span><span title="领先提交"><ArrowUp size={14} aria-hidden="true" />{repo.ahead}</span><span title="落后提交"><ArrowDown size={14} aria-hidden="true" />{repo.behind}</span></span>}
+      {repo.upstream && <span className="git-upstream" data-synced={!repo.ahead && !repo.behind || undefined}><Tooltip label={repo.upstream}><span>{repo.upstream}</span></Tooltip><span title="领先提交"><ArrowUp size={14} aria-hidden="true" />{repo.ahead}</span><span title="落后提交"><ArrowDown size={14} aria-hidden="true" />{repo.behind}</span></span>}
       {remotePending && <span className="git-remote-progress" role="status">正在{remotePending}…</span>}
     </div>}
+      <div className="git-header-actions">
+        {repo && context.canWrite && <>
+          {repo.remotes.length > 1 && <Select label="远程仓库" className="git-remote-select"
+            value={selectedRemote} disabled={busy} options={repo.remotes.map(item => ({ value: item.name, label: item.name }))}
+            onValueChange={setRemote} />}
+          <ToolIconButton className="git-toolbar-action" tooltip="获取" disabled={busy || !selectedRemote} onClick={() => operate("fetch", { remote: selectedRemote })}>
+            {pendingAction === "fetch" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <CloudDownload size={15} aria-hidden="true" />}<span>获取</span>
+          </ToolIconButton>
+          <ToolIconButton className="git-toolbar-action" tooltip="拉取" disabled={busy || !repo.upstream} onClick={() => operate("pull")}>
+            {pendingAction === "pull" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}<span>拉取</span>
+          </ToolIconButton>
+          <ToolIconButton className="git-toolbar-action" tooltip="推送" disabled={busy || !repo.head || !repo.branch || (!repo.upstream && !selectedRemote)}
+            onClick={() => confirm("推送当前分支", repo.branch + " → " + (repo.upstream || selectedRemote + "/" + repo.branch),
+              () => operate("push", repo.upstream ? {} : { remote: selectedRemote }))}>
+            {pendingAction === "push" ? <LoaderCircle className="git-toolbar-spinner" size={15} aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />}<span>推送</span>
+          </ToolIconButton>
+        </>}
+        <ToolIconButton className="git-icon git-quiet" aria-label={detecting ? "正在刷新 Git" : "刷新 Git"} tooltip="刷新 Git" disabled={detecting} onClick={refresh}><RefreshCw className={detecting ? "git-toolbar-spinner" : ""} size={16} aria-hidden="true" /></ToolIconButton>
+        {context.canWrite && <ToolIconButton className="git-toolbar-action" tooltip="选择仓库" onClick={() => setPicker(true)}><FolderOpen size={16} aria-hidden="true" /><span>选择仓库</span></ToolIconButton>}
+      </div>
+    </header>
+
     </div>
     <div className="git-shell">
     <nav className="git-navigation" aria-label="代码托管视图">
       {navigation.filter(([id]) => repo || id === "hosting").map(([id, label, Icon]) => (
-        <button type="button" key={id} aria-current={(repo ? page : "hosting") === id ? "page" : undefined}
-          aria-label={label} title={label} onClick={() => { setReviewBranch(""); navigate(id); }}><Icon size={16} strokeWidth={1.75} aria-hidden="true" /><span>{label}</span></button>
+        <Tooltip key={id} label={label} side="right"><button type="button" aria-current={(repo ? page : "hosting") === id ? "page" : undefined}
+          aria-label={label} onClick={() => { setReviewBranch(""); navigate(id); }}><Icon size={16} strokeWidth={1.75} aria-hidden="true" /><span>{label}</span></button></Tooltip>
       ))}
     </nav>
     <div className="git-content" ref={content} role="region" aria-label="Git 内容" tabIndex={0}>

@@ -1,4 +1,5 @@
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
+import { ToolIconButton } from "@lumo/ui/tooltip";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -499,15 +500,14 @@ function ForgeWorkbench({sessionId, initialLink, remote, linkError, sourceBranch
             setHost(value.slice(index + 1));
           }}
         />
-          <UiButton
+          <ToolIconButton
             className="icon-button"
-            aria-label="账号连接"
-            title="账号连接"
+            tooltip="账号连接"
             disabled={disconnecting}
             onClick={() => setAccountOpen(true)}
           >
             <Settings2 size={16} />
-          </UiButton>
+          </ToolIconButton>
         </div>
       </header>
       <div className="forge-repository-bar">

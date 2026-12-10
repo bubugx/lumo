@@ -1,3 +1,4 @@
+import { resourceInScope } from "./mention-suggestions";
 import { messageBody } from "./text-references";
 import { availableRoles } from "./role-mode";
 import { applySessionTitle, sessionTitleInstructions } from "./session-title";
@@ -783,8 +784,7 @@ export function createHubRuntime(get: () => Hub) {
         (selectedIds.has(r.id) || (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
         (r.kind !== "rule" ||
           ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
-        ((workspace && r.path.startsWith(workspace.path + "/")) ||
-          (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/"))),
+        resourceInScope(r, workspace?.path || session.directory, s.libraryRoot),
     );
     const knowledgePaths = resources
       .filter((r) => r.kind === "knowledge")

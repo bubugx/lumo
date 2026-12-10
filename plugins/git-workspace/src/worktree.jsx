@@ -1,8 +1,9 @@
 import { SearchInput } from "@lumo/ui";
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRightLeft, Check, File, FileDiff, GitBranch, GitGraph, GitPullRequest, LoaderCircle, Minus, Plus, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { ToolIconButton } from "@lumo/ui/tooltip";
+import { ArrowLeft, ArrowRightLeft, Check, ChevronDown, File, FileDiff, GitBranch, GitGraph, GitPullRequest, LoaderCircle, Minus, Plus, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { changes, shortHash } from "./git.js";
-import { FileChanges, Loading, OpenDiffEditor, useRead } from "./resources.jsx";
+import { DiffHeader, FileChanges, Loading, useRead } from "./resources.jsx";
 import { Patch } from "./patch.jsx";
 import { SplitHandle } from "./SplitHandle.jsx";
 
@@ -44,13 +45,12 @@ function FileGroup({ files, section, selection, setSelection, canWrite, operate,
           </span>
           <code className="git-file-status" data-status={flag} aria-label={states[flag]} title={states[flag]}>{flag}</code>
         </button>
-        {canWrite && !staged && file.worktreeVersion && <button type="button" className="git-icon git-quiet git-danger"
-          title={discardLabel} aria-label={discardLabel} disabled={busy} onClick={() => discardFile(file)}>
+        {canWrite && !staged && file.worktreeVersion && <ToolIconButton className="git-icon git-quiet git-danger"
+          tooltip={discardLabel} disabled={busy} onClick={() => discardFile(file)}>
           {flag === "?" ? <Trash2 size={15} aria-hidden="true" /> : <Undo2 size={15} aria-hidden="true" />}
-        </button>}
-        {canWrite && <button type="button" className="git-icon git-quiet" title={verb + " " + file.path}
-          aria-label={verb + " " + file.path} disabled={!movable}
-          onClick={() => moveFile({ path: file.path, section })}>{staged ? <Minus size={16} /> : <Plus size={16} />}</button>}
+        </ToolIconButton>}
+        {canWrite && <ToolIconButton className="git-icon git-quiet" tooltip={verb + " " + file.path} disabled={!movable}
+          onClick={() => moveFile({ path: file.path, section })}>{staged ? <Minus size={16} /> : <Plus size={16} />}</ToolIconButton>}
       </div>;
     })}</div>}
   </section>;
@@ -60,20 +60,21 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
   const [query, setQuery] = useState("");
   const [selection, select] = useState(null);
   const [commitSelection, setCommitSelection] = useState(null);
-  const [pane, setPane] = useState("changes");
   const [drag, setDrag] = useState(null);
+  const [compact, setCompact] = useState(() => innerWidth < 870);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const board = useRef(null);
   const activeDrag = useRef(null);
   const preview = useRef(null);
   const composer = useRef(null);
-  const focusNextPane = useRef(null);
   useLayoutEffect(() => {
-    focusNextPane.current?.current?.focus();
-    focusNextPane.current = null;
-  }, [pane]);
+    const surface = board.current.closest(".git-app");
+    const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 870));
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, []);
   function showInspector() {
-    if (preview.current?.getClientRects().length !== 0) return;
-    focusNextPane.current = preview;
-    setPane("inspect");
+    preview.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   const all = changes(repo.files);
   const term = query.trim().toLowerCase();
@@ -107,12 +108,12 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
       () => operate("discard", { path: file.path, expectedWorktreeVersion: file.worktreeVersion }),
       untracked ? "删除文件" : "丢弃更改");
   }
-  async function moveFile(from) {
+  async function moveFile(from, quiet = false) {
     const staged = from.section === "index";
     const file = (staged ? all.index : all.tree).find(file => file.path === from.path && !file.conflict);
     if (!file) return;
     const moveSelection = activeSelection?.path === from.path && activeSection === from.section;
-    if (await operate(staged ? "unstage" : "stage", { paths: pathsFor(file, from.section) }) && moveSelection) {
+    if (await operate(staged ? "unstage" : "stage", { paths: pathsFor(file, from.section) }, { quiet }) && moveSelection) {
       select(current => current === selection ? { path: from.path, section: staged ? "tree" : "index" } : current);
     }
   }
@@ -130,6 +131,9 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
     const accepts = file => context.canWrite && !busy && file && file.section !== section;
     return {
       "data-drop-target": accepts(drag) ? "true" : undefined,
+      onDragEnter() {
+        if (section === "index" && accepts(activeDrag.current)) setCommitOpen(true);
+      },
       onDragOver(event) {
         if (!accepts(activeDrag.current)) return;
         event.preventDefault();
@@ -140,24 +144,16 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
         if (!accepts(file)) return;
         event.preventDefault();
         endDrag();
-        void moveFile(file);
+        void moveFile(file, true);
       },
     };
   }
   const groups = { filtering: !!term, selection: activeSelection, setSelection: selectFile, operate, canWrite: context.canWrite, busy, startDrag, endDrag, moveFile, discardFile };
   function prepareCommit() {
-    if (composer.current?.getClientRects().length) {
-      composer.current.focus();
-      return;
-    }
-    focusNextPane.current = composer;
-    setPane("branch");
+    setCommitOpen(true);
+    requestAnimationFrame(() => composer.current?.focus());
   }
-  return <div className="git-split git-worktree git-board" data-pane={pane}>
-    <div className="git-board-panes" role="group" aria-label="工作区面板">
-      {[["changes", "变更"], ["branch", "分支"], ["inspect", "详情"]].map(([id, label]) =>
-        <button key={id} type="button" aria-pressed={pane === id} onClick={() => setPane(id)}>{label}</button>)}
-    </div>
+  return <div ref={board} className="git-split git-worktree git-board">
     <section className="git-card git-files" aria-label="本地变更">
       <header className="git-card-title"><h2>本地变更</h2><span>{repo.files.length} 个文件</span></header>
       <div className="git-file-search">
@@ -168,12 +164,12 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
         <FileGroup files={tree} section="tree" {...groups} />
         {!tree.length && <div className="git-pane-empty"><Check size={18} aria-hidden="true" /><p>{term ? "没有匹配的工作区变更" : "没有未暂存的变更"}</p></div>}
       </div>
-      {context.canWrite && <div className="git-prepare"><button type="button" onClick={prepareCommit}>准备提交{all.index.length > 0 ? `（${all.index.length}）` : ""}</button></div>}
     </section>
     <SplitHandle label="调整本地变更和分支列宽" minimumLeft={180} minimumRight={205} />
     <BranchLane repo={repo} refs={refs} read={read} revision={revision} busy={busy} canWrite={context.canWrite}
+      compact={compact} expanded={commitOpen} onToggle={() => setCommitOpen(value => !value)} onPrepare={prepareCommit} stagedCount={all.index.length}
       operate={operate} onCreate={onCreate} onCompare={onCompare} onNavigate={onNavigate} onReview={onReview}
-      selected={commitSelection?.sha} onInspect={commit => { setCommitSelection(commit); showInspector(); }}
+      selected={commitSelection?.sha} onInspect={commit => { setCommitSelection(commit); setCommitOpen(false); showInspector(); }}
       stagingTarget={dropTarget("index")}
       commitForm={context.canWrite && <form className="git-commit-form" onSubmit={commit}>
         <div className="git-commit-composer">
@@ -181,11 +177,11 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
             onChange={e => setMessage(e.target.value)} placeholder="填写提交说明…" />
           <div className="git-commit-meta">
             {repo.branch && <span className="git-commit-branch" title={repo.branch}><GitBranch size={13} aria-hidden="true" /><span>{repo.branch}</span></span>}
-            <button type="button" className="git-icon git-quiet git-draft-button" aria-label={generatingDraft ? "正在生成提交说明" : "Agent 生成提交说明"}
-              title={generateDraft ? "Agent 生成提交说明" : "打开 Agent 会话后可生成提交说明"}
+            <ToolIconButton className="git-icon git-quiet git-draft-button" aria-label={generatingDraft ? "正在生成提交说明" : "Agent 生成提交说明"}
+              tooltip={generateDraft ? "Agent 生成提交说明" : "打开 Agent 会话后可生成提交说明"}
               disabled={!generateDraft || generatingDraft || busy || !all.index.length} onClick={generateDraft}>
               {generatingDraft ? <LoaderCircle size={15} className="git-toolbar-spinner" aria-hidden="true" /> : <WandSparkles size={15} aria-hidden="true" />}
-            </button>
+            </ToolIconButton>
           </div>
           <button type="submit" className="git-primary" disabled={busy || !message.trim() || !all.index.length || repo.files.some(file => file.conflict)}>提交已暂存文件</button>
         </div>
@@ -198,9 +194,9 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
     <section className="git-card git-inspect" aria-label={commitSelection ? "提交差异" : "文件差异"} ref={preview} tabIndex={-1}>
       <header className="git-card-title">
         <div className="git-inspector-title">
-          {commitSelection && <button type="button" className="git-quiet git-icon" aria-label="返回文件差异" title="返回文件差异" onClick={() => { setCommitSelection(null); setPane("changes"); }}>
+          {commitSelection && <ToolIconButton className="git-quiet git-icon" tooltip="返回文件差异" onClick={() => setCommitSelection(null)}>
             <ArrowLeft size={14} aria-hidden="true" />
-          </button>}
+          </ToolIconButton>}
           <h2>{commitSelection ? "提交差异" : "文件差异"}</h2>
         </div>
         {commitSelection ? <code>{shortHash(commitSelection.sha)}</code> : file && <span>{section === "index" ? "已暂存" : "工作区"}</span>}
@@ -209,10 +205,9 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
         <div className="git-inspector-summary" title={commitSelection.subject}>{commitSelection.subject}</div>
         <FileChanges key={commitSelection.sha} read={read} action="commitDiff" args={{ target: commitSelection.sha }} revision={revision} />
       </> : file ? <>
-        <p className="git-path" title={file.previous ? file.previous + " → " + file.path : file.path}>{file.previous ? file.previous + " → " : ""}{file.path}</p>
-        <OpenDiffEditor key={section + file.path} read={read} action="diff" args={{ path: file.path, previous: file.previous, section }} />
+        <DiffHeader key={"header:" + section + ":" + file.path} read={read} action="diff" args={{ path: file.path, previous: file.previous, section }} />
         <Loading result={diff} />
-        {diff.value && <Patch key={section + ":" + file.path} value={diff.value.patch} truncated={diff.value.truncated} compact />}
+        {diff.value && <Patch key={"patch:" + section + ":" + file.path} value={diff.value.patch} truncated={diff.value.truncated} compact />}
     </> : <div className="git-pane-empty">
       {repo.files.length ? <FileDiff size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}
       <p>{repo.files.length ? "选择文件查看差异" : "工作区干净"}</p>
@@ -221,23 +216,28 @@ export function Worktree({ repo, context, read, revision, busy, operate, message
   </div>;
 }
 
-function BranchLane({ repo, refs, read, revision, busy, canWrite, operate, onCreate, onCompare, onNavigate, onReview, selected, onInspect, stagingTarget, commitForm, children }) {
+function BranchLane({ repo, refs, read, revision, busy, canWrite, operate, onCreate, onCompare, onNavigate, onReview, selected, onInspect, stagingTarget, commitForm, children, compact, expanded, onToggle, onPrepare, stagedCount }) {
   const [choice, setChoice] = useState("");
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const locals = (refs ?? []).filter(ref => ref.ref.startsWith("refs/heads/"));
   const current = locals.find(ref => ref.ref === "refs/heads/" + repo.branch);
   const branch = locals.find(ref => ref.ref === choice) ?? current;
   const isCurrent = !branch || branch === current;
   const upstream = isCurrent ? repo.upstream : branch.upstream;
   const target = branch?.sha || repo.head;
-  const log = useRead(read, target ? "graph" : "", { target, base: upstream || undefined, limit: 20 }, revision);
+  const log = useRead(read, recordsOpen && target ? "graph" : "", { target, base: upstream || undefined, limit: 20 }, revision);
   const label = branch?.name || repo.branch || "分离的 HEAD";
-  return <section className="git-card git-branch-lane" aria-label="分支工作流">
+  return <section className="git-card git-branch-lane" aria-label="暂存与提交" {...stagingTarget}>
     <header className="git-card-title">
-      <h2>分支</h2>
-      {canWrite && <button type="button" className="git-icon git-quiet" aria-label="新建分支" title="新建分支" disabled={busy || !repo.head} onClick={onCreate}><Plus size={16} aria-hidden="true" /></button>}
+      {compact ? <button type="button" className="git-commit-toggle" aria-expanded={expanded} aria-controls="git-commit-panel" onClick={onToggle}>
+        <ChevronDown size={14} aria-hidden="true"/><span>暂存与提交</span><span className="git-staged-count">{stagedCount}</span>
+      </button> : <h2>暂存与提交 <span className="git-staged-count">{stagedCount}</span></h2>}
+      {canWrite && <button type="button" className="git-quiet git-prepare-commit" aria-label="准备提交" onClick={onPrepare}>提交<ChevronDown size={13} aria-hidden="true"/></button>}
     </header>
-    <div className="git-branch-lane-body" {...stagingTarget}>
-      {commitForm}
+    <div id="git-commit-panel" className="git-branch-lane-body" hidden={compact && !expanded} data-drop-target={stagingTarget["data-drop-target"]}>
+      <div className="git-stage-scroll git-pane-scroll" role="region" aria-label="暂存文件列表" tabIndex={0}>{children}</div>
+      <details className="git-branch-info" open={recordsOpen} onToggle={event => setRecordsOpen(event.currentTarget.open)}>
+        <summary><ChevronDown size={13} aria-hidden="true"/><span>分支记录</span><span>{label}</span></summary>
       <div className="git-branch-timeline git-branch-overview">
         <div className="git-branch-timeline-header">
           <div className="git-lane-identity">
@@ -253,7 +253,6 @@ function BranchLane({ repo, refs, read, revision, busy, canWrite, operate, onCre
         </div>
       </div>
       <div className="git-branch-scroll git-pane-scroll" role="region" aria-label="分支提交" tabIndex={0}>
-        {children}
         <div className="git-branch-timeline">
           <div className="git-lane-log-title">{upstream ? "待推送提交" : "最近提交"}{log.value && <span>{log.value.commits.length}{log.value.hasMore ? "+" : ""}</span>}</div>
           <Loading result={log} />
@@ -270,8 +269,10 @@ function BranchLane({ repo, refs, read, revision, busy, canWrite, operate, onCre
           </button>)}
         </div>}
       </div>
+      <button type="button" className="git-quiet git-lane-graph" onClick={() => onNavigate("graph")}><GitGraph size={15} aria-hidden="true" />打开提交图</button>
+      </details>
+      {commitForm}
     </div>
-    <button type="button" className="git-quiet git-lane-graph" onClick={() => onNavigate("graph")}><GitGraph size={15} aria-hidden="true" />打开提交图</button>
   </section>;
 }
 
@@ -299,8 +300,8 @@ export function Branches({ repo, context, read, revision, busy, operate, confirm
         {locals.map(ref => <div className="git-ref-row" key={ref.ref}>
           <GitBranch size={16} aria-hidden="true" /><span title={ref.name}>{ref.name}</span>
           {ref.name === repo.branch ? <small>当前</small> : <div className="git-actions">
-            {repo.head && <button type="button" className="git-quiet git-branch-compare" aria-label={"与当前分支比较 " + ref.name}
-              title="与当前分支比较" onClick={() => onCompare("HEAD", ref.ref)}><ArrowRightLeft size={14} aria-hidden="true" /></button>}
+            {repo.head && <ToolIconButton className="git-quiet git-branch-compare" tooltip={"与当前分支比较 " + ref.name}
+              onClick={() => onCompare("HEAD", ref.ref)}><ArrowRightLeft size={14} aria-hidden="true" /></ToolIconButton>}
             {context.canWrite && <>
               <button type="button" disabled={busy} onClick={() => operate("switch", { branch: ref.name })}>切换</button>
               {repo.branch && <button type="button" disabled={busy} onClick={() => confirm("快进合并", ref.name + " → " + repo.branch, () => operate("merge", { target: ref.ref }))}>合并</button>}

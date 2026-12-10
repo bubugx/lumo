@@ -420,65 +420,35 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       mobileErrors.push(dialog.message());
       await dialog.dismiss();
     });
-    await mobile.goto(
-      "http://127.0.0.1:" + server.address().port + "/mobile/#/device",
-    );
-    await mobile.getByText("你的桌面，已连接", { exact: true }).waitFor();
-    await mobile
-      .getByRole("button", { name: "分配协作任务", exact: true })
-      .click();
-    for (const h of hosts) {
-      await mobile
-        .getByRole("checkbox", { name: "分配任务给 " + h.name, exact: true })
-        .click();
-      await mobile
-        .getByRole("textbox", { name: h.name + " 的任务", exact: true })
-        .fill("手机分配到" + h.name);
+    await mobile.goto("http://127.0.0.1:" + server.address().port + "/mobile/");
+    const composer = mobile.getByRole("textbox", { name: "任务消息", exact: true });
+    await composer.waitFor();
+    const counts = hosts.map(h => h.runtime.sentCount());
+    for (const host of hosts) {
+      await mobile.getByRole("button", { name: "提及电脑", exact: true }).click();
+      const suggestion = mobile.getByRole("button", { name: "@" + host.name, exact: true });
+      await suggestion.click();
+      await mobile.getByRole("button", { name: "移除 @" + host.name, exact: true }).waitFor();
     }
-    await mobile
-      .getByRole("textbox", { name: "协作任务名称", exact: true })
-      .fill("手机双电脑协作");
-    await mobile.getByRole("button", { name: "开始协作", exact: true }).click();
-    await wait(
-      () =>
-        hosts[0].runtime.sentCount() === 2 &&
-        hosts[1].runtime.sentCount() === 3,
-    );
-    hosts.forEach((h) => h.runtime.finish());
-    await wait(() => hosts[0].runtime.sentCount() === 3);
-    hosts[0].runtime.finish();
-    await mobile.waitForFunction(
-      () =>
-        JSON.parse(localStorage.getItem("lumo.coordination.v1") || "[]")[0]
-          ?.summary?.status === "completed",
-    );
-    await mobile.getByText("结果汇总 · 工作电脑", { exact: true }).waitFor();
-    await mobile
-      .getByRole("button", { name: "展开结果", exact: true })
-      .last()
-      .click();
-    await mobile
-      .getByText(/工作电脑 完整结果/)
-      .last()
-      .waitFor();
-    assert(
-      await mobile.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth,
-      ),
-    );
-    await mobile.screenshot({
-      path: join(shots, "device-coordination-mobile.png"),
-      fullPage: true,
-    });
+    const instruction = "在各自电脑检查构建状态并回报";
+    await composer.fill(instruction);
+    await mobile.screenshot({ path: join(shots, "device-coordination-mobile-mentions.png") });
+    await mobile.getByRole("button", { name: "发送消息", exact: true }).click();
+    await wait(() => hosts.every((host, i) => host.runtime.sentCount() === counts[i] + 1));
+    for (const host of hosts) {
+      const task = host.runtime.useHub.getState().sessions.find(s => s.deviceTask?.origin?.deviceName === "手机");
+      assert.equal(task?.deviceTask?.text, instruction);
+      host.runtime.finish("completed", host.name + "已完成构建检查");
+      await mobile.getByText(host.name + "已完成构建检查", { exact: true }).waitFor();
+    }
+    await mobile.screenshot({ path: join(shots, "device-coordination-mobile.png") });
     await mobile.reload();
-    await mobile.getByText("手机双电脑协作", { exact: true }).waitFor();
-    assert.equal(hosts[0].runtime.sentCount(), 3);
-    assert.equal(hosts[1].runtime.sentCount(), 3);
-    await mobile
-      .getByRole("button", { name: "查看会话", exact: true })
-      .first()
-      .click();
-    await mobile.getByText("手机分配到工作电脑", { exact: true }).first().waitFor();
+    for (const host of hosts)
+      await mobile.getByText(host.name + "已完成构建检查", { exact: true }).waitFor();
+    assert.deepEqual(hosts.map(host => host.runtime.sentCount()), counts.map(count => count + 1));
+    await mobile.getByRole("button", { name: "打开执行会话", exact: true }).last().click();
+    await mobile.getByText(instruction, { exact: true }).waitFor();
+    console.log("PASS mobile chat addresses two computers in one send, receives both results, and restores them after reload");
     assert.deepEqual(mobileErrors, []);
     await mobileContext.close();
     if (process.env.LUMO_CONVERSATION_DEVICES_QA) {
@@ -673,7 +643,7 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
         "exactly one automatic summary after all tasks finish",
         "rename and remove isolated device",
         "narrow dark layout no horizontal overflow",
-        "production mobile export dispatches both computers and aggregates results",
+        "one message in the production mobile composer dispatches to two mentioned computers and displays both results",
         "mobile reload restores coordination without resend",
         "mobile task opens exact target device conversation",
         ...(process.env.LUMO_CONVERSATION_DEVICES_QA ? ["conversation @ suggestion selection and send button dispatch", "source identity persists on executing computer without stealing active session", "agent device_list/dispatch/wait returns actual remote results", "only remote collaboration messages show a device badge; local reply has none"] : []),

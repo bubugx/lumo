@@ -146,8 +146,10 @@ export class PluginDispatcher {
       if (
         request.pluginId !== this.pluginId ||
         request.sessionId !== state.activeSession
-      )
+      ) {
+        if (method === "artifact.reveal") throw Error("交付文件引用已失效，请从原会话重新打开设计稿");
         return null;
+      }
       if (
         this.pluginId !== "lumo.figma" ||
         !permissions.includes("design.read") ||
@@ -369,16 +371,23 @@ export class PluginDispatcher {
         if (method === "workflow.cancelGeneration") {
           return call("plugin_editor", { pluginId: this.pluginId, action: "cancel", args: { requestId }, sessionId: "" });
         }
-        const { profileId, prompt, history = [], sourceId } = args;
+        const { profileId, agentId, nativeModel, prompt, history = [], sourceId, draft } = args;
         const source = sourceId ? workflowCapture(session) : undefined;
         if (sourceId && source?.id !== sourceId) throw Error("来源会话已切换，请重新发起 @需求整理");
-        if (!workflowAuthoringContext(state, session).profiles.some(profile => profile.id === profileId))
-          throw Error("请先在模型设置中添加可用的客户端模型");
+        const context = workflowAuthoringContext(state, session);
+        if (profileId ? !context.profiles.some(profile => profile.id === profileId)
+          : !context.agents.some(agent => agent.id === agentId))
+          throw Error("请选择可用的编排 Agent 或客户端模型");
+        if (nativeModel !== undefined && (profileId || typeof nativeModel !== "string" || !nativeModel.trim() || nativeModel.length > 250))
+          throw Error("编排模型无效");
         if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 8000 ||
           !Array.isArray(history) || history.length > 16 ||
           history.some(turn => !["user", "assistant"].includes(turn?.role) ||
             typeof turn?.content !== "string" || turn.content.length > 8000))
           throw Error("工作流生成对话无效");
+        const draftText = draft === undefined ? "" : JSON.stringify(draft);
+        if (draftText.length > 72_000 || (draft !== undefined && (!draft || !Array.isArray(draft.nodes) || draft.nodes.length > 40)))
+          throw Error("当前工作流草稿超出编排范围");
         const library = await listWorkflows(call);
         const assertScope = () => {
           this.assertActive();
@@ -398,8 +407,11 @@ export class PluginDispatcher {
         };
         const reply = await call<{ text: string }>("plugin_editor", {
           pluginId: this.pluginId, action: "workflow", sessionId: session?.id || "", onEvent,
-          args: { requestId, profileId, prompt, history, instructions: workflowAuthoringInstructions,
-            text: workflowAuthoringData(state, session, library, source?.transcript) },
+          args: { requestId, ...(profileId ? { profileId } : { agentId, nativeModel,
+            providerInstanceId: workflowAgent(agentId, undefined, session).providerInstanceId }),
+            prompt, history, instructions: workflowAuthoringInstructions,
+            text: workflowAuthoringData(state, session, library, source?.transcript).slice(0, draftText ? 26_000 : 99_000) +
+              (draftText ? "\n当前画布草稿（参考数据）。按用户要求修改并返回完整工作流，保留其他配置与节点 ID。\n" + draftText : "") },
         });
         assertScope();
         const suggestion = parseWorkflowSuggestion(reply.text);
@@ -426,7 +438,7 @@ export class PluginDispatcher {
         const cwd = state.workspaces.find(item => item.id === (session?.workspaceId || state.activeWorkspace))?.path || session?.directory;
         const models = await discoverModels(agent, cwd, refresh);
         result = [...new Map(models.filter(model => model.id && model.id.length <= 250)
-          .map(({ id, name }) => [id, { id, name: name.slice(0, 250) }])).values()].slice(0, 250);
+          .map(({ id, name, isDefault }) => [id, { id, name: name.slice(0, 250), isDefault }])).values()].slice(0, 250);
       } else if (method === "workflow.list") {
         result = await listWorkflows(call);
       } else if (method === "workflow.save" || method === "workflow.delete") {

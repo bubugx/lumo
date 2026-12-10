@@ -59,7 +59,13 @@ export function releaseWorkflowCapture(sourceId: unknown) {
 
 export function workflowAuthoringContext(state: Hub, session?: Session) {
   const profiles = state.profiles.filter(profile => profile.hasKey).map(({ id, name }) => ({ id, name }));
-  return { profiles, profileId: profiles.find(profile => profile.id === session?.profileId)?.id || profiles[0]?.id };
+  const agents = state.agents.filter(agent => ["codex", "claude"].includes(agent.protocol) &&
+    state.detections.some(detection => detection.id === agent.id && detection.installed))
+    .map(({ id, name }) => ({ id, name }));
+  const agentId = agents.find(agent => agent.id === session?.agentId)?.id || agents[0]?.id;
+  const profileId = profiles.find(profile => profile.id === session?.profileId)?.id || (!agentId ? profiles[0]?.id : undefined);
+  const nativeModel = !profileId && agentId === session?.agentId ? session?.nativeModel : undefined;
+  return { profiles, agents, agentId, profileId, nativeModel };
 }
 
 export const workflowAuthoringInstructions = [

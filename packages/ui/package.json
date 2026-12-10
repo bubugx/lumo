@@ -9,12 +9,14 @@
     "./dom": "./dom.js",
     "./style.css": "./style.css",
     "./visual-annotation": "./visual-annotation.tsx",
-    "./select": "./select.jsx"
+    "./select": "./select.jsx",
+    "./tooltip": "./tooltip.tsx"
   },
   "peerDependencies": {
     "react": "^19.0.0"
   },
   "dependencies": {
+    "@radix-ui/react-tooltip": "^1.4.4",
     "@radix-ui/react-select": "^2.4.1",
     "lucide-react": "^0.468.0"
   }

@@ -94,27 +94,25 @@ beforeEach(() => {
   );
 });
 describe("Agent execution lifecycle", () => {
-  it("keeps the startup preview separate from the writable workspace", async () => {
-    const preview = { id: "task", name: "test", messages: [], navigation: [] };
+  it("keeps the workbench gated until the startup snapshot has loaded", async () => {
     const canonical = useHub.getState().sessions;
     let rejectLoad!: (error: Error) => void;
     const reading = new Promise<never>((_, reject) => { rejectLoad = reject; });
     const captured = vi.fn();
     mock.call.mockImplementation(async (command, args) => {
       if (command !== "load_state") return;
-      args?.onPreview(preview);
-      captured();
+      captured(args);
       return reading;
     });
     const init = useHub.getState().init();
     await vi.waitFor(() => expect(captured).toHaveBeenCalledOnce());
-    expect(useHub.getState().startupPreview).toEqual(preview);
+    expect(captured.mock.calls[0][0]).not.toHaveProperty("onPreview");
     expect(useHub.getState().sessions).toBe(canonical);
     expect(useHub.getState().ready).toBe(false);
-    const result = expect(init).rejects.toThrow("failed after preview");
-    rejectLoad(new Error("failed after preview"));
+    const result = expect(init).rejects.toThrow("snapshot read failed");
+    rejectLoad(new Error("snapshot read failed"));
     await result;
-    expect(useHub.getState().startupPreview).toBeUndefined();
+    expect(useHub.getState().ready).toBe(false);
     expect(mock.call.mock.calls.map(([command]) => command)).toEqual(["load_state"]);
   });
   it("does not reconcile or write an empty workspace when the saved workspace cannot be read", async () => {

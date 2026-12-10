@@ -207,9 +207,9 @@ const automation = (String.raw`
     const submitBounds = submit.getBoundingClientRect();
     check(submitBounds.top >= textarea.getBoundingClientRect().bottom && composerBounds.right - submitBounds.right < 9 &&
       composerBounds.bottom - submitBounds.bottom < 9, "commit action sits inside the composer at its bottom right");
-    const overview = document.querySelector(".git-branch-overview").getBoundingClientRect();
     const staged = document.querySelector(".git-staging").getBoundingClientRect();
-    check(composerBounds.bottom <= overview.top && overview.bottom <= staged.top, "composer and branch overview stay above staged files");
+    check(staged.bottom <= composerBounds.top, "staging list stays above the commit composer");
+    check(!document.querySelector(".git-branch-info").open, "secondary branch records are collapsed by default");
     check(getComputedStyle(document.querySelector(".git-file-row[data-selected]")).backgroundColor !== "rgba(0, 0, 0, 0)", "selected background belongs to the complete row");
     await click("Agent 生成提交说明");
     await until(() => textarea.value === "Tune batch size", "Agent output fills the editable commit message");
@@ -218,6 +218,7 @@ const automation = (String.raw`
     check((await until(() => document.querySelector(".git-commit-composer textarea"), "return to draft")).value === "Tune batch size", "draft survives view changes");
     await click("提交已暂存文件");
     await until(() => !document.querySelector('[aria-label="取消暂存 src/index.js"]'), "commit cleared the index");
+    document.querySelector(".git-branch-info summary").click();
     await until(() => [...document.querySelectorAll(".git-lane-commit")].find(item => item.textContent.includes("Tune batch size")), "new commit in branch timeline").then(item => item.click());
     await until(() => document.querySelector('.git-board [aria-label="提交差异"] pre')?.textContent.includes("+export const batchSize = 250;"), "outgoing commit opens in the workspace inspector");
     await click("返回文件差异");
@@ -231,7 +232,10 @@ const automation = (String.raw`
     check(fillsBelowToolbar(".graph-area"), "graph uses the whole content region");
     const merge = [...document.querySelectorAll(".git-commit-row")].find(item => item.textContent.includes("Merge batch indexing"));
     merge.click();
-    await until(() => document.querySelector(".git-diff-item"), "selected commit");
+    await until(() => document.querySelector(".git-commit-heading summary strong")?.textContent === "Merge batch indexing" && document.querySelector(".git-diff-preview"), "selected commit preview");
+    check(!document.querySelector(".git-commit-heading details").open, "commit metadata is collapsed by default");
+    const graphWidth = document.querySelector(".git-graph").getBoundingClientRect().width;
+    check(document.querySelector(".git-diff-preview").getBoundingClientRect().width > graphWidth, "commit diff gets more width than the graph list");
     await lumo.invoke("qa.progress", { step: "graph", width: document.documentElement.clientWidth });
     await click("在比较中打开");
     await until(() => visible("src/index.js"), "compare from graph");
@@ -323,15 +327,24 @@ const automation = (String.raw`
     await until(() => document.documentElement.clientWidth <= 430, "narrow native layout");
     await go("工作区");
     await click("notes.md");
-    await until(() => document.querySelector('.git-board[data-pane="inspect"] .git-inspect pre')?.getBoundingClientRect().width > 0, "compact file opens full-width inspector");
-    await click("变更", document.querySelector(".git-board-panes"));
+    await until(() => document.querySelector('.git-board .git-inspect pre')?.getBoundingClientRect().width > 0, "compact file opens inline inspector");
+    check(!document.querySelector(".git-board-panes"), "workspace should use one continuous view");
+    check([".git-files", ".git-inspect", ".git-branch-lane"].every(selector =>
+      document.querySelector(".git-board " + selector)?.getBoundingClientRect().height > 0), "compact file list, diff and commit area remain visible");
+    check(document.querySelector(".git-branch-lane-body").hidden, "compact commit drawer starts collapsed");
     await click("准备提交");
     const compactComposer = await until(() => {
-      const input = document.querySelector('.git-board[data-pane="branch"] textarea');
+      const input = document.querySelector('.git-board .git-commit-composer textarea');
       return input?.getBoundingClientRect().height > 0 && input;
     }, "compact composer remains accessible");
     enter(compactComposer, "Compact draft");
     await until(() => compactComposer.value === "Compact draft", "compact composer accepts input");
+    document.querySelector(".git-commit-toggle").click();
+    await until(() => document.querySelector(".git-branch-lane-body").hidden, "commit drawer closes");
+    document.querySelector(".git-commit-toggle").click();
+    await until(() => !document.querySelector(".git-branch-lane-body").hidden, "commit drawer reopens");
+    check(compactComposer.value === "Compact draft", "closing the drawer preserves the draft");
+    check(document.querySelector(".git-content").scrollHeight <= document.querySelector(".git-content").clientHeight + 1, "compact workspace fits without a whole-page scrollbar");
     await go("比较");
     await until(() => document.querySelector(".git-compare-results"), "narrow compare");
     const controls = [...document.querySelectorAll(".git-compare-form button")];
@@ -373,6 +386,7 @@ const server = createServer(async (request, response) => {
   else {
     const report = JSON.parse(raw);
     console.log(raw);
+    if (report.step === "plugin-error") finish({ passed: false, error: report.error });
     if (process.env.LUMO_GIT_QA_SCREENSHOTS === "1" && ["worktree-scroll", "graph", "dark", "hosting"].includes(report.step)) {
       try { execFileSync("screencapture", ["-x", join(output, report.step + ".png")], { timeout: 5000 }); } catch { /* screen recording depends on host permissions */ }
     }

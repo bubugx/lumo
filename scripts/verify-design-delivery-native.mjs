@@ -26,12 +26,32 @@ const frameQA=String.raw`
  if(document.querySelector('.design-studio')?.dataset.projectId!==projects[0].id)throw Error('Opened management console rather than target project');
  if(projects[0].pageCount>1 && !document.querySelector('[data-node-id]'))throw Error('Real document nodes were not rendered');
  const canvas=document.querySelector('.design-canvas');
+ const svg=canvas.querySelector('.scene-svg');
+ await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+ const camera=()=>svg.firstElementChild.getAttribute('transform').match(/translate\(([^ ]+) ([^)]+)\) scale\(([^)]+)\)/).slice(1).map(Number);
+ const original=camera(),count=document.querySelectorAll('[data-node-id]').length,rect=canvas.getBoundingClientRect();
+ const x=Math.floor(rect.left+rect.width*.5),y=Math.floor(rect.top+rect.height*.5);
+ const close=(a,b)=>{if(Math.abs(a-b)>.00001)throw Error('Camera gesture mismatch '+a+' / '+b);};
+ for(let i=0;i<100;i++)if(svg.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaY:-.25,ctrlKey:true})))throw Error('Wheel listener failed to prevent browser zoom');
+ await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+ const zoomed=camera();close(zoomed[2],original[2]*Math.exp(.25));
+ close((x-rect.left-zoomed[0])/zoomed[2],(x-rect.left-original[0])/original[2]);
+ close((y-rect.top-zoomed[1])/zoomed[2],(y-rect.top-original[1])/original[2]);
+ for(let i=0;i<100;i++)svg.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaX:.5,deltaY:.25}));
+ await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+ const panned=camera();close(panned[0],zoomed[0]-50);close(panned[1],zoomed[1]-25);
+ const gesture=(type,scale,cx=x,cy=y)=>svg.dispatchEvent(Object.assign(new Event(type,{bubbles:true,cancelable:true}),{scale,clientX:cx,clientY:cy}));
+ gesture('gesturestart',1);svg.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaY:-50,ctrlKey:true}));gesture('gesturechange',1.25,x+10,y+5);gesture('gestureend',1.25);
+ await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+ close(camera()[2],panned[2]*1.25);
+ if(document.querySelectorAll('[data-node-id]').length!==count)throw Error('Design nodes disappeared after gestures');
+
  canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:280,clientY:180}));
  await wait(()=>document.querySelector('.delivery-context-menu [role=menuitem]'));
  document.querySelector('.delivery-context-menu [role=menuitem]').click();
  await wait(()=>document.body.innerText.includes('已添加到会话'));
  await lumo.invoke('artifact.reveal');
- await lumo.invoke('qa.result',{deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','delivery FolderOpen icon and native Finder reveal','design canvas context menu attached original file to the draft']}});
+ await lumo.invoke('qa.result',{deliveryQA:{passed:true,projectId:projects[0].id,pageCount:projects[0].pageCount,renderedNodes:document.querySelectorAll('[data-node-id]').length,checks:['actual native WebKit Design delivery opened','exported native project reopened without duplication','delivery FolderOpen icon and native Finder reveal','design canvas context menu attached original file to the draft','100 tiny wheel deltas accumulate with a fixed zoom anchor','native WebKit pinch and pan keep all design nodes rendered','overlapping gesture and wheel input does not double zoom']}});
 }catch(e){await lumo.invoke('qa.result',{deliveryQA:{passed:false,error:String(e.message||e)+' '+String(e.stack||'')}});}})();`;
 const source=`import React from'react';import{createRoot}from'react-dom/client';import{PluginHost}from'./components/PluginHost';import{PluginDispatcher}from'./lib/plugins/dispatcher';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{openArtifact}from'./lib/file-preview';import{RevealFileButton}from'./components/RevealFileButton';import{call}from'./lib/bridge';import'./theme.css';import'./styles.css';
 (async()=>{const report=body=>fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify(body)});try{

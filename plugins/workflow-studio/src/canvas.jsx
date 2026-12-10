@@ -35,12 +35,13 @@ function edgeDescription(edge) {
   return `${edge.node.name || "未命名节点"} · ${portLabel(edge.node, edge.port)} → ${edge.target.name || "未命名节点"}`;
 }
 
-export function Canvas({ workflow, generated, selected, onSelect, onPosition, onConnect, onAdd, onDelete, onArrange, toolbar, status, palette }) {
+export function Canvas({ workflow, generated, selected, onSelect, onPosition, onConnect, onAdd, onDelete, onArrange, focusRequest, toolbar, status, palette }) {
   const view = useRef(null);
   const drawing = useRef(null);
   const gesture = useRef(null);
   const ignoreClick = useRef(false);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showMap, setShowMap] = useState(false);
   const [frame, setFrame] = useState({ x: 0, y: 0, width: 0, height: 0 });
   const [hand, setHand] = useState(false);
@@ -52,6 +53,8 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
   const [edgeHover, setEdgeHover] = useState(null);
   const nodes = workflow.nodes.map(node => node.id === moving?.id ? { ...node, ...moving } : node);
   const positioned = new Map(nodes.map(node => [node.id, node]));
+  const left = Math.min(0, ...nodes.map(node => node.x - 32));
+  const top = Math.min(0, ...nodes.map(node => node.y - 32));
   const right = Math.max(...nodes.map(node => node.x + width));
   const bottom = Math.max(...nodes.map(node => node.y + height));
   const first = positioned.get(workflow.start);
@@ -74,17 +77,16 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
     if (!showMap) return;
     const viewport = view.current;
     const update = () => {
-      const next = { x: viewport.scrollLeft / zoom, y: viewport.scrollTop / zoom,
+      const next = { x: -pan.x / zoom, y: -pan.y / zoom,
         width: viewport.clientWidth / zoom, height: viewport.clientHeight / zoom };
       setFrame(current => current.x === next.x && current.y === next.y &&
         current.width === next.width && current.height === next.height ? current : next);
     };
     const resize = new ResizeObserver(update);
     resize.observe(viewport);
-    viewport.addEventListener("scroll", update, { passive: true });
     update();
-    return () => { resize.disconnect(); viewport.removeEventListener("scroll", update); };
-  }, [showMap, zoom]);
+    return () => resize.disconnect();
+  }, [showMap, zoom, pan]);
 
   function jumpMap(event) {
     if (!event.detail) { fit(); return; }
@@ -93,7 +95,7 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
     if (!transform) return;
     const target = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
     const viewport = view.current;
-    viewport.scrollTo(target.x * zoom - viewport.clientWidth / 2, target.y * zoom - viewport.clientHeight / 2);
+    setPan({ x: viewport.clientWidth / 2 - target.x * zoom, y: viewport.clientHeight / 2 - target.y * zoom });
     viewport.focus();
   }
 
@@ -128,22 +130,23 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
   }
 
   function startPan(event) {
+    if (gesture.current) return;
     const empty = !event.target.closest("[data-target], .edge-hit, .edge-overlay");
     if (event.button !== 1 && !(event.button === 0 && (panMode || (empty && !connection)))) return;
     event.preventDefault();
     event.stopPropagation();
-    startGesture(event, { pan: { x: event.clientX + view.current.scrollLeft, y: event.clientY + view.current.scrollTop } });
+    view.current.focus({ preventScroll: true });
+    startGesture(event, { pan, clientX: event.clientX, clientY: event.clientY });
   }
 
   function moveGesture(event) {
     const state = gesture.current;
     if (!state || state.pointerId !== event.pointerId) return;
     if (state.pan) {
-      if (!state.moved && Math.hypot(event.clientX + view.current.scrollLeft - state.pan.x,
-        event.clientY + view.current.scrollTop - state.pan.y) < 4) return;
+      const dx = event.clientX - state.clientX, dy = event.clientY - state.clientY;
+      if (!state.moved && Math.hypot(dx, dy) < 4) return;
       state.moved = true;
-      view.current.scrollLeft = state.pan.x - event.clientX;
-      view.current.scrollTop = state.pan.y - event.clientY;
+      setPan({ x: state.pan.x + dx, y: state.pan.y + dy });
       return;
     }
     const next = point(event);
@@ -186,17 +189,18 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
     const viewport = view.current;
     const x0 = anchor?.x ?? viewport.clientWidth / 2;
     const y0 = anchor?.y ?? viewport.clientHeight / 2;
-    const x = (viewport.scrollLeft + x0) / zoom;
-    const y = (viewport.scrollTop + y0) / zoom;
     setZoom(next);
-    requestAnimationFrame(() => viewport.scrollTo(x * next - x0, y * next - y0));
+    setPan(current => ({ x: x0 + (current.x - x0) * next / zoom, y: y0 + (current.y - y0) * next / zoom }));
   }
 
   useEffect(() => {
     const viewport = view.current;
     const onWheel = event => {
-      if (event.shiftKey || (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY))) return;
       event.preventDefault();
+      if (event.shiftKey || (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+        setPan(current => ({ x: current.x - (event.deltaX || event.deltaY), y: current.y }));
+        return;
+      }
       const bounds = viewport.getBoundingClientRect();
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1);
       zoomAt(zoom * Math.exp(-delta * .002), { x: event.clientX - bounds.left, y: event.clientY - bounds.top });
@@ -206,14 +210,24 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
   }, [zoom]);
 
   function fit() {
-    const scale = Math.max(zoomMin, Math.min(1, (view.current.clientWidth - 16) / canvasWidth, (view.current.clientHeight - 16) / canvasHeight));
+    const scale = Math.max(zoomMin, Math.min(1, (view.current.clientWidth - 16) / (canvasWidth - left), (view.current.clientHeight - 16) / (canvasHeight - top)));
     setZoom(scale);
-    view.current.scrollTo(0, 0);
+    setPan({ x: -left * scale, y: -top * scale });
   }
 
   useEffect(() => {
     if (generated) fit();
   }, [generated]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const node = workflow.nodes.find(item => item.id === focusRequest.id);
+    if (!node) return;
+    const viewport = view.current;
+    setPan({ x: viewport.clientWidth / 2 - (node.x + width / 2) * zoom,
+      y: viewport.clientHeight / 2 - (node.y + height / 2) * zoom });
+    viewport.querySelector(`[data-node="${CSS.escape(node.id)}"]`)?.focus({ preventScroll: true });
+  }, [focusRequest]);
 
   function pickEdge(item) {
     if (panMode || connection || ignoreClick.current) return;
@@ -272,8 +286,9 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
     </div>
 
     <div ref={view} className={`viewport ${panMode ? "pan-mode" : ""}`} tabIndex={0} aria-label="流程画布"
+      style={{ backgroundPosition: `${pan.x}px ${pan.y}px` }}
       onPointerDownCapture={startPan} onPointerMove={moveGesture}
-      onPointerUp={event => finishGesture(event)} onPointerCancel={event => finishGesture(event, true)}
+      onPointerUp={event => finishGesture(event)} onPointerCancel={event => finishGesture(event, true)} onLostPointerCapture={event => finishGesture(event, true)}
       onKeyDown={canvasKey}
       onDoubleClick={event => {
         if (!panMode && !event.target.closest("[data-target], .edge-hit, .edge-overlay")) {
@@ -285,9 +300,9 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
           clearConnection(); setEdgePick(null); onSelect("");
         }
       }}>
-      <div style={{ width: canvasWidth * zoom, height: canvasHeight * zoom }} className="canvas-space">
+      <div className="canvas-space">
         <div ref={drawing} className={`canvas ${source ? "connecting" : ""}`}
-          style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${zoom})` }}>
+          style={{ width: canvasWidth, height: canvasHeight, transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
           <svg className="edges" aria-hidden="true">
             <defs>{Object.entries({ next: "var(--edge)", pass: "var(--passed)", fail: "var(--failed)", selected: "var(--link-selected)" }).map(([port, color]) =>
               <marker key={port} id={"arrow-" + port} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -399,7 +414,7 @@ export function Canvas({ workflow, generated, selected, onSelect, onPosition, on
       </div>
     </div>
     {showMap && <Button className="canvas-map" type="button" title="点击缩略图跳转，按 Enter 适应画布" aria-label="画布缩略图" onClick={jumpMap}>
-      <svg viewBox={`0 0 ${canvasWidth} ${canvasHeight}`} aria-hidden="true">
+      <svg viewBox={`${left} ${top} ${canvasWidth - left} ${canvasHeight - top}`} aria-hidden="true">
         {edges.map(item => <path key={item.key} d={item.d} className={`edge ${item.port}`} vectorEffect="non-scaling-stroke"/>)}
         {nodes.map(node => <rect key={node.id} x={node.x} y={node.y} width={width} height={height} rx="6"
           fill={node.id === selected ? "var(--link-selected)" : "var(--map-node)"}/>)}

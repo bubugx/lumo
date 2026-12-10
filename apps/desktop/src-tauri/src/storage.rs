@@ -141,6 +141,8 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
         "CLAUDE.md",
         ".mcp.json",
         ".lumo/mcp.json",
+        ".cursor/mcp.json",
+        ".codebuddy/mcp.json",
         ".lumo/map.json",
         ".bearhub/mcp.json",
         ".bearhub/map.json",
@@ -170,6 +172,7 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
         }
     }
     for (directory, kind) in [
+        ("mcp", "mcp"),
         (".lumo/rules", "rule"),
         (".lumo/knowledge", "knowledge"),
         (".lumo/mcp", "mcp"),
@@ -214,42 +217,51 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
             }
         }
     }
+    let mut skill_paths = std::collections::HashSet::new();
     for dir in [
+        "skills",
         ".lumo/skills",
         ".bearhub/skills",
         ".agents/skills",
         ".claude/skills",
         ".codex/skills",
         ".codebuddy/skills",
+        ".cursor/skills",
+        ".github/skills",
     ] {
         let dir = if managed {
             dir.strip_prefix(".lumo/").unwrap_or(dir)
         } else {
             dir
         };
-        if let Ok(path) = within(cwd, dir) {
-            if let Ok(entries) = fs::read_dir(path) {
-                for e in entries.flatten().take(100) {
-                    let candidate = e.path().join("SKILL.md");
-                    if let Ok(p) = within(cwd, &candidate.to_string_lossy()) {
-                        if let Ok(content) = read_text(&p) {
-                            result.push(Resource {
-                                id: p.to_string_lossy().into(),
-                                name: crate::skills::metadata(&content)
-                                    .ok()
-                                    .and_then(|m| m.0)
-                                    .unwrap_or_else(|| e.file_name().to_string_lossy().into()),
-                                kind: "skill".into(),
-                                path: p.to_string_lossy().into(),
-                                content,
-                                enabled: true,
-                            });
-                        }
-                    }
+        let Ok(path) = within(cwd, dir) else { continue; };
+        let mut directories = std::collections::VecDeque::from([(path, 0)]);
+        let mut visited = 0;
+        while let Some((directory, depth)) = directories.pop_front() {
+            let Ok(entries) = fs::read_dir(directory) else { continue; };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 4_000 { break; }
+                let Ok(kind) = entry.file_type() else { continue; };
+                if kind.is_dir() && depth < 4 && !entry.file_name().to_string_lossy().starts_with('.') {
+                    directories.push_back((entry.path(), depth + 1));
                 }
+                if entry.file_name() != "SKILL.md" { continue; }
+                let Ok(path) = within(cwd, &entry.path().to_string_lossy()) else { continue; };
+                if !skill_paths.insert(path.clone()) { continue; }
+                let Ok(content) = read_text(&path) else { continue; };
+                let name = crate::skills::metadata(&content).ok().and_then(|metadata| metadata.0)
+                    .unwrap_or_else(|| path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into());
+                result.push(Resource {
+                    id: path.to_string_lossy().into(), name, kind: "skill".into(),
+                    path: path.to_string_lossy().into(), content, enabled: true,
+                });
             }
+            if visited > 4_000 { break; }
         }
     }
+    result.sort_by(|a, b| a.path.cmp(&b.path));
+    result.dedup_by(|a, b| a.path == b.path);
     result
 }
 fn plugin_icon_extension(path: &str) -> Result<&str, String> {
@@ -528,6 +540,20 @@ pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), Stri
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_nested_project_skills_and_standard_mcp_locations() {
+        let root = std::env::temp_dir().join(format!("lumo-resource-scan-{}", uuid::Uuid::new_v4()));
+        let skill = root.join("skills/tools/code-review");
+        fs::create_dir_all(&skill).unwrap();
+        fs::create_dir_all(root.join(".cursor")).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: review\ndescription: Code review\n---\nReview").unwrap();
+        fs::write(root.join(".cursor/mcp.json"), r#"{"mcpServers":{"example":{"command":"node"}}}"#).unwrap();
+        let resources = scan(root.to_str().unwrap());
+        assert!(resources.iter().any(|item| item.kind == "skill" && item.name == "review"));
+        assert!(resources.iter().any(|item| item.kind == "mcp" && item.name == "example"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn mcp_title_follows_the_saved_server_name() {
         let path = Path::new("old-name.json");

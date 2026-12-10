@@ -1,3 +1,4 @@
+import { resourceInScope } from "./mention-suggestions";
 import type { Resource } from './types';
 
 /** Share only in-flight reads. Explicit refreshes always see filesystem changes. */
@@ -16,7 +17,7 @@ export function createResourceScanner(read: (cwd: string) => Promise<Resource[]>
 export function mergeScannedResources(current: Resource[], roots: string[], found: Resource[]): Resource[] {
   const existing = new Map(current.map(resource => [resource.id, resource]));
   const result = [
-    ...current.filter(resource => !roots.some(root => resource.path.startsWith(root + '/'))),
+    ...current.filter(resource => !resourceInScope(resource, ...roots)),
     ...found.map(resource => {
       const previous = existing.get(resource.id);
       const next = {...resource, kind: (resource.kind as string) === 'map' ? 'rule' as const : resource.kind, enabled:previous?.enabled ?? true};

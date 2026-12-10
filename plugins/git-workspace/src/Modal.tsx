@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { ToolIconButton } from "@lumo/ui/tooltip";
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -12,9 +13,9 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     <div className="git-dialog-body">
       <header>
         <h2>{title}</h2>
-        <button type="button" className="git-icon git-quiet git-dialog-close" aria-label="关闭" title="关闭" onClick={onClose}>
+        <ToolIconButton className="git-icon git-quiet git-dialog-close" tooltip="关闭" onClick={onClose}>
           <X size={16} aria-hidden="true" />
-        </button>
+        </ToolIconButton>
       </header>
       {children}
     </div>

@@ -15,7 +15,8 @@ const assets={
   // A 120 × 80 PNG with a blue rectangle surrounded by white.
   'sample.png':'iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAA0UlEQVR4nO3bQRHAMAgAQURUWMXGX+piefR2EAD3Z26I2V7gLwqNFBopNFJopNBIoZFCI4VGCo0UGik0Umik0EihkUIjhUYKjRQaKTRSaGQh9POe9fFXFxopNFJopNBIoZFCI4VGCo0UGik0Umik0EihkUIjhUYKjRQaKTRSaKTQSKGRQiOFRgqNFBopNFJopNBIoZFCI4VGCo0UGik0UmikZyGk0EihkUIjhUYKjRQaKTRSaKTQSKGRQiOFRgqNFBopNFJopNBIoZFCI4VGCo187/ZcbQjXn6EAAAAASUVORK5CYII=',
 };
-const files={'example.ts':'export const answer: number = 42;\n','README.md':'# Artifact preview\n\nThis document is rendered locally.\n','page.html':'<h1>Local HTML preview</h1>'};
+const files={'example.ts':'export const answer: number = 42;\n','.prettierignore':'node_modules\ndist\ncoverage','README.md':'# Artifact preview\n\nThis document is rendered locally.\n','page.html':'<h1>Local HTML preview</h1>'};
+const desktopConfig=JSON.parse(await readFile('apps/desktop/src-tauri/tauri.conf.json','utf8'));
 const snapshot={version:1,agentStateVersion:1,agents:[],roles:[],profiles:[],resources:[],sessions:[{id:'qa',name:'验收会话',mode:'single',agentId:'codex',workspaceId:'project',created:1,permissionMode:'auto',nativeIds:{},roleIds:[],messages:[],status:'thinking'}],plugins:[{id:manifest.id,enabled:true,manifest:{...manifest,version:'0.1.2',contributes:{...manifest.contributes,tool:{id:'legacy',label:'知识空间'}}},panelHtml:'<h1>knowledge</h1>',script:''}],workspaces:[{id:'project',name:'QA',path:'/qa'}],activeSession:'qa',activeWorkspace:'project',tool:'files',toolWidth:800,page:'workbench'};
 await build({ root:resolve('apps/desktop'), configFile:resolve('apps/desktop/vite.config.ts'), build:{outDir:output,emptyOutDir:true}, plugins:[{
  name:'fixture-native-boundaries',enforce:'pre',
@@ -55,7 +56,18 @@ await build({ root:resolve('apps/desktop'), configFile:resolve('apps/desktop/vit
  transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return code+`\nimport {useHub as qaHub} from './lib/store';import {themeColors as qaColors} from './lib/theme';import {useClientUpdates as qaUpdates} from './lib/client-updates';window.__qa={hub:qaHub,colors:qaColors,updates:qaUpdates};`;}
 }]});
 const server=createServer(async(req,res)=>{
- try {let file=resolve(output,'.'+new URL(req.url,'http://localhost').pathname);if(file!==output&&!file.startsWith(output+'/'))throw Error();if(file===output)file=resolve(output,'index.html');res.setHeader('Content-Type',({'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html','.css':'text/css','.png':'image/png'})[extname(file)]||'application/octet-stream');res.end(await readFile(file));}catch{res.writeHead(404);res.end();}
+ try {
+   const url=new URL(req.url,'http://localhost');
+   let file=resolve(output,'.'+url.pathname);
+   if(file!==output&&!file.startsWith(output+'/'))throw Error();
+   if(file===output)file=resolve(output,'index.html');
+   res.setHeader('Content-Type',({'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html','.css':'text/css','.png':'image/png'})[extname(file)]||'application/octet-stream');
+   if(url.searchParams.has('native-csp')) {
+     res.setHeader('Content-Security-Policy',desktopConfig.app.security.csp.replace("style-src 'self'", "style-src 'self' 'nonce-monaco-qa'"));
+     return res.end((await readFile(file,'utf8')).replace('__TAURI_STYLE_NONCE__','monaco-qa'));
+   }
+   res.end(await readFile(file));
+ }catch{res.writeHead(404);res.end();}
 });
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 let qaPage;
@@ -448,5 +460,16 @@ try {
  await page.evaluate(()=>window.__qa.updates.setState({status:{phase:'ready',currentVersion:'0.1.2',version:'0.1.3',downloaded:100,total:100}}));await page.getByRole('button',{name:'安装更新 v0.1.3',exact:true}).click();await page.getByRole('button',{name:'安装并重启',exact:true}).waitFor();await page.getByRole('button',{name:'稍后',exact:true}).click();
  await page.evaluate(()=>window.__qa.updates.setState({status:{phase:'latest',currentVersion:'0.1.3',downloaded:0}}));assert.equal(await page.locator('.client-update-entry').count(),0);
  console.log('PASS prominent bottom-left update entry, direct modal, deferred reminder and ready/latest states in light/dark themes');
+ const cspPage=await context.newPage();
+ try {
+   await cspPage.goto(`http://127.0.0.1:${server.address().port}/?native-csp`);
+   await cspPage.getByRole('button',{name:'文件与变更',exact:true}).first().click();
+   await cspPage.getByRole('button',{name:'.prettierignore',exact:true}).click();
+   const codeLines=cspPage.locator('.workspace-code:visible .view-lines .view-line');
+   await codeLines.filter({hasText:'coverage'}).waitFor({state:'attached'});
+   const tops=await codeLines.evaluateAll(lines=>lines.slice(0,3).map(line=>line.getBoundingClientRect().top));
+   assert.ok(tops[2]>tops[1]&&tops[1]>tops[0],JSON.stringify(tops));
+   console.log('PASS Monaco positions each line under the native style policy');
+ } finally { await cspPage.close(); }
  assert.deepEqual(errors,[]);await writeFile(resolve('work/deploy/workbench-ui-result.json'),JSON.stringify({passed:true,checkedAt:new Date().toISOString(),errors},null,2));
 } catch(error) { if(qaPage){console.error((await qaPage.locator('body').innerText()).slice(-3500));await qaPage.screenshot({path:resolve('work/deploy/screenshots/workbench-failure.png')});}throw error;} finally {await browser.close();await new Promise(done=>server.close(done));}

@@ -1,6 +1,55 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 
+export async function verifyMobileComposerViewport(page, screenshot) {
+  const input = page.getByRole("textbox", { name: "任务消息", exact: true });
+  await input.fill("键盘弹出时继续输入");
+  const dock = page.getByTestId("mobile-composer-dock");
+  const initial = await dock.boundingBox();
+  const width = page.viewportSize().width;
+  const height = 340;
+  const top = 122;
+  try {
+    await page.evaluate(height => {
+      Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, height);
+    await page.waitForFunction(height =>
+      document.querySelector('[data-testid="mobile-composer-dock"]').getBoundingClientRect().bottom <= height, height);
+    await page.evaluate(top => {
+      Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: top });
+      visualViewport.dispatchEvent(new Event("scroll"));
+    }, top);
+    await page.waitForFunction(bottom => {
+      const dock = document.querySelector('[data-testid="mobile-composer-dock"]');
+      const edge = dock.getBoundingClientRect().bottom;
+      return edge > bottom - 28 && edge <= bottom;
+    }, height + top);
+    for (const control of [input, page.getByRole("button", { name: "发送消息", exact: true })]) {
+      const bounds = await control.boundingBox();
+      assert.ok(bounds.y >= top && bounds.y + bounds.height <= top + height);
+    }
+    assert.equal(await input.inputValue(), "键盘弹出时继续输入");
+    assert.equal(await input.evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    if (screenshot) await page.screenshot({ path: screenshot, clip: { x: 0, y: top, width, height } });
+  } finally {
+    await input.evaluate(node => {
+      node.blur();
+      delete visualViewport.height;
+      delete visualViewport.offsetTop;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+  }
+  await page.waitForFunction(bottom =>
+    Math.abs(document.querySelector('[data-testid="mobile-composer-dock"]').getBoundingClientRect().bottom - bottom) < 2,
+    initial.y + initial.height);
+  assert.equal(await input.inputValue(), "键盘弹出时继续输入");
+  await input.fill("");
+  await input.blur();
+  console.log("PASS: viewport resize and Safari-style panning keep the focused composer and send button visible, with draft and position restored");
+}
+
 // Exercise the real exported mobile app. A shrinking visual viewport models an
 // iOS keyboard without changing the layout viewport, as on the supplied video.
 export async function verifyMobileSearchNavigation(page) {

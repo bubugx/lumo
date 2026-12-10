@@ -192,8 +192,8 @@ export function parseWorkflow(value: unknown): Workflow {
       next: decisions || askMode === "choice" ? "" : routes.next?.[0] ?? reference(node.next, field + "下一步"),
       pass: decisions ? routes.pass?.[0] ?? reference(node.pass, field + "通过分支") : "",
       fail: decisions ? routes.fail?.[0] ?? reference(node.fail, field + "未通过分支") : "",
-      x: number(node.x, 0, 16000, field + "横坐标"),
-      y: number(node.y, 0, 16000, field + "纵坐标"),
+      x: number(node.x, -16000, 16000, field + "横坐标"),
+      y: number(node.y, -16000, 16000, field + "纵坐标"),
     };
   });
   const start = reference(data.start, "入口节点", true);

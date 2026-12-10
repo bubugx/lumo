@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import { mergeHistory } from "../../../packages/protocol/message-history";
+import { outgoingByAnchor } from "../../../apps/mobile/outgoing-message";
 import { teamTargets } from "../src/lib/team-targets";
 import { recordTeamFrames } from "../src/lib/team-events";
 import { replayTeam } from "../../../plugins/office/src/model.mjs";
@@ -62,6 +63,15 @@ test("live bounded snapshots preserve paged mobile history and update active chu
     "新流式内容",
   );
   expect(new Set(state.sessions[0].messages.map((m) => m.id)).size).toBe(71);
+});
+test("mobile preserves host turn order and inserts an unsynced send before a newly received reply", () => {
+  const previous = snapshot([1, 3]);
+  const incoming = snapshot([1, 5, 3]);
+  incoming.sessions[0].messages[1].role = "user";
+  const messages = mergeHistory(previous, incoming).sessions[0].messages;
+  expect(messages.map(message => message.id)).toEqual(["1", "5", "3"]);
+  const outgoing = { id: "local", afterId: "1", sessionId: "s", deviceId: "desktop", text: "hello", attachments: [], accepted: true };
+  expect(outgoingByAnchor(previous.sessions[0].messages, [outgoing]).get("1")).toEqual([outgoing]);
 });
 test("switching tool contexts preserves each file/tab and background opens cannot steal focus", () => {
   const dock = useToolDock.getState();

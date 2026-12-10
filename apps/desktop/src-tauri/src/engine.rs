@@ -536,9 +536,11 @@ async fn launch_with_sink(
 }
 pub(crate) async fn text_draft(
     request: RunRequest,
-    key: Option<String>,
     path: String,
+    cancel: Option<watch::Receiver<bool>>,
 ) -> Result<String, String> {
+    let limit = if cancel.is_some() { 512 * 1024 } else { 10_000 };
+    let deadline = Duration::from_secs(if cancel.is_some() { 120 } else { 48 });
     let text = Arc::new(std::sync::Mutex::new(Vec::<(Value, String)>::new()));
     let buffer = text.clone();
     let (finished, mut result) = watch::channel(None);
@@ -550,20 +552,19 @@ pub(crate) async fn text_draft(
             let delta = event.data["delta"] == true;
             if let Some((_, output)) = buffer.iter_mut().find(|(prior, _)| prior == id) {
                 if !delta {
-                    *output = chunk.chars().take(10_000).collect();
-                } else if output.len() < 10_000 {
-                    output.extend(chunk.chars().take(10_000 - output.len()));
+                    *output = chunk.chars().take(limit).collect();
+                } else if output.len() < limit {
+                    output.extend(chunk.chars().take(limit - output.len()));
                 }
             } else if buffer.len() < 16 {
-                buffer.push((id.clone(), chunk.chars().take(10_000).collect()));
+                buffer.push((id.clone(), chunk.chars().take(limit).collect()));
             }
         }
         "done" => { finished.send_replace(Some(event.data)); }
         _ => {}
     });
     let started = std::time::Instant::now();
-    let deadline = Duration::from_secs(48);
-    let process = timeout(deadline, launch_with_sink(request, key, path, sink))
+    let process = timeout(deadline, launch_with_sink(request, None, path, sink))
         .await.map_err(|_| "Agent 启动超时，请重试")??;
     let outcome = timeout(deadline.saturating_sub(started.elapsed()), async {
         execute(process.clone()).await?;
@@ -575,10 +576,17 @@ pub(crate) async fn text_draft(
         Ok(text.lock().unwrap().iter().rev().find_map(|(_, text)| {
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_owned())
-        }).ok_or("Agent 没有返回提交说明")?)
-    }).await;
+        }).ok_or("Agent 没有返回生成内容")?)
+    });
+    let outcome = tokio::select! {
+        result = outcome => result.unwrap_or_else(|_| Err("Agent 生成超时，请重试".into())),
+        _ = async {
+            if let Some(mut cancel) = cancel { let _ = cancel.wait_for(|value| *value).await; }
+            else { std::future::pending::<()>().await; }
+        } => Err("已停止生成".into()),
+    };
     let _ = timeout(Duration::from_secs(2), process.stop_probe()).await;
-    outcome.map_err(|_| "Agent 生成超时，请重试")?
+    outcome
 }
 
 pub(crate) fn report_skipped_mcp(process: &Process, messages: Vec<String>) {

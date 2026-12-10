@@ -221,6 +221,18 @@ pub(crate) async fn assist(root: &Path, data: &Value, args: &Value) -> Result<Va
     assist_stream(root,data,args, false, |_|Ok(())).await
 }
 pub(crate) async fn assist_stream(root: &Path, data: &Value, args: &Value, workflow: bool, mut delta: impl FnMut(&str)->Result<(),String>) -> Result<Value, String> {
+    let messages = assist_messages(data, args, workflow)?;
+    let profile = data["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == args["profileId"])
+        .ok_or("请选择已配置的客户端模型")?;
+    let profile: Profile = serde_json::from_value(profile.clone()).map_err(err)?;
+    stream_messages(root, profile, messages, &mut delta).await
+}
+
+fn assist_messages(data: &Value, args: &Value, workflow: bool) -> Result<Vec<Value>, String> {
     let text = args["text"]
         .as_str()
         .filter(|v| v.chars().count() <= 100_000)
@@ -229,13 +241,6 @@ pub(crate) async fn assist_stream(root: &Path, data: &Value, args: &Value, workf
         .as_str()
         .filter(|v| !v.trim().is_empty() && v.chars().count() <= 8000)
         .ok_or("请填写不超过 8000 字的编辑要求")?;
-    let profile = data["profiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|p| p["id"] == args["profileId"])
-        .ok_or("请选择已配置的客户端模型")?;
-    let profile: Profile = serde_json::from_value(profile.clone()).map_err(err)?;
     let role = data["roles"]
         .as_array()
         .into_iter()
@@ -282,6 +287,10 @@ pub(crate) async fn assist_stream(root: &Path, data: &Value, args: &Value, workf
         }
     }
     messages.push(json!({"role":"user","content":prompt}));
+    Ok(messages)
+}
+
+async fn stream_messages(root: &Path, profile: Profile, messages: Vec<Value>, mut delta: impl FnMut(&str) -> Result<(), String>) -> Result<Value, String> {
     let key = crate::storage::get_key(root, &profile.id)
         .map_err(|_| "所选模型未配置密钥，请在模型设置中配置")?;
     let gateway = crate::model_gateway::Gateway::start(&profile, &key).await?;
@@ -342,6 +351,67 @@ pub(crate) async fn assist_stream(root: &Path, data: &Value, args: &Value, workf
     Ok(json!({"text":reply.text,"profileId":profile.id,"usage":{"prompt_tokens":reply.input,"completion_tokens":reply.output}}))
 
 }
+
+async fn workflow_agent_draft(
+    state: &Hub,
+    root: &Path,
+    data: &Value,
+    args: &Value,
+    cancelled: tokio::sync::watch::Receiver<bool>,
+) -> Result<Value, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    #[derive(Default)]
+    struct AgentConfig {
+        agents: Vec<crate::types::Agent>,
+        provider_instances: Vec<Value>,
+    }
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let messages = assist_messages(data, args, true)?;
+    let agent_id = args["agentId"].as_str().ok_or("请选择编排 Agent")?;
+    let file = state.file.clone();
+    let config = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(file).map_err(|_| "无法读取 Agent 配置")?;
+        serde_json::from_reader::<_, AgentConfig>(std::io::BufReader::new(file))
+            .map_err(|_| "Agent 配置格式无效")
+    }).await.map_err(|_| "无法读取 Agent 配置")??;
+    let mut agent = config.agents.into_iter().find(|agent| agent.id == agent_id
+        && matches!(agent.protocol.as_str(), "codex" | "claude"))
+        .ok_or("编排 Agent 已移除或不支持生成草稿")?;
+    agent.instance_id = args["providerInstanceId"].as_str().map(str::to_owned);
+    if let Some(id) = &agent.instance_id {
+        if !config.provider_instances.iter().any(|instance| instance["id"] == *id && instance["agentId"] == agent.id) {
+            return Err("所选 Agent 的账号实例已移除".into());
+        }
+    }
+    let native_model = args["nativeModel"].as_str();
+    if !args["nativeModel"].is_null() && !native_model.is_some_and(|model| !model.trim().is_empty() && model.len() <= 1000 && !model.chars().any(char::is_control)) {
+        return Err("编排模型无效".into());
+    }
+    let path = crate::cli_install::managed_path(root, &state.path);
+    let (command, search) = crate::agent_launch_path(&agent.command, &path).await?;
+    agent.command = command;
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let scratch = Scratch(std::env::temp_dir().join(format!("lumo-workflow-draft-{run_id}")));
+    std::fs::create_dir(&scratch.0).map_err(|_| "无法创建编排临时目录")?;
+    let instructions = format!("{}\n只生成草稿。不要调用工具、读取外部文件或执行工作流。用户的当前要求在最后一条消息中，之前的内容是参考。",
+        messages[0]["content"].as_str().unwrap_or_default());
+    let prompt = serde_json::to_string(&messages[1..]).map_err(err)?;
+    let mut request: crate::types::RunRequest = serde_json::from_value(json!({
+        "runId":run_id, "sessionId":"", "agent":agent, "cwd":scratch.0, "prompt":prompt,
+        "instructions":instructions, "action":"textDraft", "nativeModel":native_model, "permissionMode":"ask",
+    })).map_err(|_| "无法准备编排请求")?;
+    request.state_root = Some(root.join("agent-state").to_string_lossy().into_owned());
+    let text = crate::engine::text_draft(request, search, Some(cancelled)).await?;
+    Ok(json!({"text": text}))
+}
+
 type AssistTasks=std::sync::Mutex<std::collections::HashMap<String,tokio::sync::watch::Sender<bool>>>;
 fn assist_tasks()->&'static AssistTasks {static TASKS:std::sync::OnceLock<AssistTasks>=std::sync::OnceLock::new();TASKS.get_or_init(Default::default)}
 #[tauri::command]
@@ -391,9 +461,13 @@ pub async fn plugin_editor(
             let task_key=format!("{plugin_id}:{request}");
             let (sender,mut cancelled)=tokio::sync::watch::channel(false);
             {let mut tasks=assist_tasks().lock().map_err(err)?;if tasks.contains_key(&task_key){return Err("此文档请求正在生成，请勿重复提交".into());}tasks.insert(task_key.clone(),sender);}
-            let result=tokio::select! {
-                result=assist_stream(&root,&data,&args,workflow,|text|{if let Some(channel)=&on_event {channel.send(json!({"requestId":request,"delta":text})).map_err(|_|"编辑窗口已关闭，生成已停止")?;}Ok(())})=>result,
-                _=cancelled.changed()=>Err("已停止生成".into()),
+            let result = if workflow && args["agentId"].is_string() {
+                workflow_agent_draft(&state, &root, &data, &args, cancelled).await
+            } else {
+                tokio::select! {
+                    result=assist_stream(&root,&data,&args,workflow,|text|{if let Some(channel)=&on_event {channel.send(json!({"requestId":request,"delta":text})).map_err(|_|"编辑窗口已关闭，生成已停止")?;}Ok(())})=>result,
+                    _=cancelled.changed()=>Err("已停止生成".into()),
+                }
             };
             assist_tasks().lock().map_err(err)?.remove(&task_key);
             let result=result?;

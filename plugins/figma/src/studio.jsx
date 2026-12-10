@@ -3,13 +3,14 @@ import { Empty } from "@lumo/ui";
 import { MessageNotice } from "@lumo/ui";
 import { MessageFeedback } from "@lumo/ui";
 import { Button as UiButton } from "@lumo/ui";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Button, Input, Select, Textarea, ColorInput } from "./ui.jsx";
 import { marqueeNodes, worldMatrix, localPoint, penPath, pathHandles, movePathHandle } from "./interaction.js";
 import { pathBox, pathString } from "./geometry.js";
 import { textLines } from "./text-layout.js";
+import { bindCanvasGestures } from "./canvas-gestures.js";
 import { previewDesign } from "./preview.js";
 import { AgentConstruction, constructionTargets } from "./AgentConstruction.jsx";
 import { importSvg } from "./import-svg.js";
@@ -123,6 +124,7 @@ const kindIcons = {
 };
 const inputTarget = (e) =>
   /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable || !!e.target.closest?.('[role="combobox"],[role="listbox"]');
+const sameElements = (before, after) => before.length === after.length && before.every((value, index) => value === after[index]);
 function Studio() {
   const [projects, setProjects] = useState([]),
     [projectQuery, setProjectQuery] = useState(""),
@@ -140,8 +142,7 @@ function Studio() {
     [agentAttaching, setAgentAttaching] = useState(false),
     [tool, setTool] = useState("select"),
     [tab, setTab] = useState("layers"),
-    [zoom, setZoom] = useState(0.45),
-    [pan, setPan] = useState({ x: 64, y: 64 }),
+    [camera, setCamera] = useState({ zoom: 0.45, pan: { x: 64, y: 64 } }),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
@@ -174,7 +175,30 @@ function Studio() {
   currentPageRef.current = page;
   const projectList = useRef(null), projectListJob = useRef(null);
   const attaching = useRef(false);
+  const canvasActions = useRef(null);
+  const shapeCache = useRef(new WeakMap());
+  const layerCache = useRef(new WeakMap());
   const penRef = useRef([]);
+  const { zoom, pan } = camera;
+  const cameraRef = useRef(camera), cameraFrame = useRef(0);
+  const updateCamera = useCallback(next => {
+    cameraRef.current = next;
+    if (!cameraFrame.current) cameraFrame.current = requestAnimationFrame(() => {
+      cameraFrame.current = 0;
+      setCamera(cameraRef.current);
+    });
+  }, []);
+  const setZoom = value => updateCamera({ ...cameraRef.current, zoom: typeof value === "function" ? value(cameraRef.current.zoom) : value });
+  const setPan = value => updateCamera({ ...cameraRef.current, pan: typeof value === "function" ? value(cameraRef.current.pan) : value });
+  useEffect(() => {
+    if (!canvas.current) return;
+    const unbind = bindCanvasGestures(canvas.current, () => cameraRef.current, updateCamera);
+    return () => {
+      unbind();
+      cancelAnimationFrame(cameraFrame.current);
+      cameraFrame.current = 0;
+    };
+  }, [doc?.id, updateCamera]);
   const setPenPoints = (points) => { penRef.current = points; setPen(points); };
 
   const loadList = async () => {
@@ -461,7 +485,7 @@ function Studio() {
   };
   useEffect(() => {
     if (doc) { const frame=requestAnimationFrame(()=>fit(focusRequest)); return()=>cancelAnimationFrame(frame); }
-  }, [doc?.id, page, left, right, focusRequest]);
+  }, [doc?.id, page, focusRequest]);
   const roots = () =>
     selection.filter((id) => !selection.includes(doc.nodes[id]?.parentId));
   const remove = () =>
@@ -920,6 +944,7 @@ function Studio() {
   });
   const point = (e) => {
     const r = canvas.current.getBoundingClientRect();
+    const { zoom, pan } = cameraRef.current;
     return {
       x: (e.clientX - r.left - pan.x) / zoom,
       y: (e.clientY - r.top - pan.y) / zoom,
@@ -929,6 +954,7 @@ function Studio() {
     if ((e.button !== 0 && e.button !== 1) || pending.current || agentPicking || attaching.current) return;
     e.preventDefault();
     e.stopPropagation();
+    const { zoom, pan } = cameraRef.current;
     const p = point(e);
     let mode = "move",
       ids = selection.includes(id) ? selection : [id];
@@ -972,6 +998,7 @@ function Studio() {
       baseSelection:e.shiftKey ? selection : [],
     };
     pointer.current = start;
+    preview.current = null;
     setGesture(start);
     canvas.current.setPointerCapture(e.pointerId);
   };
@@ -1004,9 +1031,12 @@ function Studio() {
       });
       return;
     }
-    const next = structuredClone(g.doc);
+    if (!g.moved && Math.hypot(dx, dy) * g.zoom < 3) return;
+    g.moved = true;
+    const next = { ...g.doc, nodes: { ...g.doc.nodes } };
     for (const id of g.ids) {
-      const n = next.nodes[id];
+      const n = { ...g.doc.nodes[id] };
+      next.nodes[id] = n;
       let ancestor = g.mode === "resize" ? n : g.doc.nodes[n.parentId],
         angle = 0;
       while (ancestor) {
@@ -1041,6 +1071,7 @@ function Studio() {
     }
     if (g.mode === "pan") return;
     const latest = preview.current || g.doc;
+    preview.current = null;
     docRef.current = g.doc;
     const ops = g.mode==="path" ? [{op:"update",id:g.id,props:{path:latest.nodes[g.id].path}}] : g.ids.map((id) => ({
       op: "update",
@@ -1064,10 +1095,15 @@ function Studio() {
       accept(g.doc);
     }
   };
+  canvasActions.current = { begin, attach, update, selection, tool };
   const layer = (id, depth = 0) => {
     const n = doc.nodes[id],
       Icon = kindIcons[n.type] || Square;
-    return (
+    const children = collapsedNodes.has(id) ? [] : n.children.map(c => layer(c, depth + 1));
+    const key = [depth, selection.includes(id), agentPicking, agentPicking && agentHover === id, collapsedNodes.has(id), ...children];
+    const cached = layerCache.current.get(n);
+    if (cached && sameElements(cached.key, key)) return cached.element;
+    const element = (
       <React.Fragment key={id}>
         <div
           className={`layer ${selection.includes(id) ? "selected" : ""} ${agentPicking && agentHover === id ? "agent-pick-layer" : ""}`}
@@ -1100,9 +1136,9 @@ function Studio() {
           <UiButton
             className="layer-name"
             onClick={(e) => {
-              if (agentPicking) { attach(id); return; }
+              if (agentPicking) { canvasActions.current.attach(id); return; }
               setSelection(
-                e.shiftKey ? [...new Set([...selection, id])] : [id],
+                e.shiftKey ? [...new Set([...canvasActions.current.selection, id])] : [id],
               );
             }}
           >
@@ -1112,21 +1148,30 @@ function Studio() {
           <Button
             icon={n.visible === false ? EyeOff : Eye}
             label={`${n.visible === false ? "显示" : "隐藏"} ${n.name}`}
-            onClick={() => update(id, { visible: n.visible === false })}
+            onClick={() => canvasActions.current.update(id, { visible: n.visible === false })}
           />
           <Button
             icon={n.locked ? LockKeyhole : Unlock}
             label={`${n.locked ? "解锁" : "锁定"} ${n.name}`}
-            onClick={() => update(id, { locked: !n.locked })}
+            onClick={() => canvasActions.current.update(id, { locked: !n.locked })}
           />
         </div>
-        {!collapsedNodes.has(id) && n.children.map((c) => layer(c, depth + 1))}
+        {children}
       </React.Fragment>
     );
+    layerCache.current.set(n, { key, element });
+    return element;
   };
   const shape = (id) => {
     const n = doc.nodes[id];
     if (n.visible === false) return null;
+    const children = n.children.map(shape);
+    const selected = selection.includes(id);
+    const hovered = agentPicking && agentHover === id;
+    const key = [selected, agentPicking, hovered, vectorEdit === id,
+      selected || hovered || vectorEdit === id ? zoom : 1, doc.assets?.[n.assetId], ...children];
+    const cached = shapeCache.current.get(n);
+    if (cached && sameElements(cached.key, key)) return cached.element;
     const props = {
       fill: n.fill || "none",
       stroke: n.stroke || "none",
@@ -1199,18 +1244,17 @@ function Studio() {
       visual = (
         <rect {...props} width={n.width} height={n.height} rx={n.radius || 0} />
       );
-    const selected = selection.includes(id);
-    return (
+    const element = (
       <g
         key={id}
         data-node-id={id}
         aria-label={n.name}
         transform={`translate(${n.x} ${n.y}) rotate(${n.rotation || 0} ${n.width / 2} ${n.height / 2})`}
         opacity={n.opacity ?? 1}
-        onPointerDown={(e) => begin(e, id)}
+        onPointerDown={(e) => canvasActions.current.begin(e, id)}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          if (agentPicking || attaching.current) return;
+          if (agentPicking || attaching.current || canvasActions.current.tool !== "select") return;
           if(n.type==="VECTOR") {setSelection([id]);setVectorEdit(id);return;}
           if (n.type === "TEXT") {
             setSelection([id]);
@@ -1238,7 +1282,7 @@ function Studio() {
             n.clip ? `url(#clip-${id.replace(/[^\w-]/g, "_")})` : undefined
           }
         >
-          {n.children.map(shape)}
+          {children}
         </g>
         {agentPicking && agentHover === id && <rect data-agent-pick-outline={id} width={n.width} height={Math.max(1,n.height)} fill="var(--design-selection)" fillOpacity="0.08" stroke="var(--design-selection)" strokeWidth={2/zoom} pointerEvents="none" />}
         {selected && !agentPicking && (
@@ -1262,7 +1306,7 @@ function Studio() {
               stroke="var(--design-selection)"
               strokeWidth={1 / zoom}
               style={{ cursor: "nwse-resize" }}
-              onPointerDown={(e) => begin(e, id, true)}
+              onPointerDown={(e) => canvasActions.current.begin(e, id, true)}
             />
           </>
         )}
@@ -1280,7 +1324,11 @@ function Studio() {
         })()}
       </g>
     );
+    shapeCache.current.set(n, { key, element });
+    return element;
   };
+  const scene = useMemo(() => currentPage?.children.map(shape), [doc, page, selection, agentPicking, agentHover, vectorEdit, zoom]);
+  const layers = useMemo(() => currentPage?.children.map(id => layer(id)), [doc, page, selection, collapsedNodes, agentPicking, agentHover]);
   const field = (label, key, type = "number") => (
     <Property
       key={`${selected.id}-${key}`}
@@ -1363,7 +1411,7 @@ function Studio() {
           )}
         </div>
         <div className="header-actions">
-          {delivery?.projectId === doc?.id && <Button icon={FolderOpen} label="在文件夹中显示" onClick={()=>safe(()=>lumo.invoke("artifact.reveal"))}/>} 
+          {delivery && doc && delivery.projectId === doc.id && <Button icon={FolderOpen} label="在文件夹中显示" onClick={()=>safe(()=>lumo.invoke("artifact.reveal"))}/>}
           {delivery?.projectId === doc?.id && delivery && <Button icon={FilePlus2} label="将设计稿添加到会话" onClick={addDelivery} />}
           <Button
             icon={Upload}
@@ -1564,7 +1612,7 @@ function Studio() {
                           {Object.keys(doc.nodes).length - doc.pageIds.length}
                         </span>
                       </header>
-                      {currentPage?.children.map((id) => layer(id))}
+                      {layers}
                               <div
                         className="studio-toolbar"
                         role="toolbar"
@@ -1723,24 +1771,6 @@ function Studio() {
                 setGesture(null);
                 if (original) accept(original);
               }}
-              onWheel={(e) => {
-                e.preventDefault();
-                if (e.ctrlKey || e.metaKey) {
-                  const z = Math.max(
-                      0.05,
-                      Math.min(8, zoom * Math.exp(-e.deltaY * 0.005)),
-                    ),
-                    r = canvas.current.getBoundingClientRect(),
-                    x = e.clientX - r.left,
-                    y = e.clientY - r.top;
-                  setPan({
-                    x: x - ((x - pan.x) * z) / zoom,
-                    y: y - ((y - pan.y) * z) / zoom,
-                  });
-                  setZoom(z);
-                } else
-                  setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
-              }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -1767,7 +1797,7 @@ function Studio() {
               {agentPicking && agentHover === page && <div className="agent-pick-page" aria-label={`选择页面 ${currentPage.name}`} />}
               <svg width="100%" height="100%" className="scene-svg" ref={sceneSvg}>
                 <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-                  {currentPage?.children.map(shape)}
+                  {scene}
                   {gesture?.mode==="marquee" && <rect className="marquee-selection" aria-label="框选区域" x={Math.min(gesture.p.x,gesture.end.x)} y={Math.min(gesture.p.y,gesture.end.y)} width={Math.abs(gesture.end.x-gesture.p.x)} height={Math.abs(gesture.end.y-gesture.p.y)} fill="var(--design-selection)" fillOpacity="0.1" stroke="var(--design-selection)" strokeWidth={1/zoom} pointerEvents="none" />}
                   {pen.length>0 && <g className="pen-preview" pointerEvents="none">
                     <path d={penPath(pen)} fill="none" stroke="var(--design-selection)" strokeWidth={2/zoom}/>

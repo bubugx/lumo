@@ -56,81 +56,43 @@ export async function verifyRemoteMobile({
     page.setDefaultTimeout(30000);
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}/#/device`);
-    await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
-    await page.getByText("后台任务", { exact: true }).waitFor();
-    await page
-      .getByRole("button", { name: "后台任务 Agent", exact: true })
-      .click();
-    await page.getByRole("radio", { name: "本机协议验收", exact: true }).waitFor();
-    await page.screenshot({path: join(output, "mobile-selector-open.png"), fullPage: true});
-    await page
-      .getByRole("radio", { name: "本机协议验收", exact: true })
-      .click();
-    await page.evaluate(() => document.fonts.ready);
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.screenshot({
-      path: join(output, "mobile-compact-overview.png"),
-      fullPage: true,
-    });
-    const heading=await page.getByText('后台任务',{exact:true}).boundingBox();
-    const submit=await page.getByRole('button',{name:'提交后台任务',exact:true}).boundingBox();
-    await page.screenshot({path:join(output,'mobile-task-form.png'),clip:{x:12,y:heading.y-6,width:351,height:submit.y+submit.height-heading.y+12}});
-    const selector=page.getByRole('button',{name:'后台任务项目',exact:true});
-    const previous=await selector.evaluate(el=>{const value=el.firstElementChild;const text=value.textContent;value.textContent='用于后台远程工作的非常长的项目名称';return text;});
-    const bounds=await selector.boundingBox();
-    assert(bounds.width<180&&bounds.height===40,'long name must retain compact selector bounds');
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    await page.screenshot({path:join(output,'mobile-selector-long-name.png'),clip:{x:12,y:heading.y-6,width:351,height:submit.y+submit.height-heading.y+12}});
-    await selector.evaluate((el,value)=>{el.firstElementChild.textContent=value},previous);
-    pass('下拉框展开可选择，长名称布局保持同高对齐且不挤压箭头');
-    const inputBounds = await page
-      .getByLabel("后台任务内容", { exact: true })
-      .boundingBox();
-    assert(
-      inputBounds.y + inputBounds.height < 667,
-      "small-screen task input should fit without scrolling",
-    );
-    await page
-      .getByLabel("后台任务内容", { exact: true })
-      .fill("从手机页面提交的后台工作");
-    await page
-      .getByRole("button", { name: "提交后台任务", exact: true })
-      .click();
-    await page
-      .getByText("电脑已保存并受理任务，可以离开此页面。", { exact: true })
-      .waitFor();
-    await page
-      .getByText("RECOVERY_COMPLETE", { exact: true })
-      .first()
-      .waitFor();
-    pass("手机生产页面通过真实中继提交任务并显示完成结果");
-    await page
-      .getByLabel("后台任务内容", { exact: true })
-      .fill("APPROVE_REMOTE");
-    await page
-      .getByRole("button", { name: "提交后台任务", exact: true })
-      .click();
-    await page.getByText("echo REMOTE_APPROVAL", { exact: true }).waitFor();
-    await page
-      .getByRole("button", { name: "允许", exact: true })
-      .scrollIntoViewIfNeeded();
-    await page.screenshot({
-      path: join(output, "mobile-approval.png"),
-      fullPage: true,
-    });
-    await page.getByRole("button", { name: "允许", exact: true }).click();
-    await page.getByText("REMOTE_APPROVAL_ACCEPTED", { exact: true }).waitFor();
-    await page.getByLabel("后台任务内容", { exact: true }).fill("ASK_REMOTE");
-    await page
-      .getByRole("button", { name: "提交后台任务", exact: true })
-      .click();
-    await page
-      .getByLabel("选择这次任务的执行方式", { exact: true })
-      .fill("仅验证");
-    await page.getByRole("button", { name: "提交回答", exact: true }).click();
-    await page.getByText("REMOTE_ANSWER:仅验证", { exact: true }).waitFor();
-    pass("手机页面展示具体审批命令和问题，真实子进程收到允许决定与回答");
+    const ui = `http://127.0.0.1:${server.address().port}/`;
+    const button = (name) => page.getByRole("button", {name, exact: true});
+    const composer = page.getByRole("textbox", {name: "任务消息", exact: true});
+    const openAvailability = async () => {
+      await button("更多").click();
+      await button("远程可用性").click();
+    };
+    const submit = async (text) => {
+      await button("新建会话").click();
+      await button("会话模式").click();
+      await button("后台执行").click();
+      await button("选择项目").click();
+      await page.getByRole("dialog", {name: "选择面板", exact: true})
+        .getByText("隔离验收项目", {exact: true}).click();
+      await composer.fill(text);
+      await button("发送消息").click();
+      await page.getByText(text, {exact: true}).waitFor();
+    };
+    await page.goto(ui);
+    await submit("从手机页面提交的后台工作");
+    await page.getByText("RECOVERY_COMPLETE", {exact: true}).first().waitFor();
+    await page.screenshot({path: join(output, "mobile-background-conversation.png")});
+    pass("手机生产页面从会话发送后台任务，通过真实中继显示完成结果");
+
+    await submit("APPROVE_REMOTE");
+    await page.getByText("echo REMOTE_APPROVAL", {exact: true}).first().waitFor();
+    await button("允许").last().click();
+    await page.getByText("REMOTE_APPROVAL_ACCEPTED", {exact: true}).first().waitFor();
+
+    await submit("ASK_REMOTE");
+    await page.getByLabel("选择这次任务的执行方式", {exact: true}).fill("仅验证");
+    await button("提交回答").last().click();
+    await page.getByText("REMOTE_ANSWER:仅验证", {exact: true}).first().waitFor();
+    const taskUrl = page.url();
+    pass("手机会话展示审批命令和问题，真实子进程收到允许决定与回答");
+    await page.goto(ui);
+    await openAvailability();
     const toggle = page.getByRole("switch", {
       name: "接电时保持远程可用",
       exact: true,
@@ -185,6 +147,7 @@ export async function verifyRemoteMobile({
         .isDisabled(),
     );
     await page.reload();
+    await openAvailability();
     await page
       .getByText("以下为上次在线配置，不代表电脑当前状态。", { exact: true })
       .waitFor();
@@ -197,10 +160,8 @@ export async function verifyRemoteMobile({
     });
     pass("手机离线和刷新后保留设备配置，并明确禁用无桥接器的唤醒");
     await startHost();
-    await page
-      .getByText("你的桌面，已连接", { exact: true })
-      .waitFor({ timeout: 60000 });
-    await page.getByText("REMOTE_ANSWER:仅验证", { exact: true }).waitFor();
+    await page.goto(taskUrl);
+    await page.getByText("REMOTE_ANSWER:仅验证", { exact: true }).first().waitFor({ timeout: 60000 });
     assert.deepEqual(errors, []);
     pass("手机页面在电脑重启后自动恢复连接和原生任务历史，无 JS 页面异常");
   } finally {

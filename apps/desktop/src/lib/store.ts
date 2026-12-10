@@ -66,7 +66,6 @@ import type {
   Resource,
   Session,
   Snapshot,
-  StartupPreview,
 } from "./types";
 const scanResourceRoot = createResourceScanner(cwd => call<Resource[]>("scan_resources", { cwd }));
 let applyingReplayableOutput = false;
@@ -366,27 +365,16 @@ export const useHub = create<Hub>((set, get) => ({
   },
   async init() {
     const initStarted = performance.now();
-    set({ ready: false, startupPreview: undefined });
+    set({ ready: false });
     saveAfterRecovery = false;
     await stopHostStream?.();
     const loadStarted = performance.now();
     let saved: Snapshot | null;
-    let acceptPreview = true;
     const preferred = readNavigation();
-    try {
-      saved = await call<Snapshot | null>("load_state", {
-        preferredSession: preferred?.activeSession,
-        preferredWorkspace: preferred?.activeWorkspace,
-        onPreview: (startupPreview: StartupPreview) => {
-          if (acceptPreview) set({ startupPreview });
-        },
-      });
-    } catch (error) {
-      set({ startupPreview: undefined });
-      throw error;
-    } finally {
-      acceptPreview = false;
-    }
+    saved = await call<Snapshot | null>("load_state", {
+      preferredSession: preferred?.activeSession,
+      preferredWorkspace: preferred?.activeWorkspace,
+    });
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
@@ -645,7 +633,7 @@ export const useHub = create<Hub>((set, get) => ({
       }
     }
     startupPhase("host_recovery", recoveryStarted);
-    set({ ready: true, startupPreview: undefined });
+    set({ ready: true });
     if (saveAfterRecovery) stateSave.schedule(false);
     startupPhase("store_ready", initStarted);
     void get().detect();
@@ -743,7 +731,9 @@ export const useHub = create<Hub>((set, get) => ({
         s.libraryRoot || (await call<string>("library_directory"));
       if (!libraryRoot) return;
       if (get().libraryRoot !== libraryRoot) set({ libraryRoot });
-      const roots = [...new Set([libraryRoot, ...(workspace ? [workspace.path] : [])])];
+      const session = s.sessions.find(item => item.id === s.activeSession);
+      const projectRoot = workspace?.path || session?.directory;
+      const roots = [...new Set([libraryRoot, ...(projectRoot ? [projectRoot] : [])])];
       const found = (await Promise.all(roots.map(scanResourceRoot))).flat();
       // Another workspace scan or a user toggle may finish while this read is
       // pending. Merge into the current state, never the captured old snapshot.
@@ -1794,27 +1784,30 @@ export const useHub = create<Hub>((set, get) => ({
       await get().controlTeam(session.id, "pause");
       return;
     }
+    const current = get().sessions.find(item => item.id === session.id);
+    if (!current || !sessionBusy(current) || current.status !== session.status) return;
+    const liveRuns = (value: Session) => value.messages.filter(message =>
+      message.runId && !message.segmentClosed && ["thinking", "approval"].includes(message.status || ""),
+    );
+    const requested = liveRuns(session);
+    const targets = liveRuns(current).filter(message => requested.some(item => item.runId === message.runId));
+    if (requested.length && !targets.length) return;
     cancellations.add(session.id);
-    if (
-      nativeQueueAvailable() &&
-      (session.queuedMessages?.some((m) => m.hostQueued) ||
-        session.messages.some((m) => m.hostQueued))
-    )
+    const queuedRun = targets.at(-1)?.runId;
+    if (nativeQueueAvailable() && queuedRun && current.queuedMessages?.some(message => message.hostQueued))
       await call("host_queue_control", {
         commandId: uid(),
         sessionId: session.id,
         action: "pause",
+        messageId: queuedRun,
       }).catch((error) => s.notify(errorText(error)));
-    for (const m of session.messages.filter(
-      (m) => m.runId && ["thinking", "approval"].includes(m.status || ""),
-    )) {
-      try {
-        await call("stop_agent", { runId: m.runId });
-      } catch (e) {
-        s.notify(errorText(e));
-      }
-    }
-    patchSession(session.id, (t) => ({ ...t, status: "cancelled" }));
+    for (const message of targets)
+      await call("stop_agent", { runId: message.runId }).catch(error => s.notify(errorText(error)));
+    patchSession(session.id, latest => {
+      const stillRunning = liveRuns(latest);
+      if (!sessionBusy(latest) || stillRunning.some(message => !targets.some(item => item.runId === message.runId))) return latest;
+      return { ...latest, status: "cancelled" };
+    });
   },
   async controlTeam(sessionId, action) {
     const session = get().sessions.find((t) => t.id === sessionId);

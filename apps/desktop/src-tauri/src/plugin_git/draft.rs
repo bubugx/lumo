@@ -134,5 +134,5 @@ pub(super) async fn generate(
     }))
     .map_err(|_| "无法准备 Agent 生成请求")?;
     request.state_root = Some(root.join("agent-state").to_string_lossy().into_owned());
-    crate::engine::text_draft(request, None, search).await
+    crate::engine::text_draft(request, search, None).await
 }

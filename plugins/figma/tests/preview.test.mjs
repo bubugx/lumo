@@ -12,6 +12,16 @@ test('multiline text wraps at node width and keeps explicit newlines',()=>{
  const lines=textLines({...baseNode('TEXT'),width:40,fontSize:20,text:'中文设计\n标题'});
  assert.ok(lines.length>=3);assert.equal(lines.join(''),'中文设计标题');
 });
+test('text layout refreshes after editing the same node',()=>{
+ const node={...baseNode('TEXT'),width:200,fontSize:20,text:'中文设计'};
+ assert.equal(textLines(node).length,1);
+ node.width=22;
+ assert.equal(textLines(node).length,4);
+ node.text='标题';
+ assert.equal(textLines(node).join(''),'标题');
+ node.fontSize=10;
+ assert.equal(textLines(node).length,1);
+});
 test('preview inspection points to overflowing and overlapping text',()=>{
  const doc=emptyDocument('QA');const page=doc.pageIds[0];
  doc.nodes.frame={...baseNode('FRAME'),id:'frame',parentId:page,width:100,height:100,clip:true,children:['a','b','c']};doc.nodes[page].children=['frame'];

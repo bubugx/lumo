@@ -100,14 +100,50 @@ const pluginQA = String.raw`
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, value);
       field.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    button("Agent 编排").click();
+    if (button("Agent 编排")) throw Error("Agent authoring should be available inside the editor only");
+    button("新建工作流").click();
+    const toggle = await until(() => button("Agent 编排"), "editor assistant toggle");
+    if (toggle !== document.querySelector(".editor-actions").lastElementChild) throw Error("Assistant toggle must be the final editor action");
+    const divider = document.querySelector(".sidebar-resize");
+    const sidebarElement = document.querySelector(".editor-grid > .inspector");
+    const width = sidebarElement.clientWidth;
+    divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    const resized = await until(() => sidebarElement.clientWidth > width && sidebarElement.clientWidth, "keyboard resizes the node sidebar");
+    toggle.click();
     const request = await until(() => document.querySelector(".assistant-form textarea"), "assistant input");
+    const panel = request.closest(".inspector");
+    const log = panel.querySelector(".assistant-log");
+    const composer = panel.querySelector(".assistant-form");
+    const graph = document.querySelector(".editor-grid > .graph").getBoundingClientRect();
+    const sidebar = panel.getBoundingClientRect();
+    if (button("关闭对话") || log.getBoundingClientRect().bottom > composer.getBoundingClientRect().top ||
+        Math.abs(sidebar.bottom - composer.getBoundingClientRect().bottom) > 2 ||
+        sidebar.left < graph.right || Math.abs(sidebar.top - graph.top) > 2 ||
+        Math.abs(sidebar.bottom - graph.bottom) > 2) {
+      throw Error("Assistant must stay beside the canvas with its composer at the bottom");
+    }
+    if (panel.clientWidth !== resized || getComputedStyle(divider, "::before").width !== "1px") throw Error("Assistant must use the shared sidebar width and thin divider");
+    button("创建审核流程").click();
+    await until(() => request.value.includes("先生成初稿"), "starter prompt applied to the composer");
     enter(request, "QA_NAME_FLOW");
+    toggle.click();
+    await until(() => request.closest("[hidden]"), "assistant hidden");
+    button("流程设置").click();
+    if (panel.clientWidth !== resized) throw Error("Switching to flow settings changed the sidebar width");
+    toggle.click();
+    await until(() => !request.closest("[hidden]"), "assistant reopened");
+    if (request.value !== "QA_NAME_FLOW") throw Error("Assistant lost its draft when hidden");
+    divider.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await until(() => panel.clientWidth === width, "double-click resets sidebar width");
+    await choose("选择编排 Agent", "验收 Agent author");
+    await until(() => !panel.querySelector('.assistant-form > [role="status"]'), "native author models loaded");
+    await choose("编排模型", "author workflow model");
     await until(() => !button("发送给 Agent")?.disabled, "authoring request enabled");
     button("发送给 Agent").click();
     const animation = await until(() => document.querySelector(".assistant-diagram span"), "generation animation");
     if (getComputedStyle(animation).animationName !== "assistant-node-pulse") throw Error("Missing generation animation");
     const option = await until(() => button("询问目标环境"), "Agent clarification options");
+    await choose("编排模型", "继承模型");
     option.click();
     await until(() => document.querySelectorAll(".generated-graph .canvas-card").length === 4, "generated graph reveal");
     if (document.querySelector(".save-state").textContent !== "有未保存的更改") throw Error("Generated graph was marked saved");
@@ -203,8 +239,9 @@ const pluginQA = String.raw`
     await until(() => button("开始需求整理"), "capture entry while dirty editor exists", 2600);
     button("开始需求整理").click();
     (await until(() => button("放弃更改"), "confirm discarding old editor")).click();
-    await until(() => document.querySelector(".generated-graph .canvas-card"), "capture automatically generated");
-    if (document.querySelector("#workflow-name")?.value !== "会话整理流程") throw Error("Did not generate the captured workflow");
+    await until(() => document.querySelector("#workflow-name")?.value === "会话整理流程", "capture automatically generated");
+    if (!document.querySelector(".inspector .assistant-log")?.textContent.includes("会话整理流程"))
+      throw Error("Capture results were not shown in the editor conversation");
     button("保存工作流").click();
     await until(() => document.querySelector(".save-state")?.textContent === "已保存", "capture persisted");
     await lumo.invoke("qa.done", { capture: true });
@@ -413,6 +450,7 @@ const request = async (extra, optionName = "验收返工流程") => {
     await fillAnswer("完成");
     await waitStatus("completed");
     check(content().includes("选择了「预览」，转到「选择检查项」") && !content().includes("等待你补充内容\\n\\n请补充生产环境"), content());
+    state().update({ sessions: state().sessions.map(item => item.id === "workflow-qa" ? { ...item, profileId: "fixture-custom" } : item) });
     await request("整理最初的报告任务", "需求整理");
     await until(() => window.__workflowQA?.capture || window.__workflowQA?.error, "captured workflow saved");
     check(window.__workflowQA.capture, JSON.stringify(window.__workflowQA));
@@ -477,14 +515,16 @@ try {
   }));
   await writeFile(join(output, "result.json"), JSON.stringify({ ...report, modelTurns, turns }, null, 2));
   assert.equal(report.passed, true, JSON.stringify(report));
-  assert.equal(modelRequests.length, 3);
-  assert.ok(modelRequests[1].messages.some(message => message.role === "assistant" && message.content === "需要按目标环境分流吗？"));
-  assert.ok(modelRequests[2].messages.some(message => message.content.includes("最终交付通过")));
-  assert.ok(modelRequests[2].messages.at(-1).content.includes("整理最初的报告任务"));
-  assert.deepEqual(turns.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
+  assert.equal(modelRequests.length, 2);
+  assert.ok(modelRequests[0].messages.some(message => message.role === "assistant" && message.content === "需要按目标环境分流吗？"));
+  assert.ok(modelRequests[1].messages.some(message => message.content.includes("最终交付通过")));
+  assert.ok(modelRequests[1].messages.at(-1).content.includes("整理最初的报告任务"));
+  assert.deepEqual(turns.find(({ authoring }) => authoring), { authoring: true, runner: "author", model: "author-fixture-model" });
+  const executions = turns.filter(turn => !turn.authoring);
+  assert.deepEqual(executions.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
     [["撰写", 1], ["审核", 1], ["撰写", 2], ["审核", 2], ["核对工具", 1], ["交付", 1]]);
-  assert.ok(turns[0].prompt.includes("请生成带来源的报告"));
-  assert.deepEqual(turns.slice(0, 4).map(({ model }) => model),
+  assert.ok(executions[0].prompt.includes("请生成带来源的报告"));
+  assert.deepEqual(executions.slice(0, 4).map(({ model }) => model),
     ["author-fixture-model", "reviewer-fixture-model", "author-fixture-model", "reviewer-fixture-model"]);
   console.log("PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation");
 } finally {

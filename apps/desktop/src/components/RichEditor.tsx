@@ -34,7 +34,7 @@ import type { AgentCommand } from "../lib/commands";
 import type { Role } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { useScopeDismiss } from "../lib/overlay-scope";
-import { mentionGroup, mentionPageSize, type MentionCandidate, type MentionSource } from "../lib/mention-suggestions";
+import { mentionGroup, mentionMatches, mentionPageSize, type MentionCandidate, type MentionSource } from "../lib/mention-suggestions";
 export type RichEditorHandle = { focus: () => void; insertMention: (id: string, label: string) => void };
 type MentionGroup = {
   id: string;
@@ -384,7 +384,7 @@ export const RichEditor = forwardRef<
                     .toLocaleLowerCase()
                     .includes(query.toLocaleLowerCase()),
                 ),
-                ...handlers.current.resources.filter(r=>r.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
+                ...handlers.current.resources.filter(item => mentionMatches(item, query)),
               ],
               command: ({ editor, range, props }) => {
                 if (props.id?.startsWith("action:")) {

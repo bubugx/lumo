@@ -47,6 +47,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       throw Error("A workflow step reused a conversation thread");
     case "turn/start": {
       const prompt = request.params.input.map(item => item.text || "").join("\n");
+      if (settings.ephemeral) {
+        assert.equal(settings.sandbox, "read-only");
+        assert.deepEqual(settings.config.mcp_servers, {});
+        assert.match(settings.developerInstructions, /工作流编排助手/);
+        assert.equal(JSON.parse(prompt).at(-1).content, "QA_NAME_FLOW");
+        appendFileSync(log, JSON.stringify({ authoring: true, runner, model: settings.model }) + "\n");
+        activeTurn = randomUUID();
+        ok(request, { turn: { id: activeTurn } });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        notify("item/agentMessage/delta", { itemId: "result", delta: JSON.stringify({
+          question: "需要按目标环境分流吗？", options: ["询问目标环境", "使用默认环境"],
+        }) });
+        notify("turn/completed", { turn: { id: activeTurn, status: "completed" } });
+        break;
+      }
       const node = prompt.match(/当前工作流节点：(.+?)（第/)?.[1];
       const attempt = Number(prompt.match(/本节点第 (\d+) 次/)?.[1]);
       assert.ok(node && attempt, prompt);

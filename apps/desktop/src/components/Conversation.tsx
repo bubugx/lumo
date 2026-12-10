@@ -1,3 +1,4 @@
+import { resourceMentions } from "../lib/mention-suggestions";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
 import { availableRoles } from "../lib/role-mode";
@@ -648,20 +649,7 @@ export const Conversation = memo(function Conversation() {
               }] : []), ...(workflowsEnabled ? workflows.map(workflow => ({
                 id: WORKFLOW_MENTION + workflow.id, name: workflow.name, kind: "workflow",
                 description: workflow.description || "按已配置的步骤执行",
-              })) : []), { id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...s.resources
-                .filter(
-                  (r) =>
-                    (r.kind === "skill" || r.kind === "rule" || r.kind === "knowledge") &&
-                    ((project && r.path.startsWith(project.path + "/")) ||
-                      (s.libraryRoot &&
-                        r.path.startsWith(s.libraryRoot + "/"))),
-                )
-                .map((r) => ({
-                  id: "resource:" + r.id,
-                  name: r.name,
-                  kind: r.kind,
-                  description: r.kind === "skill" ? "引用技能" : "引用任务规则",
-                }))]}
+              })) : []), { id: "team:auto", name: "team", kind: "team", description: "启动团队协作，自动分配已有角色" }, ...computers.filter(t => !session?.deviceTask && t.online && t.supported).map(t => ({ id: "device:" + t.deviceId, name: t.deviceName, kind: "device", description: "派发到电脑 · " + (t.state?.snapshot.workspaces.find(w => w.id === t.workspaceId)?.name || "请先配置执行项目") })), ...resourceMentions(s.resources, project?.path || session?.directory, s.libraryRoot)]}
               mentionSources={[
                 ...composerReferenceSources(s.plugins),
                 ...(project && desktop ? [{

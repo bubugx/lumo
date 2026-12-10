@@ -6,8 +6,7 @@ export function SplitHandle({ label, minimumLeft = 172, minimumRight = 172 }) {
   function measure(handle) {
     const layout = handle.parentElement;
     const panes = Array.from(layout.children).filter(pane =>
-      !pane.classList.contains("git-split-handle") && pane.getBoundingClientRect().width > 0
-      && !pane.classList.contains("git-board-panes"));
+      !pane.classList.contains("git-split-handle") && pane.getBoundingClientRect().width > 0);
     const left = panes.indexOf(handle.previousElementSibling);
     const widths = panes.map(pane => pane.getBoundingClientRect().width);
     return { layout, widths, left };

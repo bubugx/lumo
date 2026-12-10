@@ -249,6 +249,7 @@ describe("explicit delivery file grants", () => {
     const f = delivery();
     usePluginArtifact.setState({ sessionId: "other" });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
+    await expect(f.dispatcher.invoke("artifact.reveal")).rejects.toThrow("交付文件引用已失效");
     expect(f.call).not.toHaveBeenCalled();
     usePluginArtifact.setState({ sessionId: "session", pluginId: "other" });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();

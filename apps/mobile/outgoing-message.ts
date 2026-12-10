@@ -8,6 +8,7 @@ export type OutgoingMessage = {
   attachments: MobileAttachment[];
   accepted: boolean;
   initialIds?: string[];
+  afterId?: string;
 };
 
 export function isOnDesktop(turn: OutgoingMessage, session?: MobileSession) {
@@ -23,4 +24,16 @@ export function isOnDesktop(turn: OutgoingMessage, session?: MobileSession) {
   };
   return session.messages.some(item => item.role === "user" && matches(item)) ||
     !!session.queuedMessages?.some(matches);
+}
+
+export function outgoingByAnchor(messages: MobileSession["messages"], turns: OutgoingMessage[]) {
+  const ids = new Set(messages.map(message => message.id));
+  const rows = new Map<string, OutgoingMessage[]>();
+  for (const turn of turns) {
+    const anchor = turn.afterId && ids.has(turn.afterId) ? turn.afterId : "";
+    const items = rows.get(anchor) ?? [];
+    items.push(turn);
+    rows.set(anchor, items);
+  }
+  return rows;
 }

@@ -950,7 +950,18 @@ fn control_prepared(
     }
     let mut changed = None;
     if action == "pause" {
-        pause(&tx, session, "队列已暂停")?;
+        if let Some(run) = message_id {
+            let applies: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status='queued')
+                  AND (EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND command_id=?2 AND kind='agent.run' AND status IN ('accepted','running'))
+                    OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j USING(message_id) WHERE q.session_id=?1 AND j.run_id=?2 AND j.state='running'))",
+                params![session, run], |row| row.get(0),
+            ).map_err(database)?;
+            if !applies {
+                return Ok((json!({"entry":null,"skipped":true}), vec![]));
+            }
+        }
+        pause(&tx, session, "已停止当前任务，待执行任务已保留。")?;
     } else {
         let id = message_id.ok_or("请选择要执行的队列任务")?;
         let mut value = job(&tx, id)?;
@@ -1024,7 +1035,7 @@ fn control_prepared(
         tx.execute("INSERT INTO host_queue_sessions(session_id,paused) VALUES(?1,0) ON CONFLICT(session_id) DO UPDATE SET paused=0,reason=NULL",[session]).map_err(database)?;
         changed = Some(value.entry);
     }
-    let data = json!({"entry":changed,"paused":action=="pause","reason":if action=="pause"{Some("队列已暂停")}else{None}});
+    let data = json!({"entry":changed,"paused":action=="pause","reason":if action=="pause"{Some("已停止当前任务，待执行任务已保留。")}else{None}});
     tx.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,result,created_at,updated_at) VALUES(?1,?2,'queue.control',?3,'succeeded',?4,?5,?5)",params![command,session,hash,data.to_string(),now() as i64]).map_err(database)?;
     let mut records = vec![event(
         &tx,
@@ -1064,13 +1075,14 @@ pub async fn host_queue_control(
     let store = state.host.clone();
     let key = session_id.clone();
     let operation = action.clone();
+    let target = message_id.clone();
     let (value, events) = tauri::async_runtime::spawn_blocking(move || {
         control(
             &store,
             &command_id,
             &key,
             &operation,
-            message_id.as_deref(),
+            target.as_deref(),
             revision,
         )
     })
@@ -1084,7 +1096,8 @@ pub async fn host_queue_control(
             .lock()
             .await
             .values()
-            .filter(|p| p.request.session_id == session_id)
+            .filter(|p| p.request.session_id == session_id &&
+                message_id.as_ref().is_none_or(|run| p.request.run_id == *run))
             .map(|p| p.request.run_id.clone())
             .collect::<Vec<_>>();
         for run in runs {
@@ -1478,6 +1491,18 @@ mod tests {
         assert_eq!(list(&f.store, None).unwrap().len(), 1);
         control(&f.store, "resume", "s", "resume", Some("one"), Some(0)).unwrap();
         assert_eq!(claimed(&f.store).entry.message_id, "one");
+    }
+    #[test]
+    fn delayed_stop_cannot_pause_a_queue_for_an_unrelated_run() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        let (response, events) = control(&f.store, "old-stop", "s", "pause", Some("old-run"), None).unwrap();
+        assert_eq!(response["skipped"], true);
+        assert!(events.is_empty());
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+        add(&f.store, "two", spec("two"));
+        let (_, events) = control(&f.store, "new-stop", "s", "pause", Some("run-one"), None).unwrap();
+        assert_eq!(events[0].kind, "queue.paused");
     }
     #[test]
     fn worker_exit_rechecks_a_concurrent_resume_without_spinning_paused_queues() {

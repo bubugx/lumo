@@ -349,6 +349,15 @@ pub(crate) fn mutate_on(
         time,
     )?];
     if before.is_none() {
+        let cleared = tx.execute(
+            "UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1
+              AND reason IN ('队列已暂停','已停止当前任务，待执行任务已保留。')
+              AND NOT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running'))",
+            [session],
+        ).map_err(database)?;
+        if cleared > 0 {
+            records.push(event(&tx, command, session, "queue.resumed", json!({"paused":false}), time)?);
+        }
         tx.execute("INSERT INTO host_queue(message_id,session_id,revision,status,message,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",params![id,session,revision as i64,status,message.to_string(),time as i64]).map_err(database)?;
     } else if event_kind.is_some() {
         tx.execute("UPDATE host_queue SET revision=?2,status=?3,message=?4,updated_at=?5 WHERE message_id=?1",params![id,revision as i64,status,message.to_string(),time as i64]).map_err(database)?;

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Columns2, Rows2 } from "lucide-react";
+import { ToolIconButton } from "@lumo/ui/tooltip";
 
 function parsePatch(value, compact) {
   const lines = value.replace(/\n$/, "").split("\n");
@@ -77,10 +78,9 @@ export function Patch({ value, truncated, compact }) {
     {truncated && <p role="status">差异较长，已显示前 2 MiB</p>}
     {wide && <div className="git-patch-tools">
       {split && <div className="git-patch-labels"><span>变更前</span><span>变更后</span></div>}
-      <button type="button" className="git-icon git-quiet" aria-label={split ? "切换为统一差异" : "切换为左右对照"}
-        title={split ? "统一差异" : "左右对照"} onClick={() => setUnified(split)}>
+      <ToolIconButton className="git-icon git-quiet" tooltip={split ? "切换为统一差异" : "切换为左右对照"} onClick={() => setUnified(split)}>
         {split ? <Rows2 size={15} aria-hidden="true" /> : <Columns2 size={15} aria-hidden="true" />}
-      </button>
+      </ToolIconButton>
     </div>}
     {split ? <div className="git-patch-paired" role="region" tabIndex={0} aria-label="左右对照差异">
       {rows.map((row, index) => row.meta !== undefined

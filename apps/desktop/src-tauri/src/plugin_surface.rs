@@ -348,6 +348,9 @@ fn isolated_builder(
     directory: std::path::PathBuf,
 ) -> WebviewBuilder<tauri::Wry> {
     WebviewBuilder::new(label, WebviewUrl::External(url))
+        // Plugins handle internal drags in the DOM. The native file handler
+        // consumes drop events, including Git files dragged into staging.
+        .disable_drag_drop_handler()
         .data_directory(directory)
         .incognito(true)
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)

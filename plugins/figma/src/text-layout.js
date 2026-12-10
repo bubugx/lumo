@@ -1,7 +1,13 @@
 import { canvasFontFamily } from "./document.js";
 
 let context;
+const layouts = new WeakMap();
+let fontRevision = 0;
+if (typeof document !== "undefined") document.fonts?.addEventListener("loadingdone", () => { fontRevision++; });
 export function textLines(node) {
+  const key = [node.text, node.width, node.fontFamily, node.fontSize, node.fontWeight, fontRevision];
+  const cached = layouts.get(node);
+  if (cached && key.every((value, index) => value === cached.key[index])) return cached.lines;
   const size = node.fontSize || 16;
   if (typeof document !== "undefined") {
     context ||= document.createElement("canvas").getContext("2d");
@@ -27,6 +33,7 @@ export function textLines(node) {
     }
     lines.push(line);
   }
+  layouts.set(node, { key, lines });
   return lines;
 }
 
