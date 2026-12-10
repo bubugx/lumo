@@ -24,10 +24,11 @@ jobs:
       matrix:
         include:
           - platform: mac-arm64
-            runner: macos-15
+            # Cross-compile on Intel while ARM64 hosted capacity is unavailable.
+            runner: macos-26-intel
             target: aarch64-apple-darwin
           - platform: mac-x64
-            runner: macos-15-intel
+            runner: macos-26-intel
             target: x86_64-apple-darwin
           - platform: windows-x64
             runner: windows-2022
