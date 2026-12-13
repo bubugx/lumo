@@ -11,8 +11,12 @@ on:
       source:
         description: Build clients or reuse verified clients staged on the Lumo server
         type: choice
-        options: [build, server]
+        options: [build, server, archive]
         default: build
+      artifact_ref:
+        description: Temporary verified artifact branch (archive source only)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -23,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && inputs.source != 'server'
+    if: github.ref == 'refs/heads/main' && inputs.source == 'build'
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +134,7 @@ jobs:
           retention-days: 7
 
   hosted:
-    if: github.ref == 'refs/heads/main' && inputs.source == 'server'
+    if: github.ref == 'refs/heads/main' && inputs.source != 'build'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -144,11 +148,23 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Download and verify staged installers and signed updates
+        if: inputs.source == 'server'
         env:
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
           LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
         run: node --experimental-strip-types scripts/stage-hosted-client-release.mjs
+      - name: Validate temporary artifact branch
+        if: inputs.source == 'archive'
+        env:
+          ARTIFACT_REF: ${{ inputs.artifact_ref }}
+        run: test "$ARTIFACT_REF" = "codex/client-artifacts-$(node -p 'require("./apps/desktop/package.json").version')"
+      - uses: actions/checkout@v4
+        if: inputs.source == 'archive'
+        with:
+          ref: ${{ inputs.artifact_ref }}
+          path: work/client-output
+          persist-credentials: false
       - uses: actions/upload-artifact@v4
         with:
           name: client-hosted
@@ -184,7 +200,7 @@ jobs:
         run: |
           mkdir -p work/release-builds
           for platform in mac-arm64 mac-x64 windows-x64 android; do
-            if [[ "$SOURCE" == server ]]; then
+            if [[ "$SOURCE" != build ]]; then
               mv "work/downloaded/client-hosted/$platform" "work/release-builds/$platform"
             else
               mv "work/downloaded/client-$platform" "work/release-builds/$platform"
