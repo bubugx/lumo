@@ -46,6 +46,7 @@ import {
 } from "../lib/file-workbench-layout";
 import { FileWorkbenchLayoutEditor } from "./FileWorkbenchLayout";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { ExtensionPreparationTooltip } from "./ExtensionPreparationTooltip";
 import "../file-workbench.less";
 import { useToolDock, type FileTab, type ToolTab } from "../lib/tool-dock";
 
@@ -372,22 +373,30 @@ export function FileWorkbench({
       setToolsPanel(panel);
     }
   };
+  const preparingExtensions =
+    extensionStarted && (!extensionState || extensionState.phase === "starting");
   const extensionButton =
     desktop && cwd ? (
       <ToolIconButton
         className="icon-button"
         aria-label="安装和管理 VS Code 扩展"
         aria-pressed={toolsPanel === "extensions"}
+        aria-busy={preparingExtensions || undefined}
+        tooltipContent={
+          preparingExtensions ? <ExtensionPreparationTooltip state={extensionState} /> : undefined
+        }
         tooltip={
-          toolsPanel === "extensions" && !extensionActive
-            ? extensionState?.message || "正在连接 VS Code 扩展管理，文件可继续编辑"
+          extensionState?.message ||
+          (toolsPanel === "extensions" && !extensionActive
+            ? "正在连接 VS Code 扩展管理，文件可继续编辑"
             : toolsPanel === "extensions"
               ? "收起扩展管理"
-              : "安装和管理 VS Code 扩展"
+              : "安装和管理 VS Code 扩展")
         }
         onClick={() => togglePanel("extensions")}
       >
-        {toolsPanel === "extensions" && !extensionActive && !extensionState?.message ? (
+        {preparingExtensions ||
+        (toolsPanel === "extensions" && !extensionActive && !extensionState?.message) ? (
           <LoaderCircle size={15} className="spin" />
         ) : (
           <Blocks size={15} />

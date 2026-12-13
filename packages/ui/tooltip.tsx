@@ -1,5 +1,5 @@
 import * as Primitive from "@radix-ui/react-tooltip";
-import { useRef, useState, type ComponentProps, type ReactElement } from "react";
+import { useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { Button } from "./index";
 
 type Side = Primitive.TooltipContentProps["side"];
@@ -9,7 +9,7 @@ export function Tooltip({
   children,
   side = "bottom",
 }: {
-  label: string;
+  label: ReactNode;
   children: ReactElement;
   side?: Side;
 }) {
@@ -42,19 +42,21 @@ export function Tooltip({
 
 export function ToolIconButton({
   tooltip,
+  tooltipContent,
   tooltipSide,
   disabled,
   loading,
   ...props
 }: Omit<ComponentProps<typeof Button>, "title"> & {
   tooltip: string;
+  tooltipContent?: ReactNode;
   tooltipSide?: Side;
 }) {
   const button = (
     <Button type="button" aria-label={tooltip} disabled={disabled} loading={loading} {...props} />
   );
   return (
-    <Tooltip label={tooltip} side={tooltipSide}>
+    <Tooltip label={tooltipContent ?? tooltip} side={tooltipSide}>
       {disabled || loading ? (
         <span className="lumo-tooltip-disabled tool-tooltip-disabled">{button}</span>
       ) : (

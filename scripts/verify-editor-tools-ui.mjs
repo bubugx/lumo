@@ -81,7 +81,7 @@ export async function call(command,args={}){
  if(window.qaReadDelay&&['read_preview_file','git_file_original'].includes(command))await new Promise(resolve=>setTimeout(resolve,window.qaReadDelay));
  if(command==='editor_extensions_layout')window.qaPresented=args.visible&&!args.mirror;
  if(command==='editor_extensions_layout' && args.dock)window.qaSidebarWidth=args.dock.width;
- if(command==='editor_extensions_status')return {installed:true,state:args.id?{phase:window.qaReady?'ready':'starting',stage:'extensions',dirty:[],active:window.qaNativeActive,command:window.qaNativeAck,...window.qaNativeSnapshot,id:args.id}:undefined};
+ if(command==='editor_extensions_status')return {installed:window.qaRuntimeInstalled!==false,state:args.id?{phase:window.qaReady?'ready':'starting',stage:window.qaStartupStage||'extensions',dirty:[],active:window.qaNativeActive,command:window.qaNativeAck,...window.qaNativeSnapshot,id:args.id}:undefined};
  if(command==='editor_extensions_open'){while(!window.qaReady)await new Promise(r=>setTimeout(r,50));return {id:args.id,state:{id:args.id,phase:'ready',dirty:[]}};}
  if(command==='editor_extensions_sidebar'){if(args.width)window.qaSidebarWidth=args.width;return window.qaSidebarWidth||230;}
  if(command==='editor_extensions_snapshot'||command==='browser_snapshot'){
@@ -128,6 +128,150 @@ export async function call(command,args={}){
 await server.listen();
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  const progressPage = await browser.newPage({ viewport: { width: 1120, height: 740 } });
+  await progressPage.addInitScript(() => {
+    window.qaRuntimeInstalled = false;
+    window.qaStartupStage = "prepare";
+  });
+  await progressPage.goto(server.resolvedUrls.local[0] + "?undo");
+  await progressPage.waitForFunction(() => window.qaEditor?.getRawOptions().readOnly === false);
+  const progressEditor = await progressPage.evaluate(() => {
+    window.qaProgressEditor = window.qaEditor;
+    return window.qaEditor.getValue();
+  });
+  const extensionProgress = progressPage.getByRole("button", {
+    name: "安装和管理 VS Code 扩展",
+    exact: true,
+  });
+  await extensionProgress.click();
+  await progressPage.waitForFunction(
+    () => window.qaListeners?.get("editor-extensions-progress")?.size > 0,
+  );
+  await progressPage.evaluate(() =>
+    window.qaEmit("editor-extensions-progress", {
+      phase: "download",
+      bytes: 64 * 1024 * 1024,
+      total: 256 * 1024 * 1024,
+    }),
+  );
+  await progressPage.mouse.move(10, 700);
+  await extensionProgress.hover();
+  const progressTip = progressPage.getByRole("tooltip");
+  await progressTip.getByText("25%", { exact: true }).waitFor();
+  await progressTip.getByText("正在下载编辑器环境 · 64 MB / 256 MB", { exact: true }).waitFor();
+  assert.equal(
+    await progressTip.locator('li[data-state="current"]').textContent(),
+    "1准备环境进行中",
+  );
+  await progressPage.waitForFunction(() =>
+    [...document.querySelectorAll(".extension-preparation-tooltip-time")].some(
+      (node) => !node.textContent.includes("已用时 0 秒"),
+    ),
+  );
+  await progressPage.screenshot({ path: output + "/extension-progress-download-light.png" });
+  await progressPage.evaluate(() =>
+    window.qaEmit("editor-extensions-progress", { phase: "download", bytes: 96 * 1024 * 1024 }),
+  );
+  await progressTip.getByText("正在下载编辑器环境 · 96 MB", { exact: true }).waitFor();
+  assert.equal(
+    await progressTip.locator("progress").getAttribute("value"),
+    null,
+    "unknown download size displayed a fake percentage",
+  );
+  await progressPage.evaluate(() =>
+    window.qaEmit("editor-extensions-progress", {
+      phase: "extract",
+      bytes: 256 * 1024 * 1024,
+      total: 256 * 1024 * 1024,
+      files: 1420,
+    }),
+  );
+  await progressTip
+    .getByText("正在解压编辑器环境 · 已处理 1,420 个文件", { exact: true })
+    .waitFor();
+  assert.equal(
+    await progressTip.locator("progress").count(),
+    0,
+    "download bar stayed at 100% while extracting",
+  );
+  await extensionProgress.click();
+  await progressPage.keyboard.press("Escape");
+  await progressPage.locator(".workspace-code .view-line").first().click();
+  await progressPage.evaluate(() =>
+    window.qaEditor.setPosition(
+      window.qaEditor.getModel().getPositionAt(window.qaEditor.getValue().length),
+    ),
+  );
+  await progressPage.keyboard.insertText(" // progress draft");
+  assert.ok(
+    await progressPage.evaluate(
+      () =>
+        window.qaEditor === window.qaProgressEditor &&
+        window.qaEditor.getValue().endsWith(" // progress draft"),
+    ),
+  );
+  await progressPage.setViewportSize({ width: 320, height: 640 });
+  await progressPage.mouse.move(10, 600);
+  await extensionProgress.hover();
+  await progressTip.getByText("正在准备编辑器扩展", { exact: true }).waitFor();
+  await progressPage.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    document.documentElement.style.colorScheme = "dark";
+    window.dispatchEvent(new Event("lumo:theme-change"));
+  });
+  await progressPage.waitForFunction(() =>
+    [...document.querySelectorAll(".lumo-tooltip")].some(
+      (node) => getComputedStyle(node).opacity === "1",
+    ),
+  );
+  await progressPage.screenshot({ path: output + "/extension-progress-extract-dark-narrow.png" });
+  const tipBounds = await progressPage.locator("[data-radix-popper-content-wrapper]").boundingBox();
+  assert.ok(
+    tipBounds.x >= 0 && tipBounds.x + tipBounds.width <= 320,
+    "preparation tooltip overflowed a narrow viewer",
+  );
+  for (const [stage, text] of [
+    ["launch", "正在启动编辑器服务，已下载的环境会直接复用"],
+    ["page", "正在加载编辑器界面"],
+    ["extensions", "正在连接扩展宿主，首次启动可能需要稍等片刻"],
+  ]) {
+    await progressPage.evaluate((stage) => {
+      const id = document.querySelector(".workspace-extension-editor").dataset.extensionHost;
+      window.qaStartupStage = stage;
+      window.qaEmit("editor-extensions-state", { id, phase: "starting", stage });
+    }, stage);
+    await progressTip.getByText(text, { exact: true }).waitFor();
+  }
+  assert.equal(await progressTip.locator('li[data-state="complete"]').count(), 3);
+  await progressPage.evaluate(() => {
+    window.qaReady = true;
+    const id = document.querySelector(".workspace-extension-editor").dataset.extensionHost;
+    window.qaEmit("editor-extensions-state", {
+      id,
+      phase: "ready",
+      dirty: [],
+      active: "example.ts",
+    });
+  });
+  await progressPage.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="安装和管理 VS Code 扩展"]').getAttribute("aria-busy") ===
+      null,
+  );
+  assert.equal(await progressPage.locator(".extension-preparation-tooltip").count(), 0);
+  assert.ok(
+    await progressPage.evaluate(
+      () =>
+        window.qaEditor === window.qaProgressEditor &&
+        window.qaEditor.getValue().startsWith("// Workspace sample") &&
+        window.qaEditor.getValue().endsWith(" // progress draft"),
+    ),
+  );
+  assert.ok(progressEditor.length > 0);
+  await progressPage.close();
+  console.log(
+    "PASS first-install hover progress, determinate/unknown downloads, extraction and launch stages, narrow/dark layout and retained editor draft",
+  );
   const shortcuts = await browser.newContext({
     permissions: ["clipboard-read", "clipboard-write"],
   });

@@ -857,6 +857,70 @@
 .workspace-extension-toolbar {
   gap: 4px;
 }
+.extension-preparation-tooltip {
+  display: grid;
+  gap: 10px;
+  width: min(268px, calc(100vw - 52px));
+  padding-block: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.extension-preparation-tooltip-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.extension-preparation-tooltip strong {
+  font-weight: 600;
+}
+.extension-preparation-tooltip p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.extension-preparation-tooltip progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--link);
+}
+.extension-preparation-tooltip ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.extension-preparation-tooltip li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+.extension-preparation-tooltip li[data-state="current"] {
+  color: var(--text);
+  font-weight: 500;
+}
+.extension-preparation-tooltip li > span:last-child {
+  margin-inline-start: auto;
+  font-size: 11px;
+}
+.extension-preparation-tooltip-marker {
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: 10px;
+}
+.extension-preparation-tooltip li[data-state="current"] .extension-preparation-tooltip-marker {
+  border-color: var(--link);
+  color: var(--link);
+}
+.extension-preparation-tooltip-time {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
 .workspace-extension-toolbar > .icon-button,
 .workspace-viewer-header .icon-button {
   flex: none;
@@ -869,6 +933,9 @@
   .workspace-secondary-action,
   .extension-secondary-action {
     display: none;
+  }
+  .workspace-secondary-action[data-busy="true"] {
+    display: flex;
   }
   .workspace-toolbar-overflow,
   .extension-overflow {

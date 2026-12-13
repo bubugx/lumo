@@ -94,6 +94,11 @@ export function FileToolbarHeader() {
           key={action.key}
           className="workspace-viewer-action workspace-secondary-action"
           data-action={action.key}
+          data-busy={
+            (isValidElement<{ "aria-busy"?: boolean }>(action.node) &&
+              action.node.props["aria-busy"]) ||
+            undefined
+          }
         >
           {action.node}
         </div>
