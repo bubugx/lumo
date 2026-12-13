@@ -13,7 +13,13 @@ const quietCommands = new Set([
   "notification_control_pending",
   "notification_control_status",
 ]);
-const pollingCommands = new Set(["host_event_replay", "terminal_list", "project_git_branch"]);
+const pollingCommands = new Set([
+  "host_event_replay",
+  "terminal_list",
+  "project_git_branch",
+  "editor_extensions_layout",
+  "terminal_resize",
+]);
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (desktop) {
     const started = performance.now();

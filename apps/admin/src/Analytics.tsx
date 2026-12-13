@@ -3,11 +3,27 @@ import { Button, Empty, Slider } from "@lumo/ui";
 import { ArrowUpRight, ShieldCheck } from "lucide-react";
 import { init, use, type EChartsCoreOption } from "echarts/core";
 import { LineChart, PieChart, BarChart } from "echarts/charts";
-import { GridComponent, TooltipComponent, AriaComponent } from "echarts/components";
+import {
+  GridComponent,
+  TooltipComponent,
+  AriaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+} from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import "./analytics.less";
 
-use([LineChart, PieChart, BarChart, GridComponent, TooltipComponent, AriaComponent, SVGRenderer]);
+use([
+  LineChart,
+  PieChart,
+  BarChart,
+  GridComponent,
+  TooltipComponent,
+  AriaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  SVGRenderer,
+]);
 
 const platforms = {
   all: "全部平台",
@@ -165,6 +181,8 @@ export default function Analytics({
       }),
     [stats, metric],
   );
+  const selectedIndex = daily.findIndex((row) => row.day === selectedDay);
+  const selected = selectedIndex >= 0 ? selectedIndex : Math.max(0, daily.length - 1);
   const trendOption = useMemo<EChartsCoreOption>(
     () => ({
       color: [colors[0]],
@@ -199,14 +217,47 @@ export default function Analytics({
           symbolSize: 6,
           lineStyle: { width: 2.5 },
           areaStyle: { color: "#7769b2", opacity: 0.07 },
+          markLine: {
+            silent: true,
+            symbol: "none",
+            label: { show: false },
+            lineStyle: { color: colors[0], width: 1.5, type: "dashed" },
+            data: daily[selected] ? [{ xAxis: daily[selected].day }] : [],
+          },
+          markPoint: {
+            silent: true,
+            symbol: "circle",
+            symbolSize: 9,
+            itemStyle: { color: colors[0], borderColor: "#fff", borderWidth: 2 },
+            label: {
+              show: true,
+              position:
+                selected < daily.length * 0.15
+                  ? "right"
+                  : selected > daily.length * 0.85
+                    ? "left"
+                    : "top",
+              formatter: (point) =>
+                `${point.name} · ${metric === "active_users" ? "约 " : ""}${number(point.value)}${metric === "active_users" ? " 人" : ""}`,
+              color: "#54487f",
+              backgroundColor: "#fff",
+              borderRadius: 4,
+              padding: [4, 6],
+            },
+            data: daily[selected]
+              ? [
+                  {
+                    name: daily[selected].day.slice(5),
+                    value: daily[selected].value,
+                    coord: [daily[selected].day, daily[selected].value],
+                  },
+                ]
+              : [],
+          },
         },
       ],
     }),
-    [daily, metric],
-  );
-  const selected = Math.max(
-    0,
-    selectedDay ? daily.findIndex((row) => row.day === selectedDay) : daily.length - 1,
+    [daily, metric, selected],
   );
   const completed = sum(stats.days, "task_completed"),
     failed = sum(stats.days, "task_failed"),

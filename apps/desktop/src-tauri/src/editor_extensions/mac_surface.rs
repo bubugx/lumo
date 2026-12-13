@@ -8,10 +8,16 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 use tauri::Webview;
 
+#[derive(Default)]
+pub(crate) struct InputRegions {
+    rectangles: Vec<NSRect>,
+    passthrough: bool,
+}
+
 define_class!(
     #[unsafe(super = NSView)]
     #[thread_kind = MainThreadOnly]
-    #[ivars = RefCell<Vec<NSRect>>]
+    #[ivars = RefCell<InputRegions>]
     pub(crate) struct LumoEditorSurface;
 
     impl LumoEditorSurface {
@@ -26,12 +32,9 @@ impl LumoEditorSurface {
     fn target(&self, point: NSPoint) -> Option<Retained<NSView>> {
         let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
         let child = self.subviews().firstObject()?;
-        if !contains(child.frame(), local)
-            || !self
-                .ivars()
-                .borrow()
-                .iter()
-                .any(|region| contains(*region, local))
+        let input = self.ivars().borrow();
+        if input.passthrough || !contains(child.frame(), local)
+            || !input.rectangles.iter().any(|region| contains(*region, local))
         {
             return None;
         }
@@ -51,7 +54,7 @@ pub(crate) fn root(native: &NSView) -> Option<Retained<NSView>> {
         .filter(|parent| parent.downcast_ref::<LumoEditorSurface>().is_some())
 }
 
-pub(super) fn layout(child: &Webview, regions: Vec<Bounds>) -> Result<(), String> {
+pub(super) fn layout(child: &Webview, regions: Vec<Bounds>, passthrough: bool) -> Result<(), String> {
     child
         .with_webview(move |webview| unsafe {
             let native = &*(webview.inner() as *const NSView);
@@ -65,7 +68,7 @@ pub(super) fn layout(child: &Webview, regions: Vec<Bounds>) -> Result<(), String
                 let parent = native.superview().unwrap();
                 let frame = native.frame();
                 let allocated = LumoEditorSurface::alloc(MainThreadMarker::new().unwrap())
-                    .set_ivars(RefCell::new(Vec::new()));
+                    .set_ivars(RefCell::new(InputRegions::default()));
                 let container: Retained<LumoEditorSurface> =
                     msg_send![super(allocated), initWithFrame: parent.bounds()];
                 container.setAutoresizingMask(
@@ -92,7 +95,7 @@ pub(super) fn layout(child: &Webview, regions: Vec<Bounds>) -> Result<(), String
                     )
                 })
                 .collect();
-            *container.ivars().borrow_mut() = rectangles;
+            *container.ivars().borrow_mut() = InputRegions { rectangles, passthrough };
             native.setWantsLayer(true);
             if let Some(layer) = native.layer() {
                 CATransaction::begin();
@@ -153,14 +156,20 @@ pub(super) async fn inspect(
             let main = &*(main_pointer as *const NSView);
             let result = root(native).and_then(|container| {
                 let typed = container.downcast_ref::<LumoEditorSurface>()?;
-                let rectangles = typed.ivars().borrow();
+                let input = typed.ivars().borrow();
+                let rectangles = &input.rectangles;
                 let code = rectangles.first()?;
                 let frame = native.frame();
                 let parent = container.superview()?;
                 let point = |x, y| container.convertPoint_toView(NSPoint::new(x, y), Some(&parent));
                 let terminal = parent.hitTest(point(code.origin.x + code.size.width / 2., frame.origin.y + (code.origin.y-frame.origin.y) / 2.));
                 let sidebar = rectangles.get(1).and_then(|sidebar| parent.hitTest(point(sidebar.origin.x + sidebar.size.width / 2., sidebar.origin.y + sidebar.size.height / 2.)));
+                let editor = parent.hitTest(point(code.origin.x + code.size.width / 2., code.origin.y + code.size.height / 2.));
+                let separator = parent.hitTest(point(code.origin.x + code.size.width / 2., code.origin.y - 1.));
                 Some(serde_json::json!({
+                    "separatorPassesThrough":separator.is_some_and(|view| view.isDescendantOf(main)),
+                    "inputPassthrough":input.passthrough,
+                    "editorPassesThrough":editor.is_some_and(|view| view.isDescendantOf(main)),
                     "terminalPassesThrough":terminal.is_some_and(|view| view.isDescendantOf(main)),
                     "sidebarReceivesInput":sidebar.is_some_and(|view| view.isDescendantOf(native)),
                     "terminalHeight":code.origin.y-frame.origin.y,

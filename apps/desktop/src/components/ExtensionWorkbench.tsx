@@ -765,6 +765,16 @@ export function ExtensionWorkbench({
         dock && editor
           ? [relative(editor), ...(dock.visible && sidebar ? [relative(sidebar)] : [])]
           : undefined;
+      const separators = body?.querySelectorAll(
+        ":scope > .resize-handle, .workspace-inline-terminal > .resize-handle",
+      );
+      const contentRegions =
+        baseRegions &&
+        [...(separators || [])].reduce(
+          (regions, handle) =>
+            regions.flatMap((region) => subtractRegion(region, relative(handle))),
+          baseRegions,
+        );
       const covering = [...document.querySelectorAll(overlays)].filter((overlay) => {
         const box = overlay.getBoundingClientRect();
         return (
@@ -784,7 +794,11 @@ export function ExtensionWorkbench({
             ))
         );
       });
-      const occluded = covering.some(
+      const passthrough = !!dock && covering.some((overlay) => overlay.matches(".resize-shield"));
+      const painting = passthrough
+        ? covering.filter((overlay) => !overlay.matches(".resize-shield"))
+        : covering;
+      const occluded = painting.some(
         (overlay) =>
           !dock ||
           overlay.matches(
@@ -817,6 +831,8 @@ export function ExtensionWorkbench({
           ? {
               side: dock.side,
               width: dock.width,
+              visible: dock.visible,
+              dragging: passthrough,
               panel:
                 dock.terminal && terminalRect
                   ? {
@@ -827,13 +843,13 @@ export function ExtensionWorkbench({
             }
           : undefined;
       const regions =
-        nativeDock && baseRegions
+        nativeDock && contentRegions
           ? occluded
-            ? baseRegions
-            : covering.reduce(
+            ? contentRegions
+            : painting.reduce(
                 (regions, overlay) =>
                   regions.flatMap((region) => subtractRegion(region, relative(overlay))),
-                baseRegions,
+                contentRegions,
               )
           : undefined;
       if (regions)
@@ -846,6 +862,7 @@ export function ExtensionWorkbench({
         terminal,
         nativeDock,
         regions,
+        passthrough,
       ]);
       if (signature === last) return pendingLayout;
       last = signature;
@@ -866,6 +883,7 @@ export function ExtensionWorkbench({
           terminal,
           dock: nativeDock,
           regions,
+          passthrough,
         });
         if (disposed || version !== revision) return;
         mirrored = mirrorNative;

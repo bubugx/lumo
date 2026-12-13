@@ -51,14 +51,14 @@ export function listenForSearchShortcut(target: Window, open: () => void) {
       open();
     } else previous = event.timeStamp;
   };
-  target.addEventListener("keydown", down, true);
-  target.addEventListener("keyup", up, true);
+  target.addEventListener("keydown", down, { capture: true });
+  target.addEventListener("keyup", up, { capture: true });
   target.addEventListener("blur", reset);
-  target.addEventListener("pointerdown", reset, true);
+  target.addEventListener("pointerdown", reset, { capture: true });
   return () => {
-    target.removeEventListener("keydown", down, true);
-    target.removeEventListener("keyup", up, true);
+    target.removeEventListener("keydown", down, { capture: true });
+    target.removeEventListener("keyup", up, { capture: true });
     target.removeEventListener("blur", reset);
-    target.removeEventListener("pointerdown", reset, true);
+    target.removeEventListener("pointerdown", reset, { capture: true });
   };
 }

@@ -338,7 +338,7 @@ try {
     }));
   });
   await headerPage.goto(server.resolvedUrls.local[0]);
-  await headerPage.locator(".workspace-code-status").filter({ hasText: "差异" }).waitFor();
+  await headerPage.locator('.workspace-code-shell[data-editor-view="diff"]').waitFor();
   await headerPage.evaluate(() => {
     window.qaReadDelay = 250;
     window.qaHeader = document.querySelector(".workspace-viewer-header");
@@ -382,7 +382,9 @@ try {
         document
           .querySelector(".workspace-file-tab[data-selected=true]")
           ?.textContent.includes(path) &&
-        !!document.querySelector(".workspace-file-editor:not([hidden]) .workspace-code-status"),
+        !!document.querySelector(
+          ".workspace-file-editor:not([hidden]) .workspace-code-shell[data-editor-view=diff]",
+        ),
       path,
     );
     await headerPage.waitForTimeout(80);
@@ -422,7 +424,7 @@ try {
     window.qaOriginal = window.qaContent.replace("line50 = 50", "line50 = 49");
   });
   await page.goto(server.resolvedUrls.local[0]);
-  await page.locator(".workspace-code-status").filter({ hasText: "差异" }).waitFor();
+  await page.locator('.workspace-code-shell[data-editor-view="diff"]').waitFor();
   const assertHeader = async (sidebarVisible = true) => {
     const workbench = await page.locator(".file-workbench").boundingBox();
     assert.ok(workbench, errors.join("\n") || "file workbench unmounted");
@@ -752,6 +754,58 @@ try {
     .click();
   await page.getByRole("button", { name: "打开项目终端", exact: true }).click();
   const native = await page.locator(".extension-native-host").elementHandle();
+  const terminalBeforeDrag = await page.locator(".workspace-inline-terminal").boundingBox();
+  const resizeStart = await page.evaluate(() => window.qaCalls.length);
+  const nativeResize = await page
+    .getByRole("separator", { name: "调整项目终端高度", exact: true })
+    .boundingBox();
+  await page.mouse.move(nativeResize.x + nativeResize.width / 2, nativeResize.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(nativeResize.x + nativeResize.width / 2, nativeResize.y - 79, { steps: 8 });
+  await page.waitForFunction(
+    () =>
+      window.qaCalls.findLast((call) => call.command === "editor_extensions_layout")?.args
+        .passthrough === true,
+  );
+  const draggedTerminal = await page.locator(".workspace-inline-terminal").boundingBox();
+  const draggedToolbar = await page.locator(".terminal-manager-toolbar").boundingBox();
+  assert.ok(Math.abs(draggedTerminal.height - terminalBeforeDrag.height - 80) < 2);
+  assert.ok(
+    Math.abs(draggedToolbar.y - draggedTerminal.y - 1) < 1,
+    "terminal toolbar did not follow its resized container",
+  );
+  assert.ok(
+    await page.evaluate(
+      () =>
+        window.qaPresented &&
+        !document.querySelector(".extension-native-host").hasAttribute("data-mirrored"),
+    ),
+    "terminal resize froze the native editor",
+  );
+  assert.ok(
+    await page.evaluate(
+      (start) =>
+        window.qaCalls
+          .slice(start)
+          .every(
+            (call) =>
+              call.command !== "editor_extensions_snapshot" &&
+              (call.command !== "editor_extensions_layout" ||
+                (call.args.visible && !call.args.mirror)),
+          ),
+      resizeStart,
+    ),
+  );
+  await page.screenshot({ path: output + "/terminal-drag-live.png" });
+  await page.mouse.up();
+  await page.waitForFunction(
+    () =>
+      window.qaCalls.findLast((call) => call.command === "editor_extensions_layout")?.args
+        .passthrough === false,
+  );
+  console.log(
+    "PASS native terminal drag keeps live editor pixels, passes drag input through and moves the terminal toolbar with its container",
+  );
   const originalViewport = await page.locator(".extension-native-host").boundingBox();
   const manager = page.getByRole("button", { name: "安装和管理 VS Code 扩展", exact: true });
   const panelCalls = await page.evaluate(() => window.qaCalls.length);

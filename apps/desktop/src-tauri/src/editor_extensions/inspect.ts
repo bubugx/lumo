@@ -1,3 +1,5 @@
+declare const __LUMO_INSPECT_GEOMETRY__: boolean;
+
 (() => {
   const geometry = (node: Element) => {
     const box = node.getBoundingClientRect();
@@ -17,6 +19,10 @@
       background: style.backgroundColor,
     };
   };
+  if (__LUMO_INSPECT_GEOMETRY__)
+    return {
+      containers: [...document.querySelectorAll(".part.editor")].map(geometry),
+    };
   const inspect = (doc: Document, depth = 0): unknown => ({
     url: doc.URL,
     ready: doc.readyState,
@@ -28,6 +34,9 @@
     text: doc.body?.innerText.slice(0, 12000),
     body: doc.body && geometry(doc.body),
     focused: doc.activeElement && geometry(doc.activeElement),
+    sashes: [...doc.querySelectorAll<HTMLElement>(".monaco-sash")]
+      .filter((node) => !node.closest(".part"))
+      .map((node) => ({ ...geometry(node), pointerEvents: getComputedStyle(node).pointerEvents })),
     hovers: [...doc.querySelectorAll<HTMLElement>(".monaco-hover")].map((node) => ({
       ...geometry(node),
       text: node.innerText.slice(0, 1200),

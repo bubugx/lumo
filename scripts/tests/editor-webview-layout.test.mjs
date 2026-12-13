@@ -3,6 +3,110 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { compileNativeScript } from "../../apps/desktop/scripts/build-native-scripts.mjs";
 
+test("live workbench resizing retries the latest target and ordinary layout cancels pending drag sizes", async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(
+      '<div class="part panel" style="position:absolute;left:0;top:300px;width:600px;height:100px"></div><div class="monaco-sash horizontal" style="position:absolute;left:0;top:297px;width:600px;height:6px"></div>',
+    );
+    await page.evaluate(() => {
+      window.qaSizes = [];
+      window.qaStarts = 0;
+      window.qaEnds = 0;
+      document.querySelector(".monaco-sash").addEventListener("mousedown", (event) => {
+        window.qaStarts++;
+        const panel = document.querySelector(".part.panel");
+        const initial = panel.getBoundingClientRect(),
+          start = event.clientY;
+        const move = (event) => {
+          if (window.qaPauseDock) return;
+          panel.style.height = initial.height + start - event.clientY + "px";
+          panel.style.top = initial.bottom - parseFloat(panel.style.height) + "px";
+          document.querySelector(".monaco-sash").style.top = parseFloat(panel.style.top) - 3 + "px";
+          window.qaSizes.push(parseFloat(panel.style.height));
+        };
+        window.addEventListener("mousemove", move);
+        window.addEventListener(
+          "mouseup",
+          () => {
+            window.qaEnds++;
+            window.removeEventListener("mousemove", move);
+          },
+          { once: true },
+        );
+      });
+    });
+    const source = await compileNativeScript("editor_extensions/dock-layout");
+    const resize = (size) =>
+      page.evaluate(
+        source.replace(
+          "__LUMO_DOCK__",
+          JSON.stringify({ width: 0, panel: { position: "bottom", size } }),
+        ),
+      );
+    await resize(100);
+    await page.evaluate(() => {
+      window.qaPauseDock = true;
+    });
+    await page.evaluate(() => {
+      window.__lumoQueueDock({ width: 0, panel: { position: "bottom", size: 180 } });
+      window.__lumoQueueDock({ width: 0, panel: { position: "bottom", size: 260 } });
+    });
+    await page.evaluate(() => {
+      window.qaPauseDock = false;
+    });
+    await page.waitForFunction(() => document.querySelector(".part.panel").clientHeight === 260);
+    assert.deepEqual(await page.evaluate(() => window.qaSizes), [260]);
+    await page.evaluate(() => {
+      window.qaPauseDock = true;
+    });
+    await page.evaluate(() =>
+      window.__lumoQueueDock({ width: 0, panel: { position: "bottom", size: 320 } }),
+    );
+    await page.evaluate(() => {
+      window.qaPauseDock = false;
+    });
+    assert.equal(await resize(140), true);
+    await page.waitForTimeout(50);
+    assert.equal(await page.locator(".part.panel").evaluate((node) => node.clientHeight), 140);
+    assert.deepEqual(await page.evaluate(() => window.qaSizes), [260, 140]);
+    await page.evaluate(() => {
+      for (const size of [300, 360, 220])
+        window.__lumoQueueDock({ width: 0, panel: { position: "bottom", size } });
+    });
+    await page.waitForFunction(() => document.querySelector(".part.panel").clientHeight === 220);
+    assert.deepEqual(await page.evaluate(() => window.qaSizes), [260, 140, 300, 360, 220]);
+    const starts = await page.evaluate(() => window.qaStarts);
+    await page.evaluate(() => {
+      for (const size of [280, 320, 260])
+        window.__lumoQueueDock({ width: 0, dragging: true, panel: { position: "bottom", size } });
+    });
+    assert.equal(await page.locator(".part.panel").evaluate((node) => node.clientHeight), 260);
+    assert.equal(await page.evaluate(() => window.qaStarts), starts + 1);
+    assert.equal(await page.evaluate(() => window.qaStarts - window.qaEnds), 1);
+    await page.evaluate(() =>
+      window.__lumoQueueDock({
+        width: 0,
+        dragging: false,
+        panel: { position: "bottom", size: 260 },
+      }),
+    );
+    assert.equal(await page.evaluate(() => window.qaStarts - window.qaEnds), 0);
+    await page.evaluate(() =>
+      window.__lumoQueueDock({
+        width: 0,
+        dragging: true,
+        panel: { position: "bottom", size: 280 },
+      }),
+    );
+    assert.equal(await resize(200), true);
+    assert.equal(await page.evaluate(() => window.qaStarts - window.qaEnds), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("native webview overlays follow their anchors on engines without CSS anchor layout", async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {

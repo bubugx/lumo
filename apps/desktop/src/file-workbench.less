@@ -163,12 +163,12 @@
   flex-direction: column;
   height: clamp(132px, 30vh, 300px);
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
   border-top: 1px solid var(--border);
 }
 .workspace-inline-terminal > .resize-handle {
   position: absolute;
-  inset: 0 0 auto;
+  inset: -3px 0 auto;
   width: auto;
   height: 7px;
   margin: 0;
@@ -178,7 +178,7 @@
 .workspace-inline-terminal > .resize-handle::before {
   content: "";
   position: absolute;
-  inset: 0 0 auto;
+  inset: 3px 0 auto;
   height: 2px;
 }
 .workspace-inline-terminal > .resize-handle:is(:hover, :focus-visible)::before {

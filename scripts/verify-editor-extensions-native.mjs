@@ -22,6 +22,7 @@ const undoOnly = process.env.LUMO_EDITOR_QA_UNDO_ONLY === "1";
 const undoBaseline = process.env.LUMO_EDITOR_QA_UNDO_BASELINE === "1";
 const hoverOnly = process.env.LUMO_EDITOR_QA_HOVER_ONLY === "1";
 const diffOnly = process.env.LUMO_EDITOR_QA_DIFF_ONLY === "1";
+const resizeOnly = process.env.LUMO_EDITOR_QA_RESIZE_ONLY === "1";
 const missingBridge = process.env.LUMO_EDITOR_QA_MISSING_BRIDGE === "1";
 const workspace = process.env.LUMO_EDITOR_QA_WORKSPACE || project;
 const runtime = cachedInstall
@@ -390,6 +391,92 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
  const bridgeReply=await action(id,'install',{path:${JSON.stringify(vsix)}});assert(Number.isInteger(bridgeReply.command),'bridge omitted its command acknowledgement');
  await sleep(500);
  const qaAction=async action=>{const nonce=crypto.randomUUID();await fetch(endpoint+'/ui-command',{method:'POST',body:JSON.stringify({nonce,action})});let reply;await wait(async()=>{reply=await fetch(endpoint+'/ui-result').then(r=>r.json());return reply?.error||reply?.nonce===nonce},action+' UI fixture',200);if(reply.error)throw Error(reply.error);return reply.result;};
+ if(${resizeOnly}) {
+   const fileBefore=await qaAction('inspect');
+   const origin=(await invoke('editor_extensions_inspect',{id})).timeOrigin;
+   document.querySelector('[aria-label="打开项目终端"]').click();
+   await wait(()=>window.__qaTerminals?.size===1,'terminal ready for live resize');
+   const terminal=document.querySelector('.workspace-inline-terminal'),manager=terminal.querySelector('.terminal-manager');
+   const shellId=terminal.querySelector('.terminal-session').dataset.terminalId,shell=window.__qaTerminals.get(shellId);
+   const initialRows=shell.rows;
+   const handle=terminal.querySelector('[aria-label="调整项目终端高度"]');
+   const traceStart=window.__qaEditorTrace.length,paintStart=(await invoke('editor_extensions_inspect',{id})).paintFrames.at(-1).time;
+   const aligned=async(passthrough=false)=>{
+     const box=terminal.getBoundingClientRect(),toolbar=manager.querySelector('.terminal-manager-toolbar').getBoundingClientRect(),host=document.querySelector('.extension-native-host').getBoundingClientRect();
+     assert(Math.abs(toolbar.top-box.top-1)<=1,'terminal toolbar detached from the dragged boundary');
+     const state=await invoke('editor_extensions_inspect',{id});
+     const editor=state.containers.find(node=>String(node.class).includes('part editor'));
+     const desired=document.querySelector('.workspace-viewer').getBoundingClientRect(),screen=terminal.querySelector('.xterm-screen').getBoundingClientRect();
+     assert(screen.top>=toolbar.bottom&&screen.top-toolbar.bottom<=12,'terminal content did not follow the toolbar');
+     assert(state.sashes.some(sash=>String(sash.class).includes('horizontal'))&&state.sashes.every(sash=>sash.visibility==='hidden'&&sash.pointerEvents==='none'),'native layout sash can still intercept terminal dragging');
+     const edge=handle.getBoundingClientRect(),hit=document.elementFromPoint(edge.x+edge.width/2,edge.y+1);
+     assert(passthrough?hit?.matches('.resize-shield'):(hit===handle||handle.contains(hit)),'upper edge does not hit the project terminal resize handle or its drag shield: '+JSON.stringify({passthrough,hit:hit?.outerHTML.slice(0,250),edge:{x:edge.x,y:edge.y,width:edge.width,height:edge.height}}));
+     return editor&&Math.abs(editor.width-desired.width)<=2&&Math.abs(host.y+editor.y+editor.height-box.top)<=1&&state.native?.separatorPassesThrough&&state.native.terminalPassesThrough&&state.native.inputPassthrough===passthrough&&(!passthrough||state.native.editorPassesThrough);
+   };
+   await wait(()=>aligned(),'initial terminal boundary');
+   const pointer=71,edge=handle.getBoundingClientRect(),pointerX=edge.x+edge.width/2,pointerY=edge.y+1;
+   const capture=handle.setPointerCapture;handle.setPointerCapture=()=>{};
+   handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:pointer,pointerType:'mouse',bubbles:true,button:0,buttons:1,clientX:pointerX,clientY:pointerY}));
+   await wait(()=>aligned(true),'native drag input passes through while pixels remain live');
+   const movingSamples=[];let moving=true;
+   const sampleMoving=(async()=>{
+     while(moving) {
+       const before=terminal.getBoundingClientRect().top;
+       const state=await invoke('editor_extensions_inspect',{id,geometryOnly:true});
+       const after=terminal.getBoundingClientRect().top,host=document.querySelector('.extension-native-host').getBoundingClientRect();
+       const editor=state.containers.find(node=>String(node.class).includes('part editor'));
+       const error=value=>Math.max(Math.min(before,after)-value,value-Math.max(before,after),0);
+       movingSamples.push({code:error(host.y+editor.y+editor.height),mask:error(host.bottom-state.native.terminalHeight+3),before,after,editorBottom:host.y+editor.y+editor.height});
+       await sleep(8);
+     }
+   })();
+   const motionFrames=[{time:performance.now(),wallTime:Date.now(),top:terminal.getBoundingClientRect().top}];
+   for(let i=0;i<128;i++) {
+     const step=i%32,distance=(step<16?step+1:31-step)*16;
+     window.dispatchEvent(new PointerEvent('pointermove',{pointerId:pointer,pointerType:'mouse',bubbles:true,buttons:1,clientX:pointerX,clientY:pointerY-distance}));
+     motionFrames.push(await new Promise(resolve=>requestAnimationFrame(time=>resolve({time,wallTime:Date.now(),top:terminal.getBoundingClientRect().top}))));
+   }
+   moving=false;await sampleMoving;
+   const painted=await invoke('editor_extensions_inspect',{id}),host=document.querySelector('.extension-native-host').getBoundingClientRect();
+   const nativeFrames=painted.paintFrames.filter(frame=>frame.wallTime>=motionFrames[0].wallTime&&frame.wallTime<=motionFrames.at(-1).wallTime);
+   const frameGaps=nativeFrames.map(frame=>{
+     let i=motionFrames.findLastIndex(main=>main.wallTime<=frame.wallTime);
+     const range=motionFrames.slice(Math.max(0,i-1),i+2).map(main=>main.top);
+     const bottom=host.y+frame.y+frame.height;
+     return Math.max(Math.min(...range)-bottom,bottom-Math.max(...range),0);
+   });
+   const sorted=frameGaps.sort((a,b)=>a-b);
+   const frameTimes=motionFrames.slice(1).map((frame,i)=>frame.time-motionFrames[i].time).sort((a,b)=>a-b);
+   const dragMetrics={check:'native-continuous-terminal-drag',frames:motionFrames.length-1,samples:nativeFrames.length,maxCodeGap:Math.max(...sorted),p95CodeGap:sorted[Math.floor(sorted.length*.95)],maxMaskGap:Math.max(...movingSamples.map(frame=>frame.mask)),p95FrameMs:frameTimes[Math.floor(frameTimes.length*.95)]};
+   await report(dragMetrics);
+   await report({check:'native-continuous-terminal-samples',samples:movingSamples,motionFrames,nativeFrames});
+   assert(nativeFrames.length>=64&&dragMetrics.maxCodeGap<=18&&dragMetrics.p95CodeGap<=2&&dragMetrics.maxMaskGap<=17&&dragMetrics.p95FrameMs<35,'continuous terminal drag exceeded one frame of layout lag: '+JSON.stringify(dragMetrics));
+   for(const key of ['ArrowUp','ArrowUp','ArrowUp','ArrowDown','ArrowDown','ArrowUp']) {
+     handle.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));await sleep(25);
+   }
+   await wait(()=>aligned(true),'terminal boundary follows rapid height changes');
+   assert(shell.rows>initialRows,'terminal rows did not grow with its container');
+   assert(window.__qaPresented&&!document.querySelector('.extension-native-host').hasAttribute('data-mirrored'),'terminal resizing froze the editor');
+   await report({check:'native-terminal-live-drag',height:terminal.getBoundingClientRect().height,rows:shell.rows,capture:'terminal-live-drag'});
+   window.dispatchEvent(new PointerEvent('pointerup',{pointerId:pointer,pointerType:'mouse',bubbles:true,button:0,buttons:0,clientX:pointerX,clientY:pointerY}));handle.setPointerCapture=capture;
+   await wait(()=>aligned(),'native input restored after drag');
+   const timings=[];
+   for(let i=0;i<6;i++) {
+     const start=performance.now();
+     document.querySelector('.workspace-files-toggle').click();
+     await wait(()=>aligned(),'terminal and code aligned after file sidebar toggle');
+     timings.push(Math.round(performance.now()-start));
+     assert(terminal===document.querySelector('.workspace-inline-terminal')&&shell===window.__qaTerminals.get(shellId),'sidebar toggle recreated the terminal');
+   }
+   const final=await invoke('editor_extensions_inspect',{id}),fileAfter=await qaAction('inspect');
+   const frames=final.paintFrames.filter(frame=>frame.time>paintStart);
+   assert(frames.length>5&&frames.every(frame=>frame.lines&&!frame.panelVisible&&!frame.sidebarVisible),'native explorer/output appeared during terminal/sidebar resize');
+   assert(final.timeOrigin===origin&&fileAfter.text===fileBefore.text,'resize reloaded or changed the editor');
+   assert(window.__qaEditorTrace.slice(traceStart).every(call=>call.command!=='editor_extensions_snapshot'&&(call.command!=='editor_extensions_layout'||call.args.visible&&!call.args.mirror)&&(call.command!=='editor_extensions_action'||call.args.action!=='open')),'resize captured, parked or reopened the editor');
+   await report({check:'native-sidebar-resize-aligned',frames:frames.length,toggleMilliseconds:timings,capture:'sidebar-terminal-aligned'});
+   document.querySelector('[aria-label="收起项目终端"]').click();
+   await invoke('editor_extensions_close',{id});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,resizeOnly:true})});return;
+ }
  if(${diffOnly}) {
    const origin=(await invoke('editor_extensions_inspect',{id})).timeOrigin;
    for(const [name,args,expected] of [
@@ -450,7 +537,7 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
    }
    await report({check:'native-undo-clean-state',capture:'native-undo-clean'});
    useToolDock.getState().openFile({cwd,sessionId:'qa',path:'readme.txt',diff:true});
-   await wait(()=>document.querySelector('.workspace-file-editor:not([hidden]) .workspace-code-status')?.textContent.includes('差异'),'initial diff toolbar');
+   await wait(()=>document.querySelector('.workspace-file-editor:not([hidden]) .workspace-code-shell[data-editor-view=diff]'),'initial diff toolbar');
    const headerNode=document.querySelector('.workspace-viewer-header');
    const modeNodes=[...document.querySelectorAll('.workspace-view-modes button')];
    const headerWidth=headerNode.getBoundingClientRect().width;
@@ -458,7 +545,7 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
    const sampleHeader=()=>{headerFrames.push({same:document.querySelector('.workspace-viewer-header')===headerNode,modes:modeNodes.every(node=>node.isConnected&&node.getBoundingClientRect().width>0),width:headerNode.getBoundingClientRect().width});if(samplingHeader)requestAnimationFrame(sampleHeader)};sampleHeader();
    for(const path of ['package.json','Cargo.toml','readme.txt']) {
      useToolDock.getState().openFile({cwd,sessionId:'qa',path,diff:true});
-     await wait(()=>document.querySelector('.workspace-file-tab[data-selected=true]')?.textContent.includes(path)&&document.querySelector('.workspace-file-editor:not([hidden]) .workspace-code-status')?.textContent.includes('差异'),'diff file '+path);
+     await wait(()=>document.querySelector('.workspace-file-tab[data-selected=true]')?.textContent.includes(path)&&document.querySelector('.workspace-file-editor:not([hidden]) .workspace-code-shell[data-editor-view=diff]'),'diff file '+path);
      await sleep(120);
    }
    samplingHeader=false;
@@ -599,7 +686,7 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
  assert(useToolDock.getState().tabs.find(tab=>tab.id===viewerId).files.find(file=>file.id===useToolDock.getState().tabs.find(tab=>tab.id===viewerId).activeFileId).path==='readme.txt','stale native report replaced the selected file');
  await report({check:'rapid-native-file-switch-no-blank',frames:switchFrames.length,milliseconds:performance.now()-navigationStarted,capture:'rapid-file-switch'});
  useToolDock.getState().openFile({cwd,sessionId:'qa',path:'readme.txt',diff:true});
- await wait(()=>document.querySelector('.workspace-code-status')?.textContent.includes('差异'),'diff preview');
+ await wait(()=>document.querySelector('.workspace-code-shell[data-editor-view=diff]'),'diff preview');
  const diffNode=document.querySelector('.workspace-code');
  managerButton().click();
  await wait(async()=>{const status=await invoke('editor_extensions_status',{id});return status.state?.manager&&document.querySelector('.workspace-extension-editor')?.hidden===false&&settled()},'native extensions from diff');
@@ -734,7 +821,7 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
  await wait(()=>Math.abs(terminalNode.getBoundingClientRect().height-previousHeight-16)<1,'terminal height resize');
  await wait(()=>window.__qaEditorTrace.some(call=>call.command==='editor_extensions_layout'&&call.done&&call.args.visible&&!call.args.mirror&&Math.abs(call.args.bounds.height-nativeNode.getBoundingClientRect().height)<1),'native editor follows terminal height');
  const shield=document.createElement('div');shield.className='resize-shield';document.body.append(shield);
- await wait(()=>nativeNode.hasAttribute('data-mirrored'),'native surface parked during separator drag');
+ await wait(()=>!nativeNode.hasAttribute('data-mirrored')&&window.__qaEditorTrace.findLast(call=>call.command==='editor_extensions_layout')?.args.passthrough,'live native surface passes separator drag through');
  box.style.width='1100px';await sleep(150);box.style.width='';shield.remove();
  await wait(()=>!nativeNode.hasAttribute('data-mirrored'),'native surface restored after separator drag');
  const manager=terminalNode.querySelector('.terminal-manager');
@@ -764,7 +851,7 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
  document.querySelector('[aria-label="收起项目终端"]').click();
  const draft=await qaAction('draft');assert(draft.dirty,'warm fixture did not edit');
  useToolDock.getState().openFile({cwd,sessionId:'qa',path:'readme.txt',diff:true});
- await wait(()=>document.querySelector('.workspace-code-status')?.textContent.includes('差异'),'dirty file diff');
+ await wait(()=>document.querySelector('.workspace-code-shell[data-editor-view=diff]'),'dirty file diff');
  await sleep(300);
  assert(useToolDock.getState().tabs.find(tab=>tab.id===viewerId).files.find(file=>file.path==='readme.txt').dirty,'diff cleared the native draft indicator');
  useToolDock.getState().openFile({cwd,sessionId:'qa',path:'readme.txt'});

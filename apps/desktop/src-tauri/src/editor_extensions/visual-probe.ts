@@ -9,18 +9,24 @@
     const editor = document.querySelector(".part.editor");
     const code = editor?.querySelector(".monaco-editor");
     const panel = document.querySelector(".part.panel");
+    const sidebar = document.querySelector(".part.sidebar");
     if (editor && code) {
       if (!identities.has(code)) identities.set(code, ++sequence);
       const box = editor.getBoundingClientRect();
       const panelBox = panel?.getBoundingClientRect();
       frames.push({
         time: performance.now(),
+        wallTime: Date.now(),
         code: identities.get(code),
         x: box.x,
         y: box.y,
         width: box.width,
         height: box.height,
         lines: !!code.querySelector(".view-line"),
+        sidebarVisible:
+          !!sidebar?.clientWidth &&
+          getComputedStyle(sidebar).visibility !== "hidden" &&
+          getComputedStyle(sidebar).display !== "none",
         panelVisible:
           !!panel &&
           !!panelBox?.height &&

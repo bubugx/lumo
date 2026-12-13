@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 
 export function ResizeHandle({
   label,
@@ -78,7 +79,7 @@ export function ResizeHandle({
           if (!frame)
             frame = requestAnimationFrame(() => {
               frame = 0;
-              onChange(next);
+              flushSync(() => onChange(next));
             });
         };
         const end = () => {

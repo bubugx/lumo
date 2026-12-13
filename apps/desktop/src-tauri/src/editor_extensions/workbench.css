@@ -75,3 +75,10 @@ html[data-lumo-fixed-layout] .monaco-workbench .part.panel {
 .monaco-workbench .part.statusbar {
   font-size: 11px;
 }
+html[data-lumo-fixed-layout]:not([data-lumo-show-sidebar]) .part.sidebar {
+  visibility: hidden !important;
+}
+html[data-lumo-fixed-layout] .monaco-sash:not(.part .monaco-sash) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

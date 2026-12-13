@@ -245,8 +245,8 @@ try {
   assert.ok(viewer.x < tree.x);
   await page.getByRole("button", { name: "差异", exact: true }).click();
   await page
-    .locator(".workspace-code-status [role=status]")
-    .filter({ hasText: "1 处差异" })
+    .locator('.workspace-code-shell[data-editor-view="diff"] .char-insert')
+    .first()
     .waitFor();
   await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.locator(".workspace-code .view-line").first().click();
@@ -256,6 +256,7 @@ try {
   assert.ok((await page.evaluate(() => window.__qaSaved.content)).includes("99"));
   console.log("PASS unified file layout, Monaco highlighting, diff and explicit save");
   const filePanel = page.locator(".tool-pane:not([hidden]) .workspace-file-sidebar");
+  await filePanel.getByRole("button", { name: "文件", exact: true }).click();
   const folder = filePanel.getByRole("button", { name: "src", exact: true });
   await folder.click();
   await filePanel.getByRole("button", { name: "nested.ts", exact: true }).waitFor();
@@ -359,21 +360,19 @@ try {
   await page.locator(".workspace-file-editor:not([hidden]) .view-line").first().click();
   await page.keyboard.press("End");
   await page.keyboard.insertText(" // draft");
-  await fileTabs.getByRole("tab", { name: "example.ts ·", exact: true }).waitFor();
+  await exampleTab.locator("..").getByRole("img", { name: "有未保存的修改" }).waitFor();
   await selectedFile.click();
-  await fileTabs.getByRole("tab", { name: "example.ts ·", exact: true }).click();
+  await exampleTab.click();
   await page
     .locator(".workspace-file-editor:not([hidden]) .view-line")
     .filter({ hasText: "// draft" })
     .waitFor();
   page.once("dialog", (dialog) => dialog.dismiss());
   await fileTabs.getByRole("button", { name: "关闭标签页：example.ts", exact: true }).click();
-  assert.equal(await fileTabs.getByRole("tab", { name: "example.ts ·", exact: true }).count(), 1);
+  assert.equal(await exampleTab.count(), 1);
   page.once("dialog", (dialog) => dialog.accept());
   await fileTabs.getByRole("button", { name: "关闭标签页：example.ts", exact: true }).click();
-  await fileTabs
-    .getByRole("tab", { name: "example.ts ·", exact: true })
-    .waitFor({ state: "detached" });
+  await exampleTab.waitFor({ state: "detached" });
   await selectedFile.click();
   assert.equal(await folder.getAttribute("aria-expanded"), "true");
   assert.ok(
@@ -453,6 +452,7 @@ try {
     page.getByRole("menuitem", { name: "将所选内容添加到会话", exact: true }).click();
   const chips = page.locator(".composer .text-reference-chip");
   await openFile("README.md");
+  await toolbar.getByRole("button", { name: "预览", exact: true }).click();
   const heading = page.getByRole("heading", { name: "Artifact preview", exact: true });
   await heading.dblclick({ position: { x: 22, y: 12 } });
   await heading.click({ button: "right", position: { x: 22, y: 12 } });
@@ -825,7 +825,7 @@ try {
     .locator(".workspace-file-header")
     .getByRole("button", { name: "差异", exact: true })
     .click();
-  await page.locator(".workspace-code-status").filter({ hasText: "差异" }).waitFor();
+  await page.locator('.workspace-code-shell[data-editor-view="diff"]').waitFor();
   await waitEditorDark();
   await page
     .locator(".workspace-file-header")

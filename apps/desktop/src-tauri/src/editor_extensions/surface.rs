@@ -19,12 +19,17 @@ pub(super) struct Layout {
     terminal_reserved: bool,
     dock: Option<Dock>,
     grid: Option<(Bounds, Dock)>,
+    sidebar_visible: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct Dock {
     side: String,
     width: f64,
+    #[serde(default)]
+    visible: bool,
+    #[serde(default)]
+    dragging: bool,
     panel: Option<DockPanel>,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -186,13 +191,13 @@ pub async fn editor_extensions_layout(
     terminal: Option<TerminalInset>,
     dock: Option<Dock>,
     regions: Option<Vec<Bounds>>,
+    passthrough: Option<bool>,
 ) -> Result<(), String> {
     trusted(&view)?;
     if !bounds.valid() {
         return Err("编辑器显示区域无效".into());
     }
     let editor = entry(&state, &id)?;
-    let _serial = editor.surface_updates.lock().await;
     if terminal.as_ref().is_some_and(|inset| !inset.valid(&bounds)) {
         return Err("编辑器终端区域无效".into());
     }
@@ -212,44 +217,6 @@ pub async fn editor_extensions_layout(
     }
     let terminal = terminal.filter(|inset| inset.height > 0. && cfg!(target_os = "macos"));
     let active = visible || mirror;
-    if active && dock.is_some() {
-        let dock = dock.as_ref().unwrap();
-        let changed = editor
-            .layout
-            .lock()
-            .map_err(|_| "编辑器布局锁不可用")?
-            .dock
-            .as_ref()
-            .is_none_or(|previous| !dock.same_controls(previous));
-        if changed {
-            bridge::request(
-                &editor,
-                "dock",
-                json!({"side":dock.side,"sidebar":dock.width>0.,"panel":dock.panel}),
-            )
-            .await?;
-        }
-        editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?.dock = Some(dock.clone());
-    } else if active {
-        let reserved = editor
-            .layout
-            .lock()
-            .map_err(|_| "编辑器布局锁不可用")?
-            .terminal_reserved;
-        if reserved != terminal.is_some() {
-            bridge::request(
-                &editor,
-                "terminalLayout",
-                json!({"visible":terminal.is_some()}),
-            )
-            .await?;
-            editor
-                .layout
-                .lock()
-                .map_err(|_| "编辑器布局锁不可用")?
-                .terminal_reserved = terminal.is_some();
-        }
-    }
     if editor.visible.swap(active, Ordering::Relaxed) != active {
         *editor.last_visible.lock().unwrap() = Instant::now();
     }
@@ -291,10 +258,11 @@ pub async fn editor_extensions_layout(
             let mut resize_grid = false;
             if let Some(bounds) = target {
                 if let Some(dock) = &grid_dock {
-                    resize_grid = layout.grid.as_ref() != Some(&(bounds.clone(), dock.clone()));
-                    if resize_grid {
-                        layout.grid = Some((bounds.clone(), dock.clone()));
+                    if layout.sidebar_visible != Some(dock.visible) {
+                        child.eval(format!("document.documentElement.toggleAttribute('data-lumo-show-sidebar', {});", dock.visible)).map_err(|error| error.to_string())?;
+                        layout.sidebar_visible = Some(dock.visible);
                     }
+                    resize_grid = layout.grid.as_ref() != Some(&(bounds.clone(), dock.clone()));
                 }
                 if !layout.visible || layout.bounds.as_ref() != Some(&bounds) {
                     child
@@ -326,8 +294,23 @@ pub async fn editor_extensions_layout(
                             },
                         ]
                     });
-                    super::mac_surface::layout(&child, regions)?;
+                    super::mac_surface::layout(&child, regions, passthrough.unwrap_or(false))?;
                 }
+                if show && resize_grid && layout.presented {
+                    if let Some(dock) = grid_dock.as_ref().filter(|dock| {
+                        layout.grid.is_some() && layout.dock.as_ref().is_some_and(|previous| dock.same_controls(previous))
+                    }) {
+                        // Size-only changes stay in the WebView; do not wait for a script round trip per drag frame.
+                        let script = format!("window.__lumoQueueDock?.({});", json!(dock));
+                        child.eval(script).map_err(|error| error.to_string())?;
+                        layout.grid = Some((bounds.clone(), dock.clone()));
+                        layout.dock = Some(dock.clone());
+                        resize_grid = false;
+                    }
+                }
+            }
+            if (!show || resize_grid) && layout.presented {
+                child.eval("window.__lumoFinishDock?.();").map_err(|error| error.to_string())?;
             }
             if !show && layout.presented {
                 #[cfg(target_os = "macos")]
@@ -350,6 +333,25 @@ pub async fn editor_extensions_layout(
     .map_err(|e| e.to_string())?;
     if let Some((child, revision, promote)) = rx.await.map_err(|_| "编辑器布局更新已中断")??
     {
+        // Apply clipping and input regions first; slow extension commands must not cover the terminal.
+        let _serial = editor.surface_updates.lock().await;
+        let current = || editor.layout.lock().is_ok_and(|layout| layout.revision == revision);
+        if !current() { return Ok(()); }
+        if let Some(dock) = &dock {
+            let changed = editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?
+                .dock.as_ref().is_none_or(|previous| !dock.same_controls(previous));
+            if changed {
+                bridge::request(&editor, "dock", json!({"side":dock.side,"sidebar":dock.width>0.,"panel":dock.panel})).await?;
+            }
+            editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?.dock = Some(dock.clone());
+        } else {
+            let reserved = editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?.terminal_reserved;
+            if reserved != terminal.is_some() {
+                bridge::request(&editor, "terminalLayout", json!({"visible":terminal.is_some()})).await?;
+                editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?.terminal_reserved = terminal.is_some();
+            }
+        }
+        if !current() { return Ok(()); }
         if let Some(dock) = &dock {
             let script = include_str!(concat!(
                 env!("OUT_DIR"),
@@ -357,6 +359,7 @@ pub async fn editor_extensions_layout(
             ))
             .replace("__LUMO_DOCK__", &json!(dock).to_string());
             for _ in 0..20 {
+                if !current() { return Ok(()); }
                 let (tx, rx) = oneshot::channel();
                 let sender = Mutex::new(Some(tx));
                 child
@@ -384,6 +387,7 @@ pub async fn editor_extensions_layout(
             ))
             .replace("__LUMO_TERMINAL_HEIGHT__", &json!(inset.height).to_string());
             for _ in 0..20 {
+                if !current() { return Ok(()); }
                 let (tx, rx) = oneshot::channel();
                 let sender = Mutex::new(Some(tx));
                 child
@@ -403,6 +407,12 @@ pub async fn editor_extensions_layout(
                 }
                 tokio::time::sleep(Duration::from_millis(16)).await;
             }
+        }
+        if !current() { return Ok(()); }
+        if let Some(dock) = &dock {
+            let mut layout = editor.layout.lock().map_err(|_| "编辑器布局锁不可用")?;
+            if layout.revision != revision { return Ok(()); }
+            layout.grid = layout.bounds.clone().map(|bounds| (bounds, dock.clone()));
         }
         #[cfg(target_os = "macos")]
         if promote {
@@ -443,6 +453,7 @@ pub async fn editor_extensions_inspect(
     view: Webview,
     state: State<'_, Hosts>,
     id: String,
+    geometry_only: Option<bool>,
 ) -> Result<Value, String> {
     trusted(&view)?;
     if !cfg!(debug_assertions) {
@@ -456,7 +467,8 @@ pub async fn editor_extensions_inspect(
     let sender = Mutex::new(Some(tx));
     child
         .eval_with_callback(
-            include_str!(concat!(env!("OUT_DIR"), "/editor_extensions/inspect.js")),
+            include_str!(concat!(env!("OUT_DIR"), "/editor_extensions/inspect.js"))
+                .replace("__LUMO_INSPECT_GEOMETRY__", if geometry_only.unwrap_or(false) { "true" } else { "false" }),
             move |raw| {
                 if let Some(tx) = sender.lock().ok().and_then(|mut sender| sender.take()) {
                     let _ = tx.send(serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null));
@@ -605,6 +617,8 @@ mod tests {
         let mut dock = Dock {
             side: "right".into(),
             width: 230.,
+            visible: false,
+            dragging: false,
             panel: Some(DockPanel {
                 position: "bottom".into(),
                 size: 180.,

@@ -58,10 +58,18 @@
 }
 .analytics-secondary-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
 }
 .analytics-primary-grid > *,
 .analytics-secondary-grid > * {
   min-width: 0;
+}
+.task-card {
+  display: flex;
+  flex-direction: column;
+}
+.task-card > .donut-layout {
+  flex: 1;
 }
 .analytics-heading {
   display: flex;

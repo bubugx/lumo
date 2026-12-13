@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import "monaco-editor/esm/nls.messages.zh-cn.js";
 import { editor, languages, KeyCode, KeyMod } from "monaco-editor/esm/vs/editor/editor.api.js";
 import "monaco-editor/esm/vs/editor/editor.all.js";
@@ -83,7 +83,6 @@ export function WorkspaceCode({
   const latest = useRef({ value, original, onChange, onLocationReady });
   latest.current = { value, original, onChange, onLocationReady };
   const syncing = useRef(false);
-  const [changeCount, setChangeCount] = useState<number>();
   const language = useMemo(() => languageFor(path), [path]);
   const diff = original !== undefined;
   const editable = !!onChange && !diff;
@@ -153,14 +152,12 @@ export function WorkspaceCode({
       };
     };
     latest.current.onLocationReady?.(readLocation);
-    setChangeCount(undefined);
     let initial = true;
     const updated =
       viewer &&
       viewer.onDidUpdateDiff(() => {
         const changes = viewer.getLineChanges();
         if (!changes) return;
-        setChangeCount(changes.length);
         if (initial && changes[0]) {
           code.revealLineInCenter(Math.max(1, changes[0].modifiedStartLineNumber));
         }
@@ -222,20 +219,15 @@ export function WorkspaceCode({
     );
   };
   const code = (
-    <div className="workspace-code-shell" data-color-mode={dark ? "dark" : "light"}>
+    <div
+      className="workspace-code-shell"
+      data-color-mode={dark ? "dark" : "light"}
+      data-editor-view={diff ? "diff" : "code"}
+    >
       <div className="workspace-code-breadcrumb" title={path}>
         {path.split(/[\\/]/).join("  ›  ")}
       </div>
       <div ref={host} className="workspace-code" />
-      <div className="workspace-code-status">
-        <span>{diff ? "差异 · 只读" : editable ? "可编辑" : "只读"}</span>
-        {diff && changeCount !== undefined && (
-          <span role="status">{changeCount ? `${changeCount} 处差异` : "无内容差异"}</span>
-        )}
-        <span>{value.split("\n").length} 行</span>
-        <span>UTF-8</span>
-        <span>{language?.aliases?.[0] || "纯文本"}</span>
-      </div>
     </div>
   );
   return fileReference ? (
