@@ -5,7 +5,11 @@ import { resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { verifyPluginArchive } from "../apps/server/src/plugin-package.mjs";
-import { pluginPackages, preparedPluginPackages } from "./plugin-packages.mjs";
+import {
+  pluginPackages,
+  preparedPluginPackages,
+  waitForPluginPublication,
+} from "./plugin-packages.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -23,7 +27,8 @@ const packages = values.prepared
   prepared = [];
 const run = (command, args, cwd = root) =>
   new Promise((done, reject) => {
-    const windows = process.platform === "win32" && ["pnpm", "npm"].includes(command);
+    const windows =
+      process.platform === "win32" && ["pnpm", "npm"].includes(command);
     const child = spawn(windows ? `${command}.cmd` : command, args, {
       cwd,
       stdio: "inherit",
@@ -41,7 +46,11 @@ for (const plugin of packages) {
     prepared.push(plugin.artifact);
     continue;
   }
-  await run("pnpm", ["pack", "--pack-destination", directory], plugin.directory);
+  await run(
+    "pnpm",
+    ["pack", "--pack-destination", directory],
+    plugin.directory,
+  );
   const file = resolve(
     directory,
     `${plugin.package.name.replace(/^@/, "").replace("/", "-")}-${plugin.package.version}.tgz`,
@@ -59,7 +68,10 @@ for (const plugin of packages) {
   };
   prepared.push(item);
 }
-await writeFile(resolve(directory, "packages.json"), JSON.stringify(prepared, null, 2) + "\n");
+await writeFile(
+  resolve(directory, "packages.json"),
+  JSON.stringify(prepared, null, 2) + "\n",
+);
 if (!values["pack-only"]) {
   await run("npm", ["whoami", "--registry=https://registry.npmjs.org"]);
   for (const item of prepared) {
@@ -73,10 +85,12 @@ if (!values["pack-only"]) {
         "public",
         "--registry=https://registry.npmjs.org",
       ]);
-      response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      response = await waitForPluginPublication(url);
     }
     if (!response.ok)
-      throw Error(`Cannot verify ${item.name}@${item.version}: HTTP ${response.status}`);
+      throw Error(
+        `Cannot verify ${item.name}@${item.version}: HTTP ${response.status}`,
+      );
     const published = await response.json();
     const plugin = packages.find((plugin) => plugin.package.name === item.name);
     if (!isDeepStrictEqual(published.lumo, plugin.package.lumo))
@@ -84,13 +98,16 @@ if (!values["pack-only"]) {
     if (published.dist?.integrity !== item.integrity) {
       // Repacking can change gzip framing while retaining the exact TAR bytes.
       // Existing versions remain immutable; only an identical payload is reusable.
-      if (new URL(published.dist?.tarball).origin !== "https://registry.npmjs.org")
+      if (
+        new URL(published.dist?.tarball).origin !== "https://registry.npmjs.org"
+      )
         throw Error("Unexpected package origin");
       const download = await fetch(published.dist.tarball, {
         redirect: "error",
         signal: AbortSignal.timeout(30000),
       });
-      if (!download.ok) throw Error(`Cannot download published package: ${item.name}`);
+      if (!download.ok)
+        throw Error(`Cannot download published package: ${item.name}`);
       const bytes = Buffer.from(await download.arrayBuffer());
       if (
         "sha512-" + createHash("sha512").update(bytes).digest("base64") !==
