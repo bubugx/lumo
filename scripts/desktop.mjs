@@ -5,12 +5,19 @@ import { parseEnv } from "node:util";
 import { resolve, delimiter } from "node:path";
 import { serviceOrigin } from "./deployment-environment.mjs";
 import { buildDevPlugins } from "./desktop-dev-plugins.mjs";
+import { macosBuildConfig, verifyMacosApp } from "./macos-signing.mjs";
 const root = resolve(import.meta.dirname, "..");
 const desktop = resolve(root, "apps/desktop");
 const env = { ...process.env };
 const args = process.argv.slice(2);
 if (!args.length) args.push("dev");
 const production = ["build", "bundle"].includes(args[0]);
+const targetIndex = args.findIndex((arg) => arg === "--target" || arg === "-t");
+const target =
+  targetIndex < 0
+    ? args.find((arg) => arg.startsWith("--target="))?.slice(9)
+    : args[targetIndex + 1];
+const macos = process.platform === "darwin" && (!target || target.endsWith("-apple-darwin"));
 // A packaged app uses the origin explicitly selected by its builder.
 const api = env.VITE_LUMO_API ?? env.LUMO_PUBLIC_ORIGIN;
 const dotenv = resolve(root, ".env");
@@ -38,6 +45,14 @@ const updaterKey =
 if (production && env.TAURI_SIGNING_PRIVATE_KEY && !updaterKey)
   throw Error("Set LUMO_UPDATER_PUBLIC_KEY or LUMO_UPDATER_PUBLIC_KEY_FILE to sign updates");
 const signUpdates = Boolean(updaterKey && env.TAURI_SIGNING_PRIVATE_KEY);
+const macosConfig = macos
+  ? macosBuildConfig(env, {
+      development: !production || args.includes("--debug") || args.includes("-d"),
+    })
+  : {};
+// Keep the established bundle filename for debug packaging; its TCC identity is still separate.
+if (macos && production && macosConfig.identifier === "studio.lumo.desktop.dev")
+  macosConfig.productName = "Lumo";
 if (existsSync(resolve(root, ".tools/cargo/bin/cargo"))) {
   env.CARGO_HOME = resolve(root, ".tools/cargo");
   env.RUSTUP_HOME = resolve(root, ".tools/rustup");
@@ -77,11 +92,7 @@ if (args[0] === "dev") {
 // Write Finder layout metadata directly. The native Tauri DMG script otherwise
 // needs Apple Events, and CI skips its background and icon positioning entirely.
 let makeDmg = false;
-if (
-  process.platform === "darwin" &&
-  ["build", "bundle"].includes(args[0]) &&
-  !args.includes("--no-bundle")
-) {
+if (macos && ["build", "bundle"].includes(args[0]) && !args.includes("--no-bundle")) {
   const index = args.findIndex(
     (arg) => arg === "--bundles" || arg === "-b" || arg.startsWith("--bundles="),
   );
@@ -107,14 +118,13 @@ if (
 args.push(
   "--config",
   JSON.stringify({
+    ...macosConfig,
     ...(args[0] === "dev"
       ? { build: { devUrl: `http://127.0.0.1:${Number(env.LUMO_DESKTOP_DEV_PORT)}` } }
       : {}),
     bundle: {
       createUpdaterArtifacts: signUpdates,
-      ...(process.platform === "darwin" && env.APPLE_SIGNING_IDENTITY
-        ? { macOS: { signingIdentity: env.APPLE_SIGNING_IDENTITY } }
-        : {}),
+      ...macosConfig.bundle,
     },
     plugins: {
       updater: {
@@ -130,12 +140,29 @@ const child = spawn(
   { cwd: desktop, env, stdio: "inherit" },
 );
 child.on("exit", (code) => {
-  if (code !== 0 || !makeDmg) process.exit(code ?? 1);
-  const targetIndex = args.findIndex((arg) => arg === "--target" || arg === "-t");
-  const target =
-    targetIndex < 0
-      ? args.find((arg) => arg.startsWith("--target="))?.slice(9)
-      : args[targetIndex + 1];
+  if (code !== 0) process.exit(code ?? 1);
+  if (
+    macos &&
+    production &&
+    !args.includes("--no-bundle") &&
+    !args.includes("--debug") &&
+    !args.includes("-d")
+  ) {
+    try {
+      const targetDirectory = resolve(
+        root,
+        env.CARGO_TARGET_DIR || "apps/desktop/src-tauri/target",
+      );
+      verifyMacosApp(
+        resolve(targetDirectory, ...(target ? [target] : []), "release/bundle/macos/Lumo.app"),
+        env,
+      );
+    } catch (error) {
+      console.error(error.message);
+      process.exit(1);
+    }
+  }
+  if (!makeDmg) process.exit(0);
   const result = spawnSync(
     process.execPath,
     [

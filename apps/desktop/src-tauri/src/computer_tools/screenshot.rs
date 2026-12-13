@@ -11,7 +11,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool},
 };
-use objc2_foundation::NSArray;
+use objc2_foundation::{NSArray, NSError};
 use serde_json::{json, Value};
 use std::{
     ffi::c_void,
@@ -24,6 +24,7 @@ use tokio::sync::oneshot;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayCreateImage(display: u32) -> CFTypeRef;
     fn CGDisplayPixelsWide(display: u32) -> usize;
@@ -66,12 +67,22 @@ unsafe extern "C" {
     fn CFDataCreateMutable(allocator: CFTypeRef, capacity: isize) -> CFTypeRef;
 }
 
-pub(super) fn check_permission() -> Result<(), String> {
-    if unsafe { CGPreflightScreenCaptureAccess() } {
-        Ok(())
+fn capture_error(domain: &str, code: isize, description: &str) -> String {
+    if domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && code == -3801 {
+        super::permissions::denied("录屏与系统录音")
     } else {
-        Err("macOS 尚未允许此 Lumo 进程录屏。请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中启用当前安装的 Lumo，然后重新打开应用。".into())
+        format!("macOS 截图失败（{domain}，{code}）：{description}")
     }
+}
+
+fn native_error(error: *mut NSError) -> Option<String> {
+    unsafe { error.as_ref() }.map(|error| {
+        capture_error(
+            &error.domain().to_string(),
+            error.code(),
+            &error.localizedDescription().to_string(),
+        )
+    })
 }
 
 fn encode(image: CFTypeRef) -> Result<Vec<u8>, String> {
@@ -107,6 +118,9 @@ async fn capture() -> Result<Vec<u8>, String> {
     let display_id = unsafe { CGMainDisplayID() };
     let Some(manager) = screenshot_manager() else {
         return tauri::async_runtime::spawn_blocking(move || unsafe {
+            if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
+                return Err(super::permissions::denied("录屏与系统录音"));
+            }
             let image = CGDisplayCreateImage(display_id);
             if image.is_null() {
                 return Err("macOS 未返回主屏幕图像".into());
@@ -137,11 +151,14 @@ fn capture_with_screen_capture_kit(
     let shareable = AnyClass::get(c"SCShareableContent").ok_or("屏幕截图接口不可用")?;
     let (sender, receiver) = oneshot::channel();
     let sender = Mutex::new(Some(sender));
-    let content = RcBlock::new(move |content: *mut AnyObject, _error: *mut AnyObject| {
+    let content = RcBlock::new(move |content: *mut AnyObject, error: *mut NSError| {
         let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) else {
             return;
         };
         let prepare = || -> Result<(Retained<AnyObject>, Retained<AnyObject>), String> {
+            if let Some(error) = native_error(error) {
+                return Err(error);
+            }
             let content = unsafe { content.as_ref() }.ok_or("macOS 无法枚举可录制的屏幕")?;
             let displays: Retained<NSArray<AnyObject>> = unsafe { msg_send![content, displays] };
             let display = displays
@@ -182,9 +199,12 @@ fn capture_with_screen_capture_kit(
             }
         };
         let sender = Mutex::new(Some(sender));
-        let screenshot = RcBlock::new(move |image: *const c_void, _error: *mut AnyObject| {
+        let screenshot = RcBlock::new(move |image: *const c_void, error: *mut NSError| {
             if let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) {
-                let _ = sender.send(encode(image));
+                let _ = sender.send(match native_error(error) {
+                    Some(error) => Err(error),
+                    None => encode(image),
+                });
             }
         });
         unsafe {
@@ -199,11 +219,27 @@ fn capture_with_screen_capture_kit(
 }
 
 pub(super) async fn screenshot() -> Result<Value, String> {
-    check_permission()?;
-    let bytes = tokio::time::timeout(Duration::from_secs(10), capture())
+    // ScreenCaptureKit is authoritative; CoreGraphics preflight can remain stale after authorization.
+    let bytes = tokio::time::timeout(Duration::from_secs(30), capture())
         .await
         .map_err(|_| "屏幕截图超时")??;
     Ok(
         json!({"image":{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(bytes)},"captured":true}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_real_capture_denial_requests_permission() {
+        let domain = "com.apple.ScreenCaptureKit.SCStreamErrorDomain";
+        assert!(capture_error(domain, -3801, "denied").contains("系统设置"));
+        for (domain, code) in [(domain, -3802), ("OtherDomain", -3801)] {
+            let message = capture_error(domain, code, "display disconnected");
+            assert!(message.contains("display disconnected"));
+            assert!(!message.contains("系统设置"));
+        }
+    }
 }

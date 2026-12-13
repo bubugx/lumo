@@ -131,6 +131,7 @@ exports.activate = async function (context) {
             colorTheme: vscode.workspace.getConfiguration("workbench").get("colorTheme"),
             colorKind: vscode.window.activeColorTheme.kind,
             selection: { anchor: editor.selection.anchor, active: editor.selection.active },
+            selectedText: editor.document.getText(editor.selection),
             topLine: editor.visibleRanges[0]?.start.line + 1,
             diff:
               vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof

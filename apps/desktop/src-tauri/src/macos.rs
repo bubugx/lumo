@@ -8,7 +8,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use std::{cell::RefCell, ptr::NonNull};
 use tauri::{AppHandle, Emitter};
 
-pub fn editor_edit(redo: bool) {
+pub fn editor_edit(action: &str) {
     use objc2::{msg_send, runtime::AnyClass, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSView};
     use objc2_foundation::NSString;
@@ -22,7 +22,11 @@ pub fn editor_edit(redo: bool) {
     let Some(responder) = window.firstResponder() else {
         return;
     };
-    let selector = if redo { sel!(redo:) } else { sel!(undo:) };
+    let selector = match action {
+        "redo" => sel!(redo:),
+        "selectAll" => sel!(selectAll:),
+        _ => sel!(undo:),
+    };
     let fallback = {
         let responder = responder.clone();
         move || unsafe {
@@ -46,10 +50,7 @@ pub fn editor_edit(redo: bool) {
                 env!("OUT_DIR"),
                 "/editor_extensions/edit-shortcut.js"
             ))
-            .replace(
-                "__LUMO_EDIT_ACTION__",
-                if redo { "\"redo\"" } else { "\"undo\"" },
-            );
+            .replace("__LUMO_EDIT_ACTION__", &serde_json::json!(action).to_string());
             let callback = RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
                 let handled =
                     error.is_null() && !result.is_null() && unsafe { msg_send![result, boolValue] };
@@ -65,6 +66,30 @@ pub fn editor_edit(redo: bool) {
         candidate = unsafe { view.superview() };
     }
     fallback();
+}
+
+pub(crate) fn editor_control_paste(event: &NSEvent) -> bool {
+    use objc2::{msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSView};
+    let flags = event.modifierFlags();
+    if event.r#type() != NSEventType::KeyDown || event.keyCode() != 9 ||
+        !flags.contains(NSEventModifierFlags::Control) ||
+        flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Shift) {
+        return false;
+    }
+    let Some(marker) = MainThreadMarker::new() else { return false; };
+    let application = NSApplication::sharedApplication(marker);
+    let Some(window) = application.keyWindow() else { return false; };
+    let Some(responder) = window.firstResponder() else { return false; };
+    let mut candidate = responder.clone().downcast::<NSView>().ok();
+    while let Some(view) = candidate {
+        if view.downcast_ref::<crate::editor_extensions::mac_surface::LumoEditorSurface>().is_some() {
+            // WebKit clipboard reads lose the user gesture across the extension-host round trip.
+            return unsafe { msg_send![&*responder, tryToPerform: sel!(paste:), with: std::ptr::null::<AnyObject>()] };
+        }
+        candidate = unsafe { view.superview() };
+    }
+    false
 }
 
 pub fn pick_skills() -> Result<Vec<String>, String> {
@@ -146,6 +171,7 @@ pub fn install_search_shortcut(app: AppHandle) {
     let number = unsafe { (&*(pointer as *const objc2_app_kit::NSWindow)).windowNumber() };
     let callback = RcBlock::new(move |event: NonNull<NSEvent>| {
         let event_ref = unsafe { event.as_ref() };
+        if editor_control_paste(event_ref) { return std::ptr::null_mut(); }
         let flags = event_ref.modifierFlags();
         // Deliver search before AppKit's asynchronous menu dispatch, including
         // when a child WKWebView owns focus. Keep subsequent input in the main view.

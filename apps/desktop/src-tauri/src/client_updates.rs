@@ -15,6 +15,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tokio::io::AsyncWriteExt;
+#[cfg(target_os = "macos")]
+mod macos;
 
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Default, Serialize)]
@@ -417,8 +419,11 @@ async fn download(app: &AppHandle, update: &Update) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let verification_started = Instant::now();
     let verified = update.verify(&bytes);
-    app.state::<crate::diagnostics::Diagnostics>()
-        .outcome("client_update_verify", verification_started, verified.is_ok());
+    app.state::<crate::diagnostics::Diagnostics>().outcome(
+        "client_update_verify",
+        verification_started,
+        verified.is_ok(),
+    );
     verified
         .map_err(|_| "更新包签名或版本校验失败，已阻止安装，请重新下载或联系发布者".to_string())?;
     fs::rename(dir.join("package.part"), dir.join("package.bin")).map_err(|e| e.to_string())?;
@@ -470,7 +475,17 @@ pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<()
         s.phase = "installing".into();
         s.error = None;
     });
-    let result = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
+    #[cfg(target_os = "macos")]
+    let directory = cache(&app);
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            update.verify(&bytes).map_err(|error| error.to_string())?;
+            macos::verify_update(&bytes, &directory, &update.version)?;
+        }
+        update.install(bytes).map_err(|error| error.to_string())
+    })
+    .await;
     match result {
         Ok(Ok(())) => {
             // The installer handles rollback and its extraction directories. Delete

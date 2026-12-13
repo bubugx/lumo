@@ -64,10 +64,19 @@ test("live workbench resizing retries the latest target and ordinary layout canc
     await page.evaluate(() =>
       window.__lumoQueueDock({ width: 0, panel: { position: "bottom", size: 320 } }),
     );
-    await page.evaluate(() => {
-      window.qaPauseDock = false;
-    });
-    assert.equal(await resize(140), true);
+    assert.equal(
+      await page.evaluate(
+        (source) => {
+          window.qaPauseDock = false;
+          return (0, eval)(source);
+        },
+        source.replace(
+          "__LUMO_DOCK__",
+          JSON.stringify({ width: 0, panel: { position: "bottom", size: 140 } }),
+        ),
+      ),
+      true,
+    );
     await page.waitForTimeout(50);
     assert.equal(await page.locator(".part.panel").evaluate((node) => node.clientHeight), 140);
     assert.deepEqual(await page.evaluate(() => window.qaSizes), [260, 140]);
@@ -227,7 +236,7 @@ test("editor hovers stay inside their native region, flip below top-edge targets
   }
 });
 
-test("native edit menu sends undo/redo to Monaco and leaves ordinary and Find inputs to WebKit", async () => {
+test("native edit menu sends undo/redo/select all to Monaco and leaves ordinary and Find inputs to WebKit", async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     const page = await browser.newPage();
@@ -248,7 +257,7 @@ test("native edit menu sends undo/redo to Monaco and leaves ordinary and Find in
         event.preventDefault();
       }),
     );
-    for (const action of ["undo", "redo"]) {
+    for (const action of ["undo", "redo", "selectAll"]) {
       await page.locator("textarea").focus();
       assert.equal(
         await page.evaluate(script.replace("__LUMO_EDIT_ACTION__", JSON.stringify(action))),
@@ -258,12 +267,17 @@ test("native edit menu sends undo/redo to Monaco and leaves ordinary and Find in
     assert.deepEqual(events, [
       { key: "z", code: 90, meta: true, shift: false },
       { key: "z", code: 90, meta: true, shift: true },
+      { key: "a", code: 65, meta: true, shift: false },
     ]);
     for (const selector of ["#find", "#ordinary"]) {
       await page.locator(selector).focus();
-      assert.equal(await page.evaluate(script.replace("__LUMO_EDIT_ACTION__", '"undo"')), false);
+      for (const action of ["undo", "redo", "selectAll"])
+        assert.equal(
+          await page.evaluate(script.replace("__LUMO_EDIT_ACTION__", JSON.stringify(action))),
+          false,
+        );
     }
-    assert.equal(events.length, 2);
+    assert.equal(events.length, 3);
   } finally {
     await browser.close();
   }

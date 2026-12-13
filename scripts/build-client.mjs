@@ -3,6 +3,7 @@ import { readFile, mkdir, access } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve, delimiter } from "node:path";
 import { deploymentEnvironment, deploymentOrigin } from "./deployment-environment.mjs";
+import { macosBuildConfig, verifyMacosApp } from "./macos-signing.mjs";
 const root = resolve(import.meta.dirname, "..");
 const platform = process.argv[2];
 const targets = {
@@ -57,6 +58,7 @@ await mkdir(resolve(root, "work/artifacts"), { recursive: true });
 if (platform in targets) {
   if (platform.startsWith("mac-") && process.platform !== "darwin")
     throw new Error("macOS packages require a macOS builder");
+  if (platform.startsWith("mac-")) macosBuildConfig(env);
   if (!env.TAURI_SIGNING_PRIVATE_KEY)
     throw new Error("Set TAURI_SIGNING_PRIVATE_KEY to build a signed client release");
   if (!env.LUMO_UPDATER_PUBLIC_KEY && env.LUMO_UPDATER_PUBLIC_KEY_FILE)
@@ -78,7 +80,7 @@ if (platform in targets) {
   const bundle = resolve(root, "apps/desktop/src-tauri/target", target, "release/bundle");
   if (platform.startsWith("mac-")) {
     const app = resolve(bundle, "macos/Lumo.app");
-    await run("codesign", ["--verify", "--deep", "--strict", app]);
+    verifyMacosApp(app, env, { version });
     artifact = resolve(root, `work/artifacts/Lumo-${version}-${platform}.zip`);
     await run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, artifact]);
   } else {

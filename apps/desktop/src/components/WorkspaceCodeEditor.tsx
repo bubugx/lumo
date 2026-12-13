@@ -28,6 +28,8 @@ import { FileReferenceMenu, type FileReferenceTarget } from "./FileReferenceMenu
 import "../workspace-code.less";
 import { monacoTheme } from "../lib/editor-theme";
 import type { CodeLocationReader } from "../lib/editor-extensions";
+import { useHub } from "../lib/store";
+import { errorText } from "../lib/bridge";
 
 editor.defineTheme("lumo-light", monacoTheme(false));
 editor.defineTheme("lumo-dark", monacoTheme(true));
@@ -63,6 +65,7 @@ export function WorkspaceCode({
   value,
   original,
   onChange,
+  onSave,
   dark,
   fileReference,
   onLocationReady,
@@ -72,6 +75,7 @@ export function WorkspaceCode({
   value: string;
   original?: string;
   onChange?: (value: string) => void;
+  onSave?: () => void;
   dark: boolean;
   fileReference?: FileReferenceTarget;
   onLocationReady?: (read: CodeLocationReader | undefined) => void;
@@ -80,8 +84,8 @@ export function WorkspaceCode({
   const host = useRef<HTMLDivElement>(null);
   const active = useRef<editor.IStandaloneCodeEditor | null>(null);
   const baseModel = useRef<editor.ITextModel | undefined>(undefined);
-  const latest = useRef({ value, original, onChange, onLocationReady });
-  latest.current = { value, original, onChange, onLocationReady };
+  const latest = useRef({ value, original, onChange, onSave, onLocationReady });
+  latest.current = { value, original, onChange, onSave, onLocationReady };
   const syncing = useRef(false);
   const language = useMemo(() => languageFor(path), [path]);
   const diff = original !== undefined;
@@ -127,15 +131,58 @@ export function WorkspaceCode({
       ? viewer.getModifiedEditor()
       : editor.create(container, { ...options, model });
     active.current = code;
-    if (/Mac/.test(navigator.platform)) {
-      code.addCommand(
-        KeyMod.WinCtrl | KeyCode.KeyZ,
-        () => code.trigger("keyboard", "undo", null),
+    for (const pane of viewer ? [viewer.getOriginalEditor(), code] : [code]) {
+      pane.addCommand(
+        KeyMod.CtrlCmd | KeyCode.KeyS,
+        () => latest.current.onSave?.(),
         "editorTextFocus && !editorReadonly",
       );
-      code.addCommand(
-        KeyMod.WinCtrl | KeyMod.Shift | KeyCode.KeyZ,
-        () => code.trigger("keyboard", "redo", null),
+      if (!/Mac/.test(navigator.platform)) continue;
+      // Keep macOS Command shortcuts and accept Control for the same editor operations.
+      for (const [key, command, writable] of [
+        [KeyCode.KeyA, "editor.action.selectAll", false],
+        [KeyCode.KeyC, "editor.action.clipboardCopyAction", false],
+        [KeyCode.KeyX, "editor.action.clipboardCutAction", true],
+        [KeyCode.KeyZ, "undo", true],
+        [KeyMod.Shift | KeyCode.KeyZ, "redo", true],
+        [KeyCode.KeyY, "redo", true],
+        [KeyCode.KeyF, "actions.find", false],
+        [KeyCode.KeyH, "editor.action.startFindReplaceAction", true],
+      ] as const)
+        pane.addCommand(
+          KeyMod.WinCtrl | key,
+          () => pane.trigger("keyboard", command, null),
+          writable ? "editorTextFocus && !editorReadonly" : "editorTextFocus",
+        );
+      pane.addCommand(
+        KeyMod.WinCtrl | KeyCode.KeyV,
+        async () => {
+          // Monaco's standalone paste command depends on workbench-only services.
+          if (document.execCommand("paste")) return;
+          const model = pane.getModel(),
+            selection = pane.getSelection();
+          const version = model?.getVersionId();
+          try {
+            const text = await navigator.clipboard.readText();
+            const currentSelection = pane.getSelection();
+            if (
+              text &&
+              pane.hasTextFocus() &&
+              pane.getModel() === model &&
+              model?.getVersionId() === version &&
+              currentSelection &&
+              selection?.equalsSelection(currentSelection)
+            )
+              pane.trigger("keyboard", "paste", { text });
+          } catch (error) {
+            useHub.getState().notify(errorText(error));
+          }
+        },
+        "editorTextFocus && !editorReadonly",
+      );
+      pane.addCommand(
+        KeyMod.WinCtrl | KeyCode.KeyS,
+        () => latest.current.onSave?.(),
         "editorTextFocus && !editorReadonly",
       );
     }

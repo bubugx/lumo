@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { constants } from "node:fs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const exec = promisify(execFile);
 const output = resolve("work/editor-extensions-native");
@@ -19,6 +19,23 @@ const uiOnly = process.env.LUMO_EDITOR_QA_UI_ONLY === "1";
 const legacyLayout = process.env.LUMO_EDITOR_QA_LEGACY_LAYOUT === "1";
 const startupOnly = process.env.LUMO_EDITOR_QA_STARTUP_ONLY === "1";
 const undoOnly = process.env.LUMO_EDITOR_QA_UNDO_ONLY === "1";
+const shortcutsOnly = process.env.LUMO_EDITOR_QA_SHORTCUTS_ONLY === "1";
+const clipboardToken = randomUUID();
+const clipboardEnv = { ...process.env, LC_ALL: "en_US.UTF-8" };
+const clipboardBefore = shortcutsOnly
+  ? (await exec("/usr/bin/pbpaste", [], { maxBuffer: 16 * 1024 * 1024, env: clipboardEnv })).stdout
+  : undefined;
+async function writeClipboard(text) {
+  const process = spawn("/usr/bin/pbcopy", [], {
+    stdio: ["pipe", "ignore", "ignore"],
+    env: clipboardEnv,
+  });
+  process.stdin.end(text);
+  await new Promise((resolve, reject) => {
+    process.once("error", reject);
+    process.once("exit", (code) => (code === 0 ? resolve() : reject(Error("pbcopy failed"))));
+  });
+}
 const undoBaseline = process.env.LUMO_EDITOR_QA_UNDO_BASELINE === "1";
 const hoverOnly = process.env.LUMO_EDITOR_QA_HOVER_ONLY === "1";
 const diffOnly = process.env.LUMO_EDITOR_QA_DIFF_ONLY === "1";
@@ -90,6 +107,13 @@ const server = createServer(async (req, res) => {
       return res.end(JSON.stringify(value));
     }
     if (req.url === "/ui-result") return res.end(JSON.stringify(uiResult));
+    if (shortcutsOnly && req.url === "/clipboard-read/" + clipboardToken)
+      return res.end(
+        JSON.stringify(
+          (await exec("/usr/bin/pbpaste", [], { maxBuffer: 16 * 1024 * 1024, env: clipboardEnv }))
+            .stdout,
+        ),
+      );
     res.setHeader("content-type", "application/json");
     return res.end(
       JSON.stringify(req.url === "/hang" ? hang : { installed, tested, restored, relaunch }),
@@ -99,6 +123,11 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk;
   try {
     const value = JSON.parse(body);
+    if (shortcutsOnly && req.url === "/clipboard-seed/" + clipboardToken) {
+      const text = "Lumo clipboard 中文\nsecond line";
+      await writeClipboard(text);
+      return res.end(JSON.stringify(text));
+    }
     if (req.url === "/capture") {
       assert.match(value.name, /^[a-z0-9-]+$/);
       assert.ok(value.source.startsWith("data:image/png;base64,"));
@@ -504,6 +533,58 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
    await action(id,'open',{path:'readme.txt'});await qaAction('undo');
    await invoke('editor_extensions_close',{id});
    await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,diffOnly:true})});return;
+ }
+ if(${shortcutsOnly}) {
+   for(const modifier of ['command','control']) {
+     const edit=await qaAction('keyboard-focus');
+     const layout=window.__qaEditorTrace.findLast(call=>call.command==='editor_extensions_layout'&&call.args.visible&&!call.args.mirror).args;
+     await invoke('plugin:window|set_focus',{label:'main'});
+     await invoke('editor_extensions_layout',{...layout,focus:true});
+     const key=letter=>invoke('editor_extensions_key',{id,key:modifier+'-'+letter});
+     await key('a');
+     await wait(async()=>(await qaAction('inspect')).selectedText===edit.before,modifier+' select all');
+     await key('c');
+     const clipboard=()=>fetch(endpoint+'/clipboard-read/'+${JSON.stringify(clipboardToken)}).then(response=>response.json());
+     await wait(async()=>(await clipboard())===edit.before,modifier+' copy');
+     await key('x');
+     await wait(async()=>(await qaAction('inspect')).text==='',modifier+' cut');
+     assert(await clipboard()===edit.before,'cut did not copy selection');
+     await key('z');
+     await wait(async()=>(await qaAction('inspect')).text===edit.before,modifier+' undo cut');
+     const pasted=await fetch(endpoint+'/clipboard-seed/'+${JSON.stringify(clipboardToken)},{method:'POST',body:'{}'}).then(response=>response.json());
+     assert(await clipboard()===pasted,'native clipboard fixture did not store Unicode text');
+     await key('a');
+     await wait(async()=>(await qaAction('inspect')).selectedText===edit.before,modifier+' select all before paste');
+     await key('v');
+     await sleep(300);
+     const pasteState=await qaAction('inspect');
+     await report({check:'native-paste-observed',modifier,expectedLength:pasted.length,length:pasteState.text.length,start:pasteState.text.slice(0,90),selectedLength:pasteState.selectedText.length});
+     await wait(async()=>(await qaAction('inspect')).text===pasted,modifier+' multiline Unicode paste');
+     await key('s');
+     await wait(async()=>!(await qaAction('inspect')).dirty,modifier+' save pasted file');
+     await key('z');
+     await wait(async()=>(await qaAction('inspect')).text===edit.before,modifier+' undo paste');
+     await key('shift-z');
+     await wait(async()=>(await qaAction('inspect')).text===pasted,modifier+' redo paste');
+     await key('z');
+     await wait(async()=>(await qaAction('inspect')).text===edit.before,modifier+' restore file');
+     if(modifier==='control') {
+       await key('y');
+       await wait(async()=>(await qaAction('inspect')).text===pasted,'Control+Y redo');
+       await key('z');
+       await wait(async()=>(await qaAction('inspect')).text===edit.before,'Control+Z after Control+Y');
+     }
+     await key('s');
+     await wait(async()=>!(await qaAction('inspect')).dirty,modifier+' save restored file');
+     await key('f');
+     await wait(async()=>(await invoke('editor_extensions_inspect',{id})).focused?.ariaLabel==='查找',modifier+' find');
+     if(modifier==='control') {
+       await qaAction('keyboard-focus');await key('h');
+       await wait(async()=>['查找','替换'].includes((await invoke('editor_extensions_inspect',{id})).focused?.ariaLabel),'Control+H replace');
+     }
+     await report({check:'native-edit-shortcuts',modifier,all:true,copy:true,cut:true,paste:true,undo:true,redo:true,save:true,find:true,replace:modifier==='control'});
+   }
+   await invoke('editor_extensions_close',{id});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,shortcutsOnly:true})});return;
  }
  if(${undoOnly}) {
    window.__qaHoverOnly=${hoverOnly};
@@ -1149,6 +1230,7 @@ try {
           : "PASS native VS Code extensions, Vue intelligence, editing/search, extension-host hang isolation and recovery",
   );
 } finally {
+  if (clipboardBefore !== undefined) await writeClipboard(clipboardBefore);
   clearTimeout(timeout);
   if (child && child.exitCode === null) {
     const ended = new Promise((resolve) => child.once("exit", resolve));

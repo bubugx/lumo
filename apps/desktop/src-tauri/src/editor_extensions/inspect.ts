@@ -6,6 +6,7 @@ declare const __LUMO_INSPECT_GEOMETRY__: boolean;
     const style = node.ownerDocument.defaultView!.getComputedStyle(node);
     return {
       tag: node.tagName,
+      ariaLabel: node.getAttribute("aria-label"),
       class: node.className,
       inline: node.getAttribute("style"),
       x: box.x,

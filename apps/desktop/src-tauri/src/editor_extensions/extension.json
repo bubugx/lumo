@@ -17,7 +17,35 @@
   "contributes": {
     "keybindings": [
       { "command": "undo", "key": "ctrl+z", "when": "editorTextFocus && !editorReadonly" },
-      { "command": "redo", "key": "ctrl+shift+z", "when": "editorTextFocus && !editorReadonly" }
+      { "command": "redo", "key": "ctrl+shift+z", "when": "editorTextFocus && !editorReadonly" },
+      { "command": "redo", "key": "ctrl+y", "when": "editorTextFocus && !editorReadonly" },
+      { "command": "editor.action.selectAll", "key": "ctrl+a", "when": "isMac && editorTextFocus" },
+      {
+        "command": "editor.action.clipboardCopyAction",
+        "key": "ctrl+c",
+        "when": "isMac && editorTextFocus"
+      },
+      {
+        "command": "editor.action.clipboardCutAction",
+        "key": "ctrl+x",
+        "when": "isMac && editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "editor.action.clipboardPasteAction",
+        "key": "ctrl+v",
+        "when": "isMac && editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "workbench.action.files.save",
+        "key": "ctrl+s",
+        "when": "isMac && editorTextFocus && !editorReadonly"
+      },
+      { "command": "actions.find", "key": "ctrl+f", "when": "isMac && editorTextFocus" },
+      {
+        "command": "editor.action.startFindReplaceAction",
+        "key": "ctrl+h",
+        "when": "isMac && editorTextFocus && !editorReadonly"
+      }
     ],
     "configurationDefaults": {
       "files.autoSave": "off",

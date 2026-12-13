@@ -501,10 +501,11 @@ pub async fn editor_extensions_key(
     if !cfg!(debug_assertions) {
         return Err("仅调试版本可发送编辑器测试按键".into());
     }
-    if !matches!(
-        key.as_str(),
-        "input-b" | "command-z" | "command-shift-z" | "control-z" | "control-shift-z"
-    ) {
+    let parts: Vec<_> = key.split('-').collect();
+    let letter = *parts.last().unwrap_or(&"");
+    if key != "input-b" && !(matches!(parts.first(), Some(&"command" | &"control"))
+        && matches!(letter, "a" | "c" | "x" | "v" | "z" | "y" | "s" | "f" | "h")
+        && (parts.len() == 2 || parts.len() == 3 && parts[1] == "shift")) {
         return Err("不支持的编辑器测试按键".into());
     }
     #[cfg(target_os = "macos")]
@@ -525,14 +526,17 @@ pub async fn editor_extensions_key(
                 child.set_focus().map_err(|error|error.to_string())?;
                 let mut flags=if key.starts_with("command") {NSEventModifierFlags::Command} else if key.starts_with("control") {NSEventModifierFlags::Control} else {NSEventModifierFlags::empty()};
                 if key.contains("shift") {flags|=NSEventModifierFlags::Shift;}
-                let character=NSString::from_str(if key=="input-b" {"b"} else if key.contains("shift") {"Z"} else {"z"});
+                let letter=key.rsplit('-').next().unwrap();
+                let character=NSString::from_str(&if key.contains("shift") {letter.to_uppercase()} else {letter.into()});
+                let key_code=match letter {"a"=>0,"c"=>8,"x"=>7,"v"=>9,"y"=>16,"s"=>1,"f"=>3,"h"=>4,"b"=>11,_=>6};
                 let application=NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
                 for kind in [NSEventType::KeyDown,NSEventType::KeyUp] {
-                    let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(kind,NSPoint::new(0.,0.),flags,0.,native.windowNumber(),None,&character,&character,false,if key=="input-b" {11} else {6}).ok_or("无法创建编辑器测试按键")?;
+                    let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(kind,NSPoint::new(0.,0.),flags,0.,native.windowNumber(),None,&character,&character,false,key_code).ok_or("无法创建编辑器测试按键")?;
                     if kind==NSEventType::KeyDown && flags.contains(NSEventModifierFlags::Command) {
                         let menu: *mut AnyObject=msg_send![&*application, mainMenu];
                         if !menu.is_null() && msg_send![menu, performKeyEquivalent: &*event] {continue;}
                     }
+                    if crate::macos::editor_control_paste(&event) { continue; }
                     native.sendEvent(&event);
                 }
                 Ok::<(),String>(())

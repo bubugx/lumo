@@ -77,7 +77,7 @@ pub(super) fn check_permission() -> Result<(), String> {
     if unsafe { AXIsProcessTrusted() } {
         Ok(())
     } else {
-        Err("需要辅助功能权限：请在系统设置 → 隐私与安全性 → 辅助功能中启用 Lumo，然后重试。".into())
+        Err(super::permissions::denied("辅助功能"))
     }
 }
 
@@ -150,9 +150,8 @@ pub fn execute(pid: i32, request: &Value) -> Result<Value, String> {
                 walk(window, vec![i], &mut nodes, deadline, &mut truncated);
             }
             if nodes.is_empty() {
-                return Err(
-                    "应用没有可读取的窗口，或系统拒绝读取界面，请检查辅助功能权限。".into(),
-                );
+                check_permission()?;
+                return Err("辅助功能已授权，但目标应用没有返回可读取的窗口。请打开目标窗口，关闭系统弹窗后重试；部分应用不支持读取界面。".into());
             }
             Ok(json!({"nodes":nodes,"truncated":truncated}))
         }

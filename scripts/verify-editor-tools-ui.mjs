@@ -50,7 +50,7 @@ const server = await createViteServer({
         if (id.endsWith("/WorkspaceCodeEditor.tsx"))
           return code.replace(
             "active.current = code;",
-            "active.current = code; window.qaEditor = code; window.qaBaseModel = base;",
+            "active.current = code; window.qaEditor = code; window.qaBaseModel = base; window.qaDiff = viewer;",
           );
         if (id.endsWith("/TerminalPaneImpl.tsx"))
           return code
@@ -128,6 +128,101 @@ export async function call(command,args={}){
 await server.listen();
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
+  const shortcuts = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const shortcutPage = await shortcuts.newPage();
+  await shortcutPage.goto(server.resolvedUrls.local[0] + "?undo");
+  await shortcutPage.waitForFunction(() => window.qaEditor?.getRawOptions().readOnly === false);
+  for (const modifier of ["Control", "Meta"]) {
+    const before = await shortcutPage.evaluate(() => {
+      window.qaEditor.focus();
+      return window.qaEditor.getValue();
+    });
+    await shortcutPage.keyboard.press(modifier + "+a");
+    assert.equal(
+      await shortcutPage.evaluate(() =>
+        window.qaEditor.getModel().getValueInRange(window.qaEditor.getSelection()),
+      ),
+      before,
+    );
+    await shortcutPage.keyboard.press(modifier + "+c");
+    await shortcutPage.waitForFunction(
+      async (expected) => (await navigator.clipboard.readText()) === expected,
+      before,
+    );
+    await shortcutPage.keyboard.press(modifier + "+x");
+    await shortcutPage.waitForFunction(() => window.qaEditor.getValue() === "");
+    await shortcutPage.keyboard.press(modifier + "+z");
+    await shortcutPage.waitForFunction(
+      (expected) => window.qaEditor.getValue() === expected,
+      before,
+    );
+    const pasted = "Clipboard 中文\nsecond line";
+    await shortcutPage.evaluate((text) => navigator.clipboard.writeText(text), pasted);
+    await shortcutPage.keyboard.press(modifier + "+a");
+    await shortcutPage.keyboard.press(modifier + "+v");
+    await shortcutPage.waitForFunction(
+      (expected) => window.qaEditor.getValue() === expected,
+      pasted,
+    );
+    await shortcutPage.keyboard.press(modifier + "+s");
+    await shortcutPage.waitForFunction(
+      (expected) =>
+        window.qaContent === expected && !document.querySelector(".workspace-file-dirty"),
+      pasted,
+    );
+    await shortcutPage.keyboard.press(modifier + "+z");
+    await shortcutPage.waitForFunction(
+      (expected) => window.qaEditor.getValue() === expected,
+      before,
+    );
+    await shortcutPage.keyboard.press(modifier + "+Shift+z");
+    await shortcutPage.waitForFunction(
+      (expected) => window.qaEditor.getValue() === expected,
+      pasted,
+    );
+    await shortcutPage.keyboard.press(modifier + "+z");
+    await shortcutPage.keyboard.press(modifier + "+f");
+    await shortcutPage.locator(".find-widget.visible").waitFor();
+    await shortcutPage.keyboard.press("Escape");
+    await shortcutPage.evaluate(() => window.qaEditor.focus());
+    await shortcutPage.keyboard.press(modifier === "Control" ? "Control+h" : "Meta+Alt+f");
+    await shortcutPage.locator(".find-widget.visible .replace-part textarea").first().waitFor();
+    await shortcutPage.keyboard.press("Escape");
+  }
+  await shortcutPage.evaluate(() => window.qaOpen("example.ts", true));
+  await shortcutPage.waitForFunction(() => !!window.qaDiff);
+  for (const side of ["getOriginalEditor", "getModifiedEditor"]) {
+    const before = await shortcutPage.evaluate((side) => {
+      const code = window.qaDiff[side]();
+      code.focus();
+      return code.getValue();
+    }, side);
+    await shortcutPage.keyboard.press("Control+a");
+    assert.equal(
+      await shortcutPage.evaluate((side) => {
+        const code = window.qaDiff[side]();
+        return code.getModel().getValueInRange(code.getSelection());
+      }, side),
+      before,
+    );
+    await shortcutPage.keyboard.press("Control+c");
+    await shortcutPage.waitForFunction(
+      async (expected) => (await navigator.clipboard.readText()) === expected,
+      before,
+    );
+    await shortcutPage.keyboard.press("Control+x");
+    await shortcutPage.keyboard.press("Control+v");
+    assert.equal(
+      await shortcutPage.evaluate((side) => window.qaDiff[side]().getValue(), side),
+      before,
+    );
+  }
+  await shortcuts.close();
+  console.log(
+    "PASS Ctrl/Cmd select all, real clipboard copy/cut/paste, undo/redo, save, find/replace and read-only diff panes",
+  );
   const undoPage = await browser.newPage({ viewport: { width: 1120, height: 740 } });
   await undoPage.goto(server.resolvedUrls.local[0] + "?undo");
   await undoPage.waitForFunction(() => window.qaEditor?.getRawOptions().readOnly === false);

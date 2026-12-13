@@ -1,6 +1,7 @@
 import { readFile, writeFile, copyFile, rename, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { verifyMacosUpdate } from "./macos-signing.mjs";
 const platform = process.argv[2];
 const targets = {
   "mac-arm64": ["aarch64-apple-darwin", "darwin-aarch64"],
@@ -29,6 +30,7 @@ const signature = (await readFile(source + ".sig", "utf8")).trim();
 const trusted = Buffer.from(signature, "base64").toString().split("\n")[2];
 if (!trusted?.split(/\s+/).includes("version:" + version))
   throw new Error("Update signature must bind the current version");
+if (platform.startsWith("mac-")) await verifyMacosUpdate(source, process.env, { version });
 const data = await readFile(source),
   sha256 = createHash("sha256").update(data).digest("hex");
 const extension = platform.startsWith("mac-") ? ".app.tar.gz" : ".exe";

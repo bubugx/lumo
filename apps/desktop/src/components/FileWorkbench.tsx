@@ -1285,6 +1285,26 @@ function FileEditor({
       active = false;
     };
   }, [cwd, selected, sessionId, permission, text]);
+  async function saveFile() {
+    if (loading || paged || !editable || !latest.current.dirty || latest.current.saving) return;
+    const path = selected,
+      value = latest.current.content;
+    revision.current++;
+    latest.current.saving = true;
+    setSaving(true);
+    try {
+      if (sessionId) await syncPluginState(useHub.getState());
+      await call("write_workspace_file", { sessionId, cwd, path, content: value });
+      setSaved(value);
+      useHub.getState().notify("文件已保存");
+      void refresh();
+    } catch (e) {
+      useHub.getState().notify(errorText(e));
+    } finally {
+      latest.current.saving = false;
+      setSaving(false);
+    }
+  }
   return (
     <div className="workspace-file-editor" hidden={!active}>
       {active && (
@@ -1341,28 +1361,7 @@ function FileEditor({
                 aria-label="保存文件"
                 tooltip={editable ? "保存文件" : "只读文件"}
                 disabled={loading || paged || !editable || !dirty || saving}
-                onClick={async () => {
-                  const path = selected,
-                    value = content;
-                  revision.current++;
-                  setSaving(true);
-                  try {
-                    if (sessionId) await syncPluginState(useHub.getState());
-                    await call("write_workspace_file", {
-                      sessionId,
-                      cwd,
-                      path,
-                      content: value,
-                    });
-                    setSaved(value);
-                    useHub.getState().notify("文件已保存");
-                    void refresh();
-                  } catch (e) {
-                    useHub.getState().notify(errorText(e));
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
+                onClick={() => void saveFile()}
               >
                 <Save size={14} aria-hidden="true" />
               </ToolIconButton>
@@ -1412,6 +1411,7 @@ function FileEditor({
           </FileReferenceMenu>
         ) : (
           <WorkspaceCode
+            onSave={() => void saveFile()}
             reveal={file.reveal}
             onLocationReady={(read) => onLocationReady(selected, read)}
             path={selected}

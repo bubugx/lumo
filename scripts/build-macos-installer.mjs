@@ -63,4 +63,5 @@ run(python, [
   resolve(release, "bundle/macos/Lumo.app"),
   "--output",
   resolve(release, `bundle/dmg/Lumo_${version}_${arch}.dmg`),
+  ...(profile === "debug" ? ["--development"] : []),
 ]);

@@ -47,14 +47,16 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
     #[cfg(target_os = "macos")]
-    let (undo, redo) = (
+    let (undo, redo, select_all) = (
         item("edit-undo", "撤销", Some("CmdOrCtrl+Z"))?,
         item("edit-redo", "重做", Some("CmdOrCtrl+Shift+Z"))?,
+        item("edit-select-all", "全选", Some("CmdOrCtrl+A"))?,
     );
     #[cfg(not(target_os = "macos"))]
-    let (undo, redo) = (
+    let (undo, redo, select_all) = (
         Native::undo(app, Some("撤销"))?,
         Native::redo(app, Some("重做"))?,
+        Native::select_all(app, Some("全选"))?,
     );
     let edit = Submenu::with_items(
         app,
@@ -67,7 +69,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &Native::cut(app, Some("剪切"))?,
             &Native::copy(app, Some("复制"))?,
             &Native::paste(app, Some("粘贴"))?,
-            &Native::select_all(app, Some("全选"))?,
+            &select_all,
         ],
     )?;
     let view = Submenu::with_items(
@@ -116,9 +118,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 pub fn action(app: &AppHandle, id: &str) {
     match id {
         #[cfg(target_os = "macos")]
-        "edit-undo" | "edit-redo" => {
-            let redo = id == "edit-redo";
-            let _ = app.run_on_main_thread(move || crate::macos::editor_edit(redo));
+        "edit-undo" | "edit-redo" | "edit-select-all" => {
+            let action = match id { "edit-redo" => "redo", "edit-select-all" => "selectAll", _ => "undo" };
+            let _ = app.run_on_main_thread(move || crate::macos::editor_edit(action));
         }
         "main" => {
             let _ = crate::focus_main(app.clone());

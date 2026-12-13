@@ -24,7 +24,7 @@ def run(*args, capture=False):
     return subprocess.run([str(x) for x in args], check=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
-def build(app, destination):
+def build(app, destination, development=False):
     if sys.platform != "darwin":
         raise SystemExit("macOS 安装镜像必须在 macOS 上构建")
     if not (app / "Contents/MacOS/lumo").is_file():
@@ -32,6 +32,7 @@ def build(app, destination):
     layout = json.loads((ART / "layout.json").read_text())
     # Refuse to package an app whose existing signature is no longer valid.
     run("codesign", "--verify", "--deep", "--strict", app)
+    run("node", ROOT / "scripts/macos-signing.mjs", app, *(["--development"] if development else []))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lumo-installer-") as temporary:
         temporary = Path(temporary)
@@ -95,5 +96,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--development", action="store_true")
     args = parser.parse_args()
-    build(args.app.resolve(), args.output.resolve())
+    build(args.app.resolve(), args.output.resolve(), args.development)

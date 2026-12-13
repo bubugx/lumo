@@ -2,6 +2,8 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod permissions;
+#[cfg(target_os = "macos")]
 mod screenshot;
 use serde_json::{json, Value};
 use std::{
@@ -55,9 +57,8 @@ async fn script(request: &Value) -> Result<Value, String> {
     .map_err(|_| "无法启动系统应用操作接口")?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
-        if message.contains("-1743") || message.contains("-1719") || message.contains("not allowed")
-        {
-            return Err("系统未授权应用操作。请在系统设置 → 隐私与安全性 → 自动化及辅助功能中允许 Lumo，然后重试。".into());
+        if message.contains("-1743") {
+            return Err("macOS 拒绝了 Apple Events 自动化请求，请在系统设置 → 隐私与安全性 → 自动化中允许当前运行的 Lumo。".into());
         }
         return Err(format!(
             "应用操作失败：{}",
@@ -142,7 +143,6 @@ pub async fn dispatch(
     }
     #[cfg(target_os = "macos")]
     if action == "screenshot" {
-        screenshot::check_permission()?;
         run.authorize_screen_capture().await?;
     }
     if action != "screenshot" {
@@ -150,7 +150,8 @@ pub async fn dispatch(
         if ["snapshot", "click", "fill", "key"].contains(&action) {
             macos::check_permission()?;
         }
-        run.authorize_host_operation("操作电脑应用", json!({"tool":method,"input":args})).await?;
+        run.authorize_host_operation("操作电脑应用", json!({"tool":method,"input":args}))
+            .await?;
     }
     let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
     if *run.done.borrow() || *run.cancel.borrow() {

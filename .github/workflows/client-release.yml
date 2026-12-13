@@ -68,6 +68,26 @@ jobs:
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+      - name: Import persistent macOS signing certificate
+        if: startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_CERTIFICATE:?Import the existing persistent macOS signing p12 as APPLE_CERTIFICATE}"
+          certificate="$RUNNER_TEMP/lumo-signing.p12"
+          keychain="$RUNNER_TEMP/lumo-signing.keychain-db"
+          password="$(openssl rand -base64 32)"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
       - name: Build client and stage verified metadata
         shell: bash
         env:
@@ -80,6 +100,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           if [[ "$MODE" == check ]]; then
+            export LUMO_MACOS_CHECK_BUILD=1
             export LUMO_PUBLIC_ORIGIN="${LUMO_PUBLIC_ORIGIN:-https://lumo.example.com}"
             if [[ "$PLATFORM" != android ]]; then
               pnpm --dir apps/desktop exec tauri signer generate --ci --write-keys "$RUNNER_TEMP/check.key" > /dev/null
@@ -88,6 +109,14 @@ jobs:
             fi
           fi
           pnpm run client:build "$PLATFORM"
+      - name: Remove temporary macOS signing keychain
+        if: always() && startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/lumo-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/lumo-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/lumo-signing.p12"
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.platform }}
