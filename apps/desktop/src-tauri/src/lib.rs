@@ -230,6 +230,7 @@ fn append_user_cli_paths(paths: &mut Vec<PathBuf>, home: &std::path::Path) {
         ".local/bin",
         ".cargo/bin",
         ".cursor/bin",
+        ".gemini/bin",
         ".npm-global/bin",
         ".volta/bin",
         ".asdf/shims",
@@ -324,7 +325,9 @@ async fn refreshed_agent_path(base: &str) -> String {
             }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            paths.push(PathBuf::from(local).join("Microsoft/WinGet/Links"));
+            let root = PathBuf::from(local);
+            paths.push(root.join("Microsoft/WinGet/Links"));
+            paths.push(root.join("agy/bin"));
         }
         return std::env::join_paths(paths)
             .unwrap_or_default()
@@ -526,6 +529,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             let check: Option<(&[&str], &str)> = match a.id.as_str() {
                 "codex" => Some((&["login", "status"], "codex login")),
                 "claude" => Some((&["auth", "status", "--json"], "claude auth login")),
+                "antigravity" => Some((&["login", "--status"], "agy login")),
                 "cursor" => Some((&["status"], "cursor-agent login")),
                 "kiro" => Some((&["whoami"], "kiro-cli login")),
                 _ => None,
@@ -3252,6 +3256,27 @@ mod agent_discovery_tests {
             .unwrap(),
             std::fs::canonicalize(file).unwrap()
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn finds_antigravity_when_its_user_bin_is_missing_from_path() {
+        let root = std::env::temp_dir().join(format!("lumo-path-{}", uuid::Uuid::new_v4()));
+        let bin = root.join(".gemini/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let agy = bin.join("agy");
+        std::fs::write(&agy, b"fixture").unwrap();
+
+        let mut paths = vec![root.join("system-bin")];
+        let initial_path = std::env::join_paths(&paths).unwrap();
+        assert!(resolve_command("agy", &initial_path.to_string_lossy()).is_none());
+        append_user_cli_paths(&mut paths, &root);
+        let search = std::env::join_paths(&paths).unwrap();
+        assert_eq!(
+            resolve_command("agy", &search.to_string_lossy()).as_deref(),
+            agy.to_str()
+        );
+
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

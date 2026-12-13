@@ -62,6 +62,16 @@ export const AGENTS: Agent[] = [
     description: "Google · Agent Client Protocol",
   },
   {
+    id: "antigravity",
+    name: "Antigravity",
+    command: "agy",
+    args: ["acp"],
+    protocol: "acp",
+    env: {},
+    color: "#5579c6",
+    description: "Google 反重力 · Agent Client Protocol",
+  },
+  {
     id: "kiro",
     name: "Kiro CLI",
     command: "kiro-cli",
