@@ -12,22 +12,17 @@ import { SessionExplorerError } from "./errors";
  * an offset cursor, so a scan inserting newer rows between fetches shifts
  * later rows into the next page and repeats them.
  */
-export function dedupeSessions<T extends { sessionId: string }>(
-  rows: readonly T[],
-): T[] {
+export function dedupeSessions<T extends { sessionId: string }>(rows: readonly T[]): T[] {
   const seen = new Set<string>();
   return rows.filter((r) => !seen.has(r.sessionId) && !!seen.add(r.sessionId));
 }
 
-const isGzip = (b: Uint8Array) =>
-  b.length > 2 && b[0] === 0x1f && b[1] === 0x8b;
+const isGzip = (b: Uint8Array) => b.length > 2 && b[0] === 0x1f && b[1] === 0x8b;
 
 /** Inflate gzip bytes with the browser's own `DecompressionStream`. */
 export async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined") return gunzipSync(bytes);
-  const stream = new Response(bytes as BodyInit).body!.pipeThrough(
-    new DecompressionStream("gzip"),
-  );
+  const stream = new Response(bytes as BodyInit).body!.pipeThrough(new DecompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 

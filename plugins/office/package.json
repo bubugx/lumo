@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/office",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "type": "module",
   "description": "Lumo 协作办公室：可回放的立体 Agent 工作空间",
   "license": "MIT",
@@ -15,9 +15,10 @@
     "REACT-LICENSE.txt"
   ],
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node --experimental-strip-types build.mjs",
     "prepack": "pnpm run build",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --project tsconfig.json"
   },
   "devDependencies": {
     "esbuild": "^0.28.1",
@@ -37,7 +38,7 @@
       "apiVersion": 1,
       "id": "lumo.office",
       "name": "协作办公室",
-      "version": "0.4.6",
+      "version": "0.4.7",
       "description": "查看角色模式的自动分工、实际参与角色、上下文来源和交接，回放 Agent 执行过程。",
       "permissions": [
         "session.read"

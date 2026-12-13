@@ -1,11 +1,8 @@
-import type {
-  SessionExplorerSession,
-  SessionMap,
-} from '@/core/schema';
-import { SessionExplorerError } from './errors';
-import { listRows } from './memoryListing';
-import { fnv1a, parseMapBytes, rowFromMap } from './parse';
-import type { SessionMapSource } from './source';
+import type { SessionExplorerSession, SessionMap } from "@/core/schema";
+import { SessionExplorerError } from "./errors";
+import { listRows } from "./memoryListing";
+import { fnv1a, parseMapBytes, rowFromMap } from "./parse";
+import type { SessionMapSource } from "./source";
 
 export interface OpenResult {
   added: string[];
@@ -20,9 +17,9 @@ export interface FileSource extends SessionMapSource {
 }
 
 const REASON: Record<string, string> = {
-  unsupported_schema: 'not an agentplay v1 document',
-  invalid_file: 'not valid JSON',
-  unsupported_file: 'gzip is not supported by this browser',
+  unsupported_schema: "not an agentplay v1 document",
+  invalid_file: "not valid JSON",
+  unsupported_file: "gzip is not supported by this browser",
 };
 
 /**
@@ -36,7 +33,7 @@ export function fileSource(): FileSource {
     get id() {
       return `files:${generation}`;
     },
-    label: 'Opened files',
+    label: "Opened files",
     get size() {
       return docs.size;
     },
@@ -48,13 +45,13 @@ export function fileSource(): FileSource {
           const map = await parseMapBytes(bytes);
           const row = rowFromMap(map, {
             contentHash: fnv1a(bytes),
-            bytesGz: f.name.endsWith('.gz') ? bytes.length : null,
+            bytesGz: f.name.endsWith(".gz") ? bytes.length : null,
           });
           docs.set(row.sessionId, { map, row });
           out.added.push(row.sessionId);
         } catch (err) {
-          const code = err instanceof SessionExplorerError ? err.code : '';
-          out.failed.push({ name: f.name, reason: REASON[code] ?? 'could not be read' });
+          const code = err instanceof SessionExplorerError ? err.code : "";
+          out.failed.push({ name: f.name, reason: REASON[code] ?? "could not be read" });
         }
       }
       if (out.added.length) generation++;
@@ -62,11 +59,24 @@ export function fileSource(): FileSource {
     },
     async status() {
       const rows = [...docs.values()].map((d) => d.row);
-      const latest = rows.map((r) => r.sessionDate ?? '').sort().pop() || null;
-      return { success: true, available: rows.length > 0, mapCount: rows.length, latestSessionDate: latest, scanning: false };
+      const latest =
+        rows
+          .map((r) => r.sessionDate ?? "")
+          .sort()
+          .pop() || null;
+      return {
+        success: true,
+        available: rows.length > 0,
+        mapCount: rows.length,
+        latestSessionDate: latest,
+        scanning: false,
+      };
     },
     async sessions(params) {
-      return listRows([...docs.values()].map((d) => d.row), params);
+      return listRows(
+        [...docs.values()].map((d) => d.row),
+        params,
+      );
     },
     async maps(ids) {
       return {
@@ -75,14 +85,20 @@ export function fileSource(): FileSource {
         maps: ids.map((id) => {
           const d = docs.get(id);
           return d
-            ? { sessionId: id, url: `memory:${encodeURIComponent(id)}`, schemaVersion: 1, contentHash: d.row.contentHash ?? id, bytesGz: d.row.bytesGz }
-            : { sessionId: id, status: 'not_found' as const };
+            ? {
+                sessionId: id,
+                url: `memory:${encodeURIComponent(id)}`,
+                schemaVersion: 1,
+                contentHash: d.row.contentHash ?? id,
+                bytesGz: d.row.bytesGz,
+              }
+            : { sessionId: id, status: "not_found" as const };
         }),
       };
     },
     async fetchMap(meta) {
       const d = docs.get(meta.sessionId);
-      if (!d) throw new SessionExplorerError('map not open', 'not_found');
+      if (!d) throw new SessionExplorerError("map not open", "not_found");
       return d.map;
     },
   };

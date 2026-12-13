@@ -67,9 +67,7 @@ await writeFile(
     build: { beforeBuildCommand: "", frontendDist: output },
     bundle: { active: false, createUpdaterArtifacts: false },
     app: {
-      windows: [
-        { label: "main", title: "部署空间原生验收", width: 1280, height: 900 },
-      ],
+      windows: [{ label: "main", title: "部署空间原生验收", width: 1280, height: 900 }],
     },
   }),
 );
@@ -102,10 +100,7 @@ try {
   let timer;
   const report = await Promise.race([
     done,
-    new Promise(
-      (_, j) =>
-        (timer = setTimeout(() => j(Error("native QA timeout")), 90000)),
-    ),
+    new Promise((_, j) => (timer = setTimeout(() => j(Error("native QA timeout")), 90000))),
   ]).finally(() => clearTimeout(timer));
   await writeFile(
     resolve(output, "result.json"),

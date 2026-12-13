@@ -1,16 +1,10 @@
-import { translate } from '../locales/zh-CN';
+import { translate } from "../locales/zh-CN";
 /**
  * Canvas painters for the Session Explorer timeline (`SessionTimeline`).
  * Each takes the shared draw environment and one lane; none keeps state.
  */
-import type { SessionMapEvent } from './schema';
-import {
-  CATEGORY_COLOR,
-  CONTEXT_COLOR,
-  KIND_META,
-  kindMeta,
-  kindStyle,
-} from './eventColors';
+import type { SessionMapEvent } from "./schema";
+import { CATEGORY_COLOR, CONTEXT_COLOR, KIND_META, kindMeta, kindStyle } from "./eventColors";
 import {
   categoryOf,
   displayCategory,
@@ -18,9 +12,9 @@ import {
   matchesAnyCategory,
   sizeMetric,
   type Category,
-} from './sessionLayout';
-import { clockAt, fmtTok, llmTokens } from './sessionMapModel';
-import { LANE_LABEL, type LaneKey, type TaskWindow } from './sessionScope';
+} from "./sessionLayout";
+import { clockAt, fmtTok, llmTokens } from "./sessionMapModel";
+import { LANE_LABEL, type LaneKey, type TaskWindow } from "./sessionScope";
 
 /** Row geometry (CSS px). */
 export const TL = {
@@ -32,7 +26,7 @@ export const TL = {
   axisH: 14,
 };
 
-const ROW_H: Record<LaneKey | 'sub', number> = {
+const ROW_H: Record<LaneKey | "sub", number> = {
   tasks: 30,
   events: 30,
   ctx: 32,
@@ -44,7 +38,7 @@ const ROW_H: Record<LaneKey | 'sub', number> = {
 export interface Lane {
   /** the lane key, or the agent id of one expanded subagent row */
   id: string;
-  key: LaneKey | 'sub';
+  key: LaneKey | "sub";
   label: string;
   h: number;
   y: number;
@@ -62,26 +56,25 @@ export function buildLanes(
   visible: ReadonlySet<LaneKey>,
   subRows: readonly { id: string; label: string }[] | null,
   expanded: boolean,
-  tasksLabel = LANE_LABEL.tasks
+  tasksLabel = LANE_LABEL.tasks,
 ): { lanes: Lane[]; bottom: number } {
-  const rows: Omit<Lane, 'y'>[] = [];
+  const rows: Omit<Lane, "y">[] = [];
   for (const key of Object.keys(LANE_LABEL) as LaneKey[]) {
     if (!visible.has(key)) continue;
     const label =
-      key === 'subs'
+      key === "subs"
         ? `Subagents (${subRows?.length ?? 0})`
-        : key === 'tasks'
+        : key === "tasks"
           ? tasksLabel
           : LANE_LABEL[key];
     rows.push({ id: key, key, label, h: ROW_H[key] });
-    if (key === 'subs' && expanded && subRows)
-      for (const s of subRows)
-        rows.push({ id: s.id, key: 'sub', label: s.label, h: ROW_H.sub });
+    if (key === "subs" && expanded && subRows)
+      for (const s of subRows) rows.push({ id: s.id, key: "sub", label: s.label, h: ROW_H.sub });
   }
   let y = TL.top;
   const lanes = rows.map((l) => {
     const lane = { ...l, y };
-    y += l.h + (l.key === 'sub' ? TL.subGap : TL.gap);
+    y += l.h + (l.key === "sub" ? TL.subGap : TL.gap);
     return lane;
   });
   return { lanes, bottom: y };
@@ -92,39 +85,36 @@ export function buildLanes(
 export function optionalLanesHeight(
   visible: ReadonlySet<LaneKey>,
   subRows: readonly { id: string; label: string }[] | null,
-  expanded: boolean
+  expanded: boolean,
 ): number {
-  const base = new Set([...visible].filter((k) => k !== 'ctx' && k !== 'subs'));
-  return (
-    buildLanes(visible, subRows, expanded).bottom -
-    buildLanes(base, subRows, false).bottom
-  );
+  const base = new Set([...visible].filter((k) => k !== "ctx" && k !== "subs"));
+  return buildLanes(visible, subRows, expanded).bottom - buildLanes(base, subRows, false).bottom;
 }
 
 /** Events drawn on the agent rows (the tool-ish work of that agent). */
 const onAgentRow = (e: SessionMapEvent) =>
-  e.kind !== 'user' &&
-  e.kind !== 'compaction' &&
-  e.kind !== 'error' &&
-  e.kind !== 'llm' &&
-  e.kind !== 'delay';
+  e.kind !== "user" &&
+  e.kind !== "compaction" &&
+  e.kind !== "error" &&
+  e.kind !== "llm" &&
+  e.kind !== "delay";
 
 /** Which events the hover snaps to on a lane (none: the raw index). On the
  * Events bar that is the selected categories' events, if any are selected. */
 export function laneSnap(
   lane: Lane,
-  selected: ReadonlySet<Category> = new Set()
+  selected: ReadonlySet<Category> = new Set(),
 ): ((e: SessionMapEvent) => boolean) | undefined {
   switch (lane.key) {
-    case 'events':
+    case "events":
       return selected.size ? (e) => matchesAnyCategory(e, selected) : undefined;
-    case 'ctx':
-      return (e) => e.kind === 'llm' || e.kind === 'compaction';
-    case 'main':
-      return (e) => e.agent === 'main' && onAgentRow(e);
-    case 'subs':
-      return (e) => e.agent !== 'main' && onAgentRow(e);
-    case 'sub':
+    case "ctx":
+      return (e) => e.kind === "llm" || e.kind === "compaction";
+    case "main":
+      return (e) => e.agent === "main" && onAgentRow(e);
+    case "subs":
+      return (e) => e.agent !== "main" && onAgentRow(e);
+    case "sub":
       return (e) => e.agent === lane.id && onAgentRow(e);
     default:
       return undefined;
@@ -151,17 +141,17 @@ export interface DrawEnv {
 export function drawLaneFrames(
   g: DrawEnv,
   lanes: readonly Lane[],
-  htmlLabels: (l: Lane) => boolean
+  htmlLabels: (l: Lane) => boolean,
 ) {
   const { ctx, col } = g;
   for (const ln of lanes) {
-    const chart = ln.key === 'ctx';
+    const chart = ln.key === "ctx";
     if (!chart) {
-      ctx.fillStyle = col('var(--ds-gray-subtlest)');
+      ctx.fillStyle = col("var(--ds-gray-subtlest)");
       ctx.fillRect(TL.labelW, ln.y, g.plotW, ln.h);
     }
     if (htmlLabels(ln)) continue;
-    ctx.fillStyle = col('var(--ds-text-subtle)');
+    ctx.fillStyle = col("var(--ds-text-subtle)");
     ctx.fillText(translate(ln.label), 4, ln.y + (chart ? ln.h / 2 - 6 : ln.h / 2));
   }
 }
@@ -172,7 +162,7 @@ export function drawTasks(
   TK: Lane,
   windows: readonly TaskWindow[],
   task: number | null,
-  startedAt: string
+  startedAt: string,
 ) {
   const { ctx, col, x, cw } = g;
   for (const w of windows) {
@@ -186,16 +176,12 @@ export function drawTasks(
     // backdrop) -- low contrast, hard to read. Same
     // gray the lane rows themselves already use (proven legible here) as
     // the fill, with the higher-emphasis text token as the label colour.
-    ctx.fillStyle = col(
-      sel ? 'var(--ds-brand-lightest)' : 'var(--ds-gray-subtlest)'
-    );
+    ctx.fillStyle = col(sel ? "var(--ds-brand-lightest)" : "var(--ds-gray-subtlest)");
     ctx.fillRect(x0 + 1, TK.y, Math.max(2, x1 - x0 - 2), TK.h);
-    ctx.strokeStyle = col(
-      sel ? 'var(--ds-brand-default)' : 'var(--ds-border-darker)'
-    );
+    ctx.strokeStyle = col(sel ? "var(--ds-brand-default)" : "var(--ds-border-darker)");
     ctx.lineWidth = 1;
     ctx.strokeRect(x0 + 1.5, TK.y + 0.5, Math.max(2, x1 - x0 - 3), TK.h - 1);
-    ctx.fillStyle = col('var(--ds-brand-default)');
+    ctx.fillStyle = col("var(--ds-brand-default)");
     ctx.fillRect(x0 + 1, TK.y, Math.max(2, x1 - x0 - 2), 2.5);
     ctx.globalAlpha = 1;
     // Always `n · name`, clipped to the bracket: no width threshold that
@@ -206,18 +192,14 @@ export function drawTasks(
     ctx.beginPath();
     ctx.rect(x0 + 4, TK.y, room, TK.h);
     ctx.clip();
-    ctx.fillStyle = col(
-      sel ? 'var(--ds-brand-default)' : 'var(--ds-text-darker)'
-    );
+    ctx.fillStyle = col(sel ? "var(--ds-brand-default)" : "var(--ds-text-darker)");
     ctx.fillText(`${w.n} · ${translate(w.name)}`, x0 + 6, TK.y + 11);
-    ctx.fillStyle = col(
-      sel ? 'var(--ds-brand-default)' : 'var(--ds-text-subtle)'
-    );
+    ctx.fillStyle = col(sel ? "var(--ds-brand-default)" : "var(--ds-text-subtle)");
     ctx.font = g.mono;
     ctx.fillText(
       `${clockAt(startedAt, w.startT).slice(0, 5)}–${clockAt(startedAt, w.endT).slice(0, 5)}`,
       x0 + 6,
-      TK.y + 22
+      TK.y + 22,
     );
     ctx.font = g.sans;
     ctx.restore();
@@ -232,7 +214,7 @@ export function drawContext(
     max: number;
     values: ArrayLike<number>;
     before: Map<number, number>;
-  }
+  },
 ) {
   const { ctx, col, x, events } = g;
   const N = events.length;
@@ -258,18 +240,18 @@ export function drawContext(
   ctx.strokeStyle = col(CONTEXT_COLOR);
   ctx.lineWidth = 1.4;
   ctx.stroke();
-  ctx.fillStyle = col('var(--ds-text-subtle)');
+  ctx.fillStyle = col("var(--ds-text-subtle)");
   ctx.fillText(`${fmtTok(series.max)} 最大`, 4, C.y + C.h / 2 + 8);
   ctx.font = g.mono;
   ctx.fillStyle = col(KIND_META.compaction.color);
   events.forEach((e, i) => {
-    if (e.kind !== 'compaction') return;
+    if (e.kind !== "compaction") return;
     const cx = x(i);
     ctx.fillRect(cx - 0.75, C.y, 1.5, C.h);
     ctx.fillText(
       `${fmtTok(e.preTokens ?? 0)}→${fmtTok(e.postTokens ?? 0)}`,
       Math.min(cx + 5, g.width - 70),
-      C.y + 8
+      C.y + 8,
     );
   });
   ctx.font = g.sans;
@@ -306,19 +288,16 @@ const DIM_H = 0.45;
  * is selected (`sizeMetric`), everything else full height. */
 function markSize(
   e: SessionMapEvent,
-  metric: 'cost' | 'tokens' | null,
-  s: EventScales
+  metric: "cost" | "tokens" | null,
+  s: EventScales,
 ): { f: number; w: number } {
-  if (metric && e.kind === 'llm') {
+  if (metric && e.kind === "llm") {
     const m =
-      metric === 'cost'
-        ? magnitude(e.cost ?? 0, s.maxCost)
-        : magnitude(llmTokens(e), s.maxTok);
+      metric === "cost" ? magnitude(e.cost ?? 0, s.maxCost) : magnitude(llmTokens(e), s.maxTok);
     return { f: Math.max(0.12, m), w: 2 + 3.5 * m };
   }
-  if (e.kind === 'user')
-    return { f: 0.45 + 0.55 * Math.sqrt((e.chars ?? 0) / s.maxChars), w: 2 };
-  if (e.kind === 'delay') {
+  if (e.kind === "user") return { f: 0.45 + 0.55 * Math.sqrt((e.chars ?? 0) / s.maxChars), w: 2 };
+  if (e.kind === "delay") {
     const logMax = Math.log(1 + s.maxDelayMs / 1000) || 1;
     const f = Math.log(1 + (e.ms ?? 0) / 1000) / logMax;
     return { f: 0.35 + 0.65 * Math.min(1, f), w: 2 };
@@ -334,19 +313,19 @@ function drawSelectedMark(
   i: number,
   cat: Category,
   size: { f: number; w: number },
-  emph: boolean
+  emph: boolean,
 ) {
   const { ctx, col, x, events } = g;
   const e = events[i];
   const xc = x(i);
-  if (cat === 'out') {
-    const kind = e.vcs?.action === 'pr_create' ? 'pr_create' : e.kind;
+  if (cat === "out") {
+    const kind = e.vcs?.action === "pr_create" ? "pr_create" : e.kind;
     ctx.fillStyle = col(kindMeta(kind).color);
     diamond(g, xc, E.y + E.h / 2, 5);
     ctx.fill();
     if (emph) {
       diamond(g, xc, E.y + E.h / 2, 8);
-      ctx.strokeStyle = col('var(--ds-text-darker)');
+      ctx.strokeStyle = col("var(--ds-text-darker)");
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
@@ -368,7 +347,7 @@ export function drawEvents(
   E: Lane,
   selected: ReadonlySet<Category>,
   scale: EventScales,
-  emph: ReadonlySet<number>
+  emph: ReadonlySet<number>,
 ) {
   const { ctx, col, x, events } = g;
   const on: number[] = [];
@@ -392,7 +371,7 @@ export function drawEvents(
       i,
       displayCategory(e, selected),
       markSize(e, metric, scale),
-      emph.has(i)
+      emph.has(i),
     );
   }
 }
@@ -400,18 +379,15 @@ export function drawEvents(
 /** Agent rows: main, all subagents combined, and each expanded subagent. */
 export function drawAgentRows(g: DrawEnv, lanes: readonly Lane[]) {
   const { ctx, col, x, cw, events } = g;
-  const main = lanes.find((l) => l.key === 'main');
-  const subs = lanes.find((l) => l.key === 'subs');
-  const rows = new Map(
-    lanes.filter((l) => l.key === 'sub').map((l) => [l.id, l])
-  );
+  const main = lanes.find((l) => l.key === "main");
+  const subs = lanes.find((l) => l.key === "subs");
+  const rows = new Map(lanes.filter((l) => l.key === "sub").map((l) => [l.id, l]));
   if (!main && !subs && !rows.size) return;
   events.forEach((e, i) => {
     if (!onAgentRow(e)) return;
     ctx.fillStyle = col(kindStyle(e).color);
     const bx = x(i) - cw / 2;
-    const targets =
-      e.agent === 'main' ? [main] : [subs, rows.get(e.agent ?? '')];
+    const targets = e.agent === "main" ? [main] : [subs, rows.get(e.agent ?? "")];
     for (const ln of targets) if (ln) ctx.fillRect(bx, ln.y + 1, cw, ln.h - 2);
   });
 }
@@ -421,28 +397,21 @@ export function drawShade(g: DrawEnv, shade: { start: number; end: number }) {
   const { ctx, col, x, cw, width, bottom } = g;
   const sx0 = x(shade.start) - cw / 2;
   const sx1 = x(shade.end) + cw / 2;
-  ctx.fillStyle = col('var(--ds-gray-subtlest)');
+  ctx.fillStyle = col("var(--ds-gray-subtlest)");
   ctx.globalAlpha = 0.8;
-  if (sx0 > TL.labelW)
-    ctx.fillRect(TL.labelW, TL.top, sx0 - TL.labelW, bottom - TL.top);
-  if (sx1 < width - TL.right)
-    ctx.fillRect(sx1, TL.top, width - TL.right - sx1, bottom - TL.top);
+  if (sx0 > TL.labelW) ctx.fillRect(TL.labelW, TL.top, sx0 - TL.labelW, bottom - TL.top);
+  if (sx1 < width - TL.right) ctx.fillRect(sx1, TL.top, width - TL.right - sx1, bottom - TL.top);
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = col('var(--ds-brand-default)');
+  ctx.strokeStyle = col("var(--ds-brand-default)");
   ctx.lineWidth = 1;
-  ctx.strokeRect(
-    sx0 + 0.5,
-    TL.top + 0.5,
-    Math.max(1, sx1 - sx0 - 1),
-    bottom - TL.top - 1
-  );
+  ctx.strokeRect(sx0 + 0.5, TL.top + 0.5, Math.max(1, sx1 - sx0 - 1), bottom - TL.top - 1);
 }
 
 /** The pinned event: a dashed rule across every lane. */
 export function drawPin(g: DrawEnv, i: number) {
   const { ctx, col, x, bottom } = g;
   ctx.save();
-  ctx.strokeStyle = col('var(--ds-text-darker)');
+  ctx.strokeStyle = col("var(--ds-text-darker)");
   ctx.globalAlpha = 0.6;
   ctx.lineWidth = 2;
   ctx.setLineDash([4, 3]);
@@ -457,16 +426,11 @@ export function drawPin(g: DrawEnv, i: number) {
 export function drawPlayhead(g: DrawEnv, p: number) {
   const { ctx, col, x, cw, width, bottom } = g;
   const px = x(p);
-  ctx.fillStyle = col('var(--ds-surface-white)');
+  ctx.fillStyle = col("var(--ds-surface-white)");
   ctx.globalAlpha = 0.55;
-  ctx.fillRect(
-    px + cw / 2,
-    TL.top,
-    width - TL.right - px - cw / 2,
-    bottom - TL.top
-  );
+  ctx.fillRect(px + cw / 2, TL.top, width - TL.right - px - cw / 2, bottom - TL.top);
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = col('var(--ds-text-darker)');
+  ctx.strokeStyle = col("var(--ds-text-darker)");
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(px, 0);
@@ -489,25 +453,20 @@ export function axisTickLabels(startedAt: string, ts: number[]): string[] {
     const day = Math.floor((base + t) / 86_400_000);
     if (day === prevDay) return clock;
     prevDay = day;
-    const date = new Date(base + t).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      timeZone: 'UTC',
+    const date = new Date(base + t).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
     });
     return `${date} ${clock}`;
   });
 }
 
 /** Five clock ticks along the bottom. */
-export function drawAxis(
-  g: DrawEnv,
-  pos: Float64Array,
-  startedAt: string,
-  height: number
-) {
+export function drawAxis(g: DrawEnv, pos: Float64Array, startedAt: string, height: number) {
   const { ctx, col, x, events } = g;
   const N = events.length;
-  ctx.fillStyle = col('var(--ds-text-subtler)');
+  ctx.fillStyle = col("var(--ds-text-subtler)");
   ctx.font = g.mono;
   const ticks = [0, 1, 2, 3, 4].map((q) => {
     const i = pos.findIndex((v) => v >= q / 4);
@@ -515,12 +474,12 @@ export function drawAxis(
   });
   const labels = axisTickLabels(
     startedAt,
-    ticks.map((i) => events[i]?.t ?? 0)
+    ticks.map((i) => events[i]?.t ?? 0),
   );
   ticks.forEach((i, q) => {
-    ctx.textAlign = q === 0 ? 'left' : q === 4 ? 'right' : 'center';
+    ctx.textAlign = q === 0 ? "left" : q === 4 ? "right" : "center";
     ctx.fillText(labels[q], x(i), height - 6);
   });
-  ctx.textAlign = 'left';
+  ctx.textAlign = "left";
   ctx.font = g.sans;
 }

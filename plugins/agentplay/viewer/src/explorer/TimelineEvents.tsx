@@ -1,10 +1,10 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useEffect, useRef } from 'react';
-import { CaretLeft, CaretRight, X } from '@phosphor-icons/react';
-import type { SessionMap, SessionMapEvent } from '@/core/schema';
-import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
-import { CATEGORY_COLOR, kindMeta, kindStyle } from '@/core/eventColors';
+import { useEffect, useRef } from "react";
+import { CaretLeft, CaretRight, X } from "@phosphor-icons/react";
+import type { SessionMap, SessionMapEvent } from "@/core/schema";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { CATEGORY_COLOR, kindMeta, kindStyle } from "@/core/eventColors";
 import {
   CATEGORIES,
   CATEGORY_LABEL,
@@ -12,32 +12,32 @@ import {
   isDefaultCategories,
   stepPosition,
   type Category,
-} from '@/core/sessionLayout';
-import { clockAt, describeEvent } from '@/core/sessionMapModel';
+} from "@/core/sessionLayout";
+import { clockAt, describeEvent } from "@/core/sessionMapModel";
 
 const SINGULAR: Record<Category, string> = {
-  prompt: 'prompt',
-  error: 'error',
-  delay: 'delay',
-  out: 'output',
-  edit: 'edit',
-  explore: 'exploration call',
-  mcp: 'MCP call',
-  skill: 'skill call',
-  tool: 'tool call',
-  model: 'model request',
-  cost: 'costed request',
-  tokens: 'request',
+  prompt: "prompt",
+  error: "error",
+  delay: "delay",
+  out: "output",
+  edit: "edit",
+  explore: "exploration call",
+  mcp: "MCP call",
+  skill: "skill call",
+  tool: "tool call",
+  model: "model request",
+  cost: "costed request",
+  tokens: "request",
 };
 
-const CHIP = 'inline-flex items-center rounded-full border py-px pl-px pr-0.5';
+const CHIP = "inline-flex items-center rounded-full border py-px pl-px pr-0.5";
 const chipTone = (on: boolean) =>
   on
-    ? 'border-ds-border-default bg-ds-gray-subtlest'
-    : 'border-ds-border-subtlest bg-ds-surface-white';
+    ? "border-ds-border-default bg-ds-gray-subtlest"
+    : "border-ds-border-subtlest bg-ds-surface-white";
 const CHIP_BUTTON =
-  'inline-flex items-center gap-1.5 rounded-full py-0.5 pl-2 pr-1.5 text-xs font-medium';
-const COUNT = 'font-mono text-[10.5px] text-ds-text-subtle tabular-nums';
+  "inline-flex items-center gap-1.5 rounded-full py-0.5 pl-2 pr-1.5 text-xs font-medium";
+const COUNT = "font-mono text-[10.5px] text-ds-text-subtle tabular-nums";
 
 /**
  * The dock's category chips: one per category with its count in the current
@@ -119,16 +119,13 @@ function CategoryChip({
 }) {
   const at = on ? stepPosition(list, pinned) : null;
   return (
-    <span className={cn(CHIP, chipTone(on), !on && 'pr-px')}>
+    <span className={cn(CHIP, chipTone(on), !on && "pr-px")}>
       <UiButton
         type="button"
         aria-pressed={on}
         onClick={() => onToggle(c)}
         title={`Highlight ${CATEGORY_LABEL[c]} on the timeline, map and activity`}
-        className={cn(
-          CHIP_BUTTON,
-          on ? 'text-ds-text-darker' : 'text-ds-text-subtle'
-        )}
+        className={cn(CHIP_BUTTON, on ? "text-ds-text-darker" : "text-ds-text-subtle")}
       >
         <span
           aria-hidden
@@ -147,9 +144,7 @@ function CategoryChip({
             onClick={() => onStep(c, -1)}
           />
           {at ? (
-            <span className="font-mono text-[10.5px] text-ds-text-darker tabular-nums">
-              {at}
-            </span>
+            <span className="font-mono text-[10.5px] text-ds-text-darker tabular-nums">{at}</span>
           ) : null}
           <StepButton
             dir={1}
@@ -185,20 +180,14 @@ export function LaneToggle({
       onClick={onToggle}
       title={`Show or hide the ${label} lane`}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-2 pr-2.5 text-xs font-medium',
+        "inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-2 pr-2.5 text-xs font-medium",
         chipTone(on),
-        on ? 'text-ds-text-darker' : 'text-ds-text-subtle'
+        on ? "text-ds-text-darker" : "text-ds-text-subtle",
       )}
     >
-      <span
-        aria-hidden
-        className="size-2 shrink-0 rounded-sm"
-        style={{ background: color }}
-      />
+      <span aria-hidden className="size-2 shrink-0 rounded-sm" style={{ background: color }} />
       {label}
-      {count != null ? (
-        <span className={COUNT}>{count.toLocaleString()}</span>
-      ) : null}
+      {count != null ? <span className={COUNT}>{count.toLocaleString()}</span> : null}
     </UiButton>
   );
 }
@@ -230,23 +219,17 @@ function StepButton({
 }
 
 /** One line of the events list: what happened, in a few words. */
-function eventRowLabel(
-  map: SessionMap,
-  e: SessionMapEvent,
-  ordinals: Map<string, number>
-): string {
-  if (e.kind === 'user') return `Prompt · ${e.chars ?? 0} chars`;
+function eventRowLabel(map: SessionMap, e: SessionMapEvent, ordinals: Map<string, number>): string {
+  if (e.kind === "user") return `Prompt · ${e.chars ?? 0} chars`;
   const d = describeEvent(map, e, ordinals).title;
   if (!e.err) return d;
   const k = kindStyle(e).label;
-  return e.kind === 'error'
-    ? `${k} · ${d}`
-    : `Failed ${k.toLowerCase()} · ${d}`;
+  return e.kind === "error" ? `${k} · ${d}` : `Failed ${k.toLowerCase()} · ${d}`;
 }
 
 const markColor = (e: SessionMapEvent, c: Category) =>
-  c === 'out'
-    ? kindMeta(e.vcs?.action === 'pr_create' ? 'pr_create' : e.kind).color
+  c === "out"
+    ? kindMeta(e.vcs?.action === "pr_create" ? "pr_create" : e.kind).color
     : CATEGORY_COLOR[c];
 
 /**
@@ -278,10 +261,10 @@ export function EventsPanel({
   const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose();
+      if (ev.key === "Escape") onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   // Bring the pinned row into view when the list opens or the pin moves.
   useEffect(() => {
@@ -331,8 +314,8 @@ export function EventsPanel({
                 onMouseEnter={() => onHover(i)}
                 onFocus={() => onHover(i)}
                 className={cn(
-                  'grid w-full grid-cols-[44px_10px_minmax(0,1fr)_40px_64px] items-center gap-2 border-b border-ds-border-subtlest px-3 py-1 text-left text-xs hover:bg-ds-gray-subtlest',
-                  sel && 'bg-ds-brand-lightest'
+                  "grid w-full grid-cols-[44px_10px_minmax(0,1fr)_40px_64px] items-center gap-2 border-b border-ds-border-subtlest px-3 py-1 text-left text-xs hover:bg-ds-gray-subtlest",
+                  sel && "bg-ds-brand-lightest",
                 )}
               >
                 <span className="font-mono text-[11px] text-ds-text-subtle">
@@ -340,30 +323,24 @@ export function EventsPanel({
                 </span>
                 <span
                   aria-hidden
-                  className={cn(
-                    'size-2 rounded-sm',
-                    c === 'out' && 'rotate-45 scale-90'
-                  )}
+                  className={cn("size-2 rounded-sm", c === "out" && "rotate-45 scale-90")}
                   style={{ background: markColor(e, c) }}
                 />
                 <span className="truncate text-ds-text-default">
                   {eventRowLabel(map, e, ordinals)}
                 </span>
                 <span className="truncate text-[11px] text-ds-text-subtle">
-                  {typeof e.task === 'number' ? `T${e.task}` : ''}
+                  {typeof e.task === "number" ? `T${e.task}` : ""}
                 </span>
                 <span className="truncate text-[11px] text-ds-text-subtle">
-                  {e.agent === 'main'
-                    ? 'main'
-                    : `Sub ${ordinals.get(e.agent ?? '') ?? ''}`}
+                  {e.agent === "main" ? "main" : `Sub ${ordinals.get(e.agent ?? "") ?? ""}`}
                 </span>
               </UiButton>
             );
           })
         ) : (
           <p className="px-3 py-4 ds-text-body-xs-medium text-ds-text-subtle">
-            No events in the selected categories in this scope. Switch a chip
-            on.
+            No events in the selected categories in this scope. Switch a chip on.
           </p>
         )}
       </div>

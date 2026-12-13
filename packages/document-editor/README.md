@@ -4,7 +4,7 @@
 
 ```jsx
 import {DocumentEditor, useDocumentEditor} from '@lumo/document-editor';
-import '@lumo/document-editor/style.css';
+import '@lumo/document-editor/style.less';
 const editor = useDocumentEditor({content: documentJson, onUpdate: ({editor}) => saveDraft(editor.getJSON())});
 <DocumentEditor editor={editor} contextTitle="需求标题" onSave={save} />
 ```

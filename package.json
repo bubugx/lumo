@@ -27,9 +27,9 @@
     "dev:admin": "pnpm --filter @lumo/admin run dev",
     "dev:mobile": "pnpm --filter @lumo/mobile run web",
     "dev:all": "node scripts/dev.mjs",
-    "plugin:pack": "node scripts/publish-plugins.mjs --pack-only",
-    "plugin:publish": "node scripts/publish-plugins.mjs",
-    "plugin:register": "node scripts/register-official-plugins.mjs",
+    "plugin:pack": "node --experimental-strip-types scripts/publish-plugins.mjs --pack-only",
+    "plugin:publish": "node --experimental-strip-types scripts/publish-plugins.mjs",
+    "plugin:register": "node --experimental-strip-types scripts/register-official-plugins.mjs",
     "check:server": "pnpm --filter @lumo/server run test",
     "mascot": "pnpm --filter @lumo/desktop run mascot",
     "mobile:android": "node scripts/mobile-android.mjs",
@@ -52,7 +52,11 @@
     "typescript": "~5.7.2",
     "vite": "^6.3.0",
     "ws": "^8.22.1",
-    "zustand": "^5.0.8"
+    "zustand": "^5.0.8",
+    "@lumo/plugin-build": "workspace:*",
+    "@types/less": "^3.0.8",
+    "@types/node": "^22.20.1",
+    "less": "^4.9.1"
   },
   "packageManager": "pnpm@10.33.0"
 }

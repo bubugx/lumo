@@ -6,8 +6,8 @@
  * a pure function of those rows, so the dashboard and its tests share one
  * definition of every number. No React, no fetchers.
  */
-import { z } from 'zod';
-import type { SessionOutcome } from './sessionMapModel';
+import { z } from "zod";
+import type { SessionOutcome } from "./sessionMapModel";
 
 const count = z.number().catch(0);
 
@@ -21,7 +21,7 @@ const cmdSchema = z.object({
 const fileSchema = z.object({ hits: count, reads: count, edits: count });
 
 export const sessionFactsSchema = z.object({
-  outcome: z.string().catch('completed'),
+  outcome: z.string().catch("completed"),
   edited: z.boolean().catch(false),
   prsCreated: count,
   prsMerged: count,
@@ -65,7 +65,7 @@ export const insightsSessionSchema = z.object({
   // An imported map can carry any string here; a date that doesn't parse is treated as missing.
   sessionDate: isoDay,
   startedAt: isoDay,
-  agentTool: z.string().catch('unknown'),
+  agentTool: z.string().catch("unknown"),
   models: z.array(z.string()).catch([]),
   repos: z.array(z.string()).catch([]),
   facts: sessionFactsSchema,
@@ -73,14 +73,12 @@ export const insightsSessionSchema = z.object({
 export type InsightsSession = z.infer<typeof insightsSessionSchema>;
 
 export const insightsStatsSchema = z.object({
-  sessions: z
-    .array(z.unknown())
-    .transform((rows) =>
-      rows.flatMap((r) => {
-        const parsed = insightsSessionSchema.safeParse(r);
-        return parsed.success ? [parsed.data] : [];
-      })
-    ),
+  sessions: z.array(z.unknown()).transform((rows) =>
+    rows.flatMap((r) => {
+      const parsed = insightsSessionSchema.safeParse(r);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  ),
 });
 export type InsightsStats = z.infer<typeof insightsStatsSchema>;
 
@@ -98,7 +96,7 @@ export function filterSessions(rows: InsightsSession[], f: InsightsFilter): Insi
     (r) =>
       (!f.agent || r.agentTool === f.agent) &&
       (!f.repo || r.repos.includes(f.repo)) &&
-      (!f.model || r.models.includes(f.model))
+      (!f.model || r.models.includes(f.model)),
   );
 }
 
@@ -172,19 +170,19 @@ export function headline(rows: InsightsSession[]): Headline {
 // ------------------------------------------------------------------ outcomes
 
 export const OUTCOME_ORDER: SessionOutcome[] = [
-  'pr_created',
-  'verified',
-  'completed',
-  'interrupted',
-  'blocked',
-  'unresolved_errors',
-  'incomplete',
+  "pr_created",
+  "verified",
+  "completed",
+  "interrupted",
+  "blocked",
+  "unresolved_errors",
+  "incomplete",
 ];
 
 /** Monday (UTC) of the week holding `iso`, as `YYYY-MM-DD` (empty when `iso` is not a date). */
 export function weekStart(iso: string): string {
   const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return '';
+  if (Number.isNaN(d.getTime())) return "";
   const dow = (d.getUTCDay() + 6) % 7;
   d.setUTCDate(d.getUTCDate() - dow);
   return d.toISOString().slice(0, 10);
@@ -209,11 +207,14 @@ export function outcomesByWeek(rows: InsightsSession[]): OutcomeWeek[] {
   return [...byWeek.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([week, list]) => {
-      const counts = Object.fromEntries(OUTCOME_ORDER.map((o) => [o, 0])) as Record<SessionOutcome, number>;
+      const counts = Object.fromEntries(OUTCOME_ORDER.map((o) => [o, 0])) as Record<
+        SessionOutcome,
+        number
+      >;
       for (const r of list) {
         const o = (OUTCOME_ORDER as string[]).includes(r.facts.outcome)
           ? (r.facts.outcome as SessionOutcome)
-          : 'completed';
+          : "completed";
         counts[o] += 1;
       }
       return { week, total: list.length, counts, pr: prRate(list) };
@@ -236,17 +237,15 @@ export interface SpendSeries {
 /** Spend per day split by agent or model. Series past `maxSeries` fold into "Other". */
 export function spendByDay(
   rows: InsightsSession[],
-  by: 'agent' | 'model',
-  maxSeries = 5
+  by: "agent" | "model",
+  maxSeries = 5,
 ): { days: SpendDay[]; series: SpendSeries[] } {
   const raw = new Map<string, Map<string, number>>();
   const totals = new Map<string, number>();
   for (const r of rows) {
     if (!r.facts.hasCost || !r.sessionDate) continue;
     const parts: [string, number][] =
-      by === 'agent'
-        ? [[r.agentTool, r.facts.costUsd]]
-        : Object.entries(r.facts.costByModel);
+      by === "agent" ? [[r.agentTool, r.facts.costUsd]] : Object.entries(r.facts.costByModel);
     const day = raw.get(r.sessionDate) ?? new Map<string, number>();
     for (const [k, v] of parts) {
       day.set(k, (day.get(k) ?? 0) + v);
@@ -256,7 +255,7 @@ export function spendByDay(
   }
   const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1]);
   const keep = new Set(ranked.slice(0, maxSeries).map(([k]) => k));
-  const fold = (k: string) => (keep.has(k) ? k : 'Other');
+  const fold = (k: string) => (keep.has(k) ? k : "Other");
   const series = new Map<string, number>();
   for (const [k, v] of ranked) series.set(fold(k), (series.get(fold(k)) ?? 0) + v);
   const days = [...raw.entries()]
@@ -300,7 +299,15 @@ export function topFailingCommands(rows: InsightsSession[], n = 8): CommandStat[
   const m = new Map<string, CommandStat>();
   for (const r of rows) {
     for (const [verb, c] of Object.entries(r.facts.cmd)) {
-      const s = m.get(verb) ?? { verb, calls: 0, fails: 0, retries: 0, failRate: 0, byClass: {}, sessions: 0 };
+      const s = m.get(verb) ?? {
+        verb,
+        calls: 0,
+        fails: 0,
+        retries: 0,
+        failRate: 0,
+        byClass: {},
+        sessions: 0,
+      };
       s.calls += c.calls;
       s.fails += c.fails;
       s.retries += c.retries;
@@ -316,7 +323,7 @@ export function topFailingCommands(rows: InsightsSession[], n = 8): CommandStat[
     .slice(0, n);
 }
 
-export const ERROR_SOURCES = ['tool', 'mcp', 'llm', 'hook', 'orchestration'] as const;
+export const ERROR_SOURCES = ["tool", "mcp", "llm", "hook", "orchestration"] as const;
 
 export interface FailureGroup {
   source: string;
@@ -366,15 +373,15 @@ export function fileHeat(rows: InsightsSession[]): FileHeat[] {
   const m = new Map<string, FileHeat>();
   for (const r of rows) {
     for (const [key, f] of Object.entries(r.facts.files)) {
-      const cut = key.indexOf(':');
-      const repo = cut >= 0 ? key.slice(0, cut) : '';
+      const cut = key.indexOf(":");
+      const repo = cut >= 0 ? key.slice(0, cut) : "";
       const path = cut >= 0 ? key.slice(cut + 1) : key;
-      const slash = path.lastIndexOf('/');
+      const slash = path.lastIndexOf("/");
       const h = m.get(key) ?? {
         key,
         repo,
         path,
-        dir: slash >= 0 ? path.slice(0, slash + 1) : '',
+        dir: slash >= 0 ? path.slice(0, slash + 1) : "",
         name: slash >= 0 ? path.slice(slash + 1) : path,
         sessions: 0,
         hits: 0,
@@ -393,7 +400,7 @@ export function fileHeat(rows: InsightsSession[]): FileHeat[] {
 
 // ------------------------------------------------------------------ waste
 
-export const WASTE_BUCKETS = ['abandoned', 'retry', 'cacheMiss', 'reread', 'deadSubagent'] as const;
+export const WASTE_BUCKETS = ["abandoned", "retry", "cacheMiss", "reread", "deadSubagent"] as const;
 export type WasteBucket = (typeof WASTE_BUCKETS)[number];
 
 export interface WasteSummary {
@@ -405,7 +412,10 @@ export interface WasteSummary {
 }
 
 export function wasteSummary(rows: InsightsSession[]): WasteSummary {
-  const buckets = Object.fromEntries(WASTE_BUCKETS.map((b) => [b, 0])) as Record<WasteBucket, number>;
+  const buckets = Object.fromEntries(WASTE_BUCKETS.map((b) => [b, 0])) as Record<
+    WasteBucket,
+    number
+  >;
   let spend = 0;
   let stallMs = 0;
   for (const r of rows) {

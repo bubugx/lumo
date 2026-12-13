@@ -2,7 +2,7 @@
  * Date-range window for the sessions list: the option list the selector
  * renders and the day count each key maps to. No React, no fetchers.
  */
-export type WindowKey = 'mtd' | '30d' | '90d' | 'all';
+export type WindowKey = "mtd" | "30d" | "90d" | "all";
 
 export interface WindowOption {
   key: WindowKey;
@@ -12,10 +12,10 @@ export interface WindowOption {
 }
 
 export const WINDOW_OPTIONS: WindowOption[] = [
-  { key: 'mtd', days: null, label: 'MTD' },
-  { key: '30d', days: 30, label: 'Last 30d' },
-  { key: '90d', days: 90, label: 'Last 90d' },
-  { key: 'all', days: null, label: 'All time' },
+  { key: "mtd", days: null, label: "MTD" },
+  { key: "30d", days: 30, label: "Last 30d" },
+  { key: "90d", days: 90, label: "Last 90d" },
+  { key: "all", days: null, label: "All time" },
 ];
 
 export const WINDOW_KEYS = WINDOW_OPTIONS.map((o) => o.key);

@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "engine/**/*.ts",
+    "browser/**/*.ts",
+    "types/**/*.d.ts",
+    "../runtime.d.ts",
+    "../../packages/plugin-sdk/runtime.d.ts",
+    "tests/**/*.ts"
+  ]
+}

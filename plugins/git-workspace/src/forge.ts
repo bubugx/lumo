@@ -132,11 +132,9 @@ export function forgeHost(raw: string): string {
     .replace(/^https:\/\//, "")
     .replace(/\/$/, "")
     .toLowerCase();
-  if (!host || /[\s/?#@\\]/.test(host))
-    throw Error("请输入服务域名或 HTTPS 地址，不包含仓库路径");
+  if (!host || /[\s/?#@\\]/.test(host)) throw Error("请输入服务域名或 HTTPS 地址，不包含仓库路径");
   const url = new URL(`https://${host}`);
-  if (!url.hostname || url.username || url.password)
-    throw Error("托管服务地址无效");
+  if (!url.hostname || url.username || url.password) throw Error("托管服务地址无效");
   return url.host;
 }
 export function forgeTokenUrl(
@@ -186,11 +184,7 @@ export class ForgeClient {
       repositoryUrl,
     });
   }
-  connect(
-    provider: ForgeProvider,
-    token: string,
-    host = forgeHosts[provider] as string,
-  ) {
+  connect(provider: ForgeProvider, token: string, host = forgeHosts[provider] as string) {
     return this.invoke<ForgeConnection>("forge_connect", {
       provider,
       rawHost: forgeHost(host),
@@ -264,15 +258,12 @@ export function forgeRepository(
     .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const match = raw.match(/^https:\/\/([^/]+)\/(.+)$/);
-  if (!match || match[1].toLowerCase() !== host)
-    throw Error(`请使用 ${host} 的仓库首页链接`);
+  if (!match || match[1].toLowerCase() !== host) throw Error(`请使用 ${host} 的仓库首页链接`);
   const parts = match[2].split("/");
   if (
     parts.length < 2 ||
     (provider !== "gitlab" && parts.length !== 2) ||
-    parts.some(
-      (part) => !/^[\w.-]{1,200}$/.test(part) || [".", ".."].includes(part),
-    )
+    parts.some((part) => !/^[\w.-]{1,200}$/.test(part) || [".", ".."].includes(part))
   )
     throw Error("请粘贴仓库首页链接，不要包含分支、请求编号或查询参数");
   return `https://${host}/${parts.join("/")}`;

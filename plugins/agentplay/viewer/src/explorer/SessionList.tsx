@@ -1,40 +1,34 @@
 import { Button as UiButton } from "@lumo/ui";
-import "./SessionList.css";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import { CaretRight, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react';
-import type { SessionExplorerSession } from '@/core/schema';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { cn } from '@/lib/utils';
-import { clockAt, dayLabel, fmtDur } from '@/core/sessionMapModel';
-import { groupSessionsByDay } from '@/core/sessionLayout';
+import "./SessionList.less";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { CaretRight, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
+import type { SessionExplorerSession } from "@/core/schema";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+import { clockAt, dayLabel, fmtDur } from "@/core/sessionMapModel";
+import { groupSessionsByDay } from "@/core/sessionLayout";
 
 const AGENT_TOOL_LABEL: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  kiro: 'Kiro',
-  opencode: 'OpenCode',
-  copilot: 'Copilot',
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  opencode: "OpenCode",
+  copilot: "Copilot",
 };
 
-export const agentToolLabel = (tool: string): string =>
-  AGENT_TOOL_LABEL[tool] ?? tool;
+export const agentToolLabel = (tool: string): string => AGENT_TOOL_LABEL[tool] ?? tool;
 
 /** Subagent and helper runs are reached from inside their parent session;
  * the server already drops them from the list, this guards an older
  * server. A missing role is a main session (older CLIs). */
 export const isMainSession = (s: SessionExplorerSession): boolean =>
-  s.role !== 'subagent' && s.role !== 'helper';
+  s.role !== "subagent" && s.role !== "helper";
 
 export const sessionTitle = (s: SessionExplorerSession): string =>
   s.sessionTitle?.trim() ||
-  `${agentToolLabel(s.agentTool)} session${s.repos[0] ? ` in ${s.repos[0]}` : ''}`;
+  `${agentToolLabel(s.agentTool)} session${s.repos[0] ? ` in ${s.repos[0]}` : ""}`;
 
 interface Props {
   sessions: SessionExplorerSession[];
@@ -89,16 +83,14 @@ export function SessionList({
   onJump,
   searchNote,
 }: Props) {
-  const [tool, setTool] = useState<string>('all');
+  const [tool, setTool] = useState<string>("all");
   const main = sessions.filter(isMainSession);
   const present = [...new Set(main.map((s) => s.agentTool))];
   // Keep a selected tool's chip even when a search leaves it no sessions, so
   // the filter stays visible and effective rather than silently
   // widening to every session.
-  const tools =
-    tool !== 'all' && !present.includes(tool) ? [...present, tool] : present;
-  const visible =
-    tool === 'all' ? main : main.filter((s) => s.agentTool === tool);
+  const tools = tool !== "all" && !present.includes(tool) ? [...present, tool] : present;
+  const visible = tool === "all" ? main : main.filter((s) => s.agentTool === tool);
   const groups = groupSessionsByDay(visible);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -118,7 +110,7 @@ export function SessionList({
     const r = row.getBoundingClientRect();
     const b = box.getBoundingClientRect();
     if (r.top < b.top || r.bottom > b.bottom) {
-      row.scrollIntoView({ block: 'nearest' });
+      row.scrollIntoView({ block: "nearest" });
     }
     // Mount only: this restores a position across the remount that picking a
     // session causes, and must not fight the user's own scrolling after.
@@ -145,11 +137,9 @@ export function SessionList({
       </div>
       {searchNote}
       {toolbar}
-      {tools.length > 1 ? (
-        <ToolFilter tools={tools} tool={tool} onTool={setTool} />
-      ) : null}
+      {tools.length > 1 ? <ToolFilter tools={tools} tool={tool} onTool={setTool} /> : null}
       <div className="ds-text-body-xs-medium text-ds-text-subtle">
-        {visible.length} 个会话{hasMore ? '（已加载）' : ''}
+        {visible.length} 个会话{hasMore ? "（已加载）" : ""}
       </div>
       <div
         ref={scrollRef}
@@ -190,7 +180,7 @@ export function SessionList({
             disabled={loadingMore}
             className="mt-1"
           >
-            {loadingMore ? 'Loading…' : 'Load more sessions'}
+            {loadingMore ? "Loading…" : "Load more sessions"}
           </Button>
         ) : null}
       </div>
@@ -208,25 +198,21 @@ function ToolFilter({
   onTool: (tool: string) => void;
 }) {
   return (
-    <div
-      role="group"
-      aria-label="Filter sessions by coding agent"
-      className="flex flex-wrap gap-1"
-    >
-      {['all', ...tools].map((t) => (
+    <div role="group" aria-label="Filter sessions by coding agent" className="flex flex-wrap gap-1">
+      {["all", ...tools].map((t) => (
         <UiButton
           key={t}
           type="button"
           aria-pressed={tool === t}
           onClick={() => onTool(t)}
           className={cn(
-            'rounded-full border px-2 py-0.5 ds-text-body-xs-medium transition-colors',
+            "rounded-full border px-2 py-0.5 ds-text-body-xs-medium transition-colors",
             tool === t
-              ? 'border-transparent bg-ds-brand-lightest text-ds-text-darker'
-              : 'border-ds-border-subtlest text-ds-text-subtle hover:border-ds-border-default'
+              ? "border-transparent bg-ds-brand-lightest text-ds-text-darker"
+              : "border-ds-border-subtlest text-ds-text-subtle hover:border-ds-border-default",
           )}
         >
-          {t === 'all' ? 'All' : agentToolLabel(t)}
+          {t === "all" ? "All" : agentToolLabel(t)}
         </UiButton>
       ))}
     </div>
@@ -235,7 +221,13 @@ function ToolFilter({
 
 /** Selection keeps the list visible; the trailing action opens its task details. */
 function SessionRow({
-  s, selected, unavailable, onSelect, onOpen, onJump, rowRef,
+  s,
+  selected,
+  unavailable,
+  onSelect,
+  onOpen,
+  onJump,
+  rowRef,
 }: {
   s: SessionExplorerSession;
   selected: boolean;
@@ -249,14 +241,14 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={cn('agentplay-session-row', selected && 'is-selected')}
+      className={cn("agentplay-session-row", selected && "is-selected")}
       data-session-id={s.sessionId}
     >
       <div className="agentplay-session-summary">
         <UiButton
           type="button"
           aria-label={`选择会话：${title}`}
-          aria-current={selected ? 'true' : undefined}
+          aria-current={selected ? "true" : undefined}
           onClick={onSelect}
           onDoubleClick={onOpen}
           className="agentplay-session-select"
@@ -274,8 +266,13 @@ function SessionRow({
         </UiButton>
         <div className="agentplay-session-trailing">
           {s.errors > 0 ? (
-            <span className="agentplay-session-errors" title={`${s.errors} 个执行错误，选择会话后查看详情`} aria-label={`${s.errors} 个执行错误`}>
-              <WarningCircle size={12} aria-hidden="true" />{s.errors}
+            <span
+              className="agentplay-session-errors"
+              title={`${s.errors} 个执行错误，选择会话后查看详情`}
+              aria-label={`${s.errors} 个执行错误`}
+            >
+              <WarningCircle size={12} aria-hidden="true" />
+              {s.errors}
             </span>
           ) : null}
           <UiButton
@@ -290,18 +287,23 @@ function SessionRow({
         </div>
       </div>
       {s.search && onJump ? (
-        selected ? <SearchMatches key={s.search.seqs.join(',')} search={s.search} selected onJump={onJump} />
-          : <UiButton className="agentplay-search-count" onClick={onSelect}>匹配 {s.search.count} 处</UiButton>
+        selected ? (
+          <SearchMatches key={s.search.seqs.join(",")} search={s.search} selected onJump={onJump} />
+        ) : (
+          <UiButton className="agentplay-search-count" onClick={onSelect}>
+            匹配 {s.search.count} 处
+          </UiButton>
+        )
       ) : null}
     </div>
   );
 }
 
 const TOUCH_DOT: Record<string, string> = {
-  hit: 'bg-ds-gray-subtler',
-  read: 'bg-ds-brand-subtler',
-  edit: 'bg-ds-brand-default',
-  fail: 'bg-ds-danger-default',
+  hit: "bg-ds-gray-subtler",
+  read: "bg-ds-brand-subtler",
+  edit: "bg-ds-brand-default",
+  fail: "bg-ds-danger-default",
 };
 
 /**
@@ -314,7 +316,7 @@ function SearchMatches({
   selected,
   onJump,
 }: {
-  search: NonNullable<SessionExplorerSession['search']>;
+  search: NonNullable<SessionExplorerSession["search"]>;
   selected: boolean;
   onJump: (seq: number) => void;
 }) {
@@ -337,18 +339,33 @@ function SearchMatches({
             aria-label={c.seq != null ? `${c.label}: open at that event` : c.label}
             className="inline-flex items-center gap-1.5 rounded-full border border-ds-border-subtlest bg-ds-surface-white px-2 py-0.5 ds-text-body-xs-medium text-ds-text-default hover:border-ds-brand-subtler disabled:cursor-default"
           >
-            <span aria-hidden className={cn('size-2 rounded-full', TOUCH_DOT[c.touch] ?? TOUCH_DOT.hit)} />
+            <span
+              aria-hidden
+              className={cn("size-2 rounded-full", TOUCH_DOT[c.touch] ?? TOUCH_DOT.hit)}
+            />
             {c.label}
           </UiButton>
         ))}
       </div>
       {selected && seqs.length > 1 ? (
         <div className="flex items-center gap-1 ds-text-body-xs-medium text-ds-text-subtle">
-          <Button variant="ghost" size="iconSm" className="size-6" aria-label="Previous match" onClick={() => go(i - 1)}>
+          <Button
+            variant="ghost"
+            size="iconSm"
+            className="size-6"
+            aria-label="Previous match"
+            onClick={() => go(i - 1)}
+          >
             ‹
           </Button>
           Match {i + 1} of {seqs.length}
-          <Button variant="ghost" size="iconSm" className="size-6" aria-label="Next match" onClick={() => go(i + 1)}>
+          <Button
+            variant="ghost"
+            size="iconSm"
+            className="size-6"
+            aria-label="Next match"
+            onClick={() => go(i + 1)}
+          >
             ›
           </Button>
         </div>

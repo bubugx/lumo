@@ -30,8 +30,7 @@ function useOpenSession() {
     sq: parseAsString,
   });
   // sq is cleared: a leftover search could filter the evidence session out of the list.
-  return (sessionId: string) =>
-    void setNav({ tab: null, session: sessionId, at: null, sq: null });
+  return (sessionId: string) => void setNav({ tab: null, session: sessionId, at: null, sq: null });
 }
 
 export function RunHealthView({ range }: { range: Range }) {
@@ -40,18 +39,15 @@ export function RunHealthView({ range }: { range: Range }) {
   if (!source.health) {
     return (
       <Note>
-        Run health reads your local store through the CLI. Run 请切换至 Lumo
-        会话查看本机数据； the demo has too few sessions to score.
+        Run health reads your local store through the CLI. Run 请切换至 Lumo 会话查看本机数据； the
+        demo has too few sessions to score.
       </Note>
     );
   }
   if (health.isPending) return <Skeleton className="h-96 rounded-xl" />;
   if (health.isError || !health.data) {
     return (
-      <Note>
-        Run health could not be loaded. If the CLI is older than this viewer,
-        update it.
-      </Note>
+      <Note>Run health could not be loaded. If the CLI is older than this viewer, update it.</Note>
     );
   }
   const h = health.data;
@@ -68,9 +64,7 @@ export function RunHealthView({ range }: { range: Range }) {
         aria-busy={health.isPlaceholderData}
         className="min-w-0"
       >
-        <legend className="sr-only">
-          {health.isPlaceholderData ? "Updating fixes" : "Fixes"}
-        </legend>
+        <legend className="sr-only">{health.isPlaceholderData ? "Updating fixes" : "Fixes"}</legend>
         <PointsOnTheTable h={h} range={range} />
       </fieldset>
     </div>
@@ -92,10 +86,7 @@ function Note({ children }: { children: React.ReactNode }) {
 
 function ScoreCard({ h }: { h: HealthReport }) {
   const v = h.score;
-  const delta =
-    v != null && h.prevScore != null
-      ? Math.round((v - h.prevScore) * 10) / 10
-      : null;
+  const delta = v != null && h.prevScore != null ? Math.round((v - h.prevScore) * 10) / 10 : null;
   const C = 2 * Math.PI * 52;
   return (
     <Panel title="Run health" term="runHealth" className="flex-[4_1_320px]">
@@ -104,9 +95,7 @@ function ScoreCard({ h }: { h: HealthReport }) {
           className="relative size-32 shrink-0"
           role="img"
           aria-label={
-            v == null
-              ? "Not enough sessions to score"
-              : `Run health ${Math.round(v)} out of 100`
+            v == null ? "Not enough sessions to score" : `Run health ${Math.round(v)} out of 100`
           }
         >
           <svg viewBox="0 0 120 120" className="size-32" aria-hidden>
@@ -136,17 +125,12 @@ function ScoreCard({ h }: { h: HealthReport }) {
             <span className="text-4xl font-semibold tracking-tight text-ds-text-darker">
               {v == null ? "–" : Math.round(v)}
             </span>
-            <span className="ds-text-body-xs-medium text-ds-text-subtle">
-              of 100
-            </span>
+            <span className="ds-text-body-xs-medium text-ds-text-subtle">of 100</span>
           </div>
         </div>
         <div className="flex flex-col gap-2">
           {delta != null ? (
-            <Badge
-              variant={delta >= 0 ? "success" : "warning"}
-              className="self-start"
-            >
+            <Badge variant={delta >= 0 ? "success" : "warning"} className="self-start">
               {delta >= 0 ? "+" : ""}
               {delta} vs previous window
             </Badge>
@@ -159,8 +143,7 @@ function ScoreCard({ h }: { h: HealthReport }) {
         </div>
       </div>
       <p className="border-t border-ds-border-subtlest pt-2 ds-text-body-xs-medium text-ds-text-subtle">
-        {h.sessions} root sessions in this window. Cursor sessions count without
-        cost or cache data.
+        {h.sessions} root sessions in this window. Cursor sessions count without cost or cache data.
       </p>
     </Panel>
   );
@@ -184,11 +167,7 @@ function Components({ h }: { h: HealthReport }) {
       question="20 points each"
       className="flex-[7_1_520px]"
     >
-      <div
-        className="flex flex-col gap-1"
-        role="listbox"
-        aria-label="Run health components"
-      >
+      <div className="flex flex-col gap-1" role="listbox" aria-label="Run health components">
         {h.components.map((x) => (
           <ComponentRow
             key={x.key}
@@ -210,12 +189,8 @@ function Components({ h }: { h: HealthReport }) {
                 key={k}
                 className="rounded-md border border-ds-border-subtlest bg-ds-surface-white px-2 py-1.5"
               >
-                <dt className="ds-text-body-xs-medium text-ds-text-subtle">
-                  {k}
-                </dt>
-                <dd className="ds-text-body-sm-semibold text-ds-text-darker">
-                  {v}
-                </dd>
+                <dt className="ds-text-body-xs-medium text-ds-text-subtle">{k}</dt>
+                <dd className="ds-text-body-sm-semibold text-ds-text-darker">{v}</dd>
               </div>
             ))}
           </dl>
@@ -277,22 +252,15 @@ function ComponentRow({
       )}
     >
       <span className="w-60 shrink-0">
-        <span className="block ds-text-body-sm-semibold text-ds-text-darker">
-          {c.name}
-        </span>
-        <span className="block ds-text-body-xs-medium text-ds-text-subtle">
-          {when}
-        </span>
+        <span className="block ds-text-body-sm-semibold text-ds-text-darker">{c.name}</span>
+        <span className="block ds-text-body-xs-medium text-ds-text-subtle">{when}</span>
       </span>
       <span className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-ds-gray-subtlest">
         <span
           className="block h-full rounded-full"
           style={{
             width: `${((c.points ?? 0) / 20) * 100}%`,
-            background:
-              (c.points ?? 20) < 13
-                ? "var(--ds-series-5)"
-                : "var(--ds-series-1)",
+            background: (c.points ?? 20) < 13 ? "var(--ds-series-5)" : "var(--ds-series-1)",
           }}
         />
       </span>
@@ -328,13 +296,7 @@ const COMPONENT_LABEL: Record<string, string> = {
   environment: "Environment",
 };
 
-export function PointsOnTheTable({
-  h,
-  range,
-}: {
-  h: HealthReport;
-  range: Range;
-}) {
+export function PointsOnTheTable({ h, range }: { h: HealthReport; range: Range }) {
   const write = useWrite();
   const [showAll, setShowAll] = useState(false);
   // Own flag: write.isPending drops between sequential calls and would re-enable the button mid-run.
@@ -371,9 +333,7 @@ export function PointsOnTheTable({
       // One at a time, with a fresh optimistic hash for each approved addition.
       for (const f of pending) {
         const preview =
-          "lumo" in window
-            ? await source.fixPreview?.({ fix: f.id, i: 0, ...range })
-            : null;
+          "lumo" in window ? await source.fixPreview?.({ fix: f.id, i: 0, ...range }) : null;
         await write.mutateAsync({
           path: "/api/fix",
           body: {
@@ -395,9 +355,7 @@ export function PointsOnTheTable({
       setApplying(false);
     }
   };
-  const gain = h.fixes
-    .filter((f) => !applied.has(f.id))
-    .reduce((s, f) => s + f.points, 0);
+  const gain = h.fixes.filter((f) => !applied.has(f.id)).reduce((s, f) => s + f.points, 0);
   return (
     <Panel
       title="Points on the table"
@@ -435,10 +393,7 @@ export function PointsOnTheTable({
               </div>
             ))}
             <div className="flex justify-end gap-2">
-              <Button
-                disabled={applying}
-                onClick={() => setBatchPreviews(null)}
-              >
+              <Button disabled={applying} onClick={() => setBatchPreviews(null)}>
                 取消
               </Button>
               <Button disabled={applying} onClick={() => void applyAll(true)}>
@@ -451,8 +406,8 @@ export function PointsOnTheTable({
       {h.fixes.length ? (
         <>
           <p className="ds-text-body-xs-medium text-ds-text-subtle">
-            Up to +{gain.toFixed(1)} points if every open fix works. Overlapping
-            fixes are not double counted in the score itself.
+            Up to +{gain.toFixed(1)} points if every open fix works. Overlapping fixes are not
+            double counted in the score itself.
           </p>
           <ol className="flex flex-col gap-2">
             {fixes.map((f) => (
@@ -479,8 +434,8 @@ export function PointsOnTheTable({
         </>
       ) : (
         <p className="py-6 text-center ds-text-body-xs-medium text-ds-text-subtle">
-          Nothing specific stands out in this window. Fixes appear when a
-          pattern can be traced to a named command, tool or server.
+          Nothing specific stands out in this window. Fixes appear when a pattern can be traced to a
+          named command, tool or server.
         </p>
       )}
     </Panel>
@@ -503,9 +458,7 @@ function FixCard({
   const write = useWrite();
   const source = useSessionMapSource();
   const open = useOpenSession();
-  const [preview, setPreview] = useState<{ i: number; p: FixPreview } | null>(
-    null,
-  );
+  const [preview, setPreview] = useState<{ i: number; p: FixPreview } | null>(null);
   const [copied, setCopied] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -532,9 +485,7 @@ function FixCard({
     <li
       className={cn(
         "flex flex-col gap-2 rounded-lg border p-3",
-        applied
-          ? "border-ds-brand-subtlest bg-ds-brand-lightest"
-          : "border-ds-border-subtlest",
+        applied ? "border-ds-brand-subtlest bg-ds-brand-lightest" : "border-ds-border-subtlest",
       )}
     >
       <div className="flex gap-3">
@@ -553,20 +504,12 @@ function FixCard({
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="ds-text-body-sm-semibold text-ds-text-darker">
-              {fix.title}
-            </span>
-            <Badge variant="secondary">
-              {COMPONENT_LABEL[fix.component] ?? fix.component}
-            </Badge>
+            <span className="ds-text-body-sm-semibold text-ds-text-darker">{fix.title}</span>
+            <Badge variant="secondary">{COMPONENT_LABEL[fix.component] ?? fix.component}</Badge>
             {fix.repo ? <Badge variant="outline">{fix.repo}</Badge> : null}
           </div>
-          <p className="ds-text-body-xs-medium text-ds-text-default">
-            {fix.pattern}
-          </p>
-          <p className="ds-text-body-xs-medium text-ds-text-subtle">
-            Expected: {fix.effect}
-          </p>
+          <p className="ds-text-body-xs-medium text-ds-text-default">{fix.pattern}</p>
+          <p className="ds-text-body-xs-medium text-ds-text-subtle">Expected: {fix.effect}</p>
           {fix.sessions.length ? (
             <UiButton
               type="button"
@@ -574,8 +517,7 @@ function FixCard({
               className="self-start ds-text-body-xs-medium text-ds-text-default underline-offset-2 hover:underline"
               title={titles[fix.sessions[0]] ?? undefined}
             >
-              {fix.sessions.length}{" "}
-              {fix.sessions.length === 1 ? "session" : "sessions"} →
+              {fix.sessions.length} {fix.sessions.length === 1 ? "session" : "sessions"} →
             </UiButton>
           ) : null}
           <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -624,8 +566,7 @@ function FixCard({
                                 action: "apply",
                                 fix: fix.id,
                                 i,
-                                hash:
-                                  preview?.i === i ? preview.p.hash : undefined,
+                                hash: preview?.i === i ? preview.p.hash : undefined,
                                 ...range,
                               },
                             },
@@ -641,11 +582,7 @@ function FixCard({
                   disabled={previewing}
                   onClick={() => void showPreview(0)}
                 >
-                  {previewing
-                    ? "Loading preview"
-                    : preview
-                      ? "Hide change"
-                      : "Preview change"}
+                  {previewing ? "Loading preview" : preview ? "Hide change" : "Preview change"}
                 </Button>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
                   请先预览更改，再确认应用
@@ -668,8 +605,7 @@ function FixCard({
                   Allow writes to {fix.repo}
                 </Button>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                  agentplay writes only to the four agent files, and every
-                  change can be undone.
+                  agentplay writes only to the four agent files, and every change can be undone.
                 </span>
               </>
             ) : (
@@ -679,26 +615,22 @@ function FixCard({
                   size="sm"
                   className="h-7 gap-1 text-xs"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(
-                      actionText(fix.actions[0]),
-                    );
+                    void navigator.clipboard?.writeText(actionText(fix.actions[0]));
                     setCopied(true);
                   }}
                 >
                   <Copy size={12} aria-hidden /> {copied ? "Copied" : "Copy"}
                 </Button>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                  No checkout of {fix.repo || "this repo"} on this machine, so
-                  agentplay can&rsquo;t write it.
+                  No checkout of {fix.repo || "this repo"} on this machine, so agentplay can&rsquo;t
+                  write it.
                 </span>
               </>
             )}
           </div>
         </div>
       </div>
-      {write.isError ? (
-        <ErrorText>{(write.error as Error).message}</ErrorText>
-      ) : null}
+      {write.isError ? <ErrorText>{(write.error as Error).message}</ErrorText> : null}
       {previewError ? <ErrorText>{previewError}</ErrorText> : null}
       {preview ? (
         <div className="ml-[3.75rem] overflow-hidden rounded-md border border-ds-border-subtlest">
@@ -711,9 +643,7 @@ function FixCard({
                 key={i}
                 className={cn(
                   "whitespace-pre-wrap px-3",
-                  l.added
-                    ? "bg-ds-success-subtlest text-ds-success-darker"
-                    : "text-ds-text-subtle",
+                  l.added ? "bg-ds-success-subtlest text-ds-success-darker" : "text-ds-text-subtle",
                 )}
               >
                 {l.added ? "+ " : "  "}
@@ -746,9 +676,7 @@ function ActionButton({
       onClick={onClick}
       className={cn(
         "h-7 gap-1 px-2.5 text-xs",
-        primary
-          ? "border-ds-brand-subtler text-ds-text-darker"
-          : "text-ds-text-default",
+        primary ? "border-ds-brand-subtler text-ds-text-darker" : "text-ds-text-default",
       )}
     >
       {primary ? <Plus size={12} aria-hidden /> : null}

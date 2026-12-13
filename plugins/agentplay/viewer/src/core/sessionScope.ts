@@ -8,12 +8,8 @@
  * radial map, the timeline and every side card agree on what is in scope
  * without each one learning about filters.
  */
-import { parseAsInteger, parseAsString } from 'nuqs';
-import type {
-  SessionMap,
-  SessionMapAgent,
-  SessionMapEvent,
-} from './schema';
+import { parseAsInteger, parseAsString } from "nuqs";
+import type { SessionMap, SessionMapAgent, SessionMapEvent } from "./schema";
 import {
   NON_CALL,
   ctxOf,
@@ -21,7 +17,7 @@ import {
   recomputeTotals,
   shiftStartedAt,
   type OutputTotals,
-} from './sessionMapModel';
+} from "./sessionMapModel";
 
 // --- tasks -------------------------------------------------------------------
 
@@ -33,7 +29,7 @@ export interface TaskWindow {
   named: boolean;
   /** `segments`: the CLI's own task segmentation; `turns`: one task per user
    * turn, derived here when the map carries no tasks */
-  source: 'segments' | 'turns';
+  source: "segments" | "turns";
   /** first and last event index (inclusive) */
   start: number;
   end: number;
@@ -45,13 +41,13 @@ export interface TaskWindow {
 /** What the UI calls these windows. Locally every window is one user prompt
  * (`turns`); only a map with a real segmenter carries `segments` windows,
  * which are genuine tasks. */
-export function taskNoun(tasks: readonly Pick<TaskWindow, 'source'>[]): {
+export function taskNoun(tasks: readonly Pick<TaskWindow, "source">[]): {
   one: string;
   many: string;
 } {
-  return tasks.some((t) => t.source === 'segments')
-    ? { one: 'Task', many: 'Tasks' }
-    : { one: 'Prompt', many: 'Prompts' };
+  return tasks.some((t) => t.source === "segments")
+    ? { one: "Task", many: "Tasks" }
+    : { one: "Prompt", many: "Prompts" };
 }
 
 /**
@@ -72,21 +68,20 @@ export function sessionTasks(map: SessionMap): {
   const named = new Map<number, string>();
   const turnsTask = new Set<number>();
   for (const t of map.tasks ?? []) {
-    if (typeof t.n !== 'number') continue;
+    if (typeof t.n !== "number") continue;
     if (t.name) named.set(t.n, t.name);
-    if (t.source === 'turns') turnsTask.add(t.n);
+    if (t.source === "turns") turnsTask.add(t.n);
   }
   let taskOf: number[] | null = null;
-  let source: TaskWindow['source'] = 'segments';
+  let source: TaskWindow["source"] = "segments";
 
-  if (N && events.every((e) => typeof e.task === 'number' && e.task > 0)) {
+  if (N && events.every((e) => typeof e.task === "number" && e.task > 0)) {
     taskOf = events.map((e) => e.task as number);
   } else if (map.tasks?.length) {
     const arr = new Array<number>(N).fill(0);
     for (const t of map.tasks) {
       if (t.startSeq == null || t.endSeq == null) continue;
-      for (let i = Math.max(0, t.startSeq); i <= Math.min(N - 1, t.endSeq); i++)
-        arr[i] = t.n;
+      for (let i = Math.max(0, t.startSeq); i <= Math.min(N - 1, t.endSeq); i++) arr[i] = t.n;
     }
     // carry forward so events between declared windows join the prior task
     let last = 0;
@@ -101,10 +96,10 @@ export function sessionTasks(map: SessionMap): {
     }
   }
   if (!taskOf) {
-    source = 'turns';
+    source = "turns";
     let k = 0;
     taskOf = events.map((e) => {
-      if (e.kind === 'user') k++;
+      if (e.kind === "user") k++;
       return Math.max(1, k);
     });
   }
@@ -116,10 +111,10 @@ export function sessionTasks(map: SessionMap): {
       last.end = i;
       last.endT = events[i].t;
     } else {
-      const src = turnsTask.has(n) ? 'turns' : source;
+      const src = turnsTask.has(n) ? "turns" : source;
       tasks.push({
         n,
-        name: named.get(n) ?? (src === 'turns' ? `Prompt ${n}` : `Task ${n}`),
+        name: named.get(n) ?? (src === "turns" ? `Prompt ${n}` : `Task ${n}`),
         named: named.has(n),
         source: src,
         start: i,
@@ -157,8 +152,7 @@ export function withoutSrcSeq(map: SessionMap): SessionMap {
 }
 
 export function stampTasks(map: SessionMap): SessionMap {
-  if (map.events.every((e) => typeof e.task === 'number' && e.task > 0))
-    return map;
+  if (map.events.every((e) => typeof e.task === "number" && e.task > 0)) return map;
   const { taskOf, tasks } = sessionTasks(map);
   return {
     ...map,
@@ -187,20 +181,23 @@ export interface TaskSummary {
   models: string[];
 }
 
-export function summarizeEvents(
-  events: SessionMapEvent[],
-  models: string[]
-): TaskSummary {
-  const llm = events.filter((e) => e.kind === 'llm');
-  const users = events.filter((e) => e.kind === 'user');
+export function summarizeEvents(events: SessionMapEvent[], models: string[]): TaskSummary {
+  const llm = events.filter((e) => e.kind === "llm");
+  const users = events.filter((e) => e.kind === "user");
   return {
-    ...(events.some(e => e.lumoRequestsKnown === false) ? {usageKnown: !events.some(e => e.lumoUsageKnown === false), requestsKnown: false, costKnown: !events.some(e => e.lumoCostKnown === false)} : {}),
+    ...(events.some((e) => e.lumoRequestsKnown === false)
+      ? {
+          usageKnown: !events.some((e) => e.lumoUsageKnown === false),
+          requestsKnown: false,
+          costKnown: !events.some((e) => e.lumoCostKnown === false),
+        }
+      : {}),
     requests: llm.length,
     calls: events.filter((e) => !NON_CALL.has(e.kind)).length,
     cost: llm.reduce((s, e) => s + (e.cost ?? 0), 0),
     tokens: llm.reduce((s, e) => s + ctxOf(e) + (e.out ?? 0), 0),
     outputs: outputTotals(events),
-    prsCreated: events.filter((e) => e.vcs?.action === 'pr_create').length,
+    prsCreated: events.filter((e) => e.vcs?.action === "pr_create").length,
     promptChars: users.reduce((s, e) => s + (e.chars ?? 0), 0),
     promptImages: users.reduce((s, e) => s + (e.images ?? 0), 0),
     promptUrls: users.reduce((s, e) => s + (e.urls ?? 0), 0),
@@ -219,18 +216,18 @@ export function summarizeEvents(
  */
 export function eventModels(map: SessionMap): string[] {
   const events = map.events;
-  const out = new Array<string>(events.length).fill('');
+  const out = new Array<string>(events.length).fill("");
   const lastByAgent = new Map<string, string>();
   events.forEach((e, i) => {
-    const own = e.kind === 'model_switch' ? e.to : e.model;
+    const own = e.kind === "model_switch" ? e.to : e.model;
     if (own) lastByAgent.set(e.agent, own);
-    out[i] = own || lastByAgent.get(e.agent) || '';
+    out[i] = own || lastByAgent.get(e.agent) || "";
   });
   const nextByAgent = new Map<string, string>();
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (out[i]) nextByAgent.set(e.agent, out[i]);
-    else out[i] = nextByAgent.get(e.agent) || map.session.models[0] || '';
+    else out[i] = nextByAgent.get(e.agent) || map.session.models[0] || "";
   }
   return out;
 }
@@ -249,7 +246,7 @@ export function modelUsage(map: SessionMap): ModelUsage[] {
   // model of its own must land in the bucket the filter would put it in.
   const resolved = eventModels(map);
   for (const [i, e] of map.events.entries()) {
-    if (e.kind !== 'llm') continue;
+    if (e.kind !== "llm") continue;
     const m = resolved[i];
     if (!m) continue;
     const u = by.get(m) ?? { model: m, requests: 0, cost: 0, tokens: 0 };
@@ -258,9 +255,7 @@ export function modelUsage(map: SessionMap): ModelUsage[] {
     u.tokens += ctxOf(e) + (e.out ?? 0);
     by.set(m, u);
   }
-  return [...by.values()].sort(
-    (a, b) => b.cost - a.cost || b.requests - a.requests
-  );
+  return [...by.values()].sort((a, b) => b.cost - a.cost || b.requests - a.requests);
 }
 
 // --- scope -------------------------------------------------------------------
@@ -310,7 +305,7 @@ export function scopeForSession(
     sub?: string | null;
     ss: string | null;
   },
-  sessionId: string
+  sessionId: string,
 ): { scope: Scope; sub: string | null; stale: boolean; unowned: boolean } {
   const sub = p.sub ?? null;
   const any = p.task != null || p.model != null || sub != null;
@@ -332,19 +327,17 @@ export function scopeForSession(
  */
 export function scopeFiles(
   map: SessionMap,
-  events: SessionMapEvent[]
-): Pick<SessionMap, 'repos' | 'files'> {
+  events: SessionMapEvent[],
+): Pick<SessionMap, "repos" | "files"> {
   const fileIds = new Set<number>();
   for (const e of events)
-    for (const t of e.targets ?? [])
-      if (!t.scope && t.file != null) fileIds.add(t.file);
+    for (const t of e.targets ?? []) if (!t.scope && t.file != null) fileIds.add(t.file);
   const files = map.files.filter((f) => fileIds.has(f.id));
   const repoIds = new Set(files.map((f) => f.repo));
   return { repos: map.repos.filter((r) => repoIds.has(r.id)), files };
 }
 
-export const isScoped = (s: Scope): boolean =>
-  s.task != null || s.model != null;
+export const isScoped = (s: Scope): boolean => s.task != null || s.model != null;
 
 /**
  * Scope a map (the full map, before any agent lens) to a task window, a
@@ -365,8 +358,7 @@ export function deriveScopeDoc(map: SessionMap, scope: Scope): SessionMap {
   const keep: number[] = [];
   map.events.forEach((e, i) => {
     if (scope.task != null && taskOf[i] !== scope.task) return;
-    if (scope.model != null && e.kind !== 'user' && models[i] !== scope.model)
-      return;
+    if (scope.model != null && e.kind !== "user" && models[i] !== scope.model) return;
     keep.push(i);
   });
   if (!keep.length)
@@ -393,10 +385,10 @@ export function deriveScopeDoc(map: SessionMap, scope: Scope): SessionMap {
       // `seq` is renumbered to stay `seq === index` here; `srcSeq` keeps the
       // full document's number so a reference held across the derivation
       // still resolves (`srcSeqOf`). Set once, by the first derivation.
-      srcSeq: typeof e.srcSeq === 'number' ? e.srcSeq : (e.seq ?? oldIndex),
+      srcSeq: typeof e.srcSeq === "number" ? e.srcSeq : (e.seq ?? oldIndex),
       t: e.t - t0,
       task: taskOf[oldIndex],
-      model: e.kind === 'model_switch' ? e.model : models[oldIndex] || e.model,
+      model: e.kind === "model_switch" ? e.model : models[oldIndex] || e.model,
     };
     if (ev.retryOf != null) ev.retryOf = oldToNew.get(ev.retryOf);
     if (ev.ref != null) ev.ref = oldToNew.get(ev.ref);
@@ -409,7 +401,7 @@ export function deriveScopeDoc(map: SessionMap, scope: Scope): SessionMap {
     .map<SessionMapAgent | null>((a) => {
       const own = events.filter((e) => e.agent === a.id);
       if (!own.length) return null;
-      const llm = own.filter((e) => e.kind === 'llm');
+      const llm = own.filter((e) => e.kind === "llm");
       return {
         ...a,
         start: own[0].t,
@@ -433,7 +425,7 @@ export function deriveScopeDoc(map: SessionMap, scope: Scope): SessionMap {
     },
     totals: {
       ...totals,
-      subagents: agents.filter((a) => a.id !== 'main').length,
+      subagents: agents.filter((a) => a.id !== "main").length,
     },
     prs: map.prs
       .filter((pr) => kept.has(pr.seq))
@@ -449,21 +441,16 @@ export function deriveScopeDoc(map: SessionMap, scope: Scope): SessionMap {
  * prompt node: that is an empty scope, not a replay.
  */
 export const hasReplayEvents = (map: SessionMap): boolean =>
-  map.events.some((e) => e.kind !== 'user');
+  map.events.some((e) => e.kind !== "user");
 
 /**
  * The model picker's rows as counted inside a task scope (`map` is the
  * task-scoped doc, no model filter): every model stays listed, with zero
  * requests where the prompt did not use it.
  */
-export function scopedModelUsage(
-  models: readonly ModelUsage[],
-  map: SessionMap
-): ModelUsage[] {
+export function scopedModelUsage(models: readonly ModelUsage[], map: SessionMap): ModelUsage[] {
   const inScope = new Map(modelUsage(map).map((u) => [u.model, u]));
-  return models.map(
-    (m) => inScope.get(m.model) ?? { ...m, requests: 0, cost: 0, tokens: 0 }
-  );
+  return models.map((m) => inScope.get(m.model) ?? { ...m, requests: 0, cost: 0, tokens: 0 });
 }
 
 /**
@@ -473,20 +460,13 @@ export function scopedModelUsage(
  */
 export function normalizeScope(
   scope: Scope,
-  tasks: readonly Pick<TaskWindow, 'n'>[],
-  models: readonly Pick<ModelUsage, 'model'>[]
+  tasks: readonly Pick<TaskWindow, "n">[],
+  models: readonly Pick<ModelUsage, "model">[],
 ): Scope {
-  const task =
-    scope.task != null && tasks.some((t) => t.n === scope.task)
-      ? scope.task
-      : null;
+  const task = scope.task != null && tasks.some((t) => t.n === scope.task) ? scope.task : null;
   const model =
-    scope.model != null && models.some((m) => m.model === scope.model)
-      ? scope.model
-      : null;
-  return task === scope.task && model === scope.model
-    ? scope
-    : { task, model };
+    scope.model != null && models.some((m) => m.model === scope.model) ? scope.model : null;
+  return task === scope.task && model === scope.model ? scope : { task, model };
 }
 
 // --- timeline lanes -----------------------------------------------------------
@@ -494,27 +474,22 @@ export function normalizeScope(
 /** Timeline lanes, in drawing order. Every point event draws on the one
  * `events` bar (the dock's category chips pick what is bright); Context and
  * Subagents are optional lanes switched by their own dock toggles. */
-export type LaneKey = 'tasks' | 'events' | 'ctx' | 'main' | 'subs';
+export type LaneKey = "tasks" | "events" | "ctx" | "main" | "subs";
 
 export const LANE_LABEL: Record<LaneKey, string> = {
-  tasks: 'Tasks',
-  events: 'Events',
-  ctx: 'Context',
-  main: 'Main agent',
-  subs: 'Subagents',
+  tasks: "Tasks",
+  events: "Events",
+  ctx: "Context",
+  main: "Main agent",
+  subs: "Subagents",
 };
 
 export const LANE_KEYS = Object.keys(LANE_LABEL) as LaneKey[];
 
 /** The lanes to draw: tasks, the Events bar and the main agent always; the
  * Context and Subagents lanes when their toggles are on. */
-export function timelineLanes(opts: {
-  context: boolean;
-  subagents: boolean;
-}): Set<LaneKey> {
+export function timelineLanes(opts: { context: boolean; subagents: boolean }): Set<LaneKey> {
   return new Set(
-    LANE_KEYS.filter(
-      (k) => (k !== 'ctx' || opts.context) && (k !== 'subs' || opts.subagents)
-    )
+    LANE_KEYS.filter((k) => (k !== "ctx" || opts.context) && (k !== "subs" || opts.subagents)),
   );
 }

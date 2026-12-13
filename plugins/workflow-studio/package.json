@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/workflow-studio",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "通过 Agent 或画布编排工作流，从会话整理可复用的步骤，并通过 @ 运行。",
   "license": "MIT",
   "type": "module",
@@ -12,9 +12,9 @@
     "README.md"
   ],
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node --experimental-strip-types build.mjs",
     "prepack": "pnpm run build",
-    "check": "node --check build.mjs"
+    "check": "tsc --project tsconfig.json"
   },
   "lumo": {
     "publisherId": "sfBTRy3PY3BEaVay6vAk7w",
@@ -22,7 +22,7 @@
       "apiVersion": 1,
       "id": "lumo.workflow-studio",
       "name": "工作流",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "description": "通过 Agent 或画布编排工作流，从会话整理可复用的步骤，并通过 @ 运行。",
       "permissions": [
         "storage",

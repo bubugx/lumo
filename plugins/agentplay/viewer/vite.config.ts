@@ -1,6 +1,6 @@
-import path from 'node:path';
-import { defineConfig } from 'vitest/config';
-import react from '@vitejs/plugin-react';
+import path from "node:path";
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
 
 // `base: './'` keeps every asset URL relative, so the built `dist/` can be
 // served from any path (the Python CLI mounts it wherever it likes).
@@ -8,23 +8,28 @@ import react from '@vitejs/plugin-react';
 const server = process.env.AGENTPLAY_SERVER;
 
 export default defineConfig({
-  base: './',
+  base: "./",
   plugins: [react()],
-  resolve: {
-    dedupe: ['react', 'react-dom'],
-    alias: { '@': path.resolve(__dirname, './src') },
+  css: {
+    preprocessorOptions: {
+      less: { javascriptEnabled: false, math: "parens-division" },
+    },
   },
-  server: server ? { proxy: { '/api': server } } : undefined,
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    alias: { "@": path.resolve(__dirname, "./src") },
+  },
+  server: server ? { proxy: { "/api": server } } : undefined,
   build: {
-    outDir: 'dist',
+    outDir: "dist",
     emptyOutDir: true,
     chunkSizeWarningLimit: 1000,
   },
   test: {
-    environment: 'jsdom',
+    environment: "jsdom",
     // Non-UTC on purpose: the server speaks UTC dates, so local-time bugs show.
-    env: { TZ: 'America/Los_Angeles' },
+    env: { TZ: "America/Los_Angeles" },
     globals: true,
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

@@ -6,27 +6,18 @@ import { Button as UiButton } from "@lumo/ui";
  * refused request, an entry the server marks unavailable, an image that fails
  * to load) lands on the same honest "unavailable" state instead of an error.
  */
-import { useMemo, useState } from 'react';
-import { ImageSquare, WarningCircle, X } from '@phosphor-icons/react';
-import { buttonVariants } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  imageLabel,
-  pasteTag,
-  type PromptImageTurn,
-} from '@/core/promptImages';
-import { usePromptImages } from '@/data/hooks';
-import { useSessionMapSource } from '@/data/SourceContext';
-import { cn } from '@/lib/utils';
+import { useMemo, useState } from "react";
+import { ImageSquare, WarningCircle, X } from "@phosphor-icons/react";
+import { buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { imageLabel, pasteTag, type PromptImageTurn } from "@/core/promptImages";
+import { usePromptImages } from "@/data/hooks";
+import { useSessionMapSource } from "@/data/SourceContext";
+import { cn } from "@/lib/utils";
 
 const TILE =
-  'relative aspect-[4/3] overflow-hidden rounded-lg border border-ds-border-subtlest bg-ds-gray-subtlest';
+  "relative aspect-[4/3] overflow-hidden rounded-lg border border-ds-border-subtlest bg-ds-gray-subtlest";
 
 interface Slot {
   key: string;
@@ -38,7 +29,7 @@ interface Slot {
   available: boolean;
 }
 
-const imagesLabel = (n: number) => `${n} ${n === 1 ? 'image' : 'images'}`;
+const imagesLabel = (n: number) => `${n} ${n === 1 ? "image" : "images"}`;
 
 function Unavailable({ count }: { count: number }) {
   return (
@@ -48,8 +39,7 @@ function Unavailable({ count }: { count: number }) {
     >
       <WarningCircle size={14} aria-hidden className="mt-px shrink-0" />
       <span>
-        {imagesLabel(count)} attached. Images stay on the machine that recorded
-        the session.
+        {imagesLabel(count)} attached. Images stay on the machine that recorded the session.
       </span>
     </div>
   );
@@ -83,10 +73,10 @@ export function PromptImages({
           turn,
           i,
           pasteId: img?.pasteId ?? null,
-          mediaType: img?.mediaType ?? '',
+          mediaType: img?.mediaType ?? "",
           available: !!img?.available,
         };
-      })
+      }),
     );
   }, [turns, query.data]);
 
@@ -94,11 +84,7 @@ export function PromptImages({
   if (!canServe || query.isError) return <Unavailable count={total} />;
   if (query.isPending) {
     return (
-      <div
-        className="grid grid-cols-2 gap-2"
-        role="status"
-        aria-label="Loading images"
-      >
+      <div className="grid grid-cols-2 gap-2" role="status" aria-label="Loading images">
         {Array.from({ length: total }, (_, i) => (
           <Skeleton key={i} className="aspect-[4/3] rounded-lg" />
         ))}
@@ -107,8 +93,7 @@ export function PromptImages({
   }
 
   const urlOf = (s: Slot) => source.promptImageUrl!(sessionId, s.turn, s.i);
-  const markFailed = (key: string) =>
-    setFailed((prev) => new Set(prev).add(key));
+  const markFailed = (key: string) => setFailed((prev) => new Set(prev).add(key));
   const openable = slots.filter((s) => s.available && !failed.has(s.key));
   const current = openable.findIndex((s) => s.key === openKey);
   const step = (delta: number) => {
@@ -129,7 +114,7 @@ export function PromptImages({
                 onClick={() => setOpenKey(s.key)}
                 className={cn(
                   TILE,
-                  'block w-full cursor-pointer outline-none transition-colors hover:border-ds-border-subtler focus-visible:ring-2 focus-visible:ring-ds-brand-subtle'
+                  "block w-full cursor-pointer outline-none transition-colors hover:border-ds-border-subtler focus-visible:ring-2 focus-visible:ring-ds-brand-subtle",
                 )}
               >
                 <img
@@ -148,7 +133,7 @@ export function PromptImages({
               <div
                 className={cn(
                   TILE,
-                  'flex items-center justify-center gap-1 border-dashed text-ds-text-subtler'
+                  "flex items-center justify-center gap-1 border-dashed text-ds-text-subtler",
                 )}
                 title="Images stay on the machine that recorded the session."
               >
@@ -162,7 +147,7 @@ export function PromptImages({
       <Lightbox
         // a lightbox with no openable image has nothing to show
         slot={current >= 0 ? openable[current] : null}
-        url={current >= 0 ? urlOf(openable[current]) : ''}
+        url={current >= 0 ? urlOf(openable[current]) : ""}
         position={current >= 0 ? position(openable[current]) : 0}
         total={total}
         hasPrev={current > 0}
@@ -198,18 +183,16 @@ function Lightbox({
 }) {
   // Natural size is only known once the bytes decode; keyed by slot so a
   // neighbour never shows the previous image's dimensions.
-  const [size, setSize] = useState<{ key: string; w: number; h: number } | null>(
-    null
-  );
-  const dims = slot && size?.key === slot.key ? ` · ${size.w}×${size.h}` : '';
+  const [size, setSize] = useState<{ key: string; w: number; h: number } | null>(null);
+  const dims = slot && size?.key === slot.key ? ` · ${size.w}×${size.h}` : "";
   return (
     <Dialog open={!!slot} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         aria-describedby={undefined}
         className="w-[min(64rem,calc(100vw-2rem))] max-h-[calc(100vh-2rem)]"
         onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft') onStep(-1);
-          else if (e.key === 'ArrowRight') onStep(1);
+          if (e.key === "ArrowLeft") onStep(-1);
+          else if (e.key === "ArrowRight") onStep(1);
           else return;
           e.preventDefault();
         }}
@@ -227,8 +210,8 @@ function Lightbox({
                     type="button"
                     aria-label="Close"
                     className={cn(
-                      buttonVariants({ variant: 'ghost', size: 'sm' }),
-                      'cursor-pointer'
+                      buttonVariants({ variant: "ghost", size: "sm" }),
+                      "cursor-pointer",
                     )}
                   >
                     <X size={14} aria-hidden />
@@ -258,10 +241,7 @@ function Lightbox({
                 aria-label="Previous image"
                 disabled={!hasPrev}
                 onClick={() => onStep(-1)}
-                className={cn(
-                  buttonVariants({ variant: 'outline', size: 'sm' }),
-                  'cursor-pointer'
-                )}
+                className={cn(buttonVariants({ variant: "outline", size: "sm" }), "cursor-pointer")}
               >
                 Previous
               </UiButton>
@@ -270,10 +250,7 @@ function Lightbox({
                 aria-label="Next image"
                 disabled={!hasNext}
                 onClick={() => onStep(1)}
-                className={cn(
-                  buttonVariants({ variant: 'outline', size: 'sm' }),
-                  'cursor-pointer'
-                )}
+                className={cn(buttonVariants({ variant: "outline", size: "sm" }), "cursor-pointer")}
               >
                 Next
               </UiButton>

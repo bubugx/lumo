@@ -35,8 +35,7 @@ try {
     window.__deploy = db;
     window.lumo = {
       invoke: async (method, a = {}) => {
-        if (method === "context.read")
-          return { sessionId: "a", sessionName: "网站生产部署" };
+        if (method === "context.read") return { sessionId: "a", sessionName: "网站生产部署" };
         if (method === "composer.write") {
           db.draft = a.text;
           return { ok: true };
@@ -49,19 +48,9 @@ try {
             servers: db.servers,
           };
         if (action === "history") return structuredClone(db.jobs);
-        if (action === "fingerprint")
-          return { fingerprint: "SHA256:" + "A".repeat(43) };
+        if (action === "fingerprint") return { fingerprint: "SHA256:" + "A".repeat(43) };
         if (action === "server_save") {
-          const {
-            id = "server-1",
-            name,
-            host,
-            port,
-            username,
-            os,
-            auth,
-            fingerprint,
-          } = a;
+          const { id = "server-1", name, host, port, username, os, auth, fingerprint } = a;
           const server = {
             id,
             name,
@@ -87,17 +76,14 @@ try {
             servers: db.servers,
           };
         }
-        if (action === "job")
-          return structuredClone(db.jobs.find((j) => j.id === a.id));
+        if (action === "job") return structuredClone(db.jobs.find((j) => j.id === a.id));
         if (action === "cancel") {
           const j = db.jobs.find((j) => j.id === a.id);
           j.status = "cancelled";
           j.detail = "已发送终止信号";
           return structuredClone(j);
         }
-        if (
-          ["inspect", "exec", "service", "transfer", "retry"].includes(action)
-        ) {
+        if (["inspect", "exec", "service", "transfer", "retry"].includes(action)) {
           const j = {
             id: "job-" + db.jobs.length,
             serverId: a.serverId || "server-1",
@@ -112,10 +98,7 @@ try {
             if (j.status === "running") {
               j.status = action === "retry" ? "succeeded" : "failed";
               j.exitCode = action === "retry" ? 0 : 7;
-              j.detail =
-                action === "retry"
-                  ? "远端命令执行完成"
-                  : "远端命令返回非零退出码";
+              j.detail = action === "retry" ? "远端命令执行完成" : "远端命令返回非零退出码";
               j.output = "Linux 6.8\nnginx: configuration test failed";
             }
           }, 500);
@@ -131,28 +114,19 @@ try {
   await page.getByLabel("地址", { exact: true }).fill("203.0.113.12");
   await page.getByLabel("密码", { exact: true }).fill("fixture-secret");
   await page.getByRole("combobox", { name: "服务器系统", exact: true }).click();
-  await page
-    .getByRole("option", { name: "Windows（OpenSSH）", exact: true })
-    .click();
+  await page.getByRole("option", { name: "Windows（OpenSSH）", exact: true }).click();
   await page.getByRole("combobox", { name: "服务器系统", exact: true }).click();
-  await page
-    .getByRole("option", { name: "Linux / macOS / BSD", exact: true })
-    .click();
+  await page.getByRole("option", { name: "Linux / macOS / BSD", exact: true }).click();
   await page.getByRole("button", { name: "获取并确认", exact: true }).click();
   await page.getByRole("button", { name: "确认指纹", exact: true }).click();
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "服务器", exact: true }).click();
-  await page
-    .getByRole("button", { name: "编辑 生产节点 01", exact: true })
-    .click();
+  await page.getByRole("button", { name: "编辑 生产节点 01", exact: true }).click();
   assert.equal(await page.getByLabel("密码（留空保留）").inputValue(), "");
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: "环境与集群", exact: true }).click();
-  await page
-    .getByRole("button", { name: "新建环境", exact: true })
-    .first()
-    .click();
+  await page.getByRole("button", { name: "新建环境", exact: true }).first().click();
   await page.getByLabel("环境名称", { exact: true }).fill("生产集群");
   await page.getByRole("combobox", { name: "环境类型", exact: true }).click();
   await page.getByRole("option", { name: "服务器集群", exact: true }).click();
@@ -164,22 +138,14 @@ try {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "用于当前会话", exact: true }).click();
   await page.getByRole("button", { name: "概览", exact: true }).click();
-  await page
-    .getByRole("button", { name: "交给部署工程师", exact: true })
-    .click();
-  assert(
-    (await page.evaluate(() => window.__deploy.draft)).includes(
-      "deploy_context",
-    ),
+  await page.getByRole("button", { name: "交给部署工程师", exact: true }).click();
+  assert((await page.evaluate(() => window.__deploy.draft)).includes("deploy_context"));
+  const navAlignment = await page.locator(".deploy-nav .nav-item").evaluateAll((items) =>
+    items.map((item) => ({
+      icon: item.querySelector("svg").getBoundingClientRect().left,
+      text: item.querySelector("span").getBoundingClientRect().left,
+    })),
   );
-  const navAlignment = await page
-    .locator(".deploy-nav .nav-item")
-    .evaluateAll((items) =>
-      items.map((item) => ({
-        icon: item.querySelector("svg").getBoundingClientRect().left,
-        text: item.querySelector("span").getBoundingClientRect().left,
-      })),
-    );
   assert.equal(new Set(navAlignment.map((item) => item.icon)).size, 1);
   assert.equal(new Set(navAlignment.map((item) => item.text)).size, 1);
   while (await page.locator(".lumo-message button").count())
@@ -223,11 +189,7 @@ try {
   await page.getByRole("dialog").locator(".status.cancelled").waitFor();
   await page.getByRole("button", { name: "关闭", exact: true }).last().click();
   await page.setViewportSize({ width: 390, height: 844 });
-  assert(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  );
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: new URL("mobile.png", out).pathname });
   assert.deepEqual(errors, []);
   await writeFile(

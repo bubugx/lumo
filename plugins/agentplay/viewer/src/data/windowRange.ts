@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { sessionWindowRange } from '@/core/sessionWindow';
-import type { WindowKey } from '@/core/windowOptions';
+import { useEffect, useMemo, useState } from "react";
+import { sessionWindowRange } from "@/core/sessionWindow";
+import type { WindowKey } from "@/core/windowOptions";
 
 /** A cache-busting key that changes at EITHER the viewer's local midnight
  * or UTC midnight, whichever comes first (not a real ISO date). Two
@@ -32,6 +32,6 @@ export function useWindowRange(windowKey: WindowKey) {
     // `today` is not read in the body; it exists purely to invalidate this
     // memo once the poll above notices the calendar date has moved on.
     () => sessionWindowRange(windowKey, new Date()),
-    [windowKey, today]
+    [windowKey, today],
   );
 }

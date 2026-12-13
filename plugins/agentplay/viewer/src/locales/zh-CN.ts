@@ -528,73 +528,175 @@ sessions with maps · main sessions only|个会话 · 仅主会话
 Pick a prompt in the sidebar or on the timeline to narrow the map and timeline. Hover any node or mark for details.|在侧栏或时间轴选择提示以缩小查看范围；悬停节点或标记可查看详情。
 outside-repos|仓库外文件
 `;
-const supplements = '\nShipping|产出交付\nEfficiency|执行效率\nFew context compactions and re-reads|较少的上下文压缩与重复读取\nSessions with edits|修改过代码的会话\nVerified after last edit|最后修改后已验证\nOpened a PR|已创建合并请求\n20 points each|每项 20 分\nroot sessions in the window|所选范围内的根会话\nat list API prices|按公开接口参考价估算\n · unresolved or stopped mid-work| · 未解决或中途停止\n · failed calls and their retries| · 失败调用与重试\n · fresh input past a warm cache| · 缓存未命中的新输入\n · files read again unchanged| · 未修改却重复读取的文件\n · no result, failed or killed| · 无结果、失败或被终止\nStalls (time, not money):|停滞时间（不计费用）：\nnone|无\navg per|平均每个\navg per session|平均每会话\nof sessions compact|发生压缩的会话占比\nmedian tokens at compaction|压缩时 Token 中位数\nof spend|占总消耗\n费用数据缺失|费用数据缺失\n';
-export const chinese = new Map((entries + '\n' + explanations + '\n' + supplements + '\n' + extraSessionLabels).split('\n').map(line => {const i=line.indexOf('|');return [line.slice(0,i),line.slice(i+1)] as const;}));
-export function translate(text:string):string{
- const key=text.trim().replace(/\s+/g,' ');
- const exact=chinese.get(key);
- if(exact)return text.replace(text.trim(),exact);
- let out=key;
- if(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d{1,2}/.test(key)){const date=key.replace(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), /,(_,v)=>(['周一','周二','周三','周四','周五','周六','周日'][['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].indexOf(v)])).replace(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})/,(_,m,d)=>`${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(m)+1}月${d}日`);return text.replace(text.trim(),date);}
- const patterns:Array<[RegExp,string|((...args:any[])=>string)]>=[
-  [/^(.+?) session in (.+)$/,(_,agent,repo)=>`${agent} · ${repo} 会话`],
-  [/^(.+?) session$/,(_,agent)=>`${agent} 会话`],
-  [/^Welcome to agentplay$/,'欢迎使用 AgentPlay'],
-  [/^Your (\d+) sessions? (?:is|are) ready$/,(_,n)=>`${n} 个会话已就绪`],
-  [/^· (\d+) maps?$/,(_,n)=>` · ${n} 个地图`],
-  [/^Back to local sessions$/,'返回本地会话'],
-  [/^Local sessions · (\d+) maps?$/,(_,n)=>`本地会话 · ${n} 个地图`],
-  [/^(\d+) sessions with maps · main sessions only$/,(_,n)=>`${n} 个会话 · 仅主会话`],
-  [/^(\d+) prompts?$/,(_,n)=>`${n} 条提示`],
-  [/^(\d+) compactions?$/,(_,n)=>`${n} 次压缩`],
-  [/^(\d+) maps?$/,(_,n)=>`${n} 个地图`],
-  [/^(\d+) calls?$/,(_,n)=>`${n} 次调用`],
-  [/^(\d+) requests?$/,(_,n)=>`${n} 次请求`],
-  [/^(\d+) errors?$/,(_,n)=>`${n} 个错误`],
-  [/^(\d+) sessions? without cost data left out$/,(_,n)=>`${n} 个会话未提供费用，未计入消耗`],
-  [/^spend ÷ (\d+) PRs? opened$/,(_,n)=>`总消耗 ÷ ${n} 个已创建合并请求`],
-  [/^(\d+) of (\d+) code-changing sessions · (\d+) merged$/,(_,n,total,merged)=>`${total} 个代码修改会话中 ${n} 个创建了合并请求 · ${merged} 个已合并`],
-  [/^Where does the money go\? (.+) in this window, by day.$/,(_,v)=>`当前范围内消耗 ${v}，按天展示`],
-  [/^Run health (\d+) out of 100$/,(_,n)=>`运行健康度 ${n} / 100`],
-  [/^Run the passing checks before the agent stops$/,'在智能体结束前运行验证检查'],
-  [/^Use `(.+)` instead of `(.+)`$/,(_,good,bad)=>`使用 ${good} 替代 ${bad}`],
-  [/^Run `(.+)` so test output stops filling context$/,(_,cmd)=>`运行 ${cmd}，减少测试输出占用上下文`],
-  [/^Allow `(.+)` in (.+)$/,(_,cmd,repo)=>`在 ${repo} 中允许 ${cmd}`],
-  [/^Fix or remove the `(.+)` MCP server$/,(_,name)=>`修复或移除 MCP 服务 ${name}`],
-  [/^Fix the `(.+)` hook$/,(_,name)=>`修复钩子 ${name}`],
-  [/^Narrow or stop using the `(.+)` subagent$/,(_,name)=>`缩小子智能体 ${name} 的职责或停止使用`],
-  [/^Needs (\d+) sessions in the window to score; (\d+) so far. The parts below still show.$/,(_,min,n)=>`评分需要 ${min} 个会话，目前 ${n} 个。下方仍展示各项指标。`],
-  [/^Prompt (\d+)$/,(_,n)=>`提示 ${n}`],
-  [/^Task (\d+)$/,(_,n)=>`任务 ${n}`],
-  [/^Sub (\d+): (.+)$/,(_,n,type)=>`子智能体 ${n}：${type}`],
-  [/^took (.+?) · prompt (\d+)$/,(_,t,n)=>`耗时 ${t} · 提示 ${n}`],
-  [/^(.+?) edited · (.+?) read · (.+?) seen$/,(_,a,b,c)=>`${a} 个已修改 · ${b} 个已读取 · ${c} 个已查看`],
-  [/^(Read|Edit|Write|Search|Verify|Exec) (.+)$/,(_,verb,path)=>`${chinese.get(verb)} ${path}`],
-  [/^Switch to light theme$/,'切换为浅色主题'],
-  [/^Switch to dark theme$/,'切换为深色主题'],
-  [/^Read-only$/,'只读'],
-  [/^rate_limit$/,'额度或速率限制'],
-  [/^tool_error$/,'工具错误'],
-  [/^agent_error$/,'智能体错误'],
-  [/^authentication$/,'身份验证'],
-  [/^(.+?) · scanning…$/,(_,s)=>`${translate(s)} · 正在扫描…`],
- ];
- for(const [pattern,replacement] of patterns){if(pattern.test(out)){out=out.replace(pattern,replacement as string);break;}}
- // React often emits the number and its noun as adjacent text nodes.
- const fragments:Record<string,string>={' calls':' 次调用',' calls · ':' 次调用 · ',' requests':' 次请求',' req':' 次请求',' tokens':' Token','map':'地图','maps':'地图','error':'错误','errors':'错误','unique':'种',' error':' 个错误',' errors':' 个错误',' unique':' 种',' root sessions in this window. Cursor sessions count without cost or cache data.':' 个根会话；Cursor 会话不包含费用与缓存数据。',' map':' 个地图',' maps':' 个地图',' · scanning…':' · 正在扫描…',' · failed':' · 失败',' · retried':' · 已重试',' · click to jump to next touch':' · 点击跳到下次访问',' · click to show only this model':' · 点击仅查看此模型',' · click to open this subagent\'s map':' · 点击打开此子智能体的地图'};
- if(fragments[text])return fragments[text];
- if(fragments[key])return text.replace(text.trim(),fragments[key]);
- return out===key?text:text.replace(text.trim(),out);
+const supplements =
+  "\nShipping|产出交付\nEfficiency|执行效率\nFew context compactions and re-reads|较少的上下文压缩与重复读取\nSessions with edits|修改过代码的会话\nVerified after last edit|最后修改后已验证\nOpened a PR|已创建合并请求\n20 points each|每项 20 分\nroot sessions in the window|所选范围内的根会话\nat list API prices|按公开接口参考价估算\n · unresolved or stopped mid-work| · 未解决或中途停止\n · failed calls and their retries| · 失败调用与重试\n · fresh input past a warm cache| · 缓存未命中的新输入\n · files read again unchanged| · 未修改却重复读取的文件\n · no result, failed or killed| · 无结果、失败或被终止\nStalls (time, not money):|停滞时间（不计费用）：\nnone|无\navg per|平均每个\navg per session|平均每会话\nof sessions compact|发生压缩的会话占比\nmedian tokens at compaction|压缩时 Token 中位数\nof spend|占总消耗\n费用数据缺失|费用数据缺失\n";
+export const chinese = new Map(
+  (entries + "\n" + explanations + "\n" + supplements + "\n" + extraSessionLabels)
+    .split("\n")
+    .map((line) => {
+      const i = line.indexOf("|");
+      return [line.slice(0, i), line.slice(i + 1)] as const;
+    }),
+);
+export function translate(text: string): string {
+  const key = text.trim().replace(/\s+/g, " ");
+  const exact = chinese.get(key);
+  if (exact) return text.replace(text.trim(), exact);
+  let out = key;
+  if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d{1,2}/.test(key)) {
+    const date = key
+      .replace(
+        /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), /,
+        (_, v) =>
+          ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(v)
+          ],
+      )
+      .replace(
+        /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})/,
+        (_, m, d) =>
+          `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].indexOf(m) + 1}月${d}日`,
+      );
+    return text.replace(text.trim(), date);
+  }
+  const patterns: Array<[RegExp, string | ((...args: any[]) => string)]> = [
+    [/^(.+?) session in (.+)$/, (_, agent, repo) => `${agent} · ${repo} 会话`],
+    [/^(.+?) session$/, (_, agent) => `${agent} 会话`],
+    [/^Welcome to agentplay$/, "欢迎使用 AgentPlay"],
+    [/^Your (\d+) sessions? (?:is|are) ready$/, (_, n) => `${n} 个会话已就绪`],
+    [/^· (\d+) maps?$/, (_, n) => ` · ${n} 个地图`],
+    [/^Back to local sessions$/, "返回本地会话"],
+    [/^Local sessions · (\d+) maps?$/, (_, n) => `本地会话 · ${n} 个地图`],
+    [/^(\d+) sessions with maps · main sessions only$/, (_, n) => `${n} 个会话 · 仅主会话`],
+    [/^(\d+) prompts?$/, (_, n) => `${n} 条提示`],
+    [/^(\d+) compactions?$/, (_, n) => `${n} 次压缩`],
+    [/^(\d+) maps?$/, (_, n) => `${n} 个地图`],
+    [/^(\d+) calls?$/, (_, n) => `${n} 次调用`],
+    [/^(\d+) requests?$/, (_, n) => `${n} 次请求`],
+    [/^(\d+) errors?$/, (_, n) => `${n} 个错误`],
+    [/^(\d+) sessions? without cost data left out$/, (_, n) => `${n} 个会话未提供费用，未计入消耗`],
+    [/^spend ÷ (\d+) PRs? opened$/, (_, n) => `总消耗 ÷ ${n} 个已创建合并请求`],
+    [
+      /^(\d+) of (\d+) code-changing sessions · (\d+) merged$/,
+      (_, n, total, merged) =>
+        `${total} 个代码修改会话中 ${n} 个创建了合并请求 · ${merged} 个已合并`,
+    ],
+    [
+      /^Where does the money go\? (.+) in this window, by day.$/,
+      (_, v) => `当前范围内消耗 ${v}，按天展示`,
+    ],
+    [/^Run health (\d+) out of 100$/, (_, n) => `运行健康度 ${n} / 100`],
+    [/^Run the passing checks before the agent stops$/, "在智能体结束前运行验证检查"],
+    [/^Use `(.+)` instead of `(.+)`$/, (_, good, bad) => `使用 ${good} 替代 ${bad}`],
+    [
+      /^Run `(.+)` so test output stops filling context$/,
+      (_, cmd) => `运行 ${cmd}，减少测试输出占用上下文`,
+    ],
+    [/^Allow `(.+)` in (.+)$/, (_, cmd, repo) => `在 ${repo} 中允许 ${cmd}`],
+    [/^Fix or remove the `(.+)` MCP server$/, (_, name) => `修复或移除 MCP 服务 ${name}`],
+    [/^Fix the `(.+)` hook$/, (_, name) => `修复钩子 ${name}`],
+    [
+      /^Narrow or stop using the `(.+)` subagent$/,
+      (_, name) => `缩小子智能体 ${name} 的职责或停止使用`,
+    ],
+    [
+      /^Needs (\d+) sessions in the window to score; (\d+) so far. The parts below still show.$/,
+      (_, min, n) => `评分需要 ${min} 个会话，目前 ${n} 个。下方仍展示各项指标。`,
+    ],
+    [/^Prompt (\d+)$/, (_, n) => `提示 ${n}`],
+    [/^Task (\d+)$/, (_, n) => `任务 ${n}`],
+    [/^Sub (\d+): (.+)$/, (_, n, type) => `子智能体 ${n}：${type}`],
+    [/^took (.+?) · prompt (\d+)$/, (_, t, n) => `耗时 ${t} · 提示 ${n}`],
+    [
+      /^(.+?) edited · (.+?) read · (.+?) seen$/,
+      (_, a, b, c) => `${a} 个已修改 · ${b} 个已读取 · ${c} 个已查看`,
+    ],
+    [
+      /^(Read|Edit|Write|Search|Verify|Exec) (.+)$/,
+      (_, verb, path) => `${chinese.get(verb)} ${path}`,
+    ],
+    [/^Switch to light theme$/, "切换为浅色主题"],
+    [/^Switch to dark theme$/, "切换为深色主题"],
+    [/^Read-only$/, "只读"],
+    [/^rate_limit$/, "额度或速率限制"],
+    [/^tool_error$/, "工具错误"],
+    [/^agent_error$/, "智能体错误"],
+    [/^authentication$/, "身份验证"],
+    [/^(.+?) · scanning…$/, (_, s) => `${translate(s)} · 正在扫描…`],
+  ];
+  for (const [pattern, replacement] of patterns) {
+    if (pattern.test(out)) {
+      out = out.replace(pattern, replacement as string);
+      break;
+    }
+  }
+  // React often emits the number and its noun as adjacent text nodes.
+  const fragments: Record<string, string> = {
+    " calls": " 次调用",
+    " calls · ": " 次调用 · ",
+    " requests": " 次请求",
+    " req": " 次请求",
+    " tokens": " Token",
+    map: "地图",
+    maps: "地图",
+    error: "错误",
+    errors: "错误",
+    unique: "种",
+    " error": " 个错误",
+    " errors": " 个错误",
+    " unique": " 种",
+    " root sessions in this window. Cursor sessions count without cost or cache data.":
+      " 个根会话；Cursor 会话不包含费用与缓存数据。",
+    " map": " 个地图",
+    " maps": " 个地图",
+    " · scanning…": " · 正在扫描…",
+    " · failed": " · 失败",
+    " · retried": " · 已重试",
+    " · click to jump to next touch": " · 点击跳到下次访问",
+    " · click to show only this model": " · 点击仅查看此模型",
+    " · click to open this subagent's map": " · 点击打开此子智能体的地图",
+  };
+  if (fragments[text]) return fragments[text];
+  if (fragments[key]) return text.replace(text.trim(), fragments[key]);
+  return out === key ? text : text.replace(text.trim(), out);
 }
-export function installChineseLocale(root:HTMLElement=document.documentElement):()=>void{
- root.lang='zh-CN';document.title='AgentPlay · 执行可视化分析';
- const attributes=['title','aria-label','placeholder','alt'];
- const apply=(node:Node)=>{
-  if(node.nodeType===Node.TEXT_NODE){const parent=node.parentElement;if(!parent||parent.closest('script,style,pre,code,textarea'))return;const before=node.textContent||'',after=translate(before);if(after!==before)node.textContent=after;return;}
-  if(node instanceof Element){for(const name of attributes){const before=node.getAttribute(name);if(before){const after=translate(before);if(after!==before)node.setAttribute(name,after);}}for(const child of node.childNodes)apply(child);}
- };
- apply(root);
- const observer=new MutationObserver(records=>{for(const record of records){if(record.type==='childList')for(const node of record.addedNodes)apply(node);else apply(record.target);}});
- observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:attributes});
- return()=>observer.disconnect();
+export function installChineseLocale(root: HTMLElement = document.documentElement): () => void {
+  root.lang = "zh-CN";
+  document.title = "AgentPlay · 执行可视化分析";
+  const attributes = ["title", "aria-label", "placeholder", "alt"];
+  const apply = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest("script,style,pre,code,textarea")) return;
+      const before = node.textContent || "",
+        after = translate(before);
+      if (after !== before) node.textContent = after;
+      return;
+    }
+    if (node instanceof Element) {
+      for (const name of attributes) {
+        const before = node.getAttribute(name);
+        if (before) {
+          const after = translate(before);
+          if (after !== before) node.setAttribute(name, after);
+        }
+      }
+      for (const child of node.childNodes) apply(child);
+    }
+  };
+  apply(root);
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "childList") for (const node of record.addedNodes) apply(node);
+      else apply(record.target);
+    }
+  });
+  observer.observe(root, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: attributes,
+  });
+  return () => observer.disconnect();
 }

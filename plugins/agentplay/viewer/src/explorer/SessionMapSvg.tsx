@@ -1,5 +1,5 @@
-import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import type { SessionMap } from '@/core/schema';
+import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import type { SessionMap } from "@/core/schema";
 import {
   OP_GLYPH,
   activeSet,
@@ -14,7 +14,7 @@ import {
   type NodeState,
   type SessionTree,
   type TreeNode,
-} from '@/core/sessionMapModel';
+} from "@/core/sessionMapModel";
 import {
   ERROR_COLOR,
   FAINT_FILL,
@@ -25,64 +25,45 @@ import {
   TRAIL_COLOR,
   kindStyle,
   nodeColor,
-} from '@/core/eventColors';
-import {
-  labelChars,
-  mapPadY,
-  mapViewBox,
-  truncateLabel,
-  type LabelSpot,
-} from '@/core/mapGeometry';
-import {
-  ALL_CATEGORIES,
-  activeRefs,
-  narrowsView,
-  type Category,
-} from '@/core/sessionLayout';
+} from "@/core/eventColors";
+import { labelChars, mapPadY, mapViewBox, truncateLabel, type LabelSpot } from "@/core/mapGeometry";
+import { ALL_CATEGORIES, activeRefs, narrowsView, type Category } from "@/core/sessionLayout";
 
 /** Leaf / branch label sizes (px in viewBox units). */
 const LEAF_FONT = 13.5;
 const BRANCH_FONT = 14;
 const ACTIVE_LEN = 20;
-const MONO = 'var(--font-mono, ui-monospace, monospace)';
+const MONO = "var(--font-mono, ui-monospace, monospace)";
 /** Opacity multiplier for everything off the pinned leaf's ancestor chain,
  * while a leaf is pinned: noticeably faded but still legible. */
 const PIN_DIM = 0.38;
 /** Nodes coloured by their own touch state (everything else lights by path). */
 const LEAFISH = new Set([
-  'file',
-  'place',
-  'mcptool',
-  'skill',
-  'agent',
-  'web',
-  'errclass',
-  'model',
-  'output',
+  "file",
+  "place",
+  "mcptool",
+  "skill",
+  "agent",
+  "web",
+  "errclass",
+  "model",
+  "output",
 ]);
 /** Nodes whose label carries a trailing ×N -- entities called/touched more
  * than once that a chip selection can narrow down to, so the count reads
  * as "how many times", e.g. an MCP tool invoked repeatedly with different
  * args. */
-const COUNTED = new Set([
-  'file',
-  'place',
-  'errclass',
-  'mcptool',
-  'server',
-  'skill',
-  'model',
-]);
+const COUNTED = new Set(["file", "place", "errclass", "mcptool", "server", "skill", "model"]);
 const TYPE_LABEL: Record<string, string> = {
-  model: 'model',
-  outgroup: 'outputs',
-  output: 'output',
-  mcptool: 'MCP tool',
-  server: 'MCP server',
-  place: 'outside repo',
-  agent: 'subagent',
-  errclass: 'error class',
-  errsrc: 'error source',
+  model: "model",
+  outgroup: "outputs",
+  output: "output",
+  mcptool: "MCP tool",
+  server: "MCP server",
+  place: "outside repo",
+  agent: "subagent",
+  errclass: "error class",
+  errsrc: "error source",
 };
 
 interface Props {
@@ -118,7 +99,7 @@ interface Tip {
 
 function edgePath(n: TreeNode, root: TreeNode): string {
   const p = n.parent;
-  if (!p) return '';
+  if (!p) return "";
   if (p === root) return `M0 0 L${n.x} ${n.y}`;
   const rm = (p.r + n.r) / 2;
   const c1x = Math.cos(p.a) * rm;
@@ -128,13 +109,13 @@ function edgePath(n: TreeNode, root: TreeNode): string {
   return `M${p.x} ${p.y} C${c1x} ${c1y} ${c2x} ${c2y} ${n.x} ${n.y}`;
 }
 
-const isBig = (n: TreeNode) => n.type === 'repo' || n.type === 'group';
+const isBig = (n: TreeNode) => n.type === "repo" || n.type === "group";
 /** Nodes whose label runs along their spoke whenever it is shown. */
 const hasSpokeLabel = (n: TreeNode) =>
   !n.children.length ||
-  (n.type === 'dir' && n.depth <= 2) ||
-  n.type === 'server' ||
-  n.type === 'errsrc';
+  (n.type === "dir" && n.depth <= 2) ||
+  n.type === "server" ||
+  n.type === "errsrc";
 /** Where a node's spoke label starts, and how long it wants to be. */
 const labelSpot = (n: TreeNode): LabelSpot => ({
   r0: n.r + (n.children.length ? 7 : 8),
@@ -153,12 +134,7 @@ interface DotStyle {
   opacity: number;
 }
 
-function dotStyle(
-  n: TreeNode,
-  s: NodeState | undefined,
-  on: boolean,
-  lit: boolean
-): DotStyle {
+function dotStyle(n: TreeNode, s: NodeState | undefined, on: boolean, lit: boolean): DotStyle {
   const big = isBig(n);
   if (LEAFISH.has(n.type)) {
     if (!s) {
@@ -170,11 +146,11 @@ function dotStyle(
         opacity: 0.9,
       };
     }
-    const color = n.type === 'file' ? TOUCH_COLOR[s.lvl] : nodeColor(n);
+    const color = n.type === "file" ? TOUCH_COLOR[s.lvl] : nodeColor(n);
     return {
       fill: on ? color : FAINT_FILL,
       // a node that failed at the playhead wears a critical ring
-      stroke: s.err ? ERROR_COLOR : on ? 'none' : color,
+      stroke: s.err ? ERROR_COLOR : on ? "none" : color,
       strokeWidth: s.err ? 1.8 : 1,
       r: Math.min(3 + Math.sqrt(s.cnt) * 1.3, 9),
       opacity: on ? 1 : 0.7,
@@ -182,7 +158,7 @@ function dotStyle(
   }
   return {
     fill: lit ? nodeColor(n) : HOLLOW_FILL,
-    stroke: lit ? 'none' : HOLLOW_RING,
+    stroke: lit ? "none" : HOLLOW_RING,
     strokeWidth: 1.2,
     r: big ? 5.5 : 3,
     opacity: lit ? 1 : 0.9,
@@ -211,13 +187,8 @@ export function SessionMapSvg({
 
   // Vertical room for the spoke labels near the top / bottom, per map.
   const padY = useMemo(
-    () =>
-      mapPadY(
-        nodes
-          .filter((n) => n.parent && !isBig(n) && hasSpokeLabel(n))
-          .map(labelSpot)
-      ),
-    [nodes]
+    () => mapPadY(nodes.filter((n) => n.parent && !isBig(n) && hasSpokeLabel(n)).map(labelSpot)),
+    [nodes],
   );
   const fade = (id: string) => (focus && !focus.has(id) ? FOCUS_DIM : 1);
   // A narrowing chip selection also scopes what counts as "recently
@@ -229,7 +200,7 @@ export function SessionMapSvg({
   // selection.
   const focusRefs = useMemo(
     () => activeRefs(refs, map.events, selected),
-    [refs, map.events, selected]
+    [refs, map.events, selected],
   );
   // `p` defaults to a "meaningful first frame" partway into the session
   // (initialPlayhead), not the end -- fine for the default view, but a
@@ -253,16 +224,16 @@ export function SessionMapSvg({
   const touch = useMemo(() => lastTouch(focusRefs, p), [focusRefs, p]);
   const touchEvent = touch ? map.events[touch.i] : undefined;
   const agentId =
-    touchEvent && touchEvent.agent && touchEvent.agent !== 'main'
+    touchEvent && touchEvent.agent && touchEvent.agent !== "main"
       ? (tree.byId.get(`agent:${touchEvent.agent}`)?.id ?? null)
       : null;
   const touchPath = useMemo(
     () => (touch ? ancestorsOf(tree, new Set(touch.ids)) : null),
-    [tree, touch]
+    [tree, touch],
   );
   const agentPath = useMemo(
     () => (agentId ? ancestorsOf(tree, new Set([agentId])) : null),
-    [tree, agentId]
+    [tree, agentId],
   );
   // What's lit and labelled. Playing: only that one step (and its
   // subagent) -- one leaf path at a time as the timeline moves, not a
@@ -270,9 +241,7 @@ export function SessionMapSvg({
   // ACTIVE_LEN window from stP, plus the step itself so its pulse is never
   // an unlabelled dot.
   const active = useMemo(() => {
-    const out = playing
-      ? new Set<string>()
-      : activeSet(focusRefs, stP, ACTIVE_LEN);
+    const out = playing ? new Set<string>() : activeSet(focusRefs, stP, ACTIVE_LEN);
     for (const id of touch?.ids ?? []) out.add(id);
     if (agentId) out.add(agentId);
     return out;
@@ -283,10 +252,7 @@ export function SessionMapSvg({
   // playing: a node touched earlier but outside the window would keep a
   // coloured ring with no label. Coloured <=> labelled; everything else
   // reads as untouched.
-  const windowedSt = useMemo(
-    () => new Map([...st].filter(([id]) => active.has(id))),
-    [st, active]
-  );
+  const windowedSt = useMemo(() => new Map([...st].filter(([id]) => active.has(id))), [st, active]);
   // activeAnc is already active's own ids plus their ancestors
   // (ancestorsOf includes the starting id), so it doubles as the windowed
   // lit set without a separate union.
@@ -296,11 +262,11 @@ export function SessionMapSvg({
   // of the recent window.
   const pinnedAnc = useMemo(
     () => (pinned ? ancestorsOf(tree, new Set([pinned])) : null),
-    [tree, pinned]
+    [tree, pinned],
   );
   const effectiveLit = useMemo(
     () => (pinnedAnc ? new Set([...windowedLit, ...pinnedAnc]) : windowedLit),
-    [windowedLit, pinnedAnc]
+    [windowedLit, pinnedAnc],
   );
 
   const jumpTo = (id: string) => {
@@ -311,7 +277,7 @@ export function SessionMapSvg({
   };
 
   const onMove = (ev: MouseEvent<SVGSVGElement>) => {
-    const id = (ev.target as Element).getAttribute?.('data-id');
+    const id = (ev.target as Element).getAttribute?.("data-id");
     if (!id) {
       if (tip) setTip(null);
       return;
@@ -321,12 +287,12 @@ export function SessionMapSvg({
   };
 
   const onClick = (ev: MouseEvent<SVGSVGElement>) => {
-    const id = (ev.target as Element).getAttribute?.('data-id');
+    const id = (ev.target as Element).getAttribute?.("data-id");
     if (id) jumpTo(id);
   };
 
   const onKey = (ev: KeyboardEvent<SVGCircleElement>, id: string) => {
-    if (ev.key === 'Enter') {
+    if (ev.key === "Enter") {
       ev.preventDefault();
       ev.stopPropagation();
       jumpTo(id);
@@ -335,10 +301,9 @@ export function SessionMapSvg({
 
   // A leaf's label click/Enter/Space toggles the pin (a second, independent
   // interactive target from its dot, which keeps seeking to next touch).
-  const togglePin = (id: string) =>
-    setPinned((cur) => (cur === id ? null : id));
+  const togglePin = (id: string) => setPinned((cur) => (cur === id ? null : id));
   const onLabelKey = (ev: KeyboardEvent<SVGTextElement>, id: string) => {
-    if (ev.key === 'Enter' || ev.key === ' ') {
+    if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
       ev.stopPropagation();
       togglePin(id);
@@ -403,15 +368,9 @@ export function SessionMapSvg({
                 fill="none"
                 strokeWidth={n.parent === tree.root ? 1.4 : 1}
                 stroke={
-                  effectiveLit.has(n.id)
-                    ? 'var(--ds-border-default)'
-                    : 'var(--ds-border-subtler)'
+                  effectiveLit.has(n.id) ? "var(--ds-border-default)" : "var(--ds-border-subtler)"
                 }
-                opacity={
-                  (effectiveLit.has(n.id) ? 0.9 : 0.55) *
-                  (dim ? PIN_DIM : 1) *
-                  fade(n.id)
-                }
+                opacity={(effectiveLit.has(n.id) ? 0.9 : 0.55) * (dim ? PIN_DIM : 1) * fade(n.id)}
               />
             );
           })}
@@ -431,7 +390,7 @@ export function SessionMapSvg({
               n,
               onPath ? st.get(n.id) : windowedSt.get(n.id),
               active.has(n.id) || onPath,
-              effectiveLit.has(n.id)
+              effectiveLit.has(n.id),
             );
             const leaf = !n.children.length;
             const dim = pinned != null && !onPath;
@@ -463,7 +422,7 @@ export function SessionMapSvg({
               n.id === hover ||
               (pinnedAnc?.has(n.id) ?? false) ||
               (n.children.length ? activeAnc.has(n.id) : active.has(n.id)) ||
-              (n.type === 'errsrc' && lit.has(n.id));
+              (n.type === "errsrc" && lit.has(n.id));
             if (!show) return null;
             const flip = Math.cos(n.a) < 0;
             if (big) {
@@ -474,13 +433,7 @@ export function SessionMapSvg({
                   key={`l-${n.id}`}
                   x={lx}
                   y={ly}
-                  textAnchor={
-                    Math.abs(Math.cos(n.a)) < 0.3
-                      ? 'middle'
-                      : flip
-                        ? 'end'
-                        : 'start'
-                  }
+                  textAnchor={Math.abs(Math.cos(n.a)) < 0.3 ? "middle" : flip ? "end" : "start"}
                   dominantBaseline="middle"
                   fontSize={16}
                   fontWeight={600}
@@ -509,43 +462,33 @@ export function SessionMapSvg({
             // after it, in the node's own colour to set it apart.
             const s = st.get(n.id);
             const showCount = COUNTED.has(n.type) && !!s && s.cnt > 1;
-            const countTxt = s ? (s.cnt > 99 ? '99+' : String(s.cnt)) : '';
+            const countTxt = s ? (s.cnt > 99 ? "99+" : String(s.cnt)) : "";
             const countColor = s
-              ? n.type === 'file'
+              ? n.type === "file"
                 ? TOUCH_COLOR[s.lvl]
                 : nodeColor(n)
               : undefined;
             const budget = labelChars(labelSpot(n), padY);
-            const nameBudget = showCount
-              ? Math.max(3, budget - countTxt.length - 2)
-              : budget;
+            const nameBudget = showCount ? Math.max(3, budget - countTxt.length - 2) : budget;
             return (
               <text
                 key={`l-${n.id}`}
                 x={lx}
                 y={ly}
                 transform={`rotate(${rot} ${lx} ${ly})`}
-                textAnchor={flip ? 'end' : 'start'}
+                textAnchor={flip ? "end" : "start"}
                 dominantBaseline="middle"
                 fontSize={n.children.length ? BRANCH_FONT : LEAF_FONT}
                 opacity={fade(n.id)}
-                fill={
-                  n.children.length
-                    ? 'var(--ds-text-subtle)'
-                    : 'var(--ds-text-default)'
-                }
+                fill={n.children.length ? "var(--ds-text-subtle)" : "var(--ds-text-default)"}
                 fontFamily={MONO}
                 paintOrder="stroke"
                 stroke="var(--ds-surface-white)"
                 strokeWidth={3}
-                role={isLeaf ? 'button' : undefined}
+                role={isLeaf ? "button" : undefined}
                 tabIndex={isLeaf ? 0 : undefined}
                 aria-pressed={isLeaf ? n.id === pinned : undefined}
-                style={
-                  isLeaf
-                    ? { cursor: 'pointer', pointerEvents: 'auto' }
-                    : undefined
-                }
+                style={isLeaf ? { cursor: "pointer", pointerEvents: "auto" } : undefined}
                 onClick={
                   isLeaf
                     ? (ev) => {
@@ -559,7 +502,7 @@ export function SessionMapSvg({
                 {truncateLabel(n.name, nameBudget)}
                 {showCount ? (
                   <tspan fill={countColor} fontWeight={700}>
-                    {' '}
+                    {" "}
                     ×{countTxt}
                   </tspan>
                 ) : null}
@@ -592,13 +535,7 @@ export function SessionMapSvg({
         </g>
       </svg>
       {tip && tipNode ? (
-        <MapTooltip
-          map={map}
-          node={tipNode}
-          state={st.get(tipNode.id)}
-          x={tip.x}
-          y={tip.y}
-        />
+        <MapTooltip map={map} node={tipNode} state={st.get(tipNode.id)} x={tip.x} y={tip.y} />
       ) : null}
     </div>
   );
@@ -617,17 +554,15 @@ function MapTooltip({
   x: number;
   y: number;
 }) {
-  const kids = node.children.length ? `${leafCount(node)} items below` : '';
-  const fileId =
-    node.type === 'file' ? Number(node.id.slice('file:'.length)) : null;
+  const kids = node.children.length ? `${leafCount(node)} items below` : "";
+  const fileId = node.type === "file" ? Number(node.id.slice("file:".length)) : null;
   // Last op seen for this file, a document-level
   // record so it stays correct even under an agent lens (the file itself
   // did not change scope, only which events are being replayed).
-  const fileOp =
-    fileId != null ? map.files.find((f) => f.id === fileId)?.op : undefined;
+  const fileOp = fileId != null ? map.files.find((f) => f.id === fileId)?.op : undefined;
   const title =
-    node.type === 'file'
-      ? `${fileOp ? `${OP_GLYPH[fileOp]} ` : ''}${node.repoName}/${node.path}`
+    node.type === "file"
+      ? `${fileOp ? `${OP_GLYPH[fileOp]} ` : ""}${node.repoName}/${node.path}`
       : node.name;
   const touches = fileId != null ? touchesOfFile(map, fileId) : null;
   return (
@@ -636,33 +571,28 @@ function MapTooltip({
       style={{ left: Math.max(8, x + 12), top: y + 12 }}
       role="tooltip"
     >
-      <div className="break-all ds-text-body-xs-semibold text-ds-text-darker">
-        {title}
-      </div>
+      <div className="break-all ds-text-body-xs-semibold text-ds-text-darker">{title}</div>
       <div className="mt-0.5 ds-text-body-xs-medium text-ds-text-subtle">
         {TYPE_LABEL[node.type] ?? node.type}
-        {kids ? ` · ${kids}` : ''}
+        {kids ? ` · ${kids}` : ""}
       </div>
       {touches ? (
         <div className="mt-0.5 ds-text-body-xs-medium text-ds-text-default">
-          session: {touches.read} reads · {touches.edit} edits · {touches.hit}{' '}
-          hits
+          session: {touches.read} reads · {touches.edit} edits · {touches.hit} hits
         </div>
       ) : null}
       <div className="mt-0.5 ds-text-body-xs-medium text-ds-text-subtle">
         {state
           ? `touched ${state.cnt}× by playhead · first at #${state.first}`
-          : 'not yet touched at playhead'}
-        {state?.err ? (
-          <span className="text-ds-danger-default"> · {state.err} failed</span>
-        ) : null}
+          : "not yet touched at playhead"}
+        {state?.err ? <span className="text-ds-danger-default"> · {state.err} failed</span> : null}
         {node.children.length
-          ? ''
-          : node.type === 'model'
-            ? ' · click to show only this model'
-            : node.type === 'agent'
+          ? ""
+          : node.type === "model"
+            ? " · click to show only this model"
+            : node.type === "agent"
               ? " · click to open this subagent's map"
-              : ' · click to jump to next touch'}
+              : " · click to jump to next touch"}
       </div>
     </div>
   );

@@ -1,15 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
-import {
-  parseAsBoolean,
-  parseAsString,
-  useQueryStates,
-} from 'nuqs';
+import { useCallback, useMemo, useState } from "react";
+import { parseAsBoolean, parseAsString, useQueryStates } from "nuqs";
 import {
   parseCategories,
   pickHistory,
   serializeCategories,
   type Category,
-} from '@/core/sessionLayout';
+} from "@/core/sessionLayout";
 
 /** `ev`: the chip selection; `ctx`: the Context lane. */
 const CATEGORY_PARAMS = {
@@ -36,7 +32,7 @@ export function useEventCategories() {
         ctx: context || null,
       });
     },
-    [setQ, context, selected]
+    [setQ, context, selected],
   );
   const setContext = useCallback(
     (on: boolean) =>
@@ -44,7 +40,7 @@ export function useEventCategories() {
         ctx: on || null,
         ev: serializeCategories(selected),
       }),
-    [setQ, selected]
+    [setQ, selected],
   );
   return { selected, setSelected, picks, context, setContext };
 }

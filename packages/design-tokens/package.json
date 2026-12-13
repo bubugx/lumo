@@ -2,9 +2,12 @@
   "name": "@lumo/design-tokens",
   "version": "0.1.0",
   "private": true,
-  "main": "palette.ts",
+  "main": "./palette.ts",
   "exports": {
     ".": "./palette.ts",
-    "./tokens.css": "./tokens.css"
+    "./tokens.less": "./tokens.less"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json"
   }
 }

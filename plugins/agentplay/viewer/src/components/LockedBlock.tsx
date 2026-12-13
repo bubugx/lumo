@@ -1,9 +1,9 @@
 import { Button as UiButton } from "@lumo/ui";
-import type { ReactNode } from 'react';
-import { ArrowSquareOut } from '@phosphor-icons/react';
-import { buttonVariants } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
-import { connectUrl, type LinkSource } from '@/core/entelligence';
+import type { ReactNode } from "react";
+import { ArrowSquareOut } from "@phosphor-icons/react";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { connectUrl, type LinkSource } from "@/core/entelligence";
 
 interface Props {
   title: string;
@@ -57,29 +57,27 @@ export function LockedBlock({
       <div
         aria-hidden={shown ? undefined : true}
         className={cn(
-          'p-3 transition-[filter,opacity]',
+          "p-3 transition-[filter,opacity]",
           shown
-            ? 'opacity-100'
-            : 'pointer-events-none absolute inset-0 select-none opacity-40 blur-[4px]'
+            ? "opacity-100"
+            : "pointer-events-none absolute inset-0 select-none opacity-40 blur-[4px]",
         )}
       >
         {preview}
       </div>
       <div
         className={cn(
-          'relative flex flex-col gap-2 p-3',
+          "relative flex flex-col gap-2 p-3",
           shown
-            ? 'border-t border-ds-border-subtlest'
+            ? "border-t border-ds-border-subtlest"
             : // Nearly opaque, not a tint. The sample only has to read as
               // texture; the sentence over it has to be readable, and at
               // /70 the sample's own words showed through the blurb.
-              'bg-ds-surface-white/[0.92] backdrop-blur-[6px]'
+              "bg-ds-surface-white/[0.92] backdrop-blur-[6px]",
         )}
       >
         <div className="flex flex-col gap-0.5">
-          <p className="ds-text-body-xs-semibold text-ds-text-default">
-            {title}
-          </p>
+          <p className="ds-text-body-xs-semibold text-ds-text-default">{title}</p>
           <p className="ds-text-body-xs-medium text-ds-text-default">{blurb}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -92,13 +90,13 @@ export function LockedBlock({
             target="_blank"
             rel="noopener noreferrer"
             className={cn(
-              buttonVariants({ variant: 'default', size: 'sm' }),
+              buttonVariants({ variant: "default", size: "sm" }),
               // The solid brand weight (the `brandSolid` badge's tokens), so
               // the button is a filled colour rather than a tint, and the
               // same colour again as a halo. Holds up on both themes: the
               // fill carries light mode, the halo carries dark.
-              'border-transparent bg-ds-brand-fill font-semibold text-ds-brand-on-fill hover:bg-ds-brand-subtler active:bg-ds-brand-subtler',
-              'shadow-[0_0_0_1px_var(--primitive-brand-green-500),0_3px_16px_-2px_var(--primitive-brand-green-400)] transition-shadow hover:shadow-[0_0_0_1px_var(--primitive-brand-green-400),0_5px_24px_-2px_var(--primitive-brand-green-400)]'
+              "border-transparent bg-ds-brand-fill font-semibold text-ds-brand-on-fill hover:bg-ds-brand-subtler active:bg-ds-brand-subtler",
+              "shadow-[0_0_0_1px_var(--primitive-brand-green-500),0_3px_16px_-2px_var(--primitive-brand-green-400)] transition-shadow hover:shadow-[0_0_0_1px_var(--primitive-brand-green-400),0_5px_24px_-2px_var(--primitive-brand-green-400)]",
             )}
           >
             {ctaLabel}
@@ -107,9 +105,9 @@ export function LockedBlock({
           <UiButton
             type="button"
             onClick={onToggle}
-            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }))}
+            className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
           >
-            {shown ? 'Hide sample' : 'See sample'}
+            {shown ? "Hide sample" : "See sample"}
           </UiButton>
           {exit}
         </div>

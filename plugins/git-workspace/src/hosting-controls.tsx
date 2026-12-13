@@ -16,13 +16,30 @@ export function matchesSearch(query: string, ...fields: (string | undefined)[]) 
   return words.every((word) => text.includes(word));
 }
 
-export function ManagementSearch({ value, onChange, label }: {
-  value: string; onChange: (value: string) => void; label: string;
+export function ManagementSearch({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
 }) {
-  return <div className="management-search">
-    <Search size={15} aria-hidden="true" />
-    <UiInput type="search" aria-label={label} placeholder={label} value={value}
-      onChange={(event) => onChange(event.target.value)} />
-    {value && <UiButton className="icon-button" aria-label="清除搜索" onClick={() => onChange("")}><X size={14} /></UiButton>}
-  </div>;
+  return (
+    <div className="management-search">
+      <Search size={15} aria-hidden="true" />
+      <UiInput
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {value && (
+        <UiButton className="icon-button" aria-label="清除搜索" onClick={() => onChange("")}>
+          <X size={14} />
+        </UiButton>
+      )}
+    </div>
+  );
 }

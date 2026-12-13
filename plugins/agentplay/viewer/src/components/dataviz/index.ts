@@ -9,4 +9,4 @@ export {
   DIVERGING,
   STATUS,
   CHROME,
-} from './palette';
+} from "./palette";

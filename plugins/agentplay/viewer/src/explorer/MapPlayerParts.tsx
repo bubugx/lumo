@@ -1,17 +1,9 @@
-import { useMemo, type ReactNode } from 'react';
-import type {
-  SessionExplorerSession,
-  SessionMap,
-} from '@/core/schema';
-import { EmptyState } from '@/components/EmptyState';
-import { agentToolLabel, sessionTitle } from './SessionList';
-import { SessionMapSvg } from './SessionMapSvg';
-import {
-  ScopeStrip,
-  SessionSidebar,
-  SidebarRail,
-  SubagentSidebar,
-} from './SessionSidebar';
+import { useMemo, type ReactNode } from "react";
+import type { SessionExplorerSession, SessionMap } from "@/core/schema";
+import { EmptyState } from "@/components/EmptyState";
+import { agentToolLabel, sessionTitle } from "./SessionList";
+import { SessionMapSvg } from "./SessionMapSvg";
+import { ScopeStrip, SessionSidebar, SidebarRail, SubagentSidebar } from "./SessionSidebar";
 import {
   adjacentSubagent,
   adjacentTask,
@@ -34,17 +26,17 @@ import {
   type Category,
   type SidebarTab,
   type SubagentInfo,
-} from '@/core/sessionLayout';
-import { srcSeqOf, type TreeNode } from '@/core/sessionMapModel';
-import { hasReplayEvents, taskNoun } from '@/core/sessionScope';
-import type { ExplorerScope } from './useExplorerScope';
-import type { MapModel } from './usePlaybackWindow';
+} from "@/core/sessionLayout";
+import { srcSeqOf, type TreeNode } from "@/core/sessionMapModel";
+import { hasReplayEvents, taskNoun } from "@/core/sessionScope";
+import type { ExplorerScope } from "./useExplorerScope";
+import type { MapModel } from "./usePlaybackWindow";
 
 /** Sidebar state owned by `SessionExplorer`, rendered by the map player
  * (session mode needs the loaded map) or by the explorer itself. */
 export interface SidebarCtl {
   /** `list`: the sessions list; `session`: only the selected session */
-  mode: 'list' | 'session';
+  mode: "list" | "session";
   collapsed: boolean;
   setCollapsed: (collapsed: boolean) => void;
   showList: () => void;
@@ -104,9 +96,8 @@ export function ExplorerSidebar({
       />
     );
   }
-  if (subInfo)
-    return <SubagentPane x={x} sub={subInfo} model={model} sidebar={sidebar} />;
-  if (sidebar.mode === 'list') return <>{sidebar.list}</>;
+  if (subInfo) return <SubagentPane x={x} sub={subInfo} model={model} sidebar={sidebar} />;
+  if (sidebar.mode === "list") return <>{sidebar.list}</>;
   // Over the whole session, whatever the prompt or model scope, so the Errors
   // count and list never narrow. A row is addressed by its whole-session `seq`;
   // `onSelectError` seeks in place or re-scopes first when the scope hides it.
@@ -143,7 +134,7 @@ export function ExplorerSidebar({
       playheadSeq={playheadSeq}
       onSelectError={(err) => {
         const act = errorClickAction(err, x.map);
-        if (act.kind === 'seek') onSeek(act.index);
+        if (act.kind === "seek") onSeek(act.index);
         else onJumpToTaskErrors?.(act.task, act.seq);
       }}
       taskErrors={errsByTask}
@@ -165,10 +156,7 @@ function SubagentPane({
   model: MapModel;
   sidebar: SidebarCtl;
 }) {
-  const groups = useMemo(
-    () => touchedGroups(model.tree, model.refs),
-    [model.tree, model.refs]
-  );
+  const groups = useMemo(() => touchedGroups(model.tree, model.refs), [model.tree, model.refs]);
   return (
     <SubagentSidebar
       sub={sub}
@@ -176,7 +164,7 @@ function SubagentPane({
       tasks={x.tasks}
       startedAt={x.fullMap.session.startedAt}
       groups={groups}
-      onBack={() => x.setLens('main')}
+      onBack={() => x.setLens("main")}
       onStep={(d) => stepSubagent(x, d)}
       canPrev={!!adjacentSubagent(x.subs, sub.id, -1)}
       canNext={!!adjacentSubagent(x.subs, sub.id, 1)}
@@ -217,14 +205,11 @@ export function MapPane({
 }) {
   const chipFocus = useMemo(
     () => mapFocus(model.tree, model.refs, map.events, selected),
-    [model.tree, model.refs, map.events, selected]
+    [model.tree, model.refs, map.events, selected],
   );
   const onPath = useMemo(
-    () =>
-      path?.length
-        ? pathFocus(model.tree, model.refs, map.events, path)
-        : null,
-    [model.tree, model.refs, map.events, path]
+    () => (path?.length ? pathFocus(model.tree, model.refs, map.events, path) : null),
+    [model.tree, model.refs, map.events, path],
   );
   // A picked path wins over the chips: it is the more specific thing the
   // user just asked to see, and intersecting the two can empty the map.
@@ -250,16 +235,8 @@ export function MapPane({
         />
       ) : (
         <EmptyState
-          title={
-            filtered
-              ? 'Nothing in this scope'
-              : 'Nothing recorded in this session'
-          }
-          description={
-            filtered
-              ? filteredCopy
-              : 'The map has no events to replay.'
-          }
+          title={filtered ? "Nothing in this scope" : "Nothing recorded in this session"}
+          description={filtered ? filteredCopy : "The map has no events to replay."}
           size="sm"
         />
       )}
@@ -290,27 +267,25 @@ export function TimelineStrip({
     taskCount: x.tasks.length,
   });
   const lastIdx = Math.max(0, x.map.events.length - 1);
-  if (strip?.kind === 'sub' && subInfo) {
+  if (strip?.kind === "sub" && subInfo) {
     return (
       <ScopeStrip
-        lead={`${strip.playing ? '▶ Playing' : 'Subagent'} ${subInfo.index}/${x.subs.length}`}
+        lead={`${strip.playing ? "▶ Playing" : "Subagent"} ${subInfo.index}/${x.subs.length}`}
         name={subInfo.label}
         meta={subStripMeta(x.fullMap.session.startedAt, subInfo)}
-        progress={
-          strip.playing ? windowProgress({ start: 0, end: lastIdx }, p) : null
-        }
+        progress={strip.playing ? windowProgress({ start: 0, end: lastIdx }, p) : null}
         onPrev={() => stepSubagent(x, -1)}
         onNext={() => stepSubagent(x, 1)}
         canPrev={!!adjacentSubagent(x.subs, subInfo.id, -1)}
         canNext={!!adjacentSubagent(x.subs, subInfo.id, 1)}
-        onClear={() => x.setLens('main')}
+        onClear={() => x.setLens("main")}
         prevLabel="Previous subagent"
         nextLabel="Next subagent"
         clearLabel="Back to the main session"
       />
     );
   }
-  if (strip?.kind !== 'task') return null;
+  if (strip?.kind !== "task") return null;
   return (
     <TaskStrip
       x={x}
@@ -345,12 +320,10 @@ function TaskStrip({
   const { one } = taskNoun(tasks);
   const prev = adjacentTask(tasks, t.n, -1);
   const next = adjacentTask(tasks, t.n, 1);
-  const win = followsPlayhead
-    ? taskIndexWindow(x.map.events, t.n)
-    : { start: 0, end: lastIdx };
+  const win = followsPlayhead ? taskIndexWindow(x.map.events, t.n) : { start: 0, end: lastIdx };
   return (
     <ScopeStrip
-      lead={`${playing ? '▶ Playing' : one} ${t.n}/${tasks.length}`}
+      lead={`${playing ? "▶ Playing" : one} ${t.n}/${tasks.length}`}
       name={t.name}
       meta={taskStripMeta(x.fullMap.session.startedAt, t, x.taskSums.get(t.n))}
       progress={playing ? windowProgress(win, p) : null}

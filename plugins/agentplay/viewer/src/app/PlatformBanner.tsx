@@ -1,11 +1,11 @@
 import { Button as UiButton } from "@lumo/ui";
-import { parseAsString, useQueryState } from 'nuqs';
-import { ArrowRight } from '@phosphor-icons/react';
-import { connectUrl, researchUrl } from '@/core/entelligence';
-import { useSampleMode } from '@/app/sampleMode';
+import { parseAsString, useQueryState } from "nuqs";
+import { ArrowRight } from "@phosphor-icons/react";
+import { connectUrl, researchUrl } from "@/core/entelligence";
+import { useSampleMode } from "@/app/sampleMode";
 
 const link =
-  'whitespace-nowrap text-ds-brand-default underline underline-offset-2 hover:text-ds-text-darker';
+  "whitespace-nowrap text-ds-brand-default underline underline-offset-2 hover:text-ds-text-darker";
 
 /**
  * A standing line above the explorer: why agentplay exists, and the three ways
@@ -18,20 +18,22 @@ const link =
  */
 export function PlatformBanner() {
   const sample = useSampleMode();
-  const [, setPanel] = useQueryState('panel', parseAsString);
+  const [, setPanel] = useQueryState("panel", parseAsString);
   const openDemo = () => {
     sample.show();
-    void setPanel('review');
+    void setPanel("review");
   };
-  if ('lumo' in window) return null;
+  if ("lumo" in window) return null;
   return (
     <div
       role="note"
       aria-label="About agentplay"
       className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-lg border border-ds-brand-subtlest bg-ds-brand-lightest px-3 py-1.5 text-center ds-text-body-xs-medium text-ds-text-default"
     >
-      <span>agentplay is the first step toward coding agents that learn from their own mistakes.</span>
-      <a href={researchUrl('banner')} target="_blank" rel="noopener noreferrer" className={link}>
+      <span>
+        agentplay is the first step toward coding agents that learn from their own mistakes.
+      </span>
+      <a href={researchUrl("banner")} target="_blank" rel="noopener noreferrer" className={link}>
         Read the whitepaper
       </a>
       <span aria-hidden className="text-ds-text-subtler">
@@ -50,7 +52,7 @@ export function PlatformBanner() {
         ·
       </span>
       <a
-        href={connectUrl('banner')}
+        href={connectUrl("banner")}
         target="_blank"
         rel="noopener noreferrer"
         className={`${link} inline-flex items-center gap-1`}

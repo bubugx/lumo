@@ -1,19 +1,16 @@
 import { Button as UiButton } from "@lumo/ui";
-import { ArrowRight } from '@phosphor-icons/react';
-import { parseAsString, useQueryState } from 'nuqs';
-import { Badge } from '@/components/ui/badge';
-import { buttonVariants } from '@/components/ui/button';
-import { LockedBlock } from '@/components/LockedBlock';
-import { FixNowDialog } from './FixNowDialog';
-import { SAMPLE_SESSION_ID, useSampleMode } from '@/app/sampleMode';
-import { reviewLoopCopy, type LinkSource } from '@/core/entelligence';
-import {
-  SAMPLE_COMMENTS,
-  type SampleComment as SampleCommentData,
-} from './reviewSample';
-import type { SessionMap } from '@/core/schema';
-import { srcSeqOf } from '@/core/sessionMapModel';
-import { cn } from '@/lib/utils';
+import { ArrowRight } from "@phosphor-icons/react";
+import { parseAsString, useQueryState } from "nuqs";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { LockedBlock } from "@/components/LockedBlock";
+import { FixNowDialog } from "./FixNowDialog";
+import { SAMPLE_SESSION_ID, useSampleMode } from "@/app/sampleMode";
+import { reviewLoopCopy, type LinkSource } from "@/core/entelligence";
+import { SAMPLE_COMMENTS, type SampleComment as SampleCommentData } from "./reviewSample";
+import type { SessionMap } from "@/core/schema";
+import { srcSeqOf } from "@/core/sessionMapModel";
+import { cn } from "@/lib/utils";
 
 /**
  * The review loop, in the outcomes panel: a review comment on a PR, the edit
@@ -27,7 +24,7 @@ import { cn } from '@/lib/utils';
  */
 export function ReviewLoopBlock({
   map,
-  src = 'outcomes',
+  src = "outcomes",
   path = null,
   onPath,
   onSeek,
@@ -41,13 +38,13 @@ export function ReviewLoopBlock({
   onSeek?: (index: number) => void;
 }) {
   const copy = reviewLoopCopy(map.prs);
-  const [sample, setSample] = useQueryState('sample', parseAsString);
+  const [sample, setSample] = useQueryState("sample", parseAsString);
   const mode = useSampleMode();
   // Revealed only on the session the comments are about. `sample` survives
   // picking another session out of the sidebar, and the steps they cite
   // exist in that map too -- they would light the wrong nodes in it.
   const shown = sample !== null && map.session.id === SAMPLE_SESSION_ID;
-  if ('lumo' in window && !shown) return null;
+  if ("lumo" in window && !shown) return null;
   return (
     <LockedBlock
       title={copy.title}
@@ -83,7 +80,7 @@ export function ReviewLoopBlock({
           <UiButton
             type="button"
             onClick={mode.exit}
-            className={cn(buttonVariants({ variant: 'link', size: 'sm' }))}
+            className={cn(buttonVariants({ variant: "link", size: "sm" }))}
           >
             Back to your sessions
           </UiButton>
@@ -114,7 +111,7 @@ function ReviewLoopSample({
     <div className="flex flex-col gap-3">
       <p className="ds-text-body-xs-semibold text-ds-text-subtle">
         {SAMPLE_COMMENTS.length} review comments on acme/api #142
-        {onPath ? ' \u00b7 pick one to light its path on the map' : null}
+        {onPath ? " \u00b7 pick one to light its path on the map" : null}
       </p>
       {SAMPLE_COMMENTS.map((c) => (
         <SampleComment
@@ -159,9 +156,7 @@ function SampleComment({
         <span className="truncate font-mono ds-text-body-xs-medium text-ds-danger-default">
           {c.file} {c.line}
         </span>
-        <span className="shrink-0 ds-text-body-xs-medium text-ds-text-subtle">
-          @{c.author}
-        </span>
+        <span className="shrink-0 ds-text-body-xs-medium text-ds-text-subtle">@{c.author}</span>
       </div>
       <p className="ds-text-body-xs-medium text-ds-text-default">“{c.text}”</p>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -170,29 +165,19 @@ function SampleComment({
           edit #{c.editSeq}
         </span>
       </div>
-      <p className="ds-text-body-xs-medium text-ds-text-subtle">
-        Task: {c.task}
-      </p>
+      <p className="ds-text-body-xs-medium text-ds-text-subtle">Task: {c.task}</p>
       <div className="flex flex-col gap-0.5">
-        <span className="ds-text-body-xs-semibold text-ds-text-subtle">
-          Cause · {c.cause}
-        </span>
-        <span className="ds-text-body-xs-medium text-ds-text-default">
-          {c.why}
-        </span>
+        <span className="ds-text-body-xs-semibold text-ds-text-subtle">Cause · {c.cause}</span>
+        <span className="ds-text-body-xs-medium text-ds-text-default">{c.why}</span>
       </div>
       <div className="flex flex-col gap-0.5">
-        <span className="ds-text-body-xs-semibold text-ds-text-subtle">
-          Causal path
-        </span>
+        <span className="ds-text-body-xs-semibold text-ds-text-subtle">Causal path</span>
         {c.path.map((s) => (
           <div key={s.seq} className="flex items-baseline gap-2">
             <span className="w-8 shrink-0 font-mono ds-text-body-xs-medium text-ds-text-subtle">
               #{s.seq}
             </span>
-            <span className="w-8 shrink-0 ds-text-body-xs-medium text-ds-text-subtle">
-              {s.who}
-            </span>
+            <span className="w-8 shrink-0 ds-text-body-xs-medium text-ds-text-subtle">{s.who}</span>
             <span className="min-w-0 flex-1 font-mono ds-text-body-xs-medium text-ds-text-default">
               {s.what}
             </span>
@@ -200,14 +185,12 @@ function SampleComment({
         ))}
       </div>
       {c.ghost ? (
-        <p className="ds-text-body-xs-medium text-ds-text-subtle">
-          Ghost: {c.ghost}
-        </p>
+        <p className="ds-text-body-xs-medium text-ds-text-subtle">Ghost: {c.ghost}</p>
       ) : null}
       <div className="flex items-center gap-1 ds-text-body-xs-medium text-ds-brand-default">
         <span>
-          Clustered into {c.learning} with {c.alsoIn}{' '}
-          {c.alsoIn === 1 ? 'other session' : 'other sessions'}
+          Clustered into {c.learning} with {c.alsoIn}{" "}
+          {c.alsoIn === 1 ? "other session" : "other sessions"}
         </span>
         <ArrowRight size={12} aria-hidden className="shrink-0" />
       </div>
@@ -219,10 +202,8 @@ function SampleComment({
   return (
     <div
       className={cn(
-        'flex w-full flex-col gap-1.5 rounded-md border p-2 text-left transition-colors',
-        picked
-          ? 'border-ds-brand-subtler bg-ds-brand-lightest'
-          : 'border-ds-border-subtlest'
+        "flex w-full flex-col gap-1.5 rounded-md border p-2 text-left transition-colors",
+        picked ? "border-ds-brand-subtler bg-ds-brand-lightest" : "border-ds-border-subtlest",
       )}
     >
       {onPick ? (

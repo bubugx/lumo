@@ -9,14 +9,14 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
-} from 'react';
-import { parseAsString, useQueryState } from 'nuqs';
-import type { SessionMap } from '@/core/schema';
-import { Button } from '@/components/ui/button';
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { CONTEXT_COLOR, KIND_META } from '@/core/eventColors';
-import { TimelineStrip } from './MapPlayerParts';
-import { PlaybackControls } from './PlaybackControls';
+} from "react";
+import { parseAsString, useQueryState } from "nuqs";
+import type { SessionMap } from "@/core/schema";
+import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { CONTEXT_COLOR, KIND_META } from "@/core/eventColors";
+import { TimelineStrip } from "./MapPlayerParts";
+import { PlaybackControls } from "./PlaybackControls";
 import {
   CATEGORIES,
   DEFAULT_CATEGORIES,
@@ -36,27 +36,23 @@ import {
   toggleCategory,
   type Category,
   type SubagentInfo,
-} from '@/core/sessionLayout';
-import { clockAt, cumulativeCost, subagentOrdinal } from '@/core/sessionMapModel';
-import { timelineLanes } from '@/core/sessionScope';
-import { SessionTimeline, useTimelineAxis } from './SessionTimeline';
-import { isTimelineAxis } from '@/core/sessionSignals';
-import { CategoryChips, EventsPanel, LaneToggle } from './TimelineEvents';
-import { optionalLanesHeight } from '@/core/timelineDraw';
-import type { EventCategories } from './useEventCategories';
-import type { ExplorerScope } from './useExplorerScope';
-import type { MapModel, PlaybackWindow } from './usePlaybackWindow';
+} from "@/core/sessionLayout";
+import { clockAt, cumulativeCost, subagentOrdinal } from "@/core/sessionMapModel";
+import { timelineLanes } from "@/core/sessionScope";
+import { SessionTimeline, useTimelineAxis } from "./SessionTimeline";
+import { isTimelineAxis } from "@/core/sessionSignals";
+import { CategoryChips, EventsPanel, LaneToggle } from "./TimelineEvents";
+import { optionalLanesHeight } from "@/core/timelineDraw";
+import type { EventCategories } from "./useEventCategories";
+import type { ExplorerScope } from "./useExplorerScope";
+import type { MapModel, PlaybackWindow } from "./usePlaybackWindow";
 
 /**
  * What the timeline replays: the playback map itself, or (in a subagent
  * view) the whole session with the subagent's replay mapped onto it.
  * `allow` limits the event chips / list to the subagent's own events.
  */
-function useTimelineSource(
-  x: ExplorerScope,
-  playback: PlaybackWindow,
-  model: MapModel
-) {
+function useTimelineSource(x: ExplorerScope, playback: PlaybackWindow, model: MapModel) {
   const { map, scopedMap, sub } = x;
   const { pb, seek } = playback;
   const lens = useMemo(() => {
@@ -94,11 +90,7 @@ function useTimelineSource(
 
 /** The persisted dock height floor (null: just its content height). */
 function useDockHeight() {
-  return useSyncExternalStore(
-    subscribeDockHeight,
-    getDockHeight,
-    getDockHeightServer
-  );
+  return useSyncExternalStore(subscribeDockHeight, getDockHeight, getDockHeightServer);
 }
 
 /**
@@ -151,16 +143,17 @@ export function TimelineDock({
   // Local pin, tied to the map it indexes (a new scope drops it).
   const [pin, setPin] = useState<{ map: SessionMap; i: number } | null>(null);
   const pinned = pin && pin.map === tl.map ? pin.i : null;
-  const [, setPanel] = useQueryState('panel', parseAsString);
+  const [, setPanel] = useQueryState("panel", parseAsString);
 
   const events = tl.map.events;
   const { allow } = tl;
   const lists = useMemo(
     () =>
-      Object.fromEntries(
-        CATEGORIES.map((c) => [c, categoryIndices(events, c, allow)])
-      ) as Record<Category, number[]>,
-    [events, allow]
+      Object.fromEntries(CATEGORIES.map((c) => [c, categoryIndices(events, c, allow)])) as Record<
+        Category,
+        number[]
+      >,
+    [events, allow],
   );
   const rows = useMemo(() => {
     const out: number[] = [];
@@ -171,22 +164,17 @@ export function TimelineDock({
   }, [events, allow, selected]);
   const visibleLanes = useMemo(
     () => timelineLanes({ context: cats.context, subagents: subsOn }),
-    [cats.context, subsOn]
+    [cats.context, subsOn],
   );
-  const subRows = useMemo(
-    () => subagentLanes(x.subs, events),
-    [x.subs, events]
-  );
+  const subRows = useMemo(() => subagentLanes(x.subs, events), [x.subs, events]);
   const optionalH = useMemo(
     () => optionalLanesHeight(visibleLanes, subRows, subsOpen),
-    [visibleLanes, subRows, subsOpen]
+    [visibleLanes, subRows, subsOpen],
   );
   // Measured, not computed: the dock's own chrome (header rows, padding)
   // decides its rendered height (a narrower window can wrap the header),
   // and the explorer column's height bounds the saved floor.
-  const [box, setBox] = useState<{ dockH: number; columnH: number } | null>(
-    null
-  );
+  const [box, setBox] = useState<{ dockH: number; columnH: number } | null>(null);
   // Synchronous (useLayoutEffect, before paint), not a ResizeObserver: every
   // state below already re-renders the dock at its new height on its own,
   // so re-measuring on the same triggers is exactly as timely and never
@@ -214,21 +202,12 @@ export function TimelineDock({
       });
     };
     measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [
-    subsOpen,
-    subsOn,
-    cats.context,
-    collapsed,
-    height,
-    optionalH,
-    columnExtra,
-  ]);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [subsOpen, subsOn, cats.context, collapsed, height, optionalH, columnExtra]);
   // A floor saved in a taller window is re-clamped to this one, so it can
   // never outgrow the explorer and squeeze the map.
-  const floor =
-    height != null && box ? clampDockHeight(height, box.columnH) : height;
+  const floor = height != null && box ? clampDockHeight(height, box.columnH) : height;
   // How far the optional lanes grow the dock past its budget. Reported to
   // the explorer (onOverflow), which grows the column by the same amount
   // instead of letting the map's flex row shrink to make room.
@@ -240,13 +219,12 @@ export function TimelineDock({
   const pinEvent = (i: number) => {
     setPin({ map: tl.map, i });
     tl.seek(i);
-    void setPanel('event');
+    void setPanel("event");
   };
   // A pinned event the new selection no longer covers is unpinned.
   const select = (next: ReadonlySet<Category>) => {
     cats.setSelected(next);
-    if (pinned != null && !matchesAnyCategory(events[pinned], next))
-      setPin(null);
+    if (pinned != null && !matchesAnyCategory(events[pinned], next)) setPin(null);
   };
   const onToggleSubsOn = () => {
     // Turning it off also collapses it, so re-enabling always starts
@@ -300,15 +278,12 @@ export function TimelineDock({
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 pb-1.5">
         <PlaybackControls
           state={pb}
-          clock={clockAt(
-            x.map.session.startedAt,
-            x.map.events[pb.p]?.t ?? 0
-          ).slice(0, 5)}
+          clock={clockAt(x.map.session.startedAt, x.map.events[pb.p]?.t ?? 0).slice(0, 5)}
           elapsedMs={x.map.events[pb.p]?.t ?? 0}
           durationMs={x.map.session.durationMs}
           onStart={() => playback.seek(0)}
-          onToggle={() => dispatch({ type: 'toggle' })}
-          onCycleSpeed={() => dispatch({ type: 'cycleSpeed' })}
+          onToggle={() => dispatch({ type: "toggle" })}
+          onCycleSpeed={() => dispatch({ type: "cycleSpeed" })}
         />
         <CategoryChips
           lists={lists}
@@ -341,7 +316,7 @@ export function TimelineDock({
           aria-haspopup="listbox"
           onClick={() => (listOpen ? closeList() : setListOpen(true))}
         >
-          List {listOpen ? '▾' : '▴'}
+          List {listOpen ? "▾" : "▴"}
         </Button>
       </div>
       <SessionTimeline
@@ -358,7 +333,7 @@ export function TimelineDock({
         subRows={subRows}
         subsOpen={subsOpen}
         onToggleSubs={() => setSubsOpen((o) => !o)}
-        onOpenSubagent={x.lens === 'main' ? x.setLens : undefined}
+        onOpenSubagent={x.lens === "main" ? x.setLens : undefined}
         activeAgent={x.sub}
         pinned={pinned}
         highlight={listOpen ? hoverRow : null}
@@ -405,10 +380,10 @@ function DockGrip({
   const container = () => dockRef.current?.parentElement?.clientHeight ?? 0;
   // The rendered height, not the saved one: the saved height is only a
   // floor, so the dock can be taller than it when its lanes need the room.
-  const current = () =>
-    dockRef.current?.getBoundingClientRect().height ?? height ?? 0;
+  const current = () => dockRef.current?.getBoundingClientRect().height ?? height ?? 0;
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.currentTarget.blur();
     drag.current = { y0: e.clientY, h0: current(), box: container() };
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -424,8 +399,7 @@ function DockGrip({
     setDockHeight(getDockHeight());
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const d =
-      e.key === 'ArrowUp' ? KEY_STEP : e.key === 'ArrowDown' ? -KEY_STEP : 0;
+    const d = e.key === "ArrowUp" ? KEY_STEP : e.key === "ArrowDown" ? -KEY_STEP : 0;
     if (!d) return;
     e.preventDefault();
     e.stopPropagation();
@@ -448,7 +422,7 @@ function DockGrip({
       onKeyDown={onKeyDown}
       className="group absolute inset-x-0 top-0 flex h-3 cursor-ns-resize touch-none justify-center pt-1 outline-none"
     >
-      <span className="h-[5px] w-14 rounded-full bg-ds-border-default transition-colors group-hover:bg-ds-brand-default group-focus-visible:bg-ds-brand-default motion-reduce:transition-none" />
+      <span className="h-[5px] w-14 rounded-full bg-ds-border-default transition-colors group-focus-visible:bg-ds-brand-default motion-reduce:transition-none" />
     </div>
   );
 }

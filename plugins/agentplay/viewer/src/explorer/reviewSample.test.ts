@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { SAMPLE_COMMENTS } from './reviewSample';
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { SAMPLE_COMMENTS } from "./reviewSample";
 
 /**
  * The sample comments cite step numbers and files from the bundled demo
@@ -20,28 +20,24 @@ interface DemoMap {
   }[];
 }
 
-const demo = JSON.parse(
-  readFileSync('public/demo/claude-code-rate-limit.json', 'utf8')
-) as DemoMap;
+const demo = JSON.parse(readFileSync("public/demo/claude-code-rate-limit.json", "utf8")) as DemoMap;
 
 const bySeq = new Map(demo.events.map((e) => [e.seq, e]));
-const pathOf = (id: number | undefined) =>
-  demo.files.find((f) => f.id === id)?.path;
-const taskAt = (seq: number) =>
-  demo.tasks.find((t) => seq >= t.startSeq && seq <= t.endSeq)?.name;
+const pathOf = (id: number | undefined) => demo.files.find((f) => f.id === id)?.path;
+const taskAt = (seq: number) => demo.tasks.find((t) => seq >= t.startSeq && seq <= t.endSeq)?.name;
 
-describe('the sample comments are anchored in the demo session', () => {
-  it.each(SAMPLE_COMMENTS)('$file $line', (c) => {
+describe("the sample comments are anchored in the demo session", () => {
+  it.each(SAMPLE_COMMENTS)("$file $line", (c) => {
     const edit = bySeq.get(c.editSeq);
     expect(edit, `step #${c.editSeq} is in the demo map`).toBeDefined();
-    expect(edit?.kind, `step #${c.editSeq} is an edit`).toBe('edit');
+    expect(edit?.kind, `step #${c.editSeq} is an edit`).toBe("edit");
     // The comment is on the file that edit actually touched.
     expect(edit?.targets?.map((t) => pathOf(t.file))).toContain(c.file);
     // And it is filed under the task that edit falls in.
     expect(taskAt(c.editSeq)).toBe(c.task);
   });
 
-  it('cites only steps the demo session has, in order', () => {
+  it("cites only steps the demo session has, in order", () => {
     for (const c of SAMPLE_COMMENTS) {
       const seqs = c.path.map((s) => s.seq);
       expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
@@ -51,16 +47,16 @@ describe('the sample comments are anchored in the demo session', () => {
     }
   });
 
-  it('calls a ghost only on a file the session never touched', () => {
+  it("calls a ghost only on a file the session never touched", () => {
     const touched = new Set(demo.files.map((f) => f.path));
     for (const c of SAMPLE_COMMENTS) {
       if (!c.ghost) continue;
-      const named = c.ghost.split(' ')[0];
+      const named = c.ghost.split(" ")[0];
       expect(touched.has(named), `${named} is absent from the map`).toBe(false);
     }
   });
 
-  it('shows more than one issue', () => {
+  it("shows more than one issue", () => {
     expect(SAMPLE_COMMENTS.length).toBeGreaterThan(1);
   });
 });

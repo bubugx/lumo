@@ -63,9 +63,7 @@ export function LumoControls({ base }: { base: string }) {
     }
   };
   const download = async (format: string) => {
-    const id = new URLSearchParams(
-      managed ? queryString() : window.location.search,
-    ).get("session");
+    const id = new URLSearchParams(managed ? queryString() : window.location.search).get("session");
     if (!id) {
       setError("请先选择要导出的会话");
       return;
@@ -73,9 +71,7 @@ export function LumoControls({ base }: { base: string }) {
     setBusy(true);
     setError("");
     try {
-      const r = await fetch(
-        `${base}/api/lumo/export?${new URLSearchParams({ id, format })}`,
-      );
+      const r = await fetch(`${base}/api/lumo/export?${new URLSearchParams({ id, format })}`);
       if (!r.ok) throw new Error((await r.json()).error || "导出失败");
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a");
@@ -96,17 +92,31 @@ export function LumoControls({ base }: { base: string }) {
     >
       <label className="inline-flex items-center gap-2">
         会话来源
-        <Select label="会话来源" disabled={!config || busy}
+        <Select
+          label="会话来源"
+          disabled={!config || busy}
           value={config?.source || "lumo"}
-          onValueChange={(source) => void save({source})}
-          options={[{value:"lumo",label:"Lumo 会话"},{value:"cli",label:"工具自身历史"},{value:"all",label:"全部来源"}]} />
+          onValueChange={(source) => void save({ source })}
+          options={[
+            { value: "lumo", label: "Lumo 会话" },
+            { value: "cli", label: "工具自身历史" },
+            { value: "all", label: "全部来源" },
+          ]}
+        />
       </label>
       <label className="inline-flex items-center gap-2">
         路径隐私
-        <Select label="路径隐私" disabled={!config || busy}
+        <Select
+          label="路径隐私"
+          disabled={!config || busy}
           value={config?.pathMode || "relative"}
-          onValueChange={(pathMode) => void save({pathMode})}
-          options={[{value:"relative",label:"相对路径"},{value:"dirs_only",label:"隐藏文件名"},{value:"hashed",label:"哈希路径"}]} />
+          onValueChange={(pathMode) => void save({ pathMode })}
+          options={[
+            { value: "relative", label: "相对路径" },
+            { value: "dirs_only", label: "隐藏文件名" },
+            { value: "hashed", label: "哈希路径" },
+          ]}
+        />
       </label>
       <label className="inline-flex items-center gap-2">
         <Checkbox
@@ -119,15 +129,21 @@ export function LumoControls({ base }: { base: string }) {
       <UiButton className="secondary" disabled={!config || busy} onClick={() => void save({})}>
         重新扫描
       </UiButton>
-      <UiButton className="secondary" disabled={!config || busy} onClick={() => void download("json")}>
+      <UiButton
+        className="secondary"
+        disabled={!config || busy}
+        onClick={() => void download("json")}
+      >
         导出 JSON
       </UiButton>
-      <UiButton className="secondary" disabled={!config || busy} onClick={() => void download("gzip")}>
+      <UiButton
+        className="secondary"
+        disabled={!config || busy}
+        onClick={() => void download("gzip")}
+      >
         导出 gzip
       </UiButton>
-      <span className="text-ds-text-subtler">
-        未上报的用量保持未知；费用仅显示实际已上报金额。
-      </span>
+      <span className="text-ds-text-subtler">未上报的用量保持未知；费用仅显示实际已上报金额。</span>
       {(error || config?.error) && (
         <MessageFeedback>{error || `历史扫描异常：${config?.error}`}</MessageFeedback>
       )}

@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, type ErrorInfo, type ReactNode } from "react";
 
 /**
  * Catches a render-time throw in `children` and shows `fallback` instead of
@@ -16,7 +16,7 @@ export class ErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('render failed', error, info.componentStack);
+    console.error("render failed", error, info.componentStack);
   }
 
   render() {

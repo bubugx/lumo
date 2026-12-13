@@ -5,26 +5,21 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-} from 'react';
-import { parseAsStringEnum, useQueryState } from 'nuqs';
-import type { SessionMap } from '@/core/schema';
-import { cn } from '@/lib/utils';
-import { resolveCssColor } from '@/core/eventColors';
-import type { Category } from '@/core/sessionLayout';
-import { llmTokens } from '@/core/sessionMapModel';
-import {
-  sessionTasks,
-  taskNoun,
-  type LaneKey,
-  type TaskWindow,
-} from '@/core/sessionScope';
+} from "react";
+import { parseAsStringEnum, useQueryState } from "nuqs";
+import type { SessionMap } from "@/core/schema";
+import { cn } from "@/lib/utils";
+import { resolveCssColor } from "@/core/eventColors";
+import type { Category } from "@/core/sessionLayout";
+import { llmTokens } from "@/core/sessionMapModel";
+import { sessionTasks, taskNoun, type LaneKey, type TaskWindow } from "@/core/sessionScope";
 import {
   TIMELINE_AXES,
   contextSeries,
   indexAtFraction,
   timePositions,
   type TimelineAxis,
-} from '@/core/sessionSignals';
+} from "@/core/sessionSignals";
 import {
   TL,
   buildLanes,
@@ -40,14 +35,14 @@ import {
   laneSnap,
   type DrawEnv,
   type Lane,
-} from '@/core/timelineDraw';
-import { TimelineTooltip } from './TimelineTooltip';
+} from "@/core/timelineDraw";
+import { TimelineTooltip } from "./TimelineTooltip";
 
 /** The timeline's x axis (`axis` URL param): steps or wall-clock time. */
 export function useTimelineAxis() {
   return useQueryState(
-    'axis',
-    parseAsStringEnum<TimelineAxis>([...TIMELINE_AXES]).withDefault('steps')
+    "axis",
+    parseAsStringEnum<TimelineAxis>([...TIMELINE_AXES]).withDefault("steps"),
   );
 }
 
@@ -99,7 +94,7 @@ function useThemeVersion(): number {
     const mo = new MutationObserver(() => setV((x) => x + 1));
     mo.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'data-theme', 'style'],
+      attributeFilter: ["class", "data-theme", "style"],
     });
     return () => mo.disconnect();
   }, []);
@@ -129,9 +124,9 @@ function useScales(map: SessionMap) {
     let maxChars = 1;
     let maxDelayMs = 1000;
     for (const e of map.events) {
-      if (e.kind === 'user') maxChars = Math.max(maxChars, e.chars ?? 0);
-      if (e.kind === 'delay') maxDelayMs = Math.max(maxDelayMs, e.ms ?? 0);
-      if (e.kind !== 'llm') continue;
+      if (e.kind === "user") maxChars = Math.max(maxChars, e.chars ?? 0);
+      if (e.kind === "delay") maxDelayMs = Math.max(maxDelayMs, e.ms ?? 0);
+      if (e.kind !== "llm") continue;
       maxCost = Math.max(maxCost, e.cost ?? 0);
       maxTok = Math.max(maxTok, llmTokens(e));
     }
@@ -139,7 +134,7 @@ function useScales(map: SessionMap) {
   }, [map]);
 }
 
-const hasHtmlLabel = (l: Lane) => l.key === 'subs' || l.key === 'sub';
+const hasHtmlLabel = (l: Lane) => l.key === "subs" || l.key === "sub";
 
 /**
  * The canvas timeline: task brackets, the Events bar (every event, the
@@ -168,10 +163,7 @@ export function SessionTimeline({
 }: Props) {
   /** full "n · name" of the task bracket under the pointer (canvas title) */
   const [taskTip, setTaskTip] = useState<string | null>(null);
-  const taskWindows = useMemo<TaskWindow[]>(
-    () => sessionTasks(map).tasks,
-    [map]
-  );
+  const taskWindows = useMemo<TaskWindow[]>(() => sessionTasks(map).tasks, [map]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const outerRef = useRef<HTMLDivElement>(null);
@@ -186,7 +178,7 @@ export function SessionTimeline({
   const noun = taskNoun(taskWindows);
   const { lanes, bottom } = useMemo(
     () => buildLanes(visible, subRows, subsOpen, noun.many),
-    [visible, subsOpen, subRows, noun.many]
+    [visible, subsOpen, subRows, noun.many],
   );
   const height = bottom + TL.axisH;
   const pos = useMemo(() => timePositions(events, axis), [events, axis]);
@@ -199,10 +191,10 @@ export function SessionTimeline({
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const cache = new Map<string, string>();
-    const family = getComputedStyle(canvas).fontFamily || 'sans-serif';
+    const family = getComputedStyle(canvas).fontFamily || "sans-serif";
     const g: DrawEnv = {
       ctx,
       col: (v) => {
@@ -214,12 +206,12 @@ export function SessionTimeline({
         return c;
       },
       x: (i) => TL.labelW + plotW * (pos[i] ?? 0),
-      cw: Math.max(1.2, axis === 'steps' ? plotW / N : 2),
+      cw: Math.max(1.2, axis === "steps" ? plotW / N : 2),
       width,
       plotW,
       bottom,
       sans: `10.5px ${family}`,
-      mono: '9.5px ui-monospace, SFMono-Regular, Menlo, monospace',
+      mono: "9.5px ui-monospace, SFMono-Regular, Menlo, monospace",
       events,
     };
     const L = new Map(lanes.map((l) => [l.key, l]));
@@ -227,17 +219,17 @@ export function SessionTimeline({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.font = g.sans;
-    ctx.textBaseline = 'middle';
+    ctx.textBaseline = "middle";
 
     drawLaneFrames(g, lanes, hasHtmlLabel);
-    const TK = L.get('tasks');
+    const TK = L.get("tasks");
     if (TK) drawTasks(g, TK, taskWindows, task, map.session.startedAt);
-    const C = L.get('ctx');
+    const C = L.get("ctx");
     if (C) drawContext(g, C, scales.ctx);
     const emph = new Set<number>();
     if (pinned != null) emph.add(pinned);
     if (highlight != null) emph.add(highlight);
-    const E = L.get('events');
+    const E = L.get("events");
     if (E) drawEvents(g, E, selected, scales, emph);
     drawAgentRows(g, lanes);
     if (shade) drawShade(g, shade);
@@ -274,7 +266,7 @@ export function SessionTimeline({
   };
 
   const taskUnder = (yy: number, i: number) => {
-    const TK = lanes.find((l) => l.key === 'tasks');
+    const TK = lanes.find((l) => l.key === "tasks");
     return TK && yy >= TK.y && yy <= TK.y + TK.h
       ? taskWindows.find((t) => i >= t.start && i <= t.end)
       : undefined;
@@ -304,15 +296,13 @@ export function SessionTimeline({
     const yy = e.clientY - r.top;
     const raw = idxFromX(e.clientX);
     const overTask = taskUnder(yy, raw);
-    setTaskTip(
-      overTask ? `${noun.one} ${overTask.n} · ${overTask.name}` : null
-    );
+    setTaskTip(overTask ? `${noun.one} ${overTask.n} · ${overTask.name}` : null);
     const ln = lanes.find((l) => yy >= l.y - 2 && yy <= l.y + l.h + 2);
     // The Events bar prefers a selected event near the pointer, else the
     // (dimmed) event right under it, so every mark has a tooltip.
     const i =
       snapIndex(events, raw, ln ? laneSnap(ln, selected) : undefined) ??
-      (ln?.key === 'events' ? raw : null);
+      (ln?.key === "events" ? raw : null);
     if (i == null) {
       setHover(null);
       return;
@@ -382,9 +372,9 @@ export function SessionTimeline({
 /** Nearest event to `i` (within a small window) that `want` accepts; the
  * raw index when the lane has no snap rule, null when nothing is near. */
 function snapIndex(
-  events: SessionMap['events'],
+  events: SessionMap["events"],
   i: number,
-  want: ((e: SessionMap['events'][number]) => boolean) | undefined
+  want: ((e: SessionMap["events"][number]) => boolean) | undefined,
 ): number | null {
   if (!want) return i;
   const N = events.length;
@@ -418,21 +408,17 @@ function AgentLaneLabels({
   return (
     <>
       {lanes.filter(hasHtmlLabel).map((l) =>
-        l.key === 'subs' ? (
+        l.key === "subs" ? (
           <UiButton
             key={l.id}
             type="button"
             aria-expanded={subsOpen}
             onClick={onToggleSubs}
-            title={
-              subsOpen
-                ? 'Collapse to one combined row'
-                : 'Expand: one row per subagent'
-            }
+            title={subsOpen ? "Collapse to one combined row" : "Expand: one row per subagent"}
             className="absolute left-0 flex items-center gap-1 truncate rounded px-1 text-left text-[10.5px] font-semibold leading-none text-ds-text-default hover:bg-ds-gray-subtlest"
             style={{ top: l.y, height: l.h, width: TL.labelW - 6 }}
           >
-            <span aria-hidden>{subsOpen ? '▾' : '▸'}</span>
+            <span aria-hidden>{subsOpen ? "▾" : "▸"}</span>
             {l.label}
           </UiButton>
         ) : (
@@ -443,16 +429,14 @@ function AgentLaneLabels({
             disabled={!onOpenSubagent}
             title={`Open subagent ${l.label}`}
             className={cn(
-              'absolute left-0 truncate rounded pl-3 pr-1 text-left text-[10px] leading-none hover:bg-ds-gray-subtlest disabled:cursor-default',
-              activeAgent === l.id
-                ? 'font-semibold text-ds-brand-default'
-                : 'text-ds-text-subtle'
+              "absolute left-0 truncate rounded pl-3 pr-1 text-left text-[10px] leading-none hover:bg-ds-gray-subtlest disabled:cursor-default",
+              activeAgent === l.id ? "font-semibold text-ds-brand-default" : "text-ds-text-subtle",
             )}
             style={{ top: l.y, height: l.h, width: TL.labelW - 6 }}
           >
             {l.label}
           </UiButton>
-        )
+        ),
       )}
     </>
   );

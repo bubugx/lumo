@@ -12,12 +12,14 @@
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "demo": "node scripts/make-demo.mjs",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "check": "tsc -b --noEmit"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@lumo/ui": "workspace:*",
     "@phosphor-icons/react": "^2.1.10",
     "@tanstack/react-query": "^5.101.4",
     "class-variance-authority": "^0.7.1",
@@ -28,8 +30,7 @@
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "tailwind-merge": "^2.6.0",
-    "zod": "^4.6.7",
-    "@lumo/ui": "workspace:*"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.20.1",
@@ -38,6 +39,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "autoprefixer": "10.4.15",
     "jsdom": "^27.0.1",
+    "less": "^4.9.1",
     "playwright-core": "^1.56.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.18",

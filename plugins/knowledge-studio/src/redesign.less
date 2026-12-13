@@ -1,0 +1,364 @@
+:root {
+  color-scheme: light;
+  --knowledge-muted: var(--text-secondary, #565656);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+body {
+  font:
+    13px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif !important;
+  color: var(--text);
+  background: var(--surface);
+}
+.space {
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+.nav {
+  padding: 16px 10px;
+  gap: 4px;
+  background: var(--rail, var(--soft));
+}
+.brand {
+  gap: 8px;
+  margin: 0 8px 16px;
+  min-height: 32px;
+}
+.brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--knowledge-muted);
+}
+.brand-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.brand-icon svg g {
+  stroke: currentColor;
+}
+.brand-icon svg g > path:last-child {
+  fill: currentColor;
+}
+.brand strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.nav button {
+  min-height: 32px;
+  padding: 6px 9px;
+  margin: 0;
+  border-radius: 7px;
+  color: var(--knowledge-muted);
+  font-size: 12px;
+  gap: 8px;
+}
+.nav > button {
+  min-height: 34px;
+}
+.nav button.active {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+  box-shadow: none;
+}
+.nav button.active > svg {
+  color: inherit;
+}
+.nav button:hover:not(.active) {
+  background: var(--hover);
+  color: var(--text);
+}
+.nav-label {
+  margin: 16px 8px 4px;
+  font-size: 11px;
+  letter-spacing: 0;
+  color: var(--knowledge-muted);
+}
+.collections {
+  padding: 0 0 8px;
+}
+.collections button small {
+  opacity: 1;
+  color: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.top {
+  flex: none;
+  min-height: 56px;
+  padding: 10px 20px;
+  gap: 12px;
+  background: var(--soft);
+}
+.top > div:first-child {
+  min-width: 0;
+}
+.top h1 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.top small {
+  font-size: 11px;
+  margin-top: 2px;
+  color: var(--knowledge-muted);
+}
+.actions {
+  gap: 6px;
+}
+.button {
+  height: 32px;
+  min-height: 32px;
+  padding: 5px 10px !important;
+  font-size: 12px !important;
+  line-height: 20px;
+  border-radius: 7px;
+  border: 0;
+}
+.content {
+  padding: 20px;
+}
+.content > .search {
+  margin: 0 0 20px;
+  padding: 0 0 0 9px;
+  gap: 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+  height: 32px;
+}
+.content > .search input {
+  padding: 4px 0 !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  background: transparent !important;
+  border: 0 !important;
+}
+.content > .search svg {
+  width: 15px;
+  height: 15px;
+}
+.content > .search .button {
+  height: 32px;
+  flex: none;
+}
+.section-label {
+  margin: 20px 0 12px;
+  font-size: 12px;
+  color: var(--knowledge-muted);
+  gap: 12px;
+}
+.grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.card {
+  padding: 16px;
+  border-radius: 9px;
+  box-shadow: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+.card:hover {
+  transform: none;
+  box-shadow: none;
+  background: var(--soft);
+  border-color: var(--input-border, var(--border));
+}
+.card:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.card-icon {
+  margin-bottom: 12px;
+  color: var(--knowledge-muted);
+}
+.card-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.card h3 {
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.card p {
+  font-size: 12px;
+  line-height: 1.6;
+  min-height: 0;
+  color: var(--knowledge-muted);
+}
+.card footer {
+  font-size: 11px;
+  margin-top: 14px;
+  padding-top: 10px;
+  color: var(--knowledge-muted);
+}
+.hit {
+  padding: 16px 0;
+}
+.hit p {
+  line-height: 1.8;
+}
+.hit-meta {
+  font-size: 11px;
+  color: var(--knowledge-muted);
+  flex-wrap: wrap;
+}
+.hit-meta .source {
+  flex: 1;
+  min-width: 140px;
+}
+.hit-meta button {
+  font-size: 11px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--soft);
+}
+.doc-row {
+  padding: 12px 0;
+}
+.doc-row small {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--knowledge-muted);
+}
+.chip {
+  font-size: 10px;
+  color: var(--knowledge-muted);
+}
+.note-editor footer {
+  font-size: 11px;
+  gap: 8px;
+  color: var(--knowledge-muted);
+  padding-top: 10px;
+}
+.note-editor > #note-title {
+  height: auto !important;
+  min-height: 48px !important;
+  font-size: 24px !important;
+  line-height: 1.4;
+  padding-block: 8px !important;
+  background: transparent !important;
+}
+.main:has(.note-editor) > .content {
+  padding: 16px 20px 16px 24px;
+}
+.note-editor .lumo-document-editor {
+  --lde-content-inset: 32px;
+  --lde-rail-left: 0px;
+}
+.knowledge-import {
+  width: min(480px, calc(100vw - 32px));
+}
+.knowledge-import label {
+  font-size: 12px;
+  margin: 14px 0;
+  color: var(--text-secondary);
+}
+.knowledge-import .tabs {
+  padding: 3px;
+  background: var(--soft);
+  border-radius: 7px;
+  gap: 3px;
+}
+.knowledge-import .tabs button {
+  flex: 1;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.knowledge-import .tabs button[aria-selected="true"] {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+}
+.knowledge-import .source-preview {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--knowledge-muted);
+}
+.knowledge-import textarea {
+  width: 100%;
+  resize: vertical;
+}
+.knowledge-import .error:empty {
+  display: none;
+}
+@media (max-width: 760px) {
+  .space {
+    grid-template-columns: 174px minmax(0, 1fr);
+  }
+  .top {
+    padding-inline: 16px;
+  }
+  .content {
+    padding: 16px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .space {
+    display: flex;
+  }
+  .nav {
+    padding: 7px 12px;
+    gap: 4px;
+  }
+  .nav > button {
+    width: auto;
+    min-height: 32px;
+    padding: 5px 9px;
+  }
+  .top {
+    min-height: 56px;
+    padding: 10px 12px;
+    flex-wrap: wrap;
+  }
+  .top > .actions {
+    margin-left: auto;
+  }
+  .top > .actions .secondary {
+    display: inline-flex;
+  }
+  .content {
+    padding: 16px 12px;
+  }
+  .source {
+    flex-basis: 100%;
+  }
+  .main:has(.note-editor) > .content {
+    padding: 12px;
+  }
+  .note-editor footer .actions {
+    justify-content: flex-start;
+  }
+  .note-editor > #note-title {
+    font-size: 21px !important;
+  }
+  .knowledge-import .tabs button {
+    padding-inline: 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
+}

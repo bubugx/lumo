@@ -2,11 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
-import {
-  assertManifest,
-  minifyCss,
-  writePluginAssets,
-} from "@lumo/plugin-build";
+import { assertManifest, compileStyles, minifyCss, writePluginAssets } from "@lumo/plugin-build";
 const root = new URL(".", import.meta.url);
 await assertManifest(root);
 execFileSync(
@@ -15,7 +11,7 @@ execFileSync(
   { cwd: root, stdio: "inherit", shell: process.platform === "win32" },
 );
 const worker = await build({
-  entryPoints: [fileURLToPath(new URL("browser/worker.mjs", root))],
+  entryPoints: [fileURLToPath(new URL("browser/worker.ts", root))],
   bundle: true,
   format: "iife",
   platform: "browser",
@@ -29,7 +25,7 @@ for (const name of readdirSync(new URL("viewer/public/demo/", root)))
   );
 const bootstrap = await build({
   stdin: {
-    contents: `import {install} from './browser/bootstrap.mjs';install(${JSON.stringify(worker.outputFiles[0].text)},${JSON.stringify(assets)});`,
+    contents: `import {install} from './browser/bootstrap.ts';install(${JSON.stringify(worker.outputFiles[0].text)},${JSON.stringify(assets)});`,
     resolveDir: fileURLToPath(root),
   },
   bundle: true,
@@ -49,8 +45,7 @@ const viewer = await build({
 });
 let css = "";
 for (const name of readdirSync(new URL("assets/", dist)))
-  if (name.endsWith(".css"))
-    css += readFileSync(new URL("assets/" + name, dist), "utf8");
+  if (name.endsWith(".css")) css += readFileSync(new URL("assets/" + name, dist), "utf8");
 css = css.replace(/url\(([^)]+)\)/g, (all, path) => {
   const clean = path.replace(/["']/g, "");
   if (clean.startsWith("data:")) return all;
@@ -59,11 +54,10 @@ css = css.replace(/url\(([^)]+)\)/g, (all, path) => {
   const bytes = readFileSync(new URL(clean, new URL("assets/", dist)));
   return `url(data:font/woff2;base64,${bytes.toString("base64")})`;
 });
-css = await minifyCss(css);
+css = await minifyCss(css + "\n" + (await compileStyles(root, ["../../packages/ui/plugin.less"])));
 const panel = `<style>html,body,#root{height:100%;margin:0;padding:0}*{box-sizing:border-box}${css}</style><div id="root"><div style="height:100%;display:grid;place-items:center" role="status" aria-label="正在加载"><svg width="28" height="28" viewBox="0 0 28 28" style="animation:lumo-spin 1s linear infinite"><circle cx="14" cy="14" r="11" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="45 24"/></svg></div></div><style>@keyframes lumo-spin{to{transform:rotate(360deg)}}</style>`;
 const logo =
-  "data:image/svg+xml;base64," +
-  readFileSync(new URL("icon.svg", root)).toString("base64");
+  "data:image/svg+xml;base64," + readFileSync(new URL("icon.svg", root)).toString("base64");
 const script =
   bootstrap.outputFiles[0].text +
   "\n" +

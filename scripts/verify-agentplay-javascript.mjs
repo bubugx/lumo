@@ -77,10 +77,7 @@ try {
           external.push(r.url());
       });
       await page.waitForTimeout(500);
-      await frame
-        .getByText("Lumo 项目验收", { exact: true })
-        .first()
-        .waitFor({ timeout: 10000 });
+      await frame.getByText("Lumo 项目验收", { exact: true }).first().waitFor({ timeout: 10000 });
       await frame.getByText("Lumo 项目验收", { exact: true }).first().click();
       await page.waitForTimeout(500);
       assert.equal(errors.length, 0, errors.join("\n"));
@@ -88,80 +85,56 @@ try {
         hash: location.hash,
         text: document.body.innerText,
       }));
-      assert.ok(
-        state.text.includes("src/index.js") || state.text.includes("index.js"),
-        state.text,
-      );
+      assert.ok(state.text.includes("src/index.js") || state.text.includes("index.js"), state.text);
       assert.ok(state.text.includes("Lumo"));
       await page.screenshot({
         path: `work/deploy/screenshots/agentplay-js-${name}.png`,
       });
-      await frame
-        .getByRole("combobox", { name: "路径隐私" })
-        .selectOption("hashed");
+      await frame.getByRole("combobox", { name: "路径隐私" }).click();
+      await frame.getByRole("option", { name: "哈希路径", exact: true }).click();
       await page.waitForTimeout(300);
       assert.equal(errors.length, 0, errors.join("\n"));
       const docs = await frame.evaluate(async () => ({
         json: await (await fetch("/api/lumo/export?id=lumo:qa-session")).json(),
         gzip: Array.from(
           new Uint8Array(
-            await (
-              await fetch("/api/lumo/export?id=lumo:qa-session&format=gzip")
-            ).arrayBuffer(),
+            await (await fetch("/api/lumo/export?id=lumo:qa-session&format=gzip")).arrayBuffer(),
           ),
         ),
       }));
       const { gunzipSync } = await import("node:zlib");
-      assert.equal(
-        JSON.parse(gunzipSync(Buffer.from(docs.gzip))).session.id,
-        "lumo:qa-session",
-      );
+      assert.equal(JSON.parse(gunzipSync(Buffer.from(docs.gzip))).session.id, "lumo:qa-session");
       assert.equal(docs.json.session.title, "Lumo 项目验收");
       assert.equal(docs.json.totals.tokens, null);
       await page.evaluate(() =>
-        document
-          .querySelector("iframe")
-          .contentWindow.postMessage({ scheme: "dark" }, "*"),
+        document.querySelector("iframe").contentWindow.postMessage({ scheme: "dark" }, "*"),
       );
-      await frame.waitForFunction(() =>
-        document.documentElement.classList.contains("dark"),
-      );
+      await frame.waitForFunction(() => document.documentElement.classList.contains("dark"));
       await page.screenshot({
         path: "work/deploy/screenshots/agentplay-js-dark.png",
       });
       const downloadPromise = page.waitForEvent("download");
-      await frame
-        .getByRole("button", { name: "导出 JSON", exact: true })
-        .click();
+      await frame.getByRole("button", { name: "导出 JSON", exact: true }).click();
       const download = await downloadPromise;
       const downloadPath = "work/agentplay-js-export.json";
       await download.saveAs(downloadPath);
-      assert.equal(
-        JSON.parse(await readFile(downloadPath, "utf8")).session.id,
-        "lumo:qa-session",
-      );
+      assert.equal(JSON.parse(await readFile(downloadPath, "utf8")).session.id, "lumo:qa-session");
       await frame.getByText("统计洞察", { exact: true }).first().click();
       await frame.getByText("运行健康度", { exact: true }).first().waitFor();
       await frame.getByText("运行健康度", { exact: true }).first().click();
       await frame.getByText("/ 100", { exact: true }).waitFor();
       await frame.getByText("自动调优", { exact: true }).first().click();
       await frame.getByText("运行计划", { exact: true }).waitFor();
-      await frame
-        .getByRole("combobox", { name: "会话来源" })
-        .selectOption("cli");
+      await frame.getByRole("combobox", { name: "会话来源" }).click();
+      await frame.getByRole("option", { name: "工具自身历史", exact: true }).click();
       await page.waitForTimeout(300);
-      await frame
-        .getByRole("combobox", { name: "会话来源" })
-        .selectOption("lumo");
+      await frame.getByRole("combobox", { name: "会话来源" }).click();
+      await frame.getByRole("option", { name: "Lumo 会话", exact: true }).click();
       const chooserPromise = page.waitForEvent("filechooser");
-      await frame
-        .getByRole("button", { name: "打开地图文件", exact: true })
-        .click();
+      await frame.getByRole("button", { name: "打开地图文件", exact: true }).click();
       await (await chooserPromise).setFiles(downloadPath);
       await frame.getByText("会话", { exact: true }).first().click();
-      await frame
-        .getByRole("button", { name: "播放速度", exact: true })
-        .waitFor();
+      await frame.getByRole("button", { name: "播放速度", exact: true }).waitFor();
       assert.equal(errors.length, 0, errors.join("\n"));
       assert.deepEqual(external, []);
       results.push({
@@ -179,10 +152,7 @@ try {
     }
   }
   console.log(JSON.stringify(results, null, 2));
-  await writeFile(
-    "work/agentplay-js-browser.json",
-    JSON.stringify(results, null, 2),
-  );
+  await writeFile("work/agentplay-js-browser.json", JSON.stringify(results, null, 2));
 } finally {
   server.close();
 }

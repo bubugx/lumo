@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/figma",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "description": "在 Lumo 中创建、导入和编辑设计稿，与 Agent 一起编排图层、样式和设计系统。",
   "type": "module",
   "license": "Apache-2.0",
@@ -14,10 +14,10 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node --experimental-strip-types build.mjs",
     "prepack": "pnpm run build",
-    "check": "node --check src/design.js && node build.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "check": "tsc --project tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -44,7 +44,7 @@
       "apiVersion": 1,
       "id": "lumo.figma",
       "name": "Design",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "description": "在 Lumo 中创建、导入和编辑设计稿，与 Agent 一起编排图层、样式和设计系统。",
       "permissions": [
         "figma.read",

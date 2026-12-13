@@ -3,12 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": "./index.mjs",
+  "exports": "./index.ts",
   "dependencies": {
+    "@lumo/protocol": "workspace:*",
     "esbuild": "^0.28.1",
-    "@lumo/protocol": "workspace:*"
+    "less": "^4.9.1"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --noEmit"
   }
 }

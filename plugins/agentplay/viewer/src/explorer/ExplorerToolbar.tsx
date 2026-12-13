@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { CaretDown, Check, Link } from '@phosphor-icons/react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { CaretDown, Check, Link } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandEmpty,
@@ -8,20 +8,12 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-} from '@/components/ui/command';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
-import { cn } from '@/lib/utils';
-import { taskFilterLabel, type AgentOption } from '@/core/sessionLayout';
-import { fmtUsd } from '@/core/sessionMapModel';
-import {
-  taskNoun,
-  type ModelUsage,
-  type TaskWindow,
-} from '@/core/sessionScope';
+} from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
+import { taskFilterLabel, type AgentOption } from "@/core/sessionLayout";
+import { fmtUsd } from "@/core/sessionMapModel";
+import { taskNoun, type ModelUsage, type TaskWindow } from "@/core/sessionScope";
 
 interface Props {
   tasks: TaskWindow[];
@@ -103,11 +95,11 @@ function CopyLinkButton() {
       variant="outline"
       size="sm"
       onClick={handleCopy}
-      aria-label={copied ? 'Link copied' : 'Copy link to current view'}
+      aria-label={copied ? "Link copied" : "Copy link to current view"}
       aria-live="polite"
       className={cn(
-        'h-7 gap-1.5 px-2.5 font-normal text-ds-text-darker transition-colors',
-        copied && 'border-ds-brand-subtler bg-ds-brand-lightest text-ds-brand-default'
+        "h-7 gap-1.5 px-2.5 font-normal text-ds-text-darker transition-colors",
+        copied && "border-ds-brand-subtler bg-ds-brand-lightest text-ds-brand-default",
       )}
     >
       {copied ? (
@@ -126,23 +118,12 @@ function CopyLinkButton() {
 }
 
 /** The trigger's "Label: value ▾" contents. */
-function TriggerLabel({
-  label,
-  value,
-  active,
-}: {
-  label: string;
-  value: string;
-  active: boolean;
-}) {
+function TriggerLabel({ label, value, active }: { label: string; value: string; active: boolean }) {
   return (
     <>
       <span className="text-ds-text-subtle">{label}:</span>
       <span
-        className={cn(
-          'min-w-0 truncate',
-          active ? 'text-ds-brand-default' : 'text-ds-text-darker'
-        )}
+        className={cn("min-w-0 truncate", active ? "text-ds-brand-default" : "text-ds-text-darker")}
       >
         {value}
       </span>
@@ -156,7 +137,7 @@ function Picker({
   label,
   value,
   active,
-  width = 'w-80',
+  width = "w-80",
   initialFocus,
   children,
 }: {
@@ -177,19 +158,15 @@ function Picker({
             size="sm"
             aria-label={`${label}: ${value}`}
             className={cn(
-              'h-7 max-w-[260px] gap-1 px-2.5 font-normal',
-              active && 'border-ds-brand-subtler bg-ds-brand-lightest'
+              "h-7 max-w-[260px] gap-1 px-2.5 font-normal",
+              active && "border-ds-brand-subtler bg-ds-brand-lightest",
             )}
           >
             <TriggerLabel label={label} value={value} active={active} />
           </Button>
         }
       />
-      <PopoverContent
-        align="start"
-        initialFocus={initialFocus}
-        className={cn(width, 'p-0')}
-      >
+      <PopoverContent align="start" initialFocus={initialFocus} className={cn(width, "p-0")}>
         {children(() => setOpen(false))}
       </PopoverContent>
     </Popover>
@@ -197,11 +174,7 @@ function Picker({
 }
 
 const Tick = ({ on }: { on: boolean }) => (
-  <Check
-    size={12}
-    aria-hidden
-    className={cn('shrink-0', on ? 'opacity-100' : 'opacity-0')}
-  />
+  <Check size={12} aria-hidden className={cn("shrink-0", on ? "opacity-100" : "opacity-0")} />
 );
 
 const Meta = ({ children }: { children: ReactNode }) => (
@@ -214,11 +187,7 @@ function TaskPicker({ tasks, task, onTask }: Props) {
   const noun = taskNoun(tasks);
   const many = noun.many.toLowerCase();
   return (
-    <Picker
-      label={noun.one}
-      value={taskFilterLabel(tasks, task)}
-      active={task != null}
-    >
+    <Picker label={noun.one} value={taskFilterLabel(tasks, task)} active={task != null}>
       {(close) => (
         <Command>
           <CommandInput placeholder={`Search ${many}…`} className="h-9" />
@@ -248,7 +217,7 @@ function TaskPicker({ tasks, task, onTask }: Props) {
                   <Tick on={task === t.n} />
                   <span className="shrink-0 font-mono tabular-nums">{t.n}</span>
                   <span className="min-w-0 truncate" title={t.name}>
-                    {t.named ? t.name : ''}
+                    {t.named ? t.name : ""}
                   </span>
                 </CommandItem>
               ))}
@@ -262,13 +231,9 @@ function TaskPicker({ tasks, task, onTask }: Props) {
 
 function AgentPicker({ agents, lens, lensLabel, onLens }: Props) {
   const subCount = agents.length - 1;
-  const subNoun = `${subCount} subagent${subCount === 1 ? '' : 's'}`;
+  const subNoun = `${subCount} subagent${subCount === 1 ? "" : "s"}`;
   return (
-    <Picker
-      label="Agent"
-      value={lensLabel ?? `All agents (${subNoun})`}
-      active={lens !== 'main'}
-    >
+    <Picker label="Agent" value={lensLabel ?? `All agents (${subNoun})`} active={lens !== "main"}>
       {(close) => (
         <Command>
           <CommandInput placeholder="Search subagents…" className="h-9" />
@@ -279,7 +244,7 @@ function AgentPicker({ agents, lens, lensLabel, onLens }: Props) {
                 <CommandItem
                   key={a.id}
                   value={`${a.label} ${a.id}`}
-                  className={cn(a.empty && 'opacity-50')}
+                  className={cn(a.empty && "opacity-50")}
                   onSelect={() => {
                     onLens(a.id);
                     close();
@@ -308,13 +273,13 @@ function ModelPicker({ models, model, onModel }: Props) {
   return (
     <Picker
       label="Model"
-      value={model ?? 'All models'}
+      value={model ?? "All models"}
       active={model != null}
       width="w-72"
       initialFocus={list}
     >
       {(close) => (
-        <Command defaultValue={model ?? 'all models'}>
+        <Command defaultValue={model ?? "all models"}>
           <CommandList ref={list} label="Models" className="max-h-[320px]">
             <CommandGroup>
               <CommandItem
@@ -331,7 +296,7 @@ function ModelPicker({ models, model, onModel }: Props) {
                 <CommandItem
                   key={m.model}
                   value={m.model}
-                  className={cn(m.requests === 0 && 'opacity-50')}
+                  className={cn(m.requests === 0 && "opacity-50")}
                   onSelect={() => {
                     onModel(model === m.model ? null : m.model);
                     close();

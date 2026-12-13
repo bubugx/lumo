@@ -2,14 +2,10 @@
   "apiVersion": 1,
   "id": "lumo.git-workspace",
   "name": "代码托管",
-  "version": "0.1.11",
-  "minimumClientVersion": "0.1.65",
+  "version": "0.1.12",
+  "minimumClientVersion": "0.1.66",
   "description": "打开项目 Git 工作区，查看提交图与差异、管理分支和合并请求，并为 Agent 提供仓库工具与执行记录。",
-  "permissions": [
-    "git.read",
-    "git.write",
-    "agent.tools"
-  ],
+  "permissions": ["git.read", "git.write", "agent.tools"],
   "entry": "index.js",
   "panel": "panel.html",
   "icon": "icon.svg",
@@ -102,17 +98,10 @@
             },
             "section": {
               "type": "string",
-              "enum": [
-                "index",
-                "tree",
-                "untracked"
-              ]
+              "enum": ["index", "tree", "untracked"]
             }
           },
-          "required": [
-            "path",
-            "section"
-          ],
+          "required": ["path", "section"],
           "additionalProperties": false
         }
       },
@@ -154,16 +143,10 @@
             },
             "mode": {
               "type": "string",
-              "enum": [
-                "direct",
-                "mergeBase"
-              ]
+              "enum": ["direct", "mergeBase"]
             }
           },
-          "required": [
-            "base",
-            "target"
-          ],
+          "required": ["base", "target"],
           "additionalProperties": false
         }
       },
@@ -199,9 +182,7 @@
               "maxLength": 1024
             }
           },
-          "required": [
-            "target"
-          ],
+          "required": ["target"],
           "additionalProperties": false
         }
       },
@@ -244,7 +225,7 @@
       {
         "name": "git_write",
         "method": "git.write",
-        "description": "当前会话审批模式允许时执行一项 Git 操作。先查 Git 状态。每次操作使用唯一 commandId，重试复用 ID 和原参数。stage/unstage 使用 paths，commit/stashSave 使用 message，branchCreate/branchDelete/switch 使用 branch（可选 start、checkout），merge 使用 target，stashApply/stashDrop 使用 sha，fetch 使用 remote。pull 和 merge 只允许快进，push 默认推送当前分支到上游，提供 remote 可为未跟踪分支建立上游。仅按用户授权执行推送、删除、切换等操作。",
+        "description": "当前会话审批模式允许时执行一项 Git 操作。先查 Git 状态。每次操作使用唯一 commandId，重试复用 ID 和原参数。stage/unstage 使用 paths，commit/stashSave 使用 message，branchCreate/branchDelete/switch 使用 branch（可选 start、checkout），tagDelete 使用 tag 和读取到的标签对象 sha（只删除本地标签），merge 使用 target，stashApply/stashDrop 使用 sha，fetch 使用 remote。pull 和 merge 只允许快进，push 默认推送当前分支到上游，提供 remote 可为未跟踪分支建立上游。仅按用户授权执行推送、删除、切换等操作。",
         "readOnly": false,
         "inputSchema": {
           "type": "object",
@@ -260,16 +241,10 @@
               "maxLength": 160
             },
             "expectedHead": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": ["string", "null"]
             },
             "expectedBranch": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": ["string", "null"]
             },
             "expectedVersion": {
               "type": "string",
@@ -284,6 +259,7 @@
                 "commit",
                 "branchCreate",
                 "branchDelete",
+                "tagDelete",
                 "switch",
                 "merge",
                 "stashSave",
@@ -336,6 +312,11 @@
             },
             "checkout": {
               "type": "boolean"
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
             }
           },
           "required": [

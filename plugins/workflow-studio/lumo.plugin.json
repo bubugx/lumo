@@ -2,13 +2,9 @@
   "apiVersion": 1,
   "id": "lumo.workflow-studio",
   "name": "工作流",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "通过 Agent 或画布编排工作流，从会话整理可复用的步骤，并通过 @ 运行。",
-  "permissions": [
-    "storage",
-    "knowledge.write",
-    "editor.ai"
-  ],
+  "permissions": ["storage", "knowledge.write", "editor.ai"],
   "entry": "index.js",
   "panel": "panel.html",
   "icon": "icon.svg",

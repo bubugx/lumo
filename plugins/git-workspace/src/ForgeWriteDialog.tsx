@@ -1,4 +1,9 @@
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  Textarea as UiTextarea,
+  MessageFeedback,
+} from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2 } from "lucide-react";
 import { Modal } from "./Modal";
@@ -39,12 +44,10 @@ export function ForgeWriteDialog({
   const [source, setSource] = useState(initialSource ?? "");
   const [target, setTarget] = useState("");
   const [draft, setDraft] = useState(connection.provider !== "gitee");
-  const [decision, setDecision] = useState<
-    "approve" | "request_changes" | "comment"
-  >("approve");
-  const [method, setMethod] = useState<
-    "merge" | "squash" | "rebase" | "project"
-  >(github ? "merge" : "project");
+  const [decision, setDecision] = useState<"approve" | "request_changes" | "comment">("approve");
+  const [method, setMethod] = useState<"merge" | "squash" | "rebase" | "project">(
+    github ? "merge" : "project",
+  );
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -63,12 +66,7 @@ export function ForgeWriteDialog({
     !!connection.identity &&
     (!versioned || !!request?.headSha) &&
     (kind !== "create" ||
-      !!(
-        title.trim() &&
-        source.trim() &&
-        target.trim() &&
-        source !== target
-      )) &&
+      !!(title.trim() && source.trim() && target.trim() && source !== target)) &&
     (kind !== "comment" || !!body.trim()) &&
     (kind !== "review" || decision === "approve" || !!body.trim());
   function action(): ForgeWriteAction {
@@ -116,9 +114,7 @@ export function ForgeWriteDialog({
       receive(await forgeClient.write(submitted));
     } catch (e) {
       if (alive.current)
-        setError(
-          `${errorText(e)}。未获得可靠回执，请核对本次操作记录及平台结果，勿重复提交。`,
-        );
+        setError(`${errorText(e)}。未获得可靠回执，请核对本次操作记录及平台结果，勿重复提交。`);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -129,9 +125,7 @@ export function ForgeWriteDialog({
     try {
       const rows = await forgeClient.history(repositoryUrl);
       if (!alive.current) return;
-      const result = rows.find(
-        (row) => row.commandId === attempt.current!.commandId,
-      );
+      const result = rows.find((row) => row.commandId === attempt.current!.commandId);
       if (result) {
         setError("");
         receive(result);
@@ -236,9 +230,7 @@ export function ForgeWriteDialog({
               />
             </label>
           )}
-          {(kind === "create" ||
-            kind === "comment" ||
-            (kind === "review" && github)) && (
+          {(kind === "create" || kind === "comment" || (kind === "review" && github)) && (
             <label>
               {kind === "create" ? "请求说明" : "意见内容"}
               <UiTextarea
@@ -249,10 +241,7 @@ export function ForgeWriteDialog({
                   setBody(e.target.value);
                   setConfirmed(false);
                 }}
-                required={
-                  kind === "comment" ||
-                  (kind === "review" && decision !== "approve")
-                }
+                required={kind === "comment" || (kind === "review" && decision !== "approve")}
               />
             </label>
           )}
@@ -266,9 +255,7 @@ export function ForgeWriteDialog({
               <span>
                 {request?.sourceBranch} → {request?.targetBranch}
               </span>
-              <code>
-                {request?.headSha || "尚未获得提交版本，请返回并刷新请求"}
-              </code>
+              <code>{request?.headSha || "尚未获得提交版本，请返回并刷新请求"}</code>
             </div>
           )}
           {kind === "merge" && (
@@ -292,9 +279,7 @@ export function ForgeWriteDialog({
                 </label>
               )}
               <p className="forge-muted">
-                {github
-                  ? "遵循仓库分支保护和必需检查。"
-                  : "使用项目合并策略，保留源分支。"}
+                {github ? "遵循仓库分支保护和必需检查。" : "使用项目合并策略，保留源分支。"}
                 提交前重新核对目标分支，服务端校验源提交版本；平台不提供目标分支的原子条件锁，请避免同时在平台修改目标分支。
               </p>
             </>
@@ -310,9 +295,7 @@ export function ForgeWriteDialog({
               : "已核对账号与内容，确认提交到平台"}
           </label>
         </fieldset>
-        {error && (
-          <MessageFeedback>{error}</MessageFeedback>
-        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
         {receipt && (
           <div className={`forge-write-result ${receipt.status}`} role="status">
             <strong>
@@ -405,9 +388,7 @@ export function ForgeWriteHistory({
     try {
       const r = await forgeClient.acknowledge(ack.commandId);
       if (alive.current) {
-        setRows((rows) =>
-          rows.map((row) => (row.commandId === r.commandId ? r : row)),
-        );
+        setRows((rows) => rows.map((row) => (row.commandId === r.commandId ? r : row)));
         setAck(undefined);
       }
     } catch (e) {
@@ -420,26 +401,14 @@ export function ForgeWriteHistory({
     <details className="forge-write-history">
       <summary>
         操作记录
-        {rows.some((r) => r.status === "uncertain" && !r.acknowledgedAt)
-          ? " · 有待核对操作"
-          : ""}
+        {rows.some((r) => r.status === "uncertain" && !r.acknowledgedAt) ? " · 有待核对操作" : ""}
       </summary>
-      <p className="forge-muted">
-        最近 50 次本机提交；待核对操作不会自动重发。
-      </p>
-      <UiButton
-        className="text-button"
-        disabled={busy}
-        onClick={() => setRefresh((r) => r + 1)}
-      >
+      <p className="forge-muted">最近 50 次本机提交；待核对操作不会自动重发。</p>
+      <UiButton className="text-button" disabled={busy} onClick={() => setRefresh((r) => r + 1)}>
         {busy && <Loader2 size={14} className="spin" />}刷新记录
       </UiButton>
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
-      {!busy && !rows.length && !error && (
-        <p className="forge-muted">暂无提交记录</p>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
+      {!busy && !rows.length && !error && <p className="forge-muted">暂无提交记录</p>}
       {rows.map((r) => (
         <article key={r.commandId}>
           <header>
@@ -457,18 +426,11 @@ export function ForgeWriteHistory({
           </small>
           <p>{r.message}</p>
           <div>
-            <UiButton
-              className="text-button"
-              onClick={() => openWorkspaceBrowser(r.url)}
-            >
+            <UiButton className="text-button" onClick={() => openWorkspaceBrowser(r.url)}>
               在平台查看
             </UiButton>
             {r.status === "uncertain" && !r.acknowledgedAt && (
-              <UiButton
-                className="text-button"
-                disabled={busy}
-                onClick={() => setAck(r)}
-              >
+              <UiButton className="text-button" disabled={busy} onClick={() => setAck(r)}>
                 记录已核对
               </UiButton>
             )}
@@ -485,18 +447,12 @@ export function ForgeWriteHistory({
             <p className="forge-muted">
               此操作只记录你已核对，不会将待核对结果改成成功，也不会重发。若仍需提交，请重新创建操作并再次确认内容。
             </p>
-            {error && (
-              <MessageFeedback>{error}</MessageFeedback>
-            )}
+            {error && <MessageFeedback>{error}</MessageFeedback>}
             <div className="modal-actions">
               <UiButton className="secondary" onClick={() => setAck(undefined)}>
                 取消
               </UiButton>
-              <UiButton
-                className="primary"
-                disabled={busy}
-                onClick={() => void acknowledge()}
-              >
+              <UiButton className="primary" disabled={busy} onClick={() => void acknowledge()}>
                 已在平台核对
               </UiButton>
             </div>

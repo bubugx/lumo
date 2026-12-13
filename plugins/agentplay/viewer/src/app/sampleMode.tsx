@@ -1,19 +1,18 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from "react";
 
 /**
  * The bundled demo session that opened a PR (`scripts/make-demo.mjs`, first
  * entry). It is the only demo session with a PR in it, so it is the one worth
  * swapping to when someone asks what the review loop looks like.
  */
-export const SAMPLE_SESSION_ID =
-  'local:claude-code:5f2c9a1e-7b44-4d0e-9c1a-demo00000001';
+export const SAMPLE_SESSION_ID = "local:claude-code:5f2c9a1e-7b44-4d0e-9c1a-demo00000001";
 
 /**
  * The URL params that decide which sessions the explorer's list can offer:
  * the sessions search box and the time window. Anything else that filters
  * that list belongs here too.
  */
-export const LIST_FILTER_PARAMS = ['sq', 'win'] as const;
+export const LIST_FILTER_PARAMS = ["sq", "win"] as const;
 
 /** The query "See sample" pushes. Null clears a param. */
 export interface SampleQuery {
@@ -33,8 +32,8 @@ export interface SampleQuery {
  * rather than as local state.
  */
 export const SAMPLE_QUERY: SampleQuery = {
-  demo: '1',
-  sample: '1',
+  demo: "1",
+  sample: "1",
   session: SAMPLE_SESSION_ID,
   view: null,
   sq: null,
@@ -83,11 +82,7 @@ export function SampleModeProvider({
   value: SampleMode;
   children: ReactNode;
 }) {
-  return (
-    <SampleModeContext.Provider value={value}>
-      {children}
-    </SampleModeContext.Provider>
-  );
+  return <SampleModeContext.Provider value={value}>{children}</SampleModeContext.Provider>;
 }
 
 export const useSampleMode = (): SampleMode => useContext(SampleModeContext);

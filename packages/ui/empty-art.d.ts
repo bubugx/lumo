@@ -1,1 +1,1 @@
-export const emptyImage:string;
+export const emptyImage: string;

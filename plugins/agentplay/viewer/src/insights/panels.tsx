@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { Badge } from '@/components/ui/badge';
-import { SERIES_OTHER, seriesColor } from '@/components/dataviz';
-import { cn } from '@/lib/utils';
-import { fmtDur, fmtUsd, OUTCOME_META, type SessionOutcome } from '@/core/sessionMapModel';
+import { useState, type ReactNode } from "react";
+import { MessageFeedback } from "@lumo/ui";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Badge } from "@/components/ui/badge";
+import { SERIES_OTHER, seriesColor } from "@/components/dataviz";
+import { cn } from "@/lib/utils";
+import { fmtDur, fmtUsd, OUTCOME_META, type SessionOutcome } from "@/core/sessionMapModel";
 import {
   compactionSummary,
   dayRange,
@@ -20,19 +21,15 @@ import {
   type InsightsSession,
   type PrRate,
   type WasteBucket,
-} from '@/core/insights';
-import { InfoButton } from './InfoButton';
-import type { TermKey } from './glossary';
+} from "@/core/insights";
+import { InfoButton } from "./InfoButton";
+import type { TermKey } from "./glossary";
 
 // ------------------------------------------------------------------ shared
 
-/** Inline failure message, announced to screen readers. */
+/** Operation failures use the same notification surface as the host. */
 export function ErrorText({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="rounded-md bg-ds-danger-subtlest px-3 py-2 ds-text-body-xs-medium text-ds-danger-darkest">
-      {children}
-    </p>
-  );
+  return <MessageFeedback>{children}</MessageFeedback>;
 }
 
 export function Panel({
@@ -50,22 +47,27 @@ export function Panel({
   className?: string;
   children: ReactNode;
 }) {
-  const id = `insights-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`;
+  const id = `insights-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`;
   return (
     <section
       aria-labelledby={id}
       className={cn(
-        'flex min-w-0 flex-col gap-3 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-4',
-        className
+        "flex min-w-0 flex-col gap-3 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-4",
+        className,
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 id={id} className="flex items-center gap-1 ds-text-body-sm-semibold text-ds-text-darker">
+          <h2
+            id={id}
+            className="flex items-center gap-1 ds-text-body-sm-semibold text-ds-text-darker"
+          >
             {title}
             {term ? <InfoButton term={term} /> : null}
           </h2>
-          {question ? <p className="ds-text-body-xs-medium text-ds-text-subtle">{question}</p> : null}
+          {question ? (
+            <p className="ds-text-body-xs-medium text-ds-text-subtle">{question}</p>
+          ) : null}
         </div>
         {action}
       </div>
@@ -74,7 +76,7 @@ export function Panel({
   );
 }
 
-export const pct = (x: number | null): string => (x == null ? '–' : `${Math.round(x * 100)}%`);
+export const pct = (x: number | null): string => (x == null ? "–" : `${Math.round(x * 100)}%`);
 
 /** A rate with its sample size; greyed below `MIN_SAMPLE`. */
 function Rate({ r, className }: { r: PrRate; className?: string }) {
@@ -82,8 +84,10 @@ function Rate({ r, className }: { r: PrRate; className?: string }) {
   return (
     <span
       // The grey wins over the caller's ink: a thin rate must never read as a firm one.
-      className={cn(className, thin && 'text-ds-text-subtle')}
-      title={thin ? `Only ${r.edited} sessions edited code: too few for a reliable rate` : undefined}
+      className={cn(className, thin && "text-ds-text-subtle")}
+      title={
+        thin ? `Only ${r.edited} sessions edited code: too few for a reliable rate` : undefined
+      }
     >
       {pct(r.rate)}
     </span>
@@ -91,7 +95,13 @@ function Rate({ r, className }: { r: PrRate; className?: string }) {
 }
 
 function Swatch({ color }: { color: string }) {
-  return <span aria-hidden className="inline-block size-2.5 shrink-0 rounded-sm" style={{ background: color }} />;
+  return (
+    <span
+      aria-hidden
+      className="inline-block size-2.5 shrink-0 rounded-sm"
+      style={{ background: color }}
+    />
+  );
 }
 
 function Legend({ items }: { items: { label: string; color: string }[] }) {
@@ -108,11 +118,25 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
 }
 
 const shortDate = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
 
 // ------------------------------------------------------------------ tiles
 
-function Tile({ label, term, value, foot }: { label: string; term: TermKey; value: ReactNode; foot: ReactNode }) {
+function Tile({
+  label,
+  term,
+  value,
+  foot,
+}: {
+  label: string;
+  term: TermKey;
+  value: ReactNode;
+  foot: ReactNode;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-4">
       <div className="flex items-center justify-between gap-2 ds-text-body-xs-medium text-ds-text-subtle">
@@ -129,18 +153,27 @@ export function KpiTiles({ rows }: { rows: InsightsSession[] }) {
   const h = headline(rows);
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
-      <Tile label="Sessions" term="sessions" value={h.sessions} foot="root sessions in the window" />
+      <Tile
+        label="Sessions"
+        term="sessions"
+        value={h.sessions}
+        foot="root sessions in the window"
+      />
       <Tile
         label="Spend"
         term="spend"
-        value={h.noCost === h.sessions ? '费用未知' : fmtUsd(h.spend)}
-        foot={h.noCost ? `${h.noCost} ${h.noCost === 1 ? 'session' : 'sessions'} without cost data left out` : 'at list API prices'}
+        value={h.noCost === h.sessions ? "费用未知" : fmtUsd(h.spend)}
+        foot={
+          h.noCost
+            ? `${h.noCost} ${h.noCost === 1 ? "session" : "sessions"} without cost data left out`
+            : "at list API prices"
+        }
       />
       <Tile
         label="Cost per PR"
         term="costPerPr"
-        value={h.costPerPr == null ? '–' : fmtUsd(h.costPerPr)}
-        foot={`spend ÷ ${h.prsOpened} ${h.prsOpened === 1 ? 'PR' : 'PRs'} opened`}
+        value={h.costPerPr == null ? "–" : fmtUsd(h.costPerPr)}
+        foot={`spend ÷ ${h.prsOpened} ${h.prsOpened === 1 ? "PR" : "PRs"} opened`}
       />
       <Tile
         label="PR rate"
@@ -155,13 +188,13 @@ export function KpiTiles({ rows }: { rows: InsightsSession[] }) {
 // ------------------------------------------------------------------ outcomes
 
 export const OUTCOME_COLOR: Record<SessionOutcome, string> = {
-  pr_created: 'var(--ds-series-1)',
-  verified: 'var(--ds-series-6)',
-  completed: 'var(--ds-series-other)',
-  interrupted: 'var(--ds-series-4)',
-  blocked: 'var(--ds-series-5)',
-  unresolved_errors: 'var(--ds-danger-default)',
-  incomplete: 'var(--primitive-gray-300)',
+  pr_created: "var(--ds-series-1)",
+  verified: "var(--ds-series-6)",
+  completed: "var(--ds-series-other)",
+  interrupted: "var(--ds-series-4)",
+  blocked: "var(--ds-series-5)",
+  unresolved_errors: "var(--ds-danger-default)",
+  incomplete: "var(--primitive-gray-300)",
 };
 
 const MAX_WEEKS = 16;
@@ -180,7 +213,10 @@ export function OutcomeMix({ rows }: { rows: InsightsSession[] }) {
         <>
           <div className="flex h-48 items-end gap-2 border-b border-ds-border-subtlest pt-5">
             {weeks.map((w) => (
-              <div key={w.week} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
+              <div
+                key={w.week}
+                className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
+              >
                 <Rate r={w.pr} className="ds-text-body-xs-semibold text-ds-text-darker" />
                 <div
                   role="img"
@@ -190,8 +226,14 @@ export function OutcomeMix({ rows }: { rows: InsightsSession[] }) {
                 >
                   {OUTCOME_ORDER.map((o) =>
                     w.counts[o] ? (
-                      <div key={o} style={{ height: `${(w.counts[o] / w.total) * 100}%`, background: OUTCOME_COLOR[o] }} />
-                    ) : null
+                      <div
+                        key={o}
+                        style={{
+                          height: `${(w.counts[o] / w.total) * 100}%`,
+                          background: OUTCOME_COLOR[o],
+                        }}
+                      />
+                    ) : null,
                   )}
                 </div>
               </div>
@@ -199,14 +241,23 @@ export function OutcomeMix({ rows }: { rows: InsightsSession[] }) {
           </div>
           <div className="-mt-2 flex gap-2">
             {weeks.map((w) => (
-              <span key={w.week} className="min-w-0 flex-1 truncate text-center ds-text-body-xs-medium text-ds-text-subtle">
+              <span
+                key={w.week}
+                className="min-w-0 flex-1 truncate text-center ds-text-body-xs-medium text-ds-text-subtle"
+              >
                 {shortDate(w.week)}
               </span>
             ))}
           </div>
-          <Legend items={OUTCOME_ORDER.map((o) => ({ label: OUTCOME_META[o].label, color: OUTCOME_COLOR[o] }))} />
+          <Legend
+            items={OUTCOME_ORDER.map((o) => ({
+              label: OUTCOME_META[o].label,
+              color: OUTCOME_COLOR[o],
+            }))}
+          />
           <p className="ds-text-body-xs-medium text-ds-text-subtle">
-            Number above each bar: that week&rsquo;s PR rate. Grey means too few sessions to read much into it.
+            Number above each bar: that week&rsquo;s PR rate. Grey means too few sessions to read
+            much into it.
           </p>
         </>
       ) : (
@@ -223,18 +274,19 @@ function Empty({ children }: { children: ReactNode }) {
 // ------------------------------------------------------------------ spend
 
 export function SpendPanel({ rows }: { rows: InsightsSession[] }) {
-  const [by, setBy] = useState<'agent' | 'model'>('agent');
+  const [by, setBy] = useState<"agent" | "model">("agent");
   const { days, series } = spendByDay(rows, by);
   const h = headline(rows);
   const colorOf = (key: string) => {
     const i = series.findIndex((s) => s.key === key);
-    return key === 'Other' ? SERIES_OTHER : seriesColor(i);
+    return key === "Other" ? SERIES_OTHER : seriesColor(i);
   };
   // Daily bars up to three months; weekly beyond that so bars stay readable.
   const range = days.length ? dayRange(days[0].day, days[days.length - 1].day) : [];
   const weekly = range.length > 92;
   const buckets = new Map<string, Record<string, number>>();
-  for (const d of range) buckets.set(weekly ? weekStart(d) : d, buckets.get(weekly ? weekStart(d) : d) ?? {});
+  for (const d of range)
+    buckets.set(weekly ? weekStart(d) : d, buckets.get(weekly ? weekStart(d) : d) ?? {});
   for (const d of days) {
     const key = weekly ? weekStart(d.day) : d.day;
     const b = buckets.get(key) ?? {};
@@ -251,13 +303,13 @@ export function SpendPanel({ rows }: { rows: InsightsSession[] }) {
     <Panel
       title="Spend"
       term="spend"
-      question={`Where does the money go? ${fmtUsd(h.spend)} in this window${weekly ? ', by week' : ', by day'}.`}
+      question={`Where does the money go? ${fmtUsd(h.spend)} in this window${weekly ? ", by week" : ", by day"}.`}
       className="flex-[7_1_520px]"
       action={
         <ToggleGroup
           value={[by]}
           onValueChange={(v: unknown[]) => {
-            const next = v.find((x): x is 'agent' | 'model' => x === 'agent' || x === 'model');
+            const next = v.find((x): x is "agent" | "model" => x === "agent" || x === "model");
             if (next) setBy(next);
           }}
           aria-label="Split spend by"
@@ -286,8 +338,14 @@ export function SpendPanel({ rows }: { rows: InsightsSession[] }) {
                 >
                   {series.map((s) =>
                     b.parts[s.key] ? (
-                      <div key={s.key} style={{ height: `${(b.parts[s.key] / b.total) * 100}%`, background: colorOf(s.key) }} />
-                    ) : null
+                      <div
+                        key={s.key}
+                        style={{
+                          height: `${(b.parts[s.key] / b.total) * 100}%`,
+                          background: colorOf(s.key),
+                        }}
+                      />
+                    ) : null,
                   )}
                 </div>
               ))}
@@ -298,10 +356,16 @@ export function SpendPanel({ rows }: { rows: InsightsSession[] }) {
             <span>{shortDate(bars[bars.length - 1].key)}</span>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Legend items={series.map((s) => ({ label: `${s.key} · ${fmtUsd(s.total)}`, color: colorOf(s.key) }))} />
+            <Legend
+              items={series.map((s) => ({
+                label: `${s.key} · ${fmtUsd(s.total)}`,
+                color: colorOf(s.key),
+              }))}
+            />
             {h.noCost ? (
               <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                {h.noCost} Cursor {h.noCost === 1 ? 'session has' : 'sessions have'} no cost data and {h.noCost === 1 ? 'is' : 'are'} left out.
+                {h.noCost} Cursor {h.noCost === 1 ? "session has" : "sessions have"} no cost data
+                and {h.noCost === 1 ? "is" : "are"} left out.
               </span>
             ) : null}
           </div>
@@ -315,7 +379,7 @@ export function SpendPanel({ rows }: { rows: InsightsSession[] }) {
 
 // ------------------------------------------------------------------ failures
 
-const ERR_CLASS_ORDER = ['exit_code', 'timeout', 'permission_denied', 'not_found', 'blocked'];
+const ERR_CLASS_ORDER = ["exit_code", "timeout", "permission_denied", "not_found", "blocked"];
 const classColor = (cls: string) => {
   const i = ERR_CLASS_ORDER.indexOf(cls);
   return i < 0 ? SERIES_OTHER : seriesColor(i);
@@ -325,7 +389,7 @@ export function FailingCommands({ rows }: { rows: InsightsSession[] }) {
   const cmds = topFailingCommands(rows);
   const max = Math.max(1, ...cmds.map((c) => c.fails));
   const classes = [...new Set(cmds.flatMap((c) => Object.keys(c.byClass)))].sort(
-    (a, b) => (ERR_CLASS_ORDER.indexOf(a) + 99) % 99 - ((ERR_CLASS_ORDER.indexOf(b) + 99) % 99)
+    (a, b) => ((ERR_CLASS_ORDER.indexOf(a) + 99) % 99) - ((ERR_CLASS_ORDER.indexOf(b) + 99) % 99),
   );
   return (
     <Panel
@@ -339,7 +403,10 @@ export function FailingCommands({ rows }: { rows: InsightsSession[] }) {
           <ul className="flex flex-col gap-2">
             {cmds.map((c) => (
               <li key={c.verb} className="flex items-center gap-3">
-                <span className="w-36 shrink-0 truncate font-mono text-xs text-ds-text-darker" title={c.verb}>
+                <span
+                  className="w-36 shrink-0 truncate font-mono text-xs text-ds-text-darker"
+                  title={c.verb}
+                >
                   {c.verb}
                 </span>
                 <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -352,13 +419,17 @@ export function FailingCommands({ rows }: { rows: InsightsSession[] }) {
                     {Object.entries(c.byClass)
                       .sort((a, b) => b[1] - a[1])
                       .map(([cls, n]) => (
-                        <span key={cls} title={`${cls}: ${n}`} style={{ width: `${(n / c.fails) * 100}%`, background: classColor(cls) }} />
+                        <span
+                          key={cls}
+                          title={`${cls}: ${n}`}
+                          style={{ width: `${(n / c.fails) * 100}%`, background: classColor(cls) }}
+                        />
                       ))}
                   </span>
                   <span className="ds-text-body-xs-semibold text-ds-text-darker">{c.fails}</span>
                 </span>
                 <span className="w-40 shrink-0 text-right ds-text-body-xs-medium text-ds-text-subtle">
-                  {pct(c.failRate)} fail · {c.retries} {c.retries === 1 ? 'retry' : 'retries'}
+                  {pct(c.failRate)} fail · {c.retries} {c.retries === 1 ? "retry" : "retries"}
                 </span>
               </li>
             ))}
@@ -373,11 +444,11 @@ export function FailingCommands({ rows }: { rows: InsightsSession[] }) {
 }
 
 const SOURCE_LABEL: Record<string, string> = {
-  tool: 'Tool',
-  mcp: 'MCP',
-  llm: 'LLM',
-  hook: 'Hook',
-  orchestration: 'Orchestration',
+  tool: "Tool",
+  mcp: "MCP",
+  llm: "LLM",
+  hook: "Hook",
+  orchestration: "Orchestration",
 };
 
 export function WhatFails({ rows }: { rows: InsightsSession[] }) {
@@ -400,7 +471,9 @@ export function WhatFails({ rows }: { rows: InsightsSession[] }) {
               </div>
               {g.classes.map((c) => (
                 <div key={c.cls} className="flex items-center gap-2 ds-text-body-xs-medium">
-                  <span className="w-36 shrink-0 truncate font-mono text-ds-text-default">{c.cls}</span>
+                  <span className="w-36 shrink-0 truncate font-mono text-ds-text-default">
+                    {c.cls}
+                  </span>
                   <span className="min-w-0 flex-1">
                     <span
                       className="block h-2.5 rounded-sm bg-ds-brand-subtler"
@@ -423,11 +496,11 @@ export function WhatFails({ rows }: { rows: InsightsSession[] }) {
 // ------------------------------------------------------------------ waste
 
 const WASTE_LABEL: Record<WasteBucket, { label: string; note: string }> = {
-  abandoned: { label: 'Abandoned spend', note: 'unresolved or stopped mid-work' },
-  retry: { label: 'Retry loops', note: 'failed calls and their retries' },
-  cacheMiss: { label: 'Cache misses', note: 'fresh input past a warm cache' },
-  reread: { label: 'Re-reads', note: 'files read again unchanged' },
-  deadSubagent: { label: 'Dead subagents', note: 'no result, failed or killed' },
+  abandoned: { label: "Abandoned spend", note: "unresolved or stopped mid-work" },
+  retry: { label: "Retry loops", note: "failed calls and their retries" },
+  cacheMiss: { label: "Cache misses", note: "fresh input past a warm cache" },
+  reread: { label: "Re-reads", note: "files read again unchanged" },
+  deadSubagent: { label: "Dead subagents", note: "no result, failed or killed" },
 };
 
 export function WastePanel({ rows }: { rows: InsightsSession[] }) {
@@ -441,15 +514,24 @@ export function WastePanel({ rows }: { rows: InsightsSession[] }) {
       className="flex-[5_1_360px]"
     >
       <div className="flex items-baseline gap-2">
-        <span className="text-2xl font-semibold tracking-tight text-ds-text-darker">{fmtUsd(w.total)}</span>
+        <span className="text-2xl font-semibold tracking-tight text-ds-text-darker">
+          {fmtUsd(w.total)}
+        </span>
         <span className="ds-text-body-xs-medium text-ds-text-subtle">{pct(w.share)} of spend</span>
       </div>
       {w.total > 0 ? (
-        <div role="img" aria-label="Waste split by bucket" className="flex h-5 gap-0.5 overflow-hidden rounded-md">
+        <div
+          role="img"
+          aria-label="Waste split by bucket"
+          className="flex h-5 gap-0.5 overflow-hidden rounded-md"
+        >
           {WASTE_BUCKETS.map((b, i) =>
             w.buckets[b] > 0 ? (
-              <span key={b} style={{ width: `${(w.buckets[b] / w.total) * 100}%`, background: seriesColor(i) }} />
-            ) : null
+              <span
+                key={b}
+                style={{ width: `${(w.buckets[b] / w.total) * 100}%`, background: seriesColor(i) }}
+              />
+            ) : null,
           )}
         </div>
       ) : null}
@@ -466,7 +548,7 @@ export function WastePanel({ rows }: { rows: InsightsSession[] }) {
         ))}
       </ul>
       <p className="border-t border-ds-border-subtlest pt-2 ds-text-body-xs-medium text-ds-text-subtle">
-        Stalls (time, not money): {w.stallMs ? fmtDur(w.stallMs) : 'none'}
+        Stalls (time, not money): {w.stallMs ? fmtDur(w.stallMs) : "none"}
       </p>
     </Panel>
   );
@@ -479,17 +561,21 @@ function RateBar({ label, r, color }: { label: string; r: PrRate; color: string 
     <div className="flex items-center gap-3 ds-text-body-xs-medium">
       <span className="w-28 shrink-0 text-ds-text-default">{label}</span>
       <span className="h-3 min-w-0 flex-1 overflow-hidden rounded-sm bg-ds-gray-subtlest">
-        <span className="block h-full" style={{ width: `${(r.rate ?? 0) * 100}%`, background: color }} />
+        <span
+          className="block h-full"
+          style={{ width: `${(r.rate ?? 0) * 100}%`, background: color }}
+        />
       </span>
       <span className="w-24 shrink-0 text-right">
-        <Rate r={r} className="ds-text-body-xs-semibold text-ds-text-darker" />{' '}
+        <Rate r={r} className="ds-text-body-xs-semibold text-ds-text-darker" />{" "}
         <span className="text-ds-text-subtle">n={r.edited}</span>
       </span>
     </div>
   );
 }
 
-const fmtTokens = (n: number | null) => (n == null ? '–' : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const fmtTokens = (n: number | null) =>
+  n == null ? "–" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 
 export function CompactionPanel({ rows }: { rows: InsightsSession[] }) {
   const c = compactionSummary(rows);
@@ -507,9 +593,9 @@ export function CompactionPanel({ rows }: { rows: InsightsSession[] }) {
       className="flex-[5_1_360px]"
     >
       <div className="grid grid-cols-3 gap-2">
-        {stat(c.perSession.toFixed(1), 'avg per session')}
-        {stat(pct(c.share), 'of sessions compact')}
-        {stat(fmtTokens(c.medianPreTokens), 'median tokens at compaction')}
+        {stat(c.perSession.toFixed(1), "avg per session")}
+        {stat(pct(c.share), "of sessions compact")}
+        {stat(fmtTokens(c.medianPreTokens), "median tokens at compaction")}
       </div>
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-1 ds-text-body-xs-semibold text-ds-text-default">
@@ -520,7 +606,8 @@ export function CompactionPanel({ rows }: { rows: InsightsSession[] }) {
         <RateBar label="Compacted" r={c.withCompaction} color="var(--ds-series-5)" />
       </div>
       <p className="border-t border-ds-border-subtlest pt-2 ds-text-body-xs-medium text-ds-text-subtle">
-        {c.rereads} {c.rereads === 1 ? 'file' : 'files'} re-read after a compaction with no change in between.
+        {c.rereads} {c.rereads === 1 ? "file" : "files"} re-read after a compaction with no change
+        in between.
       </p>
     </Panel>
   );

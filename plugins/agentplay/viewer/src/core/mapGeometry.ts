@@ -47,21 +47,14 @@ export interface LabelSpot {
 /** How far (|y|) a label of `chars` characters reaches from the centre. */
 export function labelExtentY(s: LabelSpot, chars: number): number {
   const along = s.r0 + chars * s.font * CHAR_EM;
-  return (
-    along * Math.abs(Math.sin(s.a)) +
-    (s.font / 2) * Math.abs(Math.cos(s.a)) +
-    EDGE
-  );
+  return along * Math.abs(Math.sin(s.a)) + (s.font / 2) * Math.abs(Math.cos(s.a)) + EDGE;
 }
 
 /** The vertical padding the labels need, clamped to [PAD_Y_MIN, PAD_Y_MAX]. */
 export function mapPadY(spots: readonly LabelSpot[], R = MAP_RADIUS): number {
   let need = PAD_Y_MIN;
   for (const s of spots)
-    need = Math.max(
-      need,
-      labelExtentY(s, Math.min(s.len, LABEL_MAX_CHARS)) - R
-    );
+    need = Math.max(need, labelExtentY(s, Math.min(s.len, LABEL_MAX_CHARS)) - R);
   return Math.ceil(Math.min(PAD_Y_MAX, need));
 }
 
@@ -73,10 +66,8 @@ export function labelChars(s: LabelSpot, padY: number, R = MAP_RADIUS): number {
   const sin = Math.abs(Math.sin(s.a));
   const cos = Math.abs(Math.cos(s.a));
   let room = Infinity;
-  if (sin > 1e-6)
-    room = Math.min(room, (R + padY - EDGE - (s.font / 2) * cos) / sin - s.r0);
-  if (cos > 1e-6)
-    room = Math.min(room, (R + PAD_X - EDGE - (s.font / 2) * sin) / cos - s.r0);
+  if (sin > 1e-6) room = Math.min(room, (R + padY - EDGE - (s.font / 2) * cos) / sin - s.r0);
+  if (cos > 1e-6) room = Math.min(room, (R + PAD_X - EDGE - (s.font / 2) * sin) / cos - s.r0);
   if (!Number.isFinite(room)) return LABEL_MAX_CHARS;
   const n = Math.floor(room / (s.font * CHAR_EM));
   return Math.max(3, Math.min(LABEL_MAX_CHARS, n));
