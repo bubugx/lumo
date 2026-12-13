@@ -8,6 +8,11 @@ on:
         type: choice
         options: [check, draft, publish]
         default: draft
+      source:
+        description: Build clients or reuse verified clients staged on the Lumo server
+        type: choice
+        options: [build, server]
+        default: build
 
 permissions:
   contents: read
@@ -18,7 +23,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.source != 'server'
     strategy:
       fail-fast: false
       matrix:
@@ -124,9 +129,36 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  hosted:
+    if: github.ref == 'refs/heads/main' && inputs.source == 'server'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download and verify staged installers and signed updates
+        env:
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
+        run: node --experimental-strip-types scripts/stage-hosted-client-release.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-hosted
+          path: work/client-output/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: build
-    if: inputs.mode != 'check'
+    needs: [build, hosted]
+    if: always() && inputs.mode != 'check' && (needs.build.result == 'success' || needs.hosted.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -148,10 +180,15 @@ jobs:
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
+          SOURCE: ${{ inputs.source }}
         run: |
           mkdir -p work/release-builds
           for platform in mac-arm64 mac-x64 windows-x64 android; do
-            mv "work/downloaded/client-$platform" "work/release-builds/$platform"
+            if [[ "$SOURCE" == server ]]; then
+              mv "work/downloaded/client-hosted/$platform" "work/release-builds/$platform"
+            else
+              mv "work/downloaded/client-$platform" "work/release-builds/$platform"
+            fi
           done
           tag="v$(node -p 'require("./apps/desktop/package.json").version')"
           node --experimental-strip-types scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
@@ -159,7 +196,12 @@ jobs:
             echo "::error::Public downloads require a public repository. Use draft to keep the artifacts private."
             exit 1
           fi
-          gh release create "$tag" work/release-assets/* --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
+          if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release upload "$tag" work/release-assets/* --clobber
+            gh release edit "$tag" --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md
+          else
+            gh release create "$tag" work/release-assets/* --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
+          fi
       - name: Publish the verified release
         if: inputs.mode == 'publish'
         env:
