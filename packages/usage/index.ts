@@ -1,8 +1,16 @@
+export const featureMetrics = [
+  "feature_task",
+  "feature_team",
+  "feature_schedule",
+  "feature_plugin",
+  "feature_knowledge",
+] as const;
+export type FeatureMetric = (typeof featureMetrics)[number];
 export type UsageMetrics = {
   launch: number;
   task_completed: number;
   task_failed: number;
-};
+} & Partial<Record<FeatureMetric, number>>;
 export type UsageBatch = {
   id: string;
   metrics: UsageMetrics;
@@ -22,13 +30,12 @@ const empty = (): UsageMetrics => ({
 });
 const counters = (value?: Partial<UsageMetrics>): UsageMetrics =>
   Object.fromEntries(
-    Object.keys(empty()).map((k) => [
-      k,
-      Math.min(
-        10000,
-        Math.max(0, Math.floor(Number(value?.[k as keyof UsageMetrics]) || 0)),
-      ),
-    ]),
+    [...Object.keys(empty()), ...featureMetrics.filter((key) => Number(value?.[key]) > 0)].map(
+      (k) => [
+        k,
+        Math.min(10000, Math.max(0, Math.floor(Number(value?.[k as keyof UsageMetrics]) || 0))),
+      ],
+    ),
   ) as UsageMetrics;
 export class UsageReporter {
   enabled = false;
@@ -66,9 +73,7 @@ export class UsageReporter {
   private save() {
     try {
       this.options.persist?.(
-        this.enabled
-          ? { pending: { ...this.pending }, batch: this.batch }
-          : null,
+        this.enabled ? { pending: { ...this.pending }, batch: this.batch } : null,
       );
     } catch {
       /* Unavailable/quota-limited storage must never interrupt Agent work. */
@@ -101,30 +106,31 @@ export class UsageReporter {
   record(status: string) {
     if (!this.enabled) return;
     const key =
-      status === "completed"
-        ? "task_completed"
-        : status === "error"
-          ? "task_failed"
-          : undefined;
+      status === "completed" ? "task_completed" : status === "error" ? "task_failed" : undefined;
     if (!key) return;
-    this.pending[key] = Math.min(10000, this.pending[key] + 1);
+    this.increment(key);
+  }
+  recordFeature(metric: FeatureMetric) {
+    if (!this.enabled || !featureMetrics.includes(metric)) return;
+    this.increment(metric);
+  }
+  private increment(key: keyof UsageMetrics) {
+    this.pending[key] = Math.min(10000, (this.pending[key] || 0) + 1);
     this.save();
     clearTimeout(this.soon);
-    this.soon = setTimeout(
-      () => void this.flush(),
-      this.options.taskDelayMs ?? 2000,
-    );
+    this.soon = setTimeout(() => void this.flush(), this.options.taskDelayMs ?? 2000);
   }
   async flush() {
     if (!this.enabled || this.sending) return;
     if (!this.batch) {
-      const metrics = {
-        launch: Math.min(1, this.pending.launch),
-        task_completed: Math.min(100, this.pending.task_completed),
-        task_failed: Math.min(100, this.pending.task_failed),
-      };
+      const metrics = Object.fromEntries(
+        Object.entries(this.pending).map(([key, value]) => [
+          key,
+          Math.min(key === "launch" ? 1 : 100, value),
+        ]),
+      ) as UsageMetrics;
       for (const key of Object.keys(metrics) as (keyof UsageMetrics)[])
-        this.pending[key] -= metrics[key];
+        this.pending[key] = (this.pending[key] || 0) - (metrics[key] || 0);
       this.batch = {
         id: this.options.id?.() ?? crypto.randomUUID(),
         metrics,
@@ -163,10 +169,7 @@ export class UsageReporter {
         Object.values(this.pending).some(Boolean)
       ) {
         clearTimeout(this.soon);
-        this.soon = setTimeout(
-          () => void this.flush(),
-          this.options.taskDelayMs ?? 2000,
-        );
+        this.soon = setTimeout(() => void this.flush(), this.options.taskDelayMs ?? 2000);
       }
     }
   }

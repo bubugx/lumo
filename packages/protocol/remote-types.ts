@@ -1,6 +1,13 @@
-import type { Pairing } from "./index.js";
+import type { Pairing } from "./index.ts";
 export type RemoteAvailability = {
-  settings: { onPower: boolean; duringTasks: boolean; launchAtLogin: boolean; wakeBridge: boolean; wakeMac: string; wakeBroadcast: string };
+  settings: {
+    onPower: boolean;
+    duringTasks: boolean;
+    launchAtLogin: boolean;
+    wakeBridge: boolean;
+    wakeMac: string;
+    wakeBroadcast: string;
+  };
   platform: string;
   supported: boolean;
   powerSource: "ac" | "battery" | "unknown";
@@ -13,7 +20,12 @@ export type RemoteAvailability = {
   checkedAt: number;
 };
 export type NativeRemoteTask = {
-  id: string; sessionId: string; runId: string; text: string; createdAt: number; status: string;
+  id: string;
+  sessionId: string;
+  runId: string;
+  text: string;
+  createdAt: number;
+  status: string;
   result: { text: string; status: string; truncated?: boolean } | null;
   approvals: { id: string; data: Record<string, unknown> }[];
 };
@@ -35,6 +47,7 @@ export type RemoteAgentSelection = {
   profileId?: string;
 };
 export type MobileSession = {
+  scheduleId?: string;
   deviceTask?: { id: string; error?: string };
   providerInstanceId?: string;
   nativeModel?: string;
@@ -55,7 +68,15 @@ export type MobileSession = {
     attachments?: MobileAttachment[];
   }[];
   teamRun?: {
-    interaction?: {id:string;kind:string;question:string;options:string[];roleIds:string[];draft?:{name:string;identity:string};requestedBy:string} | null;
+    interaction?: {
+      id: string;
+      kind: string;
+      question: string;
+      options: string[];
+      roleIds: string[];
+      draft?: { name: string; identity: string };
+      requestedBy: string;
+    } | null;
     id: string;
     hostManaged: boolean;
     status: string;
@@ -111,7 +132,7 @@ export type MobileSession = {
       deletions?: number;
     }[];
     fileChangeCount?: number;
-    artifacts?: {path:string;name:string;extension:string}[];
+    artifacts?: { path: string; name: string; extension: string }[];
     attachments?: MobileAttachment[];
     approval?: RemoteApproval;
   }[];
@@ -125,6 +146,9 @@ export type RemoteApproval = {
   input?: { command?: string | string[]; questions?: unknown[] };
 };
 export type Snapshot = {
+  taskInboxCounts?: Record<"pending" | "started" | "dismissed", number>;
+  taskCenterVersion?: string;
+  scheduleCount?: number;
   providerInstances?: { id: string; agentId: string; name: string }[];
   device?: { id: string; name: string };
   capabilities?: string[];

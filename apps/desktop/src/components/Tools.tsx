@@ -1,9 +1,10 @@
 import { ToolIconButton } from "./Tooltip";
 import { SideChat } from "./SideChat";
+import { SubagentsPanel } from "./Subagents";
 import { pluginContributions } from "../lib/plugin-surfaces";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
-import { TerminalPane } from "./TerminalPane";
+import { TerminalWorkspace } from "./TerminalWorkspace";
 export { TerminalPane } from "./TerminalPane";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Browser } from "./Browser";
@@ -15,25 +16,23 @@ import {
   X,
   File,
   Plus,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
+  Bot,
 } from "lucide-react";
-import { call, desktop, errorText } from "../lib/bridge";
+import { errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
 import { useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
 import { PluginIcon } from "./PluginIcon";
-const PluginHost = lazyView(() =>
-  import("./PluginHost").then((m) => ({ default: m.PluginHost })),
-);
+const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 const FileWorkbench = lazyView(() =>
   import("./FileWorkbench").then((m) => ({ default: m.FileWorkbench })),
 );
 const SourceWorkbench = lazyView(() =>
   import("./SourceWorkbench").then((m) => ({ default: m.SourceWorkbench })),
 );
-import {
-  mirrorTabs,
-  restoreToolTab,
-  useTerminals,
-} from "../lib/tool-resources";
+import { mirrorTabs, restoreToolTab, useTerminals } from "../lib/tool-resources";
 import { ToolHistory } from "./ToolHistory";
 import { useToolRequest } from "../lib/tool-navigation";
 import { useFileRequest } from "../lib/file-preview";
@@ -41,9 +40,15 @@ import { useFileRequest } from "../lib/file-preview";
 export function ToolPanel({
   activeTab,
   floating = false,
+  maximized,
+  onToggleMaximize,
+  onCollapse,
 }: {
   activeTab: "changes" | "terminal" | "browser" | "files" | "activity";
   floating?: boolean;
+  maximized: boolean;
+  onToggleMaximize: () => void;
+  onCollapse: () => void;
 }) {
   const tool = useHub((s) => s.tool),
     page = useHub((s) => s.page),
@@ -66,10 +71,7 @@ export function ToolPanel({
     if (!active) {
       const requested =
         hub.pluginSurface === "tool" &&
-        hub.plugins.find(
-          (p) =>
-            p.id === hub.pluginId && p.enabled && pluginContributions(p)?.tool,
-        );
+        hub.plugins.find((p) => p.id === hub.pluginId && p.enabled && pluginContributions(p)?.tool);
       active = requested
         ? dock.open("plugin", {
             sessionId,
@@ -80,7 +82,7 @@ export function ToolPanel({
     }
     if (hub.tool)
       hub.update({
-        tool: ["plugin", "sources", "side-chat"].includes(active.kind)
+        tool: ["plugin", "sources", "side-chat", "subagents"].includes(active.kind)
           ? "files"
           : (active.kind as "browser" | "files" | "terminal" | "activity"),
         pluginId: active.pluginId || "",
@@ -94,11 +96,7 @@ export function ToolPanel({
     const host = mirrorHost.current?.closest(".app-tools");
     if (!host) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (
-        !floating &&
-        entry.contentRect.width > 0 &&
-        mirrorHost.current?.clientHeight
-      )
+      if (!floating && entry.contentRect.width > 0 && mirrorHost.current?.clientHeight)
         setSurfaceSize({
           width: entry.contentRect.width,
           height: mirrorHost.current.clientHeight,
@@ -108,7 +106,7 @@ export function ToolPanel({
     return () => observer.disconnect();
   }, [floating]);
   const [cwd, setCwd] = useState("");
-  const [directoryReady,setDirectoryReady] = useState(false);
+  const [directoryReady, setDirectoryReady] = useState(false);
   const [error, setError] = useState("");
   const request = useToolRequest(),
     files = useFileRequest();
@@ -127,14 +125,19 @@ export function ToolPanel({
           setError("");
         }
       })
-      .catch((e) => {if(live){setError(errorText(e));setDirectoryReady(true);}});
+      .catch((e) => {
+        if (live) {
+          setError(errorText(e));
+          setDirectoryReady(true);
+        }
+      });
     return () => {
       live = false;
     };
   }, [sessionId, workspace]);
   const sync = (tab: ToolTab) =>
     useHub.getState().update({
-      tool: ["plugin", "sources", "side-chat"].includes(tab.kind)
+      tool: ["plugin", "sources", "side-chat", "subagents"].includes(tab.kind)
         ? "files"
         : (tab.kind as "browser" | "files" | "terminal" | "activity"),
       pluginId: tab.pluginId || "",
@@ -146,13 +149,12 @@ export function ToolPanel({
     return tab;
   };
   const launch = (id: string, kind: ToolKind, extra: Partial<ToolTab> = {}) => {
-    const previous = useToolDock.getState().tabs.find((t) => t.id === id);
-    if (previous?.kind === "terminal" && previous.shell && desktop)
-      void call("terminal_close", {
-        id: previous.terminalId || previous.id,
-      }).catch((e) => useHub.getState().notify(errorText(e)));
     const dock = useToolDock.getState();
-    const viewer = kind === "files" && dock.tabs.find(tab => tab.kind === "files" && tab.cwd === cwd && tab.sessionId === sessionId);
+    const viewer =
+      kind === "files" &&
+      dock.tabs.find(
+        (tab) => tab.kind === "files" && tab.cwd === cwd && tab.sessionId === sessionId,
+      );
     if (viewer) {
       dock.close(id);
       dock.select(viewer.id);
@@ -190,7 +192,7 @@ export function ToolPanel({
     }
     if (
       selected?.kind === kind ||
-      (["sources", "side-chat"].includes(selected?.kind || "") && kind === "files")
+      (["sources", "side-chat", "subagents"].includes(selected?.kind || "") && kind === "files")
     )
       return;
     const prior = dock.tabs
@@ -201,27 +203,28 @@ export function ToolPanel({
     else dock.open(kind, { cwd, sessionId });
   }, [activeTab, tool, pluginId, pluginSurface, cwd, sessionId]);
   useEffect(() => {
-    if (!directoryReady || !files.path || files.sessionId !== sessionId || (!cwd && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))) return;
-    useToolDock.getState().openFile({ cwd, sessionId, path: files.path, diff: files.diff, diffRunId: files.diffRunId }, files.foreground && page === "workbench");
+    if (
+      !directoryReady ||
+      !files.path ||
+      files.sessionId !== sessionId ||
+      (!cwd && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))
+    )
+      return;
+    useToolDock
+      .getState()
+      .openFile(
+        { cwd, sessionId, path: files.path, diff: files.diff, diffRunId: files.diffRunId },
+        files.foreground && page === "workbench",
+      );
   }, [files.revision, cwd, directoryReady]);
   useEffect(() => {
     const dock = useToolDock.getState();
     const selected = dock.tabs
       .filter((t) => t.sessionId === sessionId)
       .find((t) => t.id === dock.activeId);
-    const kind =
-      tool === "terminal"
-        ? "terminal"
-        : tool === "activity"
-          ? "activity"
-          : null;
+    const kind = tool === "terminal" ? "terminal" : tool === "activity" ? "activity" : null;
     if (!request.revision || request.sessionId !== sessionId || !kind) return;
-    if (
-      selected?.kind === kind &&
-      !selected.shell &&
-      selected.sessionId === sessionId
-    )
-      return;
+    if (selected?.kind === kind && !selected.shell && selected.sessionId === sessionId) return;
     if (request.revision) {
       const history = dock.tabs
         .filter((t) => t.sessionId === sessionId)
@@ -233,28 +236,23 @@ export function ToolPanel({
   useEffect(() => {
     const dock = useToolDock.getState();
     for (const t of dock.tabs)
-      if (t.kind === "plugin" && !pluginTools.some((p) => p.id === t.pluginId))
-        dock.close(t.id);
+      if (t.kind === "plugin" && !pluginTools.some((p) => p.id === t.pluginId)) dock.close(t.id);
   }, [plugins]);
   const select = (tab: ToolTab) => {
     useToolDock.getState().select(tab.id);
     sync(tab);
   };
   const close = (tab: ToolTab) => {
-    if (tab.files?.some(file => file.dirty) && !window.confirm("有未保存的文件，确定关闭文件查看器？"))
+    if (
+      tab.files?.some((file) => file.dirty) &&
+      !window.confirm("有未保存的文件，确定关闭文件查看器？")
+    )
       return;
     const dock = useToolDock.getState();
-    if (tab.kind === "terminal" && tab.shell && desktop)
-      void call("terminal_close", { id: tab.terminalId || tab.id }).catch((e) =>
-        useHub.getState().notify(errorText(e)),
-      );
     dock.close(tab.id);
-    const next = useToolDock
-      .getState()
-      .tabs.find((t) => t.id === useToolDock.getState().activeId);
+    const next = useToolDock.getState().tabs.find((t) => t.id === useToolDock.getState().activeId);
     if (next) sync(next);
-    else
-      useHub.getState().update({ tool: null, pluginId: "", pluginSurface: "" });
+    else useHub.getState().update({ tool: null, pluginId: "", pluginSurface: "" });
   };
   const quickTools: Array<{
     kind: ToolKind;
@@ -283,10 +281,7 @@ export function ToolPanel({
                   kind === "terminal"
                     ? {
                         shell: true,
-                        title:
-                          "终端 " +
-                          (tabs.filter((t) => t.kind === "terminal").length +
-                            1),
+                        title: "终端 " + (tabs.filter((t) => t.kind === "terminal").length + 1),
                       }
                     : {},
                 )
@@ -314,108 +309,125 @@ export function ToolPanel({
     </section>
   );
   const tabRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     tabRef.current
       ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeId]);
+      ?.closest(".dock-tab")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }, [activeId, floating, maximized, surfaceSize.width]);
   return (
     <section
       className={`tool-panel ${floating ? "tool-mirrors" : ""}`}
       aria-label={floating ? "工具实时预览" : "工具面板"}
     >
       <div className="dock-header" data-tauri-drag-region="deep">
-        <div
-          ref={tabRef}
-          role="tablist"
-          aria-label="工具标签页"
-          className="dock-tabs"
-          onKeyDown={(e) => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
-              return;
-            e.preventDefault();
-            const i = tabs.findIndex((t) => t.id === activeId);
-            const n =
-              e.key === "Home"
-                ? 0
-                : e.key === "End"
-                  ? tabs.length - 1
-                  : (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) %
-                    tabs.length;
-            if (tabs[n]) {
-              select(tabs[n]);
-              tabRef.current
-                ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-                [n]?.focus();
-            }
-          }}
-        >
-          {tabs.map((tab) => {
-            const Icon =
-              tab.kind === "browser"
-                ? Globe
-                  : tab.kind === "files" ? Folder : Terminal;
-            return (
-              <div
-                key={tab.id}
-                className={"dock-tab " + (tab.id === activeId ? "active" : "")}
-              >
-                <UiButton
-                  role="tab"
-                  id={"tab-" + tab.id}
-                  aria-controls={"pane-" + tab.id}
-                  aria-selected={tab.id === activeId}
-                  tabIndex={tab.id === activeId ? 0 : -1}
-                  onClick={() => select(tab)}
-                  title={tab.url || tab.title}
-                >
-                  {tab.kind === "plugin" &&
-                  pluginTools.some((p) => p.id === tab.pluginId) ? (
-                    <PluginIcon
-                      plugin={pluginTools.find((p) => p.id === tab.pluginId)!}
-                      size={14}
-                    />
-                  ) : (
-                    <Icon size={14} />
-                  )}
-                  <span>
-                    {tab.title}
-                  </span>
-                </UiButton>
-                <ToolIconButton
-                  className="dock-tab-close"
-                  tooltip={"关闭标签页：" + tab.title}
-                  onClick={() => close(tab)}
-                >
-                  <X size={12} />
-                </ToolIconButton>
-              </div>
-            );
-          })}
+        <div className="dock-tab-area">
+          <div
+            ref={tabRef}
+            role="tablist"
+            aria-label="工具标签页"
+            className="dock-tabs"
+            onKeyDown={(e) => {
+              if (
+                !(e.target instanceof HTMLElement) ||
+                e.target.getAttribute("role") !== "tab" ||
+                !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)
+              )
+                return;
+              e.preventDefault();
+              const i = tabs.findIndex((t) => t.id === activeId);
+              const n =
+                e.key === "Home"
+                  ? 0
+                  : e.key === "End"
+                    ? tabs.length - 1
+                    : (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+              if (tabs[n]) {
+                select(tabs[n]);
+                tabRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[n]?.focus();
+              }
+            }}
+          >
+            {tabs.map((tab) => {
+              const Icon =
+                tab.kind === "browser"
+                  ? Globe
+                  : tab.kind === "files"
+                    ? Folder
+                    : tab.kind === "subagents"
+                      ? Bot
+                      : Terminal;
+              return (
+                <div key={tab.id} className={"dock-tab " + (tab.id === activeId ? "active" : "")}>
+                  <UiButton
+                    role="tab"
+                    id={"tab-" + tab.id}
+                    aria-controls={"pane-" + tab.id}
+                    aria-selected={tab.id === activeId}
+                    tabIndex={tab.id === activeId ? 0 : -1}
+                    onClick={() => select(tab)}
+                    title={tab.url || tab.title}
+                  >
+                    {tab.kind === "plugin" && pluginTools.some((p) => p.id === tab.pluginId) ? (
+                      <PluginIcon
+                        plugin={pluginTools.find((p) => p.id === tab.pluginId)!}
+                        size={14}
+                      />
+                    ) : (
+                      <Icon size={14} />
+                    )}
+                    <span>{tab.title}</span>
+                  </UiButton>
+                  <ToolIconButton
+                    className="dock-tab-close"
+                    tooltip={"关闭标签页：" + tab.title}
+                    onClick={() => close(tab)}
+                  >
+                    <X size={12} />
+                  </ToolIconButton>
+                </div>
+              );
+            })}
+          </div>
+          <ToolIconButton
+            className="icon-button dock-tab-add"
+            tooltip="新建标签页"
+            onClick={() => add("browser")}
+          >
+            <Plus size={18} />
+          </ToolIconButton>
         </div>
-        <ToolIconButton
-          className="icon-button"
-          tooltip="新建标签页"
-          onClick={() => add("browser")}
-        >
-          <Plus size={18} />
-        </ToolIconButton>
+        <div className="dock-actions" role="group" aria-label="工具面板窗口操作">
+          <ToolIconButton
+            className={`icon-button dock-maximize${maximized ? " is-maximized" : ""}`}
+            tooltip={maximized ? "退出最大化" : "最大化工具面板"}
+            aria-pressed={maximized}
+            onClick={onToggleMaximize}
+          >
+            {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            {maximized && <span>退出最大化</span>}
+          </ToolIconButton>
+          <ToolIconButton
+            className="icon-button"
+            tooltip="收起工具面板"
+            aria-controls="workbench-tools"
+            aria-expanded
+            onClick={onCollapse}
+          >
+            <PanelRightClose size={18} />
+          </ToolIconButton>
+        </div>
       </div>
       <div className="tool-content" ref={mirrorHost}>
         {allTabs.map((tab) => {
           const active = activeId === tab.id && tab.sessionId === sessionId;
           const mirrored = floating && mirrors.some((t) => t.id === tab.id);
-          const visible =
-            page === "workbench" && (floating ? mirrored : active && !!tool);
+          const visible = page === "workbench" && (floating ? mirrored : active && !!tool);
           const plugin = pluginTools.find((p) => p.id === tab.pluginId);
           return (
             <div
               className={`tool-pane ${mirrored ? "tool-mirror-card" : ""}`}
-              style={
-                mirrored
-                  ? { order: mirrors.findIndex((t) => t.id === tab.id) }
-                  : undefined
-              }
+              style={mirrored ? { order: mirrors.findIndex((t) => t.id === tab.id) } : undefined}
               key={tab.id}
               id={"pane-" + tab.id}
               role="tabpanel"
@@ -441,11 +453,7 @@ export function ToolPanel({
                   </ToolIconButton>
                 </header>
               )}
-              <ToolSurface
-                mirrored={mirrored && tab.kind !== "browser"}
-                surfaceSize={surfaceSize}
-                fit={tab.kind === "plugin" ? "contain" : "cover"}
-              >
+              <ToolSurface mirrored={mirrored} surfaceSize={surfaceSize}>
                 {tab.kind === "browser" ? (
                   <Browser
                     tab={tab}
@@ -460,11 +468,13 @@ export function ToolPanel({
                   <SideChat tab={tab} visible={visible} />
                 ) : tab.kind === "sources" ? (
                   <SourceWorkbench tab={tab} visible={visible} />
+                ) : tab.kind === "subagents" ? (
+                  <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
                 ) : tab.kind === "activity" ? (
                   <ToolHistory sessionId={tab.sessionId} />
                 ) : tab.cwd || (tab.kind === "files" && !!tab.files?.length) ? (
                   tab.kind === "terminal" ? (
-                    <TerminalWorkspace
+                    <TerminalTool
                       visible={visible && !mirrored}
                       terminalId={tab.terminalId || tab.id}
                       cwd={tab.cwd || ""}
@@ -472,16 +482,10 @@ export function ToolPanel({
                       shell={tab.shell}
                     />
                   ) : (
-                    <FileWorkbench
-                      cwd={tab.cwd || ""}
-                      tab={tab}
-                      visible={visible}
-                    />
+                    <FileWorkbench cwd={tab.cwd || ""} tab={tab} visible={visible} />
                   )
                 ) : (
-                  <div className="tool-empty">
-                    {error || "请先关联项目，再打开文件或终端"}
-                  </div>
+                  <div className="tool-empty">{error || "请先关联项目，再打开文件或终端"}</div>
                 )}
               </ToolSurface>
               {mirrored && (
@@ -499,7 +503,7 @@ export function ToolPanel({
   );
 }
 
-function TerminalWorkspace({
+function TerminalTool({
   cwd,
   sessionId,
   terminalId,
@@ -512,17 +516,12 @@ function TerminalWorkspace({
   shell?: boolean;
   visible?: boolean;
 }) {
-  const [view, setView] = useState<"history" | "shell">(
-    shell ? "shell" : "history",
-  );
+  const [view, setView] = useState<"history" | "shell">(shell ? "shell" : "history");
   const [opened, setOpened] = useState(shell);
   return (
     <div className="terminal-workspace">
       <div className="terminal-view-tabs">
-        <UiButton
-          aria-pressed={view === "history"}
-          onClick={() => setView("history")}
-        >
+        <UiButton aria-pressed={view === "history"} onClick={() => setView("history")}>
           执行历史
         </UiButton>
         <UiButton
@@ -540,7 +539,7 @@ function TerminalWorkspace({
       </div>
       {opened && (
         <div hidden={view !== "shell"} className="terminal-subview">
-          <TerminalPane
+          <TerminalWorkspace
             cwd={cwd}
             terminalId={terminalId}
             sessionId={sessionId}

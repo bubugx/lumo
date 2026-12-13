@@ -1,20 +1,28 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-const output=resolve('work/deploy/snapshot-resources-native');
-const identifier='studio.lumo.qa.snapshot.'+Date.now();
-const stateRoot=join(homedir(),'.lumo/instances',identifier);
-const temp=await mkdtemp(join(tmpdir(),'lumo-snapshot-resources-'));
-const project=join(temp,'project');await mkdir(project);
-let finish;const result=new Promise(done=>finish=done);
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let body='';for await(const chunk of req)body+=chunk;res.end('{}');if(req.url==='/result')finish(JSON.parse(body));});
-await new Promise(done=>server.listen(0,'127.0.0.1',done));
-const endpoint=`http://127.0.0.1:${server.address().port}`;
-const source=`
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+const output = resolve("work/deploy/snapshot-resources-native");
+const identifier = "studio.lumo.qa.snapshot." + Date.now();
+const stateRoot = join(homedir(), ".lumo/instances", identifier);
+const temp = await mkdtemp(join(tmpdir(), "lumo-snapshot-resources-"));
+const project = join(temp, "project");
+await mkdir(project);
+let finish;
+const result = new Promise((done) => (finish = done));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  res.end("{}");
+  if (req.url === "/result") finish(JSON.parse(body));
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const source = `
 import{call}from'./lib/bridge';import{initial}from'./lib/hub-defaults';
 localStorage.setItem('lumo.telemetry','false');
 const check=(v,m)=>{if(!v)throw Error(m)};
@@ -36,10 +44,72 @@ const check=(v,m)=>{if(!v)throw Error(m)};
 }catch(error){await fetch(${JSON.stringify(endpoint)}+'/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:String(error.stack)})});}})();`;
 let native;
 try {
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'snapshot-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 状态与资源原生验证',width:820,height:600}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native snapshot timeout')),60000))]).finally(()=>clearTimeout(timer));
- await writeFile('work/deploy/snapshot-resources-native-result.json',JSON.stringify(report,null,2));assert.equal(report.passed,true,JSON.stringify(report));console.log('PASS',report);
-} finally {native?.kill();server.close();await rm(temp,{recursive:true,force:true});await rm(stateRoot,{recursive:true,force:true});}
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "snapshot-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [{ label: "main", title: "Lumo 状态与资源原生验证", width: 820, height: 600 }],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) => (timer = setTimeout(() => reject(Error("native snapshot timeout")), 60000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  await writeFile(
+    "work/deploy/snapshot-resources-native-result.json",
+    JSON.stringify(report, null, 2),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  console.log("PASS", report);
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+  await rm(stateRoot, { recursive: true, force: true });
+}

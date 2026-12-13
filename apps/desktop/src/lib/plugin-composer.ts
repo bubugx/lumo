@@ -15,8 +15,7 @@ export async function preparePluginDraft(
   importFile: (name: string, data: string) => Promise<Attachment>,
 ): Promise<PluginDraft> {
   const files = args.files === undefined ? [] : args.files;
-  if (!Array.isArray(files) || files.length > 8)
-    throw Error("一次最多添加 8 个设计附件");
+  if (!Array.isArray(files) || files.length > 8) throw Error("一次最多添加 8 个设计附件");
   let size = 0;
   for (const file of files) {
     if (
@@ -44,8 +43,6 @@ export async function preparePluginDraft(
           ),
         ].slice(0, 30)
       : [],
-    attachments: await Promise.all(
-      files.map((file) => importFile(file.name, file.data)),
-    ),
+    attachments: await Promise.all(files.map((file) => importFile(file.name, file.data))),
   };
 }

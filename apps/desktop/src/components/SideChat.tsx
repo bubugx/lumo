@@ -1,4 +1,5 @@
 import { composerReferenceSources } from "../lib/composer-references";
+import { lumoMention } from "../lib/lumo-guide";
 import { availableRoles } from "../lib/role-mode";
 import { useEffect, useRef, useState } from "react";
 import { MessageSquareText } from "lucide-react";
@@ -19,17 +20,29 @@ import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 
 export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
-  const { session, source, agents, detections, defaultPermissionMode, notify, resources, roles, plugins } = useHub(useShallow((s) => ({
-    session: s.sessions.find((item) => item.id === tab.sideSessionId),
-    source: s.sessions.find((item) => item.id === tab.sessionId),
-    agents: s.agents,
-    detections: s.detections,
-    defaultPermissionMode: s.defaultPermissionMode,
-    notify: s.notify,
-    resources: s.resources,
-    roles: s.roles,
-    plugins: s.plugins,
-  })));
+  const {
+    session,
+    source,
+    agents,
+    detections,
+    defaultPermissionMode,
+    notify,
+    resources,
+    roles,
+    plugins,
+  } = useHub(
+    useShallow((s) => ({
+      session: s.sessions.find((item) => item.id === tab.sideSessionId),
+      source: s.sessions.find((item) => item.id === tab.sessionId),
+      agents: s.agents,
+      detections: s.detections,
+      defaultPermissionMode: s.defaultPermissionMode,
+      notify: s.notify,
+      resources: s.resources,
+      roles: s.roles,
+      plugins: s.plugins,
+    })),
+  );
   const [draft, setDraft] = useState({ value: "", mentions: [] as string[] });
   const [draftSettings, setDraftSettings] = useState<Partial<Session>>({});
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
@@ -41,7 +54,9 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
   const { attachments, setAttachments, importing, addAttachments, pickFiles } =
     useComposerAttachments(session?.id, input, notify);
   const running = !!session && sessionBusy(session);
-  const installed = agents.filter((agent) => detections.some((d) => d.id === agent.id && d.installed));
+  const installed = agents.filter((agent) =>
+    detections.some((d) => d.id === agent.id && d.installed),
+  );
   const inherited = session || source;
   const settings = {
     workspaceId: inherited?.workspaceId ?? "",
@@ -50,14 +65,17 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
     profileId: inherited?.profileId ?? "",
     nativeModel: inherited?.nativeModel,
     reasoningEffort: inherited?.reasoningEffort,
-    permissionMode: inherited ? inherited.permissionMode || "auto" : defaultPermissionMode || "auto",
+    permissionMode: inherited
+      ? inherited.permissionMode || "auto"
+      : defaultPermissionMode || "auto",
     contextIds: session?.contextIds || [],
     ...(session ? {} : draftSettings),
   };
   const agent = installed.find((candidate) => candidate.id === settings.agentId) || installed[0];
-  const selection = agent && agent.id !== settings.agentId
-    ? { ...settings, ...agentSelection(agent.id), agentId: agent.id }
-    : settings;
+  const selection =
+    agent && agent.id !== settings.agentId
+      ? { ...settings, ...agentSelection(agent.id), agentId: agent.id }
+      : settings;
   const permission = selection.permissionMode || "auto";
   const canSend = !!(draft.value.trim() || attachments.length) && !importing && !savingPermission;
 
@@ -132,7 +150,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
       });
       removeReferences(tab.textReferences?.map((reference) => reference.id) || []);
     } catch (error) {
-      setDraft((current) => current.value ? current : draft);
+      setDraft((current) => (current.value ? current : draft));
       setAttachments((current) => [...attachments, ...current]);
       notify(errorText(error));
     } finally {
@@ -169,18 +187,17 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
         )}
       </div>
       <ComposerSurface className="side-chat-composer">
-        <TextReferences
-          references={tab.textReferences || []}
-          onRemove={removeReferences}
-        />
+        <TextReferences references={tab.textReferences || []} onRemove={removeReferences} />
         {!!selection.contextIds?.length && (
           <ComposerContexts
             ids={selection.contextIds}
             resources={resources}
-            onRemove={(id) => patch({
-              contextIds: selection.contextIds?.filter((item) => item !== id),
-              nativeIds: {},
-            })}
+            onRemove={(id) =>
+              patch({
+                contextIds: selection.contextIds?.filter((item) => item !== id),
+                nativeIds: {},
+              })
+            }
           />
         )}
         <ComposerAttachments
@@ -193,9 +210,10 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           value={draft.value}
           onChange={(value, mentions) => setDraft({ value, mentions })}
           members={availableRoles(roles, detections)}
+          resources={[lumoMention]}
           mentionSources={composerReferenceSources(plugins)}
           onFiles={addAttachments}
-          onAdd={(kind) => kind === "file" ? void pickFiles() : setContextKind(kind)}
+          onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
           onSubmit={() => void send()}
           label="侧边问题"
           placeholder={tab.textReferences?.length ? "针对引用内容提问…" : "输入你的问题…"}
@@ -212,16 +230,22 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           patch={patch}
           disabled={sending || savingPermission}
         >
-          <Tooltip label={running ? "停止侧边任务" : "发送侧边问题"} side="top"><ComposerSendButton
-            type="button"
-            busy={running}
-            disabled={!running && (sending || !canSend)}
-            aria-label={running ? "停止侧边任务" : "发送侧边问题"}
-            onClick={() => {
-              if (running && session) void useHub.getState().stop(session.id).catch((error) => notify(errorText(error)));
-              else void send();
-            }}
-          /></Tooltip>
+          <Tooltip label={running ? "停止侧边任务" : "发送侧边问题"} side="top">
+            <ComposerSendButton
+              type="button"
+              busy={running}
+              disabled={!running && (sending || !canSend)}
+              aria-label={running ? "停止侧边任务" : "发送侧边问题"}
+              onClick={() => {
+                if (running && session)
+                  void useHub
+                    .getState()
+                    .stop(session.id)
+                    .catch((error) => notify(errorText(error)));
+                else void send();
+              }}
+            />
+          </Tooltip>
         </ConversationComposerToolbar>
       </ComposerSurface>
     </section>

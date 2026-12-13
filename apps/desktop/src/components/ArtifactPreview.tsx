@@ -2,7 +2,7 @@ import { ToolIconButton } from "./Tooltip";
 import { Maximize2 } from "lucide-react";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { useHub } from "../lib/store";
-import { Button as UiButton } from "@lumo/ui";
+import { ErrorState, MessageFeedback, Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
@@ -10,7 +10,7 @@ import remarkGfm from "remark-gfm";
 import { call, desktop, errorText } from "../lib/bridge";
 import { openArtifact, artifactPath, previewKind } from "../lib/file-preview";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
-import "../file-workbench.css";
+import "../file-workbench.less";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
 
 function bytes(data: string) {
@@ -79,8 +79,18 @@ export function ArtifactLink({
     </a>
   );
 }
-function ImagePreview({ url, path, thumbnail, sessionId, openInSystem }: {
-  url: string; path: string; thumbnail?: string; sessionId?: string; openInSystem?: () => Promise<unknown>;
+function ImagePreview({
+  url,
+  path,
+  thumbnail,
+  sessionId,
+  openInSystem,
+}: {
+  url: string;
+  path: string;
+  thumbnail?: string;
+  sessionId?: string;
+  openInSystem?: () => Promise<unknown>;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -89,22 +99,38 @@ function ImagePreview({ url, path, thumbnail, sessionId, openInSystem }: {
   return (
     <div className="artifact-image">
       <div className="artifact-image-actions">
-        <ImagePreviewDialog name={name} sessionId={sessionId} openInSystem={openInSystem} trigger={
-          <ToolIconButton className="icon-button" disabled={!ready} tooltip="全屏查看图片">
-            <Maximize2 size={15} aria-hidden="true" />
-          </ToolIconButton>
-        }>
+        <ImagePreviewDialog
+          name={name}
+          sessionId={sessionId}
+          openInSystem={openInSystem}
+          trigger={
+            <ToolIconButton className="icon-button" disabled={!ready} tooltip="全屏查看图片">
+              <Maximize2 size={15} aria-hidden="true" />
+            </ToolIconButton>
+          }
+        >
           <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
         </ImagePreviewDialog>
       </div>
       <div className="artifact-image-stage">
         {thumbnail && !ready && <img src={thumbnail} alt="" />}
-        {url && !failed && <img crossOrigin="anonymous" src={url} alt={name} decoding="async"
-          style={{ visibility: loaded ? "visible" : "hidden" }}
-          onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
-        {!ready && <span className="artifact-image-status" role={failed ? "alert" : "status"}>
-          {failed ? "无法读取图片" : "正在加载图片…"}
-        </span>}
+        {url && !failed && (
+          <img
+            crossOrigin="anonymous"
+            src={url}
+            alt={name}
+            decoding="async"
+            style={{ visibility: loaded ? "visible" : "hidden" }}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+          />
+        )}
+        {!ready && (
+          <span className="artifact-image-status" role="status">
+            {failed ? "无法读取图片" : "正在加载图片…"}
+          </span>
+        )}
+        {failed && <MessageFeedback>无法读取图片，请重新打开。</MessageFeedback>}
       </div>
     </div>
   );
@@ -115,9 +141,7 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
   const [page, setPage] = useState(1),
     [count, setCount] = useState(0),
     [error, setError] = useState("");
-  const pdf = useRef<import("pdfjs-dist").PDFDocumentProxy | undefined>(
-    undefined,
-  );
+  const pdf = useRef<import("pdfjs-dist").PDFDocumentProxy | undefined>(undefined);
   const textLayerClass = useRef<typeof import("pdfjs-dist").TextLayer>(undefined);
   const [ready, setReady] = useState(0);
   useEffect(() => {
@@ -128,9 +152,11 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
       library.GlobalWorkerOptions.workerSrc = (
         await import("pdfjs-dist/build/pdf.worker.min.mjs?url")
       ).default;
-      loading = library.getDocument(url
-        ? { url, disableStream: true, disableAutoFetch: true, rangeChunkSize: 256 * 1024 }
-        : { data: data!.slice() });
+      loading = library.getDocument(
+        url
+          ? { url, disableStream: true, disableAutoFetch: true, rangeChunkSize: 256 * 1024 }
+          : { data: data!.slice() },
+      );
       const document = await loading.promise;
       if (!active) return;
       pdf.current = document;
@@ -180,7 +206,11 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
       sheet.append(canvas, text);
       host.current.replaceChildren(sheet);
       task = source.render({ canvas, viewport, transform: [scale, 0, 0, scale, 0, 0] });
-      textLayer = new TextLayer({ container: text, viewport, textContentSource: source.streamTextContent() });
+      textLayer = new TextLayer({
+        container: text,
+        viewport,
+        textContentSource: source.streamTextContent(),
+      });
       // A document with unreadable text still has a usable visual preview.
       void textLayer.render().catch(() => {});
       await task.promise;
@@ -188,8 +218,7 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
     let width = host.current.clientWidth;
     const run = () =>
       void render().catch((e) => {
-        if (active && e.name !== "RenderingCancelledException")
-          setError(errorText(e));
+        if (active && e.name !== "RenderingCancelledException") setError(errorText(e));
       });
     const resize = new ResizeObserver(() => {
       const nextWidth = host.current?.clientWidth;
@@ -219,7 +248,7 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
           下一页
         </UiButton>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       <div className="pdf-page" ref={host} />
     </div>
   );
@@ -282,35 +311,46 @@ function HTMLPreview({
   const html = fileReferenceEnabled ? content + previewContextMenuScript : content;
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!localSite) return;
     let active = true,
       id = "";
     setPreview(undefined);
     setError("");
+    const timeout = setTimeout(() => {
+      active = false;
+      setError("网页预览启动超时，请检查项目依赖后重试。也可以切换到代码继续查看。");
+    }, 20000);
     void call<{ url: string; id: string }>("open_html_preview", {
       cwd,
       path,
       content: html,
     })
       .then((value) => {
+        if (!value?.id || !value?.url) throw Error("预览服务没有返回有效地址，请重试。");
+        clearTimeout(timeout);
         id = value.id;
         if (active) setPreview(value);
         else void call("close_html_preview", { id }).catch(() => {});
       })
       .catch((e) => {
+        clearTimeout(timeout);
         if (active) setError(errorText(e));
       });
     return () => {
       active = false;
+      clearTimeout(timeout);
       if (id) void call("close_html_preview", { id }).catch(() => {});
     };
-  }, [cwd, path, html, localSite]);
+  }, [cwd, path, html, localSite, attempt]);
   if (error)
     return (
-      <div className="tool-empty" role="alert">
-        无法加载网页预览：{error}
-      </div>
+      <ErrorState error={error} title="无法加载网页预览">
+        <UiButton className="secondary" onClick={() => setAttempt((value) => value + 1)}>
+          重新加载预览
+        </UiButton>
+      </ErrorState>
     );
   if (localSite && !preview)
     return (
@@ -369,29 +409,37 @@ export function ArtifactPreview({
     setUrl("");
     setError("");
     if (["code", "markdown", "html", "unsupported"].includes(kind)) return;
-    if (desktop && (openImage || (!readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)))) {
+    if (
+      desktop &&
+      (openImage ||
+        (!readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)))
+    ) {
       let id = "";
-      const open = openImage ? openImage() : call<{ id: string; url: string }>("open_media_preview", { cwd, path });
+      const open = openImage
+        ? openImage()
+        : call<{ id: string; url: string }>("open_media_preview", { cwd, path });
       const close = (id: string) => void call("close_html_preview", { id }).catch(() => {});
-      void open.then(value => {
-        id = value.id;
-        if (active) setUrl(value.url);
-        else close(id);
-      }).catch(reason => { if (active) setError(errorText(reason)); });
+      void open
+        .then((value) => {
+          id = value.id;
+          if (active) setUrl(value.url);
+          else close(id);
+        })
+        .catch((reason) => {
+          if (active) setError(errorText(reason));
+        });
       return () => {
         active = false;
         if (id) close(id);
       };
     }
-    void (
-      readAsset
-        ? readAsset()
-        : call<{ data: string }>("read_preview_asset", { cwd, path })
-    )
+    void (readAsset ? readAsset() : call<{ data: string }>("read_preview_asset", { cwd, path }))
       .then((value) => {
         if (!active) return;
         if (["image", "audio", "video"].includes(kind)) {
-          objectURL = URL.createObjectURL(new Blob([bytes(value.data) as BlobPart], { type: mediaMime(path) }));
+          objectURL = URL.createObjectURL(
+            new Blob([bytes(value.data) as BlobPart], { type: mediaMime(path) }),
+          );
           setUrl(objectURL);
         } else setData(bytes(value.data));
       })
@@ -425,9 +473,7 @@ export function ArtifactPreview({
             normalized = true;
           }
         }
-        const source = normalized
-          ? await archive.generateAsync({ type: "uint8array" })
-          : data;
+        const source = normalized ? await archive.generateAsync({ type: "uint8array" }) : data;
         if (active)
           await renderAsync(source, element, undefined, {
             breakPages: true,
@@ -447,10 +493,7 @@ export function ArtifactPreview({
         });
         destroy = () => preview.destroy();
         await preview.preview(
-          data.buffer.slice(
-            data.byteOffset,
-            data.byteOffset + data.byteLength,
-          ) as ArrayBuffer,
+          data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
         );
       }
     })().catch((e) => active && setError(errorText(e)));
@@ -462,11 +505,19 @@ export function ArtifactPreview({
   }, [data, kind]);
   if (error)
     return (
-      <div className="tool-empty" role="alert">
-        <span>无法预览此文件：{error}</span>
-        {!readAsset && desktop && <UiButton onClick={() => void call("open_preview_in_system", { cwd, path })
-          .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
-      </div>
+      <ErrorState error={error} title="无法预览此文件">
+        {!readAsset && desktop && (
+          <UiButton
+            onClick={() =>
+              void call("open_preview_in_system", { cwd, path }).catch((reason) =>
+                useHub.getState().notify(errorText(reason)),
+              )
+            }
+          >
+            使用系统应用打开
+          </UiButton>
+        )}
+      </ErrorState>
     );
   if (kind === "markdown")
     return (
@@ -494,19 +545,49 @@ export function ArtifactPreview({
       </article>
     );
   if (kind === "html")
-    return <HTMLPreview key={revision} cwd={cwd} path={path} content={content} fileReferenceEnabled={fileReferenceEnabled} />;
+    return (
+      <HTMLPreview
+        key={revision}
+        cwd={cwd}
+        path={path}
+        content={content}
+        fileReferenceEnabled={fileReferenceEnabled}
+      />
+    );
   if (kind === "unsupported")
     return (
       <div className="tool-empty">
-        此格式暂不支持内嵌预览。旧版 .ppt / .doc 请另存为 .pptx / .docx；旧版
-        .xls 请另存为 .xlsx 后查看。
-        {!readAsset && desktop && <UiButton onClick={() => void call("open_preview_in_system", { cwd, path })
-          .catch(reason => useHub.getState().notify(errorText(reason)))}>使用系统应用打开</UiButton>}
+        此格式暂不支持内嵌预览。旧版 .ppt / .doc 请另存为 .pptx / .docx；旧版 .xls 请另存为 .xlsx
+        后查看。
+        {!readAsset && desktop && (
+          <UiButton
+            onClick={() =>
+              void call("open_preview_in_system", { cwd, path }).catch((reason) =>
+                useHub.getState().notify(errorText(reason)),
+              )
+            }
+          >
+            使用系统应用打开
+          </UiButton>
+        )}
       </div>
     );
-  if (kind === "image") return <ImagePreview key={JSON.stringify([path, url, revision])} url={url} path={path} thumbnail={thumbnail}
-    sessionId={imageSessionId}
-    openInSystem={desktop ? openImageInSystem ?? (!readAsset ? () => call("open_preview_in_system", { cwd, path }) : undefined) : undefined} />;
+  if (kind === "image")
+    return (
+      <ImagePreview
+        key={JSON.stringify([path, url, revision])}
+        url={url}
+        path={path}
+        thumbnail={thumbnail}
+        sessionId={imageSessionId}
+        openInSystem={
+          desktop
+            ? (openImageInSystem ??
+              (!readAsset ? () => call("open_preview_in_system", { cwd, path }) : undefined))
+            : undefined
+        }
+      />
+    );
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">
@@ -516,15 +597,11 @@ export function ArtifactPreview({
   if (kind === "pdf") return <PDFPreview data={data} url={url || undefined} />;
   if (kind === "xlsx")
     return (
-      <Suspense
-        fallback={<div className="tool-empty">正在加载表格查看器…</div>}
-      >
+      <Suspense fallback={<div className="tool-empty">正在加载表格查看器…</div>}>
         <SpreadsheetPreview data={data!} />
       </Suspense>
     );
-  if (kind === "video")
-    return <video className="artifact-media" src={url} controls />;
-  if (kind === "audio")
-    return <audio className="artifact-media" src={url} controls />;
+  if (kind === "video") return <video className="artifact-media" src={url} controls />;
+  if (kind === "audio") return <audio className="artifact-media" src={url} controls />;
   return <div ref={host} className={`office-preview ${kind}`} />;
 }

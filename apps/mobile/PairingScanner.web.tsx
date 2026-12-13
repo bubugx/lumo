@@ -38,8 +38,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
     };
     void (async () => {
       try {
-        if (!navigator.mediaDevices?.getUserMedia)
-          throw new Error("unavailable");
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("unavailable");
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: { facingMode: { ideal: "environment" } },

@@ -3037,7 +3037,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumo"
-version = "0.1.65"
+version = "0.1.66"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3057,6 +3057,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-quartz-core",
  "pdf-extract",
  "portable-pty",
  "prost",
@@ -3671,6 +3672,7 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 

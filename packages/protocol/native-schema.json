@@ -2,11 +2,7 @@
   "version": 1,
   "enums": {
     "PermissionMode": {
-      "values": [
-        "ask",
-        "auto",
-        "full"
-      ],
+      "values": ["ask", "auto", "full"],
       "default": "auto"
     }
   },
@@ -15,9 +11,7 @@
       {
         "name": "instance_id",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
-        ]
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
       },
       {
         "name": "id",
@@ -42,9 +36,7 @@
       {
         "name": "env",
         "type": "HashMap<String, String>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       }
     ],
     "Profile": [
@@ -71,9 +63,7 @@
       {
         "name": "has_key",
         "type": "bool",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       }
     ],
     "RunRequest": [
@@ -96,9 +86,7 @@
       {
         "name": "project_file",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
-        ]
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
       },
       {
         "name": "prompt",
@@ -107,9 +95,7 @@
       {
         "name": "instructions",
         "type": "String",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "profile",
@@ -122,72 +108,52 @@
       {
         "name": "mcp_servers",
         "type": "Vec<Value>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "attachments",
         "type": "Vec<Attachment>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "knowledge_paths",
         "type": "Vec<String>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "permission_mode",
         "type": "PermissionMode",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "action",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "native_model",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "goal",
         "type": "Option<Value>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "reasoning_effort",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default)]"
-        ]
+        "serde": ["#[serde(default)]"]
       },
       {
         "name": "state_root",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(skip)]"
-        ]
+        "serde": ["#[serde(skip)]"]
       },
       {
         "name": "logical_turn",
         "type": "Option<LogicalTurn>",
-        "serde": [
-          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
-        ]
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
       }
     ],
     "Attachment": [
@@ -214,9 +180,7 @@
       {
         "name": "preview",
         "type": "Option<String>",
-        "serde": [
-          "#[serde(default, skip_serializing_if = \"Option::is_none\")]"
-        ]
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
       }
     ],
     "AgentEvent": [

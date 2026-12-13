@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { shouldShowSelectSearch } from "@lumo/ui/select";
 import { useState } from "react";
 import {
   Check,
@@ -87,9 +88,7 @@ export function PermissionPicker({
           {value === m.id && <Check size={16} />}
         </UiButton>
       ))}
-      <p className="popover-footnote">
-        按当前 Agent 协议生效；人工问答仍会等待你的回复。
-      </p>
+      <p className="popover-footnote">按当前 Agent 协议生效；人工问答仍会等待你的回复。</p>
     </Popover>
   );
 }
@@ -111,11 +110,16 @@ export function RoleDirectory({
   );
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const available = s.roles.filter(r => s.detections.some(d => d.id === r.agentId && d.installed));
-  const participants = new Set(session.teamRun?.tasks.map(task => task.roleId));
-  const active = available.filter(role => participants.has(role.id));
+  const available = s.roles.filter((r) =>
+    s.detections.some((d) => d.id === r.agentId && d.installed),
+  );
+  const participants = new Set(session.teamRun?.tasks.map((task) => task.roleId));
+  const active = available.filter((role) => participants.has(role.id));
   const previews = (active.length ? active : available).slice(0, 2);
-  const roles = available.filter(role => role.name.toLowerCase().includes(query.toLowerCase()));
+  const searchable = shouldShowSelectSearch(available.length);
+  const roles = available.filter(
+    (role) => !searchable || role.name.toLowerCase().includes(query.toLowerCase()),
+  );
   return (
     <Popover
       label="角色目录"
@@ -130,11 +134,21 @@ export function RoleDirectory({
           aria-label={`查看角色目录，自动协作，${available.length} 个可用角色`}
           title="查看角色目录 · 按任务自动分工"
         >
-          {previews.length ? <span className="role-directory-avatars" aria-hidden="true">
-            {previews.map(role => <i key={role.id}><Avatar avatar={role.avatar} name={role.name} size={16} /></i>)}
-          </span> : <Sparkles size={14} aria-hidden="true" />}
+          {previews.length ? (
+            <span className="role-directory-avatars" aria-hidden="true">
+              {previews.map((role) => (
+                <i key={role.id}>
+                  <Avatar avatar={role.avatar} name={role.name} size={16} />
+                </i>
+              ))}
+            </span>
+          ) : (
+            <Sparkles size={14} aria-hidden="true" />
+          )}
           <span className="role-directory-label">自动协作</span>
-          <span className="role-directory-count" aria-hidden="true">{available.length}</span>
+          <span className="role-directory-count" aria-hidden="true">
+            {available.length}
+          </span>
         </UiButton>
       }
     >
@@ -155,22 +169,26 @@ export function RoleDirectory({
       </div>
       <div className="role-directory-summary">
         <span>按任务自动分工</span>
-        <span>{available.length} 个可用{active.length ? ` · ${active.length} 个已参与` : ""}</span>
+        <span>
+          {available.length} 个可用{active.length ? ` · ${active.length} 个已参与` : ""}
+        </span>
       </div>
-      <UiInput
-        autoFocus
-        aria-label="搜索角色"
-        placeholder="搜索角色"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      {searchable && (
+        <UiInput
+          autoFocus
+          aria-label="搜索角色"
+          placeholder="搜索角色"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
       <div className="popover-list">
         {roles.map((r) => (
           <div key={r.id} className="role-directory-row">
             <Avatar avatar={r.avatar} name={r.name} size={28} />
             <span className="role-directory-identity">
               <strong>{r.name}</strong>
-              <small>{s.agents.find(a => a.id === r.agentId)?.name}</small>
+              <small>{s.agents.find((a) => a.id === r.agentId)?.name}</small>
             </span>
             {participants.has(r.id) && <span className="role-directory-status">已参与</span>}
             <UiButton
@@ -179,19 +197,24 @@ export function RoleDirectory({
               title={`编辑角色 ${r.name}`}
               aria-label={`编辑角色 ${r.name}`}
               disabled={disabled}
-              onClick={() => { setOpen(false); onEdit(r); }}
+              onClick={() => {
+                setOpen(false);
+                onEdit(r);
+              }}
             >
               <Pencil size={13} />
             </UiButton>
           </div>
         ))}
         {!roles.length && (
-          <p className="popover-empty">{query.trim() ? "未找到匹配的角色" : "没有可用角色，可先创建角色并配置 Agent"}</p>
+          <p className="popover-empty">
+            {searchable && query.trim()
+              ? "未找到匹配的角色"
+              : "没有可用角色，可先创建角色并配置 Agent"}
+          </p>
         )}
       </div>
-      <small className="popover-footnote">
-        Agent 自动调用角色；输入 @ 可直接指派。
-      </small>
+      <small className="popover-footnote">Agent 自动调用角色；输入 @ 可直接指派。</small>
     </Popover>
   );
 }
@@ -213,7 +236,11 @@ export function ComposerContexts({
         return (
           <span className="context-chip" key={id} title={resource?.path}>
             {resource?.name || "资源已移除"}
-            <UiButton type="button" title={`移除引用 ${resource?.name || id}`} onClick={() => onRemove(id)}>
+            <UiButton
+              type="button"
+              title={`移除引用 ${resource?.name || id}`}
+              onClick={() => onRemove(id)}
+            >
               <X size={12} />
             </UiButton>
           </span>
@@ -253,16 +280,17 @@ export function ContextPicker({
   );
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const session = useHub((state) =>
-    state.sessions.find((t) => t.id === state.activeSession),
-  );
+  const session = useHub((state) => state.sessions.find((t) => t.id === state.activeSession));
   const root = s.workspaces.find((w) => w.id === (workspaceId ?? session?.workspaceId))?.path;
-  const resources = s.resources.filter(
+  const available = s.resources.filter(
     (r) =>
       r.kind === kind &&
       ((root && r.path.startsWith(root + "/")) ||
-        (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/"))) &&
-      r.name.toLowerCase().includes(query.toLowerCase()),
+        (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/"))),
+  );
+  const searchable = shouldShowSelectSearch(available.length);
+  const resources = available.filter(
+    (r) => !searchable || r.name.toLowerCase().includes(query.toLowerCase()),
   );
   const importResource = async () => {
     try {
@@ -271,8 +299,7 @@ export function ContextPicker({
         filters: [
           {
             name: "文档",
-            extensions:
-              kind === "knowledge" ? knowledgeExtensions : ["md", "txt", "mdx"],
+            extensions: kind === "knowledge" ? knowledgeExtensions : ["md", "txt", "mdx"],
           },
         ],
       });
@@ -282,10 +309,7 @@ export function ContextPicker({
         kind === "knowledge"
           ? await call<Resource>("save_knowledge", {
               path: null,
-              name: (path.split("/").pop() || "知识文档").replace(
-                /\.[^.]+$/,
-                "",
-              ),
+              name: (path.split("/").pop() || "知识文档").replace(/\.[^.]+$/, ""),
               sources: [{ kind: "files", paths: [path] }],
               cwd: null,
             })
@@ -315,13 +339,15 @@ export function ContextPicker({
       }
     >
       <div className="popover-heading">添加{contextLabels[kind]}</div>
-      <UiInput
-        aria-label="搜索资源"
-        autoFocus
-        placeholder={`搜索${contextLabels[kind]}`}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
+      {searchable && (
+        <UiInput
+          aria-label="搜索资源"
+          autoFocus
+          placeholder={`搜索${contextLabels[kind]}`}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
       <div className="popover-list">
         {resources.map((r) => (
           <UiButton
@@ -350,9 +376,7 @@ export function ContextPicker({
           </UiButton>
         ))}
         {!resources.length && (
-          <p className="popover-empty">
-            暂无{contextLabels[kind]}，可从本地文档添加。
-          </p>
+          <p className="popover-empty">暂无{contextLabels[kind]}，可从本地文档添加。</p>
         )}
       </div>
       <UiButton

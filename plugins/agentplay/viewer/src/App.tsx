@@ -1,20 +1,8 @@
 import { message } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { LumoControls } from "./app/LumoControls";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import {
-  parseAsStringEnum,
-  useQueryState,
-  useQueryStates,
-  parseAsString,
-} from "nuqs";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { parseAsStringEnum, useQueryState, useQueryStates, parseAsString } from "nuqs";
 import { FileArrowUp, Moon, Sun, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -60,7 +48,7 @@ function serverBase(): string {
  * way, because the answer is what tells us whether there are real sessions to
  * go back to. */
 function useProbedMode(base: string): Mode {
-  const [mode, setMode] = useState<Mode>(() => "lumo" in window ? "server" : "probing");
+  const [mode, setMode] = useState<Mode>(() => ("lumo" in window ? "server" : "probing"));
   useEffect(() => {
     if ("lumo" in window) return;
     let live = true;
@@ -107,9 +95,7 @@ export function App() {
   // Which page: the session explorer or the cross-session Insights view.
   const [tab, setTab] = useQueryState(
     "tab",
-    parseAsStringEnum(["sessions", "insights"] as const).withDefault(
-      "sessions",
-    ),
+    parseAsStringEnum(["sessions", "insights"] as const).withDefault("sessions"),
   );
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -206,11 +192,7 @@ export function App() {
                 : undefined
             }
             baseLabel={baseSource.label}
-            account={
-              mode === "server" ? (
-                <AccountChip base={base} state={account.data} />
-              ) : null
-            }
+            account={mode === "server" ? <AccountChip base={base} state={account.data} /> : null}
             tab={tab}
             onTab={(t) => void setTab(t === "sessions" ? null : t)}
           />
@@ -218,13 +200,10 @@ export function App() {
           {mode !== "probing" ? <PlatformBanner /> : null}
           {mode === "demo" && source === demo ? (
             <Banner>
-              当前为示例会话。切换到 Lumo
-              会话查看自己的执行记录，也可以打开导出的地图文件。
+              当前为示例会话。切换到 Lumo 会话查看自己的执行记录，也可以打开导出的地图文件。
             </Banner>
           ) : null}
-          {notice ? (
-            <OpenNotice result={notice} onClose={() => setNotice(null)} />
-          ) : null}
+          {notice ? <OpenNotice result={notice} onClose={() => setNotice(null)} /> : null}
           {mode === "probing" ? (
             <SessionExplorerSkeleton />
           ) : tab === "insights" ? (
@@ -277,9 +256,7 @@ function AppBar({
     <header className="flex shrink-0 flex-wrap items-center gap-3">
       <div className="flex items-center gap-2">
         <img src="entelligence-logo.svg" alt="" className="size-7" />
-        <span className="ds-text-body-sm-semibold text-ds-text-darker">
-          执行分析
-        </span>
+        <span className="ds-text-body-sm-semibold text-ds-text-darker">执行分析</span>
       </div>
       {mode !== "probing" ? (
         <Badge variant="keyline">
@@ -293,8 +270,7 @@ function AppBar({
           value={[tab]}
           onValueChange={(v: unknown[]) => {
             const next = v.find(
-              (x): x is "sessions" | "insights" =>
-                x === "sessions" || x === "insights",
+              (x): x is "sessions" | "insights" => x === "sessions" || x === "insights",
             );
             if (next) onTab(next);
           }}
@@ -305,12 +281,7 @@ function AppBar({
         </ToggleGroup>
       ) : null}
       {onBack ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-ds-text-subtle"
-          onClick={onBack}
-        >
+        <Button variant="ghost" size="sm" className="h-7 px-2 text-ds-text-subtle" onClick={onBack}>
           Back to {baseLabel.toLowerCase()}
         </Button>
       ) : null}
@@ -320,16 +291,10 @@ function AppBar({
         <Button
           variant="ghost"
           size="iconSm"
-          aria-label={
-            theme === "dark" ? "Switch to light theme" : "Switch to dark theme"
-          }
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
           onClick={toggle}
         >
-          {theme === "dark" ? (
-            <Sun size={16} aria-hidden />
-          ) : (
-            <Moon size={16} aria-hidden />
-          )}
+          {theme === "dark" ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}
         </Button>
       </div>
     </header>
@@ -347,18 +312,15 @@ function Banner({ children }: { children: ReactNode }) {
   );
 }
 
-function OpenNotice({
-  result,
-  onClose,
-}: {
-  result: OpenResult;
-  onClose: () => void;
-}) {
+function OpenNotice({ result, onClose }: { result: OpenResult; onClose: () => void }) {
   const failed = result.failed;
   const content = failed.length
-    ? `${failed.length} 个文件无法打开：${failed.map(f => `${f.name}（${f.reason}）`).join('，')}`
-    : '所选文件中没有找到会话记录。';
-  useEffect(() => { message(content, 'error'); onClose(); }, [content, onClose]);
+    ? `${failed.length} 个文件无法打开：${failed.map((f) => `${f.name}（${f.reason}）`).join("，")}`
+    : "所选文件中没有找到会话记录。";
+  useEffect(() => {
+    message(content, "error");
+    onClose();
+  }, [content, onClose]);
   return null;
 }
 

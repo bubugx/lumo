@@ -21,14 +21,9 @@ export function projectGroups<
     .filter((w) => !w.hidden)
     .map((workspace) => ({
       workspace,
-      sessions: sessions
-        .filter((s) => s.workspaceId === workspace.id)
-        .sort(compare),
+      sessions: sessions.filter((s) => s.workspaceId === workspace.id).sort(compare),
     }));
-  groups.sort(
-    (a, b) =>
-      (b.workspace.pinnedAt || 0) - (a.workspace.pinnedAt || 0),
-  );
+  groups.sort((a, b) => (b.workspace.pinnedAt || 0) - (a.workspace.pinnedAt || 0));
   const ids = new Set(groups.map((group) => group.workspace.id));
   return {
     groups,

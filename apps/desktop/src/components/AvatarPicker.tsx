@@ -1,12 +1,7 @@
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  Avatar,
-  avatarPresets,
-  avatarFromFile,
-  avatarFromSource,
-} from "./Avatar";
+import { Avatar, avatarPresets, avatarFromFile, avatarFromSource } from "./Avatar";
 import { call, desktop, errorText } from "../lib/bridge";
 import type { Attachment } from "../lib/types";
 
@@ -38,9 +33,7 @@ export function AvatarPicker({
       }
       const path = await open({
         title: `选择${label}`,
-        filters: [
-          { name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif"] },
-        ],
+        filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
       });
       if (!path || Array.isArray(path)) return;
       const image = await call<Attachment>("import_attachment_path", { path });
@@ -100,9 +93,7 @@ export function AvatarPicker({
           }}
         />
       </div>
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
     </>
   );
 }

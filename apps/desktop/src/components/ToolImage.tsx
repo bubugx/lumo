@@ -1,17 +1,11 @@
-import { Button as UiButton } from "@lumo/ui";
+import { ErrorState, Button as UiButton } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { openConversationImageInSystem } from "../lib/file-preview";
 export { toolImagePath } from "@lumo/protocol/activity";
-export function ToolImage({
-  path,
-  sessionId,
-}: {
-  path: string;
-  sessionId: string;
-}) {
+export function ToolImage({ path, sessionId }: { path: string; sessionId: string }) {
   const [url, setUrl] = useState(""),
     [error, setError] = useState("");
   useEffect(() => {
@@ -42,14 +36,22 @@ export function ToolImage({
   return (
     <figure className="tool-image">
       {error ? (
-        <p role="alert">{error}</p>
+        <ErrorState error={error} title="无法读取图片" />
       ) : url ? (
-        <ImagePreviewDialog name={name} sessionId={sessionId}
-          openInSystem={desktop ? () => openConversationImageInSystem(sessionId, { kind: "tool", path }) : undefined} trigger={
-          <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
-            <img src={url} alt={name} />
-          </UiButton>
-        }>
+        <ImagePreviewDialog
+          name={name}
+          sessionId={sessionId}
+          openInSystem={
+            desktop
+              ? () => openConversationImageInSystem(sessionId, { kind: "tool", path })
+              : undefined
+          }
+          trigger={
+            <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
+              <img src={url} alt={name} />
+            </UiButton>
+          }
+        >
           <img src={url} alt={name} />
         </ImagePreviewDialog>
       ) : (

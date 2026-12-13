@@ -27,6 +27,7 @@ mod execution_snapshot;
 mod execution_trace;
 mod design;
 mod document_editor;
+mod editor_extensions;
 mod figma;
 mod figma_cache;
 mod file_preview;
@@ -39,6 +40,7 @@ mod host_queue_runtime;
 mod host_sessions;
 mod host_snapshot;
 mod host_store;
+mod task_inbox;
 mod host_team;
 mod host_team_runtime;
 mod html_preview;
@@ -2024,7 +2026,7 @@ fn workspace_files(cwd: &str, path: &str) -> Result<Vec<Value>, String> {
     {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
-        if [".git", "node_modules", "target", ".DS_Store"].contains(&name.as_str()) {
+        if [".git", "target", ".DS_Store"].contains(&name.as_str()) {
             continue;
         }
         if storage::within(cwd, &p.to_string_lossy()).is_err() {
@@ -2559,6 +2561,7 @@ pub fn run() {
                 // cleanup. Its native child views can still be attached.
                 browser::hide_workspace_browsers(view.app_handle());
                 plugin_surface::close_all(view.app_handle());
+                editor_extensions::close_all(view.app_handle());
                 if main_loaded.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     let app = view.app_handle().clone();
                     tauri::async_runtime::spawn_blocking(move || {
@@ -2571,6 +2574,7 @@ pub fn run() {
         })
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
+        .manage(editor_extensions::Hosts::default())
         .manage(plugin_api::Grants::default())
         .manage(plugin_surface::Surfaces::default())
         .manage(remote::Relay::default())
@@ -2587,6 +2591,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 macos::observe_application_activation(app.handle().clone());
+                macos::install_search_shortcut(app.handle().clone());
                 macos::align_titlebar(app.handle());
             }
             let previous = app.path().app_data_dir()?;
@@ -2619,6 +2624,7 @@ pub fn run() {
             host.execution_schema().map_err(std::io::Error::other)?;
             host.execution_recover().map_err(std::io::Error::other)?;
             host_queue::schema(&host).map_err(std::io::Error::other)?;
+            task_inbox::schema(&host).map_err(std::io::Error::other)?;
             host_queue_runtime::recover(&host).map_err(std::io::Error::other)?;
             host_team::schema(&host).map_err(std::io::Error::other)?;
             host_team::recover(&host).map_err(std::io::Error::other)?;
@@ -2730,8 +2736,20 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            editor_extensions::editor_extensions_status,
+            editor_extensions::editor_extensions_cancel,
+            editor_extensions::editor_extensions_open,
+            editor_extensions::editor_extensions_action,
+            editor_extensions::editor_extensions_close,
+            editor_extensions::editor_extensions_detach,
+            editor_extensions::surface::editor_extensions_layout,
+            editor_extensions::surface::editor_extensions_snapshot,
+            editor_extensions::surface::editor_extensions_sidebar,
+            editor_extensions::surface::editor_extensions_inspect,
+            editor_extensions::surface::editor_extensions_key,
             notifications::notification_channels,
             notifications::control::notification_control_pending,
+            notifications::control::notification_control_propose,
             notifications::control::notification_control_claim,
             notifications::control::notification_control_reply,
             notifications::control::notification_control_status,
@@ -2748,6 +2766,7 @@ pub fn run() {
             control_mcp::control_mcp_status,
             control_mcp::control_mcp_toggle,
             control_mcp::control_mcp_verify,
+            control_mcp::control_mcp_test_proposal,
             control_mcp::control_mcp_register,
             control_mcp::control_mcp_update_client,
             control_mcp::control_mcp_decide,
@@ -2838,6 +2857,12 @@ pub fn run() {
             host_execution::host_execution_control,
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
+            task_inbox::task_inbox_list,
+            task_inbox::task_inbox_get,
+            task_inbox::task_inbox_submit,
+            task_inbox::task_inbox_plugin_propose,
+            task_inbox::task_inbox_update,
+            task_inbox::task_inbox_start,
             host_queue::host_queue_enqueue,
             host_queue::host_queue_schedule,
             host_queue_runtime::host_queue_control,
@@ -2988,6 +3013,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<diagnostics::Diagnostics>().phase("native_exit", std::time::Instant::now());
                 provider_connections::close_all();
+                editor_extensions::close_all(app);
                 let state = app.state::<Hub>();
                 if let Ok(mut terms) = state.terminals.lock() {
                     for (_, mut t) in terms.drain() {
@@ -3008,6 +3034,21 @@ pub fn run() {
 #[cfg(test)]
 mod git_tests {
     use super::*;
+    #[test]
+    fn workspace_tree_includes_dependency_directories_and_reads_only_the_opened_level() {
+        let root = std::env::temp_dir().join(format!("lumo-tree-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "export default 1").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let cwd = root.to_string_lossy();
+        let top = workspace_files(&cwd, "").unwrap();
+        assert!(top.iter().any(|entry| entry["name"] == "node_modules" && entry["directory"] == true));
+        assert!(!top.iter().any(|entry| entry["name"] == "pkg" || entry["name"] == ".git"));
+        let dependencies = workspace_files(&cwd, "node_modules").unwrap();
+        assert!(dependencies.iter().any(|entry| entry["name"] == "pkg"));
+        assert!(workspace_files(&cwd, "..").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[tokio::test]
     async fn installed_cli_uses_local_search_path_and_missing_commands_still_fail() {
         let root = std::env::temp_dir().join(format!("lumo-cli-path-{}", uuid::Uuid::new_v4()));

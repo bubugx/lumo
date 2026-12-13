@@ -18,7 +18,7 @@ fi
 "${compose[@]}" up --detach --wait --wait-timeout 90
 # Credentials are needed for the first API bootstrap only.
 sed -i '/^LUMO_ADMIN_PASSWORD=/d' /opt/lumo/shared/runtime.env
-"${compose[@]}" exec -T api node apps/server/scripts/publish-official.mjs \
+"${compose[@]}" exec -T api node --experimental-strip-types apps/server/scripts/publish-official.mjs \
   --config apps/server/scripts/official-package.json --admin "$LUMO_DEPLOY_ADMIN"
 ln -sfn "$release_dir" /opt/lumo/current.next
 mv -Tf /opt/lumo/current.next /opt/lumo/current

@@ -1,19 +1,13 @@
 import { MessageFeedback } from "@lumo/ui";
 import { Button as UiButton } from "@lumo/ui";
 import { useState } from "react";
-import {
-  Download,
-  RefreshCw,
-  RotateCw,
-  CheckCircle2,
-  Loader2,
-} from "lucide-react";
+import { Download, RefreshCw, RotateCw, CheckCircle2, Loader2 } from "lucide-react";
 import { Modal } from "./Modal";
 import { desktop, errorText } from "../lib/bridge";
 import { useClientUpdates, updateBusy } from "../lib/client-updates";
 import { useHub } from "../lib/store";
 import { sessionBusy } from "../lib/sessions";
-import "../client-updates.css";
+import "../client-updates.less";
 
 const labels = {
   idle: "检查是否有可用的新版本。",
@@ -31,10 +25,23 @@ export function ClientUpdateEntry() {
   if (!status.version || ["idle", "checking", "latest"].includes(status.phase)) return null;
   const downloading = ["downloading", "verifying"].includes(status.phase);
   const label = status.phase === "ready" ? "安装更新" : downloading ? "正在更新" : "下载更新";
-  const progress = status.total ? Math.min(100, Math.round(status.downloaded / status.total * 100)) : undefined;
+  const progress = status.total
+    ? Math.min(100, Math.round((status.downloaded / status.total) * 100))
+    : undefined;
   return (
-    <UiButton className="client-update-entry" title={`${label} · v${status.version}`} aria-label={`${label} v${status.version}`} onClick={open}>
-      {downloading ? <Loader2 className="spin" size={19} /> : status.phase === "ready" ? <RotateCw size={19} /> : <Download size={19} />}
+    <UiButton
+      className="client-update-entry"
+      title={`${label} · v${status.version}`}
+      aria-label={`${label} v${status.version}`}
+      onClick={open}
+    >
+      {downloading ? (
+        <Loader2 className="spin" size={19} />
+      ) : status.phase === "ready" ? (
+        <RotateCw size={19} />
+      ) : (
+        <Download size={19} />
+      )}
       <span>{downloading && progress !== undefined ? `${progress}%` : "更新"}</span>
       {!downloading && <i aria-hidden="true" />}
     </UiButton>
@@ -55,11 +62,7 @@ export function ClientUpdateSettings() {
       </div>
       <div className="client-update-setting-row">
         <div>
-          <strong>
-            {status.version
-              ? `发现新版本 v${status.version}`
-              : labels[status.phase]}
-          </strong>
+          <strong>{status.version ? `发现新版本 v${status.version}` : labels[status.phase]}</strong>
           <p>
             {desktop
               ? status.error ||
@@ -78,8 +81,7 @@ export function ClientUpdateSettings() {
   );
 }
 export function ClientUpdateDialog() {
-  const { status, opened, close, check, download, install, discard } =
-    useClientUpdates();
+  const { status, opened, close, check, download, install, discard } = useClientUpdates();
   const busyTasks = useHub((s) => s.sessions.filter(sessionBusy).length);
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState("");
@@ -90,10 +92,7 @@ export function ClientUpdateDialog() {
     : undefined;
   const downloading = ["downloading", "verifying"].includes(status.phase);
   return (
-    <Modal
-      title={status.version ? `Lumo v${status.version}` : "检查应用更新"}
-      onClose={close}
-    >
+    <Modal title={status.version ? `Lumo v${status.version}` : "检查应用更新"} onClose={close}>
       <div className="client-update-dialog">
         <div className="client-update-summary">
           {busy ? (
@@ -126,9 +125,7 @@ export function ClientUpdateDialog() {
             />
             <span>
               {(status.downloaded / 1048576).toFixed(1)} MB
-              {status.total
-                ? ` / ${(status.total / 1048576).toFixed(1)} MB · ${progress}%`
-                : ""}
+              {status.total ? ` / ${(status.total / 1048576).toFixed(1)} MB · ${progress}%` : ""}
             </span>
           </div>
         )}
@@ -144,11 +141,7 @@ export function ClientUpdateDialog() {
         )}
         <div className="client-update-actions">
           {status.phase === "ready" && (
-            <UiButton
-              className="secondary"
-              disabled={saving}
-              onClick={() => void discard()}
-            >
+            <UiButton className="secondary" disabled={saving} onClick={() => void discard()}>
               删除下载缓存
             </UiButton>
           )}
@@ -157,11 +150,7 @@ export function ClientUpdateDialog() {
             disabled={status.phase === "installing" || saving}
             onClick={close}
           >
-            {downloading
-              ? "后台下载"
-              : status.phase === "latest"
-                ? "完成"
-                : "稍后"}
+            {downloading ? "后台下载" : status.phase === "latest" ? "完成" : "稍后"}
           </UiButton>
           {status.phase === "ready" ? (
             <UiButton
@@ -192,16 +181,8 @@ export function ClientUpdateDialog() {
                 className="primary"
                 onClick={() => void (status.version ? download() : check(true))}
               >
-                {status.version ? (
-                  <Download size={15} />
-                ) : (
-                  <RefreshCw size={15} />
-                )}
-                {status.version
-                  ? status.phase === "error"
-                    ? "重新下载"
-                    : "下载更新"
-                  : "重新检查"}
+                {status.version ? <Download size={15} /> : <RefreshCw size={15} />}
+                {status.version ? (status.phase === "error" ? "重新下载" : "下载更新") : "重新检查"}
               </UiButton>
             )
           )}

@@ -14,12 +14,7 @@ import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { colors, navigationColors as nav } from "./mobile-theme";
 import { styles } from "./mobile-styles";
-import {
-  SessionFilters,
-  SessionList,
-  filterSessions,
-  type SessionFilter,
-} from "./SessionList";
+import { SessionFilters, SessionList, filterSessions, type SessionFilter } from "./SessionList";
 import type { MobileSession } from "./connection";
 
 /** Shares the drawer's modal and layout viewport; keyboard resizing only affects results. */
@@ -80,7 +75,7 @@ export function MobileSearch({
   exited.current = onExited;
   useLayoutEffect(() => {
     // Retained off-screen controls must not enter the modal's keyboard focus trap.
-    const root = Platform.OS === "web" ? panel.current as unknown as HTMLElement | null : null;
+    const root = Platform.OS === "web" ? (panel.current as unknown as HTMLElement | null) : null;
     if (root) {
       root.inert = !active || covered;
       if (active && !covered && wasCovered.current) root.focus({ preventScroll: true });

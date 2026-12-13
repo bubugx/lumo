@@ -1,19 +1,15 @@
 import { create } from "zustand";
 
 export type ToolKind =
-  | "browser"
-  | "files"
-  | "terminal"
-  | "activity"
-  | "plugin"
-  | "sources"
-  | "side-chat";
+  "browser" | "files" | "terminal" | "activity" | "plugin" | "sources" | "side-chat" | "subagents";
 export interface FileTab {
   id: string;
   path: string;
   diff?: boolean;
   diffRunId?: string;
   dirty?: boolean;
+  view?: "code" | "diff" | "preview";
+  reveal?: { line: number; id: string };
 }
 export interface ToolTab {
   id: string;
@@ -41,6 +37,7 @@ const names: Record<ToolKind, string> = {
   plugin: "插件",
   sources: "来源",
   "side-chat": "侧边聊天",
+  subagents: "子智能体",
 };
 export const useToolDock = create<{
   context: string;
@@ -60,7 +57,10 @@ export const useToolDock = create<{
     options?: Partial<Omit<ToolTab, "id" | "kind">>,
   ) => ToolTab | undefined;
   select: (id: string) => void;
-  openFile: (file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId">, foreground?: boolean) => void;
+  openFile: (
+    file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId">,
+    foreground?: boolean,
+  ) => void;
   selectFile: (viewerId: string, fileId: string) => void;
   markFileDirty: (viewerId: string, fileId: string, dirty: boolean) => void;
   closeFile: (viewerId: string, fileId: string) => void;
@@ -75,9 +75,7 @@ export const useToolDock = create<{
       context,
       selected: { ...s.selected, [s.context]: s.activeId },
       activeId:
-        s.tabs.find(
-          (t) => t.id === s.selected[context] && t.sessionId === context,
-        )?.id ||
+        s.tabs.find((t) => t.id === s.selected[context] && t.sessionId === context)?.id ||
         s.tabs.find((t) => t.sessionId === context)?.id ||
         "",
     }));
@@ -132,53 +130,68 @@ export const useToolDock = create<{
     return tab;
   },
   select(id) {
-    if (get().tabs.some((t) => t.id === id && t.sessionId === get().context))
-      set({ activeId: id });
+    if (get().tabs.some((t) => t.id === id && t.sessionId === get().context)) set({ activeId: id });
   },
-  openFile({ cwd, sessionId, path, diff, diffRunId }, foreground = true) {
-    set(state => {
-      const viewer = state.tabs.find(tab => tab.kind === "files" && tab.sessionId === sessionId && tab.cwd === cwd);
+  openFile({ cwd, sessionId, path, diff, diffRunId, reveal }, foreground = true) {
+    set((state) => {
+      const viewer = state.tabs.find(
+        (tab) => tab.kind === "files" && tab.sessionId === sessionId && tab.cwd === cwd,
+      );
       const files = viewer?.files ?? [];
-      const existing = files.find(file => file.path === path && file.diffRunId === diffRunId);
-      const file = existing ? { ...existing, diff } : { id: crypto.randomUUID(), path, diff, diffRunId };
+      const existing = files.find((file) => file.path === path && file.diffRunId === diffRunId);
+      const file = existing
+        ? { ...existing, diff, reveal, view: undefined }
+        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal };
       const next: ToolTab = {
-        id: viewer?.id ?? crypto.randomUUID(), kind: "files", title: names.files, cwd, sessionId,
-        files: existing ? files.map(item => item.id === file.id ? file : item) : [...files, file],
-        activeFileId: foreground ? file.id : viewer?.activeFileId ?? file.id,
+        id: viewer?.id ?? crypto.randomUUID(),
+        kind: "files",
+        title: names.files,
+        cwd,
+        sessionId,
+        files: existing
+          ? files.map((item) => (item.id === file.id ? file : item))
+          : [...files, file],
+        activeFileId: foreground ? file.id : (viewer?.activeFileId ?? file.id),
       };
       return {
-        tabs: viewer ? state.tabs.map(tab => tab.id === viewer.id ? next : tab) : [...state.tabs, next],
+        tabs: viewer
+          ? state.tabs.map((tab) => (tab.id === viewer.id ? next : tab))
+          : [...state.tabs, next],
         activeId: foreground && state.context === sessionId ? next.id : state.activeId,
       };
     });
   },
   selectFile(viewerId, fileId) {
-    const viewer = get().tabs.find(tab => tab.id === viewerId);
-    if (viewer?.files?.some(file => file.id === fileId)) get().patch(viewerId, { activeFileId: fileId });
+    const viewer = get().tabs.find((tab) => tab.id === viewerId);
+    if (viewer?.files?.some((file) => file.id === fileId))
+      get().patch(viewerId, { activeFileId: fileId });
   },
   markFileDirty(viewerId, fileId, dirty) {
-    const viewer = get().tabs.find(tab => tab.id === viewerId);
+    const viewer = get().tabs.find((tab) => tab.id === viewerId);
     const files = viewer?.files;
-    const file = files?.find(item => item.id === fileId);
+    const file = files?.find((item) => item.id === fileId);
     if (file && !!file.dirty !== dirty)
-      get().patch(viewerId, { files: files?.map(item => item.id === fileId ? { ...item, dirty } : item) });
+      get().patch(viewerId, {
+        files: files?.map((item) => (item.id === fileId ? { ...item, dirty } : item)),
+      });
   },
   closeFile(viewerId, fileId) {
-    const viewer = get().tabs.find(tab => tab.id === viewerId);
+    const viewer = get().tabs.find((tab) => tab.id === viewerId);
     const files = viewer?.files;
-    const index = files?.findIndex(file => file.id === fileId) ?? -1;
+    const index = files?.findIndex((file) => file.id === fileId) ?? -1;
     if (!files || index < 0) return;
-    const remaining = files.filter(file => file.id !== fileId);
+    const remaining = files.filter((file) => file.id !== fileId);
     get().patch(viewerId, {
       files: remaining,
-      activeFileId: viewer?.activeFileId === fileId ? (remaining[index] ?? remaining[index - 1])?.id : viewer?.activeFileId,
+      activeFileId:
+        viewer?.activeFileId === fileId
+          ? (remaining[index] ?? remaining[index - 1])?.id
+          : viewer?.activeFileId,
     });
   },
   patch(id, patch) {
     set((s) => ({
-      tabs: s.tabs.map((t) =>
-        t.id === id ? { ...t, ...patch, id: t.id, kind: t.kind } : t,
-      ),
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch, id: t.id, kind: t.kind } : t)),
     }));
   },
   close(id) {

@@ -1,0 +1,578 @@
+// Production desktop UI + SQLite scheduler + encrypted relay + production Expo UI.
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { resolve, join, extname } from "node:path";
+import { tmpdir, homedir } from "node:os";
+import { randomBytes, randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { createApp } from "../apps/server/src/app.ts";
+import { pairingLink } from "../packages/protocol/index.ts";
+
+const output = resolve("work/qa/task-center"),
+  temp = await mkdtemp(join(tmpdir(), "lumo-task-center-"));
+await mkdir(output, { recursive: true });
+const project = join(temp, "project");
+await mkdir(project);
+const log = join(output, "turns.jsonl");
+await writeFile(log, "");
+const api = await createApp({
+  database: join(temp, "relay.sqlite"),
+  admin: { email: "inbox-qa@lumo.test", password: randomUUID() },
+});
+await api.listen({ host: "127.0.0.1", port: 0 });
+const origin = `http://127.0.0.1:${api.server.address().port}`;
+const response = await api.inject({ method: "POST", url: "/v1/pairings" });
+assert.equal(response.statusCode, 200);
+const pairing = {
+  ...response.json(),
+  server: origin,
+  key: randomBytes(32).toString("base64"),
+  trusted: true,
+  expires: 0,
+};
+const identifier = "studio.lumo.qa.task-center";
+await rm(join(homedir(), ".lumo/instances", identifier), { recursive: true, force: true });
+let ready = false,
+  failure = "",
+  native,
+  browser;
+const checks = [],
+  pending = [],
+  receipts = new Map();
+const agent = {
+  id: "codex",
+  name: "隔离验收执行器",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/task-center-peer.mjs")],
+  protocol: "codex",
+  env: { LUMO_QA_QUEUE_LOG: log, LUMO_QA_QUEUE_PROJECT: project },
+  description: "隔离验收",
+  color: "#777777",
+};
+const broker = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const path = new URL(req.url, "http://local").pathname;
+  if (path === "/bootstrap") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ pairing, agent, project }));
+    return;
+  }
+  if (path === "/ready") ready = true;
+  if (path === "/error") failure = body;
+  if (path === "/poll") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(pending.splice(0)));
+    return;
+  }
+  if (path.startsWith("/reply/")) {
+    const id = path.slice(7),
+      done = receipts.get(id);
+    if (done) {
+      receipts.delete(id);
+      done(JSON.parse(body));
+    }
+  }
+  res.end("ok");
+});
+await new Promise((r) => broker.listen(0, "127.0.0.1", r));
+const endpoint = `http://127.0.0.1:${broker.address().port}`;
+const until = async (fn, label, timeout = 40000) => {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (failure) throw Error(failure);
+    const value = await fn();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw Error("等待超时：" + label);
+};
+const rpc = (kind, args = {}) =>
+  new Promise((resolve, reject) => {
+    const id = randomUUID();
+    pending.push({ id, kind, args });
+    const timer = setTimeout(() => {
+      receipts.delete(id);
+      reject(Error("RPC timeout " + kind));
+    }, 30000);
+    receipts.set(id, (value) => {
+      clearTimeout(timer);
+      if (value.error) reject(Error(value.error));
+      else resolve(value.result);
+    });
+  });
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{TaskInboxPage}from'./components/TaskInbox';import{initTaskInbox,taskInbox}from'./lib/task-inbox';import{mobileRemote}from'./lib/remote';import{manageTaskCenter}from'./lib/task-center';import{runDueSchedules}from'./lib/schedules';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});const wait=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{try{const{pairing,agent,project}=await(await fetch(${JSON.stringify(endpoint + "/bootstrap")})).json();const prior=await call('load_state');
+if(!prior?.agents?.some(a=>a.name==='隔离验收执行器')){await call('save_state',{snapshot:{...initial,agents:[agent],profiles:[],roles:[],resources:[],plugins:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],sessions:[],schedules:[],petEnabled:false,hostEventCursor:0,hostSessionRevision:0}});}
+await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();await mobileRemote.initRemote();await mobileRemote.remoteStart(pairing);
+createRoot(document.getElementById('root')).render(<div style={{height:'100vh',display:'flex'}}><TaskInboxPage/></div>);setInterval(()=>void runDueSchedules(),1000);
+let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many')result=await Promise.all(job.args.map(job=>call(job.command,job.args)));else if(job.kind==='remote')result=await manageTaskCenter(job.args.method,job.args.args||{});else if(job.kind==='state')result={sessions:useHub.getState().sessions,schedules:useHub.getState().schedules};else if(job.kind==='desktop-ui'){
+ const until=async f=>{for(let i=0;i<200;i++){const v=f();if(v)return v;await wait(30);}throw Error('桌面 UI timeout');};
+ const click=async label=>{const b=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled));b.click();await wait(60);};
+ const fill=async(label,text)=>{const el=await until(()=>document.querySelector('[aria-label="'+label+'"]'));Object.getOwnPropertyDescriptor(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(el,text);el.dispatchEvent(new Event('input',{bubbles:true}));await wait(30);};
+ await click('新建任务');await fill('任务名称','桌面创建与清理验收');await fill('任务说明','TASK_DESKTOP');await click('保存');await click('清理');await click('撤销');result={passed:true};
+}else throw Error('Unknown QA command');await post('/reply/'+job.id,{result});}catch(e){await post('/reply/'+job.id,{error:String(e)});}}}finally{polling=false;}},70);
+await post('/ready',{ready:true});}catch(e){await post('/error',String(e));}})();`;
+const mime = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".ttf": "font/ttf",
+  ".png": "image/png",
+};
+const mobileServer = createServer(async (req, res) => {
+  try {
+    const root = resolve("apps/mobile/dist");
+    let file = resolve(root, "." + new URL(req.url, "http://local").pathname);
+    if (file === root) file = join(root, "index.html");
+    if (!file.startsWith(root + "/")) throw Error();
+    res.setHeader("Content-Type", mime[extname(file)] || "application/octet-stream");
+    res.end(await readFile(file));
+  } catch {
+    res.writeHead(404);
+    res.end();
+  }
+});
+await new Promise((r) => mobileServer.listen(0, "127.0.0.1", r));
+const run = (command, args, cwd) =>
+  new Promise((done, reject) => {
+    const child = spawn(command, args, { cwd, stdio: "inherit" });
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error(command + " exited " + code))));
+  });
+const launch = () =>
+  spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    define: { "import.meta.env.VITE_LUMO_API": JSON.stringify(origin) },
+    build: { outDir: join(output, "desktop"), emptyOutDir: true, reportCompressedSize: false },
+    plugins: [
+      {
+        name: "task-center-qa",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: join(output, "desktop") },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [
+          {
+            label: "main",
+            title: "Lumo 任务中心验收",
+            width: 1100,
+            height: 860,
+            backgroundThrottling: "disabled",
+          },
+        ],
+      },
+    }),
+  );
+  await run(
+    process.execPath,
+    [
+      resolve("node_modules/@tauri-apps/cli/tauri.js"),
+      "build",
+      "--debug",
+      "--no-bundle",
+      "--config",
+      config,
+    ],
+    resolve("apps/desktop"),
+  );
+  native = launch();
+  await until(() => ready, "native host ready", 60000);
+  await rpc("desktop-ui");
+  checks.push("桌面真实组件新建、保存、清理和撤销");
+  const draft = {
+    title: "手机补充与执行验收",
+    instruction: "TASK_MOBILE",
+    note: "",
+    workspaceId: "",
+    agentId: "codex",
+    profileId: "",
+    permissionMode: "ask",
+    parameters: {},
+  };
+  const entry = await rpc("call", {
+    command: "task_inbox_submit",
+    args: {
+      proposal: {
+        idempotencyKey: "mobile-" + randomUUID(),
+        draft,
+        projectRequired: true,
+        requiredParameters: [],
+      },
+    },
+  });
+  const plan = await rpc("remote", {
+    method: "schedule_action",
+    args: {
+      action: "create",
+      id: randomUUID(),
+      draft: {
+        name: "手机管理的例行检查",
+        prompt: "TASK_SCHEDULE",
+        workspaceId: "project",
+        agentId: "codex",
+        profileId: "",
+        permissionMode: "ask",
+        frequency: "daily",
+        time: "09:00",
+        intervalMinutes: 60,
+      },
+    },
+  });
+  const portProbe = createServer();
+  await new Promise((r) => portProbe.listen(0, "127.0.0.1", r));
+  const controlPort = portProbe.address().port;
+  await new Promise((r) => portProbe.close(r));
+  const externalEndpoint = await rpc("call", {
+    command: "control_mcp_toggle",
+    args: { enabled: true, port: controlPort },
+  });
+  assert.match(externalEndpoint, /mcp$/);
+  const channelTest = await rpc("call", {
+    command: "control_mcp_test_proposal",
+    args: { projectId: "project" },
+  });
+  assert.equal(channelTest.state, "pending");
+  assert.equal(channelTest.steps.length, 4);
+  const received = await rpc("call", { command: "task_inbox_get", args: { id: channelTest.id } });
+  assert.equal(received.source.kind, "mcp");
+  assert.equal(received.sessionId, undefined);
+  checks.push("外部通道通过真实 PKCE 鉴权、HTTP MCP、HTTP 提案和幂等重投，只生成待确认任务");
+  const inspectPlan = await rpc("remote", {
+    method: "schedule_action",
+    args: {
+      action: "create",
+      id: randomUUID(),
+      draft: {
+        name: "真实定时检查提案通道",
+        prompt: "TASK_PROPOSAL",
+        outputTarget: "task-inbox",
+        workspaceId: "project",
+        agentId: "codex",
+        profileId: "",
+        permissionMode: "ask",
+        frequency: "daily",
+        time: "09:00",
+        intervalMinutes: 60,
+      },
+    },
+  });
+  await rpc("remote", {
+    method: "schedule_action",
+    args: { id: inspectPlan.id, revision: inspectPlan.revision, action: "run" },
+  });
+  await until(async () => {
+    const list = await rpc("call", { command: "task_inbox_list", args: { state: "pending" } });
+    return list.items.some(
+      (i) => i.title === "定时检查真实工具提案" && i.source.kind === "schedule",
+    );
+  }, "scheduled proposal through production MCP");
+  checks.push(
+    "真实定时运行经按需工具目录调用 task_inbox_propose，收件箱保留 schedule 来源且未直接执行",
+  );
+  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+  await context.addInitScript(
+    (link) => {
+      localStorage.setItem("lumo.telemetry", "false");
+      localStorage.setItem("lumo.pairing", link);
+    },
+    pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key),
+  );
+  const page = await context.newPage(),
+    errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(30000);
+  await page.goto(`http://127.0.0.1:${mobileServer.address().port}/`);
+  await page.getByRole("tab", { name: "任务", exact: true }).click();
+  await page.getByRole("button", { name: "查看任务：手机补充与执行验收", exact: true }).waitFor();
+  const sectionTrack = await page.getByTestId("task-center-section-track").boundingBox();
+  assert(sectionTrack.height <= 30, "mobile section switch must remain compact");
+  const scheduleTab = await page.getByRole("tab", { name: "定时任务", exact: true }).boundingBox();
+  const inboxTab = await page.getByRole("tab", { name: "收件箱", exact: true }).boundingBox();
+  assert(scheduleTab.x < inboxTab.x);
+  assert(scheduleTab.height >= 44 && inboxTab.height >= 44);
+  const taskNav = page.getByRole("tab", { name: "任务", exact: true });
+  const badge = await page.getByTestId("task-pending-badge").boundingBox();
+  const taskNavBox = await taskNav.boundingBox();
+  assert(badge.x > taskNavBox.x + taskNavBox.width / 2 && badge.y < taskNavBox.y + 12);
+  assert(!(await taskNav.textContent()).includes("·"));
+  await page.screenshot({ path: join(output, "mobile-inbox.png") });
+  await page.getByRole("button", { name: "接入说明", exact: true }).click();
+  await page.getByText("任务如何进入收件箱", { exact: true }).waitFor();
+  await page.getByText("外部 MCP / HTTP", { exact: true }).waitFor();
+  await page.screenshot({ path: join(output, "mobile-integration.png") });
+  await page.getByRole("button", { name: "返回列表", exact: true }).click();
+  checks.push(
+    "手机切换器视觉高度 30px、触摸高度 44px，定时任务在收件箱前，待处理数量显示为图标右上角徽标，接入说明可访问",
+  );
+  const desktopRow = page
+    .getByRole("button", { name: "查看任务：桌面创建与清理验收", exact: true })
+    .locator("..");
+  await desktopRow.getByRole("button", { name: "清理", exact: true }).click();
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await page.getByRole("button", { name: "查看任务：桌面创建与清理验收", exact: true }).waitFor();
+  checks.push("手机清理后首屏出现撤销，撤销后任务重新显示");
+  await page.getByRole("button", { name: "查看任务：手机补充与执行验收", exact: true }).click();
+  await page.getByRole("button", { name: "执行项目 · 必选", exact: true }).click();
+  await page.getByRole("radio", { name: "隔离验收项目" }).click();
+  await page
+    .getByRole("textbox", { name: "补充说明", exact: true })
+    .fill("只处理连接反馈，保留现有行为。");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText("任务已保存。", { exact: true }).waitFor();
+  await page.screenshot({ path: join(output, "mobile-detail.png") });
+  await page.getByRole("button", { name: "开始执行", exact: true }).click();
+  await page.getByRole("button", { name: "查看执行会话", exact: true }).waitFor();
+  await until(async () => {
+    const item = await rpc("call", { command: "task_inbox_get", args: { id: entry.id } });
+    return item.executionStatus === "completed";
+  }, "native mobile task completion");
+  const launched = await rpc("call", { command: "task_inbox_get", args: { id: entry.id } });
+  assert.equal(launched.workspaceId, "project");
+  assert.match(launched.note, /只处理连接反馈/);
+  checks.push("移动端生产页面通过真实加密中继读取任务、补充项目和说明，原生执行器完成运行");
+  await page.getByRole("button", { name: "查看执行会话", exact: true }).click();
+  await page.getByText("NATIVE_QUEUE_RESULT_TASK_MOBILE", { exact: false }).first().waitFor();
+  checks.push("发起后进入真实会话并收到执行结果");
+  await page.getByRole("tab", { name: /^任务/ }).click();
+  for (
+    let i = 0;
+    i < 3 && (await page.getByRole("button", { name: "返回列表", exact: true }).count());
+    i++
+  )
+    await page.getByRole("button", { name: "返回列表", exact: true }).click();
+  await page.getByRole("tab", { name: "定时任务", exact: true }).click();
+  await page.getByRole("button", { name: "查看定时任务：手机管理的例行检查", exact: true }).click();
+  await page.getByRole("textbox", { name: "计划名称", exact: true }).fill("手机调整后的例行检查");
+  await page.getByRole("button", { name: "输出目标", exact: true }).click();
+  await page.getByRole("radio", { name: "任务收件箱 · 确认后实施", exact: true }).click();
+  await page.getByRole("button", { name: "保存计划", exact: true }).click();
+  await page.getByText("定时计划已保存。", { exact: true }).waitFor();
+  await until(
+    async () =>
+      (await rpc("remote", { method: "schedule_get", args: { id: plan.id } })).outputTarget ===
+      "task-inbox",
+    "save mobile output target",
+  );
+  await page.screenshot({ path: join(output, "mobile-schedule-output.png") });
+  await page.getByRole("button", { name: "输出目标", exact: true }).click();
+  await page.getByRole("radio", { name: "执行结果", exact: true }).click();
+  await page.getByRole("button", { name: "保存计划", exact: true }).click();
+  await until(
+    async () =>
+      (await rpc("remote", { method: "schedule_get", args: { id: plan.id } })).outputTarget ===
+      "result",
+    "reset mobile output target",
+  );
+  await until(
+    async () => !(await page.getByRole("button", { name: "暂停计划", exact: true }).isDisabled()),
+    "mobile settings saved",
+  );
+  const promptField = page.getByRole("textbox", { name: "任务指令", exact: true });
+  await promptField.fill("TASK_SCHEDULE\n手机尚未保存的补充");
+  assert(await page.getByRole("button", { name: "立即运行", exact: true }).isDisabled());
+  assert(await page.getByRole("button", { name: "暂停计划", exact: true }).isDisabled());
+  await page.getByRole("button", { name: "刷新", exact: true }).last().click();
+  assert.equal(await promptField.inputValue(), "TASK_SCHEDULE\n手机尚未保存的补充");
+  const desktopPlan = await rpc("remote", { method: "schedule_get", args: { id: plan.id } });
+  const desktopSettings = Object.fromEntries(
+    [
+      "name",
+      "prompt",
+      "outputTarget",
+      "workspaceId",
+      "agentId",
+      "profileId",
+      "permissionMode",
+      "frequency",
+      "time",
+      "intervalMinutes",
+      "weekdays",
+      "monthDay",
+    ]
+      .filter((key) => desktopPlan[key] !== undefined)
+      .map((key) => [key, desktopPlan[key]]),
+  );
+  await rpc("remote", {
+    method: "schedule_action",
+    args: {
+      id: plan.id,
+      revision: desktopPlan.revision,
+      action: "save",
+      draft: { ...desktopSettings, name: "电脑调整后的例行检查" },
+    },
+  });
+  await page
+    .getByText("电脑上的计划已更新，当前草稿已保留。重新载入将使用电脑上的最新计划。", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(await promptField.inputValue(), "TASK_SCHEDULE\n手机尚未保存的补充");
+  await page.getByRole("button", { name: "保存计划", exact: true }).click();
+  await page.getByText("计划已更新，请重新打开后操作", { exact: false }).waitFor();
+  const protectedPlan = await rpc("remote", { method: "schedule_get", args: { id: plan.id } });
+  assert.equal(protectedPlan.name, "电脑调整后的例行检查");
+  assert.equal(protectedPlan.prompt, desktopPlan.prompt);
+  await page.screenshot({ path: join(output, "mobile-schedule-conflict.png") });
+  await page.getByRole("button", { name: "重新载入计划", exact: true }).click();
+  await until(
+    async () => (await promptField.inputValue()) === desktopPlan.prompt,
+    "reload latest plan",
+  );
+  checks.push("手机未保存草稿阻止旧指令运行与启停；刷新保留草稿，多端冲突不会覆盖电脑修改");
+  await page.getByRole("button", { name: "暂停计划", exact: true }).click();
+  await page.getByRole("button", { name: "启用计划", exact: true }).waitFor();
+  await page.getByRole("button", { name: "启用计划", exact: true }).click();
+  await page.getByRole("button", { name: "立即运行", exact: true }).click();
+  await until(async () => {
+    const next = await rpc("remote", { method: "schedule_get", args: { id: plan.id } });
+    return next.runs[0]?.status === "completed";
+  }, "schedule finished");
+  await page.getByRole("button", { name: "刷新", exact: true }).last().click();
+  await page.getByRole("button", { name: "查看交付", exact: true }).first().click();
+  await page.getByText("NATIVE_QUEUE_RESULT_TASK_SCHEDULE", { exact: false }).first().waitFor();
+  await page.screenshot({ path: join(output, "mobile-schedule-result.png") });
+  checks.push("手机编辑定时计划、暂停/启用、立即运行并查看真实交付");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.screenshot({ path: join(output, "mobile-320.png") });
+  assert.deepEqual(errors, []);
+  checks.push("390px 和 320px 手机布局无水平溢出、页面无脚本异常");
+  const stale = await rpc("call", {
+    command: "task_inbox_submit",
+    args: {
+      proposal: {
+        idempotencyKey: randomUUID(),
+        draft: {
+          ...draft,
+          title: "重复启动验收",
+          workspaceId: "project",
+          instruction: "TASK_DEDUPE",
+        },
+        projectRequired: true,
+        requiredParameters: [],
+      },
+    },
+  });
+  const clean = Object.fromEntries(
+    [
+      "title",
+      "instruction",
+      "note",
+      "workspaceId",
+      "agentId",
+      "profileId",
+      "permissionMode",
+      "parameters",
+    ].map((k) => [k, stale[k]]),
+  );
+  await rpc("call_many", [
+    { command: "task_inbox_start", args: { id: stale.id, revision: stale.revision, draft: clean } },
+    { command: "task_inbox_start", args: { id: stale.id, revision: stale.revision, draft: clean } },
+  ]);
+  await until(
+    async () =>
+      (await rpc("call", { command: "task_inbox_get", args: { id: stale.id } })).executionStatus ===
+      "completed",
+    "dedupe run",
+  );
+  const turns = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((x) => JSON.parse(x))
+    .filter((x) => x.kind === "turn");
+  assert.equal(turns.filter((x) => x.task === "TASK_DEDUPE").length, 1);
+  checks.push("并发执行请求只产生一次真实进程运行");
+  const beforeRestart = (await readFile(log, "utf8"))
+    .split("\n")
+    .filter((x) => x.includes('"kind":"turn"')).length;
+  await page.getByRole("tab", { name: /^任务/ }).click();
+  for (
+    let i = 0;
+    i < 3 && (await page.getByRole("button", { name: "返回列表", exact: true }).count());
+    i++
+  )
+    await page.getByRole("button", { name: "返回列表", exact: true }).click();
+  const stopped = native;
+  await new Promise((done) => {
+    stopped.once("exit", done);
+    stopped.kill();
+  });
+  await page
+    .getByText("电脑已离线 · 当前内容为上次读取结果，连接后可操作", { exact: true })
+    .waitFor();
+  assert(await page.getByRole("button", { name: "新建", exact: true }).isDisabled());
+  ready = false;
+  native = launch();
+  await until(() => ready, "host restart ready", 60000);
+  await page.getByRole("button", { name: "新建", exact: true }).waitFor();
+  await until(
+    async () => !(await page.getByRole("button", { name: "新建", exact: true }).isDisabled()),
+    "mobile reconnect",
+  );
+  const persisted = await rpc("call", { command: "task_inbox_get", args: { id: entry.id } });
+  assert.equal(persisted.state, "started");
+  assert.equal(
+    (await readFile(log, "utf8")).split("\n").filter((x) => x.includes('"kind":"turn"')).length,
+    beforeRestart,
+  );
+  checks.push("电脑离线时手机禁用操作，重启后恢复连接、持久化任务和执行结果，未重复启动");
+  const result = { passed: true, checks, errors, checkedAt: new Date().toISOString() };
+  await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2));
+  await rm(join(output, "failure.json"), { force: true });
+  console.log("PASS", result);
+} catch (error) {
+  await writeFile(
+    join(output, "failure.json"),
+    JSON.stringify(
+      { passed: false, checks, error: String(error), checkedAt: new Date().toISOString() },
+      null,
+      2,
+    ),
+  );
+  throw error;
+} finally {
+  await browser?.close();
+  native?.kill();
+  broker.close();
+  mobileServer.close();
+  await api.close();
+  await rm(temp, { recursive: true, force: true });
+}

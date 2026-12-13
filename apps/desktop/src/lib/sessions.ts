@@ -10,9 +10,14 @@ export function sessionModeBlockReason(session?: Session) {
   if (!session) return;
   if (session.archivedAt) return "请先恢复归档会话";
   if (
-    sessionBusy(session) || session.workflowInProgress ||
-    session.messages.some(message => (message.runId || message.deviceExecution) &&
-      !message.segmentClosed && (message.status === "thinking" || message.status === "approval"))
+    sessionBusy(session) ||
+    session.workflowInProgress ||
+    session.messages.some(
+      (message) =>
+        (message.runId || message.deviceExecution) &&
+        !message.segmentClosed &&
+        (message.status === "thinking" || message.status === "approval"),
+    )
   )
     return "请先停止任务再切换模式";
   if (session.mode === "team" && session.teamRun?.status === "waiting")
@@ -25,9 +30,7 @@ export function sessionModeBlockReason(session?: Session) {
 /** A draft or imported source alone is not an executed conversation. */
 export const executionStarted = (session?: Pick<Session, "messages">) =>
   !!session?.messages.some(
-    (m) =>
-      m.role === "assistant" &&
-      (!!m.runId || !!m.status || m.blocks.length > 0),
+    (m) => m.role === "assistant" && (!!m.runId || !!m.status || m.blocks.length > 0),
   );
 
 // Message arrays are immutable store snapshots. Build turn/run indexes once per
@@ -55,7 +58,8 @@ function historyIndex(messages: Session["messages"]) {
       if (segments) segments.push(message);
       else assistantRuns.set(message.runId, [message]);
     }
-    if (lastUser && ["error", "cancelled"].includes(message.status || "")) failedTurns.add(lastUser);
+    if (lastUser && ["error", "cancelled"].includes(message.status || ""))
+      failedTurns.add(lastUser);
     if (
       message.runId &&
       !message.segmentClosed &&
@@ -73,12 +77,8 @@ export function deliverySegments(message: Session["messages"][number], session?:
   return historyIndex(session.messages).assistantRuns.get(message.runId);
 }
 
-export function messageChangesReady(
-  message: Session["messages"][number],
-  session?: Session,
-) {
-  if (!["completed", "error", "cancelled"].includes(message.status || ""))
-    return false;
+export function messageChangesReady(message: Session["messages"][number], session?: Session) {
+  if (!["completed", "error", "cancelled"].includes(message.status || "")) return false;
   if (
     message.teamRunId &&
     session?.teamRun?.id === message.teamRunId &&
@@ -92,9 +92,7 @@ export function messageChangesReady(
   )
     return false;
   return (
-    !message.runId ||
-    !session ||
-    !historyIndex(session.messages).activeRuns.has(message.runId)
+    !message.runId || !session || !historyIndex(session.messages).activeRuns.has(message.runId)
   );
 }
 
@@ -102,10 +100,7 @@ export function terminalContextRuns(messages: Session["messages"]): string[] {
   const active = new Set(
     messages
       .filter(
-        (m) =>
-          m.runId &&
-          !m.segmentClosed &&
-          ["thinking", "approval"].includes(m.status || ""),
+        (m) => m.runId && !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
       )
       .map((m) => m.runId),
   );
@@ -123,11 +118,16 @@ export function terminalContextRuns(messages: Session["messages"]): string[] {
   ];
 }
 
-export function forkSessionSnapshot(source: Session, range?: { fromMessageId?: string; toMessageId: string }): Session {
+export function forkSessionSnapshot(
+  source: Session,
+  range?: { fromMessageId?: string; toMessageId: string },
+): Session {
   const fork = structuredClone(source);
   if (range) {
-    const start = range.fromMessageId ? source.messages.findIndex(m => m.id === range.fromMessageId) : 0;
-    const end = source.messages.findIndex(m => m.id === range.toMessageId);
+    const start = range.fromMessageId
+      ? source.messages.findIndex((m) => m.id === range.fromMessageId)
+      : 0;
+    const end = source.messages.findIndex((m) => m.id === range.toMessageId);
     if (start < 0 || end < start) throw new Error("请选择有效的历史范围");
     fork.messages = fork.messages.slice(start, end + 1);
   }
@@ -182,10 +182,7 @@ export function forkSessionSnapshot(source: Session, range?: { fromMessageId?: s
 }
 
 // Associate failures with the user turn up to the next user message.
-export function failedUserMessage(
-  session: Session,
-  messageId: string,
-): boolean {
+export function failedUserMessage(session: Session, messageId: string): boolean {
   const index = historyIndex(session.messages);
   return (
     index.failedTurns.has(messageId) ||
@@ -197,16 +194,10 @@ export function replaceFailedTurn(
   messages: Session["messages"],
   user: Session["messages"][number],
 ) {
-  const index = messages.findIndex(
-    (m) => m.id === user.id && m.role === "user",
-  );
+  const index = messages.findIndex((m) => m.id === user.id && m.role === "user");
   if (index < 0) throw new Error("重试消息不存在");
   const next = messages.findIndex((m, i) => i > index && m.role === "user");
-  return [
-    ...messages.slice(0, index),
-    user,
-    ...messages.slice(next < 0 ? messages.length : next),
-  ];
+  return [...messages.slice(0, index), user, ...messages.slice(next < 0 ? messages.length : next)];
 }
 
 export function insertTurnReply(
@@ -214,13 +205,8 @@ export function insertTurnReply(
   userId: string | undefined,
   reply: Session["messages"][number],
 ) {
-  const index = userId
-    ? messages.findIndex((m) => m.id === userId && m.role === "user")
-    : -1;
-  const next =
-    index < 0
-      ? -1
-      : messages.findIndex((m, i) => i > index && m.role === "user");
+  const index = userId ? messages.findIndex((m) => m.id === userId && m.role === "user") : -1;
+  const next = index < 0 ? -1 : messages.findIndex((m, i) => i > index && m.role === "user");
   return next < 0
     ? [...messages, reply]
     : [...messages.slice(0, next), reply, ...messages.slice(next)];

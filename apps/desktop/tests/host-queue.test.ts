@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  hydrateQueue,
-  projectQueue,
-  type QueueEntry,
-} from "../src/lib/host-queue";
+import { hydrateQueue, projectQueue, type QueueEntry } from "../src/lib/host-queue";
 import type { Session } from "../src/lib/types";
 const session: Session = {
   id: "s",
@@ -18,12 +14,7 @@ const session: Session = {
   status: "idle",
   created: 1,
 };
-const entry = (
-  revision = 0,
-  status = "queued",
-  id = "u",
-  ordinal = 1,
-): QueueEntry => ({
+const entry = (revision = 0, status = "queued", id = "u", ordinal = 1): QueueEntry => ({
   messageId: id,
   sessionId: "s",
   revision,
@@ -85,10 +76,9 @@ describe("host queue projections", () => {
     s = project(s, "queue.enqueued", 0, "queued", 3);
     expect(s.queuedMessages?.map((m) => m.id)).toEqual(["second"]);
     expect(s.messages.map((m) => m.id)).toEqual(["u", "a"]);
-    expect(
-      project(s, "queue.turn", 1, "running", 5, { message: assistant })
-        .messages,
-    ).toHaveLength(2);
+    expect(project(s, "queue.turn", 1, "running", 5, { message: assistant }).messages).toHaveLength(
+      2,
+    );
   });
   it("does not resurrect removed work from stale snapshots", () => {
     const removed = project(session, "queue.removed", 2, "removed", 10);
@@ -185,12 +175,7 @@ it("retries a historical queued turn at its original position and preserves late
   };
   const initial = {
     ...session,
-    messages: [
-      { ...entry().message, status: "error" as const },
-      old,
-      laterUser,
-      laterReply,
-    ],
+    messages: [{ ...entry().message, status: "error" as const }, old, laterUser, laterReply],
     queueVersions: { u: 2 },
   };
   const retried = project(initial, "queue.turn", 4, "running", 10, {

@@ -67,8 +67,7 @@ export function designQualityInstructions(
   resources: { kind: string; name: string; path: string }[],
 ) {
   const name = role.name.toLowerCase().replace(/\s+/g, "");
-  const focus =
-    focusByRole.get(role.id) ?? focusByRole.get(roleAliases.get(name) ?? "");
+  const focus = focusByRole.get(role.id) ?? focusByRole.get(roleAliases.get(name) ?? "");
   if (!focus && role.id !== "builder" && role.id !== "reviewer") return "";
 
   const skills = resources.filter(

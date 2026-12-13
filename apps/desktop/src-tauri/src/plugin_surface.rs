@@ -157,6 +157,8 @@ struct AppliedLayout {
     zoom: f64,
     visible: bool,
     radius: f64,
+    presented: bool,
+    revision: u64,
 }
 impl Drop for Surface {
     fn drop(&mut self) {
@@ -342,7 +344,7 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
 
 /// Every instance gets a separate data context and origin: ephemeral WKWebKit /
 /// WebKitGTK storage, and a distinct WebView2 environment on Windows.
-fn isolated_builder(
+pub(crate) fn isolated_builder(
     label: &str,
     url: tauri::Url,
     directory: std::path::PathBuf,
@@ -358,8 +360,8 @@ fn isolated_builder(
 
 /// Keep WebKit's backing surface alive while inactive. NSView::setHidden
 /// discards it on some macOS versions, yielding a white frame on the next
-/// show even when the DOM/process never changed. Park behind the opaque main
-/// workbench instead; it covers input and portal overlays as well as pixels.
+/// show even when the DOM/process never changed. Park outside the window as
+/// well as below the main view: covered WKWebViews can still update cursor rects.
 #[cfg(target_os = "macos")]
 pub(crate) fn stack_surface(app: &AppHandle, child: &Webview, visible: bool) -> Result<(), String> {
     let main = app.get_webview("main").ok_or("主工作台不可用")?;
@@ -370,8 +372,15 @@ pub(crate) fn stack_surface(app: &AppHandle, child: &Webview, visible: bool) -> 
             use objc2_app_kit::{NSView, NSWindowOrderingMode};
             let native = &*(webview.inner() as *const NSView);
             let main = &*(main_pointer as *const NSView);
-            if let Some(parent) = native.superview() {
-                parent.addSubview_positioned_relativeTo(native,
+            let container = crate::editor_extensions::mac_surface::root(native);
+            let root = container.as_deref().unwrap_or(native);
+            if !visible {
+                let mut origin = native.frame().origin;
+                origin.x = -native.frame().size.width - 1.;
+                native.setFrameOrigin(origin);
+            }
+            if let Some(parent) = root.superview() {
+                parent.addSubview_positioned_relativeTo(root,
                     if visible { NSWindowOrderingMode::Above } else { NSWindowOrderingMode::Below },
                     Some(main));
             }
@@ -544,7 +553,7 @@ pub async fn plugin_surface_open(
         pending: Mutex::new(HashSet::new()),
         app: app.clone(),
         connected: AtomicBool::new(false),
-        layout: Mutex::new(AppliedLayout { bounds: bounds.clone(), zoom: 1., visible: false, radius: 0. }),
+        layout: Mutex::new(AppliedLayout { bounds: bounds.clone(), zoom: 1., visible: false, radius: 0., presented: false, revision: 0 }),
     });
     {
         let mut registry = state.0.lock().map_err(|_| "插件运行时锁不可用")?;
@@ -771,6 +780,7 @@ pub async fn plugin_surface_layout(
     trusted(&view)?;
     bounds.validate()?;
     let surface = entry(&state, &instance)?;
+    let presenting = surface.clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     // Geometry, zoom and visibility must be applied in one UI turn. Separate
@@ -780,6 +790,7 @@ pub async fn plugin_surface_layout(
         let result = (|| {
             let child = handle.get_webview(&surface.label).ok_or("插件视图已关闭")?;
             let mut previous = surface.layout.lock().map_err(|_| "插件布局锁不可用")?;
+            previous.revision += 1;
             let visible = visible && bounds.width > 0. && bounds.height > 0.;
             if visible {
                 let radius = radius.filter(|r| r.is_finite()).unwrap_or(0.).clamp(0., 100.);
@@ -788,7 +799,7 @@ pub async fn plugin_surface_layout(
                     round_surface(&child, radius)?;
                     previous.radius = radius;
                 }
-                if previous.bounds != bounds {
+                if !previous.visible || previous.bounds != bounds {
                     child.set_bounds(tauri::Rect {
                         position: LogicalPosition::new(bounds.x, bounds.y).into(),
                         size: LogicalSize::new(bounds.width, bounds.height).into(),
@@ -800,24 +811,46 @@ pub async fn plugin_surface_layout(
                     child.set_zoom(zoom).map_err(|e| e.to_string())?;
                     previous.zoom = zoom;
                 }
-                if !previous.visible {
+                if !previous.presented {
                     #[cfg(not(target_os = "macos"))]
                     child.show().map_err(|e| e.to_string())?;
-                    #[cfg(target_os = "macos")]
-                    stack_surface(&handle, &child, true)?;
                 }
             } else if previous.visible {
                 #[cfg(target_os = "macos")]
                 stack_surface(&handle, &child, false)?;
                 #[cfg(not(target_os = "macos"))]
                 child.hide().map_err(|e| e.to_string())?;
+                previous.presented = false;
             }
             previous.visible = visible;
-            Ok::<(), String>(())
+            #[cfg(target_os = "macos")]
+            if visible && !previous.presented { return Ok(Some((child, previous.revision))); }
+            #[cfg(not(target_os = "macos"))]
+            { previous.presented = visible; }
+            Ok::<Option<(Webview, u64)>, String>(None)
         })();
         let _ = tx.send(result);
     }).map_err(|e| e.to_string())?;
-    rx.await.map_err(|_| "插件布局更新已中断")?
+    if let Some((child, revision)) = rx.await.map_err(|_| "插件布局更新已中断")?? {
+        // Flush the restored WebKit viewport while the previous bitmap still
+        // covers it. Promoting a relocated view before its first paint flashes white.
+        let _ = snapshot_webview(child.clone(), Some(1.)).await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let result = (|| {
+                let mut layout = presenting.layout.lock().map_err(|_| "插件布局锁不可用")?;
+                if layout.revision != revision || !layout.visible { return Ok(()); }
+                #[cfg(target_os = "macos")]
+                stack_surface(&handle, &child, true)?;
+                layout.presented = true;
+                Ok::<(), String>(())
+            })();
+            let _ = tx.send(result);
+        }).map_err(|e| e.to_string())?;
+        rx.await.map_err(|_| "插件显示已中断")??;
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn plugin_surface_close(

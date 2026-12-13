@@ -24,13 +24,7 @@ const labels: Record<string, string> = {
   cancelled: "已停止",
   superseded: "已调整",
 };
-export function TeamTasks({
-  session,
-  connected,
-}: {
-  session?: MobileSession;
-  connected: boolean;
-}) {
+export function TeamTasks({ session, connected }: { session?: MobileSession; connected: boolean }) {
   const { height } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false),
     [busy, setBusy] = useState(false);
@@ -76,8 +70,8 @@ export function TeamTasks({
           >
             <Ionicons name="people-outline" size={18} color={colors.accent} />
             <Text style={[styles.contextText, { flex: 1 }]} numberOfLines={1}>
-              团队 · {labels[team.status] || "协作任务"} · {team.completedCount}
-              /{team.taskCount}{team.interaction ? " · 待确认" : ""}
+              团队 · {labels[team.status] || "协作任务"} · {team.completedCount}/{team.taskCount}
+              {team.interaction ? " · 待确认" : ""}
             </Text>
             <Ionicons
               name={expanded ? "chevron-up" : "chevron-down"}
@@ -88,13 +82,9 @@ export function TeamTasks({
           {team.hostManaged && (team.status === "active" || team.status === "paused") && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={
-                team.status === "active" ? "暂停团队协作" : "继续团队协作"
-              }
+              accessibilityLabel={team.status === "active" ? "暂停团队协作" : "继续团队协作"}
               disabled={!connected || busy}
-              onPress={() =>
-                void control(team.status === "active" ? "pause" : "resume")
-              }
+              onPress={() => void control(team.status === "active" ? "pause" : "resume")}
               style={{
                 minWidth: 44,
                 minHeight: 44,
@@ -121,241 +111,218 @@ export function TeamTasks({
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
         >
-        {team.interaction && (
-          <TeamDecision
-            key={team.interaction.id}
-            session={session}
-            connected={connected}
-          />
-        )}
-        {!!team.members?.length && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ marginTop: 6 }}
-            contentContainerStyle={{ gap: 6 }}
-            accessibilityLabel="成员工作状态"
-          >
-            {team.members.map((member) => (
-              <View
-                key={member.roleId}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  paddingHorizontal: 9,
-                  minHeight: 44,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  borderRadius: 8,
-                }}
-              >
-                {connected &&
-                ["working", "thinking", "connecting"].includes(member.state) ? (
-                  <ActivityIndicator size="small" color={colors.accent} />
-                ) : (
-                  <Ionicons
-                    name={
-                      member.state === "completed"
-                        ? "checkmark-circle-outline"
-                        : member.state === "error" ||
-                            member.state === "approval"
-                          ? "alert-circle-outline"
-                          : "ellipse-outline"
-                    }
-                    size={15}
-                    color={colors.muted}
-                  />
-                )}
-                <Text style={[styles.contextText, { fontSize: 12 }]}>
-                  {member.name} · {member.label}
-                </Text>
-              </View>
-            ))}
-          </ScrollView>
-        )}
-        {expanded && (
-          <View>
-            {!connected && (
-              <Text
-                style={[
-                  styles.contextText,
-                  { fontSize: 11, color: colors.muted, paddingVertical: 6 },
-                ]}
-              >
-                设备离线 · 显示上次同步状态
-              </Text>
-            )}
-            <View
-              style={{ flexDirection: "row", gap: 6, paddingVertical: 10 }}
-              accessibilityLabel="执行阶段"
+          {team.interaction && (
+            <TeamDecision key={team.interaction.id} session={session} connected={connected} />
+          )}
+          {!!team.members?.length && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginTop: 6 }}
+              contentContainerStyle={{ gap: 6 }}
+              accessibilityLabel="成员工作状态"
             >
-              {["规划分工", "成员执行", "交付复核"].map((name, index) => (
-                <Text
-                  key={name}
-                  style={[
-                    styles.contextText,
-                    {
-                      flex: 1,
-                      fontSize: 12,
-                      textAlign: "center",
-                      borderTopWidth: 2,
-                      borderColor:
-                        team.status === "complete" ||
-                        team.tasks.some(
-                          (t) =>
-                            t.status === "running" &&
-                            t.phase === ["plan", "work", "review"][index],
-                        )
-                          ? colors.accent
-                          : colors.border,
-                      paddingTop: 6,
-                    },
-                  ]}
-                >
-                  {name}
-                </Text>
-              ))}
-            </View>
-            {team.members?.map((member) => (
-              <View
-                key={member.roleId}
-                style={{
-                  paddingVertical: 7,
-                  borderBottomWidth: 1,
-                  borderColor: colors.border,
-                }}
-              >
-                <Text style={[styles.contextText, { fontSize: 12 }]}>
-                  {member.name} · {member.label} · {member.completed}/
-                  {member.total} 项完成
-                </Text>
-                <Text
-                  style={[
-                    styles.contextText,
-                    { fontSize: 11, color: colors.muted, marginTop: 3 },
-                  ]}
-                  numberOfLines={2}
-                >
-                  {member.detail}
-                </Text>
-              </View>
-            ))}
-            {!!team.detail && (
-              <Text
-                style={[styles.contextText, { fontSize: 12, paddingBottom: 8 }]}
-              >
-                {team.detail}
-              </Text>
-            )}
-            <View>
-              {team.tasks.map((task) => (
+              {team.members.map((member) => (
                 <View
-                  key={task.id}
+                  key={member.roleId}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
-                    gap: 8,
-                    paddingVertical: 6,
+                    gap: 6,
+                    paddingHorizontal: 9,
+                    minHeight: 44,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: 8,
                   }}
                 >
-                  {task.status === "running" && connected ? (
+                  {connected && ["working", "thinking", "connecting"].includes(member.state) ? (
                     <ActivityIndicator size="small" color={colors.accent} />
                   ) : (
                     <Ionicons
                       name={
-                        task.status === "completed"
+                        member.state === "completed"
                           ? "checkmark-circle-outline"
-                          : task.status === "error"
+                          : member.state === "error" || member.state === "approval"
                             ? "alert-circle-outline"
                             : "ellipse-outline"
                       }
-                      size={16}
+                      size={15}
                       color={colors.muted}
                     />
                   )}
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.contextText} numberOfLines={2}>
-                      {task.title}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.contextText,
-                        { fontSize: 11, color: colors.muted },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {task.name} · {labels[task.status] || "待执行"}
-                    </Text>
-                    {!!task.waitingReason && (
-                      <Text
-                        style={[
-                          styles.contextText,
-                          { fontSize: 11, color: colors.muted, marginTop: 3 },
-                        ]}
-                      >
-                        {task.waitingReason}
-                      </Text>
-                    )}
-                  </View>
+                  <Text style={[styles.contextText, { fontSize: 12 }]}>
+                    {member.name} · {member.label}
+                  </Text>
                 </View>
               ))}
-              {team.taskCount > team.tasks.length && (
+            </ScrollView>
+          )}
+          {expanded && (
+            <View>
+              {!connected && (
                 <Text
                   style={[
                     styles.contextText,
-                    { fontSize: 11, color: colors.muted },
+                    { fontSize: 11, color: colors.muted, paddingVertical: 6 },
                   ]}
                 >
-                  显示最近 {team.tasks.length} 项，完整历史可在电脑查看
+                  设备离线 · 显示上次同步状态
                 </Text>
               )}
-            </View>
-            {team.review && (
               <View
-                style={{
-                  marginTop: 10,
-                  borderTopWidth: 1,
-                  borderColor: colors.border,
-                  paddingTop: 8,
-                }}
+                style={{ flexDirection: "row", gap: 6, paddingVertical: 10 }}
+                accessibilityLabel="执行阶段"
               >
-                <Text style={[styles.contextText, { fontSize: 12 }]}>
-                  {team.review.verdict === "pass"
-                    ? "最近复核通过"
-                    : team.review.verdict === "changes_requested"
-                      ? "最近复核要求返工"
-                      : "最近复核存在阻塞"}{" "}
-                  · 返工 {team.reworkRounds || 0}/{team.maxReworkRounds ?? 2} 轮
-                </Text>
-                {team.review.evidence.map((item, index) => (
+                {["规划分工", "成员执行", "交付复核"].map((name, index) => (
                   <Text
-                    key={index}
+                    key={name}
                     style={[
                       styles.contextText,
-                      { fontSize: 11, color: colors.muted, marginTop: 5 },
+                      {
+                        flex: 1,
+                        fontSize: 12,
+                        textAlign: "center",
+                        borderTopWidth: 2,
+                        borderColor:
+                          team.status === "complete" ||
+                          team.tasks.some(
+                            (t) =>
+                              t.status === "running" &&
+                              t.phase === ["plan", "work", "review"][index],
+                          )
+                            ? colors.accent
+                            : colors.border,
+                        paddingTop: 6,
+                      },
                     ]}
                   >
-                    {index + 1}. {item}
+                    {name}
                   </Text>
                 ))}
               </View>
-            )}
-          </View>
-        )}
+              {team.members?.map((member) => (
+                <View
+                  key={member.roleId}
+                  style={{
+                    paddingVertical: 7,
+                    borderBottomWidth: 1,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Text style={[styles.contextText, { fontSize: 12 }]}>
+                    {member.name} · {member.label} · {member.completed}/{member.total} 项完成
+                  </Text>
+                  <Text
+                    style={[
+                      styles.contextText,
+                      { fontSize: 11, color: colors.muted, marginTop: 3 },
+                    ]}
+                    numberOfLines={2}
+                  >
+                    {member.detail}
+                  </Text>
+                </View>
+              ))}
+              {!!team.detail && (
+                <Text style={[styles.contextText, { fontSize: 12, paddingBottom: 8 }]}>
+                  {team.detail}
+                </Text>
+              )}
+              <View>
+                {team.tasks.map((task) => (
+                  <View
+                    key={task.id}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    {task.status === "running" && connected ? (
+                      <ActivityIndicator size="small" color={colors.accent} />
+                    ) : (
+                      <Ionicons
+                        name={
+                          task.status === "completed"
+                            ? "checkmark-circle-outline"
+                            : task.status === "error"
+                              ? "alert-circle-outline"
+                              : "ellipse-outline"
+                        }
+                        size={16}
+                        color={colors.muted}
+                      />
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.contextText} numberOfLines={2}>
+                        {task.title}
+                      </Text>
+                      <Text
+                        style={[styles.contextText, { fontSize: 11, color: colors.muted }]}
+                        numberOfLines={1}
+                      >
+                        {task.name} · {labels[task.status] || "待执行"}
+                      </Text>
+                      {!!task.waitingReason && (
+                        <Text
+                          style={[
+                            styles.contextText,
+                            { fontSize: 11, color: colors.muted, marginTop: 3 },
+                          ]}
+                        >
+                          {task.waitingReason}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                ))}
+                {team.taskCount > team.tasks.length && (
+                  <Text style={[styles.contextText, { fontSize: 11, color: colors.muted }]}>
+                    显示最近 {team.tasks.length} 项，完整历史可在电脑查看
+                  </Text>
+                )}
+              </View>
+              {team.review && (
+                <View
+                  style={{
+                    marginTop: 10,
+                    borderTopWidth: 1,
+                    borderColor: colors.border,
+                    paddingTop: 8,
+                  }}
+                >
+                  <Text style={[styles.contextText, { fontSize: 12 }]}>
+                    {team.review.verdict === "pass"
+                      ? "最近复核通过"
+                      : team.review.verdict === "changes_requested"
+                        ? "最近复核要求返工"
+                        : "最近复核存在阻塞"}{" "}
+                    · 返工 {team.reworkRounds || 0}/{team.maxReworkRounds ?? 2} 轮
+                  </Text>
+                  {team.review.evidence.map((item, index) => (
+                    <Text
+                      key={index}
+                      style={[
+                        styles.contextText,
+                        { fontSize: 11, color: colors.muted, marginTop: 5 },
+                      ]}
+                    >
+                      {index + 1}. {item}
+                    </Text>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
         </ScrollView>
       </View>
     </View>
   );
 }
 
-function TeamDecision({
-  session,
-  connected,
-}: {
-  session: MobileSession;
-  connected: boolean;
-}) {
+function TeamDecision({ session, connected }: { session: MobileSession; connected: boolean }) {
   const request = session.teamRun!.interaction!,
     [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
@@ -406,9 +373,7 @@ function TeamDecision({
       <Text style={{ color: colors.text, fontWeight: "600" }}>
         {question ? "确认需求后继续" : "补充团队角色"}
       </Text>
-      <Text style={{ color: colors.text, lineHeight: 22 }}>
-        {request.question}
-      </Text>
+      <Text style={{ color: colors.text, lineHeight: 22 }}>{request.question}</Text>
       {question &&
         request.options.map((option) => (
           <Pressable

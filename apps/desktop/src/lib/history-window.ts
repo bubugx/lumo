@@ -9,10 +9,7 @@ export function historyWindowStart(
   let first = end,
     characters = 0;
   while (first > 0 && end - first < budget.messages) {
-    const size = messages[first - 1].blocks.reduce(
-      (sum, block) => sum + block.text.length,
-      0,
-    );
+    const size = messages[first - 1].blocks.reduce((sum, block) => sum + block.text.length, 0);
     if (end - first >= 2 && characters + size > budget.characters) break;
     characters += size;
     first--;
@@ -28,10 +25,16 @@ export function historyOffsets(
   const offsets = new Float64Array(messages.length + 1);
   const charactersPerLine = Math.max(12, (width - 125) / 10);
   messages.forEach((message, index) => {
-    const height = measured.get(message.id) ?? message.blocks.reduce((estimate, block) =>
-      estimate + (block.type === "text"
-        ? 22 * Math.max(1, Math.ceil(Math.min(block.text.length, 12000) / charactersPerLine))
-        : 12), 82);
+    const height =
+      measured.get(message.id) ??
+      message.blocks.reduce(
+        (estimate, block) =>
+          estimate +
+          (block.type === "text"
+            ? 22 * Math.max(1, Math.ceil(Math.min(block.text.length, 12000) / charactersPerLine))
+            : 12),
+        82,
+      );
     offsets[index + 1] = offsets[index] + height;
   });
   return offsets;
@@ -56,6 +59,10 @@ export function historyViewportRange(offsets: Float64Array, top: number, height:
   const ahead = Math.max(4200, height * 5);
   return {
     first: Math.max(0, visibleFirst - 40, historyIndexAt(offsets, top - ahead)),
-    end: Math.min(offsets.length - 1, visibleLast + 41, historyIndexAt(offsets, top + height + ahead) + 1),
+    end: Math.min(
+      offsets.length - 1,
+      visibleLast + 41,
+      historyIndexAt(offsets, top + height + ahead) + 1,
+    ),
   };
 }

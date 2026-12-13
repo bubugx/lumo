@@ -16,11 +16,7 @@ const recent: {
   version: string;
   platform: string;
 }[] = [];
-export function diagnostic(
-  event: string,
-  operation = "frontend",
-  duration = 0,
-) {
+export function diagnostic(event: string, operation = "frontend", duration = 0) {
   const safe = {
     event,
     operation: /^[a-z_]{1,64}$/.test(operation) ? operation : "native",
@@ -39,10 +35,7 @@ export function diagnostic(
     if (recent.length > 2000) recent.shift();
   }
 }
-export async function collectLogs(
-  start: number,
-  end: number,
-): Promise<ClientLogs> {
+export async function collectLogs(start: number, end: number): Promise<ClientLogs> {
   if (isTauri()) return invoke("collect_client_logs", { start, end });
   const rows = recent.filter((r) => r.timestamp >= start && r.timestamp <= end);
   const text = rows.map((r) => JSON.stringify(r) + "\n").join("");
@@ -57,14 +50,15 @@ export async function collectLogs(
   };
 }
 export function initDiagnostics() {
-  const surface = new URLSearchParams(location.search).has("pet") ? "frontend_pet" : "frontend_main";
+  const surface = new URLSearchParams(location.search).has("pet")
+    ? "frontend_pet"
+    : "frontend_main";
   diagnostic("app_start", surface);
-  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const navigation = performance.getEntriesByType("navigation")[0] as
+    PerformanceNavigationTiming | undefined;
   if (surface === "frontend_main" && navigation?.type === "reload")
     diagnostic("app_start", "frontend_main_reload");
   window.addEventListener("pagehide", () => diagnostic("native_ok", surface + "_unload"));
   window.addEventListener("error", () => diagnostic("frontend_error"));
-  window.addEventListener("unhandledrejection", () =>
-    diagnostic("unhandled_rejection"),
-  );
+  window.addEventListener("unhandledrejection", () => diagnostic("unhandled_rejection"));
 }

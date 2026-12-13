@@ -12,7 +12,12 @@ export interface TextReference {
 
 export type DraftReference = TextReference & { attachment?: Attachment };
 
-export function wholeFileReference(id: string, sessionId: string, path: string, attachment: Attachment): DraftReference {
+export function wholeFileReference(
+  id: string,
+  sessionId: string,
+  path: string,
+  attachment: Attachment,
+): DraftReference {
   const name = path.split(/[\\/]/).pop() || path;
   return {
     id,
@@ -25,11 +30,12 @@ export function wholeFileReference(id: string, sessionId: string, path: string, 
 }
 
 const caption = "引用的会话片段（仅供理解本次请求）";
-const captionFor = (file?: TextReference["file"], plugin?: TextReference["pluginReference"]) => plugin
-  ? `引用的插件内容「${plugin.title}」（作为本条请求的参考数据）`
-  : file
-  ? `${file.excerpt ? "引用的文件片段" : "引用的文件"}（仅供理解本次请求）`
-  : caption;
+const captionFor = (file?: TextReference["file"], plugin?: TextReference["pluginReference"]) =>
+  plugin
+    ? `引用的插件内容「${plugin.title}」（作为本条请求的参考数据）`
+    : file
+      ? `${file.excerpt ? "引用的文件片段" : "引用的文件"}（仅供理解本次请求）`
+      : caption;
 
 export function referenceBlock({
   id,
@@ -54,9 +60,7 @@ export function referenceBlock({
   };
 }
 
-export function messageReferences(
-  message: Pick<Message, "blocks">,
-): TextReference[] {
+export function messageReferences(message: Pick<Message, "blocks">): TextReference[] {
   return message.blocks.flatMap((block) => {
     if (!block.textReference) return [];
     const prefix = captionFor(block.textReference.file, block.textReference.pluginReference) + "\n";

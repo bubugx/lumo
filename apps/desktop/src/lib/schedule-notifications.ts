@@ -1,27 +1,18 @@
 import { call, errorText } from "./bridge";
 import { useHub } from "./store";
 import type { ScheduledTask } from "./types";
-import type {
-  NotificationReceipt,
-  ScheduleNotification,
-} from "./notifications";
+import type { NotificationReceipt, ScheduleNotification } from "./notifications";
 
 type Run = ScheduledTask["runs"][number];
 const dispatching = new Set<string>();
-function update(
-  taskId: string,
-  runId: string,
-  notification: ScheduleNotification,
-) {
+function update(taskId: string, runId: string, notification: ScheduleNotification) {
   const s = useHub.getState();
   s.update({
     schedules: (s.schedules || []).map((t) =>
       t.id === taskId
         ? {
             ...t,
-            runs: t.runs.map((r) =>
-              r.id === runId ? { ...r, notification } : r,
-            ),
+            runs: t.runs.map((r) => (r.id === runId ? { ...r, notification } : r)),
           }
         : t,
     ),
@@ -42,12 +33,8 @@ export function scheduledNotificationText(task: ScheduledTask, run: Run) {
   return {
     title: `Lumo · ${task.name} · ${status}`,
     text: [
-      run.result?.text ||
-        run.detail ||
-        `定时任务${status}，请在 Lumo 查看执行详情。`,
-      files.length
-        ? `交付文件：${files.join("、")}\n请在 Lumo 中查看完整文件。`
-        : "",
+      run.result?.text || run.detail || `定时任务${status}，请在 Lumo 查看执行详情。`,
+      files.length ? `交付文件：${files.join("、")}\n请在 Lumo 中查看完整文件。` : "",
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -82,24 +69,16 @@ export async function flushScheduledNotifications() {
             // Native adapters shorten for platform limits; keep the full result locally.
             notice.title = notice.title.slice(0, 240);
             if (notice.text.length > 16000)
-              notice.text =
-                notice.text.slice(0, 16000) + "\n…（完整结果见 Lumo）";
-            const receipts = await call<NotificationReceipt[]>(
-              "notification_deliver",
-              {
-                deliveryId: `schedule:${run.id}`,
-                channelIds: intent.channelIds,
-                notice,
-              },
-            );
+              notice.text = notice.text.slice(0, 16000) + "\n…（完整结果见 Lumo）";
+            const receipts = await call<NotificationReceipt[]>("notification_deliver", {
+              deliveryId: `schedule:${run.id}`,
+              channelIds: intent.channelIds,
+              notice,
+            });
             if (
               !Array.isArray(receipts) ||
               !receipts.length ||
-              receipts.some(
-                (r) =>
-                  !r.channelId ||
-                  !["sent", "error", "unknown"].includes(r.status),
-              )
+              receipts.some((r) => !r.channelId || !["sent", "error", "unknown"].includes(r.status))
             )
               throw new Error("通知服务未返回有效回执");
             const state = receipts.some((r) => r.status === "unknown")
@@ -109,29 +88,19 @@ export async function flushScheduledNotifications() {
                 : "sent";
             update(task.id, run.id, { ...intent, state, receipts });
             if (state !== "sent")
-              useHub
-                .getState()
-                .notify(
-                  `定时任务「${task.name}」通知未全部送达，请查看执行详情。`,
-                );
+              useHub.getState().notify(`定时任务「${task.name}」通知未全部送达，请查看执行详情。`);
           } catch (error) {
             update(task.id, run.id, {
               ...intent,
               state: "error",
               detail: errorText(error),
             });
-            useHub
-              .getState()
-              .notify(
-                `定时任务「${task.name}」通知发送未确认：${errorText(error)}`,
-              );
+            useHub.getState().notify(`定时任务「${task.name}」通知发送未确认：${errorText(error)}`);
           } finally {
             try {
               await useHub.getState().save();
             } catch (error) {
-              useHub
-                .getState()
-                .notify(`通知回执保存未确认：${errorText(error)}`);
+              useHub.getState().notify(`通知回执保存未确认：${errorText(error)}`);
             }
             dispatching.delete(run.id);
           }

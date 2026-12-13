@@ -12,9 +12,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
   const [error, setError] = useState("");
   const handled = useRef(false);
   useEffect(() => {
-    void requestPermission().catch(() =>
-      setError("无法访问相机，请在系统设置中允许相机权限。"),
-    );
+    void requestPermission().catch(() => setError("无法访问相机，请在系统设置中允许相机权限。"));
   }, []);
   return (
     <View style={styles.root}>
@@ -23,9 +21,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           style={StyleSheet.absoluteFill}
           facing="back"
           barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-          onMountError={() =>
-            setError("无法启动相机，请关闭其他使用相机的应用后重试。")
-          }
+          onMountError={() => setError("无法启动相机，请关闭其他使用相机的应用后重试。")}
           onBarcodeScanned={({ data }) => {
             if (!handled.current) {
               handled.current = true;
@@ -54,11 +50,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
             <Text style={styles.text}>重试相机</Text>
           </Pressable>
         )}
-        <Pressable
-          accessibilityRole="button"
-          style={styles.button}
-          onPress={onCancel}
-        >
+        <Pressable accessibilityRole="button" style={styles.button} onPress={onCancel}>
           <Text style={styles.text}>取消扫描</Text>
         </Pressable>
       </View>

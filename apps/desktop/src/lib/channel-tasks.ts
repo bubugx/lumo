@@ -43,29 +43,20 @@ function patch(id: string, update: (s: Session) => Session) {
   });
 }
 function patchTask(id: string, value: Partial<ChannelTask>) {
-  patch(id, (s) =>
-    s.channelTask ? { ...s, channelTask: { ...s.channelTask, ...value } } : s,
-  );
+  patch(id, (s) => (s.channelTask ? { ...s, channelTask: { ...s.channelTask, ...value } } : s));
 }
 export function channelTaskResult(session: Session) {
-  if (session.channelTask?.resultText !== undefined)
-    return session.channelTask.resultText;
-  const messages = session.messages.slice(
-    session.channelTask?.messageOffset || 0,
-  );
+  if (session.channelTask?.resultText !== undefined) return session.channelTask.resultText;
+  const messages = session.messages.slice(session.channelTask?.messageOffset || 0);
   // Only the remotely dispatched turn contributes its result, even after local follow-ups.
   const nextUser = messages.findIndex((m, i) => i > 0 && m.role === "user");
-  const firstExecution = messages.find(
-    (m) => m.role === "assistant",
-  )?.executionId;
+  const firstExecution = messages.find((m) => m.role === "assistant")?.executionId;
   const turn = firstExecution
     ? messages.filter((m) => m.executionId === firstExecution)
     : nextUser < 0
       ? messages
       : messages.slice(0, nextUser);
-  const reply = turn
-    .filter((m) => m.role === "assistant" && !m.segmentClosed)
-    .at(-1);
+  const reply = turn.filter((m) => m.role === "assistant" && !m.segmentClosed).at(-1);
   const text = reply
     ? messageText(
         reply.blocks
@@ -75,22 +66,14 @@ export function channelTaskResult(session: Session) {
       )
     : "";
   const files = [...new Set(turn.flatMap(messageArtifacts).map((f) => f.name))];
-  return [
-    text,
-    files.length
-      ? `交付文件：${files.join("、")}\n完整文件请在 Lumo 查看。`
-      : "",
-  ]
+  return [text, files.length ? `交付文件：${files.join("、")}\n完整文件请在 Lumo 查看。` : ""]
     .filter(Boolean)
     .join("\n\n");
 }
 function statusText(s: Session) {
   if (s.channelTask?.resultStatus) return s.channelTask.resultStatus;
   if (s.channelTask?.error) return "启动失败或未确认";
-  if (
-    s.status === "approval" ||
-    s.messages.some((m) => !!m.approval && m.status === "approval")
-  )
+  if (s.status === "approval" || s.messages.some((m) => !!m.approval && m.status === "approval"))
     return "等待在 Lumo 确认权限";
   if (s.execution?.status === "blocked") return "等待补充信息";
   if (s.execution?.status === "paused") return "已暂停";
@@ -121,14 +104,11 @@ function owned(item: ChannelIncoming) {
     .sort((a, b) => b.channelTask!.created - a.channelTask!.created);
 }
 async function reply(id: string, phase: string, title: string, text: string) {
-  const receipt = await call<NotificationReceipt>(
-    "notification_control_reply",
-    {
-      id,
-      phase,
-      notice: { title: title.slice(0, 240), text: text.slice(0, 16000) },
-    },
-  );
+  const receipt = await call<NotificationReceipt>("notification_control_reply", {
+    id,
+    phase,
+    notice: { title: title.slice(0, 240), text: text.slice(0, 16000) },
+  });
   if (!receipt || !["sent", "error", "unknown"].includes(receipt.status))
     throw new Error("聊天任务回复未返回有效回执");
   if (receipt.status !== "sent")
@@ -140,12 +120,11 @@ async function reply(id: string, phase: string, title: string, text: string) {
   return receipt;
 }
 const help =
-  "直接发送文字创建新任务，或使用：\n/task 任务内容\n/status [任务 ID] 查看状态\n/result [任务 ID] 查看结果\n/stop [任务 ID] 停止任务\n/reply 任务 ID 补充内容\n/help 显示帮助\n任务 ID 会随接收回执返回；省略 ID 时使用本会话中你最近派发的任务。需要权限确认时，请在 Lumo 操作。";
+  "直接发送文字创建新任务，或使用：\n/task 任务内容\n/propose 任务内容（进入收件箱待确认）\n/status [任务 ID] 查看状态\n/result [任务 ID] 查看结果\n/stop [任务 ID] 停止任务\n/reply 任务 ID 补充内容\n/help 显示帮助\n任务 ID 会随接收回执返回；省略 ID 时使用本会话中你最近派发的任务。需要权限确认时，请在 Lumo 操作。";
 export function parseChannelCommand(text: string) {
-  const match =
-    /^\/(help|start|task|status|result|stop|reply)(?:\s+([\s\S]*))?$/.exec(
-      text.trim(),
-    );
+  const match = /^\/(help|start|task|propose|status|result|stop|reply)(?:\s+([\s\S]*))?$/.exec(
+    text.trim(),
+  );
   return match
     ? { command: match[1], args: match[2]?.trim() || "" }
     : { command: "task", args: text.trim() };
@@ -214,6 +193,16 @@ async function launch(item: ChannelIncoming, session: Session, text: string) {
 }
 async function consume(item: ChannelIncoming) {
   const parsed = parseChannelCommand(item.text);
+  if (parsed.command === "propose") {
+    const proposal = await call<{ id: string }>("notification_control_propose", { id: item.id });
+    await reply(
+      item.id,
+      "accepted",
+      "Lumo · 已加入任务收件箱",
+      `提案 ${proposal.id} 已保存，等待你在电脑或手机确认后执行。`,
+    );
+    return;
+  }
   if (parsed.command !== "task") {
     if (!(await claim(item, `command:${item.id.slice(0, 48)}`))) return;
     if (["help", "start"].includes(parsed.command)) {
@@ -224,9 +213,7 @@ async function consume(item: ChannelIncoming) {
     const list = owned(item);
     // Prefixes are accepted only when they unambiguously identify an owned task.
     const matches = id
-      ? list.filter(
-          (s) => s.id === id || (id.length >= 6 && s.id.startsWith(id)),
-        )
+      ? list.filter((s) => s.id === id || (id.length >= 6 && s.id.startsWith(id)))
       : list.slice(0, 1);
     const session = matches.length === 1 ? matches[0] : undefined;
     if (!session) {
@@ -240,12 +227,7 @@ async function consume(item: ChannelIncoming) {
     }
     if (parsed.command === "reply") {
       if (!id || !rest.join(" ").trim()) {
-        await reply(
-          item.id,
-          "command",
-          "Lumo · 补充任务",
-          "用法：/reply 任务ID 补充内容",
-        );
+        await reply(item.id, "command", "Lumo · 补充任务", "用法：/reply 任务ID 补充内容");
         return;
       }
       if (sessionBusy(session) || executing.has(session.id)) {
@@ -273,9 +255,8 @@ async function consume(item: ChannelIncoming) {
       if (
         useHub
           .getState()
-          .sessions.filter(
-            (s) => s.channelTask && (executing.has(s.id) || sessionBusy(s)),
-          ).length >= 3
+          .sessions.filter((s) => s.channelTask && (executing.has(s.id) || sessionBusy(s)))
+          .length >= 3
       ) {
         await reply(
           item.id,
@@ -306,9 +287,7 @@ async function consume(item: ChannelIncoming) {
       "command",
       `Lumo · ${session.id} · ${statusText(session)}`,
       parsed.command === "result"
-        ? channelTaskResult(session) ||
-            session.channelTask?.error ||
-            "暂未产生结果。"
+        ? channelTaskResult(session) || session.channelTask?.error || "暂未产生结果。"
         : `${session.name}\n${session.channelTask?.error || ""}\n/result ${session.id}`,
     );
     return;
@@ -335,12 +314,7 @@ async function consume(item: ChannelIncoming) {
     activate: false,
   });
   if (!session) {
-    await reply(
-      item.id,
-      "error",
-      "Lumo · 任务未启动",
-      "无法创建本机会话，请检查 Lumo 状态。",
-    );
+    await reply(item.id, "error", "Lumo · 任务未启动", "无法创建本机会话，请检查 Lumo 状态。");
     return;
   }
   patch(session.id, (s) => ({
@@ -385,20 +359,12 @@ async function flushResults() {
             : "");
       const text =
         task.resultText ??
-        (error ||
-          result ||
-          "任务已结束，未产生文字结果。完整执行记录请在 Lumo 查看。");
-      const status =
-        task.resultStatus || (error ? "未确认启动" : statusText(session));
+        (error || result || "任务已结束，未产生文字结果。完整执行记录请在 Lumo 查看。");
+      const status = task.resultStatus || (error ? "未确认启动" : statusText(session));
       patchTask(session.id, { resultText: text, resultStatus: status });
       // Persist results before external delivery; native receipt IDs coalesce retries.
       await useHub.getState().save();
-      const receipt = await reply(
-        task.inboxId,
-        "result",
-        `Lumo · ${session.id} · ${status}`,
-        text,
-      );
+      const receipt = await reply(task.inboxId, "result", `Lumo · ${session.id} · ${status}`, text);
       patchTask(session.id, { resultReceipt: receipt });
       await useHub.getState().save();
     } catch (e) {
@@ -435,9 +401,8 @@ export async function pollChannelTasks() {
         parseChannelCommand(item.text).command === "task" &&
         useHub
           .getState()
-          .sessions.filter(
-            (s) => s.channelTask && (executing.has(s.id) || sessionBusy(s)),
-          ).length >= 3
+          .sessions.filter((s) => s.channelTask && (executing.has(s.id) || sessionBusy(s)))
+          .length >= 3
       )
         continue;
       try {
@@ -459,26 +424,38 @@ export async function pollChannelTasks() {
 
 export function watchChannelTasks() {
   let disposed = false;
-  const wake = () => { if (!disposed) void pollChannelTasks(); };
+  const wake = () => {
+    if (!disposed) void pollChannelTasks();
+  };
   const listening = listen("notification-control-incoming", wake, { target: "main" });
   // Inspect persisted work after subscribing, including commits during startup.
-  void listening.catch(error => console.warn("[channel-tasks]", errorText(error))).then(wake);
+  void listening.catch((error) => console.warn("[channel-tasks]", errorText(error))).then(wake);
   const unsubscribe = useHub.subscribe((state, previous) => {
     if (state.sessions === previous.sessions) return;
-    if (state.sessions.some((session, index) => {
-      const task = session.channelTask;
-      const before = previous.sessions[index];
-      return task && !task.resultReceipt && before?.id === session.id &&
-        (session.status === "approval" && before.status !== "approval" ||
-          sessionBusy(before) && !sessionBusy(session) ||
-          task.dispatch === "returned" && before.channelTask?.dispatch !== "returned");
-    })) wake();
+    if (
+      state.sessions.some((session, index) => {
+        const task = session.channelTask;
+        const before = previous.sessions[index];
+        return (
+          task &&
+          !task.resultReceipt &&
+          before?.id === session.id &&
+          ((session.status === "approval" && before.status !== "approval") ||
+            (sessionBusy(before) && !sessionBusy(session)) ||
+            (task.dispatch === "returned" && before.channelTask?.dispatch !== "returned"))
+        );
+      })
+    )
+      wake();
   });
   const fallback = setInterval(wake, 30000);
   return () => {
     disposed = true;
     clearInterval(fallback);
     unsubscribe();
-    void listening.then(off => off(), () => {});
+    void listening.then(
+      (off) => off(),
+      () => {},
+    );
   };
 }

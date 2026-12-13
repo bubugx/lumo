@@ -1,25 +1,14 @@
-import type { ReactNode } from 'react';
-import {
-  ArrowSquareOut,
-  CaretDown,
-  GitPullRequest,
-} from '@phosphor-icons/react';
-import type {
-  SessionExplorerSession,
-  SessionMap,
-} from '@/core/schema';
-import { GitHubMark } from '@/assets/GitHubMark';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
-import { agentToolLabel, sessionTitle } from './SessionList';
-import { prCountLabel, prMenuItems } from '@/core/sessionLayout';
-import { connectUrl } from '@/core/entelligence';
-import { clockAt, dayLabel, outcomeMeta } from '@/core/sessionMapModel';
+import type { ReactNode } from "react";
+import { ArrowSquareOut, CaretDown, GitPullRequest } from "@phosphor-icons/react";
+import type { SessionExplorerSession, SessionMap } from "@/core/schema";
+import { GitHubMark } from "@/assets/GitHubMark";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { agentToolLabel, sessionTitle } from "./SessionList";
+import { prCountLabel, prMenuItems } from "@/core/sessionLayout";
+import { connectUrl } from "@/core/entelligence";
+import { clockAt, dayLabel, outcomeMeta } from "@/core/sessionMapModel";
 
 interface Props {
   /** the replayed (scoped + lensed) map */
@@ -46,10 +35,8 @@ interface Props {
 export function SessionHeader(props: Props) {
   const { map, row, lensLabel } = props;
   const s = map.session;
-  const title =
-    lensLabel ??
-    (row ? sessionTitle(row) : `${agentToolLabel(s.agentTool)} session`);
-  const stamp = `${(s.id.split(':').pop() ?? s.id).slice(0, 8)} · ${dayLabel(s.startedAt)} ${clockAt(s.startedAt, 0).slice(0, 5)} UTC`;
+  const title = lensLabel ?? (row ? sessionTitle(row) : `${agentToolLabel(s.agentTool)} session`);
+  const stamp = `${(s.id.split(":").pop() ?? s.id).slice(0, 8)} · ${dayLabel(s.startedAt)} ${clockAt(s.startedAt, 0).slice(0, 5)} UTC`;
   return (
     <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex min-w-[240px] flex-1 items-center gap-2">
@@ -92,16 +79,14 @@ function LensCrumb({ onExit }: { onExit: () => void }) {
 
 function OutcomePill({ outcome }: { outcome: string }) {
   const meta = outcomeMeta(outcome);
-  if (meta.variant === 'success') {
-    return (
-      <Badge variant="success">{meta.label}</Badge>
-    );
+  if (meta.variant === "success") {
+    return <Badge variant="success">{meta.label}</Badge>;
   }
   return <Badge variant={meta.variant}>{meta.label}</Badge>;
 }
 
 /** One "N PRs" button; the PRs themselves are listed in its popover. */
-function PrMenu({ prs }: { prs: SessionMap['prs'] }) {
+function PrMenu({ prs }: { prs: SessionMap["prs"] }) {
   const items = prMenuItems(prs);
   if (!items.length) return null;
   const label = prCountLabel(items.length);
@@ -122,28 +107,20 @@ function PrMenu({ prs }: { prs: SessionMap['prs'] }) {
         }
       />
       <PopoverContent align="start" className="w-72 p-1.5">
-        <ul
-          aria-label="Pull requests"
-          className="flex max-h-72 flex-col overflow-y-auto"
-        >
+        <ul aria-label="Pull requests" className="flex max-h-72 flex-col overflow-y-auto">
           {items.map((pr) => {
             const body = (
               <>
-                {pr.provider === 'github' ? (
+                {pr.provider === "github" ? (
                   <GitHubMark className="size-3 shrink-0 text-ds-text-subtle" />
                 ) : null}
-                <span
-                  className="min-w-0 flex-1 truncate font-mono"
-                  title={pr.label}
-                >
-                  {pr.provider === 'github'
-                    ? pr.label
-                    : `${pr.provider} ${pr.label}`}
+                <span className="min-w-0 flex-1 truncate font-mono" title={pr.label}>
+                  {pr.provider === "github" ? pr.label : `${pr.provider} ${pr.label}`}
                 </span>
               </>
             );
             const row =
-              'flex items-center gap-2 rounded-md px-3 py-1.5 ds-text-body-xs-medium text-ds-text-default';
+              "flex items-center gap-2 rounded-md px-3 py-1.5 ds-text-body-xs-medium text-ds-text-default";
             return (
               <li key={pr.key}>
                 {/* `url` is null unless it is http(s), so a crafted map can't
@@ -172,7 +149,7 @@ function PrMenu({ prs }: { prs: SessionMap['prs'] }) {
         {/* One row under the PRs, not a block over them: every link above
          * works offline, and this is the one thing that needs an account. */}
         <a
-          href={connectUrl('pr-menu')}
+          href={connectUrl("pr-menu")}
           target="_blank"
           rel="noopener noreferrer"
           className="mt-1 flex items-center gap-2 rounded-md border-t border-ds-border-subtlest px-3 pb-1.5 pt-2 ds-text-body-xs-medium text-ds-text-subtle hover:bg-ds-gray-subtlest focus-visible:bg-ds-gray-subtlest focus-visible:outline-none"

@@ -1,12 +1,4 @@
-import {
-  Bot,
-  Code2,
-  Compass,
-  Palette,
-  Search,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
+import { Bot, Code2, Compass, Palette, Search, ShieldCheck, Sparkles } from "lucide-react";
 export const avatarPresets = [
   {
     id: "compass",
@@ -56,9 +48,7 @@ export function Avatar({
 }) {
   const preset =
     avatarPresets.find((p) => avatar === `preset:${p.id}`) ||
-    avatarPresets[
-      [...name].reduce((n, c) => n + c.charCodeAt(0), 0) % avatarPresets.length
-    ];
+    avatarPresets[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % avatarPresets.length];
   const Icon = preset?.icon || Bot;
   return (
     <span
@@ -73,20 +63,14 @@ export function Avatar({
       {avatar && /^data:image\/(png|jpeg|webp);base64,/.test(avatar) ? (
         <img src={avatar} alt={`${name}的头像`} />
       ) : (
-        <Icon
-          size={Math.round(size * 0.53)}
-          strokeWidth={1.65}
-          aria-hidden="true"
-        />
+        <Icon size={Math.round(size * 0.53)} strokeWidth={1.65} aria-hidden="true" />
       )}
     </span>
   );
 }
 export async function avatarFromFile(file: File): Promise<string> {
   if (file.size > 5 * 1024 * 1024) throw Error("头像图片不能超过 5 MB");
-  if (
-    !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)
-  )
+  if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type))
     throw Error("请选择 PNG、JPEG、WebP 或 GIF 图片");
   const url = URL.createObjectURL(file);
   try {

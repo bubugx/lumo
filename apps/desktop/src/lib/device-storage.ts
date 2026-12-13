@@ -59,10 +59,7 @@ export const coordinationStorage = {
         offset = end;
       }
       if (keys.length > 40) throw new Error("协作记录超过本机存储上限");
-      await deviceWrite(
-        "coordination",
-        JSON.stringify({ version: 1, parts: keys }),
-      );
+      await deviceWrite("coordination", JSON.stringify({ version: 1, parts: keys }));
     } catch (error) {
       await Promise.allSettled(keys.map(deviceRemove));
       throw error;

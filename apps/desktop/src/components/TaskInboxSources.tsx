@@ -1,0 +1,417 @@
+import { useId, useState } from "react";
+import { Button, Input, Textarea } from "@lumo/ui";
+import { ArrowUpRight, Check, Clock3, Plug, MessageSquare, Play, Puzzle } from "lucide-react";
+import { Select } from "./Select";
+import { Modal } from "./Modal";
+import { useHub } from "../lib/store";
+import { call, errorText, uid } from "../lib/bridge";
+import { saveScheduledTask, runScheduledTask } from "../lib/schedules";
+import { useTaskInbox } from "../lib/task-inbox";
+const instruction =
+  "检查当前项目，找出值得处理且有证据的问题。记录问题影响、复现方式和建议处理要求。本轮只检查，不修改项目。";
+const sources = [
+  { id: "schedule", label: "定时检查", icon: Clock3 },
+  { id: "mcp", label: "外部 MCP / HTTP", icon: Plug },
+  { id: "channel", label: "聊天渠道", icon: MessageSquare },
+  { id: "plugin", label: "插件接入", icon: Puzzle },
+] as const;
+type Source = (typeof sources)[number]["id"];
+type Receipt = { id?: string; steps: string[] };
+export function TaskInboxSources({
+  open,
+  onClose,
+  onOpen,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onOpen: (id: string) => void;
+}) {
+  const hub = useHub();
+  const tabsId = useId();
+  const [source, setSource] = useState<Source>("schedule");
+  const selectSource = (next: Source) => {
+    setSource(next);
+    document.getElementById(`${tabsId}-tabs`)?.closest(".modal-body")?.scrollTo({ top: 0 });
+  };
+  const proposals = useTaskInbox((state) => state.page.items);
+  const [testScheduleId, setTestScheduleId] = useState("");
+  const testSchedule = hub.schedules?.find((task) => task.id === testScheduleId);
+  const testRun = testSchedule?.runs[0];
+  const testProposal = proposals.find((item) => item.source.sessionId === testRun?.sessionId);
+  const [workspace, setWorkspace] = useState(hub.activeWorkspace || ""),
+    [agent, setAgent] = useState(hub.detections.find((d) => d.installed)?.id || "");
+  const [name, setName] = useState("项目例行检查"),
+    [prompt, setPrompt] = useState(instruction);
+  const [busy, setBusy] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<Source, string>>>({});
+  const [receipts, setReceipts] = useState<Partial<Record<Source, Receipt>>>({});
+  const error = errors[source],
+    receipt = receipts[source];
+  const setError = (value: string) => setErrors((state) => ({ ...state, [source]: value }));
+  const setReceipt = (value?: Receipt) => setReceipts((state) => ({ ...state, [source]: value }));
+  const perform = async (kind: string, fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(kind);
+    setError("");
+    setReceipt(undefined);
+    if (source === "schedule") setTestScheduleId("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <Modal title="接入与测试" open={open} onClose={onClose} className="task-inbox-source-modal">
+      <section className="inbox-sources" aria-label="接入与通道测试">
+        <div
+          id={`${tabsId}-tabs`}
+          className="inbox-source-tabs"
+          role="tablist"
+          aria-label="任务接入方式"
+        >
+          {sources.map(({ id, label, icon: Icon }, index) => (
+            <Button
+              key={id}
+              type="button"
+              role="tab"
+              id={`${tabsId}-${id}`}
+              aria-controls={`${tabsId}-${id}-panel`}
+              aria-selected={source === id}
+              tabIndex={source === id ? 0 : -1}
+              onClick={() => selectSource(id)}
+              onKeyDown={(event) => {
+                const next =
+                  event.key === "ArrowRight"
+                    ? (index + 1) % sources.length
+                    : event.key === "ArrowLeft"
+                      ? (index + sources.length - 1) % sources.length
+                      : event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? sources.length - 1
+                          : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                selectSource(sources[next].id);
+                document.getElementById(`${tabsId}-${sources[next].id}`)?.focus();
+              }}
+            >
+              <Icon size={14} />
+              {label}
+            </Button>
+          ))}
+        </div>
+        <div
+          className={`inbox-source-config${source === "mcp" ? " single" : ""}`}
+          hidden={source !== "schedule" && source !== "mcp"}
+        >
+          <div className="inbox-field">
+            <span>接入项目</span>
+            <Select
+              label="接入项目"
+              value={workspace}
+              onValueChange={setWorkspace}
+              disabled={!!busy}
+              options={[
+                { value: "", label: "请选择项目" },
+                ...hub.workspaces
+                  .filter((w) => !w.hidden)
+                  .map((w) => ({ value: w.id, label: w.name })),
+              ]}
+            />
+          </div>
+          <div className="inbox-field" hidden={source !== "schedule"}>
+            <span>检查执行器</span>
+            <Select
+              label="检查执行器"
+              value={agent}
+              onValueChange={setAgent}
+              disabled={!!busy}
+              options={hub.agents
+                .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
+                .map((a) => ({ value: a.id, label: a.name }))}
+            />
+          </div>
+        </div>
+        <article
+          className="inbox-source-section"
+          role="tabpanel"
+          id={`${tabsId}-schedule-panel`}
+          aria-labelledby={`${tabsId}-schedule`}
+          hidden={source !== "schedule"}
+        >
+          <h2>
+            <Clock3 size={17} />
+            定时检查
+          </h2>
+          <p>
+            在定时任务中将“输出目标”选择为“任务收件箱”。运行时会自动加入提案要求，执行器将发现的可执行工作逐项提交，等待你确认后实施。没有发现时不创建任务。
+          </p>
+          <label className="inbox-field">
+            <span>检查计划名称</span>
+            <Input
+              value={name}
+              aria-label="检查计划名称"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label className="inbox-field">
+            <span>检查指令</span>
+            <Textarea
+              value={prompt}
+              aria-label="检查指令"
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </label>
+          <div className="inbox-source-actions">
+            <Button
+              className="secondary"
+              disabled={!!busy || !workspace || !agent || !name.trim() || !prompt.trim()}
+              onClick={() =>
+                void perform("schedule", async () => {
+                  const id = uid();
+                  await saveScheduledTask({
+                    id,
+                    name,
+                    prompt,
+                    outputTarget: "task-inbox",
+                    agentId: agent,
+                    workspaceId: workspace,
+                    profileId: "",
+                    permissionMode: "ask",
+                    frequency: "daily",
+                    time: "09:00",
+                    intervalMinutes: 60,
+                    enabled: false,
+                    nextRun: 0,
+                    runs: [],
+                  });
+                  hub.update({ page: "schedules", scheduleTargetId: id });
+                })
+              }
+            >
+              创建检查计划
+              <ArrowUpRight size={13} />
+            </Button>
+            <Button
+              className="secondary"
+              disabled={!!busy || !workspace || !agent}
+              onClick={() =>
+                void perform("test-schedule", async () => {
+                  const id = uid();
+                  await saveScheduledTask({
+                    id,
+                    name: "收件箱接入测试",
+                    outputTarget: "task-inbox",
+                    prompt:
+                      "这是任务收件箱通道测试，不修改项目。请通过 lumo_tools 搜索并加载 task_inbox 模块，调用 task_inbox_propose，只提交一项提案：requestId=inbox-channel-test，title=定时检查通道测试，instruction=确认来源和任务内容后清理此测试项，evidence=来自定时检查执行会话的工具提交。提交成功后结束本次检查。",
+                    agentId: agent,
+                    workspaceId: workspace,
+                    profileId: "",
+                    permissionMode: "ask",
+                    frequency: "daily",
+                    time: "09:00",
+                    intervalMinutes: 60,
+                    enabled: false,
+                    nextRun: 0,
+                    runs: [],
+                  });
+                  setTestScheduleId(id);
+                  await runScheduledTask(id, true);
+                  setReceipt({
+                    steps: [
+                      "测试检查已发起",
+                      "执行器将调用提案工具提交测试项",
+                      "可在定时任务执行记录中核对结果",
+                    ],
+                  });
+                })
+              }
+            >
+              <Play size={13} />
+              {busy === "test-schedule" ? "正在发起…" : "运行检查通道测试"}
+            </Button>
+          </div>
+          <small>测试会真实运行所选 Agent；测试计划默认暂停，之后可在定时任务中清理。</small>
+        </article>
+        <article
+          className="inbox-source-section"
+          role="tabpanel"
+          id={`${tabsId}-mcp-panel`}
+          aria-labelledby={`${tabsId}-mcp`}
+          hidden={source !== "mcp"}
+        >
+          <h2>
+            <Plug size={17} />
+            外部 MCP / HTTP
+          </h2>
+          <p>
+            在“设备与协作 → 外部接口”开启服务，为外部客户端授予“提交待确认任务”和项目范围。调用{" "}
+            <code>lumo_propose_task</code>，也可使用同一 OAuth 令牌向{" "}
+            <code>POST /v1/task-inbox/items</code> 提交。
+          </p>
+          <pre>
+            {JSON.stringify(
+              {
+                requestId: "your-stable-event-id",
+                projectId: workspace || "项目 ID",
+                title: "检查发现的问题",
+                instruction: "需要执行的具体工作",
+                evidence: "发现依据或来源链接",
+              },
+              null,
+              2,
+            )}
+          </pre>
+          <details>
+            <summary>查看 HTTP 请求示例</summary>
+            <pre>{`curl -X POST 'http://127.0.0.1:已配置端口/v1/task-inbox/items' \\
+  -H 'Authorization: Bearer <OAuth access token>' \\
+  -H 'Content-Type: application/json' \\
+  -H 'Accept: application/json' \\
+  --data-binary @proposal.json`}</pre>
+            <p>
+              proposal.json 使用上面的 JSON。OAuth 授权需包含 lumo:propose
+              和项目范围；同一来源使用稳定 requestId，相同内容重投返回原任务，不同内容返回冲突。
+            </p>
+          </details>
+          <div className="inbox-source-actions">
+            <Button
+              className="secondary"
+              disabled={!!busy}
+              onClick={() => hub.update({ page: "settings", settingsTarget: { tab: "remote" } })}
+            >
+              配置外部接口
+              <ArrowUpRight size={13} />
+            </Button>
+            <Button
+              className="secondary"
+              disabled={!!busy || !workspace}
+              onClick={() =>
+                void perform("mcp", async () => {
+                  const value = await call<{ id: string; steps: string[] }>(
+                    "control_mcp_test_proposal",
+                    { projectId: workspace },
+                  );
+                  setReceipt(value);
+                })
+              }
+            >
+              {busy === "mcp" ? "正在测试…" : "测试鉴权与提案接收"}
+            </Button>
+          </div>
+          <small>
+            通道测试使用临时的提案授权，经过真实 HTTP MCP
+            提交，结束后撤销授权；测试任务等待确认，不自动执行。
+          </small>
+        </article>
+        <article
+          className="inbox-source-section"
+          role="tabpanel"
+          id={`${tabsId}-channel-panel`}
+          aria-labelledby={`${tabsId}-channel`}
+          hidden={source !== "channel"}
+        >
+          <h2>
+            <MessageSquare size={17} />
+            聊天渠道
+          </h2>
+          <p>
+            已授权的微信、飞书、钉钉、Slack 等聊天渠道发送 <code>/propose 任务内容</code>
+            ，消息会进入收件箱并返回接收回执。发送 <code>/task 任务内容</code>{" "}
+            继续按原有授权直接执行。
+          </p>
+          <Button
+            className="secondary"
+            onClick={() =>
+              hub.update({ page: "settings", settingsTarget: { tab: "notifications" } })
+            }
+          >
+            配置并测试聊天渠道
+            <ArrowUpRight size={13} />
+          </Button>
+        </article>
+        <article
+          className="inbox-source-section"
+          role="tabpanel"
+          id={`${tabsId}-plugin-panel`}
+          aria-labelledby={`${tabsId}-plugin`}
+          hidden={source !== "plugin"}
+        >
+          <h2>
+            <Puzzle size={17} />
+            插件接入
+          </h2>
+          <p>
+            插件声明 <code>tasks.propose</code> 权限后，可通过宿主 <code>tasks.propose</code>
+            提交；任务名称、正文和执行设置使用统一提案结构。
+          </p>
+          <details>
+            <summary>查看插件调用示例</summary>
+            <pre>{`await lumo.invoke('tasks.propose', {
+  idempotencyKey: 'your-stable-event-id',
+  draft: {
+    title: '检查发现的问题', instruction: '需要实施的具体工作',
+    note: '', workspaceId: '项目 ID', agentId: '', profileId: '',
+    permissionMode: 'ask', parameters: {}
+  },
+  projectRequired: true, requiredParameters: []
+});`}</pre>
+            <p>
+              启用插件时确认 tasks.propose
+              权限。宿主绑定插件来源；缺少的执行器或参数由用户在收件箱补充。只读后台工具不能借此写入。
+            </p>
+          </details>
+        </article>
+        {error && (
+          <p role="alert" className="inbox-source-error">
+            {error}
+          </p>
+        )}
+        {receipt && (
+          <div className="inbox-source-receipt" role="status">
+            {receipt.steps.map((step) => (
+              <p key={step}>
+                <Check size={14} />
+                {step}
+              </p>
+            ))}
+            {receipt.id && (
+              <Button className="secondary" onClick={() => onOpen(receipt.id!)}>
+                查看测试任务
+                <ArrowUpRight size={13} />
+              </Button>
+            )}
+            {source === "schedule" && testSchedule && (
+              <>
+                <p>
+                  {testProposal ? <Check size={14} /> : <Clock3 size={14} />}
+                  {testProposal
+                    ? "提案已进入收件箱，定时检查通道通过"
+                    : testRun?.status === "completed"
+                      ? "检查已完成，本轮未收到提案，请查看执行结果"
+                      : testRun?.status === "error"
+                        ? "检查执行失败，请查看运行记录"
+                        : "等待执行器提交提案回执…"}
+                </p>
+                <Button
+                  className="secondary"
+                  onClick={() =>
+                    testProposal
+                      ? onOpen(testProposal.id)
+                      : hub.update({ page: "schedules", scheduleTargetId: testSchedule.id })
+                  }
+                >
+                  {testProposal ? "查看测试任务" : "查看测试运行"}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+    </Modal>
+  );
+}

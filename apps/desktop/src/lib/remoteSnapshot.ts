@@ -3,7 +3,7 @@ export const SNAPSHOT_BYTES = 384 * 1024;
 type Message = {
   text: string;
   approval?: unknown;
-  blocks?: { id: string; text: string; summary?: {label: string; detail: string} }[];
+  blocks?: { id: string; text: string; summary?: { label: string; detail: string } }[];
 };
 type Session = {
   id: string;
@@ -25,13 +25,13 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
     ...value.sessions.filter((s) => s.id !== selected),
     ...value.sessions.filter((s) => s.id === selected),
   ];
-  let blocks = candidates.flatMap(s => s.messages).flatMap(m => m.blocks || []);
-  const refreshBlocks = () => { blocks = candidates.flatMap(s => s.messages).flatMap(m => m.blocks || []); };
+  let blocks = candidates.flatMap((s) => s.messages).flatMap((m) => m.blocks || []);
+  const refreshBlocks = () => {
+    blocks = candidates.flatMap((s) => s.messages).flatMap((m) => m.blocks || []);
+  };
   let truncated = false;
   const shorten = (item: { text: string }, minimum: number, suffix: string) => {
-    const next =
-      item.text.slice(0, Math.max(minimum, Math.floor(item.text.length / 2))) +
-      suffix;
+    const next = item.text.slice(0, Math.max(minimum, Math.floor(item.text.length / 2))) + suffix;
     // JSON escaping, non-ASCII UTF-8 and split surrogate pairs all count as
     // encoded JSON strings, rather than an estimate from character lengths.
     size += bytes(next) - bytes(item.text);
@@ -40,8 +40,12 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
   while (size > SNAPSHOT_BYTES) {
     // Tool output is expandable detail. Keep conversational turns accessible
     // before sacrificing the selected session's history to verbose tool blocks.
-    const verbose = blocks.find(b=>b.text.length>1000);
-    if(verbose){shorten(verbose,500,"…[内容已截取]");truncated=true;continue;}
+    const verbose = blocks.find((b) => b.text.length > 1000);
+    if (verbose) {
+      shorten(verbose, 500, "…[内容已截取]");
+      truncated = true;
+      continue;
+    }
     const history = candidates.find((s) => s.messages.length > 1);
     if (history) {
       size -= bytes(history.messages.shift()) + 1; // Removed item and comma.
@@ -55,22 +59,20 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
       }
       // A single long-running reply can contain hundreds of short tool calls.
       // Their summaries also count toward the packet budget, not just output.
-      const detail = blocks.find(b => b.summary?.detail);
+      const detail = blocks.find((b) => b.summary?.detail);
       if (detail?.summary) {
         size += bytes("") - bytes(detail.summary.detail);
         detail.summary.detail = "";
         truncated = true;
         continue;
       }
-      const shortBlock = blocks.find(b => b.text.length > 101);
+      const shortBlock = blocks.find((b) => b.text.length > 101);
       if (shortBlock) {
         shorten(shortBlock, 40, "…[内容已截取]");
         truncated = true;
         continue;
       }
-      const text = candidates
-        .flatMap((s) => s.messages)
-        .find((m) => m.text.length > 201);
+      const text = candidates.flatMap((s) => s.messages).find((m) => m.text.length > 201);
       if (text) shorten(text, 200, "…");
       else {
         const queued = candidates
@@ -83,14 +85,22 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
         }
         const index = value.sessions.findIndex((s) => s.id !== selected);
         if (index < 0) break;
-        const preview = candidates.find(s => s.id !== selected && (s.messages.length || s.queuedMessages?.length));
+        const preview = candidates.find(
+          (s) => s.id !== selected && (s.messages.length || s.queuedMessages?.length),
+        );
         if (!preview) {
           // Preserve session IDs even when unusually verbose metadata fills the
           // packet. Catalog display strings do not need full diagnostic text.
-          const field = candidates.flatMap(session => Object.entries(session).map(([key, value]) => ({session, key, value})))
-            .find(({key, value}) => key !== "id" && typeof value === "string" && value.length > 500);
+          const field = candidates
+            .flatMap((session) =>
+              Object.entries(session).map(([key, value]) => ({ session, key, value })),
+            )
+            .find(
+              ({ key, value }) => key !== "id" && typeof value === "string" && value.length > 500,
+            );
           if (!field) break;
-          const text = field.value as string, next = text.slice(0, 499) + "…";
+          const text = field.value as string,
+            next = text.slice(0, 499) + "…";
           size += bytes(next) - bytes(text);
           (field.session as unknown as Record<string, unknown>)[field.key] = next;
           truncated = true;
@@ -99,7 +109,10 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
         size -= bytes(preview.messages) - 2;
         preview.messages = [];
         refreshBlocks();
-        if (preview.queuedMessages) { size -= bytes(preview.queuedMessages) - 2; preview.queuedMessages = []; }
+        if (preview.queuedMessages) {
+          size -= bytes(preview.queuedMessages) - 2;
+          preview.queuedMessages = [];
+        }
       }
     }
     truncated = true;

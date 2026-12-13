@@ -1,11 +1,6 @@
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { Monitor, Moon, Palette, Sun, Check } from "lucide-react";
-import {
-  defaultTheme,
-  useTheme,
-  type ThemeMode,
-  type ThemeBase,
-} from "../lib/theme";
+import { defaultTheme, useTheme, type ThemeMode, type ThemeBase } from "../lib/theme";
 import { Select } from "./Select";
 const modes = [
   { id: "light", label: "亮色", icon: Sun },
@@ -51,6 +46,21 @@ export function Appearance() {
             </span>
           </UiButton>
         ))}
+      </div>
+      <div className="setting-row">
+        <div>
+          <strong>动态效果</strong>
+          <p>减少界面、插件与滚动的动态效果，保留完整操作反馈。</p>
+        </div>
+        <Select
+          label="动态效果"
+          value={settings.motion}
+          options={[
+            { value: "system", label: "跟随系统" },
+            { value: "reduce", label: "减少动态效果" },
+          ]}
+          onValueChange={(motion) => set({ motion: motion as "system" | "reduce" })}
+        />
       </div>
       {settings.mode === "custom" && (
         <div className="custom-theme-options">
@@ -104,9 +114,7 @@ export function Appearance() {
           <UiButton
             type="button"
             className="text-button"
-            onClick={() =>
-              set({ accent: defaultTheme.accent, base: defaultTheme.base })
-            }
+            onClick={() => set({ accent: defaultTheme.accent, base: defaultTheme.base })}
           >
             重置自定义配色
           </UiButton>

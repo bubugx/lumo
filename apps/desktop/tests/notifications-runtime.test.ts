@@ -19,11 +19,7 @@ import {
   flushScheduledNotifications,
   scheduledNotificationText,
 } from "../src/lib/schedule-notifications";
-import {
-  runDueSchedules,
-  runScheduledTask,
-  saveScheduledTask,
-} from "../src/lib/schedules";
+import { runDueSchedules, runScheduledTask, saveScheduledTask } from "../src/lib/schedules";
 function plan(patch: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
     id: "plan",
@@ -45,61 +41,47 @@ function plan(patch: Partial<ScheduledTask> = {}): ScheduledTask {
 const current = () => fixture.state.schedules[0] as ScheduledTask;
 const record = () => current().runs[0];
 beforeEach(() => {
-  fixture.call
-    .mockReset()
-    .mockImplementation(async (command: string, args: any) => {
-      if (command !== "notification_deliver") return null;
-      return (args.channelIds.length ? args.channelIds : ["system"]).map(
-        (channelId: string) => ({
-          channelId,
-          name: channelId,
-          status: "sent",
-          at: Date.now(),
-        }),
-      );
-    });
+  fixture.call.mockReset().mockImplementation(async (command: string, args: any) => {
+    if (command !== "notification_deliver") return null;
+    return (args.channelIds.length ? args.channelIds : ["system"]).map((channelId: string) => ({
+      channelId,
+      name: channelId,
+      status: "sent",
+      at: Date.now(),
+    }));
+  });
   fixture.state = {
     schedules: [plan()],
     sessions: [],
     save: vi.fn(async () => {}),
     notify: vi.fn(),
     update: (patch: object) => Object.assign(fixture.state, patch),
-    send: vi.fn(
-      async (
-        _prompt: string,
-        _files: unknown,
-        options: { sessionId: string },
-      ) => {
-        fixture.state.sessions = fixture.state.sessions.map((s: any) =>
-          s.id === options.sessionId
-            ? {
-                ...s,
-                status: "completed",
-                messages: [
-                  {
-                    id: "reply",
-                    runId: "native-reply",
-                    role: "assistant",
-                    name: "Agent",
-                    blocks: [
-                      { id: "text", type: "text", text: "日报已经生成" },
-                    ],
-                    finishedAt: 2,
-                    status: "completed",
-                    time: 1,
-                  },
-                ],
-              }
-            : s,
-        );
-      },
-    ),
+    send: vi.fn(async (_prompt: string, _files: unknown, options: { sessionId: string }) => {
+      fixture.state.sessions = fixture.state.sessions.map((s: any) =>
+        s.id === options.sessionId
+          ? {
+              ...s,
+              status: "completed",
+              messages: [
+                {
+                  id: "reply",
+                  runId: "native-reply",
+                  role: "assistant",
+                  name: "Agent",
+                  blocks: [{ id: "text", type: "text", text: "日报已经生成" }],
+                  finishedAt: 2,
+                  status: "completed",
+                  time: 1,
+                },
+              ],
+            }
+          : s,
+      );
+    }),
   };
 });
 const settled = () =>
-  vi.waitFor(() =>
-    expect(record().notification?.state).not.toMatch(/pending|sending/),
-  );
+  vi.waitFor(() => expect(record().notification?.state).not.toMatch(/pending|sending/));
 describe("scheduled notifications", () => {
   it("automatically defaults an unbound run to system notification with its real final answer", async () => {
     await runScheduledTask("plan");
@@ -117,18 +99,12 @@ describe("scheduled notifications", () => {
     });
     await runDueSchedules();
     await flushScheduledNotifications();
-    expect(
-      fixture.call.mock.calls.filter((c) => c[0] === "notification_deliver"),
-    ).toHaveLength(1);
+    expect(fixture.call.mock.calls.filter((c) => c[0] === "notification_deliver")).toHaveLength(1);
   });
   it("snapshots bindings before dispatch and preserves them when the plan changes during a run", async () => {
-    fixture.state.schedules = [
-      plan({ notificationChannelIds: ["feishu", "telegram", "feishu"] }),
-    ];
+    fixture.state.schedules = [plan({ notificationChannelIds: ["feishu", "telegram", "feishu"] })];
     fixture.state.send.mockImplementation(async () => {
-      fixture.state.schedules = [
-        { ...current(), notificationChannelIds: ["slack"] },
-      ];
+      fixture.state.schedules = [{ ...current(), notificationChannelIds: ["slack"] }];
       fixture.state.sessions[0] = {
         ...fixture.state.sessions[0],
         status: "thinking",
@@ -256,9 +232,7 @@ describe("scheduled notifications", () => {
         { channelId: "system", status: "sent" },
       ],
     });
-    expect(fixture.state.notify).toHaveBeenCalledWith(
-      expect.stringContaining("未全部送达"),
-    );
+    expect(fixture.state.notify).toHaveBeenCalledWith(expect.stringContaining("未全部送达"));
   });
   it("persist failure prevents external sending, and does not turn task completion into failure", async () => {
     fixture.state.schedules = [
@@ -302,9 +276,7 @@ describe("scheduled notifications", () => {
       detail: "Agent 未安装",
       result: {
         text: "",
-        files: [
-          { path: "/private/report.md", name: "report.md", extension: "MD" },
-        ],
+        files: [{ path: "/private/report.md", name: "report.md", extension: "MD" }],
       },
     };
     expect(scheduledNotificationText(task, run)).toEqual({
@@ -331,17 +303,11 @@ describe("scheduled notifications", () => {
     );
     expect(current().notificationChannelIds).toEqual(["qq", "slack"]);
     await expect(
-      saveScheduledTask(
-        { ...original, notificationChannelIds: ["telegram"] },
-        original,
-      ),
+      saveScheduledTask({ ...original, notificationChannelIds: ["telegram"] }, original),
     ).rejects.toThrow("notificationChannelIds");
     const latest = current();
     await expect(
-      saveScheduledTask(
-        { ...latest, notificationChannelIds: [null as unknown as string] },
-        latest,
-      ),
+      saveScheduledTask({ ...latest, notificationChannelIds: [null as unknown as string] }, latest),
     ).rejects.toThrow("通知渠道配置无效");
   });
 });

@@ -14,7 +14,7 @@ import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { TerminalPane } from "./TerminalPane";
 import { invalidateModelCatalogs } from "../lib/agent-models";
-import "../provider-accounts.css";
+import "../provider-accounts.less";
 
 export function ProviderInstancePicker({
   agent,
@@ -28,9 +28,7 @@ export function ProviderInstancePicker({
   onChange: (id?: string) => void;
 }) {
   const instances =
-    useHub((s) => s.providerInstances)?.filter(
-      (item) => item.agentId === agent?.id,
-    ) || [];
+    useHub((s) => s.providerInstances)?.filter((item) => item.agentId === agent?.id) || [];
   if (!agent || (!instances.length && !value)) return null;
   return (
     <Select
@@ -49,17 +47,9 @@ export function ProviderInstancePicker({
   );
 }
 
-export function ProviderAccounts({
-  agent,
-  onClose,
-}: {
-  agent: Agent;
-  onClose: () => void;
-}) {
+export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: () => void }) {
   const hub = useHub();
-  const instances = (hub.providerInstances || []).filter(
-    (item) => item.agentId === agent.id,
-  );
+  const instances = (hub.providerInstances || []).filter((item) => item.agentId === agent.id);
   const [selected, setSelected] = useState(instances[0]?.id || "");
   const [name, setName] = useState("");
   const [newName, setNewName] = useState("");
@@ -123,11 +113,7 @@ export function ProviderAccounts({
       );
       const latest = useHub.getState();
       latest.update({
-        sessions: invalidateInstanceSessions(
-          latest.sessions,
-          agent.id,
-          instance.id,
-        ),
+        sessions: invalidateInstanceSessions(latest.sessions, agent.id, instance.id),
       });
       setLogin(result);
       invalidateModelCatalogs();
@@ -141,13 +127,10 @@ export function ProviderAccounts({
     <Modal title={`${agent.name} 账号实例`} onClose={onClose}>
       <div className="provider-accounts">
         <p className="form-hint">
-          默认账号沿用本机 CLI
-          配置。新增账号使用独立登录目录，可分别用于会话和团队成员。
+          默认账号沿用本机 CLI 配置。新增账号使用独立登录目录，可分别用于会话和团队成员。
         </p>
         {!supportsInstances(agent) ? (
-          <p className="form-error">
-            该 CLI 尚未提供已验证的独立账号接入，当前仅使用默认账号。
-          </p>
+          <p className="form-hint">该 CLI 尚未提供已验证的独立账号接入，当前仅使用默认账号。</p>
         ) : (
           <>
             <form
@@ -208,11 +191,8 @@ export function ProviderAccounts({
                     event.preventDefault();
                     if (!name.trim()) return;
                     hub.update({
-                      providerInstances: (hub.providerInstances || []).map(
-                        (item) =>
-                          item.id === instance.id
-                            ? { ...item, name: name.trim() }
-                            : item,
+                      providerInstances: (hub.providerInstances || []).map((item) =>
+                        item.id === instance.id ? { ...item, name: name.trim() } : item,
                       ),
                     });
                   }}
@@ -232,16 +212,8 @@ export function ProviderAccounts({
                   </UiButton>
                 </form>
                 <div className="provider-account-actions">
-                  <UiButton
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => void start()}
-                  >
-                    {busy ? (
-                      <Loader2 size={14} className="spin" />
-                    ) : (
-                      <LogIn size={14} />
-                    )}
+                  <UiButton className="primary" disabled={busy} onClick={() => void start()}>
+                    {busy ? <Loader2 size={14} className="spin" /> : <LogIn size={14} />}
                     登录此账号
                   </UiButton>
                   <RefreshButton className="secondary" disabled={busy} onRefresh={read}>
@@ -256,9 +228,7 @@ export function ProviderAccounts({
                           session.messages.some(
                             (message) =>
                               message.providerInstanceId === instance.id &&
-                              ["thinking", "approval"].includes(
-                                message.status || "",
-                              ),
+                              ["thinking", "approval"].includes(message.status || ""),
                           ),
                         )
                       ) {
@@ -284,14 +254,9 @@ export function ProviderAccounts({
                   提示打开浏览器。移除实例会保留本机账号数据；已有会话需重新选择账号。
                 </p>
                 {status && (
-                  <p
-                    className={`agent-readiness ${status.readiness || "unknown"}`}
-                    role="status"
-                  >
+                  <p className={`agent-readiness ${status.readiness || "unknown"}`} role="status">
                     {status.detail ||
-                      (status.installed
-                        ? "CLI 已安装，请检查登录状态。"
-                        : "未找到 CLI。")}
+                      (status.installed ? "CLI 已安装，请检查登录状态。" : "未找到 CLI。")}
                   </p>
                 )}
               </>
@@ -301,10 +266,7 @@ export function ProviderAccounts({
               </p>
             )}
             {login && (
-              <section
-                className="provider-login-terminal"
-                aria-label="账号登录终端"
-              >
+              <section className="provider-login-terminal" aria-label="账号登录终端">
                 <header>
                   <span>账号登录终端</span>
                   <UiButton
@@ -325,9 +287,7 @@ export function ProviderAccounts({
             )}
           </>
         )}
-        {error && (
-          <MessageFeedback>{error}</MessageFeedback>
-        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
       </div>
     </Modal>
   );

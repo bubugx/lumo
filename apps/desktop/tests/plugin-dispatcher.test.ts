@@ -1,29 +1,17 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Hub } from "../src/lib/hub-types";
-import {
-  PluginDispatcher,
-  type PluginDispatcherDependencies,
-} from "../src/lib/plugins/dispatcher";
+import { PluginDispatcher, type PluginDispatcherDependencies } from "../src/lib/plugins/dispatcher";
 import { usePluginArtifact } from "../src/lib/plugin-artifact";
 import type { ToolJob } from "../src/lib/plugins/runtime-policy";
 
-function fixture(
-  runtimeOnly = false,
-  readOnly?: boolean,
-  pluginId = "test.plugin",
-) {
+function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugin") {
   let state = {
     plugins: [
       {
         id: pluginId,
         enabled: true,
         manifest: {
-          permissions: [
-            "storage",
-            "design.read",
-            "design.write",
-            "session.read",
-          ],
+          permissions: ["storage", "design.read", "design.write", "session.read"],
         },
       },
     ],
@@ -72,6 +60,78 @@ function fixture(
 }
 
 describe("plugin application service", () => {
+  test("proposal submission requires declared permission and cannot be called as a read-only tool", async () => {
+    const denied = fixture();
+    await expect(denied.dispatcher.invoke("tasks.propose", {})).rejects.toThrow("tasks.propose");
+    const allowed = fixture();
+    allowed.state().plugins[0].manifest.permissions.push("tasks.propose");
+    await allowed.dispatcher.invoke("tasks.propose", {
+      idempotencyKey: "one",
+      draft: { title: "提案" },
+    });
+    expect(allowed.call).toHaveBeenCalledWith("task_inbox_plugin_propose", {
+      pluginId: "test.plugin",
+      proposal: { idempotencyKey: "one", draft: { title: "提案" } },
+    });
+    const readOnly = fixture(true, true);
+    readOnly.state().plugins[0].manifest.permissions.push("tasks.propose");
+    await expect(readOnly.dispatcher.invoke("tasks.propose", {})).rejects.toThrow("写入授权");
+  });
+  test.each([false, true])(
+    "workflow generation keeps its source scope when navigation changes (source moved: %s)",
+    async (moved) => {
+      const f = fixture(false, undefined, "lumo.workflow-studio");
+      f.setState({
+        ...f.state(),
+        activeWorkspace: "w",
+        workspaces: [{ id: "w", path: "/source" }],
+        agents: [{ id: "codex", name: "Codex", protocol: "codex" }],
+        detections: [{ id: "codex", installed: true }],
+        profiles: [],
+        roles: [],
+        resources: [],
+        sessions: [{ id: "session", workspaceId: "w", agentId: "codex" }],
+        plugins: [
+          {
+            id: "lumo.workflow-studio",
+            enabled: true,
+            manifest: { permissions: ["storage", "editor.ai"] },
+          },
+        ],
+      } as Hub);
+      f.call.mockImplementation(async (command: string) => {
+        if (command === "plugin_database") return { items: [], total: 0 } as never;
+        if (command === "plugin_editor") {
+          f.setState({
+            ...f.state(),
+            activeSession: "other",
+            activeWorkspace: "other",
+            sessions: f
+              .state()
+              .sessions.map((session) => (moved ? { ...session, workspaceId: "other" } : session)),
+          });
+          return {
+            text: JSON.stringify({
+              workflow: {
+                name: "流程",
+                start: "work",
+                nodes: [{ id: "work", name: "执行", kind: "custom", prompt: "实施并验证" }],
+              },
+            }),
+          } as never;
+        }
+        return null;
+      });
+      const result = f.dispatcher.invoke("workflow.generate", {
+        requestId: "request",
+        agentId: "codex",
+        prompt: "生成流程",
+      });
+      if (moved) await expect(result).rejects.toThrow("会话或项目已变化");
+      else await expect(result).resolves.toMatchObject({ workflow: { name: "流程" } });
+    },
+  );
+
   test("adds a declared plugin reference to the draft with its native title", async () => {
     const f = fixture();
     const state = f.state();
@@ -81,21 +141,33 @@ describe("plugin application service", () => {
     state.plugins[0].manifest.contributes = {
       composerReferences: [{ id: "briefs", label: "简报", source: "storage" }],
     };
-    f.dependencies.call = vi.fn(async () => ({ title: '计划 [终稿] "A"' })) as PluginDispatcherDependencies["call"];
-    await expect(f.dispatcher.invoke("composer.write", {
-      mode: "append",
-      references: [{ sourceId: "briefs", itemId: "plan" }],
-    })).resolves.toEqual({ ok: true });
+    f.dependencies.call = vi.fn(async () => ({
+      title: '计划 [终稿] "A"',
+    })) as PluginDispatcherDependencies["call"];
+    await expect(
+      f.dispatcher.invoke("composer.write", {
+        mode: "append",
+        references: [{ sourceId: "briefs", itemId: "plan" }],
+      }),
+    ).resolves.toEqual({ ok: true });
     expect(f.dependencies.call).toHaveBeenCalledWith("plugin_composer_reference", {
-      pluginId: "test.plugin", sourceId: "briefs", itemId: "plan",
+      pluginId: "test.plugin",
+      sourceId: "briefs",
+      itemId: "plan",
     });
-    expect(f.dependencies.emit).toHaveBeenCalledWith("lumo:compose", expect.objectContaining({
-      sessionId: "session", mentionIds: ["plugin-ref:test.plugin:briefs:plan"],
-      text: expect.stringContaining('[@ id="plugin-ref:test.plugin:briefs:plan" label="'),
-    }));
-    await expect(f.dispatcher.invoke("composer.write", {
-      references: [{ sourceId: "undeclared", itemId: "plan" }],
-    })).rejects.toThrow("插件未声明此引用来源");
+    expect(f.dependencies.emit).toHaveBeenCalledWith(
+      "lumo:compose",
+      expect.objectContaining({
+        sessionId: "session",
+        mentionIds: ["plugin-ref:test.plugin:briefs:plan"],
+        text: expect.stringContaining('[@ id="plugin-ref:test.plugin:briefs:plan" label="'),
+      }),
+    );
+    await expect(
+      f.dispatcher.invoke("composer.write", {
+        references: [{ sourceId: "undeclared", itemId: "plan" }],
+      }),
+    ).rejects.toThrow("插件未声明此引用来源");
   });
 
   test("disposing a sandbox cancels calls waiting for persistence", async () => {
@@ -127,9 +199,9 @@ describe("plugin application service", () => {
 
   test("background writes require a claimed job and reauthorize before dispatch", async () => {
     const unclaimed = fixture(true);
-    await expect(
-      unclaimed.dispatcher.invoke("storage.delete", { key: "note" }),
-    ).rejects.toThrow("没有写入授权");
+    await expect(unclaimed.dispatcher.invoke("storage.delete", { key: "note" })).rejects.toThrow(
+      "没有写入授权",
+    );
     const { dispatcher, call } = fixture(true, false);
     await dispatcher.invoke("storage.batch", {
       operations: [{ type: "delete", key: "note" }],
@@ -142,8 +214,7 @@ describe("plugin application service", () => {
 
   test("a plugin disabled during persistence cannot reach native capabilities", async () => {
     const f = fixture();
-    f.dependencies.syncState = async () =>
-      f.setState({ ...f.state(), plugins: [] });
+    f.dependencies.syncState = async () => f.setState({ ...f.state(), plugins: [] });
     await expect(
       f.dispatcher.invoke("storage.set", { key: "note", value: "saved" }),
     ).rejects.toThrow("插件已停用");
@@ -160,26 +231,18 @@ describe("plugin application service", () => {
     const plugin = f.state().plugins[0];
     f.setState({
       ...f.state(),
-      plugins: [
-        { ...plugin, manifest: { ...plugin.manifest, permissions: [] } },
-      ],
+      plugins: [{ ...plugin, manifest: { ...plugin.manifest, permissions: [] } }],
     });
-    await expect(f.dispatcher.invoke("context.read")).rejects.toThrow(
-      "session.read",
-    );
+    await expect(f.dispatcher.invoke("context.read")).rejects.toThrow("session.read");
   });
 
   test("design tools cannot list or access another project", async () => {
     const f = fixture(true, false);
-    await expect(
-      f.dispatcher.invoke("design.get", { projectId: "other" }),
-    ).rejects.toThrow("授权的设计项目");
-    await expect(f.dispatcher.invoke("design.list")).rejects.toThrow(
+    await expect(f.dispatcher.invoke("design.get", { projectId: "other" })).rejects.toThrow(
       "授权的设计项目",
     );
-    expect(
-      f.call.mock.calls.every((args) => args[0] === "plugin_tool_runtime"),
-    ).toBe(true);
+    await expect(f.dispatcher.invoke("design.list")).rejects.toThrow("授权的设计项目");
+    expect(f.call.mock.calls.every((args) => args[0] === "plugin_tool_runtime")).toBe(true);
     await f.dispatcher.invoke("design.get", { projectId: "project" });
     expect(f.call).toHaveBeenLastCalledWith(
       "plugin_design",
@@ -189,21 +252,19 @@ describe("plugin application service", () => {
 
   test("tool responses must match the active claim and retire it after success", async () => {
     const f = fixture(true, false);
-    await expect(
-      f.dispatcher.invoke("tools.respond", { claim: "stale" }),
-    ).rejects.toThrow("没有匹配");
+    await expect(f.dispatcher.invoke("tools.respond", { claim: "stale" })).rejects.toThrow(
+      "没有匹配",
+    );
     await f.dispatcher.invoke("tools.respond", { claim: "claim", result: 42 });
     expect(f.dependencies.activeJob()).toBeNull();
   });
 
   test("invalid payloads and interactive execution APIs cannot dispatch in background", async () => {
     const f = fixture(true, false);
-    await expect(
-      f.dispatcher.invoke("storage.get", null as never),
-    ).rejects.toThrow("参数必须为对象");
-    await expect(f.dispatcher.invoke("execution.apply", {})).rejects.toThrow(
-      "交互面板",
+    await expect(f.dispatcher.invoke("storage.get", null as never)).rejects.toThrow(
+      "参数必须为对象",
     );
+    await expect(f.dispatcher.invoke("execution.apply", {})).rejects.toThrow("交互面板");
     expect(f.call).not.toHaveBeenCalled();
   });
 });
@@ -254,9 +315,7 @@ describe("explicit delivery file grants", () => {
     usePluginArtifact.setState({ sessionId: "session", pluginId: "other" });
     expect(await f.dispatcher.invoke("artifact.read")).toBeNull();
     const runtime = delivery(true);
-    await expect(runtime.dispatcher.invoke("artifact.read")).rejects.toThrow(
-      "交互面板",
-    );
+    await expect(runtime.dispatcher.invoke("artifact.read")).rejects.toThrow("交互面板");
   });
   test("a superseded file read never returns stale bytes", async () => {
     const f = delivery();
@@ -271,36 +330,45 @@ describe("explicit delivery file grants", () => {
     await expect(f.dispatcher.invoke("artifact.reference")).rejects.toThrow("无法添加");
     expect(f.call).not.toHaveBeenCalled();
     f.state().plugins[0].manifest.permissions.push("composer.write");
-    const attachment = { id: "attachment", name: "screen.design", mime: "application/json", size: 2, path: "/project/screen.design" };
-    f.call.mockResolvedValueOnce({ data: "e30=" } as never).mockResolvedValueOnce(attachment as never);
-    await expect(f.dispatcher.invoke("artifact.reference", { path: "ignored" })).resolves.toEqual({ ok: true });
-    expect(f.call).toHaveBeenLastCalledWith("import_attachment", { sessionId: "session", name: "screen.design", data: "e30=" });
-    expect(f.dependencies.emit).toHaveBeenCalledWith("lumo:compose", expect.objectContaining({
+    const attachment = {
+      id: "attachment",
+      name: "screen.design",
+      mime: "application/json",
+      size: 2,
+      path: "/project/screen.design",
+    };
+    f.call
+      .mockResolvedValueOnce({ data: "e30=" } as never)
+      .mockResolvedValueOnce(attachment as never);
+    await expect(f.dispatcher.invoke("artifact.reference", { path: "ignored" })).resolves.toEqual({
+      ok: true,
+    });
+    expect(f.call).toHaveBeenLastCalledWith("import_attachment", {
       sessionId: "session",
-      textReferences: [expect.objectContaining({ source: "exports/screen.design", attachment })],
-    }));
+      name: "screen.design",
+      data: "e30=",
+    });
+    expect(f.dependencies.emit).toHaveBeenCalledWith(
+      "lumo:compose",
+      expect.objectContaining({
+        sessionId: "session",
+        textReferences: [expect.objectContaining({ source: "exports/screen.design", attachment })],
+      }),
+    );
   });
 });
 
 test("persisted plugin reads do not wait for transcript saves during streaming", async () => {
   const f = fixture();
   f.dependencies.syncState = vi.fn(() => new Promise<void>(() => {}));
-  await expect(
-    f.dispatcher.invoke("storage.get", { key: "studio.active" }),
-  ).resolves.toBeNull();
+  await expect(f.dispatcher.invoke("storage.get", { key: "studio.active" })).resolves.toBeNull();
   expect(f.dependencies.syncState).not.toHaveBeenCalled();
-  expect(f.call).toHaveBeenCalledWith(
-    "plugin_storage",
-    expect.objectContaining({ write: false }),
-  );
+  expect(f.call).toHaveBeenCalledWith("plugin_storage", expect.objectContaining({ write: false }));
 });
 
 test("design attachment shows a pending chip before persistence and uses only one barrier", async () => {
   const f = fixture();
-  f.state().plugins[0].manifest.permissions.push(
-    "agent.tools",
-    "composer.write",
-  );
+  f.state().plugins[0].manifest.permissions.push("agent.tools", "composer.write");
   f.state().update = (data) => f.setState({ ...f.state(), ...data });
   let release!: () => void;
   const sync = vi.fn(
@@ -346,10 +414,7 @@ test("design attachment shows a pending chip before persistence and uses only on
 
 test("failed design persistence retracts the pending reference and surfaces the error", async () => {
   const f = fixture();
-  f.state().plugins[0].manifest.permissions.push(
-    "agent.tools",
-    "composer.write",
-  );
+  f.state().plugins[0].manifest.permissions.push("agent.tools", "composer.write");
   f.state().update = (data) => f.setState({ ...f.state(), ...data });
   f.dependencies.syncState = vi.fn(async () => {
     throw Error("disk failed");
@@ -367,20 +432,100 @@ test("failed design persistence retracts the pending reference and surfaces the 
   );
 });
 
-describe('plugin record navigation',()=>{
- test('reads only the selected original record and bypasses transcript persistence',async()=>{
-  const {usePluginResourceFocus}=await import('../src/lib/session-deliveries');const f=fixture();
-  const resource={key:'test.plugin:design:a',pluginId:'test.plugin',kind:'design',id:'a',title:'原稿'};
-  usePluginResourceFocus.setState({pluginId:'test.plugin',sessionId:'session',key:resource.key,revision:4});
-  f.call.mockResolvedValue({resources:[resource],errors:[]} as never);
-  await expect(f.dispatcher.invoke('resource.read',{id:'arbitrary-other'})).resolves.toMatchObject({id:'a',focusRevision:4});
-  expect(f.dependencies.syncState).not.toHaveBeenCalled();
-  f.call.mockResolvedValue({resources:[],errors:[]} as never);
-  await expect(f.dispatcher.invoke('resource.read')).rejects.toThrow('解除关联');
- });
- test('navigation rejects background calls and changed conversations',async()=>{
-  const f=fixture(true);await expect(f.dispatcher.invoke('collaboration.openResource',{key:'any'})).rejects.toThrow('交互面板');expect(f.call).not.toHaveBeenCalled();
-  const other=fixture();other.call.mockImplementation(async()=>{other.setState({...other.state(),activeSession:'other'});return {resources:[],errors:[]}as never});
-  await expect(other.dispatcher.invoke('collaboration.openResource',{key:'any'})).rejects.toThrow('会话已切换');
- });
+describe("plugin record navigation", () => {
+  test("reads only the selected original record and bypasses transcript persistence", async () => {
+    const { usePluginResourceFocus } = await import("../src/lib/session-deliveries");
+    const f = fixture();
+    const resource = {
+      key: "test.plugin:design:a",
+      pluginId: "test.plugin",
+      kind: "design",
+      id: "a",
+      title: "原稿",
+    };
+    usePluginResourceFocus.setState({
+      pluginId: "test.plugin",
+      sessionId: "session",
+      key: resource.key,
+      revision: 4,
+    });
+    f.call.mockResolvedValue({ resources: [resource], errors: [] } as never);
+    await expect(
+      f.dispatcher.invoke("resource.read", { id: "arbitrary-other" }),
+    ).resolves.toMatchObject({ id: "a", focusRevision: 4 });
+    expect(f.dependencies.syncState).not.toHaveBeenCalled();
+    f.call.mockResolvedValue({ resources: [], errors: [] } as never);
+    await expect(f.dispatcher.invoke("resource.read")).rejects.toThrow("解除关联");
+  });
+  test("navigation rejects background calls and changed conversations", async () => {
+    const f = fixture(true);
+    await expect(f.dispatcher.invoke("collaboration.openResource", { key: "any" })).rejects.toThrow(
+      "交互面板",
+    );
+    expect(f.call).not.toHaveBeenCalled();
+    const other = fixture();
+    other.call.mockImplementation(async () => {
+      other.setState({ ...other.state(), activeSession: "other" });
+      return { resources: [], errors: [] } as never;
+    });
+    await expect(
+      other.dispatcher.invoke("collaboration.openResource", { key: "any" }),
+    ).rejects.toThrow("会话已切换");
+  });
+});
+
+describe("workflow MCP tool discovery", () => {
+  function tools() {
+    const f = fixture(false, undefined, "lumo.workflow-studio");
+    f.setState({
+      ...f.state(),
+      workspaces: [{ id: "w", path: "/project" }],
+      sessions: [{ id: "session", workspaceId: "w" }],
+      resources: [
+        {
+          id: "mcp",
+          name: "Project MCP",
+          kind: "mcp",
+          path: "/project/.lumo/mcp/tools.json",
+          content: JSON.stringify({
+            mcpServers: { workspace: { command: "node", args: ["server.js"] } },
+          }),
+        },
+      ],
+    } as Hub);
+    return f;
+  }
+  test("reads only the selected project server and returns tool names with descriptions", async () => {
+    const f = tools();
+    f.call.mockResolvedValue({
+      tools: 1,
+      toolList: [{ name: "search", description: "Find project notes", extra: "not exposed" }],
+    } as never);
+    await expect(
+      f.dispatcher.invoke("workflow.tools", {
+        resourceId: "mcp",
+        server: "workspace",
+        command: "injected",
+      }),
+    ).resolves.toEqual([{ name: "search", description: "Find project notes" }]);
+    expect(f.call).toHaveBeenCalledWith("mcp_inspect", {
+      server: { command: "node", args: ["server.js"], name: "workspace" },
+    });
+    await expect(
+      f.dispatcher.invoke("workflow.tools", { resourceId: "mcp", server: "other" }),
+    ).rejects.toThrow("已不存在");
+    await expect(
+      f.dispatcher.invoke("workflow.tools", { resourceId: "outside", server: "workspace" }),
+    ).rejects.toThrow("当前项目");
+  });
+  test("does not return an old inventory after session navigation", async () => {
+    const f = tools();
+    f.call.mockImplementation(async () => {
+      f.setState({ ...f.state(), activeSession: "other" });
+      return { toolList: [{ name: "old" }] } as never;
+    });
+    await expect(
+      f.dispatcher.invoke("workflow.tools", { resourceId: "mcp", server: "workspace" }),
+    ).rejects.toThrow("已变化");
+  });
 });

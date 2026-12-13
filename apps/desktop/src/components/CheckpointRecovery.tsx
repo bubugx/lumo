@@ -3,10 +3,7 @@ import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { ShieldAlert, X } from "lucide-react";
-import type {
-  CheckpointRestoreView,
-  CheckpointSeedView,
-} from "@lumo/protocol/native-wire";
+import type { CheckpointRestoreView, CheckpointSeedView } from "@lumo/protocol/native-wire";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { useOverlayScope } from "../lib/overlay-scope";
@@ -60,10 +57,7 @@ export function CheckpointRecovery() {
   if (!desktop || (!records.length && !seeds.length && !error)) return null;
   const count = Math.max(1, records.length + seeds.length);
   const groups = records.filter(
-    (r, i) =>
-      records.findIndex(
-        (v) => v.sessionId === r.sessionId && v.runId === r.runId,
-      ) === i,
+    (r, i) => records.findIndex((v) => v.sessionId === r.sessionId && v.runId === r.runId) === i,
   );
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -93,20 +87,15 @@ export function CheckpointRecovery() {
           <Dialog.Description id="restore-recovery-description">
             在这里处理未完成的工作区恢复和送达情况不确定的任务。所有处理均需明确选择，系统不会自动重发中断任务。
           </Dialog.Description>
-          {error && (
-            <MessageFeedback>{error}</MessageFeedback>
-          )}
+          {error && <MessageFeedback>{error}</MessageFeedback>}
           {!!seeds.length && (
-            <CheckpointSeedRecovery
-              records={seeds}
-              onResolved={() => refresh((n) => n + 1)}
-            />
+            <CheckpointSeedRecovery records={seeds} onResolved={() => refresh((n) => n + 1)} />
           )}
           {groups.map((r) => (
             <div key={`${r.sessionId}:${r.runId}`}>
               <h3>
-                {useHub.getState().sessions.find((s) => s.id === r.sessionId)
-                  ?.name || "原会话已移除"}
+                {useHub.getState().sessions.find((s) => s.id === r.sessionId)?.name ||
+                  "原会话已移除"}
               </h3>
               <CheckpointRestore
                 sessionId={r.sessionId}

@@ -37,6 +37,32 @@ fn event() -> Event {
     }
 }
 #[test]
+fn proposals_preserve_multiline_content_deduplicate_and_recheck_authorization() {
+    let mut c = channel("telegram");
+    let state = service(&c);
+    let store = crate::host_store::HostStore::open(&state.root).unwrap();
+    crate::host_queue::schema(&store).unwrap();
+    crate::task_inbox::schema(&store).unwrap();
+    let mut incoming = event();
+    incoming.text = "/propose\n整理报告\n保留第二行".into();
+    ingest(&state, &c, incoming).unwrap();
+    let id = pending(&state).unwrap()[0].id.clone();
+    let item = propose(&state, &store, &id).unwrap();
+    assert_eq!(item.draft.instruction, "整理报告\n保留第二行");
+    assert_eq!(item.draft.title, "整理报告 保留第二行");
+    assert_eq!(item.source.kind, "channel");
+    assert_eq!(item.state, "pending");
+    assert!(item.session_id.is_none());
+    assert_eq!(propose(&state, &store, &id).unwrap().id, item.id);
+    assert!(pending(&state).unwrap().is_empty());
+    c.config
+        .insert("allowedSenders".into(), "someone-else".into());
+    state.write(&[c]).unwrap();
+    assert!(propose(&state, &store, &id).is_err());
+    drop(store);
+    std::fs::remove_dir_all(&state.root).unwrap();
+}
+#[test]
 fn sender_authorization_is_exact_and_wechat_stays_bound_to_qr_owner() {
     let c = channel("telegram");
     assert!(authorized(&c, "owner"));

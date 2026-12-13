@@ -42,28 +42,47 @@ const nativeOperations = new Map<string, Promise<unknown>>();
 function browserOperation<T>(tabId: string, operation: () => Promise<T>): Promise<T> {
   const next = (nativeOperations.get(tabId) || Promise.resolve()).catch(() => {}).then(operation);
   nativeOperations.set(tabId, next);
-  void next.finally(() => {
-    if (nativeOperations.get(tabId) === next) nativeOperations.delete(tabId);
-  }).catch(() => {});
+  void next
+    .finally(() => {
+      if (nativeOperations.get(tabId) === next) nativeOperations.delete(tabId);
+    })
+    .catch(() => {});
   return next;
 }
 
-export function Browser({ visible, tab, startTools, mirror = false, surfaceSize = { width: 960, height: 640 } }: { visible: boolean; tab: ToolTab; startTools?: ReactNode; mirror?: boolean; surfaceSize?: { width: number; height: number } }) {
+export function Browser({
+  visible,
+  tab,
+  startTools,
+  mirror = false,
+  surfaceSize = { width: 960, height: 640 },
+}: {
+  visible: boolean;
+  tab: ToolTab;
+  startTools?: ReactNode;
+  mirror?: boolean;
+  surfaceSize?: { width: number; height: number };
+}) {
   const pixelMirror = mirror && desktop && /Mac/i.test(navigator.platform);
   const mirrorImage = useRef<HTMLImageElement>(null);
+  const [resizeSnapshot, setResizeSnapshot] = useState<string>();
   const mirrorRef = useRef(mirror);
   mirrorRef.current = mirror && visible;
   const tabId = tab.browserId || tab.id;
   const [url, setUrl] = useState("");
   const [current, setCurrent] = useState("");
-  const [localFile, setLocalFile] = useState<{path:string;content:string;paged?:boolean} | null>(null);
+  const [localFile, setLocalFile] = useState<{
+    path: string;
+    content: string;
+    paged?: boolean;
+  } | null>(null);
   const navigationId = useRef(0);
   const layoutId = useRef(0);
   const refreshLayout = useRef<() => void>(() => {});
   const localFileRef = useRef(localFile);
   localFileRef.current = localFile;
   const [picking, setPicking] = useState(false);
-  const activeSession = useHub(s => s.activeSession);
+  const activeSession = useHub((s) => s.activeSession);
   const [annotation, setAnnotation] = useState<{ source: string; sessionId: string } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const annotationGeneration = useRef(0);
@@ -73,11 +92,14 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   const [showAllSites, setShowAllSites] = useState(false);
   const navigating = useRef("");
   const localPreview = useRef("");
-  const localSource = useRef<{source:string;url:string} | null>(null);
-  const filePath = localFile?.path || (localSource.current ? artifactPath(localSource.current.source.split("#")[0]) : null);
-  const fileReference = filePath && (tab.sessionId || activeSession)
-    ? { cwd: "", path: filePath, sessionId: tab.sessionId || activeSession }
-    : undefined;
+  const localSource = useRef<{ source: string; url: string } | null>(null);
+  const filePath =
+    localFile?.path ||
+    (localSource.current ? artifactPath(localSource.current.source.split("#")[0]) : null);
+  const fileReference =
+    filePath && (tab.sessionId || activeSession)
+      ? { cwd: "", path: filePath, sessionId: tab.sessionId || activeSession }
+      : undefined;
   const host = useRef<HTMLDivElement>(null);
   const history = useRef<string[]>([]),
     index = useRef(-1);
@@ -94,23 +116,34 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   useLayoutEffect(() => {
     setAnnotation(null);
     setCapturing(false);
-    return () => { annotationGeneration.current++; };
+    return () => {
+      annotationGeneration.current++;
+    };
   }, [current, visible, activeSession, tabId]);
   useEffect(() => {
     if (!pixelMirror || !visible || !current || localFile || annotation) return;
-    let disposed = false, timer: ReturnType<typeof setTimeout>;
+    let disposed = false,
+      timer: ReturnType<typeof setTimeout>;
     const capture = async () => {
       try {
         if (document.hidden) return;
         const source = await call<string | null>("browser_snapshot", { tabId });
         if (disposed || !source) return;
-        const image = new Image(); image.src = source; await image.decode();
+        const image = new Image();
+        image.src = source;
+        await image.decode();
         if (!disposed && mirrorImage.current) mirrorImage.current.src = source;
-      } catch { /* Retain the previous frame while navigation finishes. */ }
-      finally { if (!disposed) timer = setTimeout(capture, 1000); }
+      } catch {
+        /* Retain the previous frame while navigation finishes. */
+      } finally {
+        if (!disposed) timer = setTimeout(capture, 1000);
+      }
     };
     void capture();
-    return () => { disposed = true; clearTimeout(timer); };
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
   }, [pixelMirror, visible, current, tabId, localFile, annotation]);
   useEffect(() => {
     try {
@@ -128,10 +161,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     const listenTo = <T,>(name: string, cb: (data: T) => void) => {
       void listen<T>(
         name,
-        (e) =>
-          !disposed &&
-          (e.payload as { tabId?: string })?.tabId === tabId &&
-          cb(e.payload),
+        (e) => !disposed && (e.payload as { tabId?: string })?.tabId === tabId && cb(e.payload),
         {
           target: "main",
         },
@@ -145,56 +175,81 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       (data) => {
         if (data.restore) {
           if (mirrorRef.current && useHub.getState().page === "workbench")
-            restoreToolTab(useToolDock.getState().tabs.find(t => t.id === tab.id) || tab);
+            restoreToolTab(useToolDock.getState().tabs.find((t) => t.id === tab.id) || tab);
           return;
         }
         if (localFileRef.current) return;
         if (!/^https?:\/\//i.test(data.url)) return;
+        const changed = navigating.current !== data.url;
         navigating.current = data.url;
         setCurrent(data.url);
-        const displayUrl = localSource.current && data.url.startsWith(localSource.current.url.split("/").slice(0,4).join("/") + "/") ? localSource.current.source : data.url;
-        setUrl(displayUrl);
-        useToolDock
-          .getState()
-          .patch(tab.id, {
-            url: displayUrl,
-            title: data.title || (displayUrl.startsWith("file:") ? decodeURIComponent(new URL(displayUrl).pathname.split("/").pop() || "本地文件") : new URL(data.url).host),
-          });
+        const displayUrl =
+          localSource.current &&
+          data.url.startsWith(localSource.current.url.split("/").slice(0, 4).join("/") + "/")
+            ? localSource.current.source
+            : data.url;
+        if (changed) setUrl(displayUrl);
+        const title =
+          data.title ||
+          (displayUrl.startsWith("file:")
+            ? decodeURIComponent(new URL(displayUrl).pathname.split("/").pop() || "本地文件")
+            : new URL(data.url).host);
+        const dock = useToolDock.getState();
+        const existing = dock.tabs.find((item) => item.id === tab.id);
+        if (existing?.url !== displayUrl || existing.title !== title)
+          dock.patch(tab.id, { url: displayUrl, title });
         if (data.loading !== undefined) setLoading(data.loading);
       },
     );
-    listenTo<{ active: boolean }>("browser-picker", (data) =>
-      setPicking(data.active),
-    );
+    listenTo<{ active: boolean }>("browser-picker", (data) => setPicking(data.active));
     listenTo<{ message: string }>("browser-notice", ({ message }) => {
       setLoading(false);
       notify(message);
     });
     listenTo<BrowserReference>("browser-element-selected", (data) => {
       setPicking(false);
-      window.dispatchEvent(
-        new CustomEvent("lumo:browser-reference", { detail: data }),
-      );
+      window.dispatchEvent(new CustomEvent("lumo:browser-reference", { detail: data }));
     });
     return () => {
       disposed = true;
       unsubscribers.forEach((off) => off());
     };
   }, [tabId]);
-  const setNativeLayout = useCallback((bounds: typeof hiddenBounds, visible: boolean, mirror = false) => {
-    const requestId = ++layoutId.current;
-    return browserOperation(tabId, () => {
-      if (requestId !== layoutId.current) return Promise.resolve();
-      return call("browser_layout", { tabId, bounds, visible, mirror });
-    });
-  }, [tabId]);
+  useEffect(() => {
+    if (!desktop || !visible || !current || localFile) return;
+    const sync = () => {
+      if (!document.hidden) void call("browser_action", { action: "sync", tabId }).catch(() => {});
+    };
+    const timer = setInterval(sync, 500);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [tabId, visible, current, localFile]);
+  const setNativeLayout = useCallback(
+    (bounds: typeof hiddenBounds, visible: boolean, mirror = false) => {
+      const requestId = ++layoutId.current;
+      return browserOperation(tabId, () => {
+        if (requestId !== layoutId.current) return Promise.resolve();
+        return call("browser_layout", { tabId, bounds, visible, mirror });
+      });
+    },
+    [tabId],
+  );
   useLayoutEffect(() => {
     if (!desktop) return;
     return () => {
       ++navigationId.current;
       ++layoutId.current;
-      void browserOperation(tabId, () => call("browser_close", { tabId })).catch(e => notify(errorText(e)));
-      if (localPreview.current) void call("close_html_preview", { id: localPreview.current }).catch(() => {});
+      void browserOperation(tabId, () => call("browser_close", { tabId })).catch((e) =>
+        notify(errorText(e)),
+      );
+      if (localPreview.current)
+        void call("close_html_preview", { id: localPreview.current }).catch(() => {});
       localPreview.current = "";
       navigating.current = "";
     };
@@ -207,7 +262,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     }
     if (pixelMirror) {
       const park = () => {
-        void setNativeLayout(hiddenBounds, true, true).catch(e => notify(errorText(e)));
+        void setNativeLayout(hiddenBounds, true, true).catch((e) => notify(errorText(e)));
       };
       refreshLayout.current = park;
       park();
@@ -218,6 +273,13 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     }
     let frame = 0;
     let lastLayout = "";
+    let revision = 0,
+      disposed = false;
+    let preparing: Promise<void> | undefined;
+    const painted = () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -227,30 +289,69 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         const top = Math.max(rect.top, pane.top, 0);
         const right = Math.min(rect.right, pane.right, window.innerWidth);
         const bottom = Math.min(rect.bottom, pane.bottom, window.innerHeight);
-        const blocked = !!document.querySelector(".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip))");
+        const blocked = !!document.querySelector(overlay);
+        const dragging = !!document.querySelector(".resize-shield");
         const bounds = { x: left, y: top, width: right - left, height: bottom - top };
         const show = element.isConnected && !blocked && bounds.width > 0 && bounds.height > 0;
-        const signature = show ? JSON.stringify(bounds) : "hidden";
+        const signature = JSON.stringify([show ? bounds : "hidden", dragging]);
         if (signature === lastLayout) return;
         lastLayout = signature;
-        void setNativeLayout(show ? bounds : hiddenBounds, show, mirror).catch(e => notify(errorText(e)));
+        const version = ++revision;
+        void (async () => {
+          if (dragging)
+            await (preparing ??= (async () => {
+              const source = await call<string | null>("browser_snapshot", { tabId }).catch(
+                () => null,
+              );
+              if (!source || disposed) return;
+              const image = new Image();
+              image.src = source;
+              await image.decode();
+              if (disposed) return;
+              setResizeSnapshot(source);
+              await painted();
+            })());
+          if (disposed || revision !== version) return;
+          await setNativeLayout(show ? bounds : hiddenBounds, show, mirror);
+          if (!dragging) {
+            await painted();
+            if (disposed || revision !== version) return;
+            preparing = undefined;
+            setResizeSnapshot(undefined);
+          }
+        })().catch((e) => {
+          if (!disposed && revision === version) notify(errorText(e));
+        });
       });
     };
-    refreshLayout.current = () => { lastLayout = ""; update(); };
+    refreshLayout.current = () => {
+      lastLayout = "";
+      update();
+    };
     const observer = new ResizeObserver(update);
     observer.observe(element);
     const shell = element.closest(".app-shell");
     if (shell) observer.observe(shell);
-    const overlay = ".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip))";
-    const mutations = new MutationObserver(records => {
-      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
-        node instanceof Element && (node.matches(overlay) || node.querySelector(overlay))))) update();
+    const overlay =
+      ".resize-shield, .modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip)), dialog[open], .lumo-message, .toast";
+    const mutations = new MutationObserver((records) => {
+      if (
+        records.some((record) =>
+          [...record.addedNodes, ...record.removedNodes].some(
+            (node) =>
+              node instanceof Element && (node.matches(overlay) || node.querySelector(overlay)),
+          ),
+        )
+      )
+        update();
     });
     mutations.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
     update();
     return () => {
+      disposed = true;
+      setResizeSnapshot(undefined);
       refreshLayout.current = () => {};
       cancelAnimationFrame(frame);
       observer.disconnect();
@@ -265,7 +366,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     try {
       const requested = normalizeBrowserUrl(input);
       let target = requested;
-      let file: {path:string;content:string;paged?:boolean} | null = null;
+      let file: { path: string; content: string; paged?: boolean } | null = null;
       if (target.startsWith("file:")) {
         if (!desktop) throw Error("本地文件请在客户端中打开");
         const fileUrl = new URL(target);
@@ -273,28 +374,39 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
         const kind = previewKind(path);
         const text = ["code", "markdown", "html"].includes(kind);
-        const size = text ? await call<number>("read_preview_size", { cwd: "", path }).catch(() => 0) : 0;
+        const size = text
+          ? await call<number>("read_preview_size", { cwd: "", path }).catch(() => 0)
+          : 0;
         const paged = size > (kind === "html" ? 3.5 : 4) * 1024 * 1024;
-        const content = text && !paged ? await call<string>("read_preview_file", { cwd: "", path }) : "";
+        const content =
+          text && !paged ? await call<string>("read_preview_file", { cwd: "", path }) : "";
         if (requestId !== navigationId.current) return;
         if (kind !== "html" || paged) {
-          file = {path, content, paged};
+          file = { path, content, paged };
           localSource.current = null;
-          if (localPreview.current) void call("close_html_preview", {id:localPreview.current}).catch(() => {});
+          if (localPreview.current)
+            void call("close_html_preview", { id: localPreview.current }).catch(() => {});
           localPreview.current = "";
         } else {
-        const preview = await call<{id:string;url:string}>("open_html_preview", { cwd: "", path, content });
-        if (requestId !== navigationId.current) {
-          void call("close_html_preview", { id: preview.id }).catch(() => {});
-          return;
+          const preview = await call<{ id: string; url: string }>("open_html_preview", {
+            cwd: "",
+            path,
+            content,
+          });
+          if (requestId !== navigationId.current) {
+            void call("close_html_preview", { id: preview.id }).catch(() => {});
+            return;
+          }
+          const previous = localPreview.current;
+          localPreview.current = preview.id;
+          if (previous) void call("close_html_preview", { id: previous }).catch(() => {});
+          target = preview.url + fileUrl.hash;
+          localSource.current = { source: requested, url: preview.url };
         }
-        const previous = localPreview.current;
-        localPreview.current = preview.id;
-        if (previous) void call("close_html_preview", { id: previous }).catch(() => {});
-        target = preview.url + fileUrl.hash;
-        localSource.current = { source: requested, url: preview.url };
-        }
-      } else if (!localSource.current || !target.startsWith(new URL(localSource.current.url).origin + "/")) {
+      } else if (
+        !localSource.current ||
+        !target.startsWith(new URL(localSource.current.url).origin + "/")
+      ) {
         localSource.current = null;
       }
       if (requestId !== navigationId.current) return;
@@ -303,19 +415,32 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       navigating.current = target;
       setUrl(requested);
       setCurrent(target);
-      useToolDock
-        .getState()
-        .patch(tab.id, { url: requested, title: requested.startsWith("file:") ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件") : new URL(target).host });
+      useToolDock.getState().patch(tab.id, {
+        url: requested,
+        title: requested.startsWith("file:")
+          ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件")
+          : new URL(target).host,
+      });
       setPicking(false);
       if (historyIndex !== undefined) index.current = historyIndex;
       else {
         history.current = [...history.current.slice(0, index.current + 1), requested];
         index.current = history.current.length - 1;
       }
-      const entry = { url: requested, title: requested.startsWith("file:") ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件") : new URL(target).host, visitedAt: Date.now() };
+      const entry = {
+        url: requested,
+        title: requested.startsWith("file:")
+          ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件")
+          : new URL(target).host,
+        visitedAt: Date.now(),
+      };
       setRecentSites((previous) => {
         const next = [entry, ...previous.filter((item) => item.url !== requested)].slice(0, 12);
-        try { localStorage.setItem("lumo.browser-history", JSON.stringify(next)); } catch { /* storage unavailable */ }
+        try {
+          localStorage.setItem("lumo.browser-history", JSON.stringify(next));
+        } catch {
+          /* storage unavailable */
+        }
         return next;
       });
       if (file) {
@@ -330,7 +455,8 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             tabId,
             url: target,
             bounds: {
-              x: 0, y: 0,
+              x: 0,
+              y: 0,
               width: mirror || !r?.width ? surfaceSize.width : r.width,
               height: mirror || !r?.height ? surfaceSize.height : r.height,
             },
@@ -354,7 +480,10 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
     try {
       if (localFile) {
         if (action === "reload") await navigate(current, index.current);
-        else if (action === "back" || action === "forward") { const next = index.current + (action === "back" ? -1 : 1); if (history.current[next]) await navigate(history.current[next], next); }
+        else if (action === "back" || action === "forward") {
+          const next = index.current + (action === "back" ? -1 : 1);
+          if (history.current[next]) await navigate(history.current[next], next);
+        }
         return;
       }
       if (action === "reload" && localSource.current) {
@@ -377,7 +506,10 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
   };
   const startAnnotation = async () => {
     if (capturing || !activeSession) return;
-    if (annotation) { setAnnotation(null); return; }
+    if (annotation) {
+      setAnnotation(null);
+      return;
+    }
     const generation = ++annotationGeneration.current;
     setCapturing(true);
     try {
@@ -388,8 +520,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
       await setNativeLayout(hiddenBounds, false, mirror);
       if (generation === annotationGeneration.current)
         setAnnotation({ source, sessionId: activeSession });
-      else
-        refreshLayout.current();
+      else refreshLayout.current();
     } catch (error) {
       if (generation === annotationGeneration.current) notify(errorText(error));
     } finally {
@@ -432,7 +563,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
             size={15}
             onRefresh={async () => {
               await action("reload");
-              if (localFile) setRevision(value => value + 1);
+              if (localFile) setRevision((value) => value + 1);
             }}
           />
         </div>
@@ -453,7 +584,9 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           tooltip={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
           aria-label="圈画网页并提问"
           aria-pressed={!!annotation}
-          disabled={!captureSupported || !current || !!localFile || loading || capturing || !activeSession}
+          disabled={
+            !captureSupported || !current || !!localFile || loading || capturing || !activeSession
+          }
           onClick={() => void startAnnotation()}
         >
           {capturing ? <Loader2 size={15} className="spin" /> : <Pencil size={15} />}
@@ -475,9 +608,7 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
           disabled={!current}
           onClick={() => {
             if (desktop)
-              void call("browser_external", { url: current }).catch((e) =>
-                notify(errorText(e)),
-              );
+              void call("browser_external", { url: current }).catch((e) => notify(errorText(e)));
             else
               void openUrl(current).catch(() =>
                 window.open(current, "_blank", "noopener,noreferrer"),
@@ -488,38 +619,91 @@ export function Browser({ visible, tab, startTools, mirror = false, surfaceSize 
         </ToolIconButton>
       </form>
       {picking && (
-        <div className="browser-picker-hint">
-          点击元素后就地标注，再添加到会话 · Esc 取消
-        </div>
+        <div className="browser-picker-hint">点击元素后就地标注，再添加到会话 · Esc 取消</div>
       )}
       <div ref={host} className="browser-surface">
-        {annotation && <VisualAnnotation source={annotation.source} onClose={() => setAnnotation(null)}
-          onAttach={async data => {
-            await attachVisualAnnotation(annotation.sessionId, "网页标注.png", data);
-            setAnnotation(null);
-          }} />}
-        {localFile && <div className="browser-local-file" key={localFile.path}>
-          {localFile.paged
-            ? <FileReferenceMenu target={fileReference}><PagedFilePreview cwd="" path={localFile.path} key={revision} /></FileReferenceMenu>
-            : previewKind(localFile.path) === "code"
-            ? <WorkspaceCode path={localFile.path} value={localFile.content} dark={document.documentElement.dataset.theme === "dark"} fileReference={fileReference} />
-            : <FileReferenceMenu target={fileReference}><ArtifactPreview cwd="" path={localFile.path} content={localFile.content}
-                revision={revision} imageSessionId={fileReference?.sessionId} /></FileReferenceMenu>}
-        </div>}
-        {pixelMirror && current && !localFile && <img ref={mirrorImage} className="browser-pixel-mirror" alt="网页实时镜像" draggable={false} />}
+        {annotation && (
+          <VisualAnnotation
+            source={annotation.source}
+            onClose={() => setAnnotation(null)}
+            onAttach={async (data) => {
+              await attachVisualAnnotation(annotation.sessionId, "网页标注.png", data);
+              setAnnotation(null);
+            }}
+          />
+        )}
+        {localFile && (
+          <div className="browser-local-file" key={localFile.path}>
+            {localFile.paged ? (
+              <FileReferenceMenu target={fileReference}>
+                <PagedFilePreview cwd="" path={localFile.path} key={revision} />
+              </FileReferenceMenu>
+            ) : previewKind(localFile.path) === "code" ? (
+              <WorkspaceCode
+                path={localFile.path}
+                value={localFile.content}
+                dark={document.documentElement.dataset.theme === "dark"}
+                fileReference={fileReference}
+              />
+            ) : (
+              <FileReferenceMenu target={fileReference}>
+                <ArtifactPreview
+                  cwd=""
+                  path={localFile.path}
+                  content={localFile.content}
+                  revision={revision}
+                  imageSessionId={fileReference?.sessionId}
+                />
+              </FileReferenceMenu>
+            )}
+          </div>
+        )}
+        {pixelMirror && current && !localFile && (
+          <img
+            ref={mirrorImage}
+            className="browser-pixel-mirror"
+            alt="网页实时镜像"
+            draggable={false}
+          />
+        )}
+        {resizeSnapshot && !pixelMirror && (
+          <img
+            className="browser-pixel-mirror"
+            src={resizeSnapshot}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+          />
+        )}
         {!current && (
           <div className={`browser-start-page ${showAllSites ? "expanded" : ""}`}>
             {startTools}
             {recentSites.length > 0 && (
-              <section className={`browser-recent ${showAllSites ? "expanded" : ""}`} aria-label="最近打开的网站">
+              <section
+                className={`browser-recent ${showAllSites ? "expanded" : ""}`}
+                aria-label="最近打开的网站"
+              >
                 <div className="browser-recent-title">最近打开</div>
-                <div className="browser-recent-list">{(showAllSites ? recentSites : recentSites.slice(0, 5)).map((site) => (
-                  <UiButton key={site.url} onClick={() => void navigate(site.url)}>
-                    <Globe size={14} />
-                    <span><b>{site.title}</b><small>{site.url}</small></span>
+                <div className="browser-recent-list">
+                  {(showAllSites ? recentSites : recentSites.slice(0, 5)).map((site) => (
+                    <UiButton key={site.url} onClick={() => void navigate(site.url)}>
+                      <Globe size={14} />
+                      <span>
+                        <b>{site.title}</b>
+                        <small>{site.url}</small>
+                      </span>
+                    </UiButton>
+                  ))}
+                </div>
+                {recentSites.length > 5 && (
+                  <UiButton
+                    className="browser-recent-toggle"
+                    aria-expanded={showAllSites}
+                    onClick={() => setShowAllSites((value) => !value)}
+                  >
+                    {showAllSites ? "收起" : `展开其余 ${recentSites.length - 5} 个网站`}
                   </UiButton>
-                ))}</div>
-                {recentSites.length > 5 && <UiButton className="browser-recent-toggle" aria-expanded={showAllSites} onClick={()=>setShowAllSites(value=>!value)}>{showAllSites ? "收起" : `展开其余 ${recentSites.length - 5} 个网站`}</UiButton>}
+                )}
               </section>
             )}
           </div>

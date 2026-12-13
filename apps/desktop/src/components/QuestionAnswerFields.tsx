@@ -1,7 +1,7 @@
 import { Button, Textarea } from "@lumo/ui";
 import { Check } from "lucide-react";
 import { useId } from "react";
-import "../question-interaction.css";
+import "../question-interaction.less";
 
 export type AnswerOption = { label: string; description?: string };
 
@@ -9,9 +9,7 @@ export type AnswerOption = { label: string; description?: string };
 export function composeQuestionAnswer(choice: string, details: string) {
   const selected = choice.trim(),
     extra = details.trim();
-  return selected && extra
-    ? `${selected}\n\n补充说明：${extra}`
-    : selected || extra;
+  return selected && extra ? `${selected}\n\n补充说明：${extra}` : selected || extra;
 }
 
 export function QuestionAnswerFields({
@@ -43,9 +41,7 @@ export function QuestionAnswerFields({
                 key={`${index}-${option.label}`}
                 aria-pressed={choice === option.label}
                 disabled={disabled}
-                onClick={() =>
-                  onChoice(choice === option.label ? "" : option.label)
-                }
+                onClick={() => onChoice(choice === option.label ? "" : option.label)}
               >
                 <span className="answer-choice-index" aria-hidden="true">
                   {option.label.match(/^([A-Z])\s*[|｜]/)?.[1] || index + 1}

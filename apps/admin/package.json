@@ -5,18 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1431 --strictPort",
-    "build": "vite build",
-    "check": "tsc --noEmit --allowJs --checkJs false --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src/main.jsx"
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@lumo/ui": "workspace:*",
     "@lumo/web-shared": "workspace:*",
+    "echarts": "^5.6.0",
     "lucide-react": "^0.468.0",
     "react": "19.1.0",
-    "react-dom": "19.1.0",
-    "@lumo/ui": "workspace:*"
+    "react-dom": "19.1.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.4.0",
+    "less": "^4.9.1",
     "vite": "^6.3.0"
   }
 }

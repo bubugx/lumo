@@ -10,23 +10,40 @@ import {
 
 describe("forge repository and request boundary", () => {
   it("supports Gitee and explicit internal hosts without leaking credentials to another instance", async () => {
-    expect(forgeRepository("https://gitee.com/acme/app.git", "gitee")).toBe("https://gitee.com/acme/app");
-    expect(forgeRepository("https://git.company.test:8443/group/sub/app", "gitlab", "git.company.test:8443")).toBe("https://git.company.test:8443/group/sub/app");
-    expect(()=>forgeRepository("https://git.company.test.evil.test/acme/app", "gitlab", "git.company.test")).toThrow();
+    expect(forgeRepository("https://gitee.com/acme/app.git", "gitee")).toBe(
+      "https://gitee.com/acme/app",
+    );
+    expect(
+      forgeRepository(
+        "https://git.company.test:8443/group/sub/app",
+        "gitlab",
+        "git.company.test:8443",
+      ),
+    ).toBe("https://git.company.test:8443/group/sub/app");
+    expect(() =>
+      forgeRepository("https://git.company.test.evil.test/acme/app", "gitlab", "git.company.test"),
+    ).toThrow();
     expect(forgeTokenUrl("github")).toBe("https://github.com/settings/tokens?type=beta");
     expect(forgeTokenUrl("gitee")).toBe("https://gitee.com/profile/personal_access_tokens");
-    expect(forgeTokenUrl("gitlab", "https://git.company.test:8443/")).toBe("https://git.company.test:8443/-/user_settings/personal_access_tokens");
-    expect(()=>forgeTokenUrl("gitlab", "user:secret@evil.test")).toThrow();
-    const invoke=vi.fn().mockResolvedValue({}); const client=new ForgeClient(invoke as any);
-    await client.connect("gitlab","local-secret","git.company.test");
-    await client.status("gitlab","git.other.test");
-    expect(invoke.mock.calls[0][1]).toEqual({provider:"gitlab",rawHost:"git.company.test",token:"local-secret"});
-    expect(invoke.mock.calls[1][1]).toEqual({provider:"gitlab",rawHost:"git.other.test"});
+    expect(forgeTokenUrl("gitlab", "https://git.company.test:8443/")).toBe(
+      "https://git.company.test:8443/-/user_settings/personal_access_tokens",
+    );
+    expect(() => forgeTokenUrl("gitlab", "user:secret@evil.test")).toThrow();
+    const invoke = vi.fn().mockResolvedValue({});
+    const client = new ForgeClient(invoke as any);
+    await client.connect("gitlab", "local-secret", "git.company.test");
+    await client.status("gitlab", "git.other.test");
+    expect(invoke.mock.calls[0][1]).toEqual({
+      provider: "gitlab",
+      rawHost: "git.company.test",
+      token: "local-secret",
+    });
+    expect(invoke.mock.calls[1][1]).toEqual({ provider: "gitlab", rawHost: "git.other.test" });
   });
   it("keeps nested GitLab groups and rejects normalisation tricks and non-repository links", () => {
-    expect(
-      forgeRepository("https://gitlab.com/acme/nested/app.git/", "gitlab"),
-    ).toBe("https://gitlab.com/acme/nested/app");
+    expect(forgeRepository("https://gitlab.com/acme/nested/app.git/", "gitlab")).toBe(
+      "https://gitlab.com/acme/nested/app",
+    );
     for (const value of [
       "https://github.com/acme/app/pull/1",
       "https://github.com/acme/../app",
@@ -54,9 +71,7 @@ describe("forge repository and request boundary", () => {
       "forge_connect",
       { provider: "github", rawHost: "github.com", token: "synthetic-secret" },
     ]);
-    expect(JSON.stringify(invoke.mock.calls.slice(1))).not.toContain(
-      "synthetic-secret",
-    );
+    expect(JSON.stringify(invoke.mock.calls.slice(1))).not.toContain("synthetic-secret");
     expect(invoke.mock.calls[5]).toEqual([
       "forge_pull_request_comments",
       {

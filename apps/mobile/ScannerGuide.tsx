@@ -4,14 +4,8 @@ export default function ScannerGuide() {
   const { width, height } = useWindowDimensions();
   const size = Math.min(width - 72, height * 0.34, 280);
   return (
-    <View
-      pointerEvents="none"
-      accessibilityLabel="二维码定位框"
-      style={StyleSheet.absoluteFill}
-    >
-      <View
-        style={{ height: Math.max(50, height * 0.2), backgroundColor: "#0008" }}
-      />
+    <View pointerEvents="none" accessibilityLabel="二维码定位框" style={StyleSheet.absoluteFill}>
+      <View style={{ height: Math.max(50, height * 0.2), backgroundColor: "#0008" }} />
       <View style={{ height: size, flexDirection: "row" }}>
         <View style={{ flex: 1, backgroundColor: "#0008" }} />
         <View
@@ -22,14 +16,11 @@ export default function ScannerGuide() {
             borderColor: "#ffffff60",
           }}
         >
-          {[
-            styles.topLeft,
-            styles.topRight,
-            styles.bottomLeft,
-            styles.bottomRight,
-          ].map((corner, i) => (
-            <View key={i} style={[styles.corner, corner]} />
-          ))}
+          {[styles.topLeft, styles.topRight, styles.bottomLeft, styles.bottomRight].map(
+            (corner, i) => (
+              <View key={i} style={[styles.corner, corner]} />
+            ),
+          )}
           <View
             style={{
               position: "absolute",
@@ -51,9 +42,7 @@ export default function ScannerGuide() {
           paddingTop: 20,
         }}
       >
-        <Text style={{ color: "white", fontSize: 15 }}>
-          将电脑上的二维码放入框内
-        </Text>
+        <Text style={{ color: "white", fontSize: 15 }}>将电脑上的二维码放入框内</Text>
       </View>
     </View>
   );

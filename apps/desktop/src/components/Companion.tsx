@@ -1,8 +1,6 @@
 import { lazy, Suspense, type ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
-const Scene = lazy(() =>
-  import("./CompanionScene").then((m) => ({ default: m.Companion })),
-);
+const Scene = lazy(() => import("./CompanionScene").then((m) => ({ default: m.Companion })));
 export function Companion(props: ComponentProps<typeof Scene>) {
   return (
     <Suspense

@@ -1,10 +1,6 @@
 import type { Status } from "./types";
 export type CompanionState = Status | "running";
-export function companionPose(
-  state: CompanionState,
-  t: number,
-  reduced = false,
-) {
+export function companionPose(state: CompanionState, t: number, reduced = false) {
   const wave = reduced ? 0 : Math.sin(t * 1.6);
   const pose = {
     x: 0,

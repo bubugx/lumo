@@ -60,12 +60,8 @@
         "preview": "data:ignored"
       }
     ],
-    "mentionIds": [
-      "directory:/项目"
-    ],
-    "contextIds": [
-      "rule"
-    ],
+    "mentionIds": ["directory:/项目"],
+    "contextIds": ["rule"],
     "commands": [
       {
         "id": "command:build",
@@ -106,13 +102,7 @@
       "user",
       null,
       "你",
-      [
-        [
-          "old-text",
-          "text",
-          "中文\r\n路径 C:\\目录\\a.ts\n😀  "
-        ]
-      ],
+      [["old-text", "text", "中文\r\n路径 C:\\目录\\a.ts\n😀  "]],
       [],
       [],
       [],
@@ -124,16 +114,8 @@
       "old-run",
       "Agent",
       [
-        [
-          "old-response",
-          "text",
-          "保留历史"
-        ],
-        [
-          "old-tool",
-          "tool",
-          "{\"ok\":true}"
-        ]
+        ["old-response", "text", "保留历史"],
+        ["old-tool", "tool", "{\"ok\":true}"]
       ],
       [],
       [],
@@ -145,43 +127,13 @@
       "user",
       null,
       "你",
+      [["text", "text", "执行任务\n\t\"quoted\"\u0000"]],
+      [["image", "界面😀.png", "/项目/界面.png", "image/png", 15]],
+      ["directory:/项目"],
+      ["rule"],
       [
-        [
-          "text",
-          "text",
-          "执行任务\n\t\"quoted\"\u0000"
-        ]
-      ],
-      [
-        [
-          "image",
-          "界面😀.png",
-          "/项目/界面.png",
-          "image/png",
-          15
-        ]
-      ],
-      [
-        "directory:/项目"
-      ],
-      [
-        "rule"
-      ],
-      [
-        [
-          "command:build",
-          "build",
-          "构建",
-          "构建 $ARGUMENTS",
-          false
-        ],
-        [
-          "command:compact",
-          "compact",
-          "压缩",
-          null,
-          true
-        ]
+        ["command:build", "build", "构建", "构建 $ARGUMENTS", false],
+        ["command:compact", "compact", "压缩", null, true]
       ]
     ]
   ],
@@ -190,10 +142,7 @@
     "userMessageId": "user",
     "assistantMessageId": "answer",
     "nativeKey": "codex/default/full",
-    "beforeIds": [
-      "old-user",
-      "old-answer"
-    ],
+    "beforeIds": ["old-user", "old-answer"],
     "historyDigest": "eb82cf1fe0bbc14580ad565fddb566aee4e77a6f0ad0b7dd8d82cba13c99e181",
     "userDigest": "b8d3a5000f4187c5410c0c42f301559c4526fcc069ccfcab5a5948c1ec80058c",
     "version": 1

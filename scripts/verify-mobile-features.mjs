@@ -1,5 +1,8 @@
-import { verifyMobileComposerViewport, verifyMobileSearchNavigation } from './lib/verify-mobile-search.mjs';
-import { build } from "esbuild";
+import {
+  verifyMobileComposerViewport,
+  verifyMobileSearchNavigation,
+} from "./lib/verify-mobile-search.mjs";
+import { build } from "./lib/build-frontend.mjs";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { resolve, extname, join } from "node:path";
@@ -10,12 +13,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import WebSocket from "ws";
 import { PNG } from "pngjs";
-import {
-  pairingLink,
-  encode64,
-  encryptPacket,
-  decryptPacket,
-} from "@lumo/protocol";
+import { pairingLink, encode64, encryptPacket, decryptPacket } from "@lumo/protocol";
 
 // Real mobile production export + desktop dispatch/store + public encrypted relay.
 // Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
@@ -23,7 +21,7 @@ let origin = process.env.LUMO_PUBLIC_ORIGIN || "http://127.0.0.1:4545";
 const temp = await mkdtemp(join(tmpdir(), "lumo-mobile-features-"));
 let relay;
 if (process.env.LUMO_LOCAL_RELAY === "1") {
-  const { createApp } = await import("../apps/server/src/app.mjs");
+  const { createApp } = await import("../apps/server/src/app.ts");
   relay = await createApp({
     database: join(temp, "relay.sqlite"),
     logger: false,
@@ -34,7 +32,7 @@ if (process.env.LUMO_LOCAL_RELAY === "1") {
 const root = resolve("apps/mobile/dist");
 const screenshots = resolve(process.env.LUMO_MOBILE_SCREENSHOTS || "work/deploy/screenshots");
 await mkdir(screenshots, { recursive: true });
-const capture = name => join(screenshots, name + ".png");
+const capture = (name) => join(screenshots, name + ".png");
 const harnessPath = resolve("work/deploy/mobile-desktop-harness.mjs");
 await build({
   stdin: {
@@ -91,8 +89,7 @@ await build({
   ],
 });
 const pixels = new PNG({ width: 320, height: 200 });
-for (let i = 0; i < pixels.data.length; i++)
-  pixels.data[i] = (i * 73 + (i >> 8) * 31) % 256;
+for (let i = 0; i < pixels.data.length; i++) pixels.data[i] = (i * 73 + (i >> 8) * 31) % 256;
 globalThis.__mobileSmoke = {
   root: temp,
   image: PNG.sync.write(pixels).toString("base64"),
@@ -104,17 +101,13 @@ const { dispatch, useHub } = await import(pathToFileURL(harnessPath));
 globalThis.__mobileSmoke.hub = useHub;
 const server = createServer(async (req, res) => {
   try {
-    let path = resolve(
-      root,
-      "." + new URL(req.url, "http://localhost").pathname,
-    );
+    let path = resolve(root, "." + new URL(req.url, "http://localhost").pathname);
     if (path !== root && !path.startsWith(root + "/")) throw Error("path");
     if (path === root) path = resolve(root, "index.html");
     res.setHeader(
       "Content-Type",
-      { ".js": "text/javascript", ".html": "text/html", ".ttf": "font/ttf" }[
-        extname(path)
-      ] || "application/octet-stream",
+      { ".js": "text/javascript", ".html": "text/html", ".ttf": "font/ttf" }[extname(path)] ||
+        "application/octet-stream",
     );
     res.end(await readFile(path));
   } catch {
@@ -123,14 +116,11 @@ const server = createServer(async (req, res) => {
   }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const address =
-  process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`;
+const address = process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`;
 const headers = { origin, "x-lumo-client": "web" };
 let browser, socket, pairing;
 try {
-  pairing = await (
-    await fetch(origin + "/v1/pairings", { method: "POST", headers })
-  ).json();
+  pairing = await (await fetch(origin + "/v1/pairings", { method: "POST", headers })).json();
   const key = encode64(randomBytes(32));
   socket = new WebSocket(origin.replace(/^http/, "ws") + "/v1/relay");
   await new Promise((done, reject) => {
@@ -161,7 +151,14 @@ try {
   const backgroundTasks = [];
   let deviceTask;
   const availability = {
-    settings: { onPower: true, duringTasks: true, launchAtLogin: false, wakeBridge: false, wakeMac: "", wakeBroadcast: "" },
+    settings: {
+      onPower: true,
+      duringTasks: true,
+      launchAtLogin: false,
+      wakeBridge: false,
+      wakeMac: "",
+      wakeBroadcast: "",
+    },
     platform: "macos",
     supported: true,
     powerSource: "ac",
@@ -176,8 +173,8 @@ try {
   let chain = Promise.resolve();
   let delayedSnapshot;
   let firstSendId;
-  const getSnapshot = async () => delayedSnapshot ??
-    await dispatch({ type: "request", method: "snapshot" });
+  const getSnapshot = async () =>
+    delayedSnapshot ?? (await dispatch({ type: "request", method: "snapshot" }));
   socket.on("message", (data) => {
     const packet = JSON.parse(data.toString());
     if (packet.type !== "packet") return;
@@ -203,9 +200,9 @@ try {
             delayedSnapshot = await getSnapshot();
             setTimeout(() => {
               delayedSnapshot = undefined;
-              void getSnapshot().then(result => send({ type: "snapshot", result }));
+              void getSnapshot().then((result) => send({ type: "snapshot", result }));
             }, 1600);
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await new Promise((resolve) => setTimeout(resolve, 500));
           }
           const fixtures = {
             agent_models: { native: [{ id: "qa-model", name: "QA Model" }], profiles: [] },
@@ -220,9 +217,16 @@ try {
           let result;
           if (request.method === "native_run") {
             assert.equal(request.args.text, "整理今天的后台记录");
-            const task = { id: "qa-native-task", sessionId: "qa-background-chat", runId: "qa-background-run",
-              text: request.args.text, createdAt: Date.now(), status: "completed", approvals: [],
-              result: { status: "completed", text: "后台执行结果已同步" } };
+            const task = {
+              id: "qa-native-task",
+              sessionId: "qa-background-chat",
+              runId: "qa-background-run",
+              text: request.args.text,
+              createdAt: Date.now(),
+              status: "completed",
+              approvals: [],
+              result: { status: "completed", text: "后台执行结果已同步" },
+            };
             if (!backgroundTasks.length) backgroundTasks.push(task);
             result = { id: task.id, sessionId: task.sessionId, runId: task.runId, accepted: true };
           } else if (request.method === "dispatch_device_task") {
@@ -230,17 +234,36 @@ try {
             assert.equal(request.args.origin.deviceName, "手机");
             deviceTask = request.args.taskId;
             result = await dispatch(request);
-            const session = useHub.getState().sessions.find(item => item.id === result.id);
-            useHub.setState({ sessions: useHub.getState().sessions.map(item => item === session ? {
-              ...item, status: "completed", messages: [...item.messages, {
-                id: "qa-device-reply", name: "Codex", role: "assistant", time: Date.now(), status: "completed",
-                blocks: [{ id: "qa-result", type: "text", text: "来自电脑的协作结果" }],
-              }],
-            } : item) });
+            const session = useHub.getState().sessions.find((item) => item.id === result.id);
+            useHub.setState({
+              sessions: useHub.getState().sessions.map((item) =>
+                item === session
+                  ? {
+                      ...item,
+                      status: "completed",
+                      messages: [
+                        ...item.messages,
+                        {
+                          id: "qa-device-reply",
+                          name: "Codex",
+                          role: "assistant",
+                          time: Date.now(),
+                          status: "completed",
+                          blocks: [{ id: "qa-result", type: "text", text: "来自电脑的协作结果" }],
+                        },
+                      ],
+                    }
+                  : item,
+              ),
+            });
           } else {
-            result = fixtures[request.method] ?? await dispatch(request);
+            result = fixtures[request.method] ?? (await dispatch(request));
           }
-          send({ type: "response", id: request.id, result: request.method === "snapshot" && delayedSnapshot ? delayedSnapshot : result });
+          send({
+            type: "response",
+            id: request.id,
+            result: request.method === "snapshot" && delayedSnapshot ? delayedSnapshot : result,
+          });
         } catch (e) {
           send({ type: "response", id: request.id, error: e.message });
         }
@@ -260,14 +283,13 @@ try {
     isMobile: true,
     hasTouch: true,
   });
-  await context.addInitScript(() =>
-    { if (window === window.top) localStorage.setItem("lumo.telemetry", "false"); },
-  );
+  await context.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("lumo.telemetry", "false");
+  });
   const link = pairingLink(origin, pairing.room, pairing.mobileToken, key);
-  await context.addInitScript(
-    (link) => { if (window === window.top) localStorage.setItem("lumo.pairing", link); },
-    link,
-  );
+  await context.addInitScript((link) => {
+    if (window === window.top) localStorage.setItem("lumo.pairing", link);
+  }, link);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(60000);
@@ -281,22 +303,20 @@ try {
       await dialog.dismiss();
     }
   });
-  const more = () =>
-    page.getByRole("button", { name: "更多", exact: true }).click();
+  const more = () => page.getByRole("button", { name: "更多", exact: true }).click();
   const closePanel = async () => {
     const close = page.getByRole("button", { name: "关闭选择", exact: true });
-    if (await page.getByRole("dialog",{name:"会话列表",exact:true}).count()) await page.mouse.click(page.viewportSize().width-4,200);
-    else if (await close.count() > 1) await close.last().click();
+    if (await page.getByRole("dialog", { name: "会话列表", exact: true }).count())
+      await page.mouse.click(page.viewportSize().width - 4, 200);
+    else if ((await close.count()) > 1) await close.last().click();
     else if (await close.count()) await page.mouse.click(8, 65);
     else await page.getByRole("button", { name: "返回", exact: true }).click();
   };
   const manageCurrent = async () => {
     await more();
-    await page
-      .getByRole("button", { name: "管理当前会话", exact: true })
-      .click();
+    await page.getByRole("button", { name: "管理当前会话", exact: true }).click();
   };
-  const capturePanel = async name => {
+  const capturePanel = async (name) => {
     await page.waitForTimeout(320);
     await page.screenshot({ path: capture(name) });
   };
@@ -306,15 +326,8 @@ try {
   await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
   assert.equal(await page.getByText("离开电脑后工作", { exact: true }).count(), 0);
   assert.equal(await page.getByText("多电脑协作", { exact: true }).count(), 0);
-  assert.equal(
-    await page.getByRole("button", { name: "重新连接", exact: true }).count(),
-    0,
-  );
-  assert.ok(
-    await page.evaluate(
-      () => document.documentElement.scrollHeight <= innerHeight + 5,
-    ),
-  );
+  assert.equal(await page.getByRole("button", { name: "重新连接", exact: true }).count(), 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 5));
   await page.reload();
   assert.ok(page.url().includes("#/device"));
   await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
@@ -323,9 +336,7 @@ try {
   await context.setOffline(true);
   await page.waitForTimeout(300);
   await context.setOffline(false);
-  await page
-    .getByText("你的桌面，已连接", { exact: true })
-    .waitFor({ timeout: 30000 });
+  await page.getByText("你的桌面，已连接", { exact: true }).waitFor({ timeout: 30000 });
   console.log(
     "PASS: saved pairing restores after reload/network recovery; connected device screen fits viewport",
   );
@@ -345,11 +356,7 @@ try {
     return r && Math.abs(r.left) < 2;
   });
   const drawerBounds = await drawer.boundingBox();
-  assert.ok(
-    Math.abs(drawerBounds.x) < 2 &&
-      drawerBounds.width < 393 &&
-      drawerBounds.height > 800,
-  );
+  assert.ok(Math.abs(drawerBounds.x) < 2 && drawerBounds.width < 393 && drawerBounds.height > 800);
   await page.screenshot({
     path: capture("mobile-session-drawer"),
   });
@@ -370,20 +377,16 @@ try {
     };
     requestAnimationFrame(sample);
   });
-  await page.mouse.click(page.viewportSize().width-4,200);
+  await page.mouse.click(page.viewportSize().width - 4, 200);
   await drawer.waitFor({ state: "hidden" });
   await page.waitForTimeout(350);
   const frames = await page.evaluate(() => window.__drawerFrames);
   assert.ok(
-    frames
-      .filter((f) => f.label !== null)
-      .every((f) => f.label === "会话列表" && f.height > 800),
+    frames.filter((f) => f.label !== null).every((f) => f.label === "会话列表" && f.height > 800),
     JSON.stringify(frames),
   );
   assert.equal(
-    await page
-      .getByText("在你的电脑上执行 · 附件加密传到电脑", { exact: true })
-      .count(),
+    await page.getByText("在你的电脑上执行 · 附件加密传到电脑", { exact: true }).count(),
     0,
   );
   console.log(
@@ -392,9 +395,7 @@ try {
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
   await page.getByText("Project", { exact: true }).click();
-  await page
-    .getByRole("button", { name: "使用当前文件夹", exact: true })
-    .click();
+  await page.getByRole("button", { name: "使用当前文件夹", exact: true }).click();
   await page
     .getByRole("button", { name: "使用当前文件夹", exact: true })
     .waitFor({ state: "hidden" });
@@ -402,13 +403,8 @@ try {
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
   await page.getByText("report.pdf", { exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "选择面板", exact: true })
-    .waitFor({ state: "hidden" });
-  assert.equal(
-    useHub.getState().workspaces.at(-1).filePath,
-    "/home/qa/report.pdf",
-  );
+  await page.getByRole("dialog", { name: "选择面板", exact: true }).waitFor({ state: "hidden" });
+  assert.equal(useHub.getState().workspaces.at(-1).filePath, "/home/qa/report.pdf");
   console.log(
     "PASS: browser back/forward, new-chat session picker, desktop directory and single-file project selection",
   );
@@ -428,9 +424,7 @@ try {
   assert.equal(style.background, "rgba(0, 0, 0, 0)");
   assert.equal(style.border, "0px");
   assert.equal(style.shadow, "none");
-  console.log(
-    "PASS: focused composer has no border, background, outline or shadow",
-  );
+  console.log("PASS: focused composer has no border, background, outline or shadow");
   await verifyMobileComposerViewport(page, capture("mobile-composer-keyboard-viewport"));
   await page.getByRole("button", { name: "任务配置", exact: true }).click();
   await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
@@ -440,10 +434,16 @@ try {
   await settings.getByRole("button", { name: "QA Model", exact: true }).waitFor();
   await capturePanel("mobile-task-settings-model");
   await settings.getByRole("button", { name: "QA Model", exact: true }).click();
-  await settings.getByRole("button", { name: "选择模型", exact: true }).getByText("QA Model", { exact: true }).waitFor();
+  await settings
+    .getByRole("button", { name: "选择模型", exact: true })
+    .getByText("QA Model", { exact: true })
+    .waitFor();
   await settings.getByRole("button", { name: "访问权限", exact: true }).click();
   await settings.getByRole("button", { name: /^自动审批/ }).click();
-  await settings.getByRole("button", { name: "访问权限", exact: true }).getByText("自动审批", { exact: true }).waitFor();
+  await settings
+    .getByRole("button", { name: "访问权限", exact: true })
+    .getByText("自动审批", { exact: true })
+    .waitFor();
   await settings.getByRole("button", { name: "选择项目", exact: true }).click();
   await settings.getByRole("button", { name: "浏览电脑目录", exact: true }).click();
   await settings.getByRole("button", { name: "返回选择项目", exact: true }).click();
@@ -454,7 +454,9 @@ try {
   await settings.getByRole("button", { name: "选择模型", exact: true }).click();
   await settings.getByRole("button", { name: "跟随 CLI 默认", exact: true }).click();
   await closePanel();
-  console.log("PASS: model and permission selection return to task settings, and project browser returns through the project picker");
+  console.log(
+    "PASS: model and permission selection return to task settings, and project browser returns through the project picker",
+  );
   await page.getByRole("button", { name: "会话模式", exact: true }).click();
   await page.getByRole("button", { name: "切换为角色协作", exact: true }).waitFor();
   await capturePanel("mobile-mode");
@@ -467,9 +469,7 @@ try {
   await composer.fill("");
   const payload = Buffer.alloc(1100000, "attachment integrity test\n");
   const fileChooser = page.waitForEvent("filechooser");
-  await page
-    .getByRole("button", { name: "添加文件或图片", exact: true })
-    .click();
+  await page.getByRole("button", { name: "添加文件或图片", exact: true }).click();
   await (
     await fileChooser
   ).setFiles({ name: "手机附件.txt", mimeType: "text/plain", buffer: payload });
@@ -492,7 +492,9 @@ try {
   await page.screenshot({ path: capture("mobile-message-delivery") });
   await page.getByText("电脑已接收 · 正在同步", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await page.getByText(/^手机附件.txt ·/).count(), 1);
-  console.log("PASS: failed send retains attachment and receipt ID for retry; delayed acknowledgement and snapshot keep one visible message");
+  console.log(
+    "PASS: failed send retains attachment and receipt ID for retry; delayed acknowledgement and snapshot keep one visible message",
+  );
   await page.getByRole("button", { name: "更多", exact: true }).waitFor();
   assert.equal(await page.getByRole("tab").count(), 0);
   assert.equal(await page.getByText("桌面已连接", { exact: true }).count(), 0);
@@ -536,31 +538,21 @@ try {
     });
   }
   await page.reload();
-  await page
-    .getByRole("button", { name: "编辑消息", exact: true })
-    .waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: "编辑消息", exact: true }).waitFor({ timeout: 30000 });
   await page.evaluate(() => {
     navigator.clipboard.write = async (items) => {
-      window.__copiedMessage = await (
-        await items[0].getType("text/plain")
-      ).text();
+      window.__copiedMessage = await (await items[0].getType("text/plain")).text();
     };
   });
   await page.getByRole("button", { name: "复制消息", exact: true }).click();
-  await page.waitForFunction(
-    () => window.__copiedMessage === "可编辑的失败消息",
-  );
+  await page.waitForFunction(() => window.__copiedMessage === "可编辑的失败消息");
 
   await page.getByRole("button", { name: "编辑消息", exact: true }).click();
   await page.waitForFunction(
-    () =>
-      document.querySelector('[aria-label="任务消息"]')?.value ===
-      "可编辑的失败消息",
+    () => document.querySelector('[aria-label="任务消息"]')?.value === "可编辑的失败消息",
   );
   assert.equal(await composer.inputValue(), "可编辑的失败消息");
-  await page
-    .getByRole("button", { name: "移除附件：手机附件.txt", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "移除附件：手机附件.txt", exact: true }).waitFor();
   await composer.fill("修改后重新发送");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await page
@@ -581,7 +573,7 @@ try {
     "PASS: failed mobile message edit restores text and persisted attachment; retry resends original file without uploading again",
   );
 
-  const switchMode = async name => {
+  const switchMode = async (name) => {
     await page.getByRole("button", { name: "会话模式", exact: true }).click();
     await page.getByRole("button", { name: `切换为${name}`, exact: true }).click();
     await page.getByRole("dialog", { name: "选择面板", exact: true }).waitFor({ state: "hidden" });
@@ -599,7 +591,11 @@ try {
     time: Date.now(),
     status: "completed",
     blocks: [
-      { id: "intro", type: "text", text: '开始分析项目，保留这段输出\n<lumo-team>{"state":"waiting","reason":"内部控制原因","tasks":[]}</lumo-team>' },
+      {
+        id: "intro",
+        type: "text",
+        text: '开始分析项目，保留这段输出\n<lumo-team>{"state":"waiting","reason":"内部控制原因","tasks":[]}</lumo-team>',
+      },
       {
         id: "thought",
         type: "thought",
@@ -616,7 +612,11 @@ try {
         }),
         status: "completed",
       },
-      { id: "outro", type: "text", text: "执行完成，前面的输出仍然保留\n<lumo-goal>complete</lumo-goal>" },
+      {
+        id: "outro",
+        type: "text",
+        text: "执行完成，前面的输出仍然保留\n<lumo-goal>complete</lumo-goal>",
+      },
       {
         id: "picture",
         type: "tool",
@@ -657,27 +657,20 @@ try {
     }),
   });
   await page.getByText("开始分析项目，保留这段输出", { exact: true }).waitFor();
-  await page
-    .getByText("执行完成，前面的输出仍然保留", { exact: true })
-    .waitFor();
-  assert.equal(await page.getByText(/<lumo-(team|goal)>/).count(),0);
-  assert.equal(await page.getByText(/内部控制原因/).count(),0);
+  await page.getByText("执行完成，前面的输出仍然保留", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/<lumo-(team|goal)>/).count(), 0);
+  assert.equal(await page.getByText(/内部控制原因/).count(), 0);
   const processGroup = page.getByRole("button", {
     name: "执行过程，共 2 项",
     exact: true,
   });
   assert.equal(await processGroup.getAttribute("aria-expanded"), "false");
-  assert.equal(
-    await page.getByRole("button", { name: /cat large-report/ }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("button", { name: /cat large-report/ }).count(), 0);
   await processGroup.click();
   const thought = page.getByRole("button", { name: /思考/ }).last();
   assert.equal(await thought.getAttribute("aria-expanded"), "false");
   await thought.click();
-  await page
-    .getByText("需要先检查项目结构再执行验证", { exact: true })
-    .waitFor();
+  await page.getByText("需要先检查项目结构再执行验证", { exact: true }).waitFor();
   await thought.click();
   await page
     .getByText("需要先检查项目结构再执行验证", { exact: true })
@@ -694,9 +687,7 @@ try {
   );
   await page.getByRole("button", { name: /cat large-report/ }).click();
   await page.getByText(/报告末尾已完整读取/).waitFor({ state: "hidden" });
-  const imageGroup = page
-    .getByRole("button", { name: "执行过程，共 1 项", exact: true })
-    .last();
+  const imageGroup = page.getByRole("button", { name: "执行过程，共 1 项", exact: true }).last();
   assert.equal(await imageGroup.getAttribute("aria-expanded"), "false");
   await imageGroup.click();
   const picture = page.getByRole("button", {
@@ -716,40 +707,21 @@ try {
   );
   assert.ok((await picture.boundingBox()).height <= 110);
   await picture.click();
-  await page
-    .getByRole("button", { name: "关闭图片预览", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "关闭图片预览", exact: true }).waitFor();
   await page.getByRole("img", { name: "大图：图片", exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
-  await page
-    .getByRole("button", { name: "查看大图：设计预览.png", exact: true })
-    .click();
-  await page
-    .getByRole("img", { name: "大图：设计预览.png", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "查看大图：设计预览.png", exact: true }).click();
+  await page.getByRole("img", { name: "大图：设计预览.png", exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
   await page.getByText("已变更 23 个文件", { exact: true }).waitFor();
-  assert.equal(
-    await page.getByText("src/feature-22.tsx", { exact: true }).count(),
-    0,
-  );
-  await page
-    .getByRole("button", { name: "展开其余 13 个文件", exact: true })
-    .click();
+  assert.equal(await page.getByText("src/feature-22.tsx", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "展开其余 13 个文件", exact: true }).click();
   await page.getByText("src/feature-22.tsx", { exact: true }).waitFor();
   await page.getByRole("button", { name: "收起文件列表", exact: true }).click();
-  await page
-    .getByText("src/feature-22.tsx", { exact: true })
-    .waitFor({ state: "hidden" });
+  await page.getByText("src/feature-22.tsx", { exact: true }).waitFor({ state: "hidden" });
+  assert.ok(globalThis.__mobileSmoke.media.some((a) => a.reference === "picture" && !a.attachment));
   assert.ok(
-    globalThis.__mobileSmoke.media.some(
-      (a) => a.reference === "picture" && !a.attachment,
-    ),
-  );
-  assert.ok(
-    globalThis.__mobileSmoke.media.some(
-      (a) => a.reference === "image-attachment" && a.attachment,
-    ),
+    globalThis.__mobileSmoke.media.some((a) => a.reference === "image-attachment" && a.attachment),
   );
   await page.screenshot({
     path: capture("mobile-execution-media"),
@@ -794,26 +766,17 @@ try {
   await page.waitForFunction(
     () =>
       Math.abs(
-        document
-          .querySelector('[role=dialog][aria-label="会话列表"]')
-          .getBoundingClientRect().left,
+        document.querySelector('[role=dialog][aria-label="会话列表"]').getBoundingClientRect().left,
       ) < 2,
   );
   await page.screenshot({
     path: capture("mobile-project-groups"),
   });
-  await drawer
-    .getByRole("button", { name: "打开会话：B 项目会话", exact: true })
-    .click();
+  await drawer.getByRole("button", { name: "打开会话：B 项目会话", exact: true }).click();
   await drawer.waitFor({ state: "hidden" });
   await page.waitForURL("**/#/chat/mobile-group-b");
   await page.getByText("B 项目会话", { exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByText("执行完成，前面的输出仍然保留", { exact: true })
-      .count(),
-    0,
-  );
+  assert.equal(await page.getByText("执行完成，前面的输出仍然保留", { exact: true }).count(), 0);
   await listButton.click();
   await drawer
     .getByRole("button", {
@@ -823,9 +786,7 @@ try {
     .click();
   await drawer.waitFor({ state: "hidden" });
   await page.waitForURL(`**/#/chat/${activeId}`);
-  await page
-    .getByText("执行完成，前面的输出仍然保留", { exact: true })
-    .waitFor();
+  await page.getByText("执行完成，前面的输出仍然保留", { exact: true }).waitFor();
   useHub.getState().update({
     workspaces: beforeGroups.workspaces,
     sessions: beforeGroups.sessions,
@@ -838,16 +799,12 @@ try {
       args: { sessionId: activeId },
     }),
   });
-  console.log(
-    "PASS: mobile session drawer groups conversations under their projects",
-  );
+  console.log("PASS: mobile session drawer groups conversations under their projects");
   useHub.getState().update({
     sessions: useHub
       .getState()
       .sessions.map((s) =>
-        s.id === activeId
-          ? { ...s, status: "thinking", queuedMessages: [] }
-          : s,
+        s.id === activeId ? { ...s, status: "thinking", queuedMessages: [] } : s,
       ),
   });
   send({
@@ -858,22 +815,12 @@ try {
       args: { sessionId: activeId },
     }),
   });
-  await page
-    .getByRole("textbox", { name: "任务消息", exact: true })
-    .fill("手机排队任务");
+  await page.getByRole("textbox", { name: "任务消息", exact: true }).fill("手机排队任务");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
-  await page
-    .getByRole("button", { name: "待执行任务队列", exact: true })
-    .waitFor();
-  await page
-    .getByRole("button", { name: "待执行任务队列", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: "编辑待执行任务：手机排队任务", exact: true })
-    .click();
-  await page
-    .getByRole("textbox", { name: "待执行任务内容", exact: true })
-    .fill("手机修改后的任务");
+  await page.getByRole("button", { name: "待执行任务队列", exact: true }).waitFor();
+  await page.getByRole("button", { name: "待执行任务队列", exact: true }).click();
+  await page.getByRole("button", { name: "编辑待执行任务：手机排队任务", exact: true }).click();
+  await page.getByRole("textbox", { name: "待执行任务内容", exact: true }).fill("手机修改后的任务");
   await page.getByRole("button", { name: "保存任务", exact: true }).click();
   await page
     .getByRole("textbox", { name: "待执行任务内容", exact: true })
@@ -887,25 +834,19 @@ try {
   assert.ok(
     useHub
       .getState()
-      .sessions[0].queuedMessages[0].blocks.some(
-        (b) => b.text === "手机修改后的任务",
-      ),
+      .sessions[0].queuedMessages[0].blocks.some((b) => b.text === "手机修改后的任务"),
   );
   await page.screenshot({
     path: capture("mobile-host-queue"),
   });
-  await page
-    .getByRole("button", { name: "立即发送此任务作为引导", exact: true })
-    .click();
+  await page.getByRole("button", { name: "立即发送此任务作为引导", exact: true }).click();
   await page
     .getByRole("button", { name: "待执行任务队列", exact: true })
     .waitFor({ state: "hidden" });
   assert.ok(
     useHub
       .getState()
-      .sessions[0].messages.some((m) =>
-        m.blocks.some((b) => b.text === "手机修改后的任务"),
-      ),
+      .sessions[0].messages.some((m) => m.blocks.some((b) => b.text === "手机修改后的任务")),
   );
   assert.ok(
     globalThis.__mobileSmoke.leases.some((v) => v.editing === true) &&
@@ -940,27 +881,19 @@ try {
       args: { sessionId: activeId },
     }),
   });
-  await page
-    .getByRole("button", { name: "待执行任务队列", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "待执行任务队列", exact: true }).waitFor();
   if (
     (await page
       .getByRole("button", { name: "待执行任务队列", exact: true })
       .getAttribute("aria-expanded")) !== "true"
   )
-    await page
-      .getByRole("button", { name: "待执行任务队列", exact: true })
-      .click();
-  await page
-    .getByRole("button", { name: "移除待执行任务", exact: true })
-    .click();
+    await page.getByRole("button", { name: "待执行任务队列", exact: true }).click();
+  await page.getByRole("button", { name: "移除待执行任务", exact: true }).click();
   await page
     .getByRole("button", { name: "待执行任务队列", exact: true })
     .waitFor({ state: "hidden" });
   useHub.getState().update({
-    sessions: useHub
-      .getState()
-      .sessions.map((s) => ({ ...s, status: "completed" })),
+    sessions: useHub.getState().sessions.map((s) => ({ ...s, status: "completed" })),
   });
   send({
     type: "snapshot",
@@ -1058,55 +991,49 @@ try {
       args: { sessionId: activeId },
     }),
   });
-  const collapsed = page
-    .getByRole("button", { name: /执行过程，共 1 项/ })
-    .last();
+  const collapsed = page.getByRole("button", { name: /执行过程，共 1 项/ }).last();
   await collapsed.waitFor();
   assert.equal(await collapsed.getAttribute("aria-expanded"), "false");
   await collapsed.click();
   assert.equal(await collapsed.getAttribute("aria-expanded"), "true");
-  const teamToggle=page.getByRole("button",{name:"团队任务清单",exact:true});
+  const teamToggle = page.getByRole("button", { name: "团队任务清单", exact: true });
   await teamToggle.waitFor();
-  assert.equal(await teamToggle.getAttribute("aria-expanded"),"false");
+  assert.equal(await teamToggle.getAttribute("aria-expanded"), "false");
   await page.getByText("写作成员 · 运行命令", { exact: true }).waitFor({ state: "hidden" });
-  const foldedTeamY=(await teamToggle.boundingBox()).y;
-  await page.screenshot({path:capture("mobile-team-collapsed")});
+  const foldedTeamY = (await teamToggle.boundingBox()).y;
+  await page.screenshot({ path: capture("mobile-team-collapsed") });
   await teamToggle.click();
-  await page
-    .getByText("写作成员 · 运行命令", { exact: true })
-    .waitFor();
+  await page.getByText("写作成员 · 运行命令", { exact: true }).waitFor();
   assert.ok((await teamToggle.boundingBox()).y < foldedTeamY - 20);
-  await page
-    .getByText("审阅成员 · 等待中", { exact: true })
-    .waitFor();
-  const dockGeometry=await page.getByRole("button",{name:"团队任务清单",exact:true}).evaluate(button=>{
-    const composer=document.querySelector('[aria-label="任务消息"]');
-    let dock=button.parentElement;
-    while(dock && !dock.contains(composer))dock=dock.parentElement;
-    if(!dock)throw Error("Team panel is not attached to composer");
-    let attachment=button.parentElement;
-    while(attachment.parentElement!==dock)attachment=attachment.parentElement;
-    const outer=dock.getBoundingClientRect(),inner=attachment.getBoundingClientRect();
-    return {outer:{x:outer.x,width:outer.width},inner:{x:inner.x,width:inner.width}};
-  });
-  assert.ok(Math.abs(dockGeometry.outer.x-dockGeometry.inner.x)<=1);
-  assert.ok(Math.abs(dockGeometry.outer.width-dockGeometry.inner.width)<=2);
-  await page.screenshot({path:capture("mobile-attached-team")});
+  await page.getByText("审阅成员 · 等待中", { exact: true }).waitFor();
+  const dockGeometry = await page
+    .getByRole("button", { name: "团队任务清单", exact: true })
+    .evaluate((button) => {
+      const composer = document.querySelector('[aria-label="任务消息"]');
+      let dock = button.parentElement;
+      while (dock && !dock.contains(composer)) dock = dock.parentElement;
+      if (!dock) throw Error("Team panel is not attached to composer");
+      let attachment = button.parentElement;
+      while (attachment.parentElement !== dock) attachment = attachment.parentElement;
+      const outer = dock.getBoundingClientRect(),
+        inner = attachment.getBoundingClientRect();
+      return {
+        outer: { x: outer.x, width: outer.width },
+        inner: { x: inner.x, width: inner.width },
+      };
+    });
+  assert.ok(Math.abs(dockGeometry.outer.x - dockGeometry.inner.x) <= 1);
+  assert.ok(Math.abs(dockGeometry.outer.width - dockGeometry.inner.width) <= 2);
+  await page.screenshot({ path: capture("mobile-attached-team") });
   await page.getByText("验证团队任务", { exact: true }).waitFor();
   await page.getByText("交付复核", { exact: true }).waitFor();
-  await page
-    .getByText("已检查文件，要求补充回归用例", { exact: false })
-    .waitFor();
+  await page.getByText("已检查文件，要求补充回归用例", { exact: false }).waitFor();
   await teamToggle.click();
   await page.getByText("写作成员 · 运行命令", { exact: true }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "暂停团队协作", exact: true }).click();
-  await page
-    .getByRole("button", { name: "继续团队协作", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "继续团队协作", exact: true }).waitFor();
   await page.getByRole("button", { name: "继续团队协作", exact: true }).click();
-  await page
-    .getByRole("button", { name: "暂停团队协作", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "暂停团队协作", exact: true }).waitFor();
   assert.deepEqual(
     globalThis.__mobileSmoke.teamControls.map((v) => v.action),
     ["pause", "resume"],
@@ -1178,24 +1105,22 @@ try {
     .getByRole("textbox", { name: "团队确认回答", exact: true })
     .fill("面向新用户，制作三页");
   await teamToggle.click();
-  await page.getByRole("textbox",{name:"团队确认回答",exact:true}).waitFor({state:"hidden"});
+  await page
+    .getByRole("textbox", { name: "团队确认回答", exact: true })
+    .waitFor({ state: "hidden" });
   await teamToggle.click();
-  assert.equal(await page.getByRole("textbox",{name:"团队确认回答",exact:true}).inputValue(),"面向新用户，制作三页");
+  assert.equal(
+    await page.getByRole("textbox", { name: "团队确认回答", exact: true }).inputValue(),
+    "面向新用户，制作三页",
+  );
   await page.screenshot({
     path: capture("mobile-team-confirmation"),
   });
   await page.getByRole("button", { name: "确认并继续", exact: true }).click();
-  await page
-    .getByText("请确认演示文稿面向哪些用户", { exact: true })
-    .waitFor({ state: "hidden" });
-  assert.equal(
-    globalThis.__mobileSmoke.teamResponse.answer,
-    "面向新用户，制作三页",
-  );
+  await page.getByText("请确认演示文稿面向哪些用户", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(globalThis.__mobileSmoke.teamResponse.answer, "面向新用户，制作三页");
   assert.equal(globalThis.__mobileSmoke.teamResponse.approve, true);
-  console.log(
-    "PASS: mobile team question renders and resumes through encrypted consent response",
-  );
+  console.log("PASS: mobile team question renders and resumes through encrypted consent response");
   useHub.getState().update({
     sessions: useHub.getState().sessions.map((s) => ({
       ...s,
@@ -1214,43 +1139,98 @@ try {
   await page
     .getByRole("button", { name: "团队任务清单", exact: true })
     .waitFor({ state: "hidden" });
-  console.log(
-    "PASS: encrypted team task projection, expand/collapse, pause/resume controls",
+  console.log("PASS: encrypted team task projection, expand/collapse, pause/resume controls");
+  globalThis.__mobileSmoke.artifactHTML =
+    '<html><head><style>body{color:rgb(12,34,56)}</style></head><body><h1 id="artifact">交付网页加载中</h1><script>localStorage.setItem("sample","ok");document.querySelector("h1").textContent="交付网页 · 脚本正常"</script><!--' +
+    "portable".repeat(30000) +
+    "--></body></html>";
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) =>
+      s.id === activeId
+        ? {
+            ...s,
+            directory: "/qa/artifacts",
+            status: "idle",
+            messages: [
+              {
+                id: "mobile-artifact",
+                role: "assistant",
+                name: "Agent",
+                time: Date.now(),
+                status: "completed",
+                blocks: [{ id: "artifact-text", type: "text", text: "[查看网页](report.html)" }],
+              },
+            ],
+          }
+        : s,
+    ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({ type: "request", method: "snapshot", args: { sessionId: activeId } }),
+  });
+  await page.getByRole("button", { name: "查看产物 report.html", exact: true }).click();
+  const artifact = page.frameLocator('iframe[title="report.html"]');
+  await artifact.getByRole("heading", { name: "交付网页 · 脚本正常", exact: true }).waitFor();
+  assert.equal(
+    await artifact.locator("body").evaluate((el) => getComputedStyle(el).color),
+    "rgb(12, 34, 56)",
   );
-  globalThis.__mobileSmoke.artifactHTML='<html><head><style>body{color:rgb(12,34,56)}</style></head><body><h1 id="artifact">交付网页加载中</h1><script>localStorage.setItem("sample","ok");document.querySelector("h1").textContent="交付网页 · 脚本正常"</script><!--'+ 'portable'.repeat(30000)+'--></body></html>';
-  useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===activeId?{...s,directory:'/qa/artifacts',status:'idle',messages:[{id:'mobile-artifact',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[{id:'artifact-text',type:'text',text:'[查看网页](report.html)'}]}]}:s)});
-  send({type:'snapshot',result:await dispatch({type:'request',method:'snapshot',args:{sessionId:activeId}})});
-  await page.getByRole('button',{name:'查看产物 report.html',exact:true}).click();
-  const artifact=page.frameLocator('iframe[title="report.html"]');
-  await artifact.getByRole('heading',{name:'交付网页 · 脚本正常',exact:true}).waitFor();
-  assert.equal(await artifact.locator('body').evaluate(el=>getComputedStyle(el).color),'rgb(12, 34, 56)');
-  const download=page.waitForEvent('download');await page.getByRole('button',{name:'下载产物',exact:true}).click();assert.equal((await download).suggestedFilename(),'report.html');
-  await page.getByRole('button',{name:'关闭产物预览',exact:true}).click();
-  await page.getByRole('link',{name:'查看网页',exact:true}).click();
-  await artifact.getByRole('heading',{name:'交付网页 · 脚本正常',exact:true}).waitFor();
-  await page.getByRole('button',{name:'关闭产物预览',exact:true}).click();
-  assert.equal(globalThis.__mobileSmoke.artifactReads,1,'multiple encrypted chunks reuse a single native read');
-  console.log('PASS: mobile artifact cards and text links, encrypted chunked HTML, sandboxed local style/script/storage and download');
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载产物", exact: true }).click();
+  assert.equal((await download).suggestedFilename(), "report.html");
+  await page.getByRole("button", { name: "关闭产物预览", exact: true }).click();
+  await page.getByRole("link", { name: "查看网页", exact: true }).click();
+  await artifact.getByRole("heading", { name: "交付网页 · 脚本正常", exact: true }).waitFor();
+  await page.getByRole("button", { name: "关闭产物预览", exact: true }).click();
+  assert.equal(
+    globalThis.__mobileSmoke.artifactReads,
+    1,
+    "multiple encrypted chunks reuse a single native read",
+  );
+  console.log(
+    "PASS: mobile artifact cards and text links, encrypted chunked HTML, sandboxed local style/script/storage and download",
+  );
   // Completed text must hydrate automatically rather than stop at the relay preview.
-  const completeText = '长正文自动加载。'.repeat(2800) + '\n\nAUTOMATIC_FULL_TEXT_END';
-  useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===activeId?{...s,status:'idle',messages:[{id:'auto-full-text',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[{id:'auto-full-block',type:'text',text:completeText}]}]}:s)});
-  send({type:'snapshot',result:await dispatch({type:'request',method:'snapshot',args:{sessionId:activeId}})});
-  await page.getByText('AUTOMATIC_FULL_TEXT_END',{exact:true}).waitFor();
-  console.log('PASS: completed long conversation text automatically hydrates beyond the bounded relay preview');
+  const completeText = "长正文自动加载。".repeat(2800) + "\n\nAUTOMATIC_FULL_TEXT_END";
+  useHub.getState().update({
+    sessions: useHub.getState().sessions.map((s) =>
+      s.id === activeId
+        ? {
+            ...s,
+            status: "idle",
+            messages: [
+              {
+                id: "auto-full-text",
+                role: "assistant",
+                name: "Agent",
+                time: Date.now(),
+                status: "completed",
+                blocks: [{ id: "auto-full-block", type: "text", text: completeText }],
+              },
+            ],
+          }
+        : s,
+    ),
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({ type: "request", method: "snapshot", args: { sessionId: activeId } }),
+  });
+  await page.getByText("AUTOMATIC_FULL_TEXT_END", { exact: true }).waitFor();
+  console.log(
+    "PASS: completed long conversation text automatically hydrates beyond the bounded relay preview",
+  );
   const historyMessages = Array.from({ length: 103 }, (_, i) => ({
     id: "page-history-" + i,
     role: i % 2 ? "assistant" : "user",
     name: i % 2 ? "历史角色" + (i % 3) : "你",
     time: Date.now() + i,
     status: "completed",
-    blocks: [
-      { id: "history-text-" + i, type: "text", text: "分页历史内容" + i },
-    ],
+    blocks: [{ id: "history-text-" + i, type: "text", text: "分页历史内容" + i }],
   }));
   useHub.getState().update({
-    sessions: useHub
-      .getState()
-      .sessions.map((s) => ({ ...s, messages: historyMessages })),
+    sessions: useHub.getState().sessions.map((s) => ({ ...s, messages: historyMessages })),
   });
   await page.reload();
   await page.getByText("分页历史内容102", { exact: true }).waitFor();
@@ -1261,17 +1241,10 @@ try {
     });
     if (!(await more.count())) break;
     await more.click();
-    await page
-      .getByText("正在加载历史消息…", { exact: true })
-      .waitFor({ state: "hidden" });
+    await page.getByText("正在加载历史消息…", { exact: true }).waitFor({ state: "hidden" });
   }
   await page.getByText("分页历史内容0", { exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByRole("button", { name: "加载更早的消息", exact: true })
-      .count(),
-    0,
-  );
+  assert.equal(await page.getByRole("button", { name: "加载更早的消息", exact: true }).count(), 0);
   send({
     type: "snapshot",
     result: await dispatch({
@@ -1282,10 +1255,7 @@ try {
   });
   await page.waitForTimeout(250);
   await page.getByText("分页历史内容0", { exact: true }).waitFor();
-  assert.equal(
-    await page.getByText("分页历史内容102", { exact: true }).count(),
-    1,
-  );
+  assert.equal(await page.getByText("分页历史内容102", { exact: true }).count(), 1);
   // Reading history must survive incoming live output without jumping back to the tail.
   const readingPosition = await page
     .getByText("分页历史内容30", { exact: true })
@@ -1316,15 +1286,14 @@ try {
   });
   await page.waitForTimeout(250);
   assert.ok(
-    Math.abs((await scroller.evaluate((n) => n.scrollTop)) - readingPosition) <
-      5,
+    Math.abs((await scroller.evaluate((n) => n.scrollTop)) - readingPosition) < 5,
     "live snapshot moved historical reading position",
   );
-  const latestButton=page.getByRole("button",{name:"回到最新消息",exact:true});
-  const latestBox=await latestButton.boundingBox();
-  assert.equal((await latestButton.innerText()).includes("回到最新消息"),false);
-  assert.ok(Math.abs(latestBox.width-latestBox.height)<1 && latestBox.width>=44);
-  await page.screenshot({path:capture("mobile-floating-latest")});
+  const latestButton = page.getByRole("button", { name: "回到最新消息", exact: true });
+  const latestBox = await latestButton.boundingBox();
+  assert.equal((await latestButton.innerText()).includes("回到最新消息"), false);
+  assert.ok(Math.abs(latestBox.width - latestBox.height) < 1 && latestBox.width >= 44);
+  await page.screenshot({ path: capture("mobile-floating-latest") });
   await page.getByRole("button", { name: "回到最新消息", exact: true }).click();
   await page.waitForFunction(() => {
     const n = document.querySelector("[data-history-scroller=true]");
@@ -1338,18 +1307,10 @@ try {
   ]) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(150);
-    assert.ok(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth + 1,
-      ),
-    );
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     const inputBounds = await composer.boundingBox();
-    assert.ok(
-      inputBounds.y >= 0 && inputBounds.y + inputBounds.height <= height,
-    );
-    const trigger = await page
-      .getByRole("button", { name: "更多", exact: true })
-      .boundingBox();
+    assert.ok(inputBounds.y >= 0 && inputBounds.y + inputBounds.height <= height);
+    const trigger = await page.getByRole("button", { name: "更多", exact: true }).boundingBox();
     await more();
     const menu = page.getByRole("dialog", { name: "选择面板", exact: true });
     await page.waitForFunction(() => {
@@ -1383,33 +1344,40 @@ try {
   await page.waitForFunction(
     () =>
       Math.abs(
-        document
-          .querySelector('[role=dialog][aria-label="会话列表"]')
-          .getBoundingClientRect().left,
+        document.querySelector('[role=dialog][aria-label="会话列表"]').getBoundingClientRect().left,
       ) < 2,
   );
   await page.screenshot({
     path: capture("mobile-project-drawer"),
   });
-  assert.equal(await drawer.getByRole("textbox",{name:"搜索会话",exact:true}).count(),0);
-  assert.equal(await drawer.getByRole("heading",{name:"会话",exact:true}).count(),1);
-  const newBounds=await drawer.getByRole("button",{name:"新对话",exact:true}).boundingBox();
-  const allBounds=await drawer.getByRole("button",{name:"全部",exact:true}).boundingBox();
+  assert.equal(await drawer.getByRole("textbox", { name: "搜索会话", exact: true }).count(), 0);
+  assert.equal(await drawer.getByRole("heading", { name: "会话", exact: true }).count(), 1);
+  const newBounds = await drawer.getByRole("button", { name: "新对话", exact: true }).boundingBox();
+  const allBounds = await drawer.getByRole("button", { name: "全部", exact: true }).boundingBox();
   assert.ok(newBounds.y + newBounds.height <= allBounds.y);
-  const cdp=await context.newCDPSession(page);
-  await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:260,y:300}]});
-  for(const x of [230,180,120,60]){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:300}]});await page.waitForTimeout(20);}
-  await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
-  await drawer.waitFor({state:"hidden"});
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: 260, y: 300 }],
+  });
+  for (const x of [230, 180, 120, 60]) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: 300 }] });
+    await page.waitForTimeout(20);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await drawer.waitFor({ state: "hidden" });
   await cdp.detach();
-  const oldChatName=useHub.getState().sessions[0].name;
-  const oldChatCount=useHub.getState().sessions.length;
-  await page.getByRole("button",{name:"新建会话",exact:true}).click();
-  await page.getByText("想一起完成什么？",{exact:true}).waitFor();
-  assert.equal(useHub.getState().sessions.length,oldChatCount);
-  await listButton.click();await page.getByRole("button",{name:`打开会话：${oldChatName}`,exact:true}).click();
-  await page.getByRole("button",{name:"更多",exact:true}).waitFor();
-  console.log("PASS: conversation heading, dedicated search launcher, separate new and filter rows, touch swipe dismissal and header quick new without deleting existing chats");
+  const oldChatName = useHub.getState().sessions[0].name;
+  const oldChatCount = useHub.getState().sessions.length;
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await page.getByText("想一起完成什么？", { exact: true }).waitFor();
+  assert.equal(useHub.getState().sessions.length, oldChatCount);
+  await listButton.click();
+  await page.getByRole("button", { name: `打开会话：${oldChatName}`, exact: true }).click();
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor();
+  console.log(
+    "PASS: conversation heading, dedicated search launcher, separate new and filter rows, touch swipe dismissal and header quick new without deleting existing chats",
+  );
   await page.screenshot({
     path: capture("mobile-chat-compact"),
   });
@@ -1436,42 +1404,48 @@ try {
   await page.getByRole("textbox", { name: "会话名称" }).fill("手机端管理验收");
   await capturePanel("mobile-session-rename");
   await page.getByRole("button", { name: "保存名称", exact: true }).click();
-  await page
-    .getByRole("button", { name: "保存名称", exact: true })
-    .waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "保存名称", exact: true }).waitFor({ state: "hidden" });
   await drawer.getByRole("button", { name: "管理会话：手机端管理验收", exact: true }).click();
   await page.getByRole("button", { name: "置顶会话", exact: true }).click();
-  await page
-    .getByRole("button", { name: "置顶会话", exact: true })
-    .waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "置顶会话", exact: true }).waitFor({ state: "hidden" });
   assert.ok(useHub.getState().sessions[0].pinnedAt);
   await drawer.getByRole("button", { name: "管理会话：手机端管理验收", exact: true }).click();
   await page.getByRole("button", { name: "归档会话", exact: true }).click();
-  await page
-    .getByRole("button", { name: "归档会话", exact: true })
-    .waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "归档会话", exact: true }).waitFor({ state: "hidden" });
   await drawer.getByRole("button", { name: "已归档", exact: true }).click();
-  await page.getByRole("button", {name:"搜索会话",exact:true}).click();
+  await page.getByRole("button", { name: "搜索会话", exact: true }).click();
   await page.waitForFunction(() => location.hash.startsWith("#/search"));
-  await page.getByRole("textbox", {name:"搜索会话",exact:true}).waitFor();
-  assert.equal(await drawer.count(),0);
+  await page.getByRole("textbox", { name: "搜索会话", exact: true }).waitFor();
+  assert.equal(await drawer.count(), 0);
   await verifyMobileSearchNavigation(page);
-  await page.getByRole("button",{name:"已归档",exact:true}).click();
+  await page.getByRole("button", { name: "已归档", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索会话" }).fill("管理验收");
-  await page.getByRole("button",{name:"进行中",exact:true}).click();
-  assert.equal(await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).count(),0);
-  await page.getByRole("button",{name:"已归档",exact:true}).click();
-  const projectLabel=useHub.getState().workspaces.find(w=>w.id===useHub.getState().sessions[0].workspaceId)?.name || "未关联项目";
-  assert.equal(await page.getByRole("button",{name:/^搜索项目：/}).count(),0);
-  const searchInput=page.getByRole("textbox",{name:"搜索会话",exact:true});
+  await page.getByRole("button", { name: "进行中", exact: true }).click();
+  assert.equal(
+    await page.getByRole("button", { name: "打开会话：手机端管理验收", exact: true }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: "已归档", exact: true }).click();
+  const projectLabel =
+    useHub.getState().workspaces.find((w) => w.id === useHub.getState().sessions[0].workspaceId)
+      ?.name || "未关联项目";
+  assert.equal(await page.getByRole("button", { name: /^搜索项目：/ }).count(), 0);
+  const searchInput = page.getByRole("textbox", { name: "搜索会话", exact: true });
   await searchInput.fill("不存在的项目-xyz");
-  assert.equal(await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).count(),0);
-  await searchInput.fill(projectLabel.slice(0, Math.max(1,projectLabel.length-1)));
-  await page.getByRole("button",{name:"打开会话：手机端管理验收",exact:true}).waitFor();
-  await page.screenshot({path:capture("mobile-search-page")});
-  await page.reload();await page.getByRole("textbox",{name:"搜索会话",exact:true}).waitFor();
-  await page.getByRole("button",{name:"已归档",exact:true}).click();await page.getByRole("textbox",{name:"搜索会话",exact:true}).fill("管理验收");
-  console.log("PASS: dedicated search route, archived/active filters, conversation/project name search without project chips and refresh");
+  assert.equal(
+    await page.getByRole("button", { name: "打开会话：手机端管理验收", exact: true }).count(),
+    0,
+  );
+  await searchInput.fill(projectLabel.slice(0, Math.max(1, projectLabel.length - 1)));
+  await page.getByRole("button", { name: "打开会话：手机端管理验收", exact: true }).waitFor();
+  await page.screenshot({ path: capture("mobile-search-page") });
+  await page.reload();
+  await page.getByRole("textbox", { name: "搜索会话", exact: true }).waitFor();
+  await page.getByRole("button", { name: "已归档", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索会话", exact: true }).fill("管理验收");
+  console.log(
+    "PASS: dedicated search route, archived/active filters, conversation/project name search without project chips and refresh",
+  );
   const searchManage = page.getByRole("button", { name: "管理会话：手机端管理验收", exact: true });
   await searchManage.click();
   await editModal.getByRole("button", { name: "恢复会话", exact: true }).click();
@@ -1498,11 +1472,21 @@ try {
   const demoGroup = { id: "demo-desktop", name: "桌面工作台", path: "/qa/desktop" };
   const previewState = useHub.getState();
   previewState.update({ workspaces: [...previewState.workspaces, demoWorkspace, demoGroup] });
-  const demo = await dispatch({ type: "request", method: "new_session", args: {
-    agentId: "codex", mode: "team", workspaceId: demoWorkspace.id,
-  } });
+  const demo = await dispatch({
+    type: "request",
+    method: "new_session",
+    args: {
+      agentId: "codex",
+      mode: "team",
+      workspaceId: demoWorkspace.id,
+    },
+  });
   const demoName = "整理移动端发布清单";
-  await dispatch({ type: "request", method: "manage_session", args: { sessionId: demo.id, name: demoName } });
+  await dispatch({
+    type: "request",
+    method: "manage_session",
+    args: { sessionId: demo.id, name: demoName },
+  });
   send({ type: "snapshot", result: await getSnapshot() });
   await listButton.click();
   await page.getByRole("button", { name: `打开会话：${demoName}`, exact: true }).click();
@@ -1510,28 +1494,72 @@ try {
   await composer.fill("@写作成员 整理移动端的发布检查项，再请审阅成员复核。");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="任务消息"]')?.value === "");
-  await page.getByText("@写作成员 整理移动端的发布检查项，再请审阅成员复核。", { exact: true }).waitFor();
+  await page
+    .getByText("@写作成员 整理移动端的发布检查项，再请审阅成员复核。", { exact: true })
+    .waitFor();
   const demoState = useHub.getState();
-  demoState.update({ sessions: demoState.sessions.map(session => session.id !== demo.id ? session : {
-    ...session, status: "completed", messages: [...session.messages,
-      { id: "demo-checklist", role: "assistant", name: "写作成员", time: Date.now(), status: "completed", blocks: [
-        { id: "checklist", type: "text", text: "**移动端发布检查清单**\n\n- 确认新消息、排队消息及失败重试状态。\n- 验证角色协作的暂停、恢复与确认流程。\n- 检查窄屏、横屏和输入法展开时的布局。" },
-      ] },
-      { id: "demo-review", role: "assistant", name: "审阅成员", time: Date.now() + 1, status: "completed", blocks: [
-        { id: "review", type: "text", text: "复核完成。已补充断网重连、归档恢复和多设备切换检查项。" },
-      ] },
-    ],
-  }) });
+  demoState.update({
+    sessions: demoState.sessions.map((session) =>
+      session.id !== demo.id
+        ? session
+        : {
+            ...session,
+            status: "completed",
+            messages: [
+              ...session.messages,
+              {
+                id: "demo-checklist",
+                role: "assistant",
+                name: "写作成员",
+                time: Date.now(),
+                status: "completed",
+                blocks: [
+                  {
+                    id: "checklist",
+                    type: "text",
+                    text: "**移动端发布检查清单**\n\n- 确认新消息、排队消息及失败重试状态。\n- 验证角色协作的暂停、恢复与确认流程。\n- 检查窄屏、横屏和输入法展开时的布局。",
+                  },
+                ],
+              },
+              {
+                id: "demo-review",
+                role: "assistant",
+                name: "审阅成员",
+                time: Date.now() + 1,
+                status: "completed",
+                blocks: [
+                  {
+                    id: "review",
+                    type: "text",
+                    text: "复核完成。已补充断网重连、归档恢复和多设备切换检查项。",
+                  },
+                ],
+              },
+            ],
+          },
+    ),
+  });
   send({ type: "snapshot", result: await getSnapshot() });
-  await page.getByText("复核完成。已补充断网重连、归档恢复和多设备切换检查项。", { exact: true }).waitFor();
+  await page
+    .getByText("复核完成。已补充断网重连、归档恢复和多设备切换检查项。", { exact: true })
+    .waitFor();
   await page.emulateMedia({ reducedMotion: "no-preference", contrast: "no-preference" });
-  const composerGlass = page.getByTestId("mobile-composer-dock").getByTestId("mobile-glass-material");
+  const composerGlass = page
+    .getByTestId("mobile-composer-dock")
+    .getByTestId("mobile-glass-material");
   await composerGlass.waitFor();
-  assert.match(await composerGlass.evaluate(element => getComputedStyle(element).backdropFilter), /blur\(18px\)/);
+  assert.match(
+    await composerGlass.evaluate((element) => getComputedStyle(element).backdropFilter),
+    /blur\(18px\)/,
+  );
   await page.emulateMedia({ contrast: "more" });
   await page.waitForFunction(() => {
     const glass = getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]'));
-    return glass.backdropFilter === "none" && glass.backgroundColor === "rgb(255, 255, 255)" && glass.borderTopWidth === "1px";
+    return (
+      glass.backdropFilter === "none" &&
+      glass.backgroundColor === "rgb(255, 255, 255)" &&
+      glass.borderTopWidth === "1px"
+    );
   });
   await page.emulateMedia({ contrast: "no-preference", reducedMotion: "reduce" });
   await page.waitForFunction(() => {
@@ -1543,18 +1571,33 @@ try {
   await transparencyPreference.send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
   });
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]')).backdropFilter === "none");
+  await page.waitForFunction(
+    () =>
+      getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]'))
+        .backdropFilter === "none",
+  );
   await transparencyPreference.send("Emulation.setEmulatedMedia", { features: [] });
   await transparencyPreference.detach();
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]')).backdropFilter.includes("blur(18px)"));
+  await page.waitForFunction(() =>
+    getComputedStyle(
+      document.querySelector('[data-testid="mobile-glass-material"]'),
+    ).backdropFilter.includes("blur(18px)"),
+  );
   await capturePanel("mobile-conversation");
   await more();
-  const glassMenu = page.getByRole("dialog", { name: "选择面板", exact: true }).getByTestId("mobile-glass-material");
+  const glassMenu = page
+    .getByRole("dialog", { name: "选择面板", exact: true })
+    .getByTestId("mobile-glass-material");
   await glassMenu.waitFor();
   await capturePanel("mobile-glass-menu");
-  assert.match(await glassMenu.evaluate(element => getComputedStyle(element).backdropFilter), /blur\(18px\)/);
+  assert.match(
+    await glassMenu.evaluate((element) => getComputedStyle(element).backdropFilter),
+    /blur\(18px\)/,
+  );
   await closePanel();
-  console.log("PASS: composer and menu use backdrop blur with opaque reduced-motion, reduced-transparency and high-contrast fallbacks");
+  console.log(
+    "PASS: composer and menu use backdrop blur with opaque reduced-motion, reduced-transparency and high-contrast fallbacks",
+  );
 
   const longSessionName = "排查输入框滚动和横屏切换时的会话显示问题";
   for (const [name, workspace, status] of [
@@ -1564,13 +1607,28 @@ try {
     ["审阅项目变更", demoGroup, "thinking"],
     ["整理测试记录", demoGroup, "completed"],
   ]) {
-    const { id } = await dispatch({ type: "request", method: "new_session", args: { agentId: "codex", workspaceId: workspace.id } });
+    const { id } = await dispatch({
+      type: "request",
+      method: "new_session",
+      args: { agentId: "codex", workspaceId: workspace.id },
+    });
     await dispatch({ type: "request", method: "manage_session", args: { sessionId: id, name } });
     const state = useHub.getState();
-    state.update({ sessions: state.sessions.map(session => session.id === id ? { ...session, status } : session) });
+    state.update({
+      sessions: state.sessions.map((session) =>
+        session.id === id ? { ...session, status } : session,
+      ),
+    });
   }
-  await dispatch({ type: "request", method: "manage_session", args: { sessionId: demo.id, action: "pin" } });
-  send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot", args: { sessionId: demo.id } }) });
+  await dispatch({
+    type: "request",
+    method: "manage_session",
+    args: { sessionId: demo.id, action: "pin" },
+  });
+  send({
+    type: "snapshot",
+    result: await dispatch({ type: "request", method: "snapshot", args: { sessionId: demo.id } }),
+  });
   await listButton.click();
   await drawer.getByRole("button", { name: "全部", exact: true }).click();
   const demoRow = drawer.getByRole("button", { name: `打开会话：${demoName}`, exact: true });
@@ -1578,7 +1636,9 @@ try {
   await capturePanel("mobile-sidebar-compact");
   assert.ok(Math.abs((await drawer.boundingBox()).x) < 2);
   const rowBounds = await demoRow.boundingBox();
-  const manageBounds = await drawer.getByRole("button", { name: `管理会话：${demoName}`, exact: true }).boundingBox();
+  const manageBounds = await drawer
+    .getByRole("button", { name: `管理会话：${demoName}`, exact: true })
+    .boundingBox();
   assert.ok(rowBounds.height >= 44 && manageBounds.height >= 44 && manageBounds.width >= 44);
   await page.mouse.move(rowBounds.x + rowBounds.width / 2, rowBounds.y + rowBounds.height / 2);
   await page.mouse.down();
@@ -1592,20 +1652,42 @@ try {
   const smallDrawer = await drawer.boundingBox();
   assert.ok(Math.abs(smallDrawer.x) < 2 && smallDrawer.width < 320 && smallDrawer.height >= 665);
   const longSessionTitle = drawer.getByText(longSessionName, { exact: true });
-  assert.ok(await longSessionTitle.evaluate(node => {
-    const style = getComputedStyle(node);
-    return style.whiteSpace === "nowrap" && style.textOverflow === "ellipsis" && node.scrollWidth > node.clientWidth;
-  }));
-  const describe = async row => row.evaluate(node => document.getElementById(node.getAttribute("aria-describedby"))?.textContent);
+  assert.ok(
+    await longSessionTitle.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return (
+        style.whiteSpace === "nowrap" &&
+        style.textOverflow === "ellipsis" &&
+        node.scrollWidth > node.clientWidth
+      );
+    }),
+  );
+  const describe = async (row) =>
+    row.evaluate(
+      (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
+    );
   assert.equal(await describe(demoRow), "角色协作，已置顶");
-  assert.equal(await describe(drawer.getByRole("button", { name: "打开会话：审阅项目变更", exact: true })), "普通会话，执行中");
-  assert.equal(await describe(drawer.getByRole("button", { name: "打开会话：梳理 iOS 发布检查项", exact: true })), "普通会话，待授权");
+  assert.equal(
+    await describe(drawer.getByRole("button", { name: "打开会话：审阅项目变更", exact: true })),
+    "普通会话，执行中",
+  );
+  assert.equal(
+    await describe(
+      drawer.getByRole("button", { name: "打开会话：梳理 iOS 发布检查项", exact: true }),
+    ),
+    "普通会话，待授权",
+  );
   await drawer.getByRole("button", { name: `管理会话：${demoName}`, exact: true }).click();
   await editModal.getByRole("button", { name: "重命名", exact: true }).click();
   await editModal.getByRole("textbox", { name: "会话名称" }).waitFor();
-  assert.equal(await editModal.getByRole("button", { name: "保存名称", exact: true }).isDisabled(), true);
+  assert.equal(
+    await editModal.getByRole("button", { name: "保存名称", exact: true }).isDisabled(),
+    true,
+  );
   assert.deepEqual(errors, []);
-  console.log("PASS: single-line ellipsis and accessible status icons at 320px, search keeps its query, and management remains usable with 44px targets");
+  console.log(
+    "PASS: single-line ellipsis and accessible status icons at 320px, search keeps its query, and management remains usable with 44px targets",
+  );
 
   await page.goto(address);
   await page.setViewportSize({ width: 393, height: 852 });
@@ -1638,7 +1720,9 @@ try {
   await capturePanel("mobile-computer-conversation");
   await page.reload();
   await page.getByText("来自电脑的协作结果", { exact: true }).waitFor();
-  console.log("PASS: background send and computer mention send from the composer, with replies restored after reload");
+  console.log(
+    "PASS: background send and computer mention send from the composer, with replies restored after reload",
+  );
 
   const privacyContext = await browser.newContext({
     viewport: { width: 393, height: 852 },
@@ -1658,26 +1742,16 @@ try {
   });
   const privacy = await privacyContext.newPage();
   await privacy.goto(page.url().split("#")[0]);
-  await privacy
-    .getByRole("button", { name: "连接电脑", exact: true })
-    .waitFor();
-  assert.equal(
-    await privacy
-      .getByRole("textbox", { name: "任务消息", exact: true })
-      .count(),
-    0,
-  );
+  await privacy.getByRole("button", { name: "连接电脑", exact: true }).waitFor();
+  assert.equal(await privacy.getByRole("textbox", { name: "任务消息", exact: true }).count(), 0);
   assert.equal(await privacy.getByRole("tab").count(), 0);
   await privacy.screenshot({
     path: capture("mobile-connect-home"),
   });
   await privacy.getByRole("button", { name: "更多", exact: true }).click();
   await privacy.getByText("设置", { exact: true }).click();
-  await privacy
-    .getByRole("switch", { name: "匿名使用统计", exact: true })
-    .waitFor();
-  for (let i = 0; i < 100 && !reports.length; i++)
-    await privacy.waitForTimeout(50);
+  await privacy.getByRole("switch", { name: "匿名使用统计", exact: true }).waitFor();
+  for (let i = 0; i < 100 && !reports.length; i++) await privacy.waitForTimeout(50);
   assert.equal(reports[0].platform, "ios");
   assert.equal(reports[0].metrics.launch, 1);
   assert.ok(reports[0].batchId);
@@ -1687,18 +1761,12 @@ try {
     "metrics",
     "platform",
   ]);
-  await privacy
-    .getByRole("switch", { name: "匿名使用统计", exact: true })
-    .click();
-  await privacy.waitForFunction(
-    () => localStorage.getItem("lumo.telemetry") === "false",
-  );
+  await privacy.getByRole("switch", { name: "匿名使用统计", exact: true }).click();
+  await privacy.waitForFunction(() => localStorage.getItem("lumo.telemetry") === "false");
   const reportCount = reports.length;
   await privacy.reload();
   assert.ok(privacy.url().includes("#/settings"));
-  await privacy
-    .getByRole("switch", { name: "匿名使用统计", exact: true })
-    .waitFor();
+  await privacy.getByRole("switch", { name: "匿名使用统计", exact: true }).waitFor();
   assert.equal(
     await privacy
       .getByRole("switch", { name: "匿名使用统计", exact: true })

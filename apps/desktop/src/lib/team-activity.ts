@@ -34,8 +34,7 @@ export const teamTaskStates: Record<TeamTask["status"], string> = {
 };
 export function taskWaitReason(task: TeamTask, run: TeamRun): string {
   if (task.status !== "pending") return "";
-  if (run.status !== "active")
-    return run.status === "waiting" ? "等待补充要求" : "团队已暂停";
+  if (run.status !== "active") return run.status === "waiting" ? "等待补充要求" : "团队已暂停";
   if (task.waitingReason) return task.waitingReason;
   const pending = task.dependsOn.filter(
     (id) => run.tasks.find((t) => t.id === id)?.status !== "completed",
@@ -61,15 +60,12 @@ export function taskWaitTargets(
   const run = session.teamRun;
   if (!run) return [];
   const messages = (target: TeamTask) =>
-    session.messages.filter(
-      (m) => m.teamRunId === run.id && m.teamTaskId === target.id,
-    );
+    session.messages.filter((m) => m.teamRunId === run.id && m.teamTaskId === target.id);
   const own = messages(task)
     .slice()
     .reverse()
     .find((m) => m.approval);
-  if (own)
-    return [{ label: `处理审批：${own.approval!.title}`, messageId: own.id }];
+  if (own) return [{ label: `处理审批：${own.approval!.title}`, messageId: own.id }];
   if (task.status !== "pending") return [];
   if (run.status !== "active")
     return [
@@ -90,15 +86,11 @@ export function taskWaitTargets(
     return dependencies.map((id) => {
       const target = run.tasks.find((t) => t.id === id);
       return {
-        label: target
-          ? `查看前置任务：${target.title}`
-          : `前置记录缺失：${id}，请联系协调者补齐`,
+        label: target ? `查看前置任务：${target.title}` : `前置记录缺失：${id}，请联系协调者补齐`,
         taskId: target?.id,
       };
     });
-  const occupied = run.tasks.find(
-    (t) => t.roleId === task.roleId && t.status === "running",
-  );
+  const occupied = run.tasks.find((t) => t.roleId === task.roleId && t.status === "running");
   if (occupied) {
     const approval = messages(occupied)
       .slice()
@@ -147,7 +139,11 @@ export function teamActivities(
       messages.set(message.teamTaskId, message);
   }
   const members = new Map(roles.map((role) => [role.id, role]));
-  const ids = new Set([...(run.selectionMode === "auto" ? [] : session.roleIds), run.coordinatorId, ...tasks.keys()]);
+  const ids = new Set([
+    ...(run.selectionMode === "auto" ? [] : session.roleIds),
+    run.coordinatorId,
+    ...tasks.keys(),
+  ]);
   return [...ids].map((roleId) => {
     const role = members.get(roleId),
       list = tasks.get(roleId) || [];
@@ -157,8 +153,7 @@ export function teamActivities(
       list.find((t) => t.status === "pending") ||
       list.at(-1);
     const message = task
-      ? messages.get(task.id) ||
-        session.messages.find((m) => m.id === task.messageId)
+      ? messages.get(task.id) || session.messages.find((m) => m.id === task.messageId)
       : undefined;
     const base = {
       roleId,
@@ -177,23 +172,15 @@ export function teamActivities(
     ) => ({ ...base, state, label, detail });
     if (!task)
       return run.status === "active" &&
-        run.tasks.some(
-          (t) =>
-            t.phase === "plan" && ["pending", "running"].includes(t.status),
-        )
+        run.tasks.some((t) => t.phase === "plan" && ["pending", "running"].includes(t.status))
         ? activity("waiting", "等待分工", "负责人正在整理需求与分工")
         : activity("idle", "待命", "暂无分配任务");
     if (task.status === "error") return activity("error", "执行失败");
     if (task.status === "cancelled") return activity("paused", "已暂停");
     if (task.status === "completed") return activity("completed", "已完成");
-    if (task.status === "pending")
-      return activity("waiting", "等待中", taskWaitReason(task, run));
+    if (task.status === "pending") return activity("waiting", "等待中", taskWaitReason(task, run));
     if (message?.approval || message?.status === "approval")
-      return activity(
-        "approval",
-        "等待审批",
-        message.approval?.title || task.title,
-      );
+      return activity("approval", "等待审批", message.approval?.title || task.title);
     // Cancellation is asynchronous. Keep the actual process status visible
     // while a paused team's members are still draining.
     if (run.status !== "active") return activity("paused", "正在停止");
@@ -221,22 +208,40 @@ export function teamActivities(
       return activity("working", label, detail || tool.title || task.title);
     }
     if (health && ["retrying", "model_wait", "compacting", "checkpoint"].includes(health.state))
-      return activity("thinking", ({retrying:"模型连接重试中",model_wait:"等待模型响应",compacting:"正在整理上下文",checkpoint:"正在阶段交接"} as Record<string,string>)[health.state], health.detail);
+      return activity(
+        "thinking",
+        (
+          {
+            retrying: "模型连接重试中",
+            model_wait: "等待模型响应",
+            compacting: "正在整理上下文",
+            checkpoint: "正在阶段交接",
+          } as Record<string, string>
+        )[health.state],
+        health.detail,
+      );
     if (task.phase === "plan" && run.detail?.includes("自动修正团队流程"))
       return activity("thinking", "正在修正规划", run.detail);
-    const control = teamControlProgress(blocks.filter(b => b.type === "text").map(b => b.text).join("\n"));
+    const control = teamControlProgress(
+      blocks
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("\n"),
+    );
     if (control) {
-      const stale = message?.agentLastOutputAt !== undefined && now - message.agentLastOutputAt >= 10000;
-      return activity(stale ? "thinking" : "working",
+      const stale =
+        message?.agentLastOutputAt !== undefined && now - message.agentLastOutputAt >= 10000;
+      return activity(
+        stale ? "thinking" : "working",
         task.phase === "plan" ? "正在生成可执行分工" : "正在整理交接安排",
-        `${control.tasks} 项分工 · ${control.requirements} 项验收要求已输出；${stale ? "等待 Agent 继续输出或结束本轮" : "等待本轮结束后校验并调度"}`);
+        `${control.tasks} 项分工 · ${control.requirements} 项验收要求已输出；${stale ? "等待 Agent 继续输出或结束本轮" : "等待本轮结束后校验并调度"}`,
+      );
     }
     const last = blocks.at(-1);
     if (last?.type === "thought") return activity("thinking", "正在思考");
     if (last?.type === "text" && last.text) {
       const stale =
-        message?.agentLastOutputAt !== undefined &&
-        now - message.agentLastOutputAt >= 10000;
+        message?.agentLastOutputAt !== undefined && now - message.agentLastOutputAt >= 10000;
       if (stale)
         return activity(
           "thinking",
@@ -249,11 +254,7 @@ export function teamActivities(
       return activity("connecting", "正在连接");
     return activity(
       "thinking",
-      task.phase === "plan"
-        ? "正在规划"
-        : task.phase === "review"
-          ? "正在复核"
-          : "正在执行",
+      task.phase === "plan" ? "正在规划" : task.phase === "review" ? "正在复核" : "正在执行",
     );
   });
 }

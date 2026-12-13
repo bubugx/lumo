@@ -17,14 +17,17 @@ await mkdir(join(project, ".lumo/skills/author"), { recursive: true });
 await mkdir(packaged);
 await writeFile(log, "");
 const fixtureMcp = join(temp, "fixture-mcp.mjs");
-await writeFile(fixtureMcp, `
+await writeFile(
+  fixtureMcp,
+  `
 import{createInterface}from"node:readline";
 for await (const line of createInterface({input:process.stdin})){
   const request=JSON.parse(line);
   if(request.params?.name!=="ping_fixture") throw Error("unexpected MCP call");
   console.log(JSON.stringify({jsonrpc:"2.0",id:request.id,result:{content:[{type:"text",text:"MCP_CONTEXT_OK"}]}}));
 }
-`);
+`,
+);
 const resources = [];
 for (const [id, name, contents] of [
   ["shared", "验收共享资料", "# sharedorbit\n\nsharedorbit SHARED_CONTEXT_OK"],
@@ -37,10 +40,23 @@ for (const [id, name, contents] of [
 }
 const skill = join(project, ".lumo/skills/author/SKILL.md");
 await writeFile(skill, "AUTHOR_SKILL");
-resources.push({ id: "skill", name: "验收写作 Skill", path: skill, content: "AUTHOR_SKILL", enabled: true, kind: "skill" });
 resources.push({
-  id: "mcp", name: "验收工具 MCP", path: join(project, ".lumo/mcp/fixture.json"), enabled: true, kind: "mcp",
-  content: JSON.stringify({ mcpServers: { workflow_fixture: { command: process.execPath, args: [fixtureMcp] } } }),
+  id: "skill",
+  name: "验收写作 Skill",
+  path: skill,
+  content: "AUTHOR_SKILL",
+  enabled: true,
+  kind: "skill",
+});
+resources.push({
+  id: "mcp",
+  name: "验收工具 MCP",
+  path: join(project, ".lumo/mcp/fixture.json"),
+  enabled: true,
+  kind: "mcp",
+  content: JSON.stringify({
+    mcpServers: { workflow_fixture: { command: process.execPath, args: [fixtureMcp] } },
+  }),
 });
 
 const pluginDirectory = join(repository, "plugins/workflow-studio");
@@ -254,18 +270,28 @@ const builtPlugin = await readFile(join(pluginDirectory, "index.js"), "utf8");
 await writeFile(join(packaged, "index.js"), builtPlugin + pluginQA);
 
 const peer = join(repository, "apps/desktop/tests/fixtures/workflow-peer.mjs");
-const agents = ["reviewer", "author"].map(runner => ({
+const agents = ["reviewer", "author"].map((runner) => ({
   id: runner === "reviewer" ? "codex" : "workflow-author",
-  name: "验收 Agent " + runner, protocol: "codex", command: process.execPath, args: [peer, runner],
-  env: { LUMO_QA_WORKFLOW_LOG: log }, color: "#777777", description: "Local QA peer",
+  name: "验收 Agent " + runner,
+  protocol: "codex",
+  command: process.execPath,
+  args: [peer, runner],
+  env: { LUMO_QA_WORKFLOW_LOG: log },
+  color: "#777777",
+  description: "Local QA peer",
 }));
-const roles = ["reviewer", "author"].map(id => ({
-  id, name: id === "reviewer" ? "验收审核员" : "验收撰写者",
+const roles = ["reviewer", "author"].map((id) => ({
+  id,
+  name: id === "reviewer" ? "验收审核员" : "验收撰写者",
   identity: id === "reviewer" ? "REVIEW_ROLE" : "AUTHOR_ROLE",
-  agentId: "codex", profileId: id === "reviewer" ? "fixture-custom" : "", color: "#777777",
+  agentId: "codex",
+  profileId: id === "reviewer" ? "fixture-custom" : "",
+  color: "#777777",
 }));
 let finish;
-const result = new Promise(resolve => { finish = resolve; });
+const result = new Promise((resolve) => {
+  finish = resolve;
+});
 const modelRequests = [];
 const server = createServer(async (request, response) => {
   response.setHeader("Access-Control-Allow-Origin", "*");
@@ -275,27 +301,84 @@ const server = createServer(async (request, response) => {
     const body = JSON.parse(raw);
     modelRequests.push(body);
     const prompt = body.messages.at(-1).content;
-    const isCapture = body.messages.some(message => message.content.includes("最终交付通过"));
-    const data = isCapture ? { workflow: {
-      name: "会话整理流程", start: "delivery", nodes: [
-        { id: "delivery", kind: "custom", name: "整理交付", prompt: "根据输入复用验证和交付步骤。", next: "" },
-      ],
-    } } : prompt === "QA_NAME_FLOW" ? { question: "需要按目标环境分流吗？", options: ["询问目标环境", "使用默认环境"] }
-      : { workflow: { name: "生成的发布流程", start: "env", nodes: [
-        { id: "env", name: "选择目标环境", kind: "ask", askMode: "choice", prompt: "选择目标环境",
-          choices: [{ id: "staging", label: "预览", next: "scope" }, { id: "prod", label: "生产", next: "decline" }] },
-        { id: "scope", name: "选择检查项", kind: "ask", askMode: "multiple", prompt: "选择检查项", next: "report",
-          choices: [{ id: "tests", label: "测试" }, { id: "logs", label: "日志" }] },
-        { id: "report", kind: "ask", name: "检查交接", askMode: "text", prompt: "勾选了 {{previous}}，请补充说明", next: "" },
-        { id: "decline", kind: "ask", name: "生产交接", askMode: "text", prompt: "请补充生产环境的交接说明", next: "" },
-      ] } };
+    const isCapture = body.messages.some((message) => message.content.includes("最终交付通过"));
+    const data = isCapture
+      ? {
+          workflow: {
+            name: "会话整理流程",
+            start: "delivery",
+            nodes: [
+              {
+                id: "delivery",
+                kind: "custom",
+                name: "整理交付",
+                prompt: "根据输入复用验证和交付步骤。",
+                next: "",
+              },
+            ],
+          },
+        }
+      : prompt === "QA_NAME_FLOW"
+        ? { question: "需要按目标环境分流吗？", options: ["询问目标环境", "使用默认环境"] }
+        : {
+            workflow: {
+              name: "生成的发布流程",
+              start: "env",
+              nodes: [
+                {
+                  id: "env",
+                  name: "选择目标环境",
+                  kind: "ask",
+                  askMode: "choice",
+                  prompt: "选择目标环境",
+                  choices: [
+                    { id: "staging", label: "预览", next: "scope" },
+                    { id: "prod", label: "生产", next: "decline" },
+                  ],
+                },
+                {
+                  id: "scope",
+                  name: "选择检查项",
+                  kind: "ask",
+                  askMode: "multiple",
+                  prompt: "选择检查项",
+                  next: "report",
+                  choices: [
+                    { id: "tests", label: "测试" },
+                    { id: "logs", label: "日志" },
+                  ],
+                },
+                {
+                  id: "report",
+                  kind: "ask",
+                  name: "检查交接",
+                  askMode: "text",
+                  prompt: "勾选了 {{previous}}，请补充说明",
+                  next: "",
+                },
+                {
+                  id: "decline",
+                  kind: "ask",
+                  name: "生产交接",
+                  askMode: "text",
+                  prompt: "请补充生产环境的交接说明",
+                  next: "",
+                },
+              ],
+            },
+          };
     response.setHeader("Content-Type", "text/event-stream");
     response.flushHeaders();
-    const frames = (payload, reason) => "data: " + JSON.stringify({
-      id: "fixture", object: "chat.completion.chunk", model: body.model,
-      choices: [{ index: 0, delta: { content: payload }, finish_reason: reason }],
-    }) + "\n\n";
-    await new Promise(resolve => setTimeout(resolve, 360));
+    const frames = (payload, reason) =>
+      "data: " +
+      JSON.stringify({
+        id: "fixture",
+        object: "chat.completion.chunk",
+        model: body.model,
+        choices: [{ index: 0, delta: { content: payload }, finish_reason: reason }],
+      }) +
+      "\n\n";
+    await new Promise((resolve) => setTimeout(resolve, 360));
     response.write(frames(JSON.stringify(data), null));
     response.end(frames("", "stop") + "data: [DONE]\n\n");
     return;
@@ -304,7 +387,7 @@ const server = createServer(async (request, response) => {
   if (request.url === "/result") finish(JSON.parse(raw));
   else console.log(raw);
 });
-await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const endpoint = "http://127.0.0.1:" + server.address().port;
 const source = `
 import React from "react";
@@ -315,10 +398,10 @@ import { call } from "./lib/bridge";
 import { listWorkflows, WORKFLOW_PLUGIN } from "./lib/workflows";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initializeTheme } from "./lib/theme";
-import "./styles.css";
-import "./theme.css";
-import "./onboarding.css";
-import "./quick-starts.css";
+import "./styles.less";
+import "./theme.less";
+import "./onboarding.less";
+import "./quick-starts.less";
 localStorage.setItem("lumo.telemetry", "false");
 initializeTheme();
 const state = () => useHub.getState();
@@ -469,68 +552,132 @@ try {
     root: join(repository, "apps/desktop"),
     configFile: join(repository, "apps/desktop/vite.config.ts"),
     build: { outDir: output, emptyOutDir: true },
-    plugins: [{
-      name: "native-workflow-acceptance",
-      enforce: "pre",
-      transform(code, id) {
-        if (id === join(repository, "apps/desktop/src/main.tsx")) return source;
-        if (id === join(repository, "apps/desktop/src/App.tsx"))
-          return code.replace("void initClientUpdates()", "void 0");
-        if (id === join(repository, "apps/desktop/src/lib/plugins/dispatcher.ts"))
-          return code.replace("    const requestStartedAt = performance.now();",
-            '    if (method === "qa.done") { (window as any).__workflowQA = args; return null; }\n    const requestStartedAt = performance.now();');
+    plugins: [
+      {
+        name: "native-workflow-acceptance",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === join(repository, "apps/desktop/src/main.tsx")) return source;
+          if (id === join(repository, "apps/desktop/src/App.tsx"))
+            return code.replace("void initClientUpdates()", "void 0");
+          if (id === join(repository, "apps/desktop/src/lib/plugins/dispatcher.ts"))
+            return code.replace(
+              "    const requestStartedAt = performance.now();",
+              '    if (method === "qa.done") { (window as any).__workflowQA = args; return null; }\n    const requestStartedAt = performance.now();',
+            );
+        },
       },
-    }],
+    ],
   });
   const config = join(output, "../workflow-native-config.json");
-  await writeFile(config, JSON.stringify({
-    productName: "Lumo Workflow QA",
-    identifier: "studio.lumo.qa.workflow-" + Date.now(),
-    build: { beforeBuildCommand: "", frontendDist: output },
-    bundle: { active: false, createUpdaterArtifacts: false },
-    app: { windows: [{ label: "main", title: "工作流原生验收", width: 1440, height: 940 }] },
-  }));
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName: "Lumo Workflow QA",
+      identifier: "studio.lumo.qa.workflow-" + Date.now(),
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: { windows: [{ label: "main", title: "工作流原生验收", width: 1440, height: 940 }] },
+    }),
+  );
   await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [
-      join(repository, "node_modules/@tauri-apps/cli/tauri.js"),
-      "build", "--debug", "--no-bundle", "--config", config,
-    ], { cwd: join(repository, "apps/desktop"), stdio: "inherit", env: {
-      ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0",
-    } });
+    const child = spawn(
+      process.execPath,
+      [
+        join(repository, "node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      {
+        cwd: join(repository, "apps/desktop"),
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          CARGO_PROFILE_DEV_DEBUG: "0",
+          CARGO_INCREMENTAL: "0",
+        },
+      },
+    );
     child.on("error", reject);
-    child.on("exit", status => status === 0 ? resolve() : reject(Error("Native build failed " + status)));
+    child.on("exit", (status) =>
+      status === 0 ? resolve() : reject(Error("Native build failed " + status)),
+    );
   });
   const binary = join(output, "native-lumo");
   await copyFile(join(repository, "apps/desktop/src-tauri/target/debug/lumo"), binary);
-  native = spawn(binary, [], { stdio: "inherit", env: {
-    ...process.env, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1",
-  } });
-  const report = await Promise.race([result, new Promise(resolve => {
-    timer = setTimeout(() => resolve({ passed: false, error: "Native test exceeded 90 seconds" }), 90000);
-  })]);
+  native = spawn(binary, [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1",
+      no_proxy: "localhost,127.0.0.1",
+    },
+  });
+  const report = await Promise.race([
+    result,
+    new Promise((resolve) => {
+      timer = setTimeout(
+        () => resolve({ passed: false, error: "Native test exceeded 90 seconds" }),
+        90000,
+      );
+    }),
+  ]);
   const turns = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
-  const modelTurns = modelRequests.map(body => ({
+  const modelTurns = modelRequests.map((body) => ({
     prompt: body.messages.at(-1).content,
-    includesPriorDelivery: body.messages.some(message => message.content.includes("最终交付通过")),
+    includesPriorDelivery: body.messages.some((message) =>
+      message.content.includes("最终交付通过"),
+    ),
   }));
-  await writeFile(join(output, "result.json"), JSON.stringify({ ...report, modelTurns, turns }, null, 2));
+  await writeFile(
+    join(output, "result.json"),
+    JSON.stringify({ ...report, modelTurns, turns }, null, 2),
+  );
   assert.equal(report.passed, true, JSON.stringify(report));
   assert.equal(modelRequests.length, 2);
-  assert.ok(modelRequests[0].messages.some(message => message.role === "assistant" && message.content === "需要按目标环境分流吗？"));
-  assert.ok(modelRequests[1].messages.some(message => message.content.includes("最终交付通过")));
+  assert.ok(
+    modelRequests[0].messages.some(
+      (message) => message.role === "assistant" && message.content === "需要按目标环境分流吗？",
+    ),
+  );
+  assert.ok(modelRequests[1].messages.some((message) => message.content.includes("最终交付通过")));
   assert.ok(modelRequests[1].messages.at(-1).content.includes("整理最初的报告任务"));
-  assert.deepEqual(turns.find(({ authoring }) => authoring), { authoring: true, runner: "author", model: "author-fixture-model" });
-  const executions = turns.filter(turn => !turn.authoring);
-  assert.deepEqual(executions.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
-    [["撰写", 1], ["审核", 1], ["撰写", 2], ["审核", 2], ["核对工具", 1], ["交付", 1]]);
+  assert.deepEqual(
+    turns.find(({ authoring }) => authoring),
+    { authoring: true, runner: "author", model: "author-fixture-model" },
+  );
+  const executions = turns.filter((turn) => !turn.authoring);
+  assert.deepEqual(
+    executions.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
+    [
+      ["撰写", 1],
+      ["审核", 1],
+      ["撰写", 2],
+      ["审核", 2],
+      ["核对工具", 1],
+      ["交付", 1],
+    ],
+  );
   assert.ok(executions[0].prompt.includes("请生成带来源的报告"));
-  assert.deepEqual(executions.slice(0, 4).map(({ model }) => model),
-    ["author-fixture-model", "reviewer-fixture-model", "author-fixture-model", "reviewer-fixture-model"]);
-  console.log("PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation");
+  assert.deepEqual(
+    executions.slice(0, 4).map(({ model }) => model),
+    [
+      "author-fixture-model",
+      "reviewer-fixture-model",
+      "author-fixture-model",
+      "reviewer-fixture-model",
+    ],
+  );
+  console.log(
+    "PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation",
+  );
 } finally {
   clearTimeout(timer);
   if (native && native.exitCode === null) {
-    const ended = new Promise(resolve => native.once("exit", resolve));
+    const ended = new Promise((resolve) => native.once("exit", resolve));
     native.kill();
     await ended;
   }

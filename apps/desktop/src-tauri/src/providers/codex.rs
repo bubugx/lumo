@@ -277,14 +277,27 @@ impl ProviderAdapter for Codex {
 
     fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
         Box::pin(async move {
+            let data = &v["params"];
+            let thread = p.thread.lock().await.clone();
+            let expected_thread = (!thread.is_empty()).then_some(thread.as_str())
+                .or(p.reused_thread.as_deref()).or(p.request.resume_id.as_deref());
+            let event_thread = data["threadId"].as_str()
+                .or_else(|| data["thread"]["id"].as_str());
+            // The CLI also streams native subagents on this connection. Their
+            // turn IDs and text must not replace the active parent's boundary.
+            if event_thread.is_some_and(|id| expected_thread.is_some_and(|thread| id != thread)) {
+                // Server requests still need a reply and the current run's
+                // approval policy; silently dropping one strands the agent.
+                if v.get("id").is_some() { handle_client_request(&p, &v).await; }
+                return;
+            }
             // Notifications from an old turn must not finish or append to the
             // next turn when a completed connection is borrowed.
             let expected = p.turn.lock().await.clone();
             let event_turn = v["params"]["turnId"]
                 .as_str()
                 .or_else(|| v["params"]["turn"]["id"].as_str());
-            if v["method"] != "turn/started"
-                && event_turn.is_some_and(|turn| !expected.is_empty() && turn != expected)
+            if event_turn.is_some_and(|turn| !expected.is_empty() && turn != expected)
             {
                 return;
             }
@@ -295,7 +308,6 @@ impl ProviderAdapter for Codex {
                 return;
             }
             let method = v["method"].as_str().unwrap_or("");
-            let data = &v["params"];
             match method {
                 "item/agentMessage/delta" => p.emit(
                     "text",

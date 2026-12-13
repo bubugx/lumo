@@ -18,11 +18,14 @@ export type FileReferenceTarget = {
 
 const selectionHighlight = "lumo-file-reference";
 
-async function addFileReference(target: FileReferenceTarget, selection = "") {
+export async function addFileReference(target: FileReferenceTarget, selection = "") {
   const { sessionId, cwd, path, readAsset } = target;
   const currentSession = () => {
     const { activeSession, sessions } = useHub.getState();
-    return activeSession === sessionId && sessions.some(session => session.id === sessionId && !session.archivedAt);
+    return (
+      activeSession === sessionId &&
+      sessions.some((session) => session.id === sessionId && !session.archivedAt)
+    );
   };
   if (!currentSession()) return;
   const name = path.split(/[\\/]/).pop() || path;
@@ -36,17 +39,33 @@ async function addFileReference(target: FileReferenceTarget, selection = "") {
       text: `来源：${path}\n\n${selection}`,
     };
   } else {
-    const { data } = await (readAsset ? readAsset() : call<{ data: string }>("read_preview_asset", { cwd, path }));
+    const { data } = await (readAsset
+      ? readAsset()
+      : call<{ data: string }>("read_preview_asset", { cwd, path }));
     if (!currentSession()) return;
     const attachment = await call<Attachment>("import_attachment", { sessionId, name, data });
     if (!currentSession()) return;
     reference = wholeFileReference(uid(), sessionId, path, attachment);
   }
-  const draft: PluginDraft = { text: "", mode: "append", sessionId, attachments: [], textReferences: [reference] };
+  const draft: PluginDraft = {
+    text: "",
+    mode: "append",
+    sessionId,
+    attachments: [],
+    textReferences: [reference],
+  };
   window.dispatchEvent(new CustomEvent("lumo:compose", { detail: draft }));
 }
 
-export function FileReferenceButton({ target, tooltipSide }: { target?: FileReferenceTarget; tooltipSide?: "top" | "bottom" }) {
+export function FileReferenceButton({
+  target,
+  tooltipSide,
+  disabled = false,
+}: {
+  target?: FileReferenceTarget;
+  tooltipSide?: "top" | "bottom";
+  disabled?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   if (!target?.sessionId) return null;
   return (
@@ -56,7 +75,7 @@ export function FileReferenceButton({ target, tooltipSide }: { target?: FileRefe
       aria-label="将文件添加到会话"
       tooltip="将文件添加到会话"
       tooltipSide={tooltipSide}
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={async () => {
         setBusy(true);
         try {
@@ -119,21 +138,30 @@ export function FileReferenceMenu({
       if (!frame || !surface || event.source !== frame.contentWindow) return;
       const origin = frame.hasAttribute("srcdoc") ? "null" : new URL(frame.src).origin;
       const data = event.data;
-      if (event.origin !== origin || data?.type !== "lumo:html-preview-context-menu" ||
-        typeof data.selection !== "string" || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+      if (
+        event.origin !== origin ||
+        data?.type !== "lumo:html-preview-context-menu" ||
+        typeof data.selection !== "string" ||
+        !Number.isFinite(data.x) ||
+        !Number.isFinite(data.y)
+      )
+        return;
       const rect = frame.getBoundingClientRect();
-      if (data.x < 0 || data.y < 0 || data.x > frame.clientWidth || data.y > frame.clientHeight) return;
+      if (data.x < 0 || data.y < 0 || data.x > frame.clientWidth || data.y > frame.clientHeight)
+        return;
       if (rect.width === 0 || rect.height === 0) return;
       if (highlightedFrame.current?.element !== frame) clearHighlight();
       highlightedFrame.current = { element: frame, origin };
       frameSelection.current = data.selection.slice(0, 50000).trim();
-      surface.dispatchEvent(new MouseEvent("contextmenu", {
-        bubbles: true,
-        cancelable: true,
-        button: 2,
-        clientX: rect.left + (data.x / frame.clientWidth) * rect.width,
-        clientY: rect.top + (data.y / frame.clientHeight) * rect.height,
-      }));
+      surface.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: rect.left + (data.x / frame.clientWidth) * rect.width,
+          clientY: rect.top + (data.y / frame.clientHeight) * rect.height,
+        }),
+      );
       frameSelection.current = undefined;
     };
     window.addEventListener("message", receive);
@@ -142,8 +170,12 @@ export function FileReferenceMenu({
   const readSelection = (): { text: string; range?: Range } => {
     if (frameSelection.current !== undefined) return { text: frameSelection.current };
     const selected = window.getSelection();
-    if (selected?.rangeCount && !selected.isCollapsed &&
-      trigger.current?.contains(selected.anchorNode) && trigger.current.contains(selected.focusNode)) {
+    if (
+      selected?.rangeCount &&
+      !selected.isCollapsed &&
+      trigger.current?.contains(selected.anchorNode) &&
+      trigger.current.contains(selected.focusNode)
+    ) {
       const text = selected.toString().trim();
       if (text) return { text, range: selected.getRangeAt(0).cloneRange() };
     }
@@ -152,7 +184,9 @@ export function FileReferenceMenu({
   const add = (text?: string) => {
     if (!target) return;
     if (text) window.getSelection()?.removeAllRanges();
-    void addFileReference(target, text).catch(error => useHub.getState().notify(errorText(error)));
+    void addFileReference(target, text).catch((error) =>
+      useHub.getState().notify(errorText(error)),
+    );
   };
   return (
     <Context.Root modal={false} open={open} onOpenChange={changeOpen}>
@@ -162,18 +196,26 @@ export function FileReferenceMenu({
           ref={trigger}
           tabIndex={target ? 0 : undefined}
           aria-label={target ? "文件预览" : undefined}
-          onPointerDownCapture={event => {
-            pointerSelection.current = event.button === 2 || (event.button === 0 && event.ctrlKey) ? readSelection() : undefined;
+          onPointerDownCapture={(event) => {
+            pointerSelection.current =
+              event.button === 2 || (event.button === 0 && event.ctrlKey)
+                ? readSelection()
+                : undefined;
           }}
-          onMouseDownCapture={event => {
-            if (target?.sessionId && (event.button === 2 || (event.button === 0 && event.ctrlKey)) && pointerSelection.current?.text)
+          onMouseDownCapture={(event) => {
+            if (
+              target?.sessionId &&
+              (event.button === 2 || (event.button === 0 && event.ctrlKey)) &&
+              pointerSelection.current?.text
+            )
               event.preventDefault();
           }}
           onContextMenuCapture={() => {
             if (!target?.sessionId) return;
-            const selected = frameSelection.current === undefined && pointerSelection.current?.text
-              ? pointerSelection.current
-              : readSelection();
+            const selected =
+              frameSelection.current === undefined && pointerSelection.current?.text
+                ? pointerSelection.current
+                : readSelection();
             pointerSelection.current = undefined;
             if (frameSelection.current === undefined) clearHighlight();
             if (selected.range && CSS.highlights && typeof Highlight !== "undefined") {
@@ -183,24 +225,33 @@ export function FileReferenceMenu({
               const range = selected.range;
               fallbackFrame.current = requestAnimationFrame(() => {
                 const current = window.getSelection();
-                if (current?.isCollapsed && trigger.current?.contains(range.commonAncestorContainer))
+                if (
+                  current?.isCollapsed &&
+                  trigger.current?.contains(range.commonAncestorContainer)
+                )
                   current.addRange(range);
               });
             }
             setSelection(selected.text);
           }}
-          onKeyDown={event => {
-            if (!target?.sessionId || (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
+          onKeyDown={(event) => {
+            if (
+              !target?.sessionId ||
+              (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
+            )
+              return;
             event.preventDefault();
             pointerSelection.current = undefined;
             const bounds = (document.activeElement || event.currentTarget).getBoundingClientRect();
-            event.currentTarget.dispatchEvent(new MouseEvent("contextmenu", {
-              bubbles: true,
-              cancelable: true,
-              button: 2,
-              clientX: bounds.left + Math.min(24, bounds.width / 2),
-              clientY: bounds.top + Math.min(24, bounds.height / 2),
-            }));
+            event.currentTarget.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                button: 2,
+                clientX: bounds.left + Math.min(24, bounds.width / 2),
+                clientY: bounds.top + Math.min(24, bounds.height / 2),
+              }),
+            );
           }}
         >
           {children}
@@ -210,21 +261,29 @@ export function FileReferenceMenu({
         <Context.Content
           className="menu-content file-reference-menu"
           collisionPadding={10}
-          onCloseAutoFocus={event => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
         >
           {selection && (
             <Context.Item className="menu-item" onSelect={() => add(selection)}>
-              <Quote size={14} aria-hidden="true" />将所选内容添加到会话
+              <Quote size={14} aria-hidden="true" />
+              将所选内容添加到会话
             </Context.Item>
           )}
           <Context.Item className="menu-item" onSelect={() => add()}>
-            <FilePlus2 size={14} aria-hidden="true" />将文件添加到会话
+            <FilePlus2 size={14} aria-hidden="true" />
+            将文件添加到会话
           </Context.Item>
           {selection && (
-            <Context.Item className="menu-item" onSelect={() => {
-              void navigator.clipboard.writeText(selection).catch(error => useHub.getState().notify(errorText(error)));
-            }}>
-              <Copy size={14} aria-hidden="true" />复制所选内容
+            <Context.Item
+              className="menu-item"
+              onSelect={() => {
+                void navigator.clipboard
+                  .writeText(selection)
+                  .catch((error) => useHub.getState().notify(errorText(error)));
+              }}
+            >
+              <Copy size={14} aria-hidden="true" />
+              复制所选内容
             </Context.Item>
           )}
         </Context.Content>

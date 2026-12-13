@@ -38,10 +38,16 @@ impl Drop for Lease {
 pub(crate) fn tools() -> Value {
     let mut items = json!([
      {"name":"browser_open","description":"在 Lumo 右侧工具浏览器打开实际网页或本地开发服务；随后调用 browser_snapshot 检查页面，不能只凭编译通过宣称页面验收通过。","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}},
-     {"name":"browser_snapshot","description":"读取当前工具浏览器的实际页面、可交互节点编号、视口、溢出情况及脚本错误。节点编号仅在最近一次快照内有效。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+     {"name":"browser_snapshot","description":"读取当前网页文字、表单状态、选项、可交互节点编号、视口、溢出和脚本错误。节点编号只在最近一次快照有效；视觉验收另用 browser_screenshot。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
      {"name":"browser_click","description":"点击最近页面快照中的节点。点击后重新读取快照确认结果。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
-     {"name":"browser_fill","description":"填写最近快照中的文本或选择控件，不支持密码或文件字段。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"}},"required":["id","text"],"additionalProperties":false}},
-     {"name":"browser_scroll","description":"滚动当前工具浏览器，pixels 为纵向像素（负值向上）。","inputSchema":{"type":"object","properties":{"pixels":{"type":"number"}},"required":["pixels"],"additionalProperties":false}}
+     {"name":"browser_fill","description":"填写最近快照中的文本控件或可编辑正文。拒绝只读、禁用、密码和文件字段；下拉框建议用 browser_select。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string","maxLength":20000}},"required":["id","text"],"additionalProperties":false}},
+     {"name":"browser_scroll","description":"滚动网页或指定节点的滚动容器；pixels纵向、horizontalPixels横向，负值向上/左。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"pixels":{"type":"number"},"horizontalPixels":{"type":"number"}},"required":["pixels"],"additionalProperties":false}},
+     {"name":"browser_hover","description":"向最近快照节点发送DOM悬停事件，用于网页的悬停菜单。合成事件不能模拟系统鼠标或CSS :hover；不生效时如实说明。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
+     {"name":"browser_press","description":"向节点或当前焦点发送按键，可用于Enter提交、Tab焦点和方向键控件。事件为合成事件，不是系统快捷键；文本输入使用browser_fill。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string","enum":["Enter","Escape","Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End","Backspace","Delete"]}},"required":["key"],"additionalProperties":false}},
+     {"name":"browser_select","description":"按快照列出的option值选择原生单选或多选下拉框，values必须来自该控件的选项。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"values":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","maxLength":2000}}},"required":["id","values"],"additionalProperties":false}},
+     {"name":"browser_navigate","description":"在当前任务的工具浏览器后退、前进或刷新；随后用browser_wait/browser_snapshot确认导航结果。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["back","forward","reload"]}},"required":["action"],"additionalProperties":false}},
+     {"name":"browser_wait","description":"等待网页就绪，或出现指定文字/URL片段（最多10秒），成功返回最新页面快照；超时明确报错。","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"url":{"type":"string","maxLength":4000},"timeoutMs":{"type":"integer","minimum":100,"maximum":10000}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+     {"name":"browser_screenshot","description":"读取当前任务实际网页的PNG截图用于视觉验收。当前仅macOS支持；不支持时会明确报错。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
     ]);
     items
         .as_array_mut()
@@ -51,6 +57,7 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::computer_tools::tools());
     items.as_array_mut().unwrap().extend(crate::device_tools::tools());
     items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
+    items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items
 }
 async fn handle(
@@ -149,6 +156,13 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name == "task_inbox_propose" { return crate::task_inbox::propose_from_run(app,session_run,args).await; }
+    if name.starts_with("browser_") {
+        let specs = tools();
+        let spec = specs.as_array().unwrap().iter().find(|tool| tool["name"] == name)
+            .ok_or("未知浏览器工具")?;
+        crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    }
     if name.starts_with("team_context_") {
         let hub = app.state::<crate::Hub>();
         let session = hub.runs.lock().await.get(session_run).map(|r|r.request.session_id.clone()).ok_or("任务已结束")?;
@@ -194,35 +208,59 @@ async fn dispatch(
                 json!({"url":url,"sessionId":run.request.session_id,"tabId":session_run}),
             );
             // The React host opens and lays out the child webview. Wait for it, without blocking UI.
-            for _ in 0..100 {
-                if let Some(view) = app.get_webview(&crate::browser::label(Some(session_run))?) {
-                    if view
-                        .url()
-                        .ok()
-                        .is_some_and(|current| current.as_str() == url)
-                        && crate::browser::tool_action(app, session_run, "snapshot", &json!({}))
-                            .await
-                            .is_ok()
-                    {
-                        return Ok(
-                            json!({"opened":true,"url":url,"next":"调用 browser_snapshot 验证实际加载内容；页面可能仍在加载"}),
-                        );
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                loop {
+                    if crate::browser::browser_agent_open_ready(session_run, &url) {
+                        if let Ok(snapshot) = crate::browser::tool_action(app, session_run, "snapshot", &json!({})).await {
+                            return Ok(json!({"opened":true,"requestedUrl":url,"url":snapshot["url"],"next":"调用 browser_snapshot 验证实际加载内容"}));
+                        }
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            Err("工具浏览器未能打开，请检查窗口是否可用，并重试".into())
+            }).await.map_err(|_| "工具浏览器未能在15秒内完成加载，请读取页面确认当前状态")?
         }
         name if [
             "browser_snapshot",
             "browser_click",
             "browser_fill",
             "browser_scroll",
+            "browser_hover",
+            "browser_press",
+            "browser_select",
         ]
         .contains(&name) =>
         {
             let action = name.trim_start_matches("browser_");
             crate::browser::tool_action(app, session_run, action, args).await
+        }
+        "browser_navigate" => {
+            let action = args["action"].as_str().ok_or("请输入导航动作")?;
+            crate::browser::browser_action(app.clone(), action.into(), Some(session_run.into()))?;
+            Ok(json!({"accepted":true,"action":action,"next":"使用browser_wait等待页面，再读取快照确认结果"}))
+        }
+        "browser_wait" => {
+            let timeout = std::time::Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(5000).clamp(100, 10000));
+            tokio::time::timeout(timeout, async {
+                loop {
+                    match crate::browser::tool_action(app, session_run, "wait", args).await {
+                        Ok(value) if value["ready"] == true => {
+                            return crate::browser::tool_action(app, session_run, "snapshot", &json!({})).await;
+                        }
+                        Ok(_) => {}
+                        Err(error) if error == "页面仍在加载" => {}
+                        Err(error) => return Err(error),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }).await.map_err(|_| "等待网页条件超时，请读取最新页面检查加载结果")?
+        }
+        "browser_screenshot" => {
+            let view = app.get_webview(&crate::browser::label(Some(session_run))?)
+                .ok_or("请先使用browser_open打开网页")?;
+            let source = crate::plugin_surface::snapshot_webview(view, Some(960.)).await?
+                .ok_or("当前平台暂不支持网页截图")?;
+            let data = source.strip_prefix("data:image/png;base64,").ok_or("网页截图格式无效")?;
+            Ok(json!({"image":{"mimeType":"image/png","data":data}}))
         }
         _ => Err("未知浏览器工具".into()),
     }
@@ -338,4 +376,36 @@ pub fn serve_cli() -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_capabilities_have_bounded_inputs_and_explicit_read_permissions() {
+        let specs = tools();
+        let spec = |name: &str| specs.as_array().unwrap().iter().find(|item| item["name"] == name).unwrap();
+        for name in ["browser_open", "browser_snapshot", "browser_click", "browser_fill", "browser_scroll", "browser_hover", "browser_press", "browser_select", "browser_navigate", "browser_wait", "browser_screenshot"] {
+            assert_eq!(spec(name)["inputSchema"]["additionalProperties"], false);
+            assert_eq!(spec(name)["annotations"]["readOnlyHint"] == true,
+                matches!(name, "browser_snapshot" | "browser_wait" | "browser_screenshot"));
+        }
+        let validate = |name: &str, args: Value| crate::plugin_tools::validate_input(&spec(name)["inputSchema"], &args, 0);
+        assert!(validate("browser_press", json!({"key":"Enter","id":"1"})).is_ok());
+        assert!(validate("browser_press", json!({"key":"arbitrary script"})).is_err());
+        assert!(validate("browser_select", json!({"id":"1","values":["a","b"]})).is_ok());
+        assert!(validate("browser_select", json!({"id":"1","values":[]})).is_err());
+        assert!(validate("browser_wait", json!({"text":"Ready","timeoutMs":1000})).is_ok());
+        assert!(validate("browser_wait", json!({"timeoutMs":10001})).is_err());
+        assert!(validate("browser_navigate", json!({"action":"reload"})).is_ok());
+        assert!(validate("browser_navigate", json!({"action":"javascript:alert(1)"})).is_err());
+    }
+
+    #[test]
+    fn browser_screenshots_use_the_image_transport() {
+        let result = tool_result(json!({"url":"https://example.com", "image":{"mimeType":"image/png","data":"fixture"}}));
+        assert_eq!(result["content"][1], json!({"type":"image","mimeType":"image/png","data":"fixture"}));
+        assert!(!result["content"][0]["text"].as_str().unwrap().contains("fixture"));
+    }
 }

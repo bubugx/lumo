@@ -108,9 +108,7 @@ it("does not drop legacy messages when preparation is unavailable and excludes t
     },
     apply: () => {},
   };
-  await expect(migrateLegacyQueue(options)).rejects.toThrow(
-    "agent unavailable",
-  );
+  await expect(migrateLegacyQueue(options)).rejects.toThrow("agent unavailable");
   expect(session.queuedMessages).toHaveLength(2);
   expect(calls).toBe(0);
   session = { ...session, mode: "team" };

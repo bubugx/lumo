@@ -118,15 +118,9 @@ it("projects guidance once and attaches changes only to the latest live segment"
     role: "user",
     blocks: [{ type: "text", text: "change" }],
   };
-  const added = projectExecution(
-    [source],
-    record(1, "execution.guidance", { message: user }),
-  );
+  const added = projectExecution([source], record(1, "execution.guidance", { message: user }));
   expect(
-    projectExecution(
-      added,
-      record(2, "execution.guidance", { message: user }),
-    )[0].messages,
+    projectExecution(added, record(2, "execution.guidance", { message: user }))[0].messages,
   ).toHaveLength(3);
   const changed = projectExecution(
     added,

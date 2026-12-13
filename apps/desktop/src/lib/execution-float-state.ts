@@ -11,9 +11,7 @@ export const useExecutionFloat = create<{
   compact: true,
   manualOpen: false,
   setCompact: (compact) =>
-    set((state) =>
-      state.compact === compact ? state : { compact, manualOpen: false },
-    ),
+    set((state) => (state.compact === compact ? state : { compact, manualOpen: false })),
   reset: () => set({ manualOpen: false }),
 }));
 

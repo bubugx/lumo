@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-服务端使用 Node.js 22.13 以上、Fastify 5 和 Node 内置 SQLite，源码为 `apps/server/src/*.mjs`，无需安装 Python。开发其他端时，另需桌面对应的 Tauri 2 / Rust 工具链。在仓库根目录执行：
+服务端使用 Node.js 22.13 以上、Fastify 5 和 Node 内置 SQLite，源码为 `apps/server/src/*.ts`，无需安装 Python。开发其他端时，另需桌面对应的 Tauri 2 / Rust 工具链。在仓库根目录执行：
 
 ```sh
 pnpm install --frozen-lockfile

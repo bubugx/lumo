@@ -26,9 +26,15 @@ export function useComposerAttachments(
         const directories = new Set<string>();
         for (const input of inputs) {
           if (typeof input === "string") {
-            const entry = await call<{ path: string; directory: boolean }>("inspect_attachment_path", { path: input });
+            const entry = await call<{ path: string; directory: boolean }>(
+              "inspect_attachment_path",
+              { path: input },
+            );
             if (entry.directory) directories.add(entry.path);
-            else loaded.push(await call<Attachment>("import_attachment_path", { path: input, sessionId }));
+            else
+              loaded.push(
+                await call<Attachment>("import_attachment_path", { path: input, sessionId }),
+              );
           } else {
             if (input.size > 20 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
             const data = await new Promise<string>((resolve, reject) => {
@@ -37,7 +43,9 @@ export function useComposerAttachments(
               reader.onerror = () => reject(new Error("无法读取文件"));
               reader.readAsDataURL(input);
             });
-            loaded.push(await call<Attachment>("import_attachment", { name: input.name, data, sessionId }));
+            loaded.push(
+              await call<Attachment>("import_attachment", { name: input.name, data, sessionId }),
+            );
           }
         }
         if (currentSession.current !== sessionId) {
@@ -49,7 +57,10 @@ export function useComposerAttachments(
         }
         setAttachments((previous) => {
           const merged = [...previous, ...loaded];
-          if (merged.length > 12 || merged.reduce((total, attachment) => total + attachment.size, 0) > 50 * 1024 * 1024) {
+          if (
+            merged.length > 12 ||
+            merged.reduce((total, attachment) => total + attachment.size, 0) > 50 * 1024 * 1024
+          ) {
             notify("每次最多 12 个附件，总大小不能超过 50 MB");
             return previous;
           }
@@ -96,12 +107,24 @@ export function ComposerAttachments({
           title={attachment.name}
         >
           {attachment.preview ? (
-            <ImagePreviewDialog name={attachment.name} sessionId={sessionId}
-              openInSystem={desktop ? () => call("open_preview_in_system", { cwd: "", path: attachment.path }) : undefined} trigger={
-              <button type="button" className="composer-image-trigger" aria-label={`预览 ${attachment.name}`}>
-                <img src={attachment.preview} alt="" />
-              </button>
-            }>
+            <ImagePreviewDialog
+              name={attachment.name}
+              sessionId={sessionId}
+              openInSystem={
+                desktop
+                  ? () => call("open_preview_in_system", { cwd: "", path: attachment.path })
+                  : undefined
+              }
+              trigger={
+                <button
+                  type="button"
+                  className="composer-image-trigger"
+                  aria-label={`预览 ${attachment.name}`}
+                >
+                  <img src={attachment.preview} alt="" />
+                </button>
+              }
+            >
               <DraftImage attachment={attachment} />
             </ImagePreviewDialog>
           ) : (
@@ -109,7 +132,11 @@ export function ComposerAttachments({
               <FileText size={23} />
               <span>
                 {attachment.name}
-                <small>{attachment.mime.startsWith("image/") ? "图片" : `${Math.ceil(attachment.size / 1024)} KB`}</small>
+                <small>
+                  {attachment.mime.startsWith("image/")
+                    ? "图片"
+                    : `${Math.ceil(attachment.size / 1024)} KB`}
+                </small>
               </span>
             </>
           )}
@@ -123,7 +150,12 @@ export function ComposerAttachments({
           </Button>
         </div>
       ))}
-      {importing && <span className="attachment-loading"><Loader2 className="spin" size={15} />正在添加…</span>}
+      {importing && (
+        <span className="attachment-loading">
+          <Loader2 className="spin" size={15} />
+          正在添加…
+        </span>
+      )}
     </div>
   );
 }
@@ -149,13 +181,25 @@ function DraftImage({ attachment }: { attachment: Attachment }) {
       }
       const { data } = await call<{ data: string }>("read_preview_asset", target);
       if (!alive) return;
-      const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
       objectUrl = URL.createObjectURL(new Blob([bytes], { type: "image/svg+xml" }));
       setUrl(objectUrl);
     }
     void load().catch(() => {});
-    return () => { alive = false; close(); };
+    return () => {
+      alive = false;
+      close();
+    };
   }, [attachment.path, attachment.mime, attachment.name]);
-  return <img crossOrigin="anonymous" src={url || attachment.preview} alt={attachment.name} data-thumbnail={!url || undefined}
-    onError={() => { if (url) setUrl(""); }} />;
+  return (
+    <img
+      crossOrigin="anonymous"
+      src={url || attachment.preview}
+      alt={attachment.name}
+      data-thumbnail={!url || undefined}
+      onError={() => {
+        if (url) setUrl("");
+      }}
+    />
+  );
 }

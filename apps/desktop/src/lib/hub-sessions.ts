@@ -25,14 +25,14 @@ export function sessionActions(
       const remembered = agentSelection(agentId);
       const session: Session = {
         id: uid(),
-        workspaceId: s.workspaces.some((w) => w.id === workspaceId)
-          ? workspaceId
-          : "",
+        workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
         name: mode === "team" ? "新的角色任务" : "新的任务",
         titleStatus: "pending",
         agentId,
         ...remembered,
-        profileId: s.profiles.some(p=>p.id===remembered.profileId) ? remembered.profileId : "",
+        profileId: s.profiles.some((p) => p.id === remembered.profileId)
+          ? remembered.profileId
+          : "",
         mode,
         roleIds: [],
         permissionMode: s.defaultPermissionMode || "auto",
@@ -44,11 +44,13 @@ export function sessionActions(
       };
       s.update({
         sessions: [session, ...s.sessions],
-        ...(options.activate === false ? {} : {
-          activeSession: session.id,
-          activeWorkspace: session.workspaceId,
-          page: "workbench" as const,
-        }),
+        ...(options.activate === false
+          ? {}
+          : {
+              activeSession: session.id,
+              activeWorkspace: session.workspaceId,
+              page: "workbench" as const,
+            }),
       });
       return session;
     },
@@ -61,8 +63,7 @@ export function sessionActions(
       get().update({
         sessions: get().sessions.filter((s) => s.id !== id),
         activeSession: get().activeSession === id ? "" : get().activeSession,
-        activeWorkspace:
-          get().activeSession === id ? "" : get().activeWorkspace,
+        activeWorkspace: get().activeSession === id ? "" : get().activeWorkspace,
       });
     },
     pinSession(id) {
@@ -73,19 +74,18 @@ export function sessionActions(
     },
     archiveSession(id, archived = true) {
       const s = get();
-      if (archived && s.sessions.some(session => session.id === id && session.workflowInProgress)) {
+      if (
+        archived &&
+        s.sessions.some((session) => session.id === id && session.workflowInProgress)
+      ) {
         s.notify("请先停止工作流再归档会话");
         return;
       }
       s.update({
         sessions: s.sessions.map((t) =>
-          t.id === id
-            ? { ...t, archivedAt: archived ? Date.now() : undefined }
-            : t,
+          t.id === id ? { ...t, archivedAt: archived ? Date.now() : undefined } : t,
         ),
-        ...(archived && s.activeSession === id
-          ? { activeSession: "", activeWorkspace: "" }
-          : {}),
+        ...(archived && s.activeSession === id ? { activeSession: "", activeWorkspace: "" } : {}),
       });
     },
     renameSession(id, name) {
@@ -101,19 +101,40 @@ export function sessionActions(
       }));
     },
     removeMessages(id, messageIds) {
-      const s = get(), source = s.sessions.find(t => t.id === id);
+      const s = get(),
+        source = s.sessions.find((t) => t.id === id);
       if (!source || source.archivedAt || sessionBusy(source)) {
         s.notify("请先停止任务并恢复会话，再移除消息");
         return;
       }
       const removed = new Set(messageIds);
-      patchSession(id, t => ({ ...t, messages: t.messages.filter(m => !removed.has(m.id)), removedDeviceTaskIds: [...new Set([...(t.removedDeviceTaskIds || []), ...t.messages.filter(m => removed.has(m.id) && m.deviceExecution).map(m => m.deviceExecution!.taskId)])], nativeIds: {}, teamRun: undefined, execution: undefined, checkpointRestore: undefined }));
+      patchSession(id, (t) => ({
+        ...t,
+        messages: t.messages.filter((m) => !removed.has(m.id)),
+        removedDeviceTaskIds: [
+          ...new Set([
+            ...(t.removedDeviceTaskIds || []),
+            ...t.messages
+              .filter((m) => removed.has(m.id) && m.deviceExecution)
+              .map((m) => m.deviceExecution!.taskId),
+          ]),
+        ],
+        nativeIds: {},
+        teamRun: undefined,
+        execution: undefined,
+        checkpointRestore: undefined,
+      }));
     },
     forkSession(id, range) {
       const s = get(),
         source = s.sessions.find((t) => t.id === id);
       if (!source) return null;
-      if (range && (!source.messages.some(m => m.id === range.toMessageId) || (range.fromMessageId && !source.messages.some(m => m.id === range.fromMessageId)))) return null;
+      if (
+        range &&
+        (!source.messages.some((m) => m.id === range.toMessageId) ||
+          (range.fromMessageId && !source.messages.some((m) => m.id === range.fromMessageId)))
+      )
+        return null;
       const fork = forkSessionSnapshot(source, range);
       s.update({
         sessions: [fork, ...s.sessions],

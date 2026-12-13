@@ -759,6 +759,11 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             value.spec.execution.instructions()
         );
         if !value.guidance.is_empty() {
+            if let Some(guide) = value.guidance.last().and_then(crate::tool_catalog::lumo::message_instructions) {
+                if !request.instructions.contains(&guide) {
+                    request.instructions.push_str(&format!("\n\n{guide}"));
+                }
+            }
             let notes = value
                 .guidance
                 .iter()

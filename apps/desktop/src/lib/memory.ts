@@ -77,12 +77,9 @@ export interface MemoryDetail {
   evidence?: MemoryEvidence[];
 }
 export const memoryKind = (kind: string) =>
-  ({ persona: "用户偏好", instruction: "长期约定", episodic: "项目事实" })[
-    kind
-  ] || kind;
+  ({ persona: "用户偏好", instruction: "长期约定", episodic: "项目事实" })[kind] || kind;
 export const memoryState = (state: string) =>
-  ({ active: "已收录", candidate: "待确认", disabled: "已停用" })[state] ||
-  state;
+  ({ active: "已收录", candidate: "待确认", disabled: "已停用" })[state] || state;
 export interface MemoryGraphNode {
   id: string;
   label: string;
@@ -95,10 +92,7 @@ export interface MemoryGraphNode {
 export function memoryGraph(data: MemoryOverview) {
   const nodes: MemoryGraphNode[] = [];
   const edges: { source: string; target: string }[] = [];
-  const height = Math.max(
-    440,
-    Math.max(data.facts.length, data.turns.length) * 72 + 80,
-  );
+  const height = Math.max(440, Math.max(data.facts.length, data.turns.length) * 72 + 80);
   nodes.push({
     id: "profile",
     label: "用户画像",
@@ -108,9 +102,7 @@ export function memoryGraph(data: MemoryOverview) {
     kind: "profile",
   });
   const projects = data.projects.filter(
-    (p) =>
-      data.turns.some((t) => t.scope === p.id) ||
-      data.facts.some((f) => f.scope === p.id),
+    (p) => data.turns.some((t) => t.scope === p.id) || data.facts.some((f) => f.scope === p.id),
   );
   projects.forEach((p, i) => {
     nodes.push({

@@ -322,6 +322,7 @@ pub(super) const WRITES: &[&str] = &[
     "commit",
     "branchCreate",
     "branchDelete",
+    "tagDelete",
     "switch",
     "merge",
     "stashSave",
@@ -413,6 +414,17 @@ pub(super) async fn write(cwd: &Path, operation: &str, args: &Value) -> Result<V
                 ["branch", "-d", "--", name]
             };
             git(cwd, &command).await?
+        }
+        "tagDelete" => {
+            let tag = string(args, "tag", 512)?;
+            let sha = string(args, "sha", 64)?;
+            if ![40, 64].contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) || sha.bytes().all(|b| b == b'0') {
+                return Err("标签版本无效，请刷新后重试".into());
+            }
+            let reference = format!("refs/tags/{tag}");
+            git(cwd, &["check-ref-format", &reference]).await?.check()?;
+            // Delete only the exact tag object the user reviewed, including annotated tags.
+            git(cwd, &["update-ref", "-d", &reference, sha]).await?
         }
         "merge" => {
             let target = repository::revision(cwd, string(args, "target", 1024)?).await?;

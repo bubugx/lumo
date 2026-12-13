@@ -1,7 +1,7 @@
-import {verifyInteractionPerformance} from "./lib/verify-interaction-performance.mjs";
-import {verifyDesignReference} from "./lib/verify-design-reference.mjs";
-import {verifyConversationScroll} from "./lib/verify-conversation-scroll.mjs";
-import {profileConversationRender} from "./lib/profile-conversation-render.mjs";
+import { verifyInteractionPerformance } from "./lib/verify-interaction-performance.mjs";
+import { verifyDesignReference } from "./lib/verify-design-reference.mjs";
+import { verifyConversationScroll } from "./lib/verify-conversation-scroll.mjs";
+import { profileConversationRender } from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -9,9 +9,14 @@ import { resolve, extname } from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-const previewImage=new PNG({width:1200,height:800});previewImage.data.fill(160);
-const previewPng=PNG.sync.write(previewImage).toString('base64');
-const output = resolve(process.env.LUMO_INTERACTION_PERF ? "work/interaction-performance/browser" : "work/interaction-fixes-20261116/ui");
+const previewImage = new PNG({ width: 1200, height: 800 });
+previewImage.data.fill(160);
+const previewPng = PNG.sync.write(previewImage).toString("base64");
+const output = resolve(
+  process.env.LUMO_INTERACTION_PERF
+    ? "work/interaction-performance/browser"
+    : "work/interaction-fixes-20261116/ui",
+);
 const screenshot = resolve("work/interaction-fixes-20261116/ui-screenshots");
 await mkdir(screenshot, { recursive: true });
 const snapshot = {
@@ -46,16 +51,17 @@ const snapshot = {
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
-  build: { outDir: output, emptyOutDir: true, ...(process.env.LUMO_RENDER_PROFILE === '1' ? {minify:false} : {}) },
+  build: {
+    outDir: output,
+    emptyOutDir: true,
+    ...(process.env.LUMO_RENDER_PROFILE === "1" ? { minify: false } : {}),
+  },
   plugins: [
     {
       name: "conversation-native-fixtures",
       enforce: "pre",
       resolveId(source, importer) {
-        if (
-          /(?:^|\/)bridge$/.test(source) &&
-          importer?.includes("/apps/desktop/src/")
-        )
+        if (/(?:^|\/)bridge$/.test(source) && importer?.includes("/apps/desktop/src/"))
           return "\0qa-bridge";
         if (source === "@tauri-apps/api/event") return "\0qa-events";
         if (source === "@tauri-apps/api/window") return "\0qa-window";
@@ -109,18 +115,48 @@ await build({
       },
       transform(code, id) {
         if (process.env.LUMO_INTERACTION_PERF) {
-          if (process.env.LUMO_INTERACTION_PERF === 'before') {
-            if (id.endsWith('/App.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{[\s\S]*?\}\)\)\);/, 'const s = useHub();');
-            if (id.endsWith('/Management.tsx')) code = code.replace(/const s = useHub\(useShallow\(state => \(\{roles:state.roles,agents:state.agents,detections:state.detections[^\n]*?\}\)\)\)/g, 'const s = useHub()');
+          if (process.env.LUMO_INTERACTION_PERF === "before") {
+            if (id.endsWith("/App.tsx"))
+              code = code.replace(
+                /const s = useHub\(useShallow\(state => \(\{[\s\S]*?\}\)\)\);/,
+                "const s = useHub();",
+              );
+            if (id.endsWith("/Management.tsx"))
+              code = code.replace(
+                /const s = useHub\(useShallow\(state => \(\{roles:state.roles,agents:state.agents,detections:state.detections[^\n]*?\}\)\)\)/g,
+                "const s = useHub()",
+              );
           }
-          for (const name of ['App', 'Roles', 'RoleForm', 'SessionList']) {
-            const marker = name === 'App' ? '  const [feedback,' : name === 'Roles' ? '  const [query, setQuery] = useState("");\n  const [group,' : name === 'RoleForm' ? '  const [form, setForm] = useState(role);' : '  const [collapsed,';
-            if (id.endsWith('/' + (name === 'Roles' || name === 'RoleForm' ? 'Management' : name) + '.tsx')) {
-              code = code.replace(marker, `  window.__perfRenders ||= {}; window.__perfRenders.${name} = (window.__perfRenders.${name} || 0) + 1;\n` + marker);
+          for (const name of ["App", "Roles", "RoleForm", "SessionList"]) {
+            const marker =
+              name === "App"
+                ? "  const [feedback,"
+                : name === "Roles"
+                  ? '  const [query, setQuery] = useState("");\n  const [group,'
+                  : name === "RoleForm"
+                    ? "  const [form, setForm] = useState(role);"
+                    : "  const [collapsed,";
+            if (
+              id.endsWith(
+                "/" + (name === "Roles" || name === "RoleForm" ? "Management" : name) + ".tsx",
+              )
+            ) {
+              code = code.replace(
+                marker,
+                `  window.__perfRenders ||= {}; window.__perfRenders.${name} = (window.__perfRenders.${name} || 0) + 1;\n` +
+                  marker,
+              );
             }
           }
         }
-        if (process.env.LUMO_DESIGN_REFERENCE_QA === "1" && id === resolve("apps/desktop/src/components/PluginHost.tsx")) return code.replace('import { call, desktop, errorText } from "../lib/bridge";', 'import { call, errorText } from "../lib/bridge"; const desktop = false;');
+        if (
+          process.env.LUMO_DESIGN_REFERENCE_QA === "1" &&
+          id === resolve("apps/desktop/src/components/PluginHost.tsx")
+        )
+          return code.replace(
+            'import { call, desktop, errorText } from "../lib/bridge";',
+            'import { call, errorText } from "../lib/bridge"; const desktop = false;',
+          );
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
@@ -133,17 +169,13 @@ await build({
 });
 const server = createServer(async (req, res) => {
   try {
-    let path = resolve(
-      output,
-      "." + new URL(req.url, "http://localhost").pathname,
-    );
+    let path = resolve(output, "." + new URL(req.url, "http://localhost").pathname);
     if (path === output) path = resolve(output, "index.html");
     if (!path.startsWith(output + "/")) throw Error();
     res.setHeader(
       "Content-Type",
-      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[
-        extname(path)
-      ] || "application/octet-stream",
+      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(path)] ||
+        "application/octet-stream",
     );
     res.end(await readFile(path));
   } catch {
@@ -159,33 +191,193 @@ try {
   page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
   page.setDefaultTimeout(10000);
   const errors = [];
-  page.on("pageerror", (e) => {errors.push(e.message);console.error("QA_PAGE_ERROR",e.stack);});
-  await page.addInitScript(() => {try {localStorage.setItem("lumo.telemetry", "false");} catch {/* opaque plugin sandbox */}});
+  page.on("pageerror", (e) => {
+    errors.push(e.message);
+    console.error("QA_PAGE_ERROR", e.stack);
+  });
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem("lumo.telemetry", "false");
+    } catch {
+      /* opaque plugin sandbox */
+    }
+  });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.getByRole("textbox", { name: "任务输入", exact: true }).waitFor();
   await page.waitForFunction(
-    () =>
-      window.__qa.hub.getState().ready &&
-      window.__qa.hub.getState().detections.length,
+    () => window.__qa.hub.getState().ready && window.__qa.hub.getState().detections.length,
   );
 
-  const pass=id=>{results.push(id);console.log('PASS',id)};
-  await page.evaluate(()=>{const transfer=new DataTransfer();transfer.items.add(new File(['拖入内容'],'drag.txt',{type:'text/plain'}));document.querySelector('.composer-wrap').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer}));});
+  const pass = (id) => {
+    results.push(id);
+    console.log("PASS", id);
+  };
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["拖入内容"], "drag.txt", { type: "text/plain" }));
+    document
+      .querySelector(".composer-wrap")
+      .dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
+  });
   await page.locator('.composer-attachments [title="drag.txt"]').waitFor();
-  assert.equal(await page.locator('.composer-attachments [title="drag.txt"]').count(),1);
-  await page.evaluate(()=>{const box=document.querySelector('.composer-wrap').getBoundingClientRect();window.__drop({payload:{type:'drop',paths:['/qa/native.txt'],position:{x:(box.x+20)*devicePixelRatio,y:(box.y+20)*devicePixelRatio}}});});
-  await page.locator('.composer-attachments [title="native.txt"]').waitFor();pass('browser and native drag/drop import exactly once');
-  await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({sessions:[{...h.getState().sessions[0],status:'cancelled',messages:[{id:'stopped-user',role:'user',name:'你',time:1,blocks:[{type:'text',text:'停止后重新编辑'}],attachments:[{id:'old',name:'original.txt',path:'/qa/original.txt',size:20,mime:'text/plain'}]},{id:'stopped-answer',role:'assistant',name:'Agent',time:2,status:'cancelled',blocks:[]}]}]});window.confirm=()=>true;});
-  const stopped=page.locator('#message-stopped-user');await stopped.getByRole('button',{name:'编辑',exact:true}).click();
-  await page.locator('.tiptap').filter({hasText:'停止后重新编辑'}).waitFor();await page.locator('.composer-attachments [title="original.txt"]').waitFor();pass('cancelled user turn can restore text and attachments for editing');
-  await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({tool:'browser',toolWidth:10000,sidebarCollapsed:false,sidebarWidth:260});});
-  await page.waitForTimeout(100);const side=await page.locator('.sidebar').boundingBox(),tools=await page.locator('.app-tools').boundingBox();assert.ok(tools.x>=side.x+side.width-1,JSON.stringify({side,tools}));
-  await page.evaluate(()=>window.__qa.hub.getState().update({sidebarCollapsed:true}));await page.waitForTimeout(100);const expanded=await page.locator('.app-tools').boundingBox();assert.ok(expanded.x<100);pass('tool resize respects visible sidebar and extends when it is closed');
-  await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({tool:null,sidebarCollapsed:false,plugins:[{id:'lumo.deploy',enabled:true,manifest:{id:'lumo.deploy',name:'部署空间',version:'1.0.0',entry:'index.js',permissions:[],apiVersion:1}}]});window.dispatchEvent(new CustomEvent('lumo:session-dialog',{detail:{kind:'deployment',id:'qa'}}));});
-  await page.getByRole('dialog',{name:'会话部署环境'}).getByText('当前关联：测试环境',{exact:true}).waitFor();
-  assert.equal(await page.locator('.composer-wrap').getByText('部署环境',{exact:true}).count(),0);
-  assert.equal((await page.evaluate(()=>window.__calls.filter(c=>c.command==='plugin_deploy'))).some(c=>c.args.action!=='context'),false);await page.getByRole('button',{name:'关闭弹窗',exact:true}).click();pass('deployment view is read-only and composer has no binding selector');
-  await page.evaluate(()=>{const h=window.__qa.hub;h.getState().update({page:'tools',resources:[{id:'mcp',name:'QA MCP',kind:'mcp',enabled:true,path:'/qa/.lumo/mcp/qa.json',content:JSON.stringify({mcpServers:{qa:{command:'qa'}}})}]});});
-  const inspect=page.getByRole('button',{name:'qa 查看工具列表',exact:true});await inspect.waitFor();await page.waitForTimeout(120);const card=page.locator('.mcp-inventory').first(),before=await card.boundingBox();await inspect.click();const dialog=page.getByRole('dialog',{name:'qa · 40 个工具'});await dialog.waitFor();await dialog.getByText('tool_39',{exact:true}).waitFor();const after=await card.boundingBox();assert.equal(before.height,after.height);const body=await dialog.locator('.modal-body').evaluate(el=>({height:el.clientHeight,scroll:el.scrollHeight,overflow:getComputedStyle(el).overflowY}));assert.ok(body.scroll>body.height&&body.overflow==='auto');pass('MCP tools open in a scrolling modal without changing card height');
-  assert.deepEqual(errors,[]);await page.screenshot({path:screenshot+'/mcp-modal.png'});await writeFile(output+'/result.json',JSON.stringify({passed:true,results,errors},null,2));
-} catch(error){await page?.screenshot({path:screenshot+'/failed.png'});throw error;} finally{await browser.close();server.close();}
+  assert.equal(await page.locator('.composer-attachments [title="drag.txt"]').count(), 1);
+  await page.evaluate(() => {
+    const box = document.querySelector(".composer-wrap").getBoundingClientRect();
+    window.__drop({
+      payload: {
+        type: "drop",
+        paths: ["/qa/native.txt"],
+        position: { x: (box.x + 20) * devicePixelRatio, y: (box.y + 20) * devicePixelRatio },
+      },
+    });
+  });
+  await page.locator('.composer-attachments [title="native.txt"]').waitFor();
+  pass("browser and native drag/drop import exactly once");
+  await page.evaluate(() => {
+    const h = window.__qa.hub;
+    h.getState().update({
+      sessions: [
+        {
+          ...h.getState().sessions[0],
+          status: "cancelled",
+          messages: [
+            {
+              id: "stopped-user",
+              role: "user",
+              name: "你",
+              time: 1,
+              blocks: [{ type: "text", text: "停止后重新编辑" }],
+              attachments: [
+                {
+                  id: "old",
+                  name: "original.txt",
+                  path: "/qa/original.txt",
+                  size: 20,
+                  mime: "text/plain",
+                },
+              ],
+            },
+            {
+              id: "stopped-answer",
+              role: "assistant",
+              name: "Agent",
+              time: 2,
+              status: "cancelled",
+              blocks: [],
+            },
+          ],
+        },
+      ],
+    });
+    window.confirm = () => true;
+  });
+  const stopped = page.locator("#message-stopped-user");
+  await stopped.getByRole("button", { name: "编辑", exact: true }).click();
+  await page.locator(".tiptap").filter({ hasText: "停止后重新编辑" }).waitFor();
+  await page.locator('.composer-attachments [title="original.txt"]').waitFor();
+  pass("cancelled user turn can restore text and attachments for editing");
+  await page.evaluate(() => {
+    const h = window.__qa.hub;
+    h.getState().update({
+      tool: "browser",
+      toolWidth: 10000,
+      sidebarCollapsed: false,
+      sidebarWidth: 260,
+    });
+  });
+  await page.waitForTimeout(100);
+  const side = await page.locator(".sidebar").boundingBox(),
+    tools = await page.locator(".app-tools").boundingBox();
+  assert.ok(tools.x >= side.x + side.width - 1, JSON.stringify({ side, tools }));
+  await page.evaluate(() => window.__qa.hub.getState().update({ sidebarCollapsed: true }));
+  await page.waitForTimeout(100);
+  const expanded = await page.locator(".app-tools").boundingBox();
+  assert.ok(expanded.x < 100);
+  pass("tool resize respects visible sidebar and extends when it is closed");
+  await page.evaluate(() => {
+    const h = window.__qa.hub;
+    h.getState().update({
+      tool: null,
+      sidebarCollapsed: false,
+      plugins: [
+        {
+          id: "lumo.deploy",
+          enabled: true,
+          manifest: {
+            id: "lumo.deploy",
+            name: "部署空间",
+            version: "1.0.0",
+            entry: "index.js",
+            permissions: [],
+            apiVersion: 1,
+          },
+        },
+      ],
+    });
+    window.dispatchEvent(
+      new CustomEvent("lumo:session-dialog", { detail: { kind: "deployment", id: "qa" } }),
+    );
+  });
+  await page
+    .getByRole("dialog", { name: "会话部署环境" })
+    .getByText("当前关联：测试环境", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator(".composer-wrap").getByText("部署环境", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    (await page.evaluate(() => window.__calls.filter((c) => c.command === "plugin_deploy"))).some(
+      (c) => c.args.action !== "context",
+    ),
+    false,
+  );
+  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  pass("deployment view is read-only and composer has no binding selector");
+  await page.evaluate(() => {
+    const h = window.__qa.hub;
+    h.getState().update({
+      page: "tools",
+      resources: [
+        {
+          id: "mcp",
+          name: "QA MCP",
+          kind: "mcp",
+          enabled: true,
+          path: "/qa/.lumo/mcp/qa.json",
+          content: JSON.stringify({ mcpServers: { qa: { command: "qa" } } }),
+        },
+      ],
+    });
+  });
+  const inspect = page.getByRole("button", { name: "qa 查看工具列表", exact: true });
+  await inspect.waitFor();
+  await page.waitForTimeout(120);
+  const card = page.locator(".mcp-inventory").first(),
+    before = await card.boundingBox();
+  await inspect.click();
+  const dialog = page.getByRole("dialog", { name: "qa · 40 个工具" });
+  await dialog.waitFor();
+  await dialog.getByText("tool_39", { exact: true }).waitFor();
+  const after = await card.boundingBox();
+  assert.equal(before.height, after.height);
+  const body = await dialog.locator(".modal-body").evaluate((el) => ({
+    height: el.clientHeight,
+    scroll: el.scrollHeight,
+    overflow: getComputedStyle(el).overflowY,
+  }));
+  assert.ok(body.scroll > body.height && body.overflow === "auto");
+  pass("MCP tools open in a scrolling modal without changing card height");
+  assert.deepEqual(errors, []);
+  await page.screenshot({ path: screenshot + "/mcp-modal.png" });
+  await writeFile(
+    output + "/result.json",
+    JSON.stringify({ passed: true, results, errors }, null, 2),
+  );
+} catch (error) {
+  await page?.screenshot({ path: screenshot + "/failed.png" });
+  throw error;
+} finally {
+  await browser.close();
+  server.close();
+}

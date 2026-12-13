@@ -2,7 +2,10 @@ import type { Session } from "./types";
 import { executionStarted, sessionBusy } from "./sessions";
 import { shallow } from "zustand/shallow";
 
-export type NavigationSession = Pick<Session, "id" | "name" | "workspaceId" | "mode" | "archivedAt" | "scheduleId" | "pinnedAt" | "created"> & {
+export type NavigationSession = Pick<
+  Session,
+  "id" | "name" | "workspaceId" | "mode" | "archivedAt" | "scheduleId" | "pinnedAt" | "created"
+> & {
   activity: number;
   busy: boolean;
   approval: boolean;
@@ -19,26 +22,36 @@ export function createNavigationSelector() {
   return (state: { sessions: Session[] }) => {
     if (state.sessions === previousInput) return previous;
     previousInput = state.sessions;
-    const next = state.sessions.map(session => {
+    const next = state.sessions.map((session) => {
       const cached = projections.get(session);
       if (cached) return cached;
       const old = byId.get(session.id);
       const projection: NavigationSession = {
-        id: session.id, name: session.name, workspaceId: session.workspaceId, mode: session.mode,
-        archivedAt: session.archivedAt, scheduleId: session.scheduleId, pinnedAt: session.pinnedAt, created: session.created,
+        id: session.id,
+        name: session.name,
+        workspaceId: session.workspaceId,
+        mode: session.mode,
+        archivedAt: session.archivedAt,
+        scheduleId: session.scheduleId,
+        pinnedAt: session.pinnedAt,
+        created: session.created,
         activity: session.messages.at(-1)?.time || session.created,
-        busy: sessionBusy(session), started: executionStarted(session),
-        approval: session.status === "approval" || session.messages.some(message =>
-          message.status === "approval" && message.approval,
-        ),
+        busy: sessionBusy(session),
+        started: executionStarted(session),
+        approval:
+          session.status === "approval" ||
+          session.messages.some((message) => message.status === "approval" && message.approval),
       };
       const retained = old && shallow(old, projection) ? old : projection;
       projections.set(session, retained);
       return retained;
     });
-    if (next.length !== previous.length || next.some((session, index) => session !== previous[index])) {
+    if (
+      next.length !== previous.length ||
+      next.some((session, index) => session !== previous[index])
+    ) {
       previous = next;
-      byId = new Map(next.map(session => [session.id, session]));
+      byId = new Map(next.map((session) => [session.id, session]));
     }
     return previous;
   };

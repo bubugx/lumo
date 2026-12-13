@@ -4,6 +4,7 @@ import { call, desktop, errorText } from "./bridge";
 import { useHub } from "./store";
 import { useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
+import { sessionSubagents } from "./subagents";
 
 export interface TerminalResource {
   id: string;
@@ -37,17 +38,15 @@ export function watchTerminals() {
         const items = await call<TerminalResource[]>("terminal_list");
         if (active) {
           const previousItems = useTerminals.getState().items;
-          const unchanged = previousItems.length === items.length &&
+          const unchanged =
+            previousItems.length === items.length &&
             items.every((item, index) => shallow(item, previousItems[index]));
-          if (!unchanged || useTerminals.getState().error) useTerminals.setState({ items, error: "" });
+          if (!unchanged || useTerminals.getState().error)
+            useTerminals.setState({ items, error: "" });
           const dock = useToolDock.getState(),
             previous = dock.activeId;
           for (const item of items.filter((t) => t.runId && t.running)) {
-            if (
-              !useToolDock
-                .getState()
-                .tabs.some((t) => (t.terminalId || t.id) === item.id)
-            )
+            if (!useToolDock.getState().tabs.some((t) => (t.terminalId || t.id) === item.id))
               dock.open("terminal", {
                 terminalId: item.id,
                 sessionId: item.sessionId,
@@ -69,17 +68,24 @@ export function watchTerminals() {
       }
     };
     const off = listen("terminal-state", () => void refresh());
-    void off.catch(error => {
-      if (active) useTerminals.setState({ error: errorText(error) });
-    }).then(refresh);
-    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    void off
+      .catch((error) => {
+        if (active) useTerminals.setState({ error: errorText(error) });
+      })
+      .then(refresh);
+    const refreshVisible = () => {
+      if (!document.hidden) void refresh();
+    };
     window.addEventListener("focus", refreshVisible);
     const timer = setInterval(refreshVisible, 30000);
     dispose = () => {
       active = false;
       clearInterval(timer);
       window.removeEventListener("focus", refreshVisible);
-      void off.then((fn) => fn(), () => {});
+      void off.then(
+        (fn) => fn(),
+        () => {},
+      );
     };
   }
   return () => {
@@ -92,7 +98,7 @@ export function watchTerminals() {
 export function restoreToolTab(tab: ToolTab) {
   useToolDock.getState().select(tab.id);
   useHub.getState().update({
-    tool: ["plugin", "sources", "side-chat"].includes(tab.kind)
+    tool: ["plugin", "sources", "side-chat", "subagents"].includes(tab.kind)
       ? "files"
       : (tab.kind as "browser" | "files" | "terminal" | "activity"),
     pluginId: tab.pluginId || "",
@@ -103,8 +109,7 @@ export function restoreToolTab(tab: ToolTab) {
 export function openLiveTerminal(terminal: TerminalResource) {
   const dock = useToolDock.getState();
   const existing = dock.tabs.find(
-    (tab) =>
-      tab.kind === "terminal" && (tab.terminalId || tab.id) === terminal.id,
+    (tab) => tab.kind === "terminal" && (tab.terminalId || tab.id) === terminal.id,
   );
   const tab =
     existing ||
@@ -122,8 +127,19 @@ export function openSources(sessionId: string, attachmentId?: string) {
   const tab = dock.open(
     "sources",
     { sessionId, attachmentId },
-    dock.tabs.find((t) => t.kind === "sources" && t.sessionId === sessionId)
-      ?.id,
+    dock.tabs.find((t) => t.kind === "sources" && t.sessionId === sessionId)?.id,
+  );
+  restoreToolTab(tab);
+}
+export function openSubagents(sessionId: string) {
+  const hub = useHub.getState();
+  const session = hub.sessions.find((s) => s.id === sessionId);
+  if (sessionId !== hub.activeSession || !sessionSubagents(session).length) return;
+  const dock = useToolDock.getState();
+  const tab = dock.open(
+    "subagents",
+    { sessionId },
+    dock.tabs.find((t) => t.kind === "subagents" && t.sessionId === sessionId)?.id,
   );
   restoreToolTab(tab);
 }
@@ -135,9 +151,11 @@ export function mirrorTabs(
 ) {
   const eligible = tabs.filter(
     (tab) =>
-      (tab.sessionId === sessionId) &&
+      tab.sessionId === sessionId &&
       ((tab.kind === "browser" && !!tab.url) ||
-        (tab.kind === "terminal" && tab.shell && terminals.some(t=>t.id === (tab.terminalId || tab.id) && t.running)) ||
+        (tab.kind === "terminal" &&
+          tab.shell &&
+          terminals.some((t) => t.id === (tab.terminalId || tab.id) && t.running)) ||
         tab.kind === "plugin"),
   );
   // Keep the current tool first; bound the number of native surfaces on small displays.

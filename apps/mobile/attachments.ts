@@ -14,19 +14,14 @@ export async function pickAttachments(
     base64: false,
   });
   if (selection.canceled) return;
-  if (existing.length + selection.assets.length > 12)
-    throw new Error("每次最多选择 12 个附件");
+  if (existing.length + selection.assets.length > 12) throw new Error("每次最多选择 12 个附件");
   const sizes = selection.assets.map(
     (asset) =>
-      asset.size ??
-      (Platform.OS === "web" ? asset.file?.size : new File(asset.uri).size) ??
-      0,
+      asset.size ?? (Platform.OS === "web" ? asset.file?.size : new File(asset.uri).size) ?? 0,
   );
-  if (sizes.some((size) => size > 20 * 1024 * 1024))
-    throw new Error("单个附件不能超过 20 MB");
+  if (sizes.some((size) => size > 20 * 1024 * 1024)) throw new Error("单个附件不能超过 20 MB");
   if (
-    existing.reduce((sum, file) => sum + file.size, 0) +
-      sizes.reduce((a, b) => a + b, 0) >
+    existing.reduce((sum, file) => sum + file.size, 0) + sizes.reduce((a, b) => a + b, 0) >
     50 * 1024 * 1024
   )
     throw new Error("附件总大小不能超过 50 MB");
@@ -39,8 +34,7 @@ export async function pickAttachments(
           ? await new Promise<string>((resolve, reject) => {
               if (!asset.file) return reject(new Error("无法读取所选文件"));
               const reader = new FileReader();
-              reader.onload = () =>
-                resolve(String(reader.result).split(",")[1] || "");
+              reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
               reader.onerror = () => reject(new Error("读取文件失败"));
               reader.readAsDataURL(asset.file);
             })
@@ -53,14 +47,13 @@ export async function pickAttachments(
       ).id;
       let offset = 0;
       for (let cursor = 0; cursor < data.length; cursor += 262144) {
-        const result = await connection.request<{ received: number }>(
-          "upload_chunk",
-          { uploadId, offset, data: data.slice(cursor, cursor + 262144) },
-        );
+        const result = await connection.request<{ received: number }>("upload_chunk", {
+          uploadId,
+          offset,
+          data: data.slice(cursor, cursor + 262144),
+        });
         offset = result.received;
-        progress(
-          `${asset.name} · ${Math.round((offset / Math.max(1, sizes[index])) * 100)}%`,
-        );
+        progress(`${asset.name} · ${Math.round((offset / Math.max(1, sizes[index])) * 100)}%`);
       }
       onFile(
         await connection.request<MobileAttachment>("upload_finish", {
@@ -68,8 +61,7 @@ export async function pickAttachments(
         }),
       );
     } catch (error) {
-      if (uploadId)
-        await connection.request("upload_remove", { uploadId }).catch(() => {});
+      if (uploadId) await connection.request("upload_remove", { uploadId }).catch(() => {});
       throw error;
     } finally {
       if (Platform.OS === "web") URL.revokeObjectURL(asset.uri);

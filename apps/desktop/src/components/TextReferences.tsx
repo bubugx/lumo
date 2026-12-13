@@ -14,17 +14,28 @@ export function TextReferences({
   return (
     <div className="text-references" role="group" aria-label="引用">
       {references.map((reference) => {
-        const Icon = reference.pluginReference || (reference.file && !reference.file.excerpt) ? FileText : Quote;
-        const label = reference.pluginReference?.title || (reference.file
-          ? reference.file.name + (reference.file.excerpt ? " · 片段" : "")
-          : reference.text.trim().replace(/\s+/g, " ") || "会话摘录");
+        const Icon =
+          reference.pluginReference || (reference.file && !reference.file.excerpt)
+            ? FileText
+            : Quote;
+        const label =
+          reference.pluginReference?.title ||
+          (reference.file
+            ? reference.file.name + (reference.file.excerpt ? " · 片段" : "")
+            : reference.text.trim().replace(/\s+/g, " ") || "会话摘录");
         return (
           <div className="text-reference-chip" key={reference.id}>
             <Popover
-              label={reference.pluginReference ? "插件引用" : reference.file ? "文件引用" : "文本引用"}
+              label={
+                reference.pluginReference ? "插件引用" : reference.file ? "文件引用" : "文本引用"
+              }
               className="text-reference-popover"
               trigger={
-                <Button type="button" className="text-reference-trigger" title={reference.source || label}>
+                <Button
+                  type="button"
+                  className="text-reference-trigger"
+                  title={reference.source || label}
+                >
                   <Icon size={14} aria-hidden="true" />
                   <span>{label}</span>
                 </Button>
@@ -41,7 +52,7 @@ export function TextReferences({
                 type="button"
                 aria-label={`移除引用 ${label}`}
                 title="移除引用"
-                onMouseDown={event => event.preventDefault()}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onRemove([reference.id])}
               >
                 <X size={13} aria-hidden="true" />

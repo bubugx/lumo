@@ -1,7 +1,13 @@
 import { Empty } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  Textarea as UiTextarea,
+  MessageFeedback,
+} from "@lumo/ui";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { SettingsTarget } from "../lib/settings-navigation";
 import {
   BookOpen,
   Download,
@@ -62,8 +68,7 @@ export const knowledgeExtensions = [
 export function knowledgeInfo(resource: Resource): KnowledgeInfo {
   try {
     const parsed = JSON.parse(resource.content);
-    if (parsed.lumoKnowledge === 1 && Array.isArray(parsed.sources))
-      return parsed;
+    if (parsed.lumoKnowledge === 1 && Array.isArray(parsed.sources)) return parsed;
   } catch {
     /* Legacy Markdown stays editable and is indexed on demand. */
   }
@@ -85,11 +90,19 @@ export async function pickKnowledgeFiles() {
   });
   return value ? (Array.isArray(value) ? value : [value]) : [];
 }
-export function KnowledgeLibrary() {
+export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
   const s = useHub();
   const [filter, setFilter] = useState("");
-  const resources = s.resources.filter((r) => r.kind === "knowledge" && matchesSearch(filter, r.name, r.path));
+  const resources = s.resources.filter(
+    (r) => r.kind === "knowledge" && matchesSearch(filter, r.name, r.path),
+  );
   const [editing, setEditing] = useState<Resource | null>();
+  useEffect(() => {
+    const resource = s.resources.find(
+      (item) => item.id === target?.itemId && item.kind === "knowledge",
+    );
+    if (resource) setEditing(resource);
+  }, [target]);
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>();
@@ -102,11 +115,7 @@ export function KnowledgeLibrary() {
           .sort((a, b) => b.length - a.length)
           .find((p) => resource.path.startsWith(p + "/"))
       : s.libraryRoot;
-  const persist = async (
-    name: string,
-    sources: KnowledgeSource[],
-    resource?: Resource,
-  ) => {
+  const persist = async (name: string, sources: KnowledgeSource[], resource?: Resource) => {
     const result = await call<Resource>("save_knowledge", {
       path: resource?.path || null,
       name,
@@ -154,12 +163,15 @@ export function KnowledgeLibrary() {
         scopes.set(cwd, [...(scopes.get(cwd) || []), resource.path]);
       }
       const results = await Promise.all(
-            [...scopes].map(([cwd, paths]) =>
-              call<SearchResult>("search_knowledge", { paths, query, cwd }),
-            ),
-          );
+        [...scopes].map(([cwd, paths]) =>
+          call<SearchResult>("search_knowledge", { paths, query, cwd }),
+        ),
+      );
       setHits(results.flatMap((result) => result.results));
-      setRetrieval(results.some((result) => result.mode === "hybrid") ? "全文 + 本地语义检索" : "全文检索");
+      recordFeatureUsage("feature_knowledge");
+      setRetrieval(
+        results.some((result) => result.mode === "hybrid") ? "全文 + 本地语义检索" : "全文检索",
+      );
       const notices = [...new Set(results.map((result) => result.notice).filter(Boolean))];
       if (notices.length) setRetrieval((label) => `${label} · ${notices.join("；")}`);
     } catch (e) {
@@ -176,19 +188,11 @@ export function KnowledgeLibrary() {
           <p>导入文档、目录或网页；Agent 按需检索相关片段，并引用来源。</p>
         </div>
         <div className="heading-actions">
-          <UiButton
-            className="secondary"
-            disabled={!!busy}
-            onClick={() => void importFiles()}
-          >
+          <UiButton className="secondary" disabled={!!busy} onClick={() => void importFiles()}>
             <Download size={14} />
             导入文档
           </UiButton>
-          <UiButton
-            className="primary"
-            disabled={!!busy}
-            onClick={() => setEditing(null)}
-          >
+          <UiButton className="primary" disabled={!!busy} onClick={() => setEditing(null)}>
             <Plus size={14} />
             添加
           </UiButton>
@@ -211,25 +215,17 @@ export function KnowledgeLibrary() {
             onChange={(e) => setQuery(e.target.value)}
           />
           <UiButton className="secondary" disabled={!!busy || !query.trim()}>
-            {busy === "search" ? (
-              <Loader2 size={14} className="spin" />
-            ) : (
-              "检索"
-            )}
+            {busy === "search" ? <Loader2 size={14} className="spin" /> : "检索"}
           </UiButton>
         </form>
       )}
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       {hits && (
         <section className="knowledge-results" aria-label="知识库检索结果">
           <p className="knowledge-retrieval-note">{retrieval}</p>
           <div className="knowledge-results-heading">
             <strong>
-              {hits.length
-                ? `${hits.length} 个相关片段`
-                : "没有匹配的片段，试试其他关键词"}
+              {hits.length ? `${hits.length} 个相关片段` : "没有匹配的片段，试试其他关键词"}
             </strong>
             <UiButton
               className="icon-button"
@@ -324,17 +320,19 @@ export function KnowledgeLibrary() {
         );
       })}
       {!resources.length && (
-        <Empty title="知识空间，等你来点亮" description="添加文档，随时检索与引用。">
-          <UiButton className="text-button" onClick={() => setEditing(null)}>
+        <Empty
+          image={<BookOpen />}
+          size="compact"
+          title="知识空间，等你来点亮"
+          description="添加文档，随时检索与引用。"
+        >
+          <UiButton className="secondary" onClick={() => setEditing(null)}>
             添加知识库
           </UiButton>
         </Empty>
       )}
       {editing !== undefined && (
-        <Modal
-          title={editing ? "编辑知识库" : "添加知识库"}
-          onClose={() => setEditing(undefined)}
-        >
+        <Modal title={editing ? "编辑知识库" : "添加知识库"} onClose={() => setEditing(undefined)}>
           <KnowledgeForm
             resource={editing || undefined}
             onClose={() => setEditing(undefined)}
@@ -365,9 +363,7 @@ function KnowledgeForm({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const patch = (i: number, change: Partial<KnowledgeSource>) =>
-    setSources((all) =>
-      all.map((source, j) => (i === j ? { ...source, ...change } : source)),
-    );
+    setSources((all) => all.map((source, j) => (i === j ? { ...source, ...change } : source)));
   const sourceType = (i: number) => (
     <Select
       label={`来源 ${i + 1} 类型`}
@@ -383,7 +379,13 @@ function KnowledgeForm({
     />
   );
   const removeSource = (i: number) => (
-    <UiButton type="button" className="icon-button" title={`移除来源 ${i + 1}`} disabled={busy || sources.length === 1} onClick={() => setSources((all) => all.filter((_, j) => j !== i))}>
+    <UiButton
+      type="button"
+      className="icon-button"
+      title={`移除来源 ${i + 1}`}
+      disabled={busy || sources.length === 1}
+      onClick={() => setSources((all) => all.filter((_, j) => j !== i))}
+    >
       <X size={14} />
     </UiButton>
   );
@@ -401,17 +403,17 @@ function KnowledgeForm({
     >
       <div className={`knowledge-name-row ${sources.length > 1 ? "has-remove" : ""}`}>
         <label>
-        名称
-        <UiInput
-          aria-label="知识库名称"
-          autoFocus
-          required
-          maxLength={100}
-          value={name}
-          disabled={busy}
-          placeholder="例如：产品文档"
-          onChange={(e) => setName(e.target.value)}
-        />
+          名称
+          <UiInput
+            aria-label="知识库名称"
+            autoFocus
+            required
+            maxLength={100}
+            value={name}
+            disabled={busy}
+            placeholder="例如：产品文档"
+            onChange={(e) => setName(e.target.value)}
+          />
         </label>
         <label>文档类型{sourceType(0)}</label>
         {sources.length > 1 && removeSource(0)}
@@ -419,7 +421,12 @@ function KnowledgeForm({
       <div className="knowledge-sources">
         {sources.map((source, i) => (
           <section className="knowledge-source" key={i}>
-            {i > 0 && <div className="knowledge-source-heading">{sourceType(i)}{removeSource(i)}</div>}
+            {i > 0 && (
+              <div className="knowledge-source-heading">
+                {sourceType(i)}
+                {removeSource(i)}
+              </div>
+            )}
             {source.kind === "files" || source.kind === "directory" ? (
               <>
                 <UiButton
@@ -430,30 +437,19 @@ function KnowledgeForm({
                     void (
                       source.kind === "files"
                         ? pickKnowledgeFiles()
-                        : chooseDirectory("选择知识文档目录").then((p) =>
-                            p ? [p] : [],
-                          )
+                        : chooseDirectory("选择知识文档目录").then((p) => (p ? [p] : []))
                     )
                       .then((paths) => {
                         if (paths.length) {
                           patch(i, { paths });
                           if (!name)
-                            setName(
-                              (paths[0].split("/").pop() || "文档").replace(
-                                /\.[^.]+$/,
-                                "",
-                              ),
-                            );
+                            setName((paths[0].split("/").pop() || "文档").replace(/\.[^.]+$/, ""));
                         }
                       })
                       .catch((e) => setError(errorText(e)))
                   }
                 >
-                  {source.kind === "files" ? (
-                    <FileText size={14} />
-                  ) : (
-                    <FolderOpen size={14} />
-                  )}
+                  {source.kind === "files" ? <FileText size={14} /> : <FolderOpen size={14} />}
                   选择{source.kind === "files" ? "文档（可多选）" : "目录"}
                 </UiButton>
                 <ul className="knowledge-paths">
@@ -489,9 +485,7 @@ function KnowledgeForm({
                     max={100}
                     disabled={busy}
                     value={source.maxPages || 20}
-                    onChange={(e) =>
-                      patch(i, { maxPages: Number(e.target.value) })
-                    }
+                    onChange={(e) => patch(i, { maxPages: Number(e.target.value) })}
                   />
                 </label>
                 <small>
@@ -519,9 +513,7 @@ function KnowledgeForm({
         type="button"
         className="text-button"
         disabled={busy || sources.length >= 30}
-        onClick={() =>
-          setSources((all) => [...all, { kind: "files", paths: [] }])
-        }
+        onClick={() => setSources((all) => [...all, { kind: "files", paths: [] }])}
       >
         <Plus size={14} />
         添加来源
@@ -530,16 +522,9 @@ function KnowledgeForm({
         保存时解析并建立本地索引；Agent
         只读取查询命中的片段。源文档保持原样，内容更新后可手动刷新索引。
       </p>
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       <div className="modal-actions">
-        <UiButton
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={onClose}
-        >
+        <UiButton type="button" className="secondary" disabled={busy} onClick={onClose}>
           取消
         </UiButton>
         <UiButton className="primary" disabled={busy || !name.trim()}>
@@ -556,3 +541,4 @@ function KnowledgeForm({
     </form>
   );
 }
+import { recordFeatureUsage } from "../lib/usage";

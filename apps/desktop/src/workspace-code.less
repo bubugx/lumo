@@ -1,0 +1,45 @@
+.workspace-code {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.workspace-code-shell {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+}
+.workspace-code-shell[data-color-mode="dark"] {
+  background: #242424;
+  color: #eceef1;
+}
+.workspace-code-breadcrumb {
+  font-size: 12px;
+  line-height: 22px;
+  min-height: 22px;
+  padding: 0 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.workspace-code-status {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  min-height: 25px;
+  align-items: center;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.workspace-code-status span:first-child {
+  margin-right: auto;
+}

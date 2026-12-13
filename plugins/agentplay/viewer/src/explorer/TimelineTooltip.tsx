@@ -1,8 +1,8 @@
-import type { SessionMap } from '@/core/schema';
-import { cn } from '@/lib/utils';
-import { kindStyle } from '@/core/eventColors';
-import { clockAt, describeEvent } from '@/core/sessionMapModel';
-import { detailRows } from '@/core/sessionSignals';
+import type { SessionMap } from "@/core/schema";
+import { cn } from "@/lib/utils";
+import { kindStyle } from "@/core/eventColors";
+import { clockAt, describeEvent } from "@/core/sessionMapModel";
+import { detailRows } from "@/core/sessionSignals";
 
 /** The hover card of a timeline mark (drawn outside the lane scrollport). */
 export function TimelineTooltip({
@@ -28,7 +28,7 @@ export function TimelineTooltip({
     <div
       role="tooltip"
       className="pointer-events-none absolute z-20 w-[252px] rounded-lg border border-ds-border-subtlest bg-ds-surface-white p-2.5 shadow-md"
-      style={{ left, top, transform: 'translateY(calc(-100% - 10px))' }}
+      style={{ left, top, transform: "translateY(calc(-100% - 10px))" }}
     >
       <div className="flex items-center gap-1.5 ds-text-body-xs-semibold text-ds-text-darker">
         <span
@@ -41,10 +41,8 @@ export function TimelineTooltip({
           #{i} · {clockAt(map.session.startedAt, ev.t)}
         </span>
       </div>
-      {ev.kind !== 'llm' && D.detail ? (
-        <div className="mt-1 break-all ds-text-body-xs-medium text-ds-text-subtle">
-          {D.detail}
-        </div>
+      {ev.kind !== "llm" && D.detail ? (
+        <div className="mt-1 break-all ds-text-body-xs-medium text-ds-text-subtle">{D.detail}</div>
       ) : null}
       {rows.length ? (
         <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ds-text-body-xs-medium">
@@ -53,12 +51,12 @@ export function TimelineTooltip({
               <dt className="text-ds-text-subtle">{r.k}</dt>
               <dd
                 className={cn(
-                  'text-right font-mono',
-                  r.tone === 'bad'
-                    ? 'text-ds-danger-default'
-                    : r.tone === 'warn'
-                      ? 'text-ds-warning-default'
-                      : 'text-ds-text-darker'
+                  "text-right font-mono",
+                  r.tone === "bad"
+                    ? "text-ds-danger-default"
+                    : r.tone === "warn"
+                      ? "text-ds-warning-default"
+                      : "text-ds-text-darker",
                 )}
               >
                 {r.v}

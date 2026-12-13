@@ -36,6 +36,22 @@ pub fn scope(cwd: &str) -> String {
     let path = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
     crate::host_store::fingerprint(&json!(path.to_string_lossy().replace('\\', "/")))
 }
+fn project_name(snapshot: &Value, session_id: &str, fallback: &str) -> String {
+    let workspace = snapshot["sessions"].as_array().and_then(|sessions| {
+        sessions.iter().find(|session| session["id"].as_str() == Some(session_id))
+    }).and_then(|session| session["workspaceId"].as_str());
+    if let Some(name) = snapshot["workspaces"].as_array().into_iter().flatten()
+        .find(|project| project["id"].as_str() == workspace && workspace.is_some())
+        .and_then(|project| project["name"].as_str()).filter(|name| !name.trim().is_empty()) {
+        return name.to_string();
+    }
+    if fallback.is_empty() { return "未关联项目".into(); }
+    if uuid::Uuid::parse_str(fallback).is_ok()
+        || (fallback.len() == 64 && fallback.bytes().all(|c| c.is_ascii_hexdigit())) {
+        return "历史项目（已移除）".into();
+    }
+    fallback.to_string()
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {

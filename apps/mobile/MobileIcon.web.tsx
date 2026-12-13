@@ -12,11 +12,31 @@ function loadIcons() {
   }));
 }
 
-export default function MobileIcon({ name, size = 12, color, style, children, ...props }: React.ComponentProps<typeof Ionicons>) {
-  useEffect(() => { void loadIcons(); }, []);
+export default function MobileIcon({
+  name,
+  size = 12,
+  color,
+  style,
+  children,
+  ...props
+}: React.ComponentProps<typeof Ionicons>) {
+  useEffect(() => {
+    void loadIcons();
+  }, []);
   const glyph = name ? Ionicons.glyphMap[name] : undefined;
-  return <Text selectable={false} allowFontScaling={false} {...props}
-    style={[{ fontSize: size, color }, style, { fontFamily: Ionicons.getFontFamily(), fontWeight: "normal", fontStyle: "normal" }]}>
-    {typeof glyph === "number" ? String.fromCodePoint(glyph) : glyph || ""}{children}
-  </Text>;
+  return (
+    <Text
+      selectable={false}
+      allowFontScaling={false}
+      {...props}
+      style={[
+        { fontSize: size, color },
+        style,
+        { fontFamily: Ionicons.getFontFamily(), fontWeight: "normal", fontStyle: "normal" },
+      ]}
+    >
+      {typeof glyph === "number" ? String.fromCodePoint(glyph) : glyph || ""}
+      {children}
+    </Text>
+  );
 }

@@ -5,13 +5,9 @@ import type { Hub } from "./hub-types";
 export function pluginAuthorizationKey(
   state: Pick<
     Hub,
-    | "plugins"
-    | "sessions"
-    | "workspaces"
-    | "resources"
-    | "activeWorkspace"
-    | "activeSession"
-  > & Partial<Pick<Hub, "profiles" | "roles">>,
+    "plugins" | "sessions" | "workspaces" | "resources" | "activeWorkspace" | "activeSession"
+  > &
+    Partial<Pick<Hub, "profiles" | "roles">>,
 ) {
   return JSON.stringify({
     plugins: state.plugins.map((p) => ({
@@ -32,7 +28,13 @@ export function pluginAuthorizationKey(
     resources: state.resources,
     activeWorkspace: state.activeWorkspace,
     activeSession: state.activeSession,
-    profiles: state.profiles?.map(({ id, name, model, protocol, baseUrl }) => ({ id, name, model, protocol, baseUrl })),
+    profiles: state.profiles?.map(({ id, name, model, protocol, baseUrl }) => ({
+      id,
+      name,
+      model,
+      protocol,
+      baseUrl,
+    })),
     roles: state.roles?.map(({ id, name, identity }) => ({ id, name, identity })),
   });
 }
@@ -60,8 +62,7 @@ export function syncPluginState(
     const pending = Promise.resolve()
       .then(() => state.save())
       .catch((error) => {
-        if (latest.get(state.save)?.pending === pending)
-          latest.delete(state.save);
+        if (latest.get(state.save)?.pending === pending) latest.delete(state.save);
         throw error;
       });
     latest.set(state.save, { key, pending });

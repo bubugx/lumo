@@ -5,8 +5,7 @@ export type ExecutionView = {
   sessionId: string;
   revision: number;
   /** Durable workflow state; absent on older hosts, never infer from null. */
-  lifecycle?:
-    "active" | "paused" | "blocked" | "error" | "complete" | "cleared";
+  lifecycle?: "active" | "paused" | "blocked" | "error" | "complete" | "cleared";
   execution: TaskExecution | null;
   status: Status;
 };
@@ -29,17 +28,12 @@ export function projectExecution(
         status: view.status,
       };
     }
-    if (
-      event.kind === "execution.turn" ||
-      event.kind === "execution.guidance"
-    ) {
+    if (event.kind === "execution.turn" || event.kind === "execution.guidance") {
       const message = event.data.message as Message;
       if (
         !message?.id ||
         session.messages.some(
-          (old) =>
-            old.id === message.id ||
-            (message.runId && old.runId === message.runId),
+          (old) => old.id === message.id || (message.runId && old.runId === message.runId),
         )
       )
         return session;
@@ -52,10 +46,7 @@ export function projectExecution(
     if (event.kind === "execution.files") {
       let last = -1;
       for (let i = session.messages.length - 1; i >= 0; i--)
-        if (
-          session.messages[i].runId === event.data.runId &&
-          !session.messages[i].segmentClosed
-        ) {
+        if (session.messages[i].runId === event.data.runId && !session.messages[i].segmentClosed) {
           last = i;
           break;
         }

@@ -1,4 +1,4 @@
-import { Button as UiButton } from "@lumo/ui";
+import { MessageFeedback, Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { List, RefreshCw } from "lucide-react";
@@ -9,20 +9,13 @@ type Inventory = {
 };
 const cache = new Map<string, { at: number; value: Promise<Inventory> }>();
 let tail = Promise.resolve();
-const inspect = (
-  name: string,
-  config: Record<string, unknown>,
-  refresh = false,
-) => {
+const inspect = (name: string, config: Record<string, unknown>, refresh = false) => {
   const key = JSON.stringify({ name, config });
   const previous = cache.get(key);
-  if (!refresh && previous && Date.now() - previous.at < 300000)
-    return previous.value;
+  if (!refresh && previous && Date.now() - previous.at < 300000) return previous.value;
   // Inventory is read once per settings visit, without installing another
   // client or opening OAuth. Serialize process startup to avoid a CPU spike.
-  const value = tail.then(() =>
-    call<Inventory>("mcp_inspect", { server: { ...config, name } }),
-  );
+  const value = tail.then(() => call<Inventory>("mcp_inspect", { server: { ...config, name } }));
   tail = value.then(
     () => {},
     () => {},
@@ -73,8 +66,7 @@ export function McpAuthorization({
       const value = authorize
         ? await call<Inventory>("mcp_connect", { server: { ...config, name } })
         : await inspect(name, config, true);
-      if (authorize)
-        cache.set(key, { at: Date.now(), value: Promise.resolve(value) });
+      if (authorize) cache.set(key, { at: Date.now(), value: Promise.resolve(value) });
       if (operation.current !== request) return;
       setInventory(value);
       setError("");
@@ -101,11 +93,7 @@ export function McpAuthorization({
                 ? `${inventory.tools} 个可用工具`
                 : "工具暂不可用"}
         </span>
-        {enabled && !busy && error && (
-          <p className="mcp-inventory-error" role="status" title={error}>
-            {error}
-          </p>
-        )}
+        {enabled && !busy && error && <MessageFeedback>{error}</MessageFeedback>}
       </div>
       {enabled && (
         <div className="mcp-inventory-actions">
@@ -140,10 +128,7 @@ export function McpAuthorization({
         </div>
       )}
       {showTools && inventory && (
-        <Modal
-          title={`${name} · ${inventory.tools} 个工具`}
-          onClose={() => setShowTools(false)}
-        >
+        <Modal title={`${name} · ${inventory.tools} 个工具`} onClose={() => setShowTools(false)}>
           <div className="mcp-tool-list">
             {inventory.toolList.map((tool, index) => (
               <article key={tool.name + index}>

@@ -22,19 +22,27 @@ export function artifactInventory(query: Query): Promise<Entry[]> {
   const result = new Promise<Entry[]>((resolve, reject) => {
     const start = () => {
       active++;
-      void call<Entry[]>("list_session_artifacts", query).then(resolve, reject).finally(() => {
-        active--;
-        waiting.shift()?.();
-      });
+      void call<Entry[]>("list_session_artifacts", query)
+        .then(resolve, reject)
+        .finally(() => {
+          active--;
+          waiting.shift()?.();
+        });
     };
-    if (active < 2) start(); else waiting.push(start);
+    if (active < 2) start();
+    else waiting.push(start);
   });
   cache.delete(key);
   cache.set(key, { at: Date.now(), result, entries: previous?.entries });
   while (cache.size > 256) cache.delete(cache.keys().next().value!);
-  void result.then(entries => {
-    const current = cache.get(key);
-    if (current?.result === result) current.entries = entries;
-  }, () => { if (cache.get(key)?.result === result) cache.delete(key); });
+  void result.then(
+    (entries) => {
+      const current = cache.get(key);
+      if (current?.result === result) current.entries = entries;
+    },
+    () => {
+      if (cache.get(key)?.result === result) cache.delete(key);
+    },
+  );
   return result;
 }

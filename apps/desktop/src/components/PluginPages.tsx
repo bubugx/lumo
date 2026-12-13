@@ -2,21 +2,13 @@ import { useEffect, useState } from "react";
 import type { Plugin } from "../lib/types";
 import { useHub } from "../lib/store";
 import { lazyView } from "./lazy-view";
-const PluginHost = lazyView(() =>
-  import("./PluginHost").then((m) => ({ default: m.PluginHost })),
-);
+const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 
 const warmPageLimit = 6;
 
 /** Keep recently opened pages warm, without starting unvisited plugins. Inactive views receive a
  * visibility event and hide their native surface; eviction closes the process. */
-export function PluginPages({
-  plugins,
-  activeId,
-}: {
-  plugins: Plugin[];
-  activeId: string;
-}) {
+export function PluginPages({ plugins, activeId }: { plugins: Plugin[]; activeId: string }) {
   const [cache, setCache] = useState<{ order: string[]; recent: string[] }>({
     order: [],
     recent: [],
@@ -25,9 +17,7 @@ export function PluginPages({
   const active = enabled.find((p) => p.id === activeId);
   const recent = [
     ...(active ? [active.id] : []),
-    ...cache.recent.filter(
-      (id) => id !== active?.id && enabled.some((p) => p.id === id),
-    ),
+    ...cache.recent.filter((id) => id !== active?.id && enabled.some((p) => p.id === id)),
   ].slice(0, warmPageLimit);
   // Recency controls eviction, never DOM order. Moving a retained iframe to
   // another sibling position can reload its browsing context in WebKit.
@@ -43,9 +33,7 @@ export function PluginPages({
   }, [key]);
   useEffect(() => {
     if (activeId && !active)
-      useHub
-        .getState()
-        .update({ page: "workbench", pluginId: "", pluginSurface: "" });
+      useHub.getState().update({ page: "workbench", pluginId: "", pluginSurface: "" });
   }, [activeId, active?.id]);
   return (
     <>
@@ -60,10 +48,7 @@ export function PluginPages({
             aria-hidden={!visible}
           >
             <div className="plugin-page-content">
-              <PluginHost
-                plugin={enabled.find((p) => p.id === id)!}
-                visible={visible}
-              />
+              <PluginHost plugin={enabled.find((p) => p.id === id)!} visible={visible} />
             </div>
           </section>
         );

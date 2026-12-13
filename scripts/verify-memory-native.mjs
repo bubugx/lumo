@@ -16,11 +16,9 @@ const nativeBinary = resolve("apps/desktop/src-tauri/target/debug/lumo");
 let finish;
 const result = new Promise((done) => (finish = done));
 async function mcp(scope, session, name, args) {
-  const peer = spawn(
-    nativeBinary,
-    ["--memory-mcp", stateRoot, scope, session],
-    { stdio: ["pipe", "pipe", "pipe"] },
-  );
+  const peer = spawn(nativeBinary, ["--memory-mcp", stateRoot, scope, session], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   return new Promise((done, reject) => {
     const timer = setTimeout(() => {
       peer.kill();
@@ -69,11 +67,7 @@ const server = createServer(async (req, res) => {
       res.end("{}");
     } else if (req.url === "/mcp") {
       res.setHeader("Content-Type", "application/json");
-      res.end(
-        JSON.stringify(
-          await mcp(data.scope, data.session, data.name, data.args),
-        ),
-      );
+      res.end(JSON.stringify(await mcp(data.scope, data.session, data.name, data.args)));
     } else {
       res.statusCode = 404;
       res.end();
@@ -96,7 +90,7 @@ const agent = {
   color: "#777",
 };
 const source = `
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import{MemorySettings}from'./components/MemorySettings';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import{MemorySettings}from'./components/MemorySettings';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const wait=ms=>new Promise(r=>setTimeout(r,ms)),check=(v,m)=>{if(!v)throw Error(m)},state=()=>useHub.getState();
 const until=async(fn,label)=>{for(let i=0;i<300;i++){if(await fn())return;await wait(40);}throw Error('等待超时：'+label)};
@@ -182,9 +176,7 @@ try {
       },
     );
     child.on("error", reject);
-    child.on("exit", (code) =>
-      code === 0 ? done() : reject(Error("native build " + code)),
-    );
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
   });
   native = spawn(nativeBinary, [], {
     stdio: "inherit",
@@ -198,11 +190,7 @@ try {
   const report = await Promise.race([
     result,
     new Promise(
-      (_, reject) =>
-        (timer = setTimeout(
-          () => reject(Error("memory native timeout")),
-          120000,
-        )),
+      (_, reject) => (timer = setTimeout(() => reject(Error("memory native timeout")), 120000)),
     ),
   ]).finally(() => clearTimeout(timer));
   await writeFile(

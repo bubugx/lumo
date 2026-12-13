@@ -1,6 +1,6 @@
 import { ToolIconButton } from "./Tooltip";
 import { RefreshButton } from "./RefreshButton";
-import { Button as UiButton } from "@lumo/ui";
+import { MessageFeedback, Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { History, Loader2, RefreshCw, X } from "lucide-react";
@@ -11,7 +11,7 @@ import type { CheckpointFilePreview } from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { CheckpointRestore } from "./CheckpointRestore";
 import { syncHostProjection } from "../lib/store";
-import "../checkpoints.css";
+import "../checkpoints.less";
 
 interface Checkpoint {
   id: string;
@@ -43,13 +43,7 @@ interface FilePreflight {
   conflicts: { path?: string; kind: string; reason: string }[];
 }
 
-export function TaskCheckpoints({
-  sessionId,
-  runId,
-}: {
-  sessionId: string;
-  runId: string;
-}) {
+export function TaskCheckpoints({ sessionId, runId }: { sessionId: string; runId: string }) {
   const scope = useOverlayScope();
   const [open, setOpen] = useState(false);
   const [generation, refresh] = useState(0);
@@ -65,13 +59,10 @@ export function TaskCheckpoints({
   const [checkError, setCheckError] = useState("");
   const [conflictLimit, setConflictLimit] = useState(10);
   const checkEpoch = useRef(0);
-  const [dark, setDark] = useState(
-    () => document.documentElement.dataset.theme === "dark",
-  );
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   useEffect(() => {
     if (!open) return;
-    const update = () =>
-      setDark(document.documentElement.dataset.theme === "dark");
+    const update = () => setDark(document.documentElement.dataset.theme === "dark");
     update();
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, {
@@ -127,11 +118,7 @@ export function TaskCheckpoints({
       });
       if (!alive) return;
       setRecords(records);
-      if (
-        records.some((record) => record.state === "unavailable") ||
-        records.length < 2
-      )
-        return;
+      if (records.some((record) => record.state === "unavailable") || records.length < 2) return;
       const value = await call<Preview>("task_checkpoint_preview", {
         sessionId,
         runId,
@@ -145,10 +132,7 @@ export function TaskCheckpoints({
     const unlisten = listen<{ sessionId: string; runId: string }>(
       "task-checkpoints-changed",
       (event) => {
-        if (
-          event.payload.sessionId === sessionId &&
-          event.payload.runId === runId
-        )
+        if (event.payload.sessionId === sessionId && event.payload.runId === runId)
           refresh((value) => value + 1);
       },
     );
@@ -174,8 +158,7 @@ export function TaskCheckpoints({
         if (alive) setFile(value);
       })
       .catch((error) => {
-        if (alive)
-          setFile({ path: selected, binary: true, reason: errorText(error) });
+        if (alive) setFile({ path: selected, binary: true, reason: errorText(error) });
       })
       .finally(() => alive && setFileLoading(false));
     return () => {
@@ -213,10 +196,7 @@ export function TaskCheckpoints({
               </Dialog.Close>
             </div>
           </div>
-          <Dialog.Description
-            id="checkpoint-description"
-            className="checkpoint-description"
-          >
+          <Dialog.Description id="checkpoint-description" className="checkpoint-description">
             保存执行前后的工作区原始文件，保留原有暂存和未暂存修改。共享工作区中的其他修改也会出现在快照中。
           </Dialog.Description>
           {loading ? (
@@ -225,9 +205,7 @@ export function TaskCheckpoints({
               正在读取检查点
             </div>
           ) : error ? (
-            <div className="checkpoint-empty" role="alert">
-              {error}
-            </div>
+            <MessageFeedback>{error}</MessageFeedback>
           ) : (
             <>
               {records.some((record) => record.state === "unavailable") ? (
@@ -236,8 +214,7 @@ export function TaskCheckpoints({
                     .filter((record) => record.state === "unavailable")
                     .map((record) => (
                       <p key={record.id}>
-                        {record.phase === "before" ? "执行前" : "执行后"}：
-                        {record.reason}
+                        {record.phase === "before" ? "执行前" : "执行后"}：{record.reason}
                       </p>
                     ))}
                 </div>
@@ -253,8 +230,8 @@ export function TaskCheckpoints({
                     <div className="checkpoint-summary">
                       <span>{preview.changes.length} 个文件变化</span>
                       <span className="checkpoint-counts">
-                        执行前 {preview.before.fileCount} 个文件 · 执行后{" "}
-                        {preview.after.fileCount} 个文件
+                        执行前 {preview.before.fileCount} 个文件 · 执行后 {preview.after.fileCount}{" "}
+                        个文件
                       </span>
                       <UiButton
                         className="checkpoint-check"
@@ -275,8 +252,7 @@ export function TaskCheckpoints({
                           <p>
                             {preflight.conversationReady
                               ? "原始会话消息边界校验通过。"
-                              : preflight.conversationReason ||
-                                "会话消息边界尚未验证。"}
+                              : preflight.conversationReason || "会话消息边界尚未验证。"}
                           </p>
                         )}
                         {checkError ? (
@@ -284,48 +260,32 @@ export function TaskCheckpoints({
                         ) : preflight?.fileReady ? (
                           <p>
                             当前变更文件和暂存区未发现冲突。
-                            {preflight.indexChanged
-                              ? "本轮包含暂存区变更。"
-                              : ""}
+                            {preflight.indexChanged ? "本轮包含暂存区变更。" : ""}
                           </p>
                         ) : (
                           <>
-                            <p>
-                              发现 {preflight?.conflicts.length}{" "}
-                              处冲突，后续编辑已保留。
-                            </p>
+                            <p>发现 {preflight?.conflicts.length} 处冲突，后续编辑已保留。</p>
                             <ul>
                               {preflight?.conflicts
                                 .slice(0, conflictLimit)
                                 .map((conflict, index) => (
-                                  <li
-                                    key={`${conflict.kind}:${conflict.path || ""}:${index}`}
-                                  >
+                                  <li key={`${conflict.kind}:${conflict.path || ""}:${index}`}>
                                     {conflict.path && (
-                                      <span title={conflict.path}>
-                                        {conflict.path}
-                                      </span>
+                                      <span title={conflict.path}>{conflict.path}</span>
                                     )}
                                     {conflict.reason}
                                   </li>
                                 ))}
                             </ul>
-                            {!!preflight &&
-                              preflight.conflicts.length > conflictLimit && (
-                                <UiButton
-                                  className="checkpoint-check"
-                                  onClick={() =>
-                                    setConflictLimit((value) => value + 10)
-                                  }
-                                >
-                                  再显示{" "}
-                                  {Math.min(
-                                    10,
-                                    preflight.conflicts.length - conflictLimit,
-                                  )}{" "}
-                                  处冲突
-                                </UiButton>
-                              )}
+                            {!!preflight && preflight.conflicts.length > conflictLimit && (
+                              <UiButton
+                                className="checkpoint-check"
+                                onClick={() => setConflictLimit((value) => value + 10)}
+                              >
+                                再显示 {Math.min(10, preflight.conflicts.length - conflictLimit)}{" "}
+                                处冲突
+                              </UiButton>
+                            )}
                           </>
                         )}
                       </div>
@@ -336,9 +296,7 @@ export function TaskCheckpoints({
                           preview.changes.map((change) => (
                             <UiButton
                               key={change.path}
-                              className={
-                                selected === change.path ? "active" : ""
-                              }
+                              className={selected === change.path ? "active" : ""}
                               aria-pressed={selected === change.path}
                               title={change.path}
                               onClick={() => select(change.path)}
@@ -374,9 +332,7 @@ export function TaskCheckpoints({
                             dark={dark}
                           />
                         ) : (
-                          <div className="checkpoint-empty">
-                            选择文件查看执行前后的差异
-                          </div>
+                          <div className="checkpoint-empty">选择文件查看执行前后的差异</div>
                         )}
                       </div>
                     </div>
@@ -385,9 +341,7 @@ export function TaskCheckpoints({
                       sessionId={sessionId}
                       runId={runId}
                       fingerprint={preflight?.fingerprint}
-                      ready={
-                        !!preflight?.fileReady && !!preflight.conversationReady
-                      }
+                      ready={!!preflight?.fileReady && !!preflight.conversationReady}
                       onPrepare={() => {
                         setPreflight(undefined);
                       }}

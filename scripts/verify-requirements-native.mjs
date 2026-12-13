@@ -1,12 +1,50 @@
-import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {mkdir,writeFile,readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {build} from 'esbuild';
-import assert from 'node:assert/strict';
-const output=resolve('work/deploy/requirements-native');await mkdir(output,{recursive:true});let finish;
-const done=new Promise(r=>finish=r);const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let s='';for await(const c of req)s+=c;if(req.url==='/v1/chat/completions'){const body=JSON.parse(s);assert.equal(body.stream,true);res.setHeader('Content-Type','text/event-stream');res.write('data: '+JSON.stringify({choices:[{index:0,delta:{content:'你好😀'},finish_reason:null}]})+'\n\n');await new Promise(r=>setTimeout(r,800));if(!res.destroyed){res.end('data: '+JSON.stringify({choices:[{index:0,delta:{content:'，流式建议'},finish_reason:null}]})+'\n\n'+'data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:'stop'}]})+'\n\n');}return;}if(req.url==='/result')finish(JSON.parse(s));else console.log(s);res.end('ok');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const endpoint='http://127.0.0.1:'+server.address().port;
-const frameQA=String.raw`
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { build } from "./lib/build-frontend.mjs";
+import assert from "node:assert/strict";
+const output = resolve("work/deploy/requirements-native");
+await mkdir(output, { recursive: true });
+let finish;
+const done = new Promise((r) => (finish = r));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let s = "";
+  for await (const c of req) s += c;
+  if (req.url === "/v1/chat/completions") {
+    const body = JSON.parse(s);
+    assert.equal(body.stream, true);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.write(
+      "data: " +
+        JSON.stringify({
+          choices: [{ index: 0, delta: { content: "你好😀" }, finish_reason: null }],
+        }) +
+        "\n\n",
+    );
+    await new Promise((r) => setTimeout(r, 800));
+    if (!res.destroyed) {
+      res.end(
+        "data: " +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content: "，流式建议" }, finish_reason: null }],
+          }) +
+          "\n\n" +
+          "data: " +
+          JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+          "\n\n",
+      );
+    }
+    return;
+  }
+  if (req.url === "/result") finish(JSON.parse(s));
+  else console.log(s);
+  res.end("ok");
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const endpoint = "http://127.0.0.1:" + server.address().port;
+const frameQA = String.raw`
 ;(async()=>{const checks=[];try{const wait=async(test)=>{for(let i=0;i<160;i++){if(test())return;await new Promise(r=>setTimeout(r,100));}throw Error('UI did not update: '+JSON.stringify({active:document.activeElement?.outerHTML.slice(0,160),selection:document.querySelector('.lde-canvas .tiptap')?.editor?.state.selection.toJSON(),popover:document.querySelector('.lde-ai-popover')?.innerText,quick:document.querySelector('.lde-quick-content')?.value}));};
 const call=(name,args)=>window.lumo.invoke(name,args);
 await call('storage.set',{key:'draft',value:{text:'中文😀'}});if((await call('storage.get',{key:'draft'})).text!=='中文😀')throw Error('storage roundtrip');
@@ -74,8 +112,85 @@ for(const el of decorations){const s=getComputedStyle(el);if(s.borderBottomWidth
 checks.push('actual native WebKit: comment composer at selection, original role quote persisted, underline on text and role uses the same baseline offset');
 parent.postMessage({requirementsQA:{passed:true,checks,documentId:d.id,revision:d.revision}},'*');
 }catch(e){parent.postMessage({requirementsQA:{passed:false,checks,error:String(e)+"\n"+String(e.stack||""),visible:document.querySelector('#root')?.innerText.slice(-2500),images:[...document.images].map(i=>({src:i.src,complete:i.complete,width:i.naturalWidth}))}},'*');}})();`;
-await writeFile(resolve(output,'index.html'),'<meta charset="utf-8"><meta name="lumo-plugin-nonce" content="__TAURI_SCRIPT_NONCE__"><meta name="lumo-plugin-style-nonce" content="__TAURI_STYLE_NONCE__"><link rel="stylesheet" href="test.css"><style>html,body,#root{margin:0;height:100%}</style><div id="root"></div><script src="test.js"></script>');
-await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`import React from'react';import{createRoot}from'react-dom/client';import{getCurrentWindow}from'@tauri-apps/api/window';import{PluginHost}from'./apps/desktop/src/components/PluginHost';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.css';import'./apps/desktop/src/theme.css';(async()=>{try{window.addEventListener('focus',()=>window.document.querySelector('iframe')?.focus());await getCurrentWindow().setFocus();const invoke=window.__TAURI_INTERNALS__.invoke;const p=await invoke('install_plugin',{directory:${JSON.stringify(resolve('plugins/requirements'))}});p.enabled=true;await invoke('save_model_key',{profileId:'native-stream',key:'fixture-only-key'});window.__qaState={...initial,profiles:[{id:'native-stream',name:'原生流式验收',protocol:'openai',baseUrl:${JSON.stringify(endpoint+'/v1')},model:'qa'}],notify:()=>{},plugins:[p],workspaces:[{id:'qa-p',name:'原生验收项目',path:'/qa/native'}],sessions:['qa','qa-b'].map(id=>({id,name:'原生无 Git 会话 '+id,workspaceId:'qa-p',agentId:'codex',messages:[],status:'idle',created:Date.now()})),activeSession:'qa',page:'workbench'};window.__qaState.save=async()=>invoke('save_state',{snapshot:window.__qaState});await window.__qaState.save();window.addEventListener('message',async e=>{if(e.data?.requirementsQA)await fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify(e.data.requirementsQA)});});createRoot(document.getElementById('root')).render(<PluginHost plugin={{...p,script:p.script+${JSON.stringify(frameQA)}}}/>);}catch(e){await fetch(${JSON.stringify(endpoint+'/result')},{method:'POST',body:JSON.stringify({passed:false,error:String(e.stack)})});}})();`},bundle:true,format:'iife',outfile:resolve(output,'test.js'),plugins:[{name:'qa-store',setup(b){b.onResolve({filter:/\/lib\/store$/},()=>({path:'store',namespace:'qa'}));b.onLoad({filter:/.*/,namespace:'qa'},()=>({contents:'export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};',loader:'js'}));}}]});
-const config=resolve(output,'tauri.qa.json');const identifier='studio.lumo.qa.requirements-'+Date.now();await writeFile(config,JSON.stringify({identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'需求空间原生验收',width:1440,height:940}]}}));let native;
-const run=(args,cwd=process.cwd())=>new Promise((r,j)=>{const p=spawn(process.execPath,args,{cwd,stdio:'inherit'});p.on('exit',c=>c===0?r():j(Error('native build '+c)));p.on('error',j);});
-try{await run([resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],resolve('apps/desktop'));native=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});let timer;const report=await Promise.race([done,new Promise((_,j)=>{timer=setTimeout(()=>j(Error('native plugin QA timeout')),90000);})]).finally(()=>clearTimeout(timer));assert.equal(report.passed,true,JSON.stringify(report));await writeFile(resolve(output,'result.json'),JSON.stringify({...report,identifier},null,2));console.log('PASS',report);}finally{native?.kill();server.close();}
+await writeFile(
+  resolve(output, "index.html"),
+  '<meta charset="utf-8"><meta name="lumo-plugin-nonce" content="__TAURI_SCRIPT_NONCE__"><meta name="lumo-plugin-style-nonce" content="__TAURI_STYLE_NONCE__"><link rel="stylesheet" href="test.css"><style>html,body,#root{margin:0;height:100%}</style><div id="root"></div><script src="test.js"></script>',
+);
+await build({
+  stdin: {
+    resolveDir: process.cwd(),
+    loader: "tsx",
+    contents: `import React from'react';import{createRoot}from'react-dom/client';import{getCurrentWindow}from'@tauri-apps/api/window';import{PluginHost}from'./apps/desktop/src/components/PluginHost';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';(async()=>{try{window.addEventListener('focus',()=>window.document.querySelector('iframe')?.focus());await getCurrentWindow().setFocus();const invoke=window.__TAURI_INTERNALS__.invoke;const p=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/requirements"))}});p.enabled=true;await invoke('save_model_key',{profileId:'native-stream',key:'fixture-only-key'});window.__qaState={...initial,profiles:[{id:'native-stream',name:'原生流式验收',protocol:'openai',baseUrl:${JSON.stringify(endpoint + "/v1")},model:'qa'}],notify:()=>{},plugins:[p],workspaces:[{id:'qa-p',name:'原生验收项目',path:'/qa/native'}],sessions:['qa','qa-b'].map(id=>({id,name:'原生无 Git 会话 '+id,workspaceId:'qa-p',agentId:'codex',messages:[],status:'idle',created:Date.now()})),activeSession:'qa',page:'workbench'};window.__qaState.save=async()=>invoke('save_state',{snapshot:window.__qaState});await window.__qaState.save();window.addEventListener('message',async e=>{if(e.data?.requirementsQA)await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify(e.data.requirementsQA)});});createRoot(document.getElementById('root')).render(<PluginHost plugin={{...p,script:p.script+${JSON.stringify(frameQA)}}}/>);}catch(e){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(e.stack)})});}})();`,
+  },
+  bundle: true,
+  format: "iife",
+  outfile: resolve(output, "test.js"),
+  plugins: [
+    {
+      name: "qa-store",
+      setup(b) {
+        b.onResolve({ filter: /\/lib\/store$/ }, () => ({ path: "store", namespace: "qa" }));
+        b.onLoad({ filter: /.*/, namespace: "qa" }, () => ({
+          contents:
+            "export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};",
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
+const config = resolve(output, "tauri.qa.json");
+const identifier = "studio.lumo.qa.requirements-" + Date.now();
+await writeFile(
+  config,
+  JSON.stringify({
+    identifier,
+    build: { beforeBuildCommand: "", frontendDist: output },
+    bundle: { active: false, createUpdaterArtifacts: false },
+    app: { windows: [{ label: "main", title: "需求空间原生验收", width: 1440, height: 940 }] },
+  }),
+);
+let native;
+const run = (args, cwd = process.cwd()) =>
+  new Promise((r, j) => {
+    const p = spawn(process.execPath, args, { cwd, stdio: "inherit" });
+    p.on("exit", (c) => (c === 0 ? r() : j(Error("native build " + c))));
+    p.on("error", j);
+  });
+try {
+  await run(
+    [
+      resolve("node_modules/@tauri-apps/cli/tauri.js"),
+      "build",
+      "--debug",
+      "--no-bundle",
+      "--config",
+      config,
+    ],
+    resolve("apps/desktop"),
+  );
+  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  let timer;
+  const report = await Promise.race([
+    done,
+    new Promise((_, j) => {
+      timer = setTimeout(() => j(Error("native plugin QA timeout")), 90000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  assert.equal(report.passed, true, JSON.stringify(report));
+  await writeFile(
+    resolve(output, "result.json"),
+    JSON.stringify({ ...report, identifier }, null, 2),
+  );
+  console.log("PASS", report);
+} finally {
+  native?.kill();
+  server.close();
+}

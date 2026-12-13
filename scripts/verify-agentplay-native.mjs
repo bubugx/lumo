@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
+import { build } from "./lib/build-frontend.mjs";
 import assert from "node:assert/strict";
 const output = resolve("work/deploy/agentplay-native");
 await mkdir(output, { recursive: true });
@@ -30,7 +30,7 @@ await build({
   stdin: {
     resolveDir: process.cwd(),
     loader: "tsx",
-    contents: `import React from 'react';import{createRoot}from'react-dom/client';import{listen}from'@tauri-apps/api/event';import{AGENTS,initial}from'./apps/desktop/src/lib/hub-defaults';import{PluginHost}from'./apps/desktop/src/components/PluginHost';import'./apps/desktop/src/styles.css';import'./apps/desktop/src/theme.css';
+    contents: `import React from 'react';import{createRoot}from'react-dom/client';import{listen}from'@tauri-apps/api/event';import{AGENTS,initial}from'./apps/desktop/src/lib/hub-defaults';import{PluginHost}from'./apps/desktop/src/components/PluginHost';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';
 (async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve(process.env.LUMO_AGENTPLAY_PACKAGE || "plugins/agentplay"))}});plugin.enabled=true;window.__qaState={...initial,notify:()=>{},plugins:[plugin],sessions:AGENTS.map(agent=>({id:'qa-'+agent.id,name:'Lumo 会话 · '+agent.id,created:Date.now(),directory:${JSON.stringify(join(temp, "project"))},agentId:agent.id,messages:[],status:'idle'}))};window.__qaState.save=async()=>invoke('save_state',{snapshot:window.__qaState});await window.__qaState.save();window.addEventListener('message',async e=>{if(e.data?.agentplayDebug)await fetch(${JSON.stringify(endpoint + "/progress")},{method:'POST',body:JSON.stringify(e.data)});if(e.data?.agentplayQA)await fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.stringify(e.data)});});createRoot(document.getElementById('root')).render(<div style={{height:'100%'}}><PluginHost plugin={{...plugin,script:plugin.script+${JSON.stringify(frameQA)}}}/></div>);const done=new Set();await listen('agent-event',e=>{if(e.payload.kind==='done')done.add(e.payload.runId);});for(const agent of AGENTS){const runId='qa-run-'+agent.id;await invoke('run_agent',{request:{runId,sessionId:'qa-'+agent.id,cwd:${JSON.stringify(join(temp, "project"))},prompt:'PRIVATE_QA_PROMPT',agent:{...agent,command:${JSON.stringify(process.execPath)},args:[${JSON.stringify(resolve("plugins/agentplay/tests/agent-peer.mjs"))},agent.protocol]},nativeModel:'fixture-model',profile:null,resumeId:null}});for(let i=0;i<200&&!done.has(runId);i++)await new Promise(r=>setTimeout(r,30));if(!done.has(runId))throw Error('协议未完成：'+agent.id);}}catch(e){await fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.stringify({passed:false,error:String(e)})});}})();`,
   },
   bundle: true,
@@ -87,9 +87,7 @@ try {
       { cwd: resolve("apps/desktop"), stdio: "inherit" },
     );
     child.on("error", reject);
-    child.on("exit", (code) =>
-      code === 0 ? done() : reject(Error("原生构建失败 " + code)),
-    );
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("原生构建失败 " + code))));
   });
   native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
     env: {
@@ -107,13 +105,8 @@ try {
     }),
   ]).finally(() => clearTimeout(timer));
   assert.equal(report.passed, true, JSON.stringify(report));
-  await writeFile(
-    "work/agentplay-js-native.json",
-    JSON.stringify(report, null, 2),
-  );
-  console.log(
-    "PASS actual macOS WebKit sandbox and 16 Agent protocol traces, no Python runtime",
-  );
+  await writeFile("work/agentplay-js-native.json", JSON.stringify(report, null, 2));
+  console.log("PASS actual macOS WebKit sandbox and 16 Agent protocol traces, no Python runtime");
 } finally {
   native?.kill();
   server.close();

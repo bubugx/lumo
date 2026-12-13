@@ -33,15 +33,21 @@ it("queues agent artifacts behind the editor and follows explicit user navigatio
   expect(useFileRequest.getState()).toMatchObject({ path: "report.docx", sessionId: "current" });
   expect(hub.update).not.toHaveBeenCalled();
   openArtifact("report.docx");
-  expect(hub.update).toHaveBeenLastCalledWith(expect.objectContaining({ page: "workbench", tool: "files" }));
+  expect(hub.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ page: "workbench", tool: "files" }),
+  );
   openWorkspaceBrowser("https://example.test");
   expect(useToolDock.getState().activeId).toBe(useToolDock.getState().tabs[0].id);
-  expect(hub.update).toHaveBeenLastCalledWith(expect.objectContaining({ page: "workbench", tool: "browser" }));
+  expect(hub.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ page: "workbench", tool: "browser" }),
+  );
 });
 
 it("keeps tool requests in the background while the workbench role editor is open", () => {
   hub.page = "workbench";
-  vi.stubGlobal("document", { querySelector: (selector: string) => selector === ".modal-shade" ? {} : null });
+  vi.stubGlobal("document", {
+    querySelector: (selector: string) => (selector === ".modal-shade" ? {} : null),
+  });
   const selected = useToolDock.getState().open("files");
   openWorkspaceBrowser("https://example.test", "run", "current", "agent");
   openArtifact("report.docx", false, "current", "agent");

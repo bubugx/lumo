@@ -23,9 +23,7 @@ export const devices = new DeviceRegistry(
     new DeviceChannel(
       {
         name: "Lumo 电脑控制端",
-        createSocket: desktop
-          ? (url) => new NativeDeviceSocket(url)
-          : undefined,
+        createSocket: desktop ? (url) => new NativeDeviceSocket(url) : undefined,
         randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
         uuid: () => crypto.randomUUID(),
         storage: { getItem: read, setItem: write, removeItem: remove },
@@ -34,8 +32,6 @@ export const devices = new DeviceRegistry(
     ),
   () => crypto.randomUUID(),
 );
-export const deviceCoordinator = new DeviceCoordinator(
-  devices,
-  coordinationStorage,
-  () => crypto.randomUUID(),
+export const deviceCoordinator = new DeviceCoordinator(devices, coordinationStorage, () =>
+  crypto.randomUUID(),
 );

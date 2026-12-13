@@ -1,4 +1,9 @@
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  Textarea as UiTextarea,
+  MessageFeedback,
+} from "@lumo/ui";
 import { useState } from "react";
 import {
   ArrowDown,
@@ -28,11 +33,7 @@ const icons = {
   project: Code2,
   research: Search,
 };
-export function QuickStarts({
-  onChoose,
-}: {
-  onChoose: (prompt: string) => void;
-}) {
+export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }) {
   const { items, save } = useQuickStarts();
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -66,10 +67,7 @@ export function QuickStarts({
         })}
       </div>
       {items.length > 4 && (
-        <UiButton
-          className="text-button quick-start-more"
-          onClick={() => setExpanded(!expanded)}
-        >
+        <UiButton className="text-button quick-start-more" onClick={() => setExpanded(!expanded)}>
           {expanded ? "收起" : `更多提示（${items.length - 4}）`}
         </UiButton>
       )}
@@ -97,17 +95,13 @@ function QuickStartForm({
   onClose: () => void;
   onSave: (items: QuickStart[]) => void;
 }) {
-  const [items, setItems] = useState(() =>
-    initial.map((item) => ({ ...item })),
-  );
+  const [items, setItems] = useState(() => initial.map((item) => ({ ...item })));
   const [selected, setSelected] = useState(initial[0]?.id || "");
   const [error, setError] = useState("");
   const current = items.find((item) => item.id === selected);
   const index = items.findIndex((item) => item.id === selected);
   const patch = (data: Partial<QuickStart>) =>
-    setItems((all) =>
-      all.map((item) => (item.id === selected ? { ...item, ...data } : item)),
-    );
+    setItems((all) => all.map((item) => (item.id === selected ? { ...item, ...data } : item)));
   const move = (step: number) =>
     setItems((all) => {
       const next = [...all];
@@ -205,9 +199,7 @@ function QuickStartForm({
                   onClick={() => {
                     const next = items.filter((item) => item.id !== selected);
                     setItems(next);
-                    setSelected(
-                      next[Math.min(index, next.length - 1)]?.id || "",
-                    );
+                    setSelected(next[Math.min(index, next.length - 1)]?.id || "");
                   }}
                 >
                   <Trash2 size={14} />
@@ -216,15 +208,11 @@ function QuickStartForm({
               </div>
             </>
           ) : (
-            <div className="quick-start-empty">
-              添加你常用的提示词，或恢复默认提示。
-            </div>
+            <div className="quick-start-empty">添加你常用的提示词，或恢复默认提示。</div>
           )}
         </div>
       </div>
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       <div className="quick-start-footer">
         <UiButton
           type="button"

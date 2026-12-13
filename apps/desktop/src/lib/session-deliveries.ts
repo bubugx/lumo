@@ -40,33 +40,53 @@ export function refreshSessionDeliveries(
   read: () => Promise<DeliverySnapshot>,
   maxAge = 0,
 ): Promise<DeliverySnapshot> {
-  if (maxAge && useSessionDeliveries.getState().sessions[sessionId] && Date.now() - (checked.get(sessionId) || 0) < maxAge)
+  if (
+    maxAge &&
+    useSessionDeliveries.getState().sessions[sessionId] &&
+    Date.now() - (checked.get(sessionId) || 0) < maxAge
+  )
     return Promise.resolve(sessionDeliveries(sessionId));
   const active = pending.get(sessionId);
   if (active) return active;
-  const request = read().then((snapshot) => {
-    checked.set(sessionId, Date.now());
-    if (JSON.stringify(snapshot) !== JSON.stringify(sessionDeliveries(sessionId)))
-      useSessionDeliveries.setState((s) => ({ sessions: {
-        ...Object.fromEntries(Object.entries(s.sessions).filter(([id]) => id !== sessionId).slice(-31)),
-        [sessionId]: snapshot,
-      } }));
-    return snapshot;
-  }).finally(() => {
-    if (pending.get(sessionId) === request) pending.delete(sessionId);
-  });
+  const request = read()
+    .then((snapshot) => {
+      checked.set(sessionId, Date.now());
+      if (JSON.stringify(snapshot) !== JSON.stringify(sessionDeliveries(sessionId)))
+        useSessionDeliveries.setState((s) => ({
+          sessions: {
+            ...Object.fromEntries(
+              Object.entries(s.sessions)
+                .filter(([id]) => id !== sessionId)
+                .slice(-31),
+            ),
+            [sessionId]: snapshot,
+          },
+        }));
+      return snapshot;
+    })
+    .finally(() => {
+      if (pending.get(sessionId) === request) pending.delete(sessionId);
+    });
   pending.set(sessionId, request);
   return request;
 }
 export const usePluginResourceFocus = create<{
-  sessionId: string; pluginId: string; key: string; revision: number;
+  sessionId: string;
+  pluginId: string;
+  key: string;
+  revision: number;
 }>(() => ({ sessionId: "", pluginId: "", key: "", revision: 0 }));
 
 export function deliveriesForMessage(resources: SessionDelivery[], message: Message) {
   if (!message.finishedAt) return [];
-  return resources.filter((r) => r.association === "session" &&
-    (!message.teamTaskId || (!!r.createdByRoleId && r.createdByRoleId === message.roleId)) &&
-    // Only attribute a record whose actual creation falls inside this turn.
-    // Later edits remain visible in the conversation's persistent collection.
-    r.createdAt && r.createdAt >= message.time && r.createdAt <= message.finishedAt!);
+  return resources.filter(
+    (r) =>
+      r.association === "session" &&
+      (!message.teamTaskId || (!!r.createdByRoleId && r.createdByRoleId === message.roleId)) &&
+      // Only attribute a record whose actual creation falls inside this turn.
+      // Later edits remain visible in the conversation's persistent collection.
+      r.createdAt &&
+      r.createdAt >= message.time &&
+      r.createdAt <= message.finishedAt!,
+  );
 }

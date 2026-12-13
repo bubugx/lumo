@@ -1,0 +1,1544 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  TextInput,
+  ScrollView,
+  StyleSheet,
+  Modal,
+  ActivityIndicator,
+} from "react-native";
+import * as Crypto from "expo-crypto";
+import {
+  taskInboxMissing,
+  taskInboxStatus,
+  taskSourceLabel,
+  type TaskInboxDraft,
+  type TaskInboxItem,
+  type TaskInboxPage,
+} from "@lumo/protocol/task-inbox";
+import {
+  scheduleSettingsKeys,
+  type RemoteSchedule,
+  type ScheduleSettings,
+} from "@lumo/protocol/task-center";
+import { connection, type Snapshot } from "./connection";
+import { Pressable } from "./MobileControls";
+import { colors, navigationColors as nav } from "./mobile-theme";
+import Ionicons from "./MobileIcon";
+import { TaskInboxGuide } from "./TaskInboxGuide";
+
+type Choice = {
+  title: string;
+  value: string;
+  options: { value: string; label: string }[];
+  select: (value: string) => void;
+};
+const noPage: TaskInboxPage = {
+  items: [],
+  total: 0,
+  counts: { pending: 0, started: 0, dismissed: 0 },
+};
+const date = (value: number) =>
+  value
+    ? new Date(value).toLocaleString("zh-CN", {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+const frequencies: { value: ScheduleSettings["frequency"]; label: string }[] = [
+  { value: "daily", label: "每天" },
+  { value: "weekdays", label: "工作日" },
+  { value: "weekly", label: "每周" },
+  { value: "monthly", label: "每月" },
+  { value: "interval", label: "固定间隔" },
+  { value: "once", label: "仅一次" },
+];
+const scheduleText = (task: RemoteSchedule) =>
+  `${frequencies.find((f) => f.value === task.frequency)?.label || ""}${task.frequency === "interval" ? ` · ${task.intervalMinutes} 分钟` : ` · ${task.time}`}`;
+function Action({
+  title,
+  icon,
+  primary,
+  disabled,
+  onPress,
+  danger,
+}: {
+  title: string;
+  icon?: string;
+  primary?: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      disabled={disabled}
+      onPress={onPress}
+      style={s.actionTarget}
+    >
+      <View style={[s.actionFace, primary && s.actionPrimary]}>
+        {icon && (
+          <Ionicons
+            name={icon as never}
+            size={14}
+            color={primary ? colors.surface : danger ? colors.danger : colors.secondary}
+          />
+        )}
+        <Text
+          style={[
+            s.actionText,
+            primary && { color: colors.surface },
+            danger && { color: colors.danger },
+          ]}
+        >
+          {title}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+function Field({
+  label,
+  value,
+  onChange,
+  multiline,
+  optional,
+  disabled,
+  placeholder,
+  numeric,
+}: {
+  label: string;
+  value: string;
+  onChange: (text: string) => void;
+  multiline?: boolean;
+  optional?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+  numeric?: boolean;
+}) {
+  return (
+    <View style={s.field}>
+      <Text style={s.label}>
+        {label}
+        {optional && <Text style={s.muted}> · 可选</Text>}
+      </Text>
+      <TextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={onChange}
+        multiline={multiline}
+        editable={!disabled}
+        placeholder={placeholder}
+        placeholderTextColor={colors.muted}
+        keyboardType={numeric ? "number-pad" : "default"}
+        style={[s.input, multiline && s.textarea]}
+      />
+    </View>
+  );
+}
+export function TaskCenter({
+  snapshot,
+  connected,
+  deviceId,
+  onOpenSession,
+}: {
+  snapshot: Snapshot;
+  connected: boolean;
+  deviceId: string;
+  onOpenSession: (id: string) => void;
+}) {
+  const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
+    [state, setState] = useState<TaskInboxItem["state"]>("pending");
+  const [page, setPage] = useState(noPage),
+    [schedules, setSchedules] = useState<RemoteSchedule[]>([]),
+    [scheduleTotal, setScheduleTotal] = useState(0);
+  const [item, setItem] = useState<TaskInboxItem>(),
+    [draft, setDraft] = useState<TaskInboxDraft>(),
+    [schedule, setSchedule] = useState<RemoteSchedule>(),
+    [plan, setPlan] = useState<ScheduleSettings & { revision?: string }>();
+  const [choice, setChoice] = useState<Choice>(),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
+    [undo, setUndo] = useState<TaskInboxItem>();
+  const [loading, setLoading] = useState(false),
+    [settings, setSettings] = useState(false),
+    [evidence, setEvidence] = useState(false),
+    [query, setQuery] = useState(""),
+    [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [guide, setGuide] = useState(false);
+  const [result, setResult] = useState<{
+    title: string;
+    text: string;
+    files: { name: string; path: string }[];
+    sessionId: string;
+    nextOffset: number | null;
+    runId: string;
+  }>();
+  const mounted = useRef(true),
+    lock = useRef(false),
+    generation = useRef(0);
+  const creationKey = useRef(Crypto.randomUUID()),
+    planCreationKey = useRef(Crypto.randomUUID());
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      generation.current++;
+    };
+  }, []);
+  const supported = snapshot.capabilities?.includes("task_center");
+  const request = <T,>(method: string, args: Record<string, unknown> = {}) =>
+    connection.request<T>(method, args);
+  const refreshSchedule = async (entry: RemoteSchedule) => {
+    const next = await request<RemoteSchedule>("schedule_get", { id: entry.id });
+    if (mounted.current)
+      setSchedule((current) =>
+        current?.id === entry.id && current.revision === entry.revision ? next : current,
+      );
+  };
+  const load = async (append = false) => {
+    if (!connected || !supported) return;
+    const token = ++generation.current;
+    setLoading(true);
+    try {
+      if (section === "inbox") {
+        const next = await request<TaskInboxPage>("task_inbox_list", {
+          state,
+          offset: append ? page.items.length : 0,
+        });
+        if (mounted.current && generation.current === token)
+          setPage((p) => ({ ...next, items: append ? [...p.items, ...next.items] : next.items }));
+      } else {
+        const next = await request<{ items: RemoteSchedule[]; total: number }>("schedule_list", {
+          offset: append ? schedules.length : 0,
+        });
+        if (mounted.current && generation.current === token) {
+          setSchedules((p) => (append ? [...p, ...next.items] : next.items));
+          setScheduleTotal(next.total);
+        }
+      }
+    } catch (e) {
+      if (mounted.current && generation.current === token) setError((e as Error).message);
+    } finally {
+      if (mounted.current && generation.current === token) setLoading(false);
+    }
+  };
+  useEffect(() => {
+    setError("");
+    void load();
+  }, [
+    connected,
+    section,
+    state,
+    deviceId,
+    snapshot.taskInboxCounts?.pending,
+    snapshot.taskInboxCounts?.started,
+    snapshot.taskInboxCounts?.dismissed,
+    snapshot.scheduleCount,
+  ]);
+  useEffect(() => {
+    void load();
+    if (schedule && connected) void refreshSchedule(schedule).catch(() => {});
+    if (item?.state === "started" && connected)
+      void request<TaskInboxItem>("task_inbox_get", { id: item.id })
+        .then((next) => {
+          if (mounted.current) setItem(next);
+        })
+        .catch(() => {});
+  }, [snapshot.taskCenterVersion]);
+  const perform = async (fn: () => Promise<void>) => {
+    if (lock.current || !connected) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      if (mounted.current) await load();
+    } catch (e) {
+      if (mounted.current) setError((e as Error).message);
+    } finally {
+      lock.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const taskDraft = (entry?: TaskInboxItem): TaskInboxDraft => ({
+    title: entry?.title || "",
+    instruction: entry?.instruction || "",
+    note: entry?.note || "",
+    workspaceId: entry?.workspaceId || "",
+    agentId: entry?.agentId || snapshot.agents[0]?.id || "",
+    profileId: entry?.profileId || "",
+    permissionMode: entry?.permissionMode || "ask",
+    parameters: { ...entry?.parameters },
+  });
+  const openTask = (entry: TaskInboxItem) =>
+    perform(async () => {
+      const full = await request<TaskInboxItem>("task_inbox_get", { id: entry.id });
+      if (!mounted.current) return;
+      setItem(full);
+      setDraft(taskDraft(full));
+      setEvidence(false);
+      setSettings(false);
+      setNotice("");
+    });
+  const openSchedule = (entry: RemoteSchedule) =>
+    perform(async () => {
+      const full = await request<RemoteSchedule>("schedule_get", { id: entry.id });
+      if (!mounted.current) return;
+      setSchedule(full);
+      setPlan(full);
+      setDeleteConfirm(false);
+      setSettings(false);
+      setNotice("");
+    });
+  const taskAction = (entry: TaskInboxItem, action: string, value?: TaskInboxDraft) =>
+    request<TaskInboxItem>("task_inbox_action", {
+      id: entry.id,
+      revision: entry.revision,
+      action,
+      draft: value,
+    });
+  const start = (entry: TaskInboxItem, value?: TaskInboxDraft) =>
+    perform(async () => {
+      const full = value ? entry : await request<TaskInboxItem>("task_inbox_get", { id: entry.id });
+      if (!mounted.current) return;
+      if (!value && full.revision !== entry.revision) {
+        setItem(full);
+        setDraft(taskDraft(full));
+        throw new Error("任务已更新，请核对最新内容后执行。");
+      }
+      const started = await taskAction(full, "start", value || taskDraft(full));
+      if (!mounted.current) return;
+      setItem(started);
+      setDraft(taskDraft(started));
+      setNotice("执行已发起，进入会话可查看进展。");
+    });
+  const clear = (entry: TaskInboxItem) =>
+    perform(async () => {
+      const cleared = await taskAction(entry, "dismiss");
+      if (!mounted.current) return;
+      setUndo(cleared);
+      setNotice("已清理，记录保留在“已清理”。");
+      setItem(undefined);
+      setDraft(undefined);
+    });
+  const updateDraft = (key: keyof TaskInboxDraft, value: unknown) =>
+    setDraft((p) => p && { ...p, [key]: value });
+  const updatePlan = (key: keyof ScheduleSettings, value: unknown) =>
+    setPlan((p) => p && { ...p, [key]: value });
+  const choose = (
+    title: string,
+    value: string,
+    options: Choice["options"],
+    select: Choice["select"],
+  ) => setChoice({ title, value, options, select });
+  const workspaceOptions = [
+    { value: "", label: "会话目录" },
+    ...snapshot.workspaces.map((w) => ({ value: w.id, label: w.name })),
+  ];
+  const agentOptions = snapshot.agents.map((a) => ({ value: a.id, label: a.name }));
+  const permissionOptions = [
+    { value: "ask", label: "请求批准" },
+    { value: "auto", label: "自动审批" },
+    { value: "full", label: "完全访问" },
+  ];
+  const configField = (
+    label: string,
+    value: string,
+    options: Choice["options"],
+    select: Choice["select"],
+  ) => (
+    <View style={s.field}>
+      <Text style={s.label}>{label}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        disabled={busy || !connected}
+        onPress={() => choose(label, value, options, select)}
+        style={s.picker}
+      >
+        <Text numberOfLines={1} style={s.pickerText}>
+          {options.find((o) => o.value === value)?.label || "请选择"}
+        </Text>
+        <Ionicons name="chevron-down" size={13} color={colors.muted} />
+      </Pressable>
+    </View>
+  );
+  const newItem = () => {
+    creationKey.current = Crypto.randomUUID();
+    setItem(undefined);
+    setDraft(taskDraft());
+    setSettings(false);
+    setNotice("");
+  };
+  const newSchedule = () => {
+    planCreationKey.current = Crypto.randomUUID();
+    setSchedule(undefined);
+    setPlan({
+      name: "",
+      prompt: "",
+      outputTarget: "result",
+      workspaceId: "",
+      agentId: snapshot.agents[0]?.id || "",
+      profileId: "",
+      permissionMode: "ask",
+      frequency: "daily",
+      time: "09:00",
+      intervalMinutes: 60,
+      weekdays: [1],
+      monthDay: 1,
+    });
+    setNotice("");
+    setSettings(false);
+  };
+  const saveTask = () =>
+    perform(async () => {
+      if (!draft) return;
+      const saved = item
+        ? await taskAction(item, "edit", draft)
+        : await request<TaskInboxItem>("task_inbox_submit", {
+            draft,
+            idempotencyKey: creationKey.current,
+          });
+      if (!mounted.current) return;
+      setItem(saved);
+      setDraft(taskDraft(saved));
+      setNotice("任务已保存。");
+    });
+  const savePlan = () =>
+    perform(async () => {
+      if (!plan) return;
+      const saved = await request<RemoteSchedule>("schedule_action", {
+        id: schedule?.id || planCreationKey.current,
+        revision: plan.revision,
+        action: schedule ? "save" : "create",
+        draft: Object.fromEntries(scheduleSettingsKeys.map((key) => [key, plan[key]])),
+      });
+      if (!mounted.current) return;
+      setSchedule(saved);
+      setPlan(saved);
+      setNotice("定时计划已保存。");
+    });
+  const planAction = (action: string) =>
+    perform(async () => {
+      if (!schedule) return;
+      if (planConflict) throw new Error("计划已更新，请重新载入后操作。");
+      if (action !== "delete" && planChanged) throw new Error("请先保存计划中的修改。");
+      const next = await request<RemoteSchedule>("schedule_action", {
+        id: schedule.id,
+        revision: schedule.revision,
+        action,
+      });
+      if (!mounted.current) return;
+      if (action === "delete") {
+        setSchedule(undefined);
+        setPlan(undefined);
+        setNotice("定时计划已删除。");
+      } else {
+        setSchedule(next);
+        setPlan(next);
+        setNotice(action === "run" ? "已发起新一轮运行，可在执行记录中查看。" : "计划状态已更新。");
+      }
+    });
+  const showResult = (entry: RemoteSchedule["runs"][number], append = false) =>
+    perform(async () => {
+      const next = await request<{
+        text: string;
+        files: { name: string; path: string }[];
+        nextOffset: number | null;
+        sessionId: string;
+      }>("schedule_result", {
+        id: schedule!.id,
+        runId: entry.id,
+        offset: append ? result?.nextOffset : 0,
+      });
+      if (mounted.current)
+        setResult({
+          ...next,
+          title: `${date(entry.started)} · 执行结果`,
+          runId: entry.id,
+          text: append ? result!.text + next.text : next.text,
+        });
+    });
+  const editable = !item || item.state === "pending";
+  const missing = draft
+    ? taskInboxMissing({
+        ...draft,
+        projectRequired: item?.projectRequired || false,
+        requiredParameters: item?.requiredParameters || [],
+      })
+    : "";
+  const disabled = busy || !connected;
+  const planChanged = !!(
+    schedule &&
+    plan &&
+    scheduleSettingsKeys.some((key) => JSON.stringify(plan[key]) !== JSON.stringify(schedule[key]))
+  );
+  const planConflict = !!(schedule && plan && plan.revision !== schedule.revision);
+  const detail = guide || !!draft || !!plan || !!result;
+  return (
+    <View style={s.root}>
+      {!supported ? (
+        <View style={s.empty}>
+          <Ionicons name="desktop-outline" size={28} color={colors.muted} />
+          <Text style={s.emptyTitle}>
+            {connected ? "请更新电脑端 Lumo" : "连接电脑，查看任务中心"}
+          </Text>
+          <Text style={s.description}>
+            {connected
+              ? "当前电脑尚未提供任务收件箱和定时任务管理。"
+              : "任务保存在执行电脑上，连接后即可确认、执行和清理。"}
+          </Text>
+        </View>
+      ) : (
+        <>
+          {detail ? (
+            <View style={s.detailBar}>
+              <Action
+                title="返回列表"
+                icon="chevron-back"
+                disabled={busy}
+                onPress={() => {
+                  if (guide) setGuide(false);
+                  else if (result) setResult(undefined);
+                  else {
+                    setDraft(undefined);
+                    setItem(undefined);
+                    setPlan(undefined);
+                    setSchedule(undefined);
+                  }
+                  setNotice("");
+                  setError("");
+                }}
+              />
+              <Text style={s.detailLabel}>
+                {guide ? "接入说明" : result ? "交付结果" : draft ? "任务详情" : "定时计划"}
+              </Text>
+            </View>
+          ) : (
+            <View style={s.sectionBar}>
+              <View style={s.sectionSwitch}>
+                <View
+                  pointerEvents="none"
+                  testID="task-center-section-track"
+                  style={s.sectionTrack}
+                />
+                {(["schedules", "inbox"] as const).map((v) => (
+                  <Pressable
+                    key={v}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: section === v }}
+                    onPress={() => {
+                      setSection(v);
+                      setQuery("");
+                    }}
+                    style={s.sectionTab}
+                  >
+                    <View style={[s.sectionFace, section === v && s.sectionActive]}>
+                      <Text style={[s.sectionText, section === v && { color: colors.text }]}>
+                        {v === "inbox" ? "收件箱" : "定时任务"}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="接入说明"
+                  onPress={() => setGuide(true)}
+                  style={s.iconTarget}
+                >
+                  <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
+                </Pressable>
+                <Action
+                  title="新建"
+                  icon="add"
+                  disabled={disabled}
+                  onPress={section === "inbox" ? newItem : newSchedule}
+                />
+              </View>
+            </View>
+          )}
+          {!connected && (
+            <View style={s.notice}>
+              <Ionicons name="cloud-offline-outline" size={14} color={colors.warning} />
+              <Text style={s.noticeText}>电脑已离线 · 当前内容为上次读取结果，连接后可操作</Text>
+            </View>
+          )}
+          {!!error && (
+            <View accessibilityRole="alert" style={s.notice}>
+              <Text style={[s.noticeText, { color: colors.danger }]}>{error}</Text>
+              <Action title="刷新" onPress={() => void load()} disabled={busy} />
+            </View>
+          )}
+          {!!notice && (
+            <View accessibilityLiveRegion="polite" style={s.notice}>
+              <Text style={s.noticeText}>{notice}</Text>
+              {undo && (
+                <Action
+                  title="撤销"
+                  disabled={disabled}
+                  onPress={() =>
+                    void perform(async () => {
+                      await taskAction(undo, "restore");
+                      if (mounted.current) {
+                        setUndo(undefined);
+                        setNotice("任务已恢复。");
+                        setState("pending");
+                      }
+                    })
+                  }
+                />
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭提示"
+                onPress={() => setNotice("")}
+                style={s.iconTarget}
+              >
+                <Ionicons name="close" size={15} color={colors.secondary} />
+              </Pressable>
+            </View>
+          )}
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={s.content}
+            keyboardShouldPersistTaps="handled"
+          >
+            {guide ? (
+              <TaskInboxGuide />
+            ) : result ? (
+              <View style={s.form}>
+                <Text style={s.title}>{result.title}</Text>
+                <Text selectable style={s.resultText}>
+                  {result.text || "本轮暂未产生交付正文。"}
+                </Text>
+                {result.nextOffset !== null && (
+                  <Action
+                    title="继续读取"
+                    disabled={disabled}
+                    onPress={() =>
+                      void showResult({ id: result.runId } as RemoteSchedule["runs"][number], true)
+                    }
+                  />
+                )}
+                {result.files.length > 0 && (
+                  <View style={s.evidence}>
+                    <Text style={s.label}>交付文件</Text>
+                    {result.files.map((file) => (
+                      <Text key={file.path} style={s.body}>
+                        {file.name}
+                      </Text>
+                    ))}
+                    <Text style={s.description}>进入执行会话可预览或分享文件。</Text>
+                  </View>
+                )}
+                <Action
+                  title="查看执行会话"
+                  icon="arrow-up-right"
+                  primary
+                  disabled={!connected}
+                  onPress={() => onOpenSession(result.sessionId)}
+                />
+              </View>
+            ) : draft ? (
+              <View style={s.form}>
+                <View style={s.taskHeading}>
+                  <Text style={s.eyebrow}>
+                    {item ? taskSourceLabel(item.source.kind) : "手动添加"}
+                  </Text>
+                  {item && <Text style={s.status}>{taskInboxStatus(item)}</Text>}
+                </View>
+                {editable ? (
+                  <Field
+                    label="任务名称"
+                    value={draft.title}
+                    onChange={(v) => updateDraft("title", v)}
+                    disabled={disabled}
+                    placeholder="要做什么？"
+                  />
+                ) : (
+                  <Text style={s.title}>{item!.title}</Text>
+                )}
+                {item && (
+                  <View style={s.evidence}>
+                    <Text style={s.label}>发现依据</Text>
+                    <Text style={s.body}>{item.source.evidence || item.source.name}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="查看来源记录"
+                      onPress={() => setEvidence((v) => !v)}
+                      style={s.disclosure}
+                    >
+                      <Text style={s.description}>来源记录</Text>
+                      <Ionicons
+                        name={evidence ? "chevron-up" : "chevron-down"}
+                        size={12}
+                        color={colors.muted}
+                      />
+                    </Pressable>
+                    {evidence && (
+                      <View style={{ gap: 8 }}>
+                        <Text selectable style={s.description}>
+                          {item.source.name} · {date(item.createdAt)}
+                          {`\n事件：${item.source.eventId}`}
+                        </Text>
+                        {item.original?.instruction && (
+                          <Text selectable style={s.body}>
+                            原始任务：{item.original.instruction}
+                          </Text>
+                        )}
+                        {item.source.sessionId && (
+                          <Action
+                            title="查看来源会话"
+                            disabled={!connected}
+                            onPress={() => onOpenSession(item.source.sessionId!)}
+                          />
+                        )}
+                      </View>
+                    )}
+                  </View>
+                )}
+                {editable ? (
+                  <>
+                    <Field
+                      label="任务说明"
+                      value={draft.instruction}
+                      onChange={(v) => updateDraft("instruction", v)}
+                      multiline
+                      disabled={disabled}
+                    />
+                    <View style={s.columns}>
+                      {configField(
+                        item?.projectRequired ? "执行项目 · 必选" : "执行项目",
+                        draft.workspaceId,
+                        item?.projectRequired
+                          ? [{ value: "", label: "请选择项目" }, ...workspaceOptions.slice(1)]
+                          : workspaceOptions,
+                        (v) => updateDraft("workspaceId", v),
+                      )}
+                      {configField("执行器", draft.agentId, agentOptions, (v) =>
+                        updateDraft("agentId", v),
+                      )}
+                    </View>
+                    <Field
+                      label="补充说明"
+                      value={draft.note}
+                      onChange={(v) => updateDraft("note", v)}
+                      multiline
+                      optional
+                      disabled={disabled}
+                      placeholder="补充范围、验收要求或注意事项…"
+                    />
+                    {[
+                      ...new Set([
+                        ...(item?.requiredParameters || []),
+                        ...Object.keys(draft.parameters),
+                      ]),
+                    ].map((key) => (
+                      <Field
+                        key={key}
+                        label={key}
+                        value={draft.parameters[key] || ""}
+                        onChange={(v) =>
+                          updateDraft("parameters", { ...draft.parameters, [key]: v })
+                        }
+                        disabled={disabled}
+                      />
+                    ))}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="执行设置"
+                      accessibilityState={{ expanded: settings }}
+                      onPress={() => setSettings((v) => !v)}
+                      style={s.settings}
+                    >
+                      <Text style={s.description}>执行设置</Text>
+                      <Text style={s.description}>
+                        {permissionOptions.find((p) => p.value === draft.permissionMode)?.label}{" "}
+                        <Ionicons
+                          name={settings ? "chevron-up" : "chevron-down"}
+                          size={12}
+                          color={colors.muted}
+                        />
+                      </Text>
+                    </Pressable>
+                    {settings &&
+                      configField("操作权限", draft.permissionMode, permissionOptions, (v) =>
+                        updateDraft("permissionMode", v),
+                      )}
+                  </>
+                ) : (
+                  <>
+                    <Text selectable style={s.resultText}>
+                      {item!.instruction}
+                      {item!.note ? `\n\n补充要求：${item!.note}` : ""}
+                    </Text>
+                    {item?.state === "dismissed" ? (
+                      <Action
+                        title="恢复到待处理"
+                        icon="refresh-outline"
+                        disabled={disabled}
+                        onPress={() =>
+                          void perform(async () => {
+                            const restored = await taskAction(item, "restore");
+                            if (mounted.current) {
+                              setItem(restored);
+                              setDraft(taskDraft(restored));
+                              setState("pending");
+                            }
+                          })
+                        }
+                      />
+                    ) : (
+                      <Action
+                        title="查看执行会话"
+                        icon="arrow-up-right"
+                        primary
+                        disabled={!connected}
+                        onPress={() => onOpenSession(item!.sessionId!)}
+                      />
+                    )}
+                  </>
+                )}
+              </View>
+            ) : plan ? (
+              <View style={s.form}>
+                <View style={s.taskHeading}>
+                  <Text style={s.eyebrow}>定时计划</Text>
+                  {schedule && (
+                    <Text style={s.status}>{schedule.enabled ? "已启用" : "已暂停"}</Text>
+                  )}
+                </View>
+                {planConflict ? (
+                  <View style={{ gap: 4 }}>
+                    <Text style={s.description}>
+                      电脑上的计划已更新，当前草稿已保留。重新载入将使用电脑上的最新计划。
+                    </Text>
+                    <Action
+                      title="重新载入计划"
+                      icon="refresh-outline"
+                      disabled={disabled}
+                      onPress={() => void openSchedule(schedule!)}
+                    />
+                  </View>
+                ) : planChanged ? (
+                  <Text style={s.description}>有未保存的修改，请先保存再运行或启停计划。</Text>
+                ) : null}
+                <Field
+                  label="计划名称"
+                  value={plan.name}
+                  onChange={(v) => updatePlan("name", v)}
+                  disabled={disabled}
+                />
+                <Field
+                  label="任务指令"
+                  value={plan.prompt}
+                  onChange={(v) => updatePlan("prompt", v)}
+                  multiline
+                  disabled={disabled}
+                />
+                <View style={s.columns}>
+                  {configField("执行项目", plan.workspaceId, workspaceOptions, (v) =>
+                    updatePlan("workspaceId", v),
+                  )}
+                  {configField("执行器", plan.agentId, agentOptions, (v) =>
+                    updatePlan("agentId", v),
+                  )}
+                </View>
+                <View style={s.columns}>
+                  {configField("执行频率", plan.frequency, frequencies, (v) => {
+                    updatePlan("frequency", v);
+                    updatePlan(
+                      "time",
+                      v === "once"
+                        ? new Date(Date.now() + 3600000).toLocaleString("sv-SE").slice(0, 16)
+                        : "09:00",
+                    );
+                  })}
+                  {plan.frequency === "interval" ? (
+                    <Field
+                      label="间隔分钟"
+                      value={String(plan.intervalMinutes)}
+                      onChange={(v) => updatePlan("intervalMinutes", Number(v))}
+                      numeric
+                      disabled={disabled}
+                    />
+                  ) : (
+                    <Field
+                      label={plan.frequency === "once" ? "日期与时间" : "执行时间"}
+                      value={plan.time}
+                      onChange={(v) => updatePlan("time", v)}
+                      disabled={disabled}
+                      placeholder={plan.frequency === "once" ? "2026-12-14 09:00" : "09:00"}
+                    />
+                  )}
+                </View>
+                {plan.frequency === "weekly" && (
+                  <View style={s.field}>
+                    <Text style={s.label}>执行日期</Text>
+                    <View style={s.days}>
+                      {["日", "一", "二", "三", "四", "五", "六"].map((day, index) => (
+                        <Pressable
+                          key={day}
+                          accessibilityRole="checkbox"
+                          accessibilityLabel={`星期${day}`}
+                          accessibilityState={{ checked: plan.weekdays?.includes(index) }}
+                          disabled={disabled}
+                          onPress={() =>
+                            updatePlan(
+                              "weekdays",
+                              plan.weekdays?.includes(index)
+                                ? plan.weekdays.filter((v) => v !== index)
+                                : [...(plan.weekdays || []), index],
+                            )
+                          }
+                          style={[
+                            s.day,
+                            plan.weekdays?.includes(index) && { backgroundColor: nav.selected },
+                          ]}
+                        >
+                          <Text style={s.body}>{day}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
+                )}
+                {plan.frequency === "monthly" && (
+                  <Field
+                    label="每月几日"
+                    value={String(plan.monthDay || 1)}
+                    onChange={(v) => updatePlan("monthDay", Number(v))}
+                    numeric
+                    disabled={disabled}
+                  />
+                )}
+                {configField("操作权限", plan.permissionMode, permissionOptions, (v) =>
+                  updatePlan("permissionMode", v),
+                )}
+                {configField(
+                  "输出目标",
+                  plan.outputTarget || "result",
+                  [
+                    { value: "result", label: "执行结果" },
+                    { value: "task-inbox", label: "任务收件箱 · 确认后实施" },
+                  ],
+                  (v) => updatePlan("outputTarget", v),
+                )}
+                <Text style={s.description}>
+                  {plan.outputTarget === "task-inbox"
+                    ? "执行器将检查发现的可执行工作逐项提交到收件箱，确认后实施；没有发现时不创建任务。原始结果保留在执行记录中。"
+                    : "将本轮答复和文件保留在执行记录中。"}
+                </Text>
+                <Text style={s.description}>
+                  时间按执行电脑的时区运行。通知渠道、知识引用和高级模型配置会保留原设置，可在电脑端管理。
+                </Text>
+                {schedule && (
+                  <>
+                    <View style={s.planActions}>
+                      <Action
+                        title={schedule.enabled ? "暂停计划" : "启用计划"}
+                        icon={schedule.enabled ? "pause-outline" : "play-outline"}
+                        disabled={disabled || planChanged || planConflict}
+                        onPress={() => void planAction("toggle")}
+                      />
+                      <Action
+                        title="立即运行"
+                        icon="play-outline"
+                        disabled={disabled || schedule.busy || planChanged || planConflict}
+                        onPress={() => void planAction("run")}
+                      />
+                    </View>
+                    <View style={s.sectionHeading}>
+                      <Text style={s.label}>执行记录</Text>
+                      <Action
+                        title="刷新"
+                        icon="refresh-outline"
+                        disabled={disabled}
+                        onPress={() => void perform(() => refreshSchedule(schedule))}
+                      />
+                    </View>
+                    {!schedule.runs.length && (
+                      <Text style={s.description}>尚未运行，下一次：{date(schedule.nextRun)}</Text>
+                    )}
+                    {schedule.runs.map((run) => (
+                      <View key={run.id} style={s.runRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.body}>{date(run.started)}</Text>
+                          <Text style={s.description}>
+                            {(
+                              {
+                                thinking: "执行中",
+                                completed: "已完成",
+                                approval: "等待审批",
+                                error: "执行失败",
+                                cancelled: "已停止",
+                                idle: "待执行",
+                              } as Record<string, string>
+                            )[run.status] || run.status}
+                            {run.dispatchState === "unknown" ? " · 发起结果待核对" : ""}
+                          </Text>
+                        </View>
+                        <Action
+                          title="查看交付"
+                          icon="document-text-outline"
+                          disabled={disabled}
+                          onPress={() => void showResult(run)}
+                        />
+                      </View>
+                    ))}
+                    <View style={s.deleteArea}>
+                      <Action
+                        title={deleteConfirm ? "确认删除计划" : "删除计划"}
+                        danger
+                        disabled={disabled || schedule.busy || planConflict}
+                        onPress={() =>
+                          deleteConfirm ? void planAction("delete") : setDeleteConfirm(true)
+                        }
+                      />
+                      {deleteConfirm && (
+                        <Action title="取消" onPress={() => setDeleteConfirm(false)} />
+                      )}
+                    </View>
+                  </>
+                )}
+              </View>
+            ) : section === "inbox" ? (
+              <>
+                <View style={s.stateTabs}>
+                  {(
+                    [
+                      ["pending", "待处理"],
+                      ["started", "已发起"],
+                      ["dismissed", "已清理"],
+                    ] as const
+                  ).map(([v, label]) => (
+                    <Pressable
+                      key={v}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: state === v }}
+                      onPress={() => {
+                        setState(v);
+                        setQuery("");
+                      }}
+                      style={[s.stateTab, state === v && s.stateActive]}
+                    >
+                      <Text style={[s.description, state === v && { color: colors.text }]}>
+                        {label} <Text style={s.count}>{page.counts[v]}</Text>
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={s.search}>
+                  <Ionicons name="search-outline" size={14} color={colors.muted} />
+                  <TextInput
+                    value={query}
+                    onChangeText={setQuery}
+                    accessibilityLabel="搜索任务"
+                    placeholder="搜索任务…"
+                    placeholderTextColor={colors.muted}
+                    style={s.searchInput}
+                  />
+                  <Action title="刷新" disabled={disabled} onPress={() => void load()} />
+                </View>
+                {page.items
+                  .filter((entry) => !query || (entry.title + entry.instruction).includes(query))
+                  .map((entry) => (
+                    <View style={s.row} key={entry.id}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`查看任务：${entry.title}`}
+                        disabled={disabled}
+                        onPress={() => void openTask(entry)}
+                      >
+                        <View style={s.rowHeading}>
+                          <Text style={s.rowTitle}>{entry.title}</Text>
+                          <Text
+                            style={[
+                              s.status,
+                              entry.state === "pending" &&
+                                !!taskInboxMissing(entry) && {
+                                  color: colors.warning,
+                                  backgroundColor: colors.canvas,
+                                },
+                            ]}
+                          >
+                            {taskInboxStatus(entry)}
+                          </Text>
+                        </View>
+                        <Text numberOfLines={1} style={s.rowDescription}>
+                          {(entry.state === "pending" && taskInboxMissing(entry)) ||
+                            entry.source.evidence ||
+                            entry.instruction}
+                        </Text>
+                        <View style={s.meta}>
+                          <Ionicons
+                            name={
+                              entry.source.kind === "schedule"
+                                ? "time-outline"
+                                : "file-tray-outline"
+                            }
+                            size={12}
+                            color={colors.muted}
+                          />
+                          <Text numberOfLines={1} style={[s.description, { flex: 1 }]}>
+                            {taskSourceLabel(entry.source.kind)} ·{" "}
+                            {snapshot.workspaces.find((w) => w.id === entry.workspaceId)?.name ||
+                              "会话目录"}
+                          </Text>
+                          <Text style={s.timestamp}>{date(entry.createdAt)}</Text>
+                        </View>
+                      </Pressable>
+                      <View style={s.rowActions}>
+                        {entry.state === "pending" ? (
+                          <>
+                            <Action
+                              title="清理"
+                              icon="trash-outline"
+                              disabled={disabled}
+                              onPress={() => void clear(entry)}
+                            />
+                            <Action
+                              title={taskInboxMissing(entry) ? "补充后执行" : "执行"}
+                              icon={taskInboxMissing(entry) ? "create-outline" : "play-outline"}
+                              primary={!taskInboxMissing(entry)}
+                              disabled={disabled}
+                              onPress={() =>
+                                taskInboxMissing(entry) ? void openTask(entry) : void start(entry)
+                              }
+                            />
+                          </>
+                        ) : (
+                          <Action
+                            title={entry.state === "started" ? "查看会话" : "恢复任务"}
+                            disabled={disabled}
+                            onPress={() =>
+                              entry.state === "started"
+                                ? onOpenSession(entry.sessionId!)
+                                : void perform(async () => {
+                                    await taskAction(entry, "restore");
+                                    if (mounted.current) setNotice("任务已恢复到待处理。");
+                                  })
+                            }
+                          />
+                        )}
+                      </View>
+                    </View>
+                  ))}
+                {!page.items.length && !loading && (
+                  <View style={s.empty}>
+                    <Ionicons name="file-tray-outline" size={27} color={colors.muted} />
+                    <Text style={s.emptyTitle}>这里暂时没有任务</Text>
+                    <Text style={s.description}>
+                      检查发现与外部提案会汇集到这里，确认后由电脑执行。
+                    </Text>
+                  </View>
+                )}
+                {page.items.length < page.total && (
+                  <Action
+                    title="加载更多任务"
+                    disabled={disabled}
+                    onPress={() => void load(true)}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <View style={s.listHeader}>
+                  <Text style={s.description}>{scheduleTotal} 个计划 · 由连接的电脑调度</Text>
+                  <Action title="刷新" disabled={disabled} onPress={() => void load()} />
+                </View>
+                {schedules.map((entry) => (
+                  <Pressable
+                    key={entry.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`查看定时任务：${entry.name}`}
+                    disabled={disabled}
+                    onPress={() => void openSchedule(entry)}
+                    style={s.row}
+                  >
+                    <View style={s.rowHeading}>
+                      <Text style={s.rowTitle}>{entry.name}</Text>
+                      <Text
+                        style={[
+                          s.status,
+                          !entry.enabled && { backgroundColor: colors.canvas, color: colors.muted },
+                        ]}
+                      >
+                        {entry.busy ? "运行中" : entry.enabled ? "已启用" : "已暂停"}
+                      </Text>
+                    </View>
+                    <Text style={s.rowDescription}>{scheduleText(entry)}</Text>
+                    <View style={s.meta}>
+                      <Ionicons name="time-outline" size={12} color={colors.muted} />
+                      <Text style={s.description}>
+                        {entry.enabled ? `下次 ${date(entry.nextRun)}` : "计划已暂停"}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+                {!schedules.length && !loading && (
+                  <View style={s.empty}>
+                    <Ionicons name="time-outline" size={27} color={colors.muted} />
+                    <Text style={s.emptyTitle}>安排下一件事</Text>
+                    <Text style={s.description}>新建计划，让电脑按时处理重复的工作。</Text>
+                  </View>
+                )}
+                {schedules.length < scheduleTotal && (
+                  <Action
+                    title="加载更多计划"
+                    disabled={disabled}
+                    onPress={() => void load(true)}
+                  />
+                )}
+              </>
+            )}
+            {loading && <ActivityIndicator color={colors.muted} style={{ padding: 16 }} />}
+          </ScrollView>
+          {draft && editable && (
+            <View style={s.footer}>
+              <Text style={s.footerHint}>{missing || "确认后在电脑新建会话执行"}</Text>
+              <View style={s.footerActions}>
+                {item && (
+                  <Action
+                    title="清理"
+                    icon="trash-outline"
+                    disabled={disabled}
+                    onPress={() => void clear(item)}
+                  />
+                )}
+                <Action
+                  title="保存"
+                  disabled={disabled || !draft.title.trim()}
+                  onPress={saveTask}
+                />
+                <View style={{ flex: 1 }} />
+                <Action
+                  title={busy ? "正在处理…" : "开始执行"}
+                  icon="play-outline"
+                  primary
+                  disabled={disabled || !!missing}
+                  onPress={() =>
+                    item
+                      ? void start(item, draft)
+                      : void perform(async () => {
+                          const created = await request<TaskInboxItem>("task_inbox_submit", {
+                            draft,
+                            idempotencyKey: creationKey.current,
+                          });
+                          if (!mounted.current) return;
+                          setItem(created);
+                          const started = await taskAction(created, "start", draft);
+                          if (mounted.current) {
+                            setItem(started);
+                            setDraft(taskDraft(started));
+                            setNotice("执行已发起。");
+                          }
+                        })
+                  }
+                />
+              </View>
+            </View>
+          )}
+          {plan && !result && (
+            <View style={s.footer}>
+              <View style={s.footerActions}>
+                <Text style={[s.footerHint, { flex: 1 }]}>
+                  {schedule
+                    ? `下次执行 ${schedule.enabled ? date(schedule.nextRun) : "已暂停"}`
+                    : "保存后由电脑按计划执行"}
+                </Text>
+                <Action
+                  title={busy ? "正在处理…" : "保存计划"}
+                  primary
+                  disabled={disabled || !plan.name.trim() || !plan.prompt.trim() || !plan.agentId}
+                  onPress={savePlan}
+                />
+              </View>
+            </View>
+          )}
+        </>
+      )}
+      <Modal
+        visible={!!choice}
+        transparent
+        animationType="none"
+        onRequestClose={() => setChoice(undefined)}
+      >
+        <View style={s.overlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            accessibilityRole="button"
+            accessibilityLabel="取消选择"
+            onPress={() => setChoice(undefined)}
+          />
+          <View accessibilityViewIsModal style={s.sheet}>
+            <Text style={s.sheetTitle}>{choice?.title}</Text>
+            <ScrollView>
+              {choice?.options.map((option) => (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: choice.value === option.value }}
+                  onPress={() => {
+                    choice.select(option.value);
+                    setChoice(undefined);
+                  }}
+                  style={s.option}
+                >
+                  <Text style={s.body}>{option.label}</Text>
+                  {choice.value === option.value && (
+                    <Ionicons name="checkmark" size={17} color={colors.text} />
+                  )}
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Action title="取消" onPress={() => setChoice(undefined)} />
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  root: { flex: 1, minHeight: 0, backgroundColor: colors.surface },
+  content: { paddingBottom: 20, paddingHorizontal: 16 },
+  sectionBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: 8,
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  sectionSwitch: {
+    flexDirection: "row",
+    gap: 2,
+    paddingHorizontal: 2,
+    height: 44,
+    alignItems: "center",
+  },
+  sectionTrack: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 7,
+    bottom: 7,
+    backgroundColor: colors.canvas,
+    borderRadius: 7,
+  },
+  sectionTab: { minHeight: 44, justifyContent: "center" },
+  sectionFace: { height: 26, paddingHorizontal: 10, justifyContent: "center", borderRadius: 5 },
+  sectionActive: { backgroundColor: colors.surface },
+  sectionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
+  stateTabs: {
+    flexDirection: "row",
+    gap: 23,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  stateTab: {
+    minHeight: 44,
+    justifyContent: "center",
+    borderBottomWidth: 2,
+    borderBottomColor: "transparent",
+  },
+  stateActive: { borderBottomColor: colors.text },
+  count: { fontSize: 11, color: colors.muted },
+  search: {
+    flexDirection: "row",
+    gap: 8,
+    alignItems: "center",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  searchInput: { minHeight: 42, flex: 1, fontSize: 12, color: colors.text },
+  row: {
+    paddingVertical: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  rowHeading: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  rowTitle: { flex: 1, fontSize: 14, fontWeight: "500", lineHeight: 21, color: colors.text },
+  status: {
+    fontSize: 10,
+    color: nav.accent,
+    backgroundColor: nav.selected,
+    paddingVertical: 3,
+    paddingHorizontal: 6,
+    borderRadius: 4,
+    overflow: "hidden",
+  },
+  rowDescription: { fontSize: 12, color: colors.secondary, lineHeight: 19, marginTop: 6 },
+  meta: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 9 },
+  timestamp: { fontSize: 10, color: colors.muted },
+  rowActions: { flexDirection: "row", gap: 5, justifyContent: "flex-end", marginTop: 7 },
+  actionTarget: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: "center",
+    flexShrink: 0,
+    alignSelf: "flex-start",
+  },
+  actionFace: {
+    flexDirection: "row",
+    gap: 5,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 30,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  actionPrimary: { backgroundColor: colors.strong },
+  actionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
+  iconTarget: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center" },
+  detailBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    marginBottom: 16,
+    paddingHorizontal: 12,
+  },
+  detailLabel: { fontSize: 12, color: colors.muted },
+  form: { gap: 18, paddingBottom: 14 },
+  taskHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  eyebrow: { fontSize: 11, color: colors.muted },
+  title: { fontSize: 18, fontWeight: "600", color: colors.text, lineHeight: 27 },
+  field: { width: "100%", flexShrink: 1, gap: 7, minWidth: 0 },
+  label: { fontSize: 12, fontWeight: "500", color: colors.text },
+  muted: { fontSize: 11, color: colors.muted, fontWeight: "400" },
+  input: {
+    minHeight: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    fontSize: 13,
+    color: colors.text,
+    backgroundColor: colors.surface,
+  },
+  textarea: { minHeight: 96, maxHeight: 260, textAlignVertical: "top", lineHeight: 21 },
+  columns: { flexDirection: "row", gap: 12 },
+  picker: {
+    minHeight: 42,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    gap: 6,
+    alignItems: "center",
+  },
+  pickerText: { flex: 1, fontSize: 12, color: colors.text },
+  evidence: { backgroundColor: colors.canvas, padding: 13, borderRadius: 8, gap: 7 },
+  body: { fontSize: 12, color: colors.secondary, lineHeight: 20 },
+  description: { fontSize: 11, color: colors.secondary, lineHeight: 18 },
+  disclosure: {
+    minHeight: 36,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  settings: {
+    minHeight: 44,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: 10,
+    paddingHorizontal: 16,
+    paddingBottom: 3,
+    gap: 3,
+    backgroundColor: colors.surface,
+  },
+  footerHint: { fontSize: 11, color: colors.muted, lineHeight: 18 },
+  footerActions: { flexDirection: "row", gap: 5, alignItems: "center" },
+  notice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    backgroundColor: colors.canvas,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+    marginBottom: 10,
+    marginHorizontal: 16,
+  },
+  noticeText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 19,
+    color: colors.secondary,
+    paddingVertical: 10,
+  },
+  empty: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 48,
+    paddingHorizontal: 22,
+    gap: 12,
+  },
+  emptyTitle: { fontSize: 16, color: colors.text, fontWeight: "500" },
+  listHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  planActions: { flexDirection: "row", gap: 12 },
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: 12,
+  },
+  runRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  resultText: { fontSize: 13, lineHeight: 23, color: colors.text },
+  deleteArea: { flexDirection: "row", gap: 10, marginTop: 6 },
+  days: { flexDirection: "row", gap: 4 },
+  day: { minHeight: 40, flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "#27272740" },
+  sheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 17,
+    borderTopRightRadius: 17,
+    padding: 20,
+    paddingBottom: 28,
+    maxHeight: "75%",
+    gap: 12,
+  },
+  sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
+  option: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+});

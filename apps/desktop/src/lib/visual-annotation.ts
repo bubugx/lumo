@@ -15,11 +15,19 @@ export function imageBlobData(image: Blob) {
   });
 }
 
-export async function attachVisualAnnotation(sessionId: string, name: string, image: Blob, text = "") {
+export async function attachVisualAnnotation(
+  sessionId: string,
+  name: string,
+  image: Blob,
+  text = "",
+) {
   const checkSession = () => {
     const state = useHub.getState();
-    if (!sessionId || state.activeSession !== sessionId ||
-      !state.sessions.some(session => session.id === sessionId && !session.archivedAt))
+    if (
+      !sessionId ||
+      state.activeSession !== sessionId ||
+      !state.sessions.some((session) => session.id === sessionId && !session.archivedAt)
+    )
       throw Error("请在目标会话中重新打开圈画");
     return state;
   };

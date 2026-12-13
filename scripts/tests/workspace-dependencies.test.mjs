@@ -37,7 +37,10 @@ test("dependency check rejects competing lockfiles and registry ranges for inter
   assert.match(invalid.stderr, /optionalDependencies\.@lumo\/fixture-lib must use workspace:\*/);
   assert.doesNotMatch(invalid.stderr, /node_modules|Cargo.lock/);
 
-  write(app, '{"name":"@lumo/fixture-app","optionalDependencies":{"@lumo/fixture-lib":"workspace:*"}}');
+  write(
+    app,
+    '{"name":"@lumo/fixture-app","optionalDependencies":{"@lumo/fixture-lib":"workspace:*"}}',
+  );
   rmSync(join(root, lock));
   rmSync(join(root, "apps/client/package-lock.json"));
   const valid = spawnSync(process.execPath, [check], { cwd: root, encoding: "utf8" });

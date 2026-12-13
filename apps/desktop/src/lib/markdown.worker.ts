@@ -7,7 +7,11 @@ const worker = globalThis as unknown as {
 worker.onmessage = ({ data }) => {
   try {
     const tree = parseMarkdown(data.text);
-    worker.postMessage({ id: data.id, tree, bytes: data.text.length * 2 + JSON.stringify(tree).length * 2 });
+    worker.postMessage({
+      id: data.id,
+      tree,
+      bytes: data.text.length * 2 + JSON.stringify(tree).length * 2,
+    });
   } catch {
     worker.postMessage({ id: data.id, failed: true });
   }

@@ -66,9 +66,7 @@ try {
     ["nsis-header", 150, 57],
   ]) {
     const page = await browser.newPage({ viewport: { width, height } });
-    await page.goto(
-      pathToFileURL(resolve(dir, "design.html")).href + "?variant=" + variant,
-    );
+    await page.goto(pathToFileURL(resolve(dir, "design.html")).href + "?variant=" + variant);
     await page.evaluate(() =>
       Promise.all(
         [...document.images]
@@ -107,9 +105,7 @@ try {
       { stdio: "ignore" },
     );
     await Promise.all(
-      ["background.tiff", "background@2x.tiff"].map((name) =>
-        unlink(resolve(dir, name)),
-      ),
+      ["background.tiff", "background@2x.tiff"].map((name) => unlink(resolve(dir, name))),
     );
   }
   console.log(

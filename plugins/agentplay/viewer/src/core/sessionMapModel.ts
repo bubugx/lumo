@@ -3,31 +3,26 @@
  * state, review metrics and event descriptions. No React, no DOM, so every
  * rule here is unit-tested in `sessionMapModel.test.ts`.
  */
-import type {
-  FileOp,
-  SessionMap,
-  SessionMapAgent,
-  SessionMapEvent,
-} from './schema';
+import type { FileOp, SessionMap, SessionMapAgent, SessionMapEvent } from "./schema";
 
 export type NodeType =
-  | 'root'
-  | 'repo'
-  | 'dir'
-  | 'file'
-  | 'group'
-  | 'place'
-  | 'server'
-  | 'mcptool'
-  | 'skill'
-  | 'agent'
-  | 'web'
-  | 'errsrc'
-  | 'errclass'
+  | "root"
+  | "repo"
+  | "dir"
+  | "file"
+  | "group"
+  | "place"
+  | "server"
+  | "mcptool"
+  | "skill"
+  | "agent"
+  | "web"
+  | "errsrc"
+  | "errclass"
   // The model that drove each request, and what the session produced
-  | 'model'
-  | 'outgroup'
-  | 'output';
+  | "model"
+  | "outgroup"
+  | "output";
 
 export interface TreeNode {
   id: string;
@@ -60,7 +55,7 @@ export interface SessionTree {
 
 /** 1 = seen (hit), 2 = read, 3 = edit. Non-file nodes carry no level. */
 export type TouchLevel = 1 | 2 | 3;
-export const TOUCH_LEVEL: Record<'hit' | 'read' | 'edit', TouchLevel> = {
+export const TOUCH_LEVEL: Record<"hit" | "read" | "edit", TouchLevel> = {
   hit: 1,
   read: 2,
   edit: 3,
@@ -82,88 +77,87 @@ const GROUP_ORDER: Partial<Record<NodeType, number>> = { repo: 0, group: 1 };
 
 // --- signal vocabulary ---------------------------------
 
-export type ErrorSource = 'tool' | 'mcp' | 'llm' | 'hook' | 'orchestration';
-export const ERROR_SOURCES: ErrorSource[] = [
-  'tool',
-  'mcp',
-  'llm',
-  'hook',
-  'orchestration',
-];
+export type ErrorSource = "tool" | "mcp" | "llm" | "hook" | "orchestration";
+export const ERROR_SOURCES: ErrorSource[] = ["tool", "mcp", "llm", "hook", "orchestration"];
 export const ERROR_SOURCE_LABEL: Record<ErrorSource, string> = {
-  tool: 'Tool call',
-  mcp: 'MCP',
-  llm: 'LLM / API',
-  hook: 'Hook',
-  orchestration: 'Agent orchestration',
+  tool: "Tool call",
+  mcp: "MCP",
+  llm: "LLM / API",
+  hook: "Hook",
+  orchestration: "Agent orchestration",
 };
 export const ERROR_CLASS_LABEL: Record<string, string> = {
-  exit_code: 'non-zero exit',
-  timeout: 'timeout',
-  not_found: 'not found',
-  validation: 'invalid input',
-  permission_denied: 'permission denied',
-  blocked: 'blocked',
-  stale_file: 'stale file',
-  model_unavailable: 'model unavailable',
-  rate_limit: 'rate limited',
-  api_error: 'API error',
-  interrupted: 'interrupted by user',
-  no_result: 'no result (killed)',
-  spend_limit: 'spend limit hit',
-  usage_limit: 'usage limit hit',
-  server_error: 'server error',
-  overloaded: 'overloaded',
-  auth: 'auth failed',
-  bad_request: 'bad request',
-  refusal_fallback: 'refusal, model fallback',
-  hook_blocking: 'hook blocked',
-  hook_error: 'hook failed',
-  subagent_failed: 'subagent failed',
-  subagent_killed: 'subagent killed',
-  other: 'other error',
+  exit_code: "non-zero exit",
+  timeout: "timeout",
+  not_found: "not found",
+  validation: "invalid input",
+  permission_denied: "permission denied",
+  blocked: "blocked",
+  stale_file: "stale file",
+  model_unavailable: "model unavailable",
+  rate_limit: "rate limited",
+  api_error: "API error",
+  interrupted: "interrupted by user",
+  no_result: "no result (killed)",
+  spend_limit: "spend limit hit",
+  usage_limit: "usage limit hit",
+  server_error: "server error",
+  overloaded: "overloaded",
+  auth: "auth failed",
+  bad_request: "bad request",
+  refusal_fallback: "refusal, model fallback",
+  hook_blocking: "hook blocked",
+  hook_error: "hook failed",
+  subagent_failed: "subagent failed",
+  subagent_killed: "subagent killed",
+  other: "other error",
 };
 export const DELAY_CAUSE_LABEL: Record<string, string> = {
-  tool: 'slow tool call',
-  subagent: 'slow subagent',
-  llm: 'slow LLM response',
-  stall: 'stall (no activity)',
+  tool: "slow tool call",
+  subagent: "slow subagent",
+  llm: "slow LLM response",
+  stall: "stall (no activity)",
 };
 /** Output kinds. Each is a confirmed annotation the CLI
  * emits next to the tool call that produced it, so none counts as a call. */
 export const OUTPUT_KINDS = new Set([
-  'commit',
-  'pr_merge',
-  'pr_close',
-  'pr_comment',
-  'ticket',
-  'artifact',
-  'skill_write',
+  "commit",
+  "pr_merge",
+  "pr_close",
+  "pr_comment",
+  "ticket",
+  "artifact",
+  "skill_write",
 ]);
 
 /** Kinds that are not tool calls (contract: `calls` excludes these). */
 export const NON_CALL = new Set([
-  "thinking", "llm_output", "context", "run_end", "approval", "approval_resolved",
-  'llm',
-  'user',
-  'compaction',
-  'error',
-  'delay',
-  'model_switch',
+  "thinking",
+  "llm_output",
+  "context",
+  "run_end",
+  "approval",
+  "approval_resolved",
+  "llm",
+  "user",
+  "compaction",
+  "error",
+  "delay",
+  "model_switch",
   ...OUTPUT_KINDS,
 ]);
 
 /** An output of the session: an output kind, or a confirmed PR
  * creation (recorded on the creating tool call's `vcs`). */
 export const isOutputEvent = (e: SessionMapEvent): boolean =>
-  OUTPUT_KINDS.has(e.kind) || e.vcs?.action === 'pr_create';
+  OUTPUT_KINDS.has(e.kind) || e.vcs?.action === "pr_create";
 
-type OutputBucket = 'github' | 'tickets' | 'artifacts' | 'skills';
+type OutputBucket = "github" | "tickets" | "artifacts" | "skills";
 const OUTPUT_BUCKET_LABEL: Record<OutputBucket, string> = {
-  github: 'GitHub',
-  tickets: 'tickets',
-  artifacts: 'artifacts',
-  skills: 'skills written',
+  github: "GitHub",
+  tickets: "tickets",
+  artifacts: "artifacts",
+  skills: "skills written",
 };
 
 /** Where an output event sits on the map: bucket, stable node id and label.
@@ -171,47 +165,47 @@ const OUTPUT_BUCKET_LABEL: Record<OutputBucket, string> = {
  * one `pr:` node so the PR reads as one thing that happened to it. */
 export function outputNodeOf(
   e: SessionMapEvent,
-  i: number
+  i: number,
 ): { bucket: OutputBucket; id: string; name: string } | null {
   const prNum = e.number ?? e.vcs?.number;
-  const prRepo = e.repo ?? e.vcs?.repo ?? '';
+  const prRepo = e.repo ?? e.vcs?.repo ?? "";
   if (
-    e.kind === 'pr_merge' ||
-    e.kind === 'pr_close' ||
-    e.kind === 'pr_comment' ||
-    e.vcs?.action === 'pr_create'
+    e.kind === "pr_merge" ||
+    e.kind === "pr_close" ||
+    e.kind === "pr_comment" ||
+    e.vcs?.action === "pr_create"
   ) {
     const key = prNum != null ? `${prRepo}#${prNum}` : `seq${i}`;
     return {
-      bucket: 'github',
+      bucket: "github",
       id: `pr:${key}`,
-      name: prNum != null ? `PR #${prNum}` : 'pull request',
+      name: prNum != null ? `PR #${prNum}` : "pull request",
     };
   }
   switch (e.kind) {
-    case 'commit':
+    case "commit":
       return {
-        bucket: 'github',
+        bucket: "github",
         id: `commit:${e.sha ?? `seq${i}`}`,
-        name: e.sha ? `commit ${e.sha.slice(0, 7)}` : 'commit',
+        name: e.sha ? `commit ${e.sha.slice(0, 7)}` : "commit",
       };
-    case 'ticket':
+    case "ticket":
       return {
-        bucket: 'tickets',
+        bucket: "tickets",
         id: `ticket:${e.id ?? `seq${i}`}`,
-        name: e.id ?? `${e.tracker ?? 'ticket'} ${e.action ?? ''}`.trim(),
+        name: e.id ?? `${e.tracker ?? "ticket"} ${e.action ?? ""}`.trim(),
       };
-    case 'artifact':
+    case "artifact":
       return {
-        bucket: 'artifacts',
+        bucket: "artifacts",
         id: `artifact:${e.title ?? `seq${i}`}`,
-        name: e.title ?? 'artifact',
+        name: e.title ?? "artifact",
       };
-    case 'skill_write':
+    case "skill_write":
       return {
-        bucket: 'skills',
+        bucket: "skills",
         id: `skillw:${e.name ?? `seq${i}`}`,
-        name: e.name ?? 'skill',
+        name: e.name ?? "skill",
       };
     default:
       return null;
@@ -219,32 +213,30 @@ export function outputNodeOf(
 }
 
 const isErrorSource = (v: unknown): v is ErrorSource =>
-  typeof v === 'string' && (ERROR_SOURCES as string[]).includes(v);
+  typeof v === "string" && (ERROR_SOURCES as string[]).includes(v);
 
 /** Error source per contract: `error.source`; else `mcp` for MCP events,
  * `orchestration` for subagent events, `tool` otherwise. */
 export function errSource(e: SessionMapEvent): ErrorSource {
-  if (e.kind === 'error') return isErrorSource(e.source) ? e.source : 'tool';
-  if (e.kind === 'mcp') return 'mcp';
-  if (e.kind === 'subagent') return 'orchestration';
-  return 'tool';
+  if (e.kind === "error") return isErrorSource(e.source) ? e.source : "tool";
+  if (e.kind === "mcp") return "mcp";
+  if (e.kind === "subagent") return "orchestration";
+  return "tool";
 }
 
-export const errClassOf = (e: SessionMapEvent): string => e.errClass || 'other';
-export const errClassLabel = (cls: string): string =>
-  ERROR_CLASS_LABEL[cls] ?? cls;
+export const errClassOf = (e: SessionMapEvent): string => e.errClass || "other";
+export const errClassLabel = (cls: string): string => ERROR_CLASS_LABEL[cls] ?? cls;
 
 /** "PostToolUse:Bash hook error" or "Stop hook blocked" for a failed hook, so a
  * row names the hook instead of "error". Undefined for any other event. */
 export const hookErrorTitle = (e: SessionMapEvent): string | undefined => {
-  if (e.source !== 'hook') return undefined;
-  const verdict = e.errClass === 'hook_blocking' ? 'blocked' : 'error';
-  return `${e.hook ? `${e.hook} hook` : 'Hook'} ${verdict}`;
+  if (e.source !== "hook") return undefined;
+  const verdict = e.errClass === "hook_blocking" ? "blocked" : "error";
+  return `${e.hook ? `${e.hook} hook` : "Hook"} ${verdict}`;
 };
 
 /** Context sent with one LLM request: fresh + cache write + cache read. */
-export const ctxOf = (e: SessionMapEvent): number =>
-  (e.in ?? 0) + (e.cw ?? 0) + (e.cr ?? 0);
+export const ctxOf = (e: SessionMapEvent): number => (e.in ?? 0) + (e.cw ?? 0) + (e.cr ?? 0);
 
 // --- PR creation, tool categories, file ops, outcome, agent lens
 // ----------------------------------------------------------------------------
@@ -253,150 +245,148 @@ export const ctxOf = (e: SessionMapEvent): number =>
  * `test` and `build` share the base `verify` kind and land in the same
  * label/colour bucket (contract). */
 export type ToolCategory =
-  | 'file'
-  | 'shell'
-  | 'vcs'
-  | 'test'
-  | 'build'
-  | 'cloud'
-  | 'http'
-  | 'fs'
-  | 'package'
-  | 'mcp'
-  | 'subagent'
-  | 'skill'
-  | 'web'
-  | 'tool';
+  | "file"
+  | "shell"
+  | "vcs"
+  | "test"
+  | "build"
+  | "cloud"
+  | "http"
+  | "fs"
+  | "package"
+  | "mcp"
+  | "subagent"
+  | "skill"
+  | "web"
+  | "tool";
 
 export const CAT_LABEL: Record<ToolCategory, string> = {
-  file: 'File',
-  shell: 'Shell',
-  vcs: 'Git / VCS',
-  test: 'Test / verify',
-  build: 'Test / verify',
-  cloud: 'Cloud / infra',
-  http: 'HTTP',
-  fs: 'Filesystem',
-  package: 'Package manager',
-  mcp: 'MCP (other)',
-  subagent: 'Subagent',
-  skill: 'Skill',
-  web: 'Web',
-  tool: 'Other tool',
+  file: "File",
+  shell: "Shell",
+  vcs: "Git / VCS",
+  test: "Test / verify",
+  build: "Test / verify",
+  cloud: "Cloud / infra",
+  http: "HTTP",
+  fs: "Filesystem",
+  package: "Package manager",
+  mcp: "MCP (other)",
+  subagent: "Subagent",
+  skill: "Skill",
+  web: "Web",
+  tool: "Other tool",
 };
-const isToolCategory = (v: unknown): v is ToolCategory =>
-  typeof v === 'string' && v in CAT_LABEL;
-export const catLabel = (cat: string): string =>
-  isToolCategory(cat) ? CAT_LABEL[cat] : cat;
+const isToolCategory = (v: unknown): v is ToolCategory => typeof v === "string" && v in CAT_LABEL;
+export const catLabel = (cat: string): string => (isToolCategory(cat) ? CAT_LABEL[cat] : cat);
 
 /** `targets[].op` / `files[].op` glyph and past-tense label. */
 export const OP_GLYPH: Record<FileOp, string> = {
-  create: '+',
-  modify: '~',
-  delete: '−',
-  'rename-from': '→',
-  'rename-to': '→',
+  create: "+",
+  modify: "~",
+  delete: "−",
+  "rename-from": "→",
+  "rename-to": "→",
 };
 export const OP_LABEL: Record<FileOp, string> = {
-  create: 'created',
-  modify: 'modified',
-  delete: 'deleted',
-  'rename-from': 'renamed from',
-  'rename-to': 'renamed to',
+  create: "created",
+  modify: "modified",
+  delete: "deleted",
+  "rename-from": "renamed from",
+  "rename-to": "renamed to",
 };
 
 /** `session.outcome` / `agents[].outcome`: closed 7-way vocabulary. */
 export type SessionOutcome =
-  | 'pr_created'
-  | 'verified'
-  | 'completed'
-  | 'blocked'
-  | 'unresolved_errors'
-  | 'interrupted'
-  | 'incomplete';
+  | "pr_created"
+  | "verified"
+  | "completed"
+  | "blocked"
+  | "unresolved_errors"
+  | "interrupted"
+  | "incomplete";
 
 export interface OutcomeMeta {
   label: string;
   /** shadcn Badge variant. `success` is a genuine terminal status (PR
    * opened / verified), not a positive metric, so it is the documented
    * exception to the rule that positive metrics use the brand badge. */
-  variant: 'success' | 'secondary' | 'error' | 'warning' | 'outline';
+  variant: "success" | "secondary" | "error" | "warning" | "outline";
 }
 export const OUTCOME_META: Record<SessionOutcome, OutcomeMeta> = {
-  pr_created: { label: 'PR opened', variant: 'success' },
-  verified: { label: 'Verified', variant: 'success' },
-  completed: { label: 'Completed', variant: 'secondary' },
-  blocked: { label: 'Blocked', variant: 'error' },
-  unresolved_errors: { label: 'Unresolved errors', variant: 'error' },
-  interrupted: { label: 'Interrupted', variant: 'warning' },
-  incomplete: { label: 'Incomplete', variant: 'outline' },
+  pr_created: { label: "PR opened", variant: "success" },
+  verified: { label: "Verified", variant: "success" },
+  completed: { label: "Completed", variant: "secondary" },
+  blocked: { label: "Blocked", variant: "error" },
+  unresolved_errors: { label: "Unresolved errors", variant: "error" },
+  interrupted: { label: "Interrupted", variant: "warning" },
+  incomplete: { label: "Incomplete", variant: "outline" },
 };
 const isSessionOutcome = (v: unknown): v is SessionOutcome =>
-  typeof v === 'string' && v in OUTCOME_META;
+  typeof v === "string" && v in OUTCOME_META;
 export const outcomeMeta = (outcome: string | undefined | null): OutcomeMeta =>
   isSessionOutcome(outcome)
     ? OUTCOME_META[outcome]
-    : { label: outcome ?? 'Unknown', variant: 'outline' };
+    : { label: outcome ?? "Unknown", variant: "outline" };
 
 /** `events[].vcs.action`: open vocabulary (git subcommand, or
  * `<noun>_<verb>` for gh/glab); the three PR-creation states are closed. */
 const VCS_ACTION_LABEL: Record<string, string> = {
-  pr_create: 'opened a pull request',
-  pr_create_attempt: 'tried to open a pull request',
-  pr_create_failed: 'failed to open a pull request',
-  pr_merge: 'merged',
-  pr_view: 'viewed',
-  pr_checks: 'checked CI status',
-  commit: 'committed',
-  push: 'pushed',
-  pull: 'pulled',
-  fetch: 'fetched',
-  checkout: 'checked out a branch',
-  branch: 'branched',
-  merge: 'merged',
-  rebase: 'rebased',
-  status: 'checked status',
-  diff: 'diffed',
-  log: 'read the log',
-  add: 'staged files',
-  reset: 'reset',
-  tag: 'tagged',
-  clone: 'cloned',
-  worktree: 'used a worktree',
-  api: 'called the API',
-  api_graphql: 'called the GraphQL API',
+  pr_create: "opened a pull request",
+  pr_create_attempt: "tried to open a pull request",
+  pr_create_failed: "failed to open a pull request",
+  pr_merge: "merged",
+  pr_view: "viewed",
+  pr_checks: "checked CI status",
+  commit: "committed",
+  push: "pushed",
+  pull: "pulled",
+  fetch: "fetched",
+  checkout: "checked out a branch",
+  branch: "branched",
+  merge: "merged",
+  rebase: "rebased",
+  status: "checked status",
+  diff: "diffed",
+  log: "read the log",
+  add: "staged files",
+  reset: "reset",
+  tag: "tagged",
+  clone: "cloned",
+  worktree: "used a worktree",
+  api: "called the API",
+  api_graphql: "called the GraphQL API",
 };
 export const vcsActionLabel = (action: string): string =>
-  VCS_ACTION_LABEL[action] ?? action.replace(/_/g, ' ');
+  VCS_ACTION_LABEL[action] ?? action.replace(/_/g, " ");
 
 export function subagentOrdinal(map: SessionMap): Map<string, number> {
   const out = new Map<string, number>();
   let k = 0;
-  for (const a of map.agents) if (a.id !== 'main') out.set(a.id, ++k);
+  for (const a of map.agents) if (a.id !== "main") out.set(a.id, ++k);
   return out;
 }
 
 export function agentLabel(
   map: SessionMap,
   agentId: string,
-  ordinals: Map<string, number> = subagentOrdinal(map)
+  ordinals: Map<string, number> = subagentOrdinal(map),
 ): string {
-  if (agentId === 'main') return 'Main agent';
+  if (agentId === "main") return "Main agent";
   const a = map.agents.find((x) => x.id === agentId);
   const k = ordinals.get(agentId);
-  const type = a?.subagentType || 'subagent';
+  const type = a?.subagentType || "subagent";
   return k ? `Sub ${k}: ${type}` : type;
 }
 
 export function buildTree(map: SessionMap): SessionTree {
-  const root: TreeNode = mkNode('root', 'session', 'root', null);
-  const byId = new Map<string, TreeNode>([['root', root]]);
+  const root: TreeNode = mkNode("root", "session", "root", null);
+  const byId = new Map<string, TreeNode>([["root", root]]);
   const add = (
     parent: TreeNode,
     id: string,
     name: string,
     type: NodeType,
-    extra: Partial<TreeNode> = {}
+    extra: Partial<TreeNode> = {},
   ): TreeNode => {
     const existing = byId.get(id);
     if (existing) return existing;
@@ -406,88 +396,73 @@ export function buildTree(map: SessionMap): SessionTree {
     return n;
   };
   const repoName = new Map(map.repos.map((r) => [r.id, r.name]));
-  for (const r of map.repos) add(root, `repo:${r.id}`, r.name, 'repo');
+  for (const r of map.repos) add(root, `repo:${r.id}`, r.name, "repo");
   for (const f of map.files) {
     let p = byId.get(`repo:${f.repo}`);
-    if (!p) p = add(root, `repo:${f.repo}`, f.repo, 'repo');
-    const parts = f.path.split('/').filter(Boolean);
+    if (!p) p = add(root, `repo:${f.repo}`, f.repo, "repo");
+    const parts = f.path.split("/").filter(Boolean);
     let acc = f.repo;
     for (let i = 0; i < parts.length - 1; i++) {
       acc += `/${parts[i]}`;
-      p = add(p, `dir:${acc}`, parts[i], 'dir');
+      p = add(p, `dir:${acc}`, parts[i], "dir");
     }
-    add(p, `file:${f.id}`, parts[parts.length - 1] ?? f.path, 'file', {
+    add(p, `file:${f.id}`, parts[parts.length - 1] ?? f.path, "file", {
       path: f.path,
       repoName: repoName.get(f.repo) ?? f.repo,
     });
   }
-  const group = (id: string, name: string) => add(root, id, name, 'group');
+  const group = (id: string, name: string) => add(root, id, name, "group");
   for (const e of map.events) {
     for (const t of e.targets ?? []) {
       if (t.scope && t.label) {
-        add(
-          group('g:outside', 'outside repos'),
-          `place:${t.label}`,
-          t.label,
-          'place'
-        );
+        add(group("g:outside", "outside repos"), `place:${t.label}`, t.label, "place");
       }
     }
-    if (e.kind === 'mcp' && e.server) {
-      const s = add(
-        group('g:mcp', 'MCP'),
-        `srv:${e.server}`,
-        e.server,
-        'server'
-      );
-      add(s, `mcp:${e.server}/${e.tool ?? ''}`, e.tool ?? 'tool', 'mcptool');
+    if (e.kind === "mcp" && e.server) {
+      const s = add(group("g:mcp", "MCP"), `srv:${e.server}`, e.server, "server");
+      add(s, `mcp:${e.server}/${e.tool ?? ""}`, e.tool ?? "tool", "mcptool");
     }
-    if (e.kind === 'skill' && e.skill) {
-      add(group('g:skill', 'skills'), `skill:${e.skill}`, e.skill, 'skill');
+    if (e.kind === "skill" && e.skill) {
+      add(group("g:skill", "skills"), `skill:${e.skill}`, e.skill, "skill");
     }
-    if (e.kind === 'web' && e.host) {
-      add(group('g:web', 'web'), `web:${e.host}`, e.host, 'web');
+    if (e.kind === "web" && e.host) {
+      add(group("g:web", "web"), `web:${e.host}`, e.host, "web");
     }
     if (e.err) {
       const src = errSource(e);
       const cls = errClassOf(e);
       const sn = add(
-        group('g:errors', 'errors'),
+        group("g:errors", "errors"),
         `errsrc:${src}`,
         ERROR_SOURCE_LABEL[src],
-        'errsrc',
-        { src }
+        "errsrc",
+        { src },
       );
-      add(sn, `errc:${src}/${cls}`, errClassLabel(cls), 'errclass', { src });
+      add(sn, `errc:${src}/${cls}`, errClassLabel(cls), "errclass", { src });
     }
   }
   map.events.forEach((e, i) => {
-    if ((e.kind === 'llm' || e.kind === 'model_switch') && (e.model || e.to)) {
-      const m = (e.kind === 'model_switch' ? e.to : e.model) as string;
-      add(group('g:models', 'models'), `model:${m}`, m, 'model');
+    if ((e.kind === "llm" || e.kind === "model_switch") && (e.model || e.to)) {
+      const m = (e.kind === "model_switch" ? e.to : e.model) as string;
+      add(group("g:models", "models"), `model:${m}`, m, "model");
     }
     const out = isOutputEvent(e) ? outputNodeOf(e, i) : null;
     if (out) {
       const b = add(
-        group('g:outputs', 'outputs'),
+        group("g:outputs", "outputs"),
         `outg:${out.bucket}`,
         OUTPUT_BUCKET_LABEL[out.bucket],
-        'outgroup'
+        "outgroup",
       );
-      add(b, out.id, out.name, 'output', {
-        kind: e.vcs?.action === 'pr_create' ? 'pr_create' : e.kind,
+      add(b, out.id, out.name, "output", {
+        kind: e.vcs?.action === "pr_create" ? "pr_create" : e.kind,
       });
     }
   });
   const ordinals = subagentOrdinal(map);
   for (const a of map.agents) {
-    if (a.id === 'main') continue;
-    add(
-      group('g:agents', 'subagents'),
-      `agent:${a.id}`,
-      agentLabel(map, a.id, ordinals),
-      'agent'
-    );
+    if (a.id === "main") continue;
+    add(group("g:agents", "subagents"), `agent:${a.id}`, agentLabel(map, a.id, ordinals), "agent");
   }
 
   // Collapse single-child dir chains (a/b/c with nothing beside b) into one
@@ -496,11 +471,7 @@ export function buildTree(map: SessionMap): SessionTree {
   const aliasOf = new Map<TreeNode, string[]>();
   const compress = (n: TreeNode) => {
     for (const c of n.children) compress(c);
-    if (
-      n.type === 'dir' &&
-      n.children.length === 1 &&
-      n.children[0].type === 'dir'
-    ) {
+    if (n.type === "dir" && n.children.length === 1 && n.children[0].type === "dir") {
       const c = n.children[0];
       n.name = `${n.name}/${c.name}`;
       n.children = c.children;
@@ -516,7 +487,7 @@ export function buildTree(map: SessionMap): SessionTree {
   root.children.sort(
     (a, b) =>
       (GROUP_ORDER[a.type] ?? 2) - (GROUP_ORDER[b.type] ?? 2) ||
-      Number(a.id === 'g:errors') - Number(b.id === 'g:errors')
+      Number(a.id === "g:errors") - Number(b.id === "g:errors"),
   );
 
   let maxDepth = 0;
@@ -531,12 +502,7 @@ export function buildTree(map: SessionMap): SessionTree {
   return { root, byId, leaves, maxDepth };
 }
 
-function mkNode(
-  id: string,
-  name: string,
-  type: NodeType,
-  parent: TreeNode | null
-): TreeNode {
+function mkNode(id: string, name: string, type: NodeType, parent: TreeNode | null): TreeNode {
   return {
     id,
     name,
@@ -586,20 +552,14 @@ export function layoutTree(tree: SessionTree, R: number): TreeNode[] {
   }
   let maxInternal = 1;
   const md = (n: TreeNode) => {
-    if (n.children.length && n !== root)
-      maxInternal = Math.max(maxInternal, n.depth);
+    if (n.children.length && n !== root) maxInternal = Math.max(maxInternal, n.depth);
     for (const c of n.children) md(c);
   };
   md(root);
   const step = (R * (INNER_MAX - INNER_MIN)) / Math.max(maxInternal - 1, 1);
   const all: TreeNode[] = [];
   const walk = (n: TreeNode) => {
-    n.r =
-      n === root
-        ? 0
-        : n.children.length
-          ? R * INNER_MIN + (n.depth - 1) * step
-          : R;
+    n.r = n === root ? 0 : n.children.length ? R * INNER_MIN + (n.depth - 1) * step : R;
     n.x = Math.cos(n.a) * n.r;
     n.y = Math.sin(n.a) * n.r;
     all.push(n);
@@ -611,11 +571,7 @@ export function layoutTree(tree: SessionTree, R: number): TreeNode[] {
 
 /** Canonical map nodes each event touches (files, places, MCP tool, skill,
  * web host, spawned subagent, and the error class when the event failed). */
-export function nodeRefsFor(
-  e: SessionMapEvent,
-  tree: SessionTree,
-  i = -1
-): NodeRef[] {
+export function nodeRefsFor(e: SessionMapEvent, tree: SessionTree, i = -1): NodeRef[] {
   const out: NodeRef[] = [];
   const get = (id: string) => tree.byId.get(id)?.id ?? null;
   for (const t of e.targets ?? []) {
@@ -629,18 +585,18 @@ export function nodeRefsFor(
     if (id) out.push({ id, lvl: TOUCH_LEVEL[t.touch] });
   }
   let extra: string | null = null;
-  if (e.kind === 'mcp') extra = get(`mcp:${e.server}/${e.tool ?? ''}`);
-  else if (e.kind === 'skill') extra = get(`skill:${e.skill}`);
-  else if (e.kind === 'web') extra = get(`web:${e.host}`);
-  else if (e.kind === 'subagent' && e.child) extra = get(`agent:${e.child}`);
+  if (e.kind === "mcp") extra = get(`mcp:${e.server}/${e.tool ?? ""}`);
+  else if (e.kind === "skill") extra = get(`skill:${e.skill}`);
+  else if (e.kind === "web") extra = get(`web:${e.host}`);
+  else if (e.kind === "subagent" && e.child) extra = get(`agent:${e.child}`);
   if (extra) out.push({ id: extra });
   const modelId =
-    e.kind === 'llm' && e.model
+    e.kind === "llm" && e.model
       ? get(`model:${e.model}`)
-      : e.kind === 'model_switch' && e.to
+      : e.kind === "model_switch" && e.to
         ? get(`model:${e.to}`)
         : null;
-  if (modelId) out.push({ id: modelId, passive: e.kind === 'llm' });
+  if (modelId) out.push({ id: modelId, passive: e.kind === "llm" });
   if (isOutputEvent(e)) {
     const o = outputNodeOf(e, i);
     const id = o ? get(o.id) : null;
@@ -690,17 +646,9 @@ export function stateAt(refs: NodeRef[][], p: number): Map<string, NodeState> {
 
 /** The ~`limit` most recently touched distinct nodes at the playhead. These
  * get full colour and labels; everything touched earlier renders gray. */
-export function activeSet(
-  refs: NodeRef[][],
-  p: number,
-  limit = 10
-): Set<string> {
+export function activeSet(refs: NodeRef[][], p: number, limit = 10): Set<string> {
   const active = new Set<string>();
-  for (
-    let i = Math.min(p, refs.length - 1);
-    i >= 0 && active.size < limit;
-    i--
-  ) {
+  for (let i = Math.min(p, refs.length - 1); i >= 0 && active.size < limit; i--) {
     for (const x of refs[i]) {
       if (x.passive) continue;
       active.add(x.id);
@@ -714,10 +662,7 @@ export function activeSet(
  * e.g. an LLM request's model, don't count): its index and node ids. The
  * map lights this one step, so across the LLM requests and prompts between
  * two touches it stays on the last real one instead of going blank. */
-export function lastTouch(
-  refs: NodeRef[][],
-  p: number
-): { i: number; ids: string[] } | null {
+export function lastTouch(refs: NodeRef[][], p: number): { i: number; ids: string[] } | null {
   for (let i = Math.min(p, refs.length - 1); i >= 0; i--) {
     const ids = refs[i].filter((x) => !x.passive).map((x) => x.id);
     if (ids.length) return { i, ids };
@@ -726,10 +671,7 @@ export function lastTouch(
 }
 
 /** Nodes (and their ancestors) touched up to the playhead. */
-export function litSet(
-  tree: SessionTree,
-  st: Map<string, NodeState>
-): Set<string> {
+export function litSet(tree: SessionTree, st: Map<string, NodeState>): Set<string> {
   const lit = new Set<string>();
   for (const id of st.keys()) {
     let q: TreeNode | null | undefined = tree.byId.get(id);
@@ -741,10 +683,7 @@ export function litSet(
   return lit;
 }
 
-export function ancestorsOf(
-  tree: SessionTree,
-  ids: Iterable<string>
-): Set<string> {
+export function ancestorsOf(tree: SessionTree, ids: Iterable<string>): Set<string> {
   const out = new Set<string>();
   for (const id of ids) {
     let q: TreeNode | null | undefined = tree.byId.get(id);
@@ -761,14 +700,10 @@ export function ancestorsOf(
 export function recentTargets(
   refs: NodeRef[][],
   p: number,
-  limit = 9
+  limit = 9,
 ): { i: number; id: string }[] {
   const out: { i: number; id: string }[] = [];
-  for (
-    let i = Math.min(p, refs.length - 1);
-    i >= 0 && out.length < limit;
-    i--
-  ) {
+  for (let i = Math.min(p, refs.length - 1); i >= 0 && out.length < limit; i--) {
     const x = refs[i].find((r) => !r.errNode && !r.passive);
     if (x) out.push({ i, id: x.id });
   }
@@ -789,7 +724,7 @@ export function nextTouchOf(
   tree: SessionTree,
   refs: NodeRef[][],
   p: number,
-  nodeId: string
+  nodeId: string,
 ): number | null {
   const node = tree.byId.get(nodeId);
   if (!node) return null;
@@ -800,32 +735,21 @@ export function nextTouchOf(
 }
 
 export type JumpKind =
-  | 'edit'
-  | 'err'
-  | 'user'
-  | 'subagent'
-  | 'delay'
-  | 'retry'
-  | 'compaction'
-  | 'out';
+  "edit" | "err" | "user" | "subagent" | "delay" | "retry" | "compaction" | "out";
 
 const JUMP_TEST: Record<JumpKind, (e: SessionMapEvent) => boolean> = {
-  edit: (e) => e.kind === 'edit',
+  edit: (e) => e.kind === "edit",
   err: (e) => e.err,
-  user: (e) => e.kind === 'user',
-  subagent: (e) => e.kind === 'subagent',
-  delay: (e) => e.kind === 'delay',
+  user: (e) => e.kind === "user",
+  subagent: (e) => e.kind === "subagent",
+  delay: (e) => e.kind === "delay",
   retry: (e) => e.retryOf != null,
-  compaction: (e) => e.kind === 'compaction',
+  compaction: (e) => e.kind === "compaction",
   out: isOutputEvent,
 };
 
 /** Next event after `p` (wrapping) matching the jump kind, or null. */
-export function findNext(
-  events: SessionMapEvent[],
-  p: number,
-  kind: JumpKind
-): number | null {
+export function findNext(events: SessionMapEvent[], p: number, kind: JumpKind): number | null {
   return findNextWhere(events, p, JUMP_TEST[kind]);
 }
 
@@ -833,11 +757,10 @@ export function findNext(
 export function findNextWhere(
   events: SessionMapEvent[],
   p: number,
-  test: (e: SessionMapEvent) => boolean
+  test: (e: SessionMapEvent) => boolean,
 ): number | null {
   for (let i = p + 1; i < events.length; i++) if (test(events[i])) return i;
-  for (let i = 0; i <= p && i < events.length; i++)
-    if (test(events[i])) return i;
+  for (let i = 0; i <= p && i < events.length; i++) if (test(events[i])) return i;
   return null;
 }
 
@@ -846,11 +769,9 @@ export function findNextWhere(
 export function initialPlayhead(events: SessionMapEvent[]): number {
   if (!events.length) return 0;
   const firstErr = events.findIndex((e) => e.err);
-  const firstEdit = events.findIndex((e) => e.kind === 'edit');
+  const firstEdit = events.findIndex((e) => e.kind === "edit");
   const anchor = firstErr > 0 ? firstErr : firstEdit;
-  return anchor > 0
-    ? Math.min(events.length - 1, anchor + 12)
-    : Math.floor(events.length * 0.4);
+  return anchor > 0 ? Math.min(events.length - 1, anchor + 12) : Math.floor(events.length * 0.4);
 }
 
 // --- counters / costs ------------------------------------------------------
@@ -882,10 +803,7 @@ export interface PlayheadCounters {
   filesEdited: number;
 }
 
-export function countersAt(
-  events: SessionMapEvent[],
-  p: number
-): PlayheadCounters {
+export function countersAt(events: SessionMapEvent[], p: number): PlayheadCounters {
   const c: PlayheadCounters = {
     calls: 0,
     requests: 0,
@@ -903,7 +821,7 @@ export function countersAt(
   for (let i = 0; i <= p && i < events.length; i++) {
     const e = events[i];
     if (e.err) c.errors++;
-    if (e.kind === 'llm') {
+    if (e.kind === "llm") {
       c.requests++;
       c.tokens += llmTokens(e);
       c.cost += e.cost ?? 0;
@@ -911,13 +829,13 @@ export function countersAt(
     }
     if (NON_CALL.has(e.kind)) continue;
     c.calls++;
-    if (e.kind === 'mcp') c.mcp++;
-    if (e.kind === 'skill') c.skills++;
-    if (e.kind === 'subagent') c.subagents++;
+    if (e.kind === "mcp") c.mcp++;
+    if (e.kind === "skill") c.skills++;
+    if (e.kind === "subagent") c.subagents++;
     for (const t of e.targets ?? []) {
       if (t.scope || t.file == null) continue;
-      if (t.touch === 'edit') edits.add(t.file);
-      else if (t.touch === 'read') reads.add(t.file);
+      if (t.touch === "edit") edits.add(t.file);
+      else if (t.touch === "read") reads.add(t.file);
     }
   }
   c.filesRead = reads.size;
@@ -927,8 +845,7 @@ export function countersAt(
 
 // --- review (whole session) -------------------------------------------------
 
-export type VerificationState =
-  'never' | 'after_final_edit' | 'edits_after_verify';
+export type VerificationState = "never" | "after_final_edit" | "edits_after_verify";
 
 export interface ReviewMetrics {
   errors: number;
@@ -942,7 +859,7 @@ export interface ReviewMetrics {
   verification: VerificationState;
 }
 
-const CREATE_TOOLS = new Set(['Write', 'write', 'create_file', 'CreateFile']);
+const CREATE_TOOLS = new Set(["Write", "write", "create_file", "CreateFile"]);
 
 export function reviewMetrics(map: SessionMap): ReviewMetrics {
   const readSoFar = new Set<number>();
@@ -956,23 +873,20 @@ export function reviewMetrics(map: SessionMap): ReviewMetrics {
   let lastEdit = -1;
   map.events.forEach((e, i) => {
     if (e.err) errors++;
-    if (e.kind === 'verify') lastVerify = i;
-    if (e.kind === 'edit') lastEdit = i;
+    if (e.kind === "verify") lastVerify = i;
+    if (e.kind === "edit") lastEdit = i;
     for (const t of e.targets ?? []) {
       if (t.scope || t.file == null) continue;
       const f = t.file;
-      if (t.touch === 'read') {
+      if (t.touch === "read") {
         readsN++;
         const lr = lastReadAt.get(f);
         const le = lastEditAt.get(f);
         if (lr != null && !(le != null && le > lr)) reReads++;
         lastReadAt.set(f, i);
         readSoFar.add(f);
-      } else if (t.touch === 'edit') {
-        const creates =
-          CREATE_TOOLS.has(e.tool ?? '') &&
-          !lastEditAt.has(f) &&
-          !readSoFar.has(f);
+      } else if (t.touch === "edit") {
+        const creates = CREATE_TOOLS.has(e.tool ?? "") && !lastEditAt.has(f) && !readSoFar.has(f);
         if (!readSoFar.has(f) && !creates) blind++;
         readSoFar.add(f);
         lastEditAt.set(f, i);
@@ -985,11 +899,7 @@ export function reviewMetrics(map: SessionMap): ReviewMetrics {
     churnFiles: map.files.filter((f) => f.edits >= 3).length,
     reReadPct: readsN ? Math.round((100 * reReads) / readsN) : 0,
     verification:
-      lastVerify < 0
-        ? 'never'
-        : lastVerify > lastEdit
-          ? 'after_final_edit'
-          : 'edits_after_verify',
+      lastVerify < 0 ? "never" : lastVerify > lastEdit ? "after_final_edit" : "edits_after_verify",
   };
 }
 
@@ -1029,12 +939,11 @@ export function fileCoverage(map: SessionMap): FileCoverage {
 
 export function touchesOfFile(
   map: SessionMap,
-  fileId: number
+  fileId: number,
 ): { read: number; edit: number; hit: number } {
   const c = { read: 0, edit: 0, hit: 0 };
   for (const e of map.events) {
-    for (const t of e.targets ?? [])
-      if (!t.scope && t.file === fileId) c[t.touch]++;
+    for (const t of e.targets ?? []) if (!t.scope && t.file === fileId) c[t.touch]++;
   }
   return c;
 }
@@ -1070,7 +979,7 @@ export function shiftStartedAt(startedAt: string, offsetMs: number): string {
  */
 export function srcSeqOf(e: SessionMapEvent): number | null | undefined {
   const src = e.srcSeq;
-  return typeof src === 'number' ? src : e.seq;
+  return typeof src === "number" ? src : e.seq;
 }
 
 // --- agent lens -------------------------------------
@@ -1080,10 +989,8 @@ export function srcSeqOf(e: SessionMapEvent): number | null | undefined {
  * lens's totals reflect only its own events, never the full document's
  * cross-agent aggregate (the same hazard `fileCoverage` guards against).
  */
-export function recomputeTotals(
-  events: SessionMapEvent[]
-): SessionMap['totals'] {
-  const llm = events.filter((e) => e.kind === 'llm');
+export function recomputeTotals(events: SessionMapEvent[]): SessionMap["totals"] {
+  const llm = events.filter((e) => e.kind === "llm");
   const errorsBySource: Record<string, number> = {};
   const errorsByClass: Record<string, number> = {};
   for (const e of events) {
@@ -1100,27 +1007,26 @@ export function recomputeTotals(
     for (const t of e.targets ?? []) {
       if (t.scope || t.file == null) continue;
       files.add(t.file);
-      if (t.op === 'create') created.add(t.file);
-      if (t.op === 'delete') deleted.add(t.file);
+      if (t.op === "create") created.add(t.file);
+      if (t.op === "delete") deleted.add(t.file);
     }
   }
   const latencies = events
-    .filter((e) => e.kind === 'llm' && e.latency != null)
+    .filter((e) => e.kind === "llm" && e.latency != null)
     .map((e) => e.latency ?? 0)
     .sort((a, b) => a - b);
-  const delays = events.filter((e) => e.kind === 'delay');
+  const delays = events.filter((e) => e.kind === "delay");
   const contexts = llm.map((e) => ctxOf(e));
   return {
     calls: events.filter((e) => !NON_CALL.has(e.kind)).length,
     requests: llm.length,
-    userTurns: events.filter((e) => e.kind === 'user').length,
+    userTurns: events.filter((e) => e.kind === "user").length,
     // a lens has no further nesting (contract), so it never has its own
     // subagents even when the full session did
     subagents: 0,
     errors: events.filter((e) => e.err).length,
     tokens: llm.reduce((s, e) => s + ctxOf(e) + (e.out ?? 0), 0),
-    costUsd:
-      Math.round(llm.reduce((s, e) => s + (e.cost ?? 0), 0) * 10000) / 10000,
+    costUsd: Math.round(llm.reduce((s, e) => s + (e.cost ?? 0), 0) * 10000) / 10000,
     filesTouched: files.size,
     errorsBySource,
     errorsByClass,
@@ -1128,17 +1034,13 @@ export function recomputeTotals(
     delays: delays.length,
     delayMs: delays.reduce((s, e) => s + (e.ms ?? 0), 0),
     maxContext: Math.max(0, ...contexts),
-    compactions: events.filter((e) => e.kind === 'compaction').length,
-    llmLatencyP50: latencies.length
-      ? latencies[Math.floor(latencies.length / 2)]
-      : 0,
+    compactions: events.filter((e) => e.kind === "compaction").length,
+    llmLatencyP50: latencies.length ? latencies[Math.floor(latencies.length / 2)] : 0,
     llmLatencyP95: latencies.length
-      ? latencies[
-          Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))
-        ]
+      ? latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))]
       : 0,
     outputTokens: llm.reduce((s, e) => s + (e.out ?? 0), 0),
-    prsCreated: events.filter((e) => e.vcs?.action === 'pr_create').length,
+    prsCreated: events.filter((e) => e.vcs?.action === "pr_create").length,
     filesCreated: created.size,
     filesDeleted: deleted.size,
     ...outputTotals(events),
@@ -1160,19 +1062,18 @@ export interface OutputTotals {
 
 /** Output counts over an event subset (a task, a model, a lens). */
 export function outputTotals(events: SessionMapEvent[]): OutputTotals {
-  const n = (test: (e: SessionMapEvent) => boolean) =>
-    events.filter(test).length;
+  const n = (test: (e: SessionMapEvent) => boolean) => events.filter(test).length;
   return {
-    commits: n((e) => e.kind === 'commit'),
-    prsMerged: n((e) => e.kind === 'pr_merge'),
-    prsClosed: n((e) => e.kind === 'pr_close'),
-    prComments: n((e) => e.kind === 'pr_comment'),
-    ticketsCreated: n((e) => e.kind === 'ticket' && e.action === 'create'),
-    ticketsUpdated: n((e) => e.kind === 'ticket' && e.action !== 'create'),
-    artifacts: n((e) => e.kind === 'artifact'),
-    skillsCreated: n((e) => e.kind === 'skill_write' && e.action === 'create'),
-    skillsUpdated: n((e) => e.kind === 'skill_write' && e.action !== 'create'),
-    modelSwitches: n((e) => e.kind === 'model_switch'),
+    commits: n((e) => e.kind === "commit"),
+    prsMerged: n((e) => e.kind === "pr_merge"),
+    prsClosed: n((e) => e.kind === "pr_close"),
+    prComments: n((e) => e.kind === "pr_comment"),
+    ticketsCreated: n((e) => e.kind === "ticket" && e.action === "create"),
+    ticketsUpdated: n((e) => e.kind === "ticket" && e.action !== "create"),
+    artifacts: n((e) => e.kind === "artifact"),
+    skillsCreated: n((e) => e.kind === "skill_write" && e.action === "create"),
+    skillsUpdated: n((e) => e.kind === "skill_write" && e.action !== "create"),
+    modelSwitches: n((e) => e.kind === "model_switch"),
   };
 }
 
@@ -1189,7 +1090,7 @@ export function outputTotals(events: SessionMapEvent[]): OutputTotals {
  * branch.
  */
 export function deriveLensDoc(full: SessionMap, agentId: string): SessionMap {
-  if (agentId === 'main') return full;
+  if (agentId === "main") return full;
   const src: { e: SessionMapEvent; oldIndex: number }[] = [];
   full.events.forEach((e, oldIndex) => {
     if (e.agent === agentId) src.push({ e, oldIndex });
@@ -1209,9 +1110,9 @@ export function deriveLensDoc(full: SessionMap, agentId: string): SessionMap {
       seq: i,
       // Set once, by the first derivation: a lens over an already-scoped
       // document must still name the full document's sequence number.
-      srcSeq: typeof e.srcSeq === 'number' ? e.srcSeq : (e.seq ?? oldIndex),
+      srcSeq: typeof e.srcSeq === "number" ? e.srcSeq : (e.seq ?? oldIndex),
       t: e.t - t0,
-      agent: 'main',
+      agent: "main",
     };
     if (ev.retryOf != null) ev.retryOf = oldToNew.get(ev.retryOf);
     if (ev.ref != null) ev.ref = oldToNew.get(ev.ref);
@@ -1220,23 +1121,19 @@ export function deriveLensDoc(full: SessionMap, agentId: string): SessionMap {
   const lastEvent = events[events.length - 1];
   const durationMs = lastEvent ? lastEvent.t : 0;
   const meta = full.agents.find((a) => a.id === agentId);
-  const prs = full.prs.filter((pr) =>
-    src.some(({ oldIndex }) => oldIndex === pr.seq)
-  );
+  const prs = full.prs.filter((pr) => src.some(({ oldIndex }) => oldIndex === pr.seq));
 
   // Reduced approximation of the map's outcome heuristic, used only when
   // deriving an agent-lens view; it does not attempt `verified`,
   // `blocked` or `incomplete`, which need signal only the producer has.
   const tail = events.slice(-12);
-  const outcome: SessionOutcome = events.some(
-    (e) => e.vcs?.action === 'pr_create'
-  )
-    ? 'pr_created'
-    : tail.some((e) => e.err && e.errClass === 'interrupted')
-      ? 'interrupted'
+  const outcome: SessionOutcome = events.some((e) => e.vcs?.action === "pr_create")
+    ? "pr_created"
+    : tail.some((e) => e.err && e.errClass === "interrupted")
+      ? "interrupted"
       : tail.filter((e) => e.err).length >= 2
-        ? 'unresolved_errors'
-        : 'completed';
+        ? "unresolved_errors"
+        : "completed";
 
   return {
     ...full,
@@ -1251,19 +1148,16 @@ export function deriveLensDoc(full: SessionMap, agentId: string): SessionMap {
     prs,
     agents: [
       {
-        id: 'main',
+        id: "main",
         parent: null,
-        kind: meta?.kind ?? 'subagent',
+        kind: meta?.kind ?? "subagent",
         subagentType: meta?.subagentType,
         launchSeq: meta?.launchSeq,
         start: 0,
         end: durationMs,
         calls: events.filter((e) => !NON_CALL.has(e.kind)).length,
-        requests: events.filter((e) => e.kind === 'llm').length,
-        tokens: events.reduce(
-          (s, e) => (e.kind === 'llm' ? s + ctxOf(e) + (e.out ?? 0) : s),
-          0
-        ),
+        requests: events.filter((e) => e.kind === "llm").length,
+        tokens: events.reduce((s, e) => (e.kind === "llm" ? s + ctxOf(e) + (e.out ?? 0) : s), 0),
         cost: meta?.cost ?? 0,
         outcome,
       },
@@ -1273,21 +1167,21 @@ export function deriveLensDoc(full: SessionMap, agentId: string): SessionMap {
 }
 
 export function leafCount(n: TreeNode): number {
-  return n.children.length
-    ? n.children.reduce((s, c) => s + leafCount(c), 0)
-    : 1;
+  return n.children.length ? n.children.reduce((s, c) => s + leafCount(c), 0) : 1;
 }
 
 // --- formatting -------------------------------------------------------------
 
 export const fmtTok = (n: number | null | undefined): string =>
-  n == null ? "—" : n >= 1e9
-    ? `${(n / 1e9).toFixed(1)}B`
-    : n >= 1e6
-      ? `${(n / 1e6).toFixed(1)}M`
-      : n >= 1e3
-        ? `${(n / 1e3).toFixed(1)}K`
-        : String(Math.round(n));
+  n == null
+    ? "—"
+    : n >= 1e9
+      ? `${(n / 1e9).toFixed(1)}B`
+      : n >= 1e6
+        ? `${(n / 1e6).toFixed(1)}M`
+        : n >= 1e3
+          ? `${(n / 1e3).toFixed(1)}K`
+          : String(Math.round(n));
 
 export const fmtUsd = (n: number | null | undefined): string =>
   n == null ? "—" : `$${n >= 100 ? n.toFixed(0) : n.toFixed(2)}`;
@@ -1304,26 +1198,26 @@ export const fmtDur = (ms: number): string => {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const x = s % 60;
-  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
-  if (m) return `${m}m ${String(x).padStart(2, '0')}s`;
+  if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m) return `${m}m ${String(x).padStart(2, "0")}s`;
   return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
 };
 
 /** HH:MM:SS UTC at `ms` after `iso`. */
 export const clockAt = (iso: string, ms: number): string => {
   const base = Date.parse(iso);
-  if (Number.isNaN(base)) return '--:--:--';
+  if (Number.isNaN(base)) return "--:--:--";
   return new Date(base + ms).toISOString().slice(11, 19);
 };
 
 export const dayLabel = (iso: string): string => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    weekday: 'short',
-    timeZone: 'UTC',
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    weekday: "short",
+    timeZone: "UTC",
   });
 };
 
@@ -1337,121 +1231,116 @@ export interface EventDescription {
 export function describeEvent(
   map: SessionMap,
   e: SessionMapEvent,
-  ordinals?: Map<string, number>
+  ordinals?: Map<string, number>,
 ): EventDescription {
   const f = e.targets?.find((t) => !t.scope && t.file != null);
   const fo = f ? map.files.find((x) => x.id === f.file) : undefined;
-  const repo = fo
-    ? (map.repos.find((r) => r.id === fo.repo)?.name ?? fo.repo)
-    : '';
+  const repo = fo ? (map.repos.find((r) => r.id === fo.repo)?.name ?? fo.repo) : "";
   const place = e.targets?.find((t) => t.scope);
   switch (e.kind) {
-    case 'llm':
+    case "llm":
       return {
-        title: `${e.model || 'model'} · ${fmtUsd(e.cost ?? 0)}`,
-        detail: `${fmtTok(ctxOf(e))} context in · ${fmtTok(e.out ?? 0)} out${e.latency ? ` · ${fmtDur(e.latency)} latency` : ''}`,
+        title: `${e.model || "model"} · ${fmtUsd(e.cost ?? 0)}`,
+        detail: `${fmtTok(ctxOf(e))} context in · ${fmtTok(e.out ?? 0)} out${e.latency ? ` · ${fmtDur(e.latency)} latency` : ""}`,
       };
-    case 'error':
+    case "error":
       return {
         title: hookErrorTitle(e) ?? errClassLabel(errClassOf(e)),
-        detail: `${isErrorSource(e.source) ? ERROR_SOURCE_LABEL[e.source] : (e.source ?? 'error')}${e.hook ? ` · ${e.hook}` : ''}${e.retry ? ' · retried' : ''}`,
+        detail: `${isErrorSource(e.source) ? ERROR_SOURCE_LABEL[e.source] : (e.source ?? "error")}${e.hook ? ` · ${e.hook}` : ""}${e.retry ? " · retried" : ""}`,
       };
-    case 'delay':
+    case "delay":
       return {
-        title: `${DELAY_CAUSE_LABEL[e.cause ?? ''] ?? 'delay'} · ${fmtDur(e.ms ?? 0)}`,
-        detail:
-          e.ref != null
-            ? `caused by event #${e.ref}`
-            : 'no activity on the main agent',
+        title: `${DELAY_CAUSE_LABEL[e.cause ?? ""] ?? "delay"} · ${fmtDur(e.ms ?? 0)}`,
+        detail: e.ref != null ? `caused by event #${e.ref}` : "no activity on the main agent",
       };
-    case 'user': {
+    case "user": {
       const extras = [
-        e.images ? `${e.images} image${e.images > 1 ? 's' : ''}` : '',
-        e.urls ? `${e.urls} URL${e.urls > 1 ? 's' : ''}` : '',
+        e.images ? `${e.images} image${e.images > 1 ? "s" : ""}` : "",
+        e.urls ? `${e.urls} URL${e.urls > 1 ? "s" : ""}` : "",
       ].filter(Boolean);
       return {
-        title: e.task != null ? `User turn · task ${e.task}` : 'User turn',
-        detail: `${e.chars ?? 0} chars${extras.length ? ` · ${extras.join(' · ')}` : ''} (text not stored)`,
+        title: e.task != null ? `User turn · task ${e.task}` : "User turn",
+        detail: `${e.chars ?? 0} chars${extras.length ? ` · ${extras.join(" · ")}` : ""} (text not stored)`,
       };
     }
-    case 'model_switch':
+    case "model_switch":
       return {
-        title: `Model switched to ${e.to ?? 'another model'}`,
-        detail: e.from ? `from ${e.from}` : 'model switch',
+        title: `Model switched to ${e.to ?? "another model"}`,
+        detail: e.from ? `from ${e.from}` : "model switch",
       };
-    case 'commit':
+    case "commit":
       return {
-        title: `Commit ${e.sha ? e.sha.slice(0, 7) : ''}`.trim(),
-        detail: `${e.repo ?? ''}${e.files != null ? ` · ${e.files} file${e.files === 1 ? '' : 's'}` : ''}${e.ins != null || e.del != null ? ` · +${e.ins ?? 0} −${e.del ?? 0}` : ''}`,
+        title: `Commit ${e.sha ? e.sha.slice(0, 7) : ""}`.trim(),
+        detail: `${e.repo ?? ""}${e.files != null ? ` · ${e.files} file${e.files === 1 ? "" : "s"}` : ""}${e.ins != null || e.del != null ? ` · +${e.ins ?? 0} −${e.del ?? 0}` : ""}`,
       };
-    case 'pr_merge':
-    case 'pr_close':
-    case 'pr_comment': {
+    case "pr_merge":
+    case "pr_close":
+    case "pr_comment": {
       const verb =
-        e.kind === 'pr_merge'
-          ? 'merged'
-          : e.kind === 'pr_close'
-            ? 'closed without merging'
-            : 'commented on';
+        e.kind === "pr_merge"
+          ? "merged"
+          : e.kind === "pr_close"
+            ? "closed without merging"
+            : "commented on";
       return {
-        title: `PR ${e.number != null ? `#${e.number} ` : ''}${verb}`,
-        detail: e.repo ?? e.url ?? 'pull request',
+        title: `PR ${e.number != null ? `#${e.number} ` : ""}${verb}`,
+        detail: e.repo ?? e.url ?? "pull request",
       };
     }
-    case 'ticket':
+    case "ticket":
       return {
-        title: `Ticket ${e.action === 'create' ? 'created' : 'updated'}${e.id ? ` · ${e.id}` : ''}`,
-        detail: `${e.tracker ?? 'tracker'}${e.tool ? ` · ${e.tool}` : ''}`,
+        title: `Ticket ${e.action === "create" ? "created" : "updated"}${e.id ? ` · ${e.id}` : ""}`,
+        detail: `${e.tracker ?? "tracker"}${e.tool ? ` · ${e.tool}` : ""}`,
       };
-    case 'artifact':
+    case "artifact":
       return {
-        title: `Artifact published${e.title ? ` · ${e.title}` : ''}`,
-        detail: `${e.bytes != null ? fmtBytes(e.bytes) : 'size unknown'}${e.version != null ? ` · version ${e.version}` : ''}`,
+        title: `Artifact published${e.title ? ` · ${e.title}` : ""}`,
+        detail: `${e.bytes != null ? fmtBytes(e.bytes) : "size unknown"}${e.version != null ? ` · version ${e.version}` : ""}`,
       };
-    case 'skill_write':
+    case "skill_write":
       return {
-        title: `Skill ${e.action === 'create' ? 'created' : 'updated'}${e.name ? ` · ${e.name}` : ''}`,
-        detail: 'skill file written',
+        title: `Skill ${e.action === "create" ? "created" : "updated"}${e.name ? ` · ${e.name}` : ""}`,
+        detail: "skill file written",
       };
-    case 'compaction':
+    case "compaction":
       return {
-        title: `Context compacted${e.trigger ? ` (${e.trigger})` : ''}`,
+        title: `Context compacted${e.trigger ? ` (${e.trigger})` : ""}`,
         detail: `${fmtTok(e.preTokens ?? 0)} → ${fmtTok(e.postTokens ?? 0)} tokens`,
       };
-    case 'mcp':
+    case "mcp":
       return {
-        title: `${e.server ?? 'MCP'} · ${e.tool ?? ''}`,
-        detail: 'MCP call',
+        title: `${e.server ?? "MCP"} · ${e.tool ?? ""}`,
+        detail: "MCP call",
       };
-    case 'skill':
-      return { title: `/${e.skill ?? 'skill'}`, detail: 'Skill invoked' };
-    case 'subagent':
+    case "skill":
+      return { title: `/${e.skill ?? "skill"}`, detail: "Skill invoked" };
+    case "subagent":
       return {
-        title: `Subagent · ${e.subagentType || 'general'}`,
+        title: `Subagent · ${e.subagentType || "general"}`,
         detail: e.child
-          ? `spawned ${agentLabel(map, e.child, ordinals)}${e.model ? ` · ${e.model}` : ''}`
-          : 'spawned a subagent',
+          ? `spawned ${agentLabel(map, e.child, ordinals)}${e.model ? ` · ${e.model}` : ""}`
+          : "spawned a subagent",
       };
-    case 'web':
-      return { title: e.host ?? 'web', detail: e.tool ?? 'Web' };
+    case "web":
+      return { title: e.host ?? "web", detail: e.tool ?? "Web" };
     default: {
       const tool = e.tool ?? e.kind;
-      const verb = e.verb ? ` · ${e.verb}` : '';
+      const verb = e.verb ? ` · ${e.verb}` : "";
       if (e.vcs) {
         const prTail =
-          e.vcs.action === 'pr_create' && e.vcs.number != null
+          e.vcs.action === "pr_create" && e.vcs.number != null
             ? ` · ${e.vcs.provider} #${e.vcs.number}`
-            : '';
+            : "";
         return {
-          title: `${vcsActionLabel(e.vcs.action)}${e.vcs.repo ? ` · ${e.vcs.repo}` : ''}${e.vcs.number != null ? ` #${e.vcs.number}` : ''}`,
+          title: `${vcsActionLabel(e.vcs.action)}${e.vcs.repo ? ` · ${e.vcs.repo}` : ""}${e.vcs.number != null ? ` #${e.vcs.number}` : ""}`,
           detail: `${tool}${verb}${prTail}`,
         };
       }
       if (fo) {
         const op = f?.op;
         return {
-          title: `${op ? `${OP_GLYPH[op]} ` : ''}${fo.path.split('/').pop() || fo.path}`,
-          detail: `${repo}/${fo.path}${op ? ` · ${OP_LABEL[op]}` : ''}`,
+          title: `${op ? `${OP_GLYPH[op]} ` : ""}${fo.path.split("/").pop() || fo.path}`,
+          detail: `${repo}/${fo.path}${op ? ` · ${OP_LABEL[op]}` : ""}`,
         };
       }
       return {
@@ -1462,9 +1351,6 @@ export function describeEvent(
   }
 }
 
-export function agentById(
-  map: SessionMap,
-  id: string
-): SessionMapAgent | undefined {
+export function agentById(map: SessionMap, id: string): SessionMapAgent | undefined {
   return map.agents.find((a) => a.id === id);
 }

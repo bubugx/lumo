@@ -184,7 +184,16 @@ impl Process {
         }
         (self.sink)(event);
     }
-    pub fn finish(&self, data: Value) {
+    pub fn finish(&self, mut data: Value) {
+        // A cancelled RPC may settle before the turn supervisor sees the stop.
+        if data["status"] == "error" && *self.cancel.borrow() {
+            data["status"] = json!("cancelled");
+        }
+        if data["status"] == "cancelled" {
+            if let Some(fields) = data.as_object_mut() {
+                fields.remove("error");
+            }
+        }
         if self.outcome_claimed.swap(true, Ordering::AcqRel) {
             return;
         }

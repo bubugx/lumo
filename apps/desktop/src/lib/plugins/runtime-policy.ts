@@ -17,6 +17,7 @@ export function mutatesPluginState(method: string): boolean {
   return (
     [
       "storage.set",
+      "tasks.propose",
       "storage.delete",
       "storage.batch",
       "knowledge.save",
@@ -26,8 +27,7 @@ export function mutatesPluginState(method: string): boolean {
     ].includes(method) ||
     method.startsWith("composer.") ||
     method.startsWith("agent.") ||
-    (method.startsWith("design.") &&
-      !["design.get", "design.list"].includes(method))
+    (method.startsWith("design.") && !["design.get", "design.list"].includes(method))
   );
 }
 
@@ -39,8 +39,7 @@ export async function authorizeRuntimeRequest(
   authorize: (job: ToolJob) => Promise<unknown>,
 ): Promise<void> {
   if (!runtimeOnly || method === "tools.respond") return;
-  if (method.startsWith("execution."))
-    throw Error("执行分析能力只允许用户在交互面板中调用");
+  if (method.startsWith("execution.")) throw Error("执行分析能力只允许用户在交互面板中调用");
   if (mutatesPluginState(method) && (!job || job.request.readOnly))
     throw Error("当前工具没有写入授权");
   if (!job) return;

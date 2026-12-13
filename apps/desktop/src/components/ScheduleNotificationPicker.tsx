@@ -7,7 +7,7 @@ import {
   type NotificationChannel,
 } from "../lib/notifications";
 import { Modal } from "./Modal";
-import "./NotificationSettings.css";
+import "./NotificationSettings.less";
 const NotificationSettings = lazy(() =>
   import("./NotificationSettings").then((m) => ({
     default: m.NotificationSettings,
@@ -68,9 +68,7 @@ export function ScheduleNotificationPicker({
               <input
                 type="checkbox"
                 checked={value.includes(channel.id)}
-                disabled={
-                  disabled || (!channel.enabled && !value.includes(channel.id))
-                }
+                disabled={disabled || (!channel.enabled && !value.includes(channel.id))}
                 onChange={(e) =>
                   onChange(
                     e.target.checked
@@ -103,19 +101,11 @@ export function ScheduleNotificationPicker({
         </div>
       )}
       {!!value.length && (
-        <Button
-          type="button"
-          className="text-button"
-          onClick={() => onChange([])}
-        >
+        <Button type="button" className="text-button" onClick={() => onChange([])}>
           恢复系统通知
         </Button>
       )}
-      <Button
-        type="button"
-        className="secondary"
-        onClick={() => setManaging(true)}
-      >
+      <Button type="button" className="secondary" onClick={() => setManaging(true)}>
         管理通知渠道
       </Button>
       {error && <MessageFeedback>{error}</MessageFeedback>}

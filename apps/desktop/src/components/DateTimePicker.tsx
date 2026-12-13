@@ -1,23 +1,14 @@
 import { Button as UiButton } from "@lumo/ui";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import {
-  CalendarDays,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Clock3,
-} from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { Popover } from "./Popover";
 import { Select } from "./Select";
-import "../date-time-picker.css";
+import "../date-time-picker.less";
 const pad = (n: number) => String(n).padStart(2, "0");
-const dayKey = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const dayStart = (d: Date) =>
-  new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const monthStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
-const localValue = (d: Date) =>
-  `${dayKey(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const localValue = (d: Date) => `${dayKey(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const weekday = ["日", "一", "二", "三", "四", "五", "六"];
 /** A shared calendar/time popover. The value is local time, never a UTC ISO string. */
 export function DateTimePicker({
@@ -89,17 +80,12 @@ export function DateTimePicker({
       Home: -day.getDay(),
       End: 6 - day.getDay(),
     };
-    if (event.key in movement)
-      next.setDate(day.getDate() + movement[event.key]);
+    if (event.key in movement) next.setDate(day.getDate() + movement[event.key]);
     else if (event.key === "PageUp" || event.key === "PageDown") {
-      const offset =
-        (event.key === "PageUp" ? -1 : 1) * (event.shiftKey ? 12 : 1);
+      const offset = (event.key === "PageUp" ? -1 : 1) * (event.shiftKey ? 12 : 1);
       next = new Date(day.getFullYear(), day.getMonth() + offset, 1);
       next.setDate(
-        Math.min(
-          day.getDate(),
-          new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate(),
-        ),
+        Math.min(day.getDate(), new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()),
       );
     } else return;
     event.preventDefault();
@@ -108,22 +94,15 @@ export function DateTimePicker({
     setMonth(monthStart(next));
     setFocus(dayKey(next));
   }
-  const first = new Date(
-    month.getFullYear(),
-    month.getMonth(),
-    1 - month.getDay(),
-  );
+  const first = new Date(month.getFullYear(), month.getMonth(), 1 - month.getDay());
   const days = Array.from(
     { length: 42 },
-    (_, i) =>
-      new Date(first.getFullYear(), first.getMonth(), first.getDate() + i),
+    (_, i) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + i),
   );
   const selected = dayKey(draft),
     today = dayKey(new Date());
   const valid =
-    Number.isFinite(draft.getTime()) &&
-    (!min || draft >= min) &&
-    (!max || draft <= max);
+    Number.isFinite(draft.getTime()) && (!min || draft >= min) && (!max || draft <= max);
   const previousEnd = new Date(month.getFullYear(), month.getMonth(), 0);
   const nextStart = new Date(month.getFullYear(), month.getMonth() + 1, 1);
   function timePart(part: "hour" | "minute", value: string) {
@@ -166,9 +145,7 @@ export function DateTimePicker({
           disabled={disabled}
         >
           <CalendarDays size={15} />
-          <span>
-            {value.replaceAll("-", "/").replace("T", " ") || "选择日期和时间"}
-          </span>
+          <span>{value.replaceAll("-", "/").replace("T", " ") || "选择日期和时间"}</span>
           <ChevronDown size={13} />
         </UiButton>
       }
@@ -260,12 +237,7 @@ export function DateTimePicker({
           onClick={() => {
             const now = new Date();
             now.setSeconds(0, 0);
-            const next =
-              max && now > max
-                ? new Date(max)
-                : min && now < min
-                  ? new Date(min)
-                  : now;
+            const next = max && now > max ? new Date(max) : min && now < min ? new Date(min) : now;
             setDraft(next);
             setMonth(monthStart(next));
             setFocus(dayKey(next));

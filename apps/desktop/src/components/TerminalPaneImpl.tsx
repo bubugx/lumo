@@ -8,35 +8,79 @@ import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { themeColors } from "../lib/theme";
 import { cspDocument } from "../lib/csp-document";
+import * as Context from "@radix-ui/react-context-menu";
+import { Copy, ClipboardPaste, Quote } from "lucide-react";
+import { useScopeDismiss } from "../lib/overlay-scope";
+import { uid } from "../lib/bridge";
+import type { PluginDraft } from "../lib/plugin-composer";
 export function TerminalPane({
   cwd,
   visible,
   terminalId,
   sessionId,
   closeOnUnmount = false,
+  onTitle,
 }: {
   cwd: string;
   visible: boolean;
   terminalId: string;
   sessionId?: string;
   closeOnUnmount?: boolean;
+  onTitle?: (title: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerminal | null>(null);
   const opening = useRef<Promise<unknown> | undefined>(undefined);
   const shown = useRef(visible);
   shown.current = visible;
-  const [exited,setExited] = useState(false);
-  const [restart,setRestart] = useState(0);
+  const [exited, setExited] = useState(false);
+  const [restart, setRestart] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [selection, setSelection] = useState("");
+  const titleChanged = useRef(onTitle);
+  titleChanged.current = onTitle;
+  useScopeDismiss(() => setMenuOpen(false));
   const notify = useHub((s) => s.notify);
+  const targetSession = sessionId || useHub.getState().activeSession;
+  const canReference = !!targetSession && targetSession === useHub.getState().activeSession;
+  const addSelection = () => {
+    const state = useHub.getState();
+    const target = sessionId || state.activeSession;
+    if (
+      !selection ||
+      state.activeSession !== target ||
+      !state.sessions.some((session) => session.id === target && !session.archivedAt)
+    )
+      return;
+    const draft: PluginDraft = {
+      sessionId: target,
+      text: "",
+      mode: "append",
+      attachments: [],
+      textReferences: [
+        {
+          id: uid(),
+          sessionId: target,
+          source: `终端 · ${cwd}`,
+          text: `终端输出（${cwd}）\n\n${selection}`,
+        },
+      ],
+    };
+    window.dispatchEvent(new CustomEvent("lumo:compose", { detail: draft }));
+  };
   useEffect(() => {
     if (visible) terminal.current?.focus();
   }, [visible]);
-  useEffect(() => () => {
-    if (!closeOnUnmount || !opening.current) return;
-    void opening.current.catch(() => {}).then(() => call("terminal_close", { id: terminalId }))
-      .catch(error => notify(errorText(error)));
-  }, [closeOnUnmount, terminalId, notify]);
+  useEffect(
+    () => () => {
+      if (!closeOnUnmount || !opening.current) return;
+      void opening.current
+        .catch(() => {})
+        .then(() => call("terminal_close", { id: terminalId }))
+        .catch((error) => notify(errorText(error)));
+    },
+    [closeOnUnmount, terminalId, notify],
+  );
   useEffect(() => {
     if (!ref.current) return;
     let alive = true;
@@ -60,6 +104,7 @@ export function TerminalPane({
     term.loadAddon(fit);
     term.open(ref.current);
     terminal.current = term;
+    const title = term.onTitleChange((value) => titleChanged.current?.(value.slice(0, 120)));
     const syncTheme = () => {
       term.options.theme = themeColors();
       term.refresh(0, term.rows - 1);
@@ -78,7 +123,7 @@ export function TerminalPane({
         });
     });
     let unlisten: (() => void) | undefined;
-    let offState: (()=>void) | undefined;
+    let offState: (() => void) | undefined;
     let cursor = 0;
     const queue: { offset: number; bytes: number[] }[] = [];
     const write = (data: { offset: number; bytes: number[] }) => {
@@ -87,8 +132,7 @@ export function TerminalPane({
         return;
       }
       const skip = Math.max(0, cursor - data.offset);
-      if (skip < data.bytes.length)
-        term.write(new Uint8Array(data.bytes.slice(skip)));
+      if (skip < data.bytes.length) term.write(new Uint8Array(data.bytes.slice(skip)));
       cursor = Math.max(cursor, data.offset + data.bytes.length);
     };
     void (async () => {
@@ -102,9 +146,12 @@ export function TerminalPane({
           if (alive && e.payload.id === id) write(e.payload);
         },
       );
-      offState = await listen<{id:string;running?:boolean}>("terminal-state", e=>{
-        if(alive && e.payload.id===id && e.payload.running===false) {
-          opened=false;setExited(true);term.options.disableStdin=true;term.options.cursorBlink=false;
+      offState = await listen<{ id: string; running?: boolean }>("terminal-state", (e) => {
+        if (alive && e.payload.id === id && e.payload.running === false) {
+          opened = false;
+          setExited(true);
+          term.options.disableStdin = true;
+          term.options.cursorBlink = false;
         }
       });
       if (!alive) {
@@ -161,6 +208,7 @@ export function TerminalPane({
       window.removeEventListener("lumo:theme-change", syncTheme);
       resize.disconnect();
       sub.dispose();
+      title.dispose();
       unlisten?.();
       offState?.();
       term.dispose();
@@ -168,5 +216,77 @@ export function TerminalPane({
       // Closing the panel only detaches the view. Explicit tab close owns process disposal.
     };
   }, [cwd, notify, terminalId, sessionId, restart]);
-  return <div className="terminal-pane"><div ref={ref} className="xterm-host" />{exited && <div className="terminal-exited"><span>进程已退出，执行输出已保留</span><UiButton className="secondary" onClick={()=>{void call("terminal_close",{id:terminalId}).then(()=>setRestart(value=>value+1)).catch(e=>notify(errorText(e)));}}>重新打开终端</UiButton></div>}</div>;
+  return (
+    <Context.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+      <Context.Trigger asChild>
+        <div
+          className="terminal-pane"
+          onContextMenuCapture={() =>
+            setSelection(terminal.current?.getSelection().slice(0, 50000) || "")
+          }
+        >
+          <div ref={ref} className="xterm-host" />
+          {exited && (
+            <div className="terminal-exited">
+              <span>进程已退出，执行输出已保留</span>
+              <UiButton
+                className="secondary"
+                onClick={() => {
+                  void call("terminal_close", { id: terminalId })
+                    .then(() => setRestart((value) => value + 1))
+                    .catch((e) => notify(errorText(e)));
+                }}
+              >
+                重新打开终端
+              </UiButton>
+            </div>
+          )}
+        </div>
+      </Context.Trigger>
+      <Context.Portal>
+        <Context.Content
+          className="menu-content"
+          collisionPadding={10}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          <Context.Item
+            className="menu-item"
+            disabled={!selection || !canReference}
+            onSelect={addSelection}
+          >
+            <Quote size={14} />
+            将所选内容添加到会话
+          </Context.Item>
+          <Context.Item
+            className="menu-item"
+            disabled={!selection}
+            onSelect={() =>
+              void navigator.clipboard
+                .writeText(selection)
+                .catch((error) => notify(errorText(error)))
+            }
+          >
+            <Copy size={14} />
+            复制所选内容
+          </Context.Item>
+          <Context.Item
+            className="menu-item"
+            disabled={exited}
+            onSelect={() =>
+              void navigator.clipboard
+                .readText()
+                .then((text) => {
+                  terminal.current?.focus();
+                  terminal.current?.paste(text);
+                })
+                .catch((error) => notify(errorText(error)))
+            }
+          >
+            <ClipboardPaste size={14} />
+            粘贴
+          </Context.Item>
+        </Context.Content>
+      </Context.Portal>
+    </Context.Root>
+  );
 }

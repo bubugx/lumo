@@ -47,14 +47,12 @@ export function createHostStream(options: Options) {
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1)
       throw new Error("宿主事件序号无效");
     if (event.sequence <= cursor()) return;
-    if (event.sequence !== cursor() + 1)
-      throw new Error("宿主事件缺失，正在重新读取执行记录");
+    if (event.sequence !== cursor() + 1) throw new Error("宿主事件缺失，正在重新读取执行记录");
     options.apply(event);
     if (cursor() !== event.sequence) throw new Error("执行投影未保存对应游标");
   };
   const drain = () => {
-    for (const sequence of pending.keys())
-      if (sequence <= cursor()) pending.delete(sequence);
+    for (const sequence of pending.keys()) if (sequence <= cursor()) pending.delete(sequence);
     for (;;) {
       const next = pending.get(cursor() + 1);
       if (!next) break;
@@ -86,24 +84,20 @@ export function createHostStream(options: Options) {
             )
               throw new Error("宿主恢复快照游标无效，当前会话未被替换");
             options.restore(checkpoint.snapshot);
-            if (cursor() !== checkpoint.cursor)
-              throw new Error("恢复投影未保存对应游标");
+            if (cursor() !== checkpoint.cursor) throw new Error("恢复投影未保存对应游标");
             drain();
             dirty = true;
             continue;
           }
-          if (page.hasMore && !page.events.length)
-            throw new Error("宿主事件分页没有进展");
+          if (page.hasMore && !page.events.length) throw new Error("宿主事件分页没有进展");
           for (let i = 0; i < page.events.length; i++) {
             apply(page.events[i]);
             // Yield without requestAnimationFrame: hidden windows must keep
             // consuming the host stream and remain responsive on restore.
-            if (i > 0 && i % 50 === 0)
-              await new Promise((resolve) => setTimeout(resolve, 0));
+            if (i > 0 && i % 50 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
             if (stopped) return;
           }
-          if (page.nextCursor !== cursor())
-            throw new Error("宿主事件游标与分页内容不一致");
+          if (page.nextCursor !== cursor()) throw new Error("宿主事件游标与分页内容不一致");
           drain();
           dirty ||= page.hasMore;
         } while (!stopped && dirty);
@@ -137,13 +131,18 @@ export function createHostStream(options: Options) {
     replay,
     receiveRecord(event: StoredHostEvent) {
       if (stopped || event.sequence <= cursor()) return;
-      if(JSON.stringify(event).length>32768){void sync();return;}
-      pending.set(event.sequence,event);
+      if (JSON.stringify(event).length > 32768) {
+        void sync();
+        return;
+      }
+      pending.set(event.sequence, event);
       if (pending.size > 128) pending.clear();
       try {
         if (!pumping) drain();
         if (event.sequence <= cursor()) lastLiveAt = performance.now();
-      } catch (error) {options.error(error);}
+      } catch (error) {
+        options.error(error);
+      }
       if (pending.size) void sync();
     },
     receive(delivery: HostDelivery) {

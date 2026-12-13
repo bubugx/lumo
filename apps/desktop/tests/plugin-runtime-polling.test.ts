@@ -49,17 +49,22 @@ test("queued events wake the plugin, drain jobs, and reopen failed runtimes", as
       return queued.shift() ?? null;
     }
   });
-  const claims = () => mocks.call.mock.calls.filter(([command, args]) =>
-    command === "plugin_tool_runtime" && args.action === "claim",
-  );
-  const opens = () => mocks.call.mock.calls.filter(([command]) => command === "plugin_surface_open");
-  const pendingReads = () => mocks.call.mock.calls.filter(([command]) => command === "plugin_tool_pending");
+  const claims = () =>
+    mocks.call.mock.calls.filter(
+      ([command, args]) => command === "plugin_tool_runtime" && args.action === "claim",
+    );
+  const opens = () =>
+    mocks.call.mock.calls.filter(([command]) => command === "plugin_surface_open");
+  const pendingReads = () =>
+    mocks.call.mock.calls.filter(([command]) => command === "plugin_tool_pending");
   const listener = (event: string) => mocks.listen.mock.calls.find(([name]) => name === event)?.[1];
   const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
   const respond = async (instance: string, claim: string) => {
-    await act(async () => listener(`plugin-surface-${instance}`)({
-      payload: { id: 1, method: "tools.respond", args: { claim, result: {} } },
-    }));
+    await act(async () =>
+      listener(`plugin-surface-${instance}`)({
+        payload: { id: 1, method: "tools.respond", args: { claim, result: {} } },
+      }),
+    );
   };
   try {
     await import("../src/components/PluginHost");
@@ -83,15 +88,15 @@ test("queued events wake the plugin, drain jobs, and reopen failed runtimes", as
     await act(async () => listener("plugin-tool-queued")({ payload: null }));
     expect(opens()).toHaveLength(2);
     const replacement = opens()[1][1].instance;
-    expect(mocks.call).toHaveBeenCalledWith(
-      "plugin_surface_send",
-      { instance: replacement, message: { event: "tools.request", detail: job } },
-    );
+    expect(mocks.call).toHaveBeenCalledWith("plugin_surface_send", {
+      instance: replacement,
+      message: { event: "tools.request", detail: job },
+    });
     await respond(replacement, job.claim);
-    expect(mocks.call).toHaveBeenCalledWith(
-      "plugin_surface_send",
-      { instance: replacement, message: { event: "tools.request", detail: nextJob } },
-    );
+    expect(mocks.call).toHaveBeenCalledWith("plugin_surface_send", {
+      instance: replacement,
+      message: { event: "tools.request", detail: nextJob },
+    });
     await respond(replacement, nextJob.claim);
 
     queued.push(job);

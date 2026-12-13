@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { Focus, Minus, Plus } from "lucide-react";
-import "../graph-canvas.css";
+import "../graph-canvas.less";
 export interface GraphCanvasHandle {
   focus: (x: number, y: number) => void;
   fit: () => void;
@@ -18,10 +18,9 @@ export const GraphCanvas = forwardRef<
   { width: number; height: number; label: string; children: ReactNode }
 >(function GraphCanvas({ width, height, label, children }, ref) {
   const host = useRef<HTMLDivElement>(null),
-    drag = useRef<
-      | { x: number; y: number; left: number; top: number; moved: boolean }
-      | undefined
-    >(undefined);
+    drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | undefined>(
+      undefined,
+    );
   const [size, setSize] = useState({ width: 600, height: 500 });
   const [view, setView] = useState({ x: 0, y: 0, scale: 1 });
   const state = useRef(view);
@@ -31,11 +30,7 @@ export const GraphCanvas = forwardRef<
     if (!el) return;
     const scale = Math.max(
       0.15,
-      Math.min(
-        1,
-        (el.clientWidth - 48) / width,
-        (el.clientHeight - 48) / height,
-      ),
+      Math.min(1, (el.clientWidth - 48) / width, (el.clientHeight - 48) / height),
     );
     setView({
       x: (el.clientWidth - width * scale) / 2,
@@ -97,31 +92,15 @@ export const GraphCanvas = forwardRef<
   }, [size]);
   return (
     <div className="graph-canvas-shell">
-      <div
-        className="graph-canvas-controls"
-        role="group"
-        aria-label={`${label}视图控制`}
-      >
-        <UiButton
-          className="icon-button"
-          aria-label={`缩小${label}`}
-          onClick={() => zoom(1 / 1.2)}
-        >
+      <div className="graph-canvas-controls" role="group" aria-label={`${label}视图控制`}>
+        <UiButton className="icon-button" aria-label={`缩小${label}`} onClick={() => zoom(1 / 1.2)}>
           <Minus size={14} />
         </UiButton>
         <span>{Math.round(view.scale * 100)}%</span>
-        <UiButton
-          className="icon-button"
-          aria-label={`放大${label}`}
-          onClick={() => zoom(1.2)}
-        >
+        <UiButton className="icon-button" aria-label={`放大${label}`} onClick={() => zoom(1.2)}>
           <Plus size={14} />
         </UiButton>
-        <UiButton
-          className="icon-button"
-          aria-label={`适应${label}`}
-          onClick={fit}
-        >
+        <UiButton className="icon-button" aria-label={`适应${label}`} onClick={fit}>
           <Focus size={14} />
         </UiButton>
       </div>
@@ -154,10 +133,7 @@ export const GraphCanvas = forwardRef<
           }
         }}
         onPointerDown={(event) => {
-          if (
-            event.button !== 0 ||
-            (event.target as Element).closest("button,[role=button]")
-          )
+          if (event.button !== 0 || (event.target as Element).closest("button,[role=button]"))
             return;
           drag.current = {
             x: event.clientX,

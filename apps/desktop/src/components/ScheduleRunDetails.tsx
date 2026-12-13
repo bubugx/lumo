@@ -8,23 +8,15 @@ import type { ScheduledTask } from "../lib/types";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { sessionBusy } from "../lib/sessions";
-import {
-  scheduledRunResult,
-  scheduledRunState,
-  scheduledRunMessages,
-} from "../lib/schedules";
-import {
-  artifactPath,
-  artifactUrlTransform,
-  previewKind,
-} from "../lib/file-preview";
+import { scheduledRunResult, scheduledRunState, scheduledRunMessages } from "../lib/schedules";
+import { artifactPath, artifactUrlTransform, previewKind } from "../lib/file-preview";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ApprovalCard } from "./ApprovalCard";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { RevealFileButton } from "./RevealFileButton";
 import { Modal } from "./Modal";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
-import "./NotificationSettings.css";
+import "./NotificationSettings.less";
 
 export default function ScheduleRunDetails({
   task,
@@ -42,16 +34,11 @@ export default function ScheduleRunDetails({
   const state = scheduledRunState(run, session);
   const busy =
     !!session &&
-    !(
-      !state.dispatchState &&
-      ["completed", "error", "cancelled"].includes(state.status)
-    ) &&
+    !(!state.dispatchState && ["completed", "error", "cancelled"].includes(state.status)) &&
     sessionBusy(session);
   const delivery = run.result || scheduledRunResult(session);
   const cwd =
-    s.workspaces.find((w) => w.id === session?.workspaceId)?.path ||
-    session?.directory ||
-    "";
+    s.workspaces.find((w) => w.id === session?.workspaceId)?.path || session?.directory || "";
   const [preview, setPreview] = useState(initialPath);
   const previewSection = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -90,10 +77,7 @@ export default function ScheduleRunDetails({
     setPaged(false);
     setContent("");
     setError("");
-    if (
-      !preview ||
-      !["markdown", "code", "html"].includes(previewKind(preview))
-    ) {
+    if (!preview || !["markdown", "code", "html"].includes(previewKind(preview))) {
       setLoading(false);
       return;
     }
@@ -120,9 +104,7 @@ export default function ScheduleRunDetails({
       active = false;
     };
   }, [cwd, preview]);
-  const files = [
-    ...new Set([...(delivery?.files.map((f) => f.path) || []), ...discovered]),
-  ];
+  const files = [...new Set([...(delivery?.files.map((f) => f.path) || []), ...discovered])];
   const trace = messages
     .filter((m) => m.role === "assistant")
     .flatMap((m) => m.blocks.filter((b) => b.type !== "text"));
@@ -164,9 +146,7 @@ export default function ScheduleRunDetails({
                 }[run.notification.state]
               }
             </h3>
-            {run.notification.detail && (
-              <p className="schedule-muted">{run.notification.detail}</p>
-            )}
+            {run.notification.detail && <p className="schedule-muted">{run.notification.detail}</p>}
             {!!run.notification.receipts?.length && (
               <ul>
                 {run.notification.receipts.map((receipt) => (
@@ -197,9 +177,7 @@ export default function ScheduleRunDetails({
               {run.resolution.id}
               {" · "}
               {run.resolution.state}
-              {run.resolution.revision !== undefined
-                ? ` · 版本 ${run.resolution.revision}`
-                : ""}
+              {run.resolution.revision !== undefined ? ` · 版本 ${run.resolution.revision}` : ""}
             </p>
           </details>
         )}
@@ -245,11 +223,20 @@ export default function ScheduleRunDetails({
                         {children}
                       </a>
                     ) : (
-                      <a href={href} target="_blank" rel="noreferrer" onClick={/^https?:\/\//i.test(href || "") ? (event) => {
-                        event.preventDefault();
-                        openWorkspaceBrowser(href!, undefined, s.activeSession);
-                        onClose();
-                      } : undefined}>
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={
+                          /^https?:\/\//i.test(href || "")
+                            ? (event) => {
+                                event.preventDefault();
+                                openWorkspaceBrowser(href!, undefined, s.activeSession);
+                                onClose();
+                              }
+                            : undefined
+                        }
+                      >
                         {children}
                       </a>
                     );
@@ -261,17 +248,12 @@ export default function ScheduleRunDetails({
             </div>
           ) : (
             <p className="schedule-muted">
-              {busy
-                ? "Agent 正在后台执行，输出会在此持续更新。"
-                : "本次执行没有文本交付。"}
+              {busy ? "Agent 正在后台执行，输出会在此持续更新。" : "本次执行没有文本交付。"}
             </p>
           )}
         </section>
         {files.length > 0 && (
-          <section
-            className="schedule-delivery-file-list"
-            aria-label="交付文件"
-          >
+          <section className="schedule-delivery-file-list" aria-label="交付文件">
             <h3>交付文件 · {files.length}</h3>
             {files.map((path) => (
               <div key={path}>

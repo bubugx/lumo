@@ -8,7 +8,10 @@ export function teamControlProgress(text: string) {
   const count = (key: string) => {
     const match = new RegExp(`"${key}"\\s*:\\s*\\[`).exec(body);
     if (!match) return 0;
-    let depth = 0, quoted = false, escaped = false, total = 0;
+    let depth = 0,
+      quoted = false,
+      escaped = false,
+      total = 0;
     for (let i = match.index + match[0].length; i < body.length; i++) {
       const char = body[i];
       if (quoted) {
@@ -25,7 +28,11 @@ export function teamControlProgress(text: string) {
     }
     return total;
   };
-  return { tasks: count("tasks"), requirements: count("requirements"), closed: body.includes("</lumo-team>") };
+  return {
+    tasks: count("tasks"),
+    requirements: count("requirements"),
+    closed: body.includes("</lumo-team>"),
+  };
 }
 
 export { visibleTeamText, visibleTeamBlocks } from "./team-control";
@@ -34,11 +41,7 @@ type Directive = {
   state: "continue" | "complete" | "waiting";
   reason?: string;
 };
-export function teamDirective(
-  text: string,
-  run: TeamRun,
-  roles: Role[],
-): Directive {
+export function teamDirective(text: string, run: TeamRun, roles: Role[]): Directive {
   // Match the host: a corrected final item supersedes an abandoned draft.
   // An invalid/incomplete final control must never resurrect an older plan.
   const start = text.lastIndexOf("<lumo-team>");
@@ -50,12 +53,7 @@ export function teamDirective(
   } catch {
     throw Error("协作安排格式无效");
   }
-  if (
-    !value ||
-    typeof value !== "object" ||
-    !Array.isArray(value.tasks) ||
-    value.tasks.length > 32
-  )
+  if (!value || typeof value !== "object" || !Array.isArray(value.tasks) || value.tasks.length > 32)
     throw Error("协作安排需要有效任务列表");
   if (!["continue", "complete", "waiting"].includes(value.state))
     throw Error("协作安排缺少处理状态");
@@ -71,8 +69,7 @@ export function teamDirective(
       item.id.startsWith("lumo-")
     )
       throw Error("协作任务编号无效");
-    if (!roles.some((r) => r.id === item.roleId))
-      throw Error("协作安排引用了不可用的角色成员");
+    if (!roles.some((r) => r.id === item.roleId)) throw Error("协作安排引用了不可用的角色成员");
     if (
       typeof item.title !== "string" ||
       !item.title.trim() ||
@@ -96,8 +93,7 @@ export function teamDirective(
       )
     )
       throw Error("协作任务需要项目内的相对文件范围");
-    if (!["read", "write"].includes(item.access))
-      throw Error("协作任务缺少读写范围");
+    if (!["read", "write"].includes(item.access)) throw Error("协作任务缺少读写范围");
     const task: TeamTask = {
       id: item.id,
       title: item.title.slice(0, 200),
@@ -141,9 +137,7 @@ export function teamDirective(
   tasks.forEach((t) => {
     if (
       t.dependsOn.some((id) =>
-        ["superseded", "error", "cancelled"].includes(
-          all.get(id)?.status || "",
-        ),
+        ["superseded", "error", "cancelled"].includes(all.get(id)?.status || ""),
       )
     )
       throw Error("协作任务不能依赖已废弃或未成功的任务，请重新安排");
@@ -152,10 +146,7 @@ export function teamDirective(
   return {
     tasks,
     state: value.state,
-    reason:
-      typeof value.reason === "string"
-        ? value.reason.slice(0, 2000)
-        : undefined,
+    reason: typeof value.reason === "string" ? value.reason.slice(0, 2000) : undefined,
   };
 }
 
@@ -163,7 +154,8 @@ export function teamDirective(
 // overlap when their declared paths are disjoint. A native role thread is serial.
 export function teamTasksConflict(a: TeamTask, b: TeamTask) {
   if (a.roleId === b.roleId) return true;
-  if ([a,b].some(t => t.access === "read" && ["plan", "coordinate"].includes(t.phase))) return false;
+  if ([a, b].some((t) => t.access === "read" && ["plan", "coordinate"].includes(t.phase)))
+    return false;
   if (a.access === "read" && b.access === "read") return false;
   if (!a.paths.length || !b.paths.length) return true;
   const root = (p: string) =>
@@ -178,16 +170,15 @@ export function teamTasksConflict(a: TeamTask, b: TeamTask) {
     b.paths.some((q) => {
       const x = root(p),
         y = root(q);
-      return (
-        !x || !y || x === y || x.startsWith(y + "/") || y.startsWith(x + "/")
-      );
+      return !x || !y || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
     }),
   );
 }
 export function teamInstructions(run: TeamRun, task: TeamTask, roles: Role[]) {
-  if(run.directed)return `用户明确点名由你直接处理，请自己完整回答并验证本次请求：${task.instruction}。不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。`;
+  if (run.directed)
+    return `用户明确点名由你直接处理，请自己完整回答并验证本次请求：${task.instruction}。不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。`;
   return `你在 Lumo 角色模式中自动协作。每个角色有独立任务上下文，共享同一个项目，用户最新补充优先。
-团队成员（只能向这些 roleId 指派）：\n${roles.map((r) => `${r.id} · @${r.name}：${r.identity.slice(0,240)}`).join("\n")}
+团队成员（只能向这些 roleId 指派）：\n${roles.map((r) => `${r.id} · @${r.name}：${r.identity.slice(0, 240)}`).join("\n")}
 当前任务清单：\n${run.tasks.map((t) => `${t.id} · ${t.status} · @${roles.find((r) => r.id === t.roleId)?.name || t.roleId} · ${t.title} · 前置:${t.dependsOn.join(",") || "无"}`).join("\n")}
 本次职责：${task.phase === "plan" ? "作为协调者，分析用户需求并按成员职责拆分任务。简单问题可直接回答并完成。规划阶段不要修改文件。没有依赖的工作可并行；产品需求→架构→实现→测试等必须写明依赖。" : task.phase === "review" ? "作为协调者，根据共享记录检查实际交付和验证结果。仍有工作则继续分配，需要返工可用新编号交回对应成员。确实完成才输出 complete；需要用户信息则 waiting 并说明。复核阶段不要自行代替其他成员修改文件。" : `执行分配给你的任务：${task.title}\n${task.instruction}\n${task.access === "read" ? "本任务只读，请勿修改项目文件。" : `只修改此任务声明的文件范围：${task.paths.join("、") || "未限定（独占执行）"}。不要改其他成员负责的文件。`}`}
 ${task.phase !== "work" && task.instruction ? `当前安排要求：${task.instruction}` : ""}
@@ -249,9 +240,7 @@ export async function driveTeam(driver: TeamDriver) {
   let stalled = 0;
   while (current()?.status === "active") {
     let run = current()!;
-    const completed = new Set(
-      run.tasks.filter((t) => t.status === "completed").map((t) => t.id),
-    );
+    const completed = new Set(run.tasks.filter((t) => t.status === "completed").map((t) => t.id));
     for (const task of run.tasks.filter((t) => t.status === "pending")) {
       if (active.size >= 3) break;
       if (!task.dependsOn.every((id) => completed.has(id))) continue;
@@ -259,9 +248,7 @@ export async function driveTeam(driver: TeamDriver) {
       if (running.some((other) => teamTasksConflict(task, other))) continue;
       edit((r) => ({
         ...r,
-        tasks: r.tasks.map((t) =>
-          t.id === task.id ? { ...t, status: "running" } : t,
-        ),
+        tasks: r.tasks.map((t) => (t.id === task.id ? { ...t, status: "running" } : t)),
       }));
       const instructions = teamInstructions(current()!, task, driver.roles);
       const revision = current()!.revision || 0;
@@ -320,8 +307,11 @@ export async function driveTeam(driver: TeamDriver) {
       break;
     }
     if (result.revision !== (current()!.revision || 0)) continue;
-    if(current()!.directed){
-      if(!current()!.tasks.some(task=>['pending','running'].includes(task.status))){edit(r=>({...r,status:'complete',detail:undefined}));break;}
+    if (current()!.directed) {
+      if (!current()!.tasks.some((task) => ["pending", "running"].includes(task.status))) {
+        edit((r) => ({ ...r, status: "complete", detail: undefined }));
+        break;
+      }
       continue;
     }
     try {
@@ -331,19 +321,14 @@ export async function driveTeam(driver: TeamDriver) {
         edit((r) => ({
           ...r,
           status: "waiting",
-          detail:
-            directive.reason || "团队需要补充信息，请在对话中回复后继续。",
+          detail: directive.reason || "团队需要补充信息，请在对话中回复后继续。",
         }));
         break;
       }
       const pending = current()!.tasks.some(
         (t) => t.status === "pending" || t.status === "running",
       );
-      if (
-        !pending &&
-        result.task.phase === "review" &&
-        directive.state === "complete"
-      ) {
+      if (!pending && result.task.phase === "review" && directive.state === "complete") {
         edit((r) => ({ ...r, status: "complete", detail: directive.reason }));
         break;
       }
@@ -352,8 +337,7 @@ export async function driveTeam(driver: TeamDriver) {
         stalled++;
         edit((r) => ({
           ...r,
-          detail:
-            "没有新增工作；请根据实际结果确认完成或说明需要用户补充什么。",
+          detail: "没有新增工作；请根据实际结果确认完成或说明需要用户补充什么。",
         }));
       }
     } catch (error) {
@@ -376,8 +360,7 @@ export async function driveTeam(driver: TeamDriver) {
       edit((r) => ({
         ...r,
         status: "waiting",
-        detail:
-          "连续未得到可执行的下一步，已保留结果。请补充要求或点击继续重试。",
+        detail: "连续未得到可执行的下一步，已保留结果。请补充要求或点击继续重试。",
       }));
       break;
     }

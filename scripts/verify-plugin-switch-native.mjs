@@ -1,20 +1,47 @@
 // Exercise six actual distributions in isolated native WebContent processes.
-import { build } from 'esbuild';
-import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import assert from 'node:assert/strict';
-const output=resolve('work/plugin-switch-20261115/native');
-await mkdir(output,{recursive:true});
-let finish;const done=new Promise(r=>finish=r);const progress=[];
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let raw='';for await(const chunk of req)raw+=chunk;const row=JSON.parse(raw);if(req.url==='/done')finish(row);else{progress.push(row);console.log(JSON.stringify(row));}res.end('ok');});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const endpoint='http://127.0.0.1:'+server.address().port;
-const directories=['agentplay','deploy','figma','knowledge-studio','office','requirements'].map(p=>resolve('plugins',p));
-await writeFile(output+'/index.html','<meta charset="utf-8"><link rel="stylesheet" href="test.css"><style>html,body{margin:0;height:100%}#root{height:100%;margin-left:64px}aside{position:fixed;left:0;top:0;bottom:0;width:64px;background:#eee;font:12px sans-serif}</style><aside>切换验收</aside><div id="root"></div><script src="test.js"></script>');
-await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
-import React from 'react';import{createRoot}from'react-dom/client';import{PluginPages}from'./apps/desktop/src/components/PluginPages';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.css';import'./apps/desktop/src/theme.css';
+import { build } from "./lib/build-frontend.mjs";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+const output = resolve("work/plugin-switch-20261115/native");
+await mkdir(output, { recursive: true });
+let finish;
+const done = new Promise((r) => (finish = r));
+const progress = [];
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  const row = JSON.parse(raw);
+  if (req.url === "/done") finish(row);
+  else {
+    progress.push(row);
+    console.log(JSON.stringify(row));
+  }
+  res.end("ok");
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const endpoint = "http://127.0.0.1:" + server.address().port;
+const directories = [
+  "agentplay",
+  "deploy",
+  "figma",
+  "knowledge-studio",
+  "office",
+  "requirements",
+].map((p) => resolve("plugins", p));
+await writeFile(
+  output + "/index.html",
+  '<meta charset="utf-8"><link rel="stylesheet" href="test.css"><style>html,body{margin:0;height:100%}#root{height:100%;margin-left:64px}aside{position:fixed;left:0;top:0;bottom:0;width:64px;background:#eee;font:12px sans-serif}</style><aside>切换验收</aside><div id="root"></div><script src="test.js"></script>',
+);
+await build({
+  stdin: {
+    resolveDir: process.cwd(),
+    loader: "tsx",
+    contents: `
+import React from 'react';import{createRoot}from'react-dom/client';import{PluginPages}from'./apps/desktop/src/components/PluginPages';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';
 const invoke=window.__TAURI_INTERNALS__.invoke,endpoint=${JSON.stringify(endpoint)};
 const root=createRoot(document.getElementById('root'));const sleep=ms=>new Promise(r=>setTimeout(r,ms));window.__layoutTrace=[];
 const assert=(ok,message)=>{if(!ok)throw Error(message)};
@@ -69,20 +96,98 @@ const report=row=>fetch(endpoint+'/progress',{method:'POST',body:JSON.stringify(
  select('');await sleep(50);assert([...document.querySelectorAll('[data-plugin-page]')].every(p=>getComputedStyle(p).display==='none'),'Leaving plugins did not hide all pages');
  root.unmount();await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true})});
 }catch(error){await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:false,error:String(error.message||error),stack:error.stack,trace:window.__layoutTrace})});}})();
-`},bundle:true,format:'iife',outfile:output+'/test.js',plugins:[{name:'qa-store-and-native-trace',setup(b){
- b.onResolve({filter:/\/lib\/store$/},()=>({path:'store',namespace:'qa'}));
- b.onLoad({filter:/.*/,namespace:'qa'},()=>({contents:'export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};',loader:'js'}));
- b.onLoad({filter:/\/lib\/bridge\.ts$/},async args=>({loader:'ts',contents:(await readFile(args.path,'utf8')).replace('if (desktop) {','if (desktop) { if(command==="plugin_surface_layout")window.__layoutTrace.push({phase:"start",args,time:performance.now()});').replace('      if (\n        !quietCommands.has(command)', '      if(command==="plugin_surface_layout")window.__layoutTrace.push({phase:"done",args,time:performance.now()});\n      if (\n        !quietCommands.has(command)')}));
-}}]});
-const identifier='studio.lumo.qa.switch-'+Date.now();
-const config=output+'/tauri.qa.json';
-await writeFile(config,JSON.stringify({identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false},app:{windows:[{label:'main',title:'Lumo Plugin Switching QA',width:1200,height:800}]}}));
-let child,timer;
-try{
- await new Promise((done,reject)=>{const p=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit',env:{...process.env,CARGO_PROFILE_DEV_DEBUG:'0',CARGO_INCREMENTAL:'0'}});p.on('error',reject);p.on('exit',c=>c===0?done():reject(Error('Native build failed '+c)));});
- child=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1'}});
- const result=await Promise.race([done,new Promise(r=>timer=setTimeout(()=>r({passed:false,error:'native switch timeout'}),120000))]);
- await writeFile(output+'/result.json',JSON.stringify({...result,identifier,progress},null,2));
- assert.equal(result.passed,true,JSON.stringify(result));assert.equal(progress.filter(r=>r.check==='warm-handoff').length,18);
- console.log('PASS six real plugins retain processes and present before hiding the outgoing surface');
-}finally{clearTimeout(timer);if(child&&child.exitCode===null){const ended=new Promise(r=>child.once('exit',r));child.kill();await ended;}server.close();}
+`,
+  },
+  bundle: true,
+  format: "iife",
+  outfile: output + "/test.js",
+  plugins: [
+    {
+      name: "qa-store-and-native-trace",
+      setup(b) {
+        b.onResolve({ filter: /\/lib\/store$/ }, () => ({ path: "store", namespace: "qa" }));
+        b.onLoad({ filter: /.*/, namespace: "qa" }, () => ({
+          contents:
+            "export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};",
+          loader: "js",
+        }));
+        b.onLoad({ filter: /\/lib\/bridge\.ts$/ }, async (args) => ({
+          loader: "ts",
+          contents: (await readFile(args.path, "utf8"))
+            .replace(
+              "if (desktop) {",
+              'if (desktop) { if(command==="plugin_surface_layout")window.__layoutTrace.push({phase:"start",args,time:performance.now()});',
+            )
+            .replace(
+              "      if (\n        !quietCommands.has(command)",
+              '      if(command==="plugin_surface_layout")window.__layoutTrace.push({phase:"done",args,time:performance.now()});\n      if (\n        !quietCommands.has(command)',
+            ),
+        }));
+      },
+    },
+  ],
+});
+const identifier = "studio.lumo.qa.switch-" + Date.now();
+const config = output + "/tauri.qa.json";
+await writeFile(
+  config,
+  JSON.stringify({
+    identifier,
+    build: { beforeBuildCommand: "", frontendDist: output },
+    bundle: { active: false },
+    app: {
+      windows: [{ label: "main", title: "Lumo Plugin Switching QA", width: 1200, height: 800 }],
+    },
+  }),
+);
+let child, timer;
+try {
+  await new Promise((done, reject) => {
+    const p = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      {
+        cwd: resolve("apps/desktop"),
+        stdio: "inherit",
+        env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
+      },
+    );
+    p.on("error", reject);
+    p.on("exit", (c) => (c === 0 ? done() : reject(Error("Native build failed " + c))));
+  });
+  child = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: { ...process.env, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1" },
+  });
+  const result = await Promise.race([
+    done,
+    new Promise(
+      (r) =>
+        (timer = setTimeout(() => r({ passed: false, error: "native switch timeout" }), 120000)),
+    ),
+  ]);
+  await writeFile(
+    output + "/result.json",
+    JSON.stringify({ ...result, identifier, progress }, null, 2),
+  );
+  assert.equal(result.passed, true, JSON.stringify(result));
+  assert.equal(progress.filter((r) => r.check === "warm-handoff").length, 18);
+  console.log(
+    "PASS six real plugins retain processes and present before hiding the outgoing surface",
+  );
+} finally {
+  clearTimeout(timer);
+  if (child && child.exitCode === null) {
+    const ended = new Promise((r) => child.once("exit", r));
+    child.kill();
+    await ended;
+  }
+  server.close();
+}

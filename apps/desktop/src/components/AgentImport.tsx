@@ -2,15 +2,7 @@ import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useId, useState } from "react";
-import {
-  Check,
-  Download,
-  FileText,
-  FolderOpen,
-  Loader2,
-  Plug,
-  Sparkles,
-} from "lucide-react";
+import { Check, Download, FileText, FolderOpen, Loader2, Plug, Sparkles } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, chooseDirectory, desktop, errorText } from "../lib/bridge";
 import type { Resource } from "../lib/types";
@@ -41,22 +33,18 @@ const icons = {
   instruction: FileText,
 };
 const group = (item: Item) =>
-  item.kind === "rule" &&
-  /^(AGENTS?(?:\.override)?|CLAUDE|GEMINI|QWEN)\.md$/i.test(item.name)
+  item.kind === "rule" && /^(AGENTS?(?:\.override)?|CLAUDE|GEMINI|QWEN)\.md$/i.test(item.name)
     ? "instruction"
     : item.kind;
 const emptyLabels: Record<string, string> = {
   mcp: "未发现 MCP 配置，支持 config.toml、settings.json、mcp.json 等。",
   skill: "未发现 Skills，扫描 skills、共享 Skills 和 .system 内置目录。",
   rule: "未发现规则，扫描 rules、instructions 和 .cursor/rules 等目录。",
-  instruction:
-    "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
+  instruction: "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
 };
 export function AgentImport({ onImported }: { onImported?: () => void }) {
   const hub = useHub();
-  const agents = hub.agents.filter((a) =>
-    hub.detections.some((d) => d.id === a.id && d.installed),
-  );
+  const agents = hub.agents.filter((a) => hub.detections.some((d) => d.id === a.id && d.installed));
   const [agentId, setAgentId] = useState("");
   const [directory, setDirectory] = useState<string>();
   const [preview, setPreview] = useState<Preview>();
@@ -83,11 +71,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
       .then((p) => {
         if (!alive) return;
         setPreview(p);
-        setSelected(
-          p.items
-            .filter((i) => i.enabled && !i.alreadyImported)
-            .map((i) => i.id),
-        );
+        setSelected(p.items.filter((i) => i.enabled && !i.alreadyImported).map((i) => i.id));
       })
       .catch((e) => {
         if (alive) setError(errorText(e));
@@ -101,8 +85,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
   }, [current?.id, directory, revision]);
   const items = preview?.items.filter((i) => group(i) === category) || [];
   const available = items.filter((i) => !i.alreadyImported);
-  const allSelected =
-    available.length > 0 && available.every((i) => selected.includes(i.id));
+  const allSelected = available.length > 0 && available.every((i) => selected.includes(i.id));
   const importSelected = async () => {
     if (!current) return;
     setImporting(true);
@@ -116,9 +99,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
       const latest = useHub.getState();
       latest.update({
         resources: [
-          ...latest.resources.filter(
-            (r) => !result.imported.some((i) => i.id === r.id),
-          ),
+          ...latest.resources.filter((r) => !result.imported.some((i) => i.id === r.id)),
           ...result.imported,
         ],
       });
@@ -187,7 +168,12 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
         </p>
       )}
       {!current && (
-        <Empty title="暂无可导入的 Agent" description={desktop ? "安装并登录 Agent 后读取已有配置。" : "请在桌面应用中导入本机配置。"}>
+        <Empty
+          title="暂无可导入的 Agent"
+          description={
+            desktop ? "安装并登录 Agent 后读取已有配置。" : "请在桌面应用中导入本机配置。"
+          }
+        >
           <UiButton
             className="secondary"
             disabled={hub.detecting}
@@ -208,9 +194,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
           <div className="import-tabs" role="tablist" aria-label="配置类型">
             {categories.map((kind, index) => {
               const Icon = icons[kind];
-              const count = preview.items.filter(
-                (i) => group(i) === kind,
-              ).length;
+              const count = preview.items.filter((i) => group(i) === kind).length;
               return (
                 <UiButton
                   key={kind}
@@ -235,9 +219,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
                     if (next < 0) return;
                     event.preventDefault();
                     setCategory(categories[next]);
-                    document
-                      .getElementById(`${tabsId}-${categories[next]}`)
-                      ?.focus();
+                    document.getElementById(`${tabsId}-${categories[next]}`)?.focus();
                   }}
                 >
                   <Icon size={14} />
@@ -260,15 +242,8 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
                 onClick={() =>
                   setSelected(
                     allSelected
-                      ? selected.filter(
-                          (id) => !available.some((i) => i.id === id),
-                        )
-                      : [
-                          ...new Set([
-                            ...selected,
-                            ...available.map((i) => i.id),
-                          ]),
-                        ],
+                      ? selected.filter((id) => !available.some((i) => i.id === id))
+                      : [...new Set([...selected, ...available.map((i) => i.id)])],
                   )
                 }
               >
@@ -283,9 +258,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
             aria-labelledby={`${tabsId}-${category}`}
           >
             <section className="import-group" key={category}>
-              {!items.length && (
-                <p className="import-group-empty">{emptyLabels[category]}</p>
-              )}
+              {!items.length && <p className="import-group-empty">{emptyLabels[category]}</p>}
               {items.map((item) => (
                 <label
                   className={`import-item ${item.alreadyImported ? "imported" : ""}`}
@@ -298,9 +271,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
                     disabled={importing || item.alreadyImported}
                     onChange={(e) =>
                       setSelected((ids) =>
-                        e.target.checked
-                          ? [...ids, item.id]
-                          : ids.filter((id) => id !== item.id),
+                        e.target.checked ? [...ids, item.id] : ids.filter((id) => id !== item.id),
                       )
                     }
                   />
@@ -329,9 +300,7 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
           )}
         </>
       )}
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       {result && (
         <div role="status" className="import-result">
           <p>
@@ -345,19 +314,13 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
         </div>
       )}
       <div className="import-footer">
-        <small>
-          复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。
-        </small>
+        <small>复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。</small>
         <UiButton
           className="primary"
           disabled={!selected.length || importing || loading}
           onClick={() => void importSelected()}
         >
-          {importing ? (
-            <Loader2 className="spin" size={14} />
-          ) : (
-            <Download size={14} />
-          )}
+          {importing ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
           导入{selected.length ? ` ${selected.length} 项` : "配置"}
         </UiButton>
       </div>

@@ -273,7 +273,11 @@ impl Process {
                 if let Some(content) = v["message"]["content"].as_array() {
                     for b in content {
                         if b["type"] == "tool_result" {
-                            self.emit("tool", b.clone());
+                            let mut result = b.clone();
+                            if let Some(metadata) = v.get("tool_use_result").filter(|v| v.is_object()) {
+                                result["result"] = metadata.clone();
+                            }
+                            self.emit("tool", result);
                         }
                     }
                 }

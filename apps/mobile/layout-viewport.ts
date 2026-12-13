@@ -4,11 +4,8 @@ import { Platform } from "react-native";
 // RN Web's window dimensions follow visualViewport (and thus the keyboard).
 // Full-screen navigation surfaces must instead keep the layout viewport bounds.
 export function useLayoutViewportHeight(windowHeight: number) {
-  const read = () =>
-    document.documentElement.clientHeight || window.innerHeight;
-  const [height, setHeight] = useState(() =>
-    Platform.OS === "web" ? read() : windowHeight,
-  );
+  const read = () => document.documentElement.clientHeight || window.innerHeight;
+  const [height, setHeight] = useState(() => (Platform.OS === "web" ? read() : windowHeight));
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const update = () => setHeight(read());
@@ -29,8 +26,9 @@ export function useVisualViewport() {
       const unscaled = viewport && Math.abs(viewport.scale - 1) < 0.01;
       const height = unscaled ? viewport.height : document.documentElement.clientHeight;
       const top = unscaled ? Math.max(0, viewport.offsetTop) : 0;
-      setBounds(previous => previous?.height === height && previous.top === top
-        ? previous : { height, top });
+      setBounds((previous) =>
+        previous?.height === height && previous.top === top ? previous : { height, top },
+      );
     };
     const schedule = () => {
       cancelAnimationFrame(frame);

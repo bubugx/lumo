@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 const output = resolve("work/notifications-2026-11-15/ui");
 await mkdir(output, { recursive: true });
-const source = `import React from 'react';import{createRoot}from'react-dom/client';import{SettingsPage}from'./components/Management';import{SchedulesPage}from'./components/Schedules';import{useHub}from'./lib/store';import{flushScheduledNotifications}from'./lib/schedule-notifications';import'./styles.css';import'./theme.css';
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{SettingsPage}from'./components/Management';import{SchedulesPage}from'./components/Schedules';import{useHub}from'./lib/store';import{flushScheduledNotifications}from'./lib/schedule-notifications';import'./styles.less';import'./theme.less';
 const secretKeys=['webhookUrl','secret','token','appSecret','contextToken','syncBuf','appToken','botToken','botSecret'];let channels=JSON.parse(localStorage.getItem('notify-channels')||'[]'),failure=false;const notices=[];const pub=c=>({...c,config:Object.fromEntries(Object.entries(c.config).filter(([k])=>!secretKeys.includes(k))),configuredSecrets:secretKeys.filter(k=>c.config[k])});const persist=()=>localStorage.setItem('notify-channels',JSON.stringify(channels));
 window.__notifyMock=async(command,args)=>{
 if(command==='notification_channels')return channels.map(pub);
@@ -76,9 +76,7 @@ async function select(label, option) {
 async function add(kind, name, fields = {}) {
   await page.getByRole("button", { name: "添加通知渠道", exact: true }).click();
   await select("通知平台", kind);
-  await dialog()
-    .getByRole("textbox", { name: "渠道名称", exact: true })
-    .fill(name);
+  await dialog().getByRole("textbox", { name: "渠道名称", exact: true }).fill(name);
   for (const [label, value] of Object.entries(fields))
     await dialog().getByLabel(label, { exact: true }).fill(value);
 }
@@ -87,16 +85,11 @@ async function save() {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
 }
 async function run() {
-  const before = await page.evaluate(
-    () => window.__qa.hub.getState().schedules[0].runs.length,
-  );
+  const before = await page.evaluate(() => window.__qa.hub.getState().schedules[0].runs.length);
   await page.getByRole("button", { name: "立即运行 通知链路验收" }).click();
   await page.waitForFunction((n) => {
     const r = window.__qa.hub.getState().schedules[0].runs;
-    return (
-      r.length > n &&
-      ["sent", "error", "unknown"].includes(r[0].notification?.state)
-    );
+    return r.length > n && ["sent", "error", "unknown"].includes(r[0].notification?.state);
   }, before);
 }
 try {
@@ -104,50 +97,45 @@ try {
   await page.getByRole("button", { name: "消息通知", exact: true }).click();
   await page.getByRole("heading", { name: "消息通知", exact: true }).waitFor();
   await add("飞书 / Lark", "飞书工作群", {
-    "Webhook 地址":
-      "https://open.feishu.cn/open-apis/bot/v2/hook/fixture-secret",
+    "Webhook 地址": "https://open.feishu.cn/open-apis/bot/v2/hook/fixture-secret",
     签名密钥: "fixture-signing-secret",
   });
   await dialog().getByLabel("允许从此客户端派发任务").check();
   await select("聊天任务 Agent", "Codex");
   await select("聊天任务工作区", "任务控制工作区");
   await dialog().getByLabel("应用 App ID / Client ID", { exact: true }).fill("cli-fixture");
-  await dialog().getByLabel("应用 App Secret / Client Secret", { exact: true }).fill("fixture-control-secret");
+  await dialog()
+    .getByLabel("应用 App Secret / Client Secret", { exact: true })
+    .fill("fixture-control-secret");
   await dialog().getByLabel("接收任务的会话 ID", { exact: true }).fill("oc_fixture_chat");
   await dialog().getByLabel("允许派发任务的用户 ID", { exact: true }).fill("ou_fixture_owner");
   await page.screenshot({ path: join(output, "channel-control-settings.png") });
   await save();
   checks.push("任务控制可选择 Agent、工作区和权限，并填写应用凭据、会话及授权用户");
-  let card = page
-    .locator(".notification-channel")
-    .filter({ hasText: "飞书工作群" });
+  const card = page.locator(".notification-channel").filter({ hasText: "飞书工作群" });
   await card.getByRole("button", { name: "测试", exact: true }).click();
-  await page
-    .getByRole("status")
-    .filter({ hasText: "测试消息发送成功" })
-    .waitFor();
+  await page.getByRole("status").filter({ hasText: "测试消息发送成功" }).waitFor();
   await card.getByRole("button", { name: "编辑通知渠道 飞书工作群" }).click();
-  assert.equal(
-    await dialog().getByLabel("Webhook 地址", { exact: true }).inputValue(),
-    "",
-  );
+  assert.equal(await dialog().getByLabel("Webhook 地址", { exact: true }).inputValue(), "");
   assert.match(
-    await dialog()
-      .getByLabel("Webhook 地址", { exact: true })
-      .getAttribute("placeholder"),
+    await dialog().getByLabel("Webhook 地址", { exact: true }).getAttribute("placeholder"),
     /已保存/,
   );
-  assert.equal(await dialog().getByLabel("应用 App Secret / Client Secret", { exact: true }).inputValue(), "");
-  assert.equal(await dialog().getByLabel("允许派发任务的用户 ID", { exact: true }).inputValue(), "ou_fixture_owner");
+  assert.equal(
+    await dialog().getByLabel("应用 App Secret / Client Secret", { exact: true }).inputValue(),
+    "",
+  );
+  assert.equal(
+    await dialog().getByLabel("允许派发任务的用户 ID", { exact: true }).inputValue(),
+    "ou_fixture_owner",
+  );
   assert.equal(await dialog().getByLabel("允许从此客户端派发任务").isChecked(), true);
   checks.push("重新编辑保留控制配置，应用密钥脱敏且留空保留");
   await dialog().getByLabel("渠道名称", { exact: true }).fill("飞书日报群");
   await save();
   assert.match(
     await page.evaluate(
-      () =>
-        JSON.parse(localStorage.getItem("notify-channels"))[0].config
-          .webhookUrl,
+      () => JSON.parse(localStorage.getItem("notify-channels"))[0].config.webhookUrl,
     ),
     /fixture-secret/,
   );
@@ -161,13 +149,8 @@ try {
     "App ID": "1234",
     "App Secret": "fixture-app-secret",
   });
-  await dialog()
-    .getByRole("button", { name: "识别接收对象", exact: true })
-    .click();
-  await dialog()
-    .getByRole("status")
-    .filter({ hasText: "接收对象已识别并保存" })
-    .waitFor();
+  await dialog().getByRole("button", { name: "识别接收对象", exact: true }).click();
+  await dialog().getByRole("status").filter({ hasText: "接收对象已识别并保存" }).waitFor();
   assert.equal(
     await dialog().getByLabel("接收对象 OpenID", { exact: true }).inputValue(),
     "QQ_OPENID",
@@ -175,15 +158,10 @@ try {
   await save();
   checks.push("QQ 识别入口填入接收 OpenID 并保存");
   await add("微信 · ClawBot", "微信个人提醒");
-  await dialog()
-    .getByRole("button", { name: "微信扫码连接", exact: true })
-    .click();
+  await dialog().getByRole("button", { name: "微信扫码连接", exact: true }).click();
   await dialog().getByRole("img", { name: "微信连接二维码" }).waitFor();
   await page.screenshot({ path: join(output, "wechat-qr.png") });
-  await dialog()
-    .getByRole("status")
-    .filter({ hasText: "微信接收对象已绑定" })
-    .waitFor();
+  await dialog().getByRole("status").filter({ hasText: "微信接收对象已绑定" }).waitFor();
   await save();
   checks.push(
     "微信扫码二维码、确认连接、等待用户消息和接收绑定状态完整呈现（原生 API 使用 fixture）",
@@ -194,14 +172,9 @@ try {
     [1000, "dark"],
   ]) {
     await page.setViewportSize({ width, height: 1000 });
-    await page.evaluate(
-      (t) => (document.documentElement.dataset.theme = t),
-      theme,
-    );
+    await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
     assert.equal(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth > innerWidth,
-      ),
+      await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
     );
     await page.screenshot({
@@ -226,30 +199,19 @@ try {
   assert.equal(first.notice.channelIds.length, 2);
   assert.match(first.notice.notice.text, /日报已完成/);
   assert.equal(first.run.notification.state, "sent");
-  checks.push(
-    "生产 runScheduledTask 到通知派发：微信和飞书绑定快照、真实最终答复、发送回执",
-  );
+  checks.push("生产 runScheduledTask 到通知派发：微信和飞书绑定快照、真实最终答复、发送回执");
   await page.getByRole("button", { name: "编辑 通知链路验收" }).click();
-  await dialog()
-    .getByRole("button", { name: "管理通知渠道", exact: true })
-    .click();
+  await dialog().getByRole("button", { name: "管理通知渠道", exact: true }).click();
   await dialog().getByText("微信个人提醒", { exact: true }).waitFor();
   await dialog().getByRole("button", { name: "关闭弹窗", exact: true }).click();
-  await dialog()
-    .getByRole("button", { name: "恢复系统通知", exact: true })
-    .click();
+  await dialog().getByRole("button", { name: "恢复系统通知", exact: true }).click();
   await dialog().getByRole("button", { name: "保存任务", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await run();
-  assert.deepEqual(
-    await page.evaluate(() => window.__qa.notices.at(-1).channelIds),
-    [],
-  );
+  assert.deepEqual(await page.evaluate(() => window.__qa.notices.at(-1).channelIds), []);
   assert.equal(
     await page.evaluate(
-      () =>
-        window.__qa.hub.getState().schedules[0].runs[0].notification.receipts[0]
-          .channelId,
+      () => window.__qa.hub.getState().schedules[0].runs[0].notification.receipts[0].channelId,
     ),
     "system",
   );
@@ -265,24 +227,16 @@ try {
     .first()
     .getByRole("button", { name: /执行详情/ })
     .click();
-  await dialog()
-    .getByRole("heading", { name: "消息通知 · 发送失败或未确认" })
-    .waitFor();
+  await dialog().getByRole("heading", { name: "消息通知 · 发送失败或未确认" }).waitFor();
   await dialog().getByText("系统通知 · 已提交发送", { exact: true }).waitFor();
   await page.screenshot({ path: join(output, "delivery-fallback.png") });
   await dialog().getByRole("button", { name: "关闭弹窗", exact: true }).click();
-  checks.push(
-    "外部渠道失败、系统回退和任务成功状态独立；执行详情展示具体失败原因",
-  );
-  const count = await page.evaluate(
-    () => window.__qa.hub.getState().schedules[0].runs.length,
-  );
+  checks.push("外部渠道失败、系统回退和任务成功状态独立；执行详情展示具体失败原因");
+  const count = await page.evaluate(() => window.__qa.hub.getState().schedules[0].runs.length);
   await page.reload();
   await page.getByRole("button", { name: "定时任务验收", exact: true }).click();
   assert.equal(
-    await page.evaluate(
-      () => window.__qa.hub.getState().schedules[0].runs.length,
-    ),
+    await page.evaluate(() => window.__qa.hub.getState().schedules[0].runs.length),
     count,
   );
   await page.evaluate(() => window.__qa.flush());

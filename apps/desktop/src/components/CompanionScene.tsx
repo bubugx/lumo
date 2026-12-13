@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isReducedMotion } from "@lumo/ui/motion";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { call, desktop } from "../lib/bridge";
@@ -41,14 +42,7 @@ export function Companion({
         });
     };
     const scene = new THREE.Scene();
-    const camera = new THREE.OrthographicCamera(
-      -1.55,
-      1.55,
-      1.55,
-      -1.55,
-      0.1,
-      100,
-    );
+    const camera = new THREE.OrthographicCamera(-1.55, 1.55, 1.55, -1.55, 0.1, 100);
     camera.position.set(0.2, 1.85, 7);
     camera.lookAt(0.08, 1.23, 0);
     let renderer: THREE.WebGLRenderer;
@@ -82,8 +76,7 @@ export function Companion({
         // Frame the complete silhouette with room for floating, waving and the folded hat.
         const center = frameBounds.getCenter(new THREE.Vector3());
         const extent = frameBounds.getSize(new THREE.Vector3());
-        const halfHeight =
-          Math.max(extent.y + 0.28, (extent.x + 0.32) / aspect) / 2;
+        const halfHeight = Math.max(extent.y + 0.28, (extent.x + 0.32) / aspect) / 2;
         camera.left = center.x - halfHeight * aspect;
         camera.right = center.x + halfHeight * aspect;
         camera.top = center.y + halfHeight + 0.025;
@@ -109,9 +102,7 @@ export function Companion({
       scene.add(model);
       scene.updateMatrixWorld(true);
       camera.updateMatrixWorld(true);
-      frameBounds = new THREE.Box3()
-        .setFromObject(model)
-        .applyMatrix4(camera.matrixWorldInverse);
+      frameBounds = new THREE.Box3().setFromObject(model).applyMatrix4(camera.matrixWorldInverse);
       resize();
       report("webgl2");
     };
@@ -138,13 +129,10 @@ export function Companion({
       depthWrite: false,
     });
     const sparkGeometry = new THREE.OctahedronGeometry(0.024);
-    for (let i = 0; i < 18; i++)
-      dust.add(new THREE.Mesh(sparkGeometry, sparkMaterial.clone()));
-    let armRight: THREE.Object3D | undefined,
-      armLeft: THREE.Object3D | undefined;
+    for (let i = 0; i < 18; i++) dust.add(new THREE.Mesh(sparkGeometry, sparkMaterial.clone()));
+    let armRight: THREE.Object3D | undefined, armLeft: THREE.Object3D | undefined;
     let rightBase: THREE.Euler | undefined, leftBase: THREE.Euler | undefined;
-    let rightPosition: THREE.Vector3 | undefined,
-      leftPosition: THREE.Vector3 | undefined;
+    let rightPosition: THREE.Vector3 | undefined, leftPosition: THREE.Vector3 | undefined;
     let hat: THREE.Object3D | undefined,
       hatBase: THREE.Euler | undefined,
       smile: THREE.Object3D | undefined;
@@ -162,13 +150,7 @@ export function Companion({
       material: THREE.MeshBasicMaterial = faceMaterial,
     ) =>
       new THREE.Mesh(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3(points),
-          20,
-          width,
-          6,
-          false,
-        ),
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 20, width, 6, false),
         material,
       );
     const browLeft = faceLine([
@@ -211,10 +193,7 @@ export function Companion({
       0.01,
       symbolMaterial,
     );
-    const questionDot = new THREE.Mesh(
-      new THREE.SphereGeometry(0.012, 12, 8),
-      symbolMaterial,
-    );
+    const questionDot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), symbolMaterial);
     questionDot.position.y = -0.012;
     question.add(questionLine, questionDot);
     scene.add(question);
@@ -236,10 +215,7 @@ export function Companion({
     const footsteps = new THREE.Group();
     scene.add(footsteps);
     for (let i = 0; i < 5; i++) {
-      const p = new THREE.Mesh(
-        new THREE.SphereGeometry(0.022, 12, 8),
-        sparkMaterial.clone(),
-      );
+      const p = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 8), sparkMaterial.clone());
       p.scale.set(1.5, 0.35, 1);
       footsteps.add(p);
     }
@@ -256,18 +232,21 @@ export function Companion({
         frame = 0;
       } else if (!frame) animate();
     };
-    const intersection = new IntersectionObserver(entries => {
+    const intersection = new IntersectionObserver((entries) => {
       inViewport = entries[0]?.isIntersecting ?? false;
       updateVisibility();
     });
     intersection.observe(element);
     document.addEventListener("visibilitychange", updateVisibility);
     const start = performance.now();
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     function animate() {
-      if (!alive || !inViewport || document.hidden) { frame = 0; return; }
+      if (!alive || !inViewport || document.hidden) {
+        frame = 0;
+        return;
+      }
       frame = requestAnimationFrame(animate);
-      const t = (performance.now() - start) / 1000;
+      const reduced = isReducedMotion();
+      const t = reduced ? 0 : (performance.now() - start) / 1000;
       const state = statusRef.current;
       if (model) {
         const greeting = Date.now() - touched.current < 2600;
@@ -276,15 +255,10 @@ export function Companion({
         const celebration = state === "completed" || greeting;
         const pose = companionPose(state, t, reduced);
         const blend = 0.12;
-        model.position.x = THREE.MathUtils.lerp(
-          model.position.x,
-          pose.x,
-          blend,
-        );
+        model.position.x = THREE.MathUtils.lerp(model.position.x, pose.x, blend);
         model.position.y = THREE.MathUtils.lerp(
           model.position.y,
-          pose.y +
-            (!reduced && greeting ? Math.abs(Math.sin(t * 6)) * 0.045 : 0),
+          pose.y + (!reduced && greeting ? Math.abs(Math.sin(t * 6)) * 0.045 : 0),
           blend,
         );
         model.rotation.y = THREE.MathUtils.lerp(
@@ -294,9 +268,7 @@ export function Companion({
         );
         model.rotation.z = THREE.MathUtils.lerp(
           model.rotation.z,
-          pose.rz +
-            tilt +
-            (!reduced && celebration ? Math.sin(t * 4) * 0.035 : 0),
+          pose.rz + tilt + (!reduced && celebration ? Math.sin(t * 4) * 0.035 : 0),
           blend,
         );
         model.rotation.x = THREE.MathUtils.lerp(
@@ -307,10 +279,11 @@ export function Companion({
         if (!bindingsReady) {
           bindingsReady = true;
           wandCore = model.getObjectByName("WandCore");
-          model.traverse(node => {
+          model.traverse((node) => {
             if (!(node instanceof THREE.Mesh)) return;
             for (const material of Array.isArray(node.material) ? node.material : [node.material])
-              if (material instanceof THREE.MeshStandardMaterial && material.name.includes("jade")) jadeMaterials.add(material);
+              if (material instanceof THREE.MeshStandardMaterial && material.name.includes("jade"))
+                jadeMaterials.add(material);
           });
           armRight = model.getObjectByName("ArmRightPivot");
           armLeft = model.getObjectByName("ArmLeftPivot");
@@ -324,10 +297,9 @@ export function Companion({
           model.traverse((node) => {
             if (node.userData.name === "Face · quiet smile") smile = node;
           });
-          eyes = [
-            model.getObjectByName("EyeLeft"),
-            model.getObjectByName("EyeRight"),
-          ].filter((e): e is THREE.Object3D => !!e);
+          eyes = [model.getObjectByName("EyeLeft"), model.getObjectByName("EyeRight")].filter(
+            (e): e is THREE.Object3D => !!e,
+          );
           eyePositions = eyes.map((eye) => eye.position.clone());
           (model.getObjectByName("LumoRoot") || model).add(expression);
         }
@@ -335,9 +307,7 @@ export function Companion({
         if (armRight && rightBase && rightPosition) {
           armRight.rotation.z = THREE.MathUtils.lerp(
             armRight.rotation.z,
-            rightBase.z +
-              pose.right +
-              (!reduced && celebration ? Math.sin(t * 5) * 0.34 : 0),
+            rightBase.z + pose.right + (!reduced && celebration ? Math.sin(t * 5) * 0.34 : 0),
             blend,
           );
           armRight.rotation.x = THREE.MathUtils.lerp(
@@ -376,21 +346,11 @@ export function Companion({
           );
         }
         if (hat && hatBase)
-          hat.rotation.z = THREE.MathUtils.lerp(
-            hat.rotation.z,
-            hatBase.z + pose.hat,
-            blend,
-          );
+          hat.rotation.z = THREE.MathUtils.lerp(hat.rotation.z, hatBase.z + pose.hat, blend);
         const blink =
-          !reduced && t % 4.7 > 4.53
-            ? Math.max(0.12, Math.abs(((t % 4.7) - 4.615) / 0.085))
-            : 1;
+          !reduced && t % 4.7 > 4.53 ? Math.max(0.12, Math.abs(((t % 4.7) - 4.615) / 0.085)) : 1;
         eyes.forEach((eye, i) => {
-          eye.scale.y = THREE.MathUtils.lerp(
-            eye.scale.y,
-            blink * pose.eyeScale,
-            0.35,
-          );
+          eye.scale.y = THREE.MathUtils.lerp(eye.scale.y, blink * pose.eyeScale, 0.35);
           eye.position.x = THREE.MathUtils.lerp(
             eye.position.x,
             eyePositions[i].x + pose.eyeX + pointer.current.x * 0.008,
@@ -401,11 +361,7 @@ export function Companion({
             eyePositions[i].y + pose.eyeY,
             blend,
           );
-          eye.rotation.z = THREE.MathUtils.lerp(
-            eye.rotation.z,
-            (i ? -1 : 1) * pose.eyeTilt,
-            blend,
-          );
+          eye.rotation.z = THREE.MathUtils.lerp(eye.rotation.z, (i ? -1 : 1) * pose.eyeTilt, blend);
         });
         expression.visible = state === "thinking" || state === "approval";
         thinkingMouth.visible = state === "thinking";
@@ -431,21 +387,13 @@ export function Companion({
         thoughtTrail.visible = state === "thinking";
         symbolMaterial.color.set(state === "approval" ? 0xf3cf8c : 0xb5a7f3);
         footsteps.visible = state === "running" && !reduced;
-        dust.visible =
-          !reduced &&
-          (state === "approval" || state === "running" || celebration);
+        dust.visible = !reduced && (state === "approval" || state === "running" || celebration);
         const tip = wandTip.set(1.05, 1.705, 0.54);
         if (wandCore) wandCore.getWorldPosition(tip);
         if (state === "thinking") {
-          question.position.set(
-            -0.98,
-            1.82 + (reduced ? 0 : Math.sin(t * 1.4) * 0.018),
-            0.56,
-          );
+          question.position.set(-0.98, 1.82 + (reduced ? 0 : Math.sin(t * 1.4) * 0.018), 0.56);
           question.scale.setScalar(1.18);
-          symbolMaterial.opacity = reduced
-            ? 0.9
-            : 0.65 + Math.sin(t * 1.4) * 0.25;
+          symbolMaterial.opacity = reduced ? 0.9 : 0.65 + Math.sin(t * 1.4) * 0.25;
         } else {
           question.position.set(tip.x - 0.08, tip.y + 0.06, tip.z + 0.08);
           question.scale.setScalar(1);
@@ -455,23 +403,16 @@ export function Companion({
         thoughtTrail.children.forEach((dot, i) => {
           const p = thoughtPositions[i];
           const pulse = reduced ? 1 : (Math.sin(t * 2.4 - i * 0.9) + 1) / 2;
-          dot.position.y =
-            p[1] + (reduced ? 0 : Math.sin(t * 1.4 - i * 0.6) * 0.012);
-          (
-            dot as THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
-          ).material.opacity = 0.3 + pulse * 0.6;
+          dot.position.y = p[1] + (reduced ? 0 : Math.sin(t * 1.4 - i * 0.6) * 0.012);
+          (dot as THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>).material.opacity =
+            0.3 + pulse * 0.6;
           dot.scale.setScalar(0.85 + pulse * 0.2);
         });
         footsteps.children.forEach((p, i) => {
           const phase = (t * 2.0 + i / 5) % 1;
-          p.position.set(
-            -phase * 0.7 + 0.16,
-            0.1 + Math.sin(phase * Math.PI) * 0.035,
-            0.32,
-          );
-          (
-            p as THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
-          ).material.opacity = (1 - phase) * 0.45;
+          p.position.set(-phase * 0.7 + 0.16, 0.1 + Math.sin(phase * Math.PI) * 0.035, 0.32);
+          (p as THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>).material.opacity =
+            (1 - phase) * 0.45;
         });
         dust.children.forEach((p, i) => {
           const phase = (t * (celebration ? 0.5 : 0.25) + i / 18) % 1;
@@ -484,21 +425,19 @@ export function Companion({
                 : 0.08 + phase * 0.16;
           p.position.set(
             tip.x + Math.cos(a) * r,
-            tip.y +
-              Math.sin(a) * r +
-              (celebration ? phase * 0.25 : phase * 0.16),
+            tip.y + Math.sin(a) * r + (celebration ? phase * 0.25 : phase * 0.16),
             tip.z + 0.04 + Math.sin(a * 0.7) * r * 0.3,
           );
           p.rotation.z = t + i;
           (p as THREE.Mesh).scale.setScalar(celebration ? 1.6 - phase : 0.8);
           const m = (p as THREE.Mesh).material as THREE.MeshBasicMaterial;
           m.opacity = (1 - phase) * 0.8;
-          m.color.set(
-            state === "approval" ? 0xe2c78a : celebration ? 0xe9d298 : 0xa5dbcb,
-          );
+          m.color.set(state === "approval" ? 0xe2c78a : celebration ? 0xe9d298 : 0xa5dbcb);
         });
         for (const material of jadeMaterials) {
-          material.emissive.set(state === "approval" ? "#e4a951" : state === "error" ? "#d77769" : "#81d6b8");
+          material.emissive.set(
+            state === "approval" ? "#e4a951" : state === "error" ? "#d77769" : "#81d6b8",
+          );
           material.emissiveIntensity = state === "thinking" ? 0.5 + Math.sin(t * 3) * 0.35 : 0.5;
         }
       }
@@ -515,8 +454,7 @@ export function Companion({
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh) {
           o.geometry.dispose();
-          for (const m of Array.isArray(o.material) ? o.material : [o.material])
-            m.dispose();
+          for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.dispose();
         }
       });
       renderer.dispose();
@@ -554,13 +492,7 @@ export function Companion({
         if (e.key === "Enter") touched.current = Date.now();
       }}
     >
-      {fallback && (
-        <img
-          draggable={false}
-          src="/mascot/lumo.png"
-          alt="握着光之魔法棒的 Lumo"
-        />
-      )}
+      {fallback && <img draggable={false} src="/mascot/lumo.png" alt="握着光之魔法棒的 Lumo" />}
     </div>
   );
 }

@@ -8,9 +8,7 @@ export function readTranscriptBlock(block: ToolBlock): Promise<ToolBlock> {
   let job = pending.get(block.textSource);
   if (!job) {
     const hash = block.textSource;
-    job = call<string>("read_transcript_text", { hash }).finally(() =>
-      pending.delete(hash),
-    );
+    job = call<string>("read_transcript_text", { hash }).finally(() => pending.delete(hash));
     pending.set(hash, job);
   }
   return job.then((text) => ({ ...block, text }));

@@ -39,20 +39,25 @@ export function useConversationScroll(sessionId: string | undefined) {
     let measuredHeight = el.scrollHeight;
     let measuredViewport = el.clientHeight;
     const rememberAnchor = () => {
-      if (follow.current) { readingAnchor = undefined; return; }
+      if (follow.current) {
+        readingAnchor = undefined;
+        return;
+      }
       const messages = body.querySelector(".messages")?.children;
       if (!messages?.length) return;
       const top = el.getBoundingClientRect().top;
       // Message positions are ordered. Avoid measuring every old message on
       // every scroll event, including content hidden by content-visibility.
-      let low = 0, high = messages.length;
+      let low = 0,
+        high = messages.length;
       while (low < high) {
         const mid = (low + high) >>> 1;
         if (messages[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
         else high = mid;
       }
       const element = messages[low] as HTMLElement | undefined;
-      if (element?.classList.contains("message")) readingAnchor = { element, offset: element.getBoundingClientRect().top - top };
+      if (element?.classList.contains("message"))
+        readingAnchor = { element, offset: element.getBoundingClientRect().top - top };
     };
     const sync = () => {
       // WebKit can report an intermediate scroll offset before the layout
@@ -86,7 +91,10 @@ export function useConversationScroll(sessionId: string | undefined) {
       // Preserve the visible message when a worker formats history or older
       // rows mount. Leave user-initiated scrolling to the browser.
       if (readingAnchor?.element.isConnected) {
-        const delta = readingAnchor.element.getBoundingClientRect().top - el.getBoundingClientRect().top - readingAnchor.offset;
+        const delta =
+          readingAnchor.element.getBoundingClientRect().top -
+          el.getBoundingClientRect().top -
+          readingAnchor.offset;
         if (Math.abs(delta) > 0.5) el.scrollTop += delta;
       }
     });

@@ -5,5 +5,7 @@ mod authority;
 mod commands;
 mod http;
 mod tools;
+mod proposal_test;
+pub use proposal_test::*;
 pub(crate) use authority::policy as authority_policy;
 pub use commands::*;

@@ -10,32 +10,35 @@ test("a responsive relay cannot mask an unresponsive desktop", async () => {
   const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
   const sockets: DeviceSocket[] = [];
   const methods: string[] = [];
-  const channel = new DeviceChannel({
-    randomBytes,
-    uuid: () => crypto.randomUUID(),
-    name: "Phone",
-    storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
-    createSocket() {
-      const socket: DeviceSocket = {
-        readyState: 1,
-        onopen: null,
-        onmessage: null,
-        onerror: null,
-        onclose: null,
-        send(raw) {
-          const data = JSON.parse(raw);
-          if (data.type === "ping") deliver(socket, { type: "pong" });
-          if (data.type === "packet") {
-            const body = decryptPacket(key, room, data.payload) as { method?: string };
-            if (body.method) methods.push(body.method);
-          }
-        },
-        close: vi.fn(),
-      };
-      sockets.push(socket);
-      return socket;
+  const channel = new DeviceChannel(
+    {
+      randomBytes,
+      uuid: () => crypto.randomUUID(),
+      name: "Phone",
+      storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+      createSocket() {
+        const socket: DeviceSocket = {
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send(raw) {
+            const data = JSON.parse(raw);
+            if (data.type === "ping") deliver(socket, { type: "pong" });
+            if (data.type === "packet") {
+              const body = decryptPacket(key, room, data.payload) as { method?: string };
+              if (body.method) methods.push(body.method);
+            }
+          },
+          close: vi.fn(),
+        };
+        sockets.push(socket);
+        return socket;
+      },
     },
-  }, false);
+    false,
+  );
   function deliver(socket: DeviceSocket, value: object) {
     socket.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
   }
@@ -46,10 +49,15 @@ test("a responsive relay cannot mask an unresponsive desktop", async () => {
     socket.onopen?.({} as Event);
     deliver(socket, {
       type: "packet",
-      payload: encryptPacket(key, room, {
-        type: "snapshot",
-        result: { ...emptySnapshot, capabilities: ["desktop_ping"] },
-      }, randomBytes),
+      payload: encryptPacket(
+        key,
+        room,
+        {
+          type: "snapshot",
+          result: { ...emptySnapshot, capabilities: ["desktop_ping"] },
+        },
+        randomBytes,
+      ),
     });
     expect(channel.state.status).toBe("connected");
     const pending = channel.request("send_message", { text: "保留的草稿" });

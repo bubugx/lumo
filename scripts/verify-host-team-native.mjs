@@ -1,23 +1,73 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn,execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,readFile,rm,copyFile} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-const output=resolve('work/deploy/host-team-native');
-const reportPath=resolve(process.env.LUMO_QA_REPORT||'work/agent-install-research/host-team-native-result.json');
-await rm(join(homedir(),'.lumo/instances/studio.lumo.qa.host-team'),{recursive:true,force:true});
-const temp=await mkdtemp(join(tmpdir(),'lumo-team-ui-'));
-const project=join(temp,'project'),log=join(temp,'turns.jsonl');await mkdir(project);await writeFile(log,'');await writeFile(join(project,'notes.md'),'# baseline\n');
-for(const args of [['init'],['config','user.name','QA'],['config','user.email','qa@example.test'],['add','.'],['commit','-m','baseline']])execFileSync('git',args,{cwd:project,stdio:'ignore'});
-let native,restarts=0,finish;const result=new Promise(done=>finish=done);
-const launch=()=>spawn(join(output,'native-lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let data='';for await(const chunk of req)data+=chunk;res.end('ok');if(req.url==='/restart'){restarts++;native.once('exit',()=>{native=launch();});native.kill('SIGKILL');}else if(req.url==='/result')finish(JSON.parse(data));else console.log('PROGRESS',data);});
-await new Promise(done=>server.listen(0,'127.0.0.1',done));const endpoint=`http://127.0.0.1:${server.address().port}`;
-const agent={id:'codex',name:'团队原生验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/team-peer.mjs')],protocol:'codex',env:{LUMO_QA_TEAM_LOG:log,LUMO_QA_TEAM_PROJECT:project,LUMO_QA_ROLE_CONTEXT:'1'},description:'本地协议验收',color:'#777'};
-const source=`
-import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, readFile, rm, copyFile } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+const output = resolve("work/deploy/host-team-native");
+const reportPath = resolve(
+  process.env.LUMO_QA_REPORT || "work/agent-install-research/host-team-native-result.json",
+);
+await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.host-team"), {
+  recursive: true,
+  force: true,
+});
+const temp = await mkdtemp(join(tmpdir(), "lumo-team-ui-"));
+const project = join(temp, "project"),
+  log = join(temp, "turns.jsonl");
+await mkdir(project);
+await writeFile(log, "");
+await writeFile(join(project, "notes.md"), "# baseline\n");
+for (const args of [
+  ["init"],
+  ["config", "user.name", "QA"],
+  ["config", "user.email", "qa@example.test"],
+  ["add", "."],
+  ["commit", "-m", "baseline"],
+])
+  execFileSync("git", args, { cwd: project, stdio: "ignore" });
+let native,
+  restarts = 0,
+  finish;
+const result = new Promise((done) => (finish = done));
+const launch = () =>
+  spawn(join(output, "native-lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let data = "";
+  for await (const chunk of req) data += chunk;
+  res.end("ok");
+  if (req.url === "/restart") {
+    restarts++;
+    native.once("exit", () => {
+      native = launch();
+    });
+    native.kill("SIGKILL");
+  } else if (req.url === "/result") finish(JSON.parse(data));
+  else console.log("PROGRESS", data);
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const agent = {
+  id: "codex",
+  name: "团队原生验收",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/team-peer.mjs")],
+  protocol: "codex",
+  env: { LUMO_QA_TEAM_LOG: log, LUMO_QA_TEAM_PROJECT: project, LUMO_QA_ROLE_CONTEXT: "1" },
+  description: "本地协议验收",
+  color: "#777",
+};
+const source = `
+import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const check=(v,m)=>{if(!v)throw Error(m)},wait=ms=>new Promise(r=>setTimeout(r,ms));
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
@@ -103,37 +153,191 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  await until(()=>chat('crash').messages.some(m=>text(m).includes('TEAM_BEGIN_crash_CRASH')),'强制退出前真实在途任务');
  await state().save();localStorage.setItem('team-stage','crash');await post('/restart',{});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500),sessions:state().sessions.map(s=>({id:s.id,status:s.status,teamRun:s.teamRun,execution:s.execution}))});}})();`;
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'team-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;if(id===resolve('apps/desktop/src/lib/bridge.ts')){if(!code.includes('const started = performance.now();'))throw Error('Bridge instrumentation anchor changed');return code.replace('const started = performance.now();',`if(command==='host_team_start' && (args as any)?.spec?.sessionId==='preparing'){(window as any).__teamStartPending=true;await new Promise(r=>setTimeout(r,300));}const started = performance.now();`);}}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName:'Lumo Team QA',identifier:'studio.lumo.qa.host-team',build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 团队宿主原生验收',width:1080,height:760}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- await copyFile(resolve('apps/desktop/src-tauri/target/debug/lumo'),join(output,'native-lumo'));
- native=launch();let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native team timeout')),180000))]).finally(()=>clearTimeout(timer));
- if(!report.passed&&native?.pid&&process.platform==='darwin'){
-  // Preserve the actual blocked stack before cleanup terminates the QA host.
-  try{execFileSync('sample',[String(native.pid),'1','-file',resolve('work/agent-install-research/host-team-native-failure.sample')],{stdio:'ignore',timeout:10000});}catch{}
- }
- const records=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));const turns=records.filter(e=>e.kind==='turn');
- const normalRecords=records.filter(t=>t.caseName==='normal');
- const planDone=normalRecords.find(t=>t.kind==='done'&&t.task==='plan').at;
- const firstWork=Math.min(...normalRecords.filter(t=>t.kind==='turn'&&['A','B'].includes(t.task)).map(t=>t.at));
- const dependencyDone=Math.max(...normalRecords.filter(t=>t.kind==='done'&&['A','B'].includes(t.task)).map(t=>t.at));
- const dependentStart=normalRecords.find(t=>t.kind==='turn'&&t.task==='C').at;
- const evidence={...report,validated:false,handoffMs:firstWork-planDone,dependencyHandoffMs:dependentStart-dependencyDone,turns:turns.map(t=>({case:t.caseName,task:t.task,pid:t.pid,at:t.at})),checkedAt:new Date().toISOString()};
- await writeFile(reportPath,JSON.stringify(evidence,null,2));assert.equal(report.passed,true,JSON.stringify(report));
- assert(records.some(r=>r.kind==='context-recall'&&r.verified),'未通过真实 MCP 按需读取共享上下文');
- assert(!turns.find(t=>t.caseName==='normal'&&t.task==='C').prompt.includes('RECALL_ONLY_CONTRACT'),'无关历史预先注入了执行角色上下文');
- assert(records.some(r=>r.kind==='steer'&&r.caseName==='guide'),'active guidance was not cooperatively steered');
- const byCase=name=>{
-  const sequence=turns.filter(t=>t.caseName===name&&!['coordinate','deliver'].includes(t.task)).map(t=>t.task);
-  // Disjoint writers launch concurrently; OS process readiness can reverse A/B.
-  // Dependency ordering and overlap are checked independently from timestamps.
-  for(let i=0;i<sequence.length-1;i++)if(new Set([sequence[i],sequence[i+1]]).size===2&&[sequence[i],sequence[i+1]].every(t=>['A','B'].includes(t))){sequence.splice(i,2,'A','B');i++;}
-  return sequence;
- };
- assert(turns.some(t=>t.caseName==='normal'&&t.task==='coordinate'));assert(turns.some(t=>t.caseName==='normal'&&t.task==='deliver'));
- const reviewTurn=turns.find(t=>t.caseName==='normal'&&t.task==='review');assert(reviewTurn.prompt.includes('独立复核者：role3')); 
- assert.deepEqual(byCase('direct'),['DIRECT']);assert.deepEqual(byCase('pointed'),['plan','HOLD','DIRECT']);assert.deepEqual(byCase('partial'),['plan','plan','A','B','C','review','review']);assert.deepEqual(byCase('normal'),['plan','A','B','C','review']);assert.deepEqual(byCase('correction'),['plan','A','B','C','review','FIX','review']);assert.deepEqual(byCase('bounded'),['plan','A','B','C','review',...Array.from({length:5},()=>['FIX','review']).flat()]);assert.deepEqual(byCase('failure'),['plan','A','B','A','B','C','review']);assert.deepEqual(byCase('guide'),['plan','HOLD','plan','GUIDED','review']);assert.deepEqual(byCase('preparing').filter(t=>!['plan','HOLD'].includes(t)),['GUIDED','review']);assert(!byCase('preparing').includes('OBSOLETE'));assert(byCase('preparing').filter(t=>t==='plan').length<=2);assert.deepEqual(byCase('legacy'),['GUIDED','review']);assert.deepEqual(byCase('crash'),['CRASH','CRASH']);assert.equal(restarts,1);
- const normal=records.filter(t=>t.caseName==='normal');assert(normal.find(t=>t.kind==='turn'&&t.task==='B').at<normal.find(t=>t.kind==='done'&&t.task==='A').at,'writers did not actually overlap');const cancelledPeer=turns.find(t=>t.caseName==='failure'&&t.task==='B');let peerAlive=false;try{process.kill(cancelledPeer.pid,0);peerAlive=true;}catch{}assert(!peerAlive,'failed team retained the cancelled member process');
- evidence.validated=true;evidence.automaticRoleLibrary=52;evidence.emptyRoster=true;evidence.liveMcpContextRecall=true;evidence.cooperativeGuidanceCheckpoint=true;await writeFile(reportPath,JSON.stringify(evidence,null,2));console.log('PASS',evidence);
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "team-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+          if (id === resolve("apps/desktop/src/lib/bridge.ts")) {
+            if (!code.includes("const started = performance.now();"))
+              throw Error("Bridge instrumentation anchor changed");
+            return code.replace(
+              "const started = performance.now();",
+              `if(command==='host_team_start' && (args as any)?.spec?.sessionId==='preparing'){(window as any).__teamStartPending=true;await new Promise(r=>setTimeout(r,300));}const started = performance.now();`,
+            );
+          }
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName: "Lumo Team QA",
+      identifier: "studio.lumo.qa.host-team",
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [{ label: "main", title: "Lumo 团队宿主原生验收", width: 1080, height: 760 }],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  await copyFile(resolve("apps/desktop/src-tauri/target/debug/lumo"), join(output, "native-lumo"));
+  native = launch();
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) => (timer = setTimeout(() => reject(Error("native team timeout")), 180000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  if (!report.passed && native?.pid && process.platform === "darwin") {
+    // Preserve the actual blocked stack before cleanup terminates the QA host.
+    try {
+      execFileSync(
+        "sample",
+        [
+          String(native.pid),
+          "1",
+          "-file",
+          resolve("work/agent-install-research/host-team-native-failure.sample"),
+        ],
+        { stdio: "ignore", timeout: 10000 },
+      );
+    } catch {}
+  }
+  const records = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const turns = records.filter((e) => e.kind === "turn");
+  const normalRecords = records.filter((t) => t.caseName === "normal");
+  const planDone = normalRecords.find((t) => t.kind === "done" && t.task === "plan").at;
+  const firstWork = Math.min(
+    ...normalRecords
+      .filter((t) => t.kind === "turn" && ["A", "B"].includes(t.task))
+      .map((t) => t.at),
+  );
+  const dependencyDone = Math.max(
+    ...normalRecords
+      .filter((t) => t.kind === "done" && ["A", "B"].includes(t.task))
+      .map((t) => t.at),
+  );
+  const dependentStart = normalRecords.find((t) => t.kind === "turn" && t.task === "C").at;
+  const evidence = {
+    ...report,
+    validated: false,
+    handoffMs: firstWork - planDone,
+    dependencyHandoffMs: dependentStart - dependencyDone,
+    turns: turns.map((t) => ({ case: t.caseName, task: t.task, pid: t.pid, at: t.at })),
+    checkedAt: new Date().toISOString(),
+  };
+  await writeFile(reportPath, JSON.stringify(evidence, null, 2));
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert(
+    records.some((r) => r.kind === "context-recall" && r.verified),
+    "未通过真实 MCP 按需读取共享上下文",
+  );
+  assert(
+    !turns
+      .find((t) => t.caseName === "normal" && t.task === "C")
+      .prompt.includes("RECALL_ONLY_CONTRACT"),
+    "无关历史预先注入了执行角色上下文",
+  );
+  assert(
+    records.some((r) => r.kind === "steer" && r.caseName === "guide"),
+    "active guidance was not cooperatively steered",
+  );
+  const byCase = (name) => {
+    const sequence = turns
+      .filter((t) => t.caseName === name && !["coordinate", "deliver"].includes(t.task))
+      .map((t) => t.task);
+    // Disjoint writers launch concurrently; OS process readiness can reverse A/B.
+    // Dependency ordering and overlap are checked independently from timestamps.
+    for (let i = 0; i < sequence.length - 1; i++)
+      if (
+        new Set([sequence[i], sequence[i + 1]]).size === 2 &&
+        [sequence[i], sequence[i + 1]].every((t) => ["A", "B"].includes(t))
+      ) {
+        sequence.splice(i, 2, "A", "B");
+        i++;
+      }
+    return sequence;
+  };
+  assert(turns.some((t) => t.caseName === "normal" && t.task === "coordinate"));
+  assert(turns.some((t) => t.caseName === "normal" && t.task === "deliver"));
+  const reviewTurn = turns.find((t) => t.caseName === "normal" && t.task === "review");
+  assert(reviewTurn.prompt.includes("独立复核者：role3"));
+  assert.deepEqual(byCase("direct"), ["DIRECT"]);
+  assert.deepEqual(byCase("pointed"), ["plan", "HOLD", "DIRECT"]);
+  assert.deepEqual(byCase("partial"), ["plan", "plan", "A", "B", "C", "review", "review"]);
+  assert.deepEqual(byCase("normal"), ["plan", "A", "B", "C", "review"]);
+  assert.deepEqual(byCase("correction"), ["plan", "A", "B", "C", "review", "FIX", "review"]);
+  assert.deepEqual(byCase("bounded"), [
+    "plan",
+    "A",
+    "B",
+    "C",
+    "review",
+    ...Array.from({ length: 5 }, () => ["FIX", "review"]).flat(),
+  ]);
+  assert.deepEqual(byCase("failure"), ["plan", "A", "B", "A", "B", "C", "review"]);
+  assert.deepEqual(byCase("guide"), ["plan", "HOLD", "plan", "GUIDED", "review"]);
+  assert.deepEqual(
+    byCase("preparing").filter((t) => !["plan", "HOLD"].includes(t)),
+    ["GUIDED", "review"],
+  );
+  assert(!byCase("preparing").includes("OBSOLETE"));
+  assert(byCase("preparing").filter((t) => t === "plan").length <= 2);
+  assert.deepEqual(byCase("legacy"), ["GUIDED", "review"]);
+  assert.deepEqual(byCase("crash"), ["CRASH", "CRASH"]);
+  assert.equal(restarts, 1);
+  const normal = records.filter((t) => t.caseName === "normal");
+  assert(
+    normal.find((t) => t.kind === "turn" && t.task === "B").at <
+      normal.find((t) => t.kind === "done" && t.task === "A").at,
+    "writers did not actually overlap",
+  );
+  const cancelledPeer = turns.find((t) => t.caseName === "failure" && t.task === "B");
+  let peerAlive = false;
+  try {
+    process.kill(cancelledPeer.pid, 0);
+    peerAlive = true;
+  } catch {}
+  assert(!peerAlive, "failed team retained the cancelled member process");
+  evidence.validated = true;
+  evidence.automaticRoleLibrary = 52;
+  evidence.emptyRoster = true;
+  evidence.liveMcpContextRecall = true;
+  evidence.cooperativeGuidanceCheckpoint = true;
+  await writeFile(reportPath, JSON.stringify(evidence, null, 2));
+  console.log("PASS", evidence);
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+}

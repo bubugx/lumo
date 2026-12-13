@@ -11,23 +11,23 @@
       // then the OS preference (followed live while no choice is pinned).
       (function () {
         var root = document.documentElement;
-        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
         function pinned() {
-          var q = new URLSearchParams(location.search).get('theme');
-          if (q === 'light' || q === 'dark') return q;
+          var q = new URLSearchParams(location.search).get("theme");
+          if (q === "light" || q === "dark") return q;
           try {
-            var s = localStorage.getItem('agentplay.theme');
-            if (s === 'light' || s === 'dark') return s;
+            var s = localStorage.getItem("agentplay.theme");
+            if (s === "light" || s === "dark") return s;
           } catch (e) {}
           return null;
         }
         function apply() {
-          var t = pinned() || (mq.matches ? 'dark' : 'light');
-          root.classList.toggle('dark', t === 'dark');
+          var t = pinned() || (mq.matches ? "dark" : "light");
+          root.classList.toggle("dark", t === "dark");
           root.dataset.theme = t;
         }
         apply();
-        mq.addEventListener('change', apply);
+        mq.addEventListener("change", apply);
         window.__agentplayApplyTheme = apply;
       })();
     </script>

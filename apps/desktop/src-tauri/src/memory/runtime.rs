@@ -90,11 +90,12 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
             )
             .map_err(err)?;
         if !ignored {
-            let project = std::path::Path::new(&request.cwd)
+            let directory = std::path::Path::new(&request.cwd)
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
+            let project = project_name(snapshot, &request.session_id, &directory);
             store.db.execute("INSERT OR IGNORE INTO memory_turns(id,session_id,message_id,scope,project,user_text,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![request.run_id,request.session_id,source.unwrap()["id"].as_str().unwrap_or(""),sc,project,text,now()]).map_err(err)?;
             store.collect_preferences(&request.run_id, &text)?;
         }

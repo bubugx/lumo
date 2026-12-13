@@ -470,9 +470,17 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
 }
 
 pub(crate) fn sync_dev_plugins(file: &Path, host: &crate::host_store::HostStore, paths: &[String]) -> Result<(), String> {
-    let local = paths.iter().map(|path| {
-        load_plugin(path).map_err(|error| format!("无法加载本地插件 {path}：{error}"))
-    }).collect::<Result<Vec<_>, _>>()?;
+    let local: Vec<_> = paths.iter().filter_map(|path| {
+        match load_plugin(path) {
+            Ok(plugin) => Some(plugin),
+            Err(error) => {
+                eprintln!("[Lumo] Skipped local development plugin {path}: {error}");
+                None
+            }
+        }
+    }).collect();
+    let loaded = local.len();
+    if loaded == 0 { return Ok(()); }
     let root = file.parent().ok_or("应用目录不存在")?;
     let mut snapshot = crate::host_snapshot::load_compact(file, host)?;
     if snapshot.is_null() {
@@ -516,7 +524,7 @@ pub(crate) fn sync_dev_plugins(file: &Path, host: &crate::host_store::HostStore,
         let prepared = crate::host_snapshot::prepare_save(file, &mut snapshot)?;
         crate::host_snapshot::publish_save(file, host, &snapshot, prepared)?;
     }
-    eprintln!("[Lumo] Loaded {} local development plugins.", paths.len());
+    eprintln!("[Lumo] Loaded {loaded} local development plugins.");
     Ok(())
 }
 pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), String> {
@@ -569,6 +577,46 @@ mod tests {
 
 
     use super::*;
+    #[test]
+    fn dev_plugins_skip_incompatible_or_missing_plugins_without_overwriting_installed_assets() {
+        let root = std::env::temp_dir().join(format!("lumo-dev-plugins-{}", uuid::Uuid::new_v4()));
+        let app = root.join("app");
+        let good = root.join("good");
+        let future = root.join("future");
+        fs::create_dir_all(&app).unwrap();
+        let host = crate::host_store::HostStore::open(&app.join("host-runtime")).unwrap();
+        let file = app.join("workspace.json");
+        for (directory, id, minimum) in [
+            (&good, "test.ready", env!("CARGO_PKG_VERSION")),
+            (&future, "test.future", "9999.0.0"),
+        ] {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join("index.js"), "console.log('latest')").unwrap();
+            save(&directory.join("lumo.plugin.json"), &json!({
+                "apiVersion":1,"id":id,"name":id,"version":"1.0.0",
+                "minimumClientVersion":minimum,"permissions":[],"entry":"index.js"
+            })).unwrap();
+        }
+        assert!(load_plugin(future.to_str().unwrap()).is_err());
+        let paths = [&future, &root.join("missing"), &good].map(|path| path.to_string_lossy().into_owned());
+        sync_dev_plugins(&file, &host, &paths).unwrap();
+        let snapshot = crate::host_snapshot::load_compact(&file, &host).unwrap();
+        assert_eq!(snapshot["plugins"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["plugins"][0]["id"], "test.ready");
+        assert_eq!(snapshot["plugins"][0]["enabled"], true);
+        let installed = app.join("plugins/test.ready");
+        assert_eq!(load_plugin(installed.to_str().unwrap()).unwrap()["script"], "console.log('latest')");
+        let previous = fs::read(&file).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&fs::read(good.join("lumo.plugin.json")).unwrap()).unwrap();
+        manifest["minimumClientVersion"] = json!("9999.0.0");
+        save(&good.join("lumo.plugin.json"), &manifest).unwrap();
+        sync_dev_plugins(&file, &host, &paths).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), previous);
+        assert_eq!(load_plugin(installed.to_str().unwrap()).unwrap()["script"], "console.log('latest')");
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn rejects_traversal_and_symlinks() {
         let root = std::env::temp_dir().join(format!("lumo-path-{}", uuid::Uuid::new_v4()));

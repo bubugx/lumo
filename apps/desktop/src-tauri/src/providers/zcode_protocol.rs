@@ -108,7 +108,16 @@ impl Process {
                 "text_delta"=>self.emit("text",json!({"id":id,"text":payload["delta"],"delta":true})),
                 "reasoning_delta"=>self.emit("thought",json!({"text":payload["delta"]})),_=>{}
             },
-            "tool.updated"=>self.emit("tool",json!({"id":payload["toolCallId"],"name":payload["toolName"],"title":payload["toolName"],"input":payload["input"],"result":payload["result"],"status":payload["kind"]})),
+            "tool.updated"=>{
+                let mut tool = json!({"id":payload["toolCallId"],"status":payload["kind"]});
+                // Partial updates must retain the original tool name and input.
+                for (source, target) in [("toolName","name"),("toolName","title"),("input","input"),("result","result")] {
+                    if let Some(value) = payload.get(source).filter(|value| !value.is_null()) {
+                        tool[target] = value.clone();
+                    }
+                }
+                self.emit("tool", tool);
+            },
             _=>{}
         }
     }

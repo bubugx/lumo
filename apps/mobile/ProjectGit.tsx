@@ -16,25 +16,47 @@ export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceI
     setInfo(undefined);
     setError("");
     connection.request<GitInfo>("get_project_git", { sessionId }).then(
-      value => { if (active) setInfo(value); },
-      reason => { if (active) setError(String(reason.message || reason)); },
+      (value) => {
+        if (active) setInfo(value);
+      },
+      (reason) => {
+        if (active) setError(String(reason.message || reason));
+      },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [expanded, deviceId, sessionId]);
   return (
     <View>
-      <Pressable accessibilityRole="button" accessibilityLabel="项目 Git" accessibilityState={{ expanded }} style={styles.sheetOption}
-        onPress={() => setExpanded(value => !value)}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="项目 Git"
+        accessibilityState={{ expanded }}
+        style={styles.sheetOption}
+        onPress={() => setExpanded((value) => !value)}
+      >
         <Ionicons name="git-branch-outline" size={20} color={colors.secondary} />
         <Text style={styles.sheetOptionText}>项目 Git</Text>
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
       </Pressable>
-      {expanded && <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
-        <Text selectable style={styles.glassMenuDetail}>
-          {error || (info ? info.repository ? `分支 · ${info.branch || "未知"}` : "当前项目未使用 Git" : "正在读取 Git 信息…")}
-        </Text>
-        {!!info?.worktree && <Text selectable style={styles.glassMenuDetail}>工作树 · {info.worktree}</Text>}
-      </View>}
+      {expanded && (
+        <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
+          <Text selectable style={styles.glassMenuDetail}>
+            {error ||
+              (info
+                ? info.repository
+                  ? `分支 · ${info.branch || "未知"}`
+                  : "当前项目未使用 Git"
+                : "正在读取 Git 信息…")}
+          </Text>
+          {!!info?.worktree && (
+            <Text selectable style={styles.glassMenuDetail}>
+              工作树 · {info.worktree}
+            </Text>
+          )}
+        </View>
+      )}
     </View>
   );
 }

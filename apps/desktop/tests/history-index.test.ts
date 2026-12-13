@@ -33,15 +33,8 @@ test("run readiness observes live segments, closed segments, and active team/exe
   const live = message("live", "assistant", "thinking", "run");
   const messages = [done, live];
   expect(messageChangesReady(done, session(messages))).toBe(false);
-  expect(
-    messageChangesReady(
-      done,
-      session([done, { ...live, segmentClosed: true }]),
-    ),
-  ).toBe(true);
-  expect(
-    messageChangesReady(done, session([done, { ...live, runId: "another" }])),
-  ).toBe(true);
+  expect(messageChangesReady(done, session([done, { ...live, segmentClosed: true }]))).toBe(true);
+  expect(messageChangesReady(done, session([done, { ...live, runId: "another" }]))).toBe(true);
   expect(
     messageChangesReady({ ...done, teamRunId: "team" }, {
       ...session([done]),
@@ -57,12 +50,7 @@ test("run readiness observes live segments, closed segments, and active team/exe
 });
 test("history scans are shared by all rows and invalidated by a new immutable snapshot", () => {
   const items = Array.from({ length: 1000 }, (_, i) =>
-    message(
-      "m" + i,
-      i % 2 ? "assistant" : "user",
-      i % 2 ? "completed" : undefined,
-      "r" + i,
-    ),
+    message("m" + i, i % 2 ? "assistant" : "user", i % 2 ? "completed" : undefined, "r" + i),
   );
   let visits = 0;
   const messages = new Proxy(items, {
@@ -77,17 +65,19 @@ test("history scans are shared by all rows and invalidated by a new immutable sn
     if (item.role === "user") failedUserMessage(state, item.id);
   }
   expect(visits).toBe(items.length);
-  const next = session([
-    ...items,
-    message("live", "assistant", "thinking", "r1"),
-  ]);
+  const next = session([...items, message("live", "assistant", "thinking", "r1")]);
   expect(messageChangesReady(items[1], next)).toBe(false);
   expect(messageChangesReady(items[1], state)).toBe(true);
 });
 
 test("stopped turns remain editable without marking later successful turns as failed", () => {
-  const messages=[message('u1','user'),message('a1','assistant','cancelled'),message('u2','user'),message('a2','assistant','completed')];
-  expect(failedUserMessage(session(messages),'u1')).toBe(true);
-  expect(failedUserMessage(session(messages),'u2')).toBe(false);
-  expect(failedUserMessage(session([message('u3','user')],'cancelled'),'u3')).toBe(true);
+  const messages = [
+    message("u1", "user"),
+    message("a1", "assistant", "cancelled"),
+    message("u2", "user"),
+    message("a2", "assistant", "completed"),
+  ];
+  expect(failedUserMessage(session(messages), "u1")).toBe(true);
+  expect(failedUserMessage(session(messages), "u2")).toBe(false);
+  expect(failedUserMessage(session([message("u3", "user")], "cancelled"), "u3")).toBe(true);
 });

@@ -1,9 +1,5 @@
 import { expect, test } from "vitest";
-import {
-  nominateTeam,
-  asksForTeamwork,
-  teamTaskKind,
-} from "../src/lib/team-governance";
+import { nominateTeam, asksForTeamwork, teamTaskKind } from "../src/lib/team-governance";
 import type { Role } from "../src/lib/types";
 const role = (id: string, name: string, identity = ""): Role => ({
   id,

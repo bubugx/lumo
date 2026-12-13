@@ -1,4 +1,4 @@
-import { parsePairingLink } from "./index.js";
+import { parsePairingLink } from "./index.ts";
 import { DeviceChannel, emptySnapshot } from "./device-channel";
 import type { SavedDevice, ConnectionState, Snapshot } from "./remote-types";
 export interface DeviceRepository {
@@ -47,7 +47,9 @@ export class DeviceRegistry {
         error: "",
       }),
       activeDeviceId: this.state.activeDeviceId,
-      availability: this.current?.state.availability || this.records.find(d => d.id === this.state.activeDeviceId)?.availability,
+      availability:
+        this.current?.state.availability ||
+        this.records.find((d) => d.id === this.state.activeDeviceId)?.availability,
       devices: this.records.map((d) => ({
         ...d,
         status: this.clients.get(d.id)?.state.status || "offline",
@@ -60,9 +62,7 @@ export class DeviceRegistry {
       activeDeviceId: this.state.activeDeviceId,
       devices: this.records.map(({ status, ...d }) => d),
     });
-    const next = this.writes
-      .catch(() => {})
-      .then(() => this.repository.writeRegistry(metadata));
+    const next = this.writes.catch(() => {}).then(() => this.repository.writeRegistry(metadata));
     this.writes = next;
     return next;
   }
@@ -70,18 +70,18 @@ export class DeviceRegistry {
     const client = this.makeClient();
     this.clients.set(record.id, client);
     client.subscribe((s) => {
-      if (s.availability && (!record.availability ||
-          JSON.stringify(record.availability.settings) !== JSON.stringify(s.availability.settings) ||
-          s.availability.checkedAt - record.availability.checkedAt > 60000)) {
+      if (
+        s.availability &&
+        (!record.availability ||
+          JSON.stringify(record.availability.settings) !==
+            JSON.stringify(s.availability.settings) ||
+          s.availability.checkedAt - record.availability.checkedAt > 60000)
+      ) {
         record.availability = s.availability;
         void this.persist().catch(() => {});
       }
       const computer = s.snapshot.device;
-      if (
-        computer &&
-        typeof computer.id === "string" &&
-        typeof computer.name === "string"
-      ) {
+      if (computer && typeof computer.id === "string" && typeof computer.name === "string") {
         const changed =
           record.computerId !== computer.id ||
           (!record.customName && record.name !== computer.name);
@@ -99,10 +99,7 @@ export class DeviceRegistry {
       try {
         const raw = await this.repository.readRegistry();
         const saved = raw ? JSON.parse(raw) : null;
-        for (const item of (Array.isArray(saved?.devices)
-          ? saved.devices
-          : []
-        ).slice(0, 20)) {
+        for (const item of (Array.isArray(saved?.devices) ? saved.devices : []).slice(0, 20)) {
           if (
             !/^[a-zA-Z0-9_-]{10,80}$/.test(item.id) ||
             typeof item.name !== "string" ||
@@ -128,9 +125,7 @@ export class DeviceRegistry {
           this.links.set(record.id, link);
           this.attach(record);
         }
-        this.state.activeDeviceId = this.records.some(
-          (d) => d.id === saved?.activeDeviceId,
-        )
+        this.state.activeDeviceId = this.records.some((d) => d.id === saved?.activeDeviceId)
           ? saved.activeDeviceId
           : this.records[0]?.id;
         // Migrate the existing single pairing once, without requiring another scan.
@@ -161,8 +156,7 @@ export class DeviceRegistry {
       return old.room === pairing.room && old.server === pairing.server;
     });
     if (!record) {
-      if (this.records.length >= 20)
-        throw new Error("最多保存 20 台电脑，请先移除不再使用的设备");
+      if (this.records.length >= 20) throw new Error("最多保存 20 台电脑，请先移除不再使用的设备");
       record = {
         id: this.uuid(),
         name: `电脑 ${this.records.length + 1}`,
@@ -232,8 +226,7 @@ export class DeviceRegistry {
     const client = this.clients.get(id);
     if (!client) throw new Error("设备不存在");
     const snapshot = await client.request<Snapshot>("snapshot", { sessionId });
-    if (!snapshot || !Array.isArray(snapshot.sessions))
-      throw new Error("电脑返回的会话无效");
+    if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
     if (this.clients.get(id) === client) client.update({ snapshot });
   }
   requestToDevice<T = any>(
@@ -262,8 +255,7 @@ export class DeviceRegistry {
       generation = this.generation;
     if (!client) throw new Error("请先选择电脑");
     const result = await client.request<T>(method, args);
-    if (generation !== this.generation)
-      throw new Error("操作设备已切换，请在当前设备重试");
+    if (generation !== this.generation) throw new Error("操作设备已切换，请在当前设备重试");
     return result;
   }
 }

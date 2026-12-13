@@ -32,9 +32,7 @@ describe("MCP form configuration", () => {
       { url: "file:///etc/passwd" },
       { url: "https://example.com", headers: { Count: 1 } },
     ]) {
-      expect(() =>
-        parseMcpDocument(JSON.stringify({ mcpServers: { test: config } })),
-      ).toThrow();
+      expect(() => parseMcpDocument(JSON.stringify({ mcpServers: { test: config } }))).toThrow();
     }
     expect(() => parseMcpDocument('{"mcpServers":[]}')).toThrow();
   });

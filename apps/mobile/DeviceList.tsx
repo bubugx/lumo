@@ -38,7 +38,12 @@ export function DeviceList({
             style={styles.select}
           >
             <Ionicons name="desktop-outline" size={20} color={palette.brand} />
-            <View style={[styles.copy, compact && { flexDirection: "row", alignItems: "center", gap: 8 }]}>
+            <View
+              style={[
+                styles.copy,
+                compact && { flexDirection: "row", alignItems: "center", gap: 8 },
+              ]}
+            >
               <Text numberOfLines={1} style={[styles.name, compact && { fontSize: 14, flex: 1 }]}>
                 {device.name}
               </Text>
@@ -58,11 +63,7 @@ export function DeviceList({
             disabled={disabled}
             onPress={() => onManage(device)}
           >
-            <Ionicons
-              name="ellipsis-horizontal"
-              size={20}
-              color={palette.muted}
-            />
+            <Ionicons name="ellipsis-horizontal" size={20} color={palette.muted} />
           </Pressable>
         </View>
       ))}

@@ -1,5 +1,5 @@
 import { RefreshButton } from "./RefreshButton";
-import { Empty } from "@lumo/ui";
+import { MessageFeedback, Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { GraphCanvas } from "./GraphCanvas";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,10 +31,9 @@ import {
 import { ManagementSearch } from "./ManagementSearch";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
-import "../memory.css";
+import "../memory.less";
 
-const date = (time: number) =>
-  new Date(time).toLocaleString("zh-CN", { hour12: false });
+const date = (time: number) => new Date(time).toLocaleString("zh-CN", { hour12: false });
 export function MemorySettings() {
   const profiles = useHub((s) => s.profiles);
   const [data, setData] = useState<MemoryOverview>();
@@ -114,10 +113,7 @@ export function MemorySettings() {
       });
   }, [selected, data]);
   const graph = useMemo(() => (data ? memoryGraph(data) : undefined), [data]);
-  const nodes = useMemo(
-    () => new Map(graph?.nodes.map((n) => [n.id, n])),
-    [graph],
-  );
+  const nodes = useMemo(() => new Map(graph?.nodes.map((n) => [n.id, n])), [graph]);
   const selectedLinks = new Set(
     graph?.edges
       .filter((e) => e.source === selected || e.target === selected)
@@ -180,11 +176,7 @@ export function MemorySettings() {
           <RefreshButton title="刷新记忆" size={16} loading={loading} onRefresh={load} />
         </div>
       </div>
-      {error && (
-        <div className="memory-alert" role="alert">
-          {error}
-        </div>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
 
       {data && (
         <>
@@ -207,8 +199,7 @@ export function MemorySettings() {
             <div>
               <span>最近自动召回 / 预算</span>
               <strong>
-                {data.stats.recallTokens}{" "}
-                <small>/ {data.settings.recallBudget}</small>
+                {data.stats.recallTokens} <small>/ {data.settings.recallBudget}</small>
               </strong>
               <span>估算词元，非账单用量</span>
             </div>
@@ -285,10 +276,9 @@ export function MemorySettings() {
               disabled={busy}
               onClick={() =>
                 void action(async () => {
-                  const result = await call<{ facts: number; turns: number }>(
-                    "memory_prune",
-                    { apply: false },
-                  );
+                  const result = await call<{ facts: number; turns: number }>("memory_prune", {
+                    apply: false,
+                  });
                   setConfirm(result);
                 })
               }
@@ -305,9 +295,7 @@ export function MemorySettings() {
           ) : !data.facts.length && !data.turns.length ? (
             <Empty
               title={
-                query || scope !== "*" || state || kind
-                  ? "没有匹配的记忆"
-                  : "从下一次对话开始积累"
+                query || scope !== "*" || state || kind ? "没有匹配的记忆" : "从下一次对话开始积累"
               }
               description={
                 query || scope !== "*" || state || kind
@@ -316,20 +304,10 @@ export function MemorySettings() {
               }
             />
           ) : (
-            <div
-              className={`memory-workspace ${selected ? "with-detail" : ""}`}
-            >
+            <div className={`memory-workspace ${selected ? "with-detail" : ""}`}>
               {view === "graph" && graph ? (
-                <div
-                  className="memory-graph"
-                  tabIndex={0}
-                  aria-label="记忆关系图谱，可滚动查看"
-                >
-                  <GraphCanvas
-                    width={graph.width}
-                    height={graph.height}
-                    label="记忆图谱"
-                  >
+                <div className="memory-graph" tabIndex={0} aria-label="记忆关系图谱，可滚动查看">
+                  <GraphCanvas width={graph.width} height={graph.height} label="记忆图谱">
                     <svg
                       width={graph.width}
                       height={graph.height}
@@ -345,9 +323,7 @@ export function MemorySettings() {
                             <path
                               key={i}
                               className={
-                                selected &&
-                                selectedLinks.has(a.id) &&
-                                selectedLinks.has(b.id)
+                                selected && selectedLinks.has(a.id) && selectedLinks.has(b.id)
                                   ? "highlight"
                                   : ""
                               }
@@ -374,17 +350,9 @@ export function MemorySettings() {
                           transform={`translate(${node.x},${node.y})`}
                         >
                           <title>{node.label}</title>
-                          <rect
-                            x="-82"
-                            y="-26"
-                            width="164"
-                            height="52"
-                            rx="10"
-                          />
+                          <rect x="-82" y="-26" width="164" height="52" rx="10" />
                           <text x="-68" y="-3">
-                            {Array.from(node.label.replace(/\s+/g, " "))
-                              .slice(0, 12)
-                              .join("")}
+                            {Array.from(node.label.replace(/\s+/g, " ")).slice(0, 12).join("")}
                             {node.label.length > 12 ? "…" : ""}
                           </text>
                           <text x="-68" y="16" className="subtitle">
@@ -403,15 +371,12 @@ export function MemorySettings() {
                       key={f.id}
                       onClick={() => setSelected(`fact:${f.id}`)}
                     >
-                      <span className={`memory-status ${f.state}`}>
-                        {memoryState(f.state)}
-                      </span>
+                      <span className={`memory-status ${f.state}`}>{memoryState(f.state)}</span>
                       <strong>{f.content}</strong>
                       <small>
                         {memoryKind(f.kind)} ·{" "}
                         {f.scope
-                          ? data.projects.find((p) => p.id === f.scope)?.name ||
-                            "当前项目"
+                          ? data.projects.find((p) => p.id === f.scope)?.name || "当前项目"
                           : "全局"}
                         {f.pinned ? " · 已固定" : ""}
                       </small>
@@ -422,14 +387,10 @@ export function MemorySettings() {
                     data.turns.map((turn) => (
                       <UiButton
                         key={"turn:" + turn.id}
-                        className={
-                          selected === "turn:" + turn.id ? "active" : ""
-                        }
+                        className={selected === "turn:" + turn.id ? "active" : ""}
                         onClick={() => setSelected("turn:" + turn.id)}
                       >
-                        <span className="memory-status">
-                          执行场景 · {date(turn.createdAt)}
-                        </span>
+                        <span className="memory-status">执行场景 · {date(turn.createdAt)}</span>
                         <strong title={turn.userText || "无文本任务"}>
                           {turn.userText || "无文本任务"}
                         </strong>
@@ -460,12 +421,8 @@ export function MemorySettings() {
                   </header>
                   {selected === "profile" ? (
                     <>
-                      <p>
-                        由已确认的用户偏好与长期约定组成。当前用户请求始终优先。
-                      </p>
-                      <p>
-                        全局记忆可以跨项目使用；项目事实和执行摘要只在对应项目中检索。
-                      </p>
+                      <p>由已确认的用户偏好与长期约定组成。当前用户请求始终优先。</p>
+                      <p>全局记忆可以跨项目使用；项目事实和执行摘要只在对应项目中检索。</p>
                     </>
                   ) : selected.startsWith("project:") ? (
                     <>
@@ -485,9 +442,7 @@ export function MemorySettings() {
                             <span>{memoryState(detail.fact.state)}</span>
                             <span>{detail.fact.scope ? "项目内" : "全局"}</span>
                           </div>
-                          <p className="memory-detail-content">
-                            {detail.fact.content}
-                          </p>
+                          <p className="memory-detail-content">{detail.fact.content}</p>
                           <dl>
                             <dt>收录时间</dt>
                             <dd>{date(detail.fact.createdAt)}</dd>
@@ -508,18 +463,13 @@ export function MemorySettings() {
                                 void action(() =>
                                   call("memory_mutate", {
                                     id: selected,
-                                    action:
-                                      detail.fact!.state === "active"
-                                        ? "disable"
-                                        : "accept",
+                                    action: detail.fact!.state === "active" ? "disable" : "accept",
                                   }),
                                 )
                               }
                             >
                               <Check size={14} />
-                              {detail.fact.state === "active"
-                                ? "停用召回"
-                                : "确认收录"}
+                              {detail.fact.state === "active" ? "停用召回" : "确认收录"}
                             </UiButton>
                             <UiButton
                               className="secondary"
@@ -528,9 +478,7 @@ export function MemorySettings() {
                                 void action(() =>
                                   call("memory_mutate", {
                                     id: selected,
-                                    action: detail.fact!.pinned
-                                      ? "unpin"
-                                      : "pin",
+                                    action: detail.fact!.pinned ? "unpin" : "pin",
                                   }),
                                 )
                               }
@@ -548,9 +496,7 @@ export function MemorySettings() {
                               </small>
                               <UiButton
                                 className="secondary"
-                                onClick={() =>
-                                  openSource(e.sessionId, e.messageId)
-                                }
+                                onClick={() => openSource(e.sessionId, e.messageId)}
                               >
                                 <ExternalLink size={13} />
                                 查看原会话
@@ -561,18 +507,13 @@ export function MemorySettings() {
                       )}
                       {detail.turn && (
                         <>
-                          <p className="memory-detail-content">
-                            {detail.turn.userText}
-                          </p>
+                          <p className="memory-detail-content">{detail.turn.userText}</p>
                           <small>
-                            {detail.turn.project} ·{" "}
-                            {date(detail.turn.createdAt)}
+                            {detail.turn.project} · {date(detail.turn.createdAt)}
                           </small>
                           <h4>执行摘要</h4>
                           <p className="memory-summary">
-                            {detail.turn.summary ||
-                              detail.turn.assistantText ||
-                              "暂无回复摘要"}
+                            {detail.turn.summary || detail.turn.assistantText || "暂无回复摘要"}
                           </p>
                           <p className="memory-mode">
                             {detail.turn.summaryMethod === "agent"
@@ -604,10 +545,7 @@ export function MemorySettings() {
                           <UiButton
                             className="secondary"
                             onClick={() =>
-                              openSource(
-                                detail.turn!.sessionId,
-                                detail.turn!.messageId,
-                              )
+                              openSource(detail.turn!.sessionId, detail.turn!.messageId)
                             }
                           >
                             <ExternalLink size={13} />
@@ -621,9 +559,7 @@ export function MemorySettings() {
                         onClick={() => setConfirm({ id: selected })}
                       >
                         <Trash2 size={14} />
-                        {detail.kind === "fact"
-                          ? "删除这条记忆"
-                          : "删除场景与独有记忆"}
+                        {detail.kind === "fact" ? "删除这条记忆" : "删除场景与独有记忆"}
                       </UiButton>
                     </>
                   )}
@@ -690,16 +626,12 @@ export function MemorySettings() {
             <label className="memory-toggle">
               <span>
                 <strong>自动收集会话记忆</strong>
-                <small>
-                  只收集开启后的新任务；不复制思考过程、原始工具日志和敏感配置。
-                </small>
+                <small>只收集开启后的新任务；不复制思考过程、原始工具日志和敏感配置。</small>
               </span>
               <UiInput
                 type="checkbox"
                 checked={settings.enabled}
-                onChange={(e) =>
-                  setSettings({ ...settings, enabled: e.target.checked })
-                }
+                onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })}
               />
             </label>
             <label className="memory-toggle">
@@ -710,9 +642,7 @@ export function MemorySettings() {
               <UiInput
                 type="checkbox"
                 checked={settings.recallEnabled}
-                onChange={(e) =>
-                  setSettings({ ...settings, recallEnabled: e.target.checked })
-                }
+                onChange={(e) => setSettings({ ...settings, recallEnabled: e.target.checked })}
               />
             </label>
             <label className="memory-toggle">
@@ -726,9 +656,7 @@ export function MemorySettings() {
               <UiInput
                 type="checkbox"
                 checked={settings.compactHistory}
-                onChange={(e) =>
-                  setSettings({ ...settings, compactHistory: e.target.checked })
-                }
+                onChange={(e) => setSettings({ ...settings, compactHistory: e.target.checked })}
               />
             </label>
             <label>
@@ -736,9 +664,7 @@ export function MemorySettings() {
               <Select
                 label="记忆分析模型"
                 value={settings.extractionProfileId}
-                onValueChange={(v) =>
-                  setSettings({ ...settings, extractionProfileId: v })
-                }
+                onValueChange={(v) => setSettings({ ...settings, extractionProfileId: v })}
                 options={[
                   { value: "", label: "本地整理与召回，不额外调用模型" },
                   ...profiles.map((p) => ({ value: p.id, label: p.name })),
@@ -780,9 +706,7 @@ export function MemorySettings() {
                 }
               />
             </label>
-            <p>
-              仅清理过期的未确认记忆、停用记忆及场景。固定记忆和已收录的长期偏好会保留。
-            </p>
+            <p>仅清理过期的未确认记忆、停用记忆及场景。固定记忆和已收录的长期偏好会保留。</p>
             <UiButton
               type="button"
               className="secondary"
@@ -797,15 +721,10 @@ export function MemorySettings() {
               建立本地语义索引
             </UiButton>
             <small>
-              复用知识库已下载的语义模型；模型未准备时，全文检索仍可正常使用。每次最多处理
-              100 条。
+              复用知识库已下载的语义模型；模型未准备时，全文检索仍可正常使用。每次最多处理 100 条。
             </small>
             <div className="memory-actions">
-              <UiButton
-                className="secondary"
-                type="button"
-                onClick={() => setSettings(undefined)}
-              >
+              <UiButton className="secondary" type="button" onClick={() => setSettings(undefined)}>
                 取消
               </UiButton>
               <UiButton className="primary" type="submit" disabled={busy}>
@@ -827,17 +746,12 @@ export function MemorySettings() {
                 : `将清理 ${confirm.facts} 条过期记忆和 ${confirm.turns} 个过期场景，固定的记忆与长期偏好会保留。`}
             </p>
             <div className="memory-actions">
-              <UiButton
-                className="secondary"
-                onClick={() => setConfirm(undefined)}
-              >
+              <UiButton className="secondary" onClick={() => setConfirm(undefined)}>
                 取消
               </UiButton>
               <UiButton
                 className="secondary danger"
-                disabled={
-                  busy || (!confirm.id && !confirm.facts && !confirm.turns)
-                }
+                disabled={busy || (!confirm.id && !confirm.facts && !confirm.turns)}
                 onClick={() =>
                   void action(async () => {
                     if (confirm.id) {

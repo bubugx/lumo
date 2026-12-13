@@ -3,30 +3,22 @@
 import { createServer } from "node:http";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import {
-  mkdir,
-  mkdtemp,
-  writeFile,
-  readFile,
-  copyFile,
-  rm,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, copyFile, rm } from "node:fs/promises";
 import { resolve, join, delimiter } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
-import { createApp } from "../apps/server/src/app.mjs";
-import { pairingLink } from "../packages/protocol/index.js";
+import { createApp } from "../apps/server/src/app.ts";
+import { pairingLink } from "../packages/protocol/index.ts";
 const exec = promisify(execFile),
   output = resolve("work/deploy/remote-availability-windows");
 await mkdir(output, { recursive: true });
 const sshArgs = [
   "-F",
   resolve(
-    process.env.LUMO_QA_WINDOWS_SSH_CONFIG ||
-      "work/qa-vms/lima/lumo-windows-arm64/ssh.config",
+    process.env.LUMO_QA_WINDOWS_SSH_CONFIG || "work/qa-vms/lima/lumo-windows-arm64/ssh.config",
   ),
   "-o",
   "BatchMode=yes",
@@ -99,11 +91,7 @@ const fixture = {
 let ready = false,
   failure,
   tunnel;
-const binary = resolve(
-  "apps/desktop/src-tauri/target",
-  target,
-  "debug/lumo.exe",
-);
+const binary = resolve("apps/desktop/src-tauri/target", target, "debug/lumo.exe");
 const endpoint = "http://127.0.0.1:47988";
 const launcher = `$env:PATH=${quote("C:\\lumo-qa\\node\\node-v22.21.1-win-arm64;C:\\lumo-qa\\git\\cmd;")}+$env:PATH;$p=Start-Process -FilePath ${quote(remote + "\\lumo-remote.exe")} -ArgumentList '--background' -WorkingDirectory ${quote(remote)} -PassThru -RedirectStandardOutput ${quote(remote + "\\out.log")} -RedirectStandardError ${quote(remote + "\\err.log")};$p.Id|Set-Content ${quote(remote + "\\pid")}`;
 const server = createServer(async (req, res) => {
@@ -125,11 +113,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.url === "/peer.mjs") {
-      res.end(
-        await readFile(
-          "apps/desktop/tests/fixtures/remote-availability-peer.mjs",
-        ),
-      );
+      res.end(await readFile("apps/desktop/tests/fixtures/remote-availability-peer.mjs"));
       return;
     }
     if (req.url === "/launcher.ps1") {
@@ -181,24 +165,29 @@ async function stop() {
   ready = false;
 }
 async function launch() {
-  void ps(launcher + ";$p.WaitForExit();Write-Output ('NATIVE_EXIT='+$p.ExitCode)").then(v=>console.log(v.trim())).catch(e=>{failure=String(e)});
+  void ps(launcher + ";$p.WaitForExit();Write-Output ('NATIVE_EXIT='+$p.ExitCode)")
+    .then((v) => console.log(v.trim()))
+    .catch((e) => {
+      failure = String(e);
+    });
   await until(() => ready, "Windows native bootstrap", 90000);
 }
 try {
   report.os = (await ps("[Environment]::OSVersion.VersionString")).trim();
-  const vmTime=Number((await ps('[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()')).trim());
-  report.clockSkewBeforeMs=Date.now()-vmTime;
-  if(Math.abs(report.clockSkewBeforeMs)>60000)await ps(`Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds(${Date.now()}).LocalDateTime)|Out-Null`);
+  const vmTime = Number((await ps("[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()")).trim());
+  report.clockSkewBeforeMs = Date.now() - vmTime;
+  if (Math.abs(report.clockSkewBeforeMs) > 60000)
+    await ps(
+      `Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds(${Date.now()}).LocalDateTime)|Out-Null`,
+    );
 
   for (const name of ["setup.js", "index.html"])
     await writeFile(
       join(output, name),
-      (
-        await readFile(
-          resolve("work/deploy/remote-availability-native", name),
-          "utf8",
-        )
-      ).replaceAll("127.0.0.1:47987", "127.0.0.1:47988"),
+      (await readFile(resolve("work/deploy/remote-availability-native", name), "utf8")).replaceAll(
+        "127.0.0.1:47987",
+        "127.0.0.1:47988",
+      ),
     );
   const config = join(output, "tauri.qa.json");
   await writeFile(
@@ -231,11 +220,28 @@ try {
       "sdk/include/winrt",
     ].flatMap((p) => ["-isystem", join(sysroot, p)]),
   ].join(" ");
-  const libs=['crt/lib/aarch64','sdk/lib/um/aarch64','sdk/lib/ucrt/aarch64'].map(p=>join(sysroot,p));
-  const buildEnv={...process.env,PATH:[resolve('.tools/bin'),join(homedir(),'Library/Caches/cargo-xwin'),process.env.PATH].join(delimiter),
-    ['CC_'+target]:'clang',['CXX_'+target]:'clang++',['CFLAGS_'+target]:flags,['CXXFLAGS_'+target]:flags,
-    ['AR_'+target]:'llvm-lib',CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER:'lld-link',
-    CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS:['-C linker-flavor=lld-link',...libs.map(p=>'-Lnative='+p)].join(' '),LIB:libs.join(';')};
+  const libs = ["crt/lib/aarch64", "sdk/lib/um/aarch64", "sdk/lib/ucrt/aarch64"].map((p) =>
+    join(sysroot, p),
+  );
+  const buildEnv = {
+    ...process.env,
+    PATH: [
+      resolve(".tools/bin"),
+      join(homedir(), "Library/Caches/cargo-xwin"),
+      process.env.PATH,
+    ].join(delimiter),
+    ["CC_" + target]: "clang",
+    ["CXX_" + target]: "clang++",
+    ["CFLAGS_" + target]: flags,
+    ["CXXFLAGS_" + target]: flags,
+    ["AR_" + target]: "llvm-lib",
+    CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: "lld-link",
+    CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: [
+      "-C linker-flavor=lld-link",
+      ...libs.map((p) => "-Lnative=" + p),
+    ].join(" "),
+    LIB: libs.join(";"),
+  };
   if (!process.argv.includes("--skip-build"))
     await new Promise((done, reject) => {
       const p = spawn(
@@ -255,9 +261,7 @@ try {
         { cwd: resolve("apps/desktop"), env: buildEnv, stdio: "inherit" },
       );
       p.on("error", reject);
-      p.on("exit", (c) =>
-        c === 0 ? done() : reject(Error("Windows native build " + c)),
-      );
+      p.on("exit", (c) => (c === 0 ? done() : reject(Error("Windows native build " + c))));
     });
   pass("Windows ARM64 原生程序交叉编译成功");
   tunnel = spawn(
@@ -299,17 +303,13 @@ try {
   );
   await launch();
   console.log("Windows bootstrap ready");
-  phone.subscribe(s=>console.log("PHONE",s.status,s.error));
-  await phone.connect(
-    pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key),
-  );
+  phone.subscribe((s) => console.log("PHONE", s.status, s.error));
+  await phone.connect(pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key));
   await until(
     () => phone.state.status === "connected" && phone.state.availability,
     "phone handshake",
   );
-  pass(
-    "真实 Windows WebView2 设置组件切换设置后关闭窗口、清空页面，手机仍可连接",
-  );
+  pass("真实 Windows WebView2 设置组件切换设置后关闭窗口、清空页面，手机仍可连接");
   const status = await until(async () => {
     const s = await phone.request("availability_status");
     return s.preventingSleep ? s : null;
@@ -337,13 +337,9 @@ try {
   assert(again.replayed);
   await until(async () => {
     const { tasks } = await phone.request("native_tasks");
-    return tasks.some(
-      (t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE"),
-    );
+    return tasks.some((t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE"));
   }, "Windows execution");
-  const launches = await ps(
-    `@(Get-Content ${quote(remote + "\\launches.jsonl")}).Count`,
-  );
+  const launches = await ps(`@(Get-Content ${quote(remote + "\\launches.jsonl")}).Count`);
   assert.equal(Number(launches.trim()), 1);
   pass("真实 Windows 子进程完成后台任务并返回结果，重试不会重复执行");
   const approval = await phone.request("native_run", {
@@ -363,30 +359,18 @@ try {
   });
   await until(async () => {
     const { tasks } = await phone.request("native_tasks");
-    return tasks.some(
-      (t) =>
-        t.id === approval.id && t.result?.text === "REMOTE_APPROVAL_DENIED",
-    );
+    return tasks.some((t) => t.id === approval.id && t.result?.text === "REMOTE_APPROVAL_DENIED");
   }, "Windows denial");
   pass("Windows 原生审批展示具体命令，拒绝结果真实返回子进程");
   await stop();
   await until(() => phone.state.status !== "connected", "host disconnect");
   await launch();
   await until(() => phone.state.status === "connected", "Windows reconnect");
-  assert(
-    (await phone.request("native_tasks")).tasks.some(
-      (t) => t.id === first.id && t.result,
-    ),
-  );
+  assert((await phone.request("native_tasks")).tasks.some((t) => t.id === first.id && t.result));
   pass("Windows 进程重启自动恢复加密连接和持久化任务历史");
   await phone.request("availability_update", { onPower: false });
-  await until(
-    async () => !(await phone.request("availability_status")).preventingSleep,
-    "release",
-  );
-  assert(
-    !(await ps("powercfg /requests")).toLowerCase().includes("lumo-remote.exe"),
-  );
+  await until(async () => !(await phone.request("availability_status")).preventingSleep, "release");
+  assert(!(await ps("powercfg /requests")).toLowerCase().includes("lumo-remote.exe"));
   pass("关闭远程可用后实际释放 Windows 电源请求");
   report.passed = true;
 } catch (e) {

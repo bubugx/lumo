@@ -15,9 +15,7 @@ const production = ["build", "bundle"].includes(args[0]);
 const api = env.VITE_LUMO_API ?? env.LUMO_PUBLIC_ORIGIN;
 const dotenv = resolve(root, ".env");
 if (existsSync(dotenv))
-  for (const [key, value] of Object.entries(
-    parseEnv(readFileSync(dotenv, "utf8")),
-  ))
+  for (const [key, value] of Object.entries(parseEnv(readFileSync(dotenv, "utf8"))))
     if (
       env[key] === undefined &&
       !(production && ["VITE_LUMO_API", "LUMO_UPDATE_SERVICE"].includes(key))
@@ -33,8 +31,10 @@ env.LUMO_UPDATE_SERVICE = serviceOrigin(
   "LUMO_UPDATE_SERVICE",
   { allowLoopback: true },
 );
-const updaterKey = env.LUMO_UPDATER_PUBLIC_KEY?.trim() ||
-  (env.LUMO_UPDATER_PUBLIC_KEY_FILE && readFileSync(env.LUMO_UPDATER_PUBLIC_KEY_FILE, "utf8").trim());
+const updaterKey =
+  env.LUMO_UPDATER_PUBLIC_KEY?.trim() ||
+  (env.LUMO_UPDATER_PUBLIC_KEY_FILE &&
+    readFileSync(env.LUMO_UPDATER_PUBLIC_KEY_FILE, "utf8").trim());
 if (production && env.TAURI_SIGNING_PRIVATE_KEY && !updaterKey)
   throw Error("Set LUMO_UPDATER_PUBLIC_KEY or LUMO_UPDATER_PUBLIC_KEY_FILE to sign updates");
 const signUpdates = Boolean(updaterKey && env.TAURI_SIGNING_PRIVATE_KEY);
@@ -49,7 +49,7 @@ function availablePort(port) {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
       const address = server.address();
-      server.close((error) => error ? reject(error) : resolvePort(address.port));
+      server.close((error) => (error ? reject(error) : resolvePort(address.port)));
     });
   });
 }
@@ -83,19 +83,14 @@ if (
   !args.includes("--no-bundle")
 ) {
   const index = args.findIndex(
-    (arg) =>
-      arg === "--bundles" || arg === "-b" || arg.startsWith("--bundles="),
+    (arg) => arg === "--bundles" || arg === "-b" || arg.startsWith("--bundles="),
   );
-  const end =
-    index < 0
-      ? -1
-      : args.findIndex((arg, i) => i > index && arg.startsWith("-"));
+  const end = index < 0 ? -1 : args.findIndex((arg, i) => i > index && arg.startsWith("-"));
   const stop = end < 0 ? args.length : end;
   const bundles =
     index < 0
-      ? JSON.parse(
-          readFileSync(resolve(desktop, "src-tauri/tauri.conf.json"), "utf8"),
-        ).bundle.targets
+      ? JSON.parse(readFileSync(resolve(desktop, "src-tauri/tauri.conf.json"), "utf8")).bundle
+          .targets
       : (args[index].includes("=")
           ? args[index].split("=")[1]
           : args.slice(index + 1, stop).join(",")
@@ -123,8 +118,7 @@ args.push(
     },
     plugins: {
       updater: {
-        dangerousInsecureTransportProtocol:
-          env.LUMO_UPDATE_SERVICE.startsWith("http://"),
+        dangerousInsecureTransportProtocol: env.LUMO_UPDATE_SERVICE.startsWith("http://"),
         ...(updaterKey ? { pubkey: updaterKey } : {}),
       },
     },
@@ -132,17 +126,12 @@ args.push(
 );
 const child = spawn(
   process.execPath,
-  [
-    resolve(root, "node_modules/@tauri-apps/cli/tauri.js"),
-    ...(args.length ? args : ["dev"]),
-  ],
+  [resolve(root, "node_modules/@tauri-apps/cli/tauri.js"), ...(args.length ? args : ["dev"])],
   { cwd: desktop, env, stdio: "inherit" },
 );
 child.on("exit", (code) => {
   if (code !== 0 || !makeDmg) process.exit(code ?? 1);
-  const targetIndex = args.findIndex(
-    (arg) => arg === "--target" || arg === "-t",
-  );
+  const targetIndex = args.findIndex((arg) => arg === "--target" || arg === "-t");
   const target =
     targetIndex < 0
       ? args.find((arg) => arg.startsWith("--target="))?.slice(9)

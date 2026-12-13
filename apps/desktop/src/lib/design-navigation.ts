@@ -18,10 +18,7 @@ export function revealDesignReference(sessionId: string, referenceId: string) {
     "plugin",
     { sessionId, pluginId: reference.pluginId, title: "Design" },
     dock.tabs.find(
-      (t) =>
-        t.kind === "plugin" &&
-        t.pluginId === reference.pluginId &&
-        t.sessionId === sessionId,
+      (t) => t.kind === "plugin" && t.pluginId === reference.pluginId && t.sessionId === sessionId,
     )?.id,
   );
   dock.select(tab.id);

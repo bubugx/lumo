@@ -1,7 +1,12 @@
 import { RefreshButton } from "./RefreshButton";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  Textarea as UiTextarea,
+  MessageFeedback,
+} from "@lumo/ui";
 import { RichEditor } from "./RichEditor";
 import { ModelPicker } from "./ModelPicker";
 import { Avatar } from "./Avatar";
@@ -11,8 +16,12 @@ import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
 import { memo, useState, useEffect, useMemo, lazy, Suspense } from "react";
-const MemorySettings = lazy(() => import("./MemorySettings").then(m => ({ default: m.MemorySettings })));
-const NotificationSettings = lazy(() => import("./NotificationSettings").then(m => ({ default: m.NotificationSettings })));
+const MemorySettings = lazy(() =>
+  import("./MemorySettings").then((m) => ({ default: m.MemorySettings })),
+);
+const NotificationSettings = lazy(() =>
+  import("./NotificationSettings").then((m) => ({ default: m.NotificationSettings })),
+);
 import { open } from "@tauri-apps/plugin-dialog";
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
@@ -33,6 +42,7 @@ import {
   Puzzle,
   RefreshCw,
   Save,
+  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -62,6 +72,8 @@ import { PluginGuide } from "./PluginGuide";
 import { ArchivedSessions } from "./ArchivedSessions";
 import { ClientUpdateSettings } from "./ClientUpdates";
 import { Modal } from "./Modal";
+import "../management-catalog.less";
+import { settingsGroups, type SettingsTab, type SettingsTarget } from "../lib/settings-navigation";
 export { Modal } from "./Modal";
 export function Badge({
   children,
@@ -74,66 +86,43 @@ export function Badge({
 }
 const AgentMark = SharedAgentMark;
 
-type Tab =
-  | "notifications"
-  | "memory"
-  | "archive"
-  | "remote"
-  | "general"
-  | "agents"
-  | "models"
-  | "mcp"
-  | "skill"
-  | "rule"
-  | "knowledge"
-  | "roles"
-  | "plugins"
-  | "import"
-  | "updates";
-const tabGroups: {
-  label: string;
-  tools?: boolean;
-  tabs: { id: Tab; label: string; icon: typeof Settings2 }[];
-}[] = [
-  {
-    label: "应用",
-    tabs: [
-      { id: "general", label: "通用", icon: Settings2 },
-      { id: "notifications", label: "消息通知", icon: Bell },
-      { id: "updates", label: "应用更新", icon: RefreshCw },
-      { id: "archive", label: "归档会话", icon: Archive },
-      { id: "remote", label: "设备与协作", icon: Link2 },
-    ],
-  },
-  {
-    label: "Agent 与协作",
-    tabs: [
-      { id: "agents", label: "Agents", icon: Sparkles },
-      { id: "models", label: "模型", icon: Layers3 },
-      { id: "roles", label: "团队角色", icon: Users },
-      { id: "memory", label: "会话记忆", icon: BrainCircuit },
-    ],
-  },
-  {
-    label: "工具与资源",
-    tools: true,
-    tabs: [
-      { id: "mcp", label: "MCP 工具", icon: Plug },
-      { id: "skill", label: "Skills", icon: Sparkles },
-      { id: "rule", label: "规则", icon: FileText },
-      { id: "knowledge", label: "知识库", icon: FileText },
-      { id: "plugins", label: "插件", icon: Puzzle },
-    ],
-  },
-];
+const settingsIcons = {
+  general: Settings2,
+  notifications: Bell,
+  updates: RefreshCw,
+  archive: Archive,
+  remote: Link2,
+  agents: Sparkles,
+  models: Layers3,
+  roles: Users,
+  memory: BrainCircuit,
+  mcp: Plug,
+  skill: Sparkles,
+  rule: FileText,
+  knowledge: FileText,
+  plugins: Puzzle,
+  import: Download,
+};
 export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
-  const archiveWorkspaceId = useHub(s => s.archiveWorkspaceId);
-  const [tab, setTab] = useState<Tab>(toolsOnly ? "mcp" : archiveWorkspaceId ? "archive" : "general");
-  useEffect(() => { if (archiveWorkspaceId) setTab("archive"); }, [archiveWorkspaceId]);
+  const archiveWorkspaceId = useHub((s) => s.archiveWorkspaceId);
+  const request = useHub((s) => s.settingsTarget);
+  const [target, setTarget] = useState<SettingsTarget | undefined>(request);
+  const [tab, setTab] = useState<SettingsTab>(
+    request?.tab || (toolsOnly ? "mcp" : archiveWorkspaceId ? "archive" : "general"),
+  );
+  useEffect(() => {
+    if (!request) return;
+    setTarget(request);
+    setTab(request.tab);
+    useHub.getState().update({ settingsTarget: undefined });
+  }, [request]);
+  useEffect(() => {
+    if (archiveWorkspaceId) setTab("archive");
+  }, [archiveWorkspaceId]);
   return (
     <div className="settings-layout">
       <nav className="settings-tabs" aria-label="设置分类">
-        {tabGroups
+        {settingsGroups
           .filter((group) => !toolsOnly || group.tools)
           .map((group) => (
             <div
@@ -145,17 +134,25 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
               <div className="settings-nav-caption" aria-hidden="true">
                 {group.label}
               </div>
-              {group.tabs.map((t) => (
-                <UiButton
-                  key={t.id}
-                  className={tab === t.id ? "active" : ""}
-                  aria-current={tab === t.id ? "page" : undefined}
-                  onClick={() => { setTab(t.id); if(t.id !== "archive") useHub.getState().update({archiveWorkspaceId:undefined}); }}
-                >
-                  <t.icon size={16} />
-                  {t.label}
-                </UiButton>
-              ))}
+              {group.tabs.map((t) => {
+                const Icon = settingsIcons[t.id];
+                return (
+                  <UiButton
+                    key={t.id}
+                    className={tab === t.id ? "active" : ""}
+                    aria-current={tab === t.id ? "page" : undefined}
+                    onClick={() => {
+                      setTab(t.id);
+                      setTarget(undefined);
+                      if (t.id !== "archive")
+                        useHub.getState().update({ archiveWorkspaceId: undefined });
+                    }}
+                  >
+                    <Icon size={16} />
+                    {t.label}
+                  </UiButton>
+                );
+              })}
             </div>
           ))}
         <UiButton
@@ -166,40 +163,54 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           <Download size={16} />从 Agent 导入
         </UiButton>
       </nav>
-      <main className="settings-content">
-        {tab === "import" ? (
-          <section className="agent-import-page">
-            <Heading
-              title="从 Agent 导入"
-              description="将已有的 MCP、Skills、规则和工作指引复制到 Lumo，也可以选择项目目录。"
-            />
-            <AgentImport />
-          </section>
-        ) : tab === "updates" ? (
-          <ClientUpdateSettings />
-        ) : tab === "archive" ? (
-          <ArchivedSessions />
-        ) : tab === "remote" ? (
-          <DevicesSettings />
-        ) : tab === "general" ? (
-          <General />
-        ) : tab === "notifications" ? (
-          <Suspense fallback={<p role="status">正在加载通知设置…</p>}><NotificationSettings /></Suspense>
-        ) : tab === "agents" ? (
-          <Agents />
-        ) : tab === "models" ? (
-          <Models />
-        ) : tab === "memory" ? (
-          <Suspense fallback={<div className="memory-empty"><Loader2 className="spin" /></div>}><MemorySettings /></Suspense>
-        ) : tab === "roles" ? (
-          <Roles />
-        ) : tab === "knowledge" ? (
-          <KnowledgeLibrary />
-        ) : tab === "plugins" ? (
-          <Plugins />
-        ) : (
-          <Resources key={tab} kind={tab} />
-        )}
+      <main
+        className={`settings-content ${["roles", "skill", "mcp", "rule", "knowledge", "plugins", "agents", "models", "import"].includes(tab) ? "management-catalog" : ""}`}
+      >
+        <div className="settings-page-body">
+          {tab === "import" ? (
+            <section className="agent-import-page">
+              <Heading
+                title="从 Agent 导入"
+                description="将已有的 MCP、Skills、规则和工作指引复制到 Lumo，也可以选择项目目录。"
+              />
+              <AgentImport />
+            </section>
+          ) : tab === "updates" ? (
+            <ClientUpdateSettings />
+          ) : tab === "archive" ? (
+            <ArchivedSessions />
+          ) : tab === "remote" ? (
+            <DevicesSettings />
+          ) : tab === "general" ? (
+            <General />
+          ) : tab === "notifications" ? (
+            <Suspense fallback={<p role="status">正在加载通知设置…</p>}>
+              <NotificationSettings />
+            </Suspense>
+          ) : tab === "agents" ? (
+            <Agents />
+          ) : tab === "models" ? (
+            <Models />
+          ) : tab === "memory" ? (
+            <Suspense
+              fallback={
+                <div className="memory-empty">
+                  <Loader2 className="spin" />
+                </div>
+              }
+            >
+              <MemorySettings />
+            </Suspense>
+          ) : tab === "roles" ? (
+            <Roles />
+          ) : tab === "knowledge" ? (
+            <KnowledgeLibrary target={target} />
+          ) : tab === "plugins" ? (
+            <Plugins target={target} />
+          ) : (
+            <Resources key={tab} kind={tab} target={target} />
+          )}
+        </div>
       </main>
     </div>
   );
@@ -236,9 +247,7 @@ function General() {
           <div>
             <strong>本机资源目录</strong>
             <p>MCP、Skills、规则、知识库和插件统一保存在这里。</p>
-            <code className="resource-directory">
-              {s.libraryRoot || "~/.lumo"}
-            </code>
+            <code className="resource-directory">{s.libraryRoot || "~/.lumo"}</code>
           </div>
           <UiButton
             className="secondary"
@@ -262,9 +271,7 @@ function General() {
           </div>
           <UiButton
             className="secondary"
-            onClick={() =>
-              window.dispatchEvent(new CustomEvent("lumo:onboarding"))
-            }
+            onClick={() => window.dispatchEvent(new CustomEvent("lumo:onboarding"))}
           >
             查看引导
           </UiButton>
@@ -290,10 +297,7 @@ function General() {
               ]}
               onValueChange={(v) => setState(v as CompanionState)}
             />
-            <UiButton
-              className="primary"
-              onClick={() => void s.setPetEnabled(!s.petEnabled)}
-            >
+            <UiButton className="primary" onClick={() => void s.setPetEnabled(!s.petEnabled)}>
               <Sparkles size={15} />
               {s.petEnabled ? "隐藏桌面 Lumo" : "显示桌面 Lumo"}
             </UiButton>
@@ -322,58 +326,66 @@ function Agents() {
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
-  const installed = s.agents.filter((a) =>
-    s.detections.some((d) => d.id === a.id && d.installed),
-  );
+  const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
   return (
     <>
       <Heading title="Agents" description="自动发现本机安装的 Agent CLI。">
-        <UiButton className="secondary" onClick={() => setInstalling(true)}><Download size={14}/>安装管理</UiButton>
-        <UiButton
-          className="secondary"
-          disabled={s.detecting}
-          onClick={() => void s.detect()}
-        >
+        <UiButton className="secondary" onClick={() => setInstalling(true)}>
+          <Download size={14} />
+          安装管理
+        </UiButton>
+        <UiButton className="secondary" disabled={s.detecting} onClick={() => void s.detect()}>
           <RefreshCw size={14} className={s.detecting ? "spin" : ""} />
           重新检测
         </UiButton>
       </Heading>
       <ManagementSearch value={query} onChange={setQuery} label="搜索 Agent" />
       <div className="settings-list">
-        {installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).map((a) => {
-          const d = s.detections.find((d) => d.id === a.id);
-          return (
-            <article className="setting-row" key={a.id}>
-              <AgentMark agent={a} />
-              <div>
-                <strong>{a.name}</strong>
-                <p>{d?.version || d?.path || a.command}</p>
-                <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
-                  <span>
-                    {
+        {installed
+          .filter((a) => matchesSearch(query, a.name, a.command, a.description))
+          .map((a) => {
+            const d = s.detections.find((d) => d.id === a.id);
+            return (
+              <article className="setting-row" key={a.id}>
+                <AgentMark agent={a} />
+                <div>
+                  <strong>{a.name}</strong>
+                  <p>{d?.version || d?.path || a.command}</p>
+                  <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
+                    <span>
                       {
-                        ready: "已就绪",
-                        login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
-                        unknown: "状态待确认",
-                        unavailable: "需要修复",
-                      }[d?.readiness || "unknown"]
-                    }
-                  </span>{" "}
-                  {d?.readiness === "login_required" && a.protocol === "claude"
-                    ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
-                    : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
-                </p>
-              </div>
-              {supportsInstances(a)&&<UiButton className="secondary" onClick={()=>setAccounts(a)}>账号</UiButton>}
-              <UiButton className="secondary" onClick={() => setEditing(a)}>
-                配置
-              </UiButton>
-            </article>
-          );
-        })}
-        {!installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length && (
-          s.detecting ? <div className="empty-state" role="status">正在检测…</div> : <Empty title={query ? "没有匹配的 Agent" : "尚未检测到已安装的 CLI"} size="compact" />
-        )}
+                        {
+                          ready: "已就绪",
+                          login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
+                          unknown: "状态待确认",
+                          unavailable: "需要修复",
+                        }[d?.readiness || "unknown"]
+                      }
+                    </span>{" "}
+                    {d?.readiness === "login_required" && a.protocol === "claude"
+                      ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
+                      : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
+                  </p>
+                </div>
+                {supportsInstances(a) && (
+                  <UiButton className="secondary" onClick={() => setAccounts(a)}>
+                    账号
+                  </UiButton>
+                )}
+                <UiButton className="secondary" onClick={() => setEditing(a)}>
+                  配置
+                </UiButton>
+              </article>
+            );
+          })}
+        {!installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
+          (s.detecting ? (
+            <div className="empty-state" role="status">
+              正在检测…
+            </div>
+          ) : (
+            <Empty title={query ? "没有匹配的 Agent" : "尚未检测到已安装的 CLI"} size="compact" />
+          ))}
       </div>
       <UiButton
         className="text-button"
@@ -397,16 +409,13 @@ function Agents() {
         <summary>支持的 Agent CLI</summary>
         <p>{s.agents.map((a) => a.name).join(" · ")}</p>
         <p>
-          Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP
-          的 CLI。Pi 通过独立安装的 pi-acp 入口连接。不同版本的 ACP
-          启动参数可在配置中调整。
+          Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP 的 CLI。Pi
+          通过独立安装的 pi-acp 入口连接。不同版本的 ACP 启动参数可在配置中调整。
         </p>
       </details>
-      {editing && (
-        <AgentForm agent={editing} onClose={() => setEditing(null)} />
-      )}
+      {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
       {installing && <CliManager onClose={() => setInstalling(false)} />}
-      {accounts && <ProviderAccounts agent={accounts} onClose={()=>setAccounts(null)}/>}
+      {accounts && <ProviderAccounts agent={accounts} onClose={() => setAccounts(null)} />}
     </>
   );
 }
@@ -418,10 +427,7 @@ function Models() {
     [results, setResults] = useState<Record<string, string>>({});
   return (
     <>
-      <Heading
-        title="模型"
-        description="使用 Agent 原生登录，或配置自己的模型供应商。"
-      >
+      <Heading title="模型" description="使用 Agent 原生登录，或配置自己的模型供应商。">
         <UiButton
           className="primary"
           onClick={() =>
@@ -440,81 +446,90 @@ function Models() {
         </UiButton>
       </Heading>
       <ManagementSearch value={query} onChange={setQuery} label="搜索模型" />
-      {matchesSearch(query, "Agent 原生配置 默认 CLI 登录 模型") && <article className="setting-row">
-        <ShieldCheck size={22} />
-        <div>
-          <strong>Agent 原生配置</strong>
-          <p>使用 CLI 已有的登录和模型设置。</p>
-        </div>
-        <Badge>默认</Badge>
-      </article>}
-      {s.profiles.filter((p) => matchesSearch(query, p.name, p.model, p.baseUrl)).map((p) => (
-        <article className="setting-row" key={p.id}>
-          <Layers3 size={22} />
+      {matchesSearch(query, "Agent 原生配置 默认 CLI 登录 模型") && (
+        <article className="setting-row">
+          <ShieldCheck size={22} />
           <div>
-            <strong>{p.name}</strong>
-            <p>{p.model}</p>
-            {results[p.id] && <p className="probe-result">{results[p.id]}</p>}
+            <strong>Agent 原生配置</strong>
+            <p>使用 CLI 已有的登录和模型设置。</p>
           </div>
-          <UiButton
-            className="secondary"
-            disabled={testing === p.id}
-            onClick={() => {
-              setTesting(p.id);
-              void call<{ models: string[] }>("probe_model", { profile: p })
-                .then(() =>
-                  setResults((x) => ({
-                    ...x,
-                    [p.id]: "模型推理成功",
-                  })),
-                )
-                .catch((e) =>
-                  setResults((x) => ({ ...x, [p.id]: errorText(e) })),
-                )
-                .finally(() => setTesting(""));
-            }}
-          >
-            {testing === p.id ? (
-              <Loader2 size={14} className="spin" />
-            ) : (
-              "测试推理"
-            )}
-          </UiButton>
-          <UiButton
-            className="icon-button"
-            title={`编辑模型 ${p.name}`}
-            onClick={() => setEditing(p)}
-          >
-            <Settings2 size={16} />
-          </UiButton>
+          <Badge>默认</Badge>
         </article>
-      ))}
-      <p className="form-hint">
-        Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按
-        CLI 支持的模型能力切换。
-      </p>
-      {editing && (
-        <ModelForm profile={editing} onClose={() => setEditing(null)} />
       )}
+      {s.profiles
+        .filter((p) => matchesSearch(query, p.name, p.model, p.baseUrl))
+        .map((p) => (
+          <article className="setting-row" key={p.id}>
+            <Layers3 size={22} />
+            <div>
+              <strong>{p.name}</strong>
+              <p>{p.model}</p>
+              {results[p.id] && <p className="probe-result">{results[p.id]}</p>}
+            </div>
+            <UiButton
+              className="secondary"
+              disabled={testing === p.id}
+              onClick={() => {
+                setTesting(p.id);
+                void call<{ models: string[] }>("probe_model", { profile: p })
+                  .then(() =>
+                    setResults((x) => ({
+                      ...x,
+                      [p.id]: "模型推理成功",
+                    })),
+                  )
+                  .catch((e) => setResults((x) => ({ ...x, [p.id]: errorText(e) })))
+                  .finally(() => setTesting(""));
+              }}
+            >
+              {testing === p.id ? <Loader2 size={14} className="spin" /> : "测试推理"}
+            </UiButton>
+            <UiButton
+              className="icon-button"
+              title={`编辑模型 ${p.name}`}
+              onClick={() => setEditing(p)}
+            >
+              <Settings2 size={16} />
+            </UiButton>
+          </article>
+        ))}
+      <p className="form-hint">
+        Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按 CLI
+        支持的模型能力切换。
+      </p>
+      {editing && <ModelForm profile={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
 export const Roles = memo(function Roles() {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
-  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections}))),
+  const s = useHub(
+      useShallow((state) => ({
+        roles: state.roles,
+        agents: state.agents,
+        detections: state.detections,
+      })),
+    ),
     [editing, setEditing] = useState<Role | null>(null);
   const filtered = s.roles.filter((r) => {
     const preset = rolePreset(r.id);
-    return (!group || (group === "custom" ? !preset : preset?.group === group)) &&
-      matchesSearch(query, r.name, r.identity, preset?.summary, preset?.group, ...(preset?.skills || []), s.agents.find((a) => a.id === r.agentId)?.name);
+    return (
+      (!group || (group === "custom" ? !preset : preset?.group === group)) &&
+      matchesSearch(
+        query,
+        r.name,
+        r.identity,
+        preset?.summary,
+        preset?.group,
+        ...(preset?.skills || []),
+        s.agents.find((a) => a.id === r.agentId)?.name,
+      )
+    );
   });
   return (
     <>
-      <Heading
-        title="团队角色"
-        description="用 Agent、模型与预定义身份组成团队成员。"
-      >
+      <Heading title="团队角色" description="用 Agent、模型与预定义身份组成团队成员。">
         <UiButton
           className="primary"
           onClick={() =>
@@ -534,27 +549,59 @@ export const Roles = memo(function Roles() {
       </Heading>
       <div className="role-catalog-filters">
         <ManagementSearch value={query} onChange={setQuery} label="搜索角色、职责或技能" />
-        <SelectField aria-label="角色分类" value={group} onChange={(event) => setGroup(event.target.value)}>
+        <SelectField
+          aria-label="角色分类"
+          value={group}
+          onChange={(event) => setGroup(event.target.value)}
+        >
           <option value="">全部角色（{s.roles.length}）</option>
-          {ROLE_GROUPS.map((category) => <option key={category} value={category}>{category}</option>)}
+          {ROLE_GROUPS.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
           <option value="custom">自定义角色</option>
         </SelectField>
       </div>
-      {!filtered.length && <p className="form-hint" role="status">没有匹配的角色，试试其他职责关键词或切换分类。</p>}
-      {filtered.map((r) => (
-        <article className="setting-row" key={r.id}>
-          <Avatar avatar={r.avatar} name={r.name} size={36} />
-          <div>
-            <strong>{r.name}</strong>
-            <p>
-              {s.agents.find((a) => a.id === r.agentId)?.name} · {rolePreset(r.id)?.summary || r.identity}
-            </p>
-          </div>
-          <UiButton className="secondary" onClick={() => setEditing(r)}>
-            编辑
+      {!filtered.length && (
+        <Empty
+          image={<Users />}
+          size="compact"
+          title="没有匹配的角色"
+          description="试试其他职责关键词或切换分类。"
+        >
+          <UiButton
+            className="secondary"
+            onClick={() => {
+              setQuery("");
+              setGroup("");
+            }}
+          >
+            清除筛选
           </UiButton>
-        </article>
-      ))}
+        </Empty>
+      )}
+      <div className="role-catalog-list">
+        {filtered.map((r) => (
+          <article className="setting-row" key={r.id}>
+            <Avatar avatar={r.avatar} name={r.name} size={32} />
+            <div>
+              <strong>{r.name}</strong>
+              <p>
+                {s.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
+                {rolePreset(r.id)?.summary || r.identity}
+              </p>
+            </div>
+            <UiButton
+              className="secondary"
+              aria-label={`编辑 ${r.name}`}
+              onClick={() => setEditing(r)}
+            >
+              编辑
+            </UiButton>
+          </article>
+        ))}
+      </div>
       {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
     </>
   );
@@ -563,18 +610,40 @@ function serviceEntries(content: string): [string, Record<string, unknown>][] {
   try {
     const document = JSON.parse(content);
     const entries = Object.entries(document?.mcpServers ?? document ?? {});
-    return entries.filter((entry): entry is [string, Record<string, unknown>] =>
-      !!entry[0].trim() && !!entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]),
+    return entries.filter(
+      (entry): entry is [string, Record<string, unknown>] =>
+        !!entry[0].trim() && !!entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]),
     );
   } catch {
     return [];
   }
 }
-function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
-  const s = useHub(useShallow(state=>({resources:state.resources,libraryRoot:state.libraryRoot,workspaces:state.workspaces,update:state.update,scan:state.scan,notify:state.notify}))),
+function Resources({
+  kind,
+  target,
+}: {
+  kind: "mcp" | "skill" | "rule" | "knowledge";
+  target?: SettingsTarget;
+}) {
+  const s = useHub(
+      useShallow((state) => ({
+        resources: state.resources,
+        libraryRoot: state.libraryRoot,
+        workspaces: state.workspaces,
+        update: state.update,
+        scan: state.scan,
+        notify: state.notify,
+      })),
+    ),
     [editing, setEditing] = useState<Resource | null>(null),
     [creating, setCreating] = useState(false),
     [busy, setBusy] = useState("");
+  useEffect(() => {
+    const item = s.resources.find(
+      (resource) => resource.id === target?.itemId && resource.kind === kind,
+    );
+    if (item) setEditing(item);
+  }, [target, kind]);
   const [removing, setRemoving] = useState<Resource | null>(null);
   const [query, setQuery] = useState("");
   const title = {
@@ -583,14 +652,19 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
     rule: "规则",
     knowledge: "知识库",
   }[kind];
-  const resources = useMemo(() => s.resources
-    .filter(resource => resource.kind === kind)
-    .map(resource => {
-      const servers = kind === "mcp" ? serviceEntries(resource.content) : [];
-      const label = servers.length === 1 ? servers[0][0] : resource.name;
-      return { resource, servers, label };
-    }), [s.resources, kind])
-    .filter(({ resource, servers, label }) => matchesSearch(query, label, resource.path, ...servers.map(([name]) => name)));
+  const resources = useMemo(
+    () =>
+      s.resources
+        .filter((resource) => resource.kind === kind)
+        .map((resource) => {
+          const servers = kind === "mcp" ? serviceEntries(resource.content) : [];
+          const label = servers.length === 1 ? servers[0][0] : resource.name;
+          return { resource, servers, label };
+        }),
+    [s.resources, kind],
+  ).filter(({ resource, servers, label }) =>
+    matchesSearch(query, label, resource.path, ...servers.map(([name]) => name)),
+  );
   const rootFor = (r: Resource) =>
     [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
       .filter(Boolean)
@@ -610,11 +684,18 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
       const servers = serviceEntries(content);
       const original = serviceEntries(editing.content);
       hub.update({
-        resources: hub.resources.map(resource => {
+        resources: hub.resources.map((resource) => {
           if (resource.id !== editing.id) return resource;
-          const filename = editing.path.split(/[\\/]/).at(-1)?.replace(/\.json$/i, "");
-          const label = servers.length === 1 ? name
-            : original.length === 1 ? filename || resource.name : resource.name;
+          const filename = editing.path
+            .split(/[\\/]/)
+            .at(-1)
+            ?.replace(/\.json$/i, "");
+          const label =
+            servers.length === 1
+              ? name
+              : original.length === 1
+                ? filename || resource.name
+                : resource.name;
           return { ...resource, content, name: label };
         }),
       });
@@ -636,11 +717,7 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
               multiple: true,
               filters: [{ name: "Markdown 文档", extensions: ["md", "txt"] }],
             });
-      const paths = selected
-        ? Array.isArray(selected)
-          ? selected
-          : [selected]
-        : [];
+      const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
       if (!paths.length) return;
       for (const path of [...new Set(paths)]) {
         try {
@@ -687,16 +764,8 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
       >
         <RefreshButton className="secondary" title="刷新资源" onRefresh={() => s.scan()} />
         {kind !== "mcp" && (
-          <UiButton
-            className="secondary"
-            disabled={!!busy}
-            onClick={() => void importFile()}
-          >
-            {busy === "import" ? (
-              <Loader2 size={14} className="spin" />
-            ) : (
-              <Download size={14} />
-            )}
+          <UiButton className="secondary" disabled={!!busy} onClick={() => void importFile()}>
+            {busy === "import" ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
             导入
           </UiButton>
         )}
@@ -710,23 +779,35 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
           添加
         </UiButton>
       </Heading>
-      <ManagementSearch value={query} onChange={setQuery} label={`搜索${title}`} />
+      <div className="management-toolbar">
+        <ManagementSearch value={query} onChange={setQuery} label={`搜索${title}`} />
+        <span className="management-result-count">{resources.length} 项</span>
+      </div>
       <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
         {resources.map(({ resource: r, servers, label }) => (
-          <section
-            key={r.id}
-            className={kind === "mcp" ? "mcp-card" : "resource-item"}
-          >
-            <article
-              className={kind === "mcp" ? "mcp-card-header" : "setting-row"}
-            >
-              {kind === "mcp" && (
-                <span className="mcp-card-icon">
-                  <Plug size={18} />
-                </span>
-              )}
+          <section key={r.id} className={kind === "mcp" ? "mcp-card" : "resource-item"}>
+            <article className={kind === "mcp" ? "mcp-card-header" : "setting-row"}>
+              <span className="management-resource-icon">
+                {kind === "mcp" ? (
+                  <Plug size={17} />
+                ) : kind === "skill" ? (
+                  <Sparkles size={17} />
+                ) : (
+                  <FileText size={17} />
+                )}
+              </span>
               <div>
                 <strong title={label}>{label}</strong>
+                {kind !== "mcp" && (
+                  <p className="resource-origin" title={r.path}>
+                    {s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")
+                      ? "全局"
+                      : rootFor(r)
+                        ? "项目"
+                        : "本地"}{" "}
+                    · {rootFor(r) ? r.path.slice(rootFor(r)!.length + 1) : r.path}
+                  </p>
+                )}
               </div>
               <UiButton
                 className={`toggle ${r.enabled ? "on" : ""}`}
@@ -744,13 +825,20 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
               </UiButton>
               <UiButton
                 className="secondary"
+                aria-label={`编辑 ${label}`}
                 onClick={() => {
                   setEditing(r);
                 }}
               >
                 编辑
               </UiButton>
-              <UiButton className="secondary" aria-label={`移除 ${label}`} onClick={() => setRemoving(r)}>移除</UiButton>
+              <UiButton
+                className="secondary"
+                aria-label={`移除 ${label}`}
+                onClick={() => setRemoving(r)}
+              >
+                移除
+              </UiButton>
             </article>
             {kind === "mcp" && (
               <div
@@ -759,34 +847,96 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
                 aria-label={servers.length > 1 ? `${label} 的服务` : undefined}
                 tabIndex={servers.length > 1 ? 0 : undefined}
               >
-                {servers.length ? servers.map(([name, config]) => {
-                  const endpoint = String(config.url || config.command || "");
-                  return (
-                    <div className="mcp-server" key={name}>
-                      <div className="mcp-server-address" title={endpoint ? `${name} · ${endpoint}` : name}>
-                        {servers.length > 1 && <strong>{name}</strong>}
-                        <span>{endpoint || "尚未设置服务地址"}</span>
+                {servers.length ? (
+                  servers.map(([name, config]) => {
+                    const endpoint = String(config.url || config.command || "");
+                    return (
+                      <div className="mcp-server" key={name}>
+                        <div
+                          className="mcp-server-address"
+                          title={endpoint ? `${name} · ${endpoint}` : name}
+                        >
+                          {servers.length > 1 && <strong>{name}</strong>}
+                          <span>{endpoint || "尚未设置服务地址"}</span>
+                        </div>
+                        <McpAuthorization name={name} config={config} enabled={r.enabled} />
                       </div>
-                      <McpAuthorization name={name} config={config} enabled={r.enabled} />
-                    </div>
-                  );
-                }) : <p className="mcp-unconfigured">尚未配置服务，请编辑配置</p>}
+                    );
+                  })
+                ) : (
+                  <p className="mcp-unconfigured">尚未配置服务，请编辑配置</p>
+                )}
               </div>
             )}
           </section>
         ))}
       </div>
-      {removing && <Modal title={`移除 ${removing.name}`} onClose={() => {if(busy!=="remove")setRemoving(null);}}>
-        <p>从管理列表及后续任务中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。</p>
-        <div className="modal-actions"><UiButton className="secondary" disabled={busy==="remove"} onClick={()=>setRemoving(null)}>取消</UiButton><UiButton className="primary" disabled={busy==="remove"} onClick={()=>{
-          const cwd=rootFor(removing);if(!cwd){s.notify("无法找到资源所在空间");return;}
-          setBusy("remove");void call("remove_resource",{cwd,path:removing.path}).then(async()=>{s.update({resources:useHub.getState().resources.filter(r=>r.id!==removing.id)});setRemoving(null);await s.scan();}).catch(e=>s.notify(errorText(e))).finally(()=>setBusy(""));
-        }}>{busy==="remove"?"正在移除…":"确认移除"}</UiButton></div>
-      </Modal>}
+      {removing && (
+        <Modal
+          title={`移除 ${removing.name}`}
+          onClose={() => {
+            if (busy !== "remove") setRemoving(null);
+          }}
+        >
+          <p>
+            从管理列表及后续任务中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。
+          </p>
+          <div className="modal-actions">
+            <UiButton
+              className="secondary"
+              disabled={busy === "remove"}
+              onClick={() => setRemoving(null)}
+            >
+              取消
+            </UiButton>
+            <UiButton
+              className="primary"
+              disabled={busy === "remove"}
+              onClick={() => {
+                const cwd = rootFor(removing);
+                if (!cwd) {
+                  s.notify("无法找到资源所在空间");
+                  return;
+                }
+                setBusy("remove");
+                void call("remove_resource", { cwd, path: removing.path })
+                  .then(async () => {
+                    s.update({
+                      resources: useHub.getState().resources.filter((r) => r.id !== removing.id),
+                    });
+                    setRemoving(null);
+                    await s.scan();
+                  })
+                  .catch((e) => s.notify(errorText(e)))
+                  .finally(() => setBusy(""));
+              }}
+            >
+              {busy === "remove" ? "正在移除…" : "确认移除"}
+            </UiButton>
+          </div>
+        </Modal>
+      )}
       {!resources.length && (
-        <Empty title={query ? `没有匹配的${title}` : `还没有${title}`} >
-          <UiButton className="text-button" onClick={() => setCreating(true)}>
-            添加全局资源
+        <Empty
+          image={
+            query ? (
+              <Search />
+            ) : kind === "mcp" ? (
+              <Plug />
+            ) : kind === "skill" ? (
+              <Sparkles />
+            ) : (
+              <FileText />
+            )
+          }
+          size="compact"
+          title={query ? `没有匹配的${title}` : `还没有${title}`}
+        >
+          <UiButton
+            className="secondary"
+            onClick={() => (query ? setQuery("") : setCreating(true))}
+          >
+            {query ? "清除搜索" : "添加全局资源"}
           </UiButton>
         </Empty>
       )}
@@ -823,19 +973,21 @@ function Resources({ kind }: { kind: "mcp" | "skill" | "rule" | "knowledge" }) {
     </>
   );
 }
-function Plugins() {
+function Plugins({ target }: { target?: SettingsTarget }) {
   const [permissionPlugin, setPermissionPlugin] = useState("");
   const [query, setQuery] = useState("");
   const s = useHub();
   const [guide, setGuide] = useState(false);
   const [view, setView] = useState<"installed" | "market">("installed");
+  useEffect(() => {
+    setGuide(false);
+    setView(target?.view || "installed");
+    setQuery(target?.itemId || "");
+  }, [target]);
   if (guide) return <PluginGuide onBack={() => setGuide(false)} />;
   return (
     <>
-      <Heading
-        title="插件"
-        description="按需安装插件，扩展左侧面板和右侧工具。"
-      >
+      <Heading title="插件" description="按需安装插件，扩展左侧面板和右侧工具。">
         <div className="heading-actions">
           <UiButton className="secondary" onClick={() => setGuide(true)}>
             <BookOpen size={15} />
@@ -855,93 +1007,118 @@ function Plugins() {
         >
           已安装 <small>{s.plugins.length}</small>
         </UiButton>
-        <UiButton
-          role="tab"
-          aria-selected={view === "market"}
-          onClick={() => setView("market")}
-        >
+        <UiButton role="tab" aria-selected={view === "market"} onClick={() => setView("market")}>
           插件市场
         </UiButton>
       </div>
       {view === "market" ? (
-        <Marketplace onInstalled={id => { setView("installed"); setPermissionPlugin(id); }} />
+        <Marketplace
+          onInstalled={(id) => {
+            setView("installed");
+            setPermissionPlugin(id);
+          }}
+        />
       ) : (
         <>
           <ManagementSearch value={query} onChange={setQuery} label="搜索已安装插件" />
-          {s.plugins.filter((p) => matchesSearch(query, p.manifest.name, p.manifest.description, p.id)).map((p) => (
-            <article className="setting-row" key={p.id}>
-              <PluginIcon plugin={p} size={22} />
-              <div>
-                <strong>
-                  {p.manifest.name} <small>{p.manifest.version}</small>
-                </strong>
-                <p>{p.manifest.description}</p>
-                <p className="permission-list">
-                  {[
-                    p.manifest.contributes?.sidebar && "左侧页面",
-                    p.manifest.contributes?.tool && "右侧工具",
-                    !p.manifest.contributes?.sidebar &&
-                      !p.manifest.contributes?.tool &&
-                      "纯逻辑",
-                    ...p.manifest.permissions.map(permission => permissionNames[permission] || permission),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              </div>
-              <UiButton className="secondary" onClick={() => setPermissionPlugin(p.id)}><ShieldCheck size={14}/>权限</UiButton>
-              {p.enabled &&
-                p.manifest.panel &&
-                (p.manifest.contributes?.sidebar ||
-                  p.manifest.contributes?.tool) && (
-                  <UiButton
-                    className="secondary"
-                    onClick={() =>
-                      s.update(
-                        p.manifest.contributes?.sidebar
-                          ? {
-                              page: "plugin",
-                              pluginId: p.id,
-                              pluginSurface: "sidebar",
-                              tool: null,
-                            }
-                          : {
-                              page: "workbench",
-                              pluginId: p.id,
-                              pluginSurface: "tool",
-                              tool: s.tool || "changes",
-                            },
-                      )
-                    }
-                  >
-                    打开
-                  </UiButton>
-                )}
-              <UiButton
-                className={`toggle ${p.enabled ? "on" : ""}`}
-                aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.manifest.name}`}
-                onClick={() =>
-                  p.enabled ? s.update({plugins:s.plugins.map(x=>x.id===p.id ? {...x, enabled:false} : x)}) : setPermissionPlugin(p.id)
-                }
-              >
-                <span />
-              </UiButton>
-              <UiButton
-                className="icon-button danger"
-                title="移除插件"
-                onClick={() =>
-                  s.update({
-                    plugins: s.plugins.filter((x) => x.id !== p.id),
-                    pluginId: "",
-                  })
-                }
-              >
-                <Trash2 size={15} />
-              </UiButton>
-            </article>
-          ))}
-          {s.plugins.find(p=>p.id===permissionPlugin) && <PluginPermissions plugin={s.plugins.find(p=>p.id===permissionPlugin)!} onClose={()=>setPermissionPlugin("")} onChangeEnabled={enabled=>s.update({plugins:s.plugins.map(p=>p.id===permissionPlugin ? {...p,enabled} : p)})}/> }
-          {!s.plugins.length && <Empty title="尚未安装插件" description="从插件市场添加你需要的工具。" />}
+          {s.plugins
+            .filter((p) => matchesSearch(query, p.manifest.name, p.manifest.description, p.id))
+            .map((p) => (
+              <article className="setting-row" key={p.id}>
+                <PluginIcon plugin={p} size={22} />
+                <div>
+                  <strong>
+                    {p.manifest.name} <small>{p.manifest.version}</small>
+                  </strong>
+                  <p>{p.manifest.description}</p>
+                  <p className="permission-list">
+                    {[
+                      p.manifest.contributes?.sidebar && "左侧页面",
+                      p.manifest.contributes?.tool && "右侧工具",
+                      !p.manifest.contributes?.sidebar && !p.manifest.contributes?.tool && "纯逻辑",
+                      ...p.manifest.permissions.map(
+                        (permission) => permissionNames[permission] || permission,
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <UiButton className="secondary" onClick={() => setPermissionPlugin(p.id)}>
+                  <ShieldCheck size={14} />
+                  权限
+                </UiButton>
+                {p.enabled &&
+                  p.manifest.panel &&
+                  (p.manifest.contributes?.sidebar || p.manifest.contributes?.tool) && (
+                    <UiButton
+                      className="secondary"
+                      onClick={() =>
+                        s.update(
+                          p.manifest.contributes?.sidebar
+                            ? {
+                                page: "plugin",
+                                pluginId: p.id,
+                                pluginSurface: "sidebar",
+                                tool: null,
+                              }
+                            : {
+                                page: "workbench",
+                                pluginId: p.id,
+                                pluginSurface: "tool",
+                                tool: s.tool || "changes",
+                              },
+                        )
+                      }
+                    >
+                      打开
+                    </UiButton>
+                  )}
+                <UiButton
+                  className={`toggle ${p.enabled ? "on" : ""}`}
+                  aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.manifest.name}`}
+                  onClick={() =>
+                    p.enabled
+                      ? s.update({
+                          plugins: s.plugins.map((x) =>
+                            x.id === p.id ? { ...x, enabled: false } : x,
+                          ),
+                        })
+                      : setPermissionPlugin(p.id)
+                  }
+                >
+                  <span />
+                </UiButton>
+                <UiButton
+                  className="icon-button danger"
+                  title="移除插件"
+                  onClick={() =>
+                    s.update({
+                      plugins: s.plugins.filter((x) => x.id !== p.id),
+                      pluginId: "",
+                    })
+                  }
+                >
+                  <Trash2 size={15} />
+                </UiButton>
+              </article>
+            ))}
+          {s.plugins.find((p) => p.id === permissionPlugin) && (
+            <PluginPermissions
+              plugin={s.plugins.find((p) => p.id === permissionPlugin)!}
+              onClose={() => setPermissionPlugin("")}
+              onChangeEnabled={(enabled) =>
+                s.update({
+                  plugins: s.plugins.map((p) =>
+                    p.id === permissionPlugin ? { ...p, enabled } : p,
+                  ),
+                })
+              }
+            />
+          )}
+          {!s.plugins.length && (
+            <Empty title="尚未安装插件" description="从插件市场添加你需要的工具。" />
+          )}
         </>
       )}
     </>
@@ -954,20 +1131,14 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
   const [env, setEnv] = useState(JSON.stringify(agent.env, null, 2));
   const [error, setError] = useState("");
   return (
-    <Modal
-      title={agent.name ? `配置 ${agent.name}` : "接入一个 Agent"}
-      onClose={onClose}
-    >
+    <Modal title={agent.name ? `配置 ${agent.name}` : "接入一个 Agent"} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           try {
             const parsed = JSON.parse(args),
               environment = JSON.parse(env);
-            if (
-              !Array.isArray(parsed) ||
-              !parsed.every((v) => typeof v === "string")
-            )
+            if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string"))
               throw Error("启动参数需要字符串数组");
             if (
               !environment ||
@@ -976,11 +1147,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
               !Object.values(environment).every((v) => typeof v === "string")
             )
               throw Error("环境变量需要字符串键值对象");
-            if (
-              Object.keys(environment).some((k) =>
-                /key|token|secret|password/i.test(k),
-              )
-            )
+            if (Object.keys(environment).some((k) => /key|token|secret|password/i.test(k)))
               throw Error("请在模型中心保存密钥，Agent 环境变量不接受凭据字段");
             s.update({
               agents: [
@@ -1047,8 +1214,8 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
           <UiTextarea value={env} onChange={(e) => setEnv(e.target.value)} />
         </label>
         <p className="form-hint">
-          命令和参数独立传递。Codex 的 app-server 和 Claude
-          的流式参数由应用补充。检测到 CLI 不代表已登录或协议版本兼容。
+          命令和参数独立传递。Codex 的 app-server 和 Claude 的流式参数由应用补充。检测到 CLI
+          不代表已登录或协议版本兼容。
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
@@ -1076,13 +1243,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
     </Modal>
   );
 }
-function ModelForm({
-  profile,
-  onClose,
-}: {
-  profile: Profile;
-  onClose: () => void;
-}) {
+function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void }) {
   const s = useHub();
   const [form, setForm] = useState(profile);
   const [key, setKey] = useState("");
@@ -1090,19 +1251,25 @@ function ModelForm({
   const [keyLoading, setKeyLoading] = useState(profile.hasKey);
   useEffect(() => {
     let alive = true;
-    if (profile.hasKey) void call<string>("load_model_key", {profileId: profile.id})
-      .then(value => { if (alive) setKey(value); })
-      .catch(() => { if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥"); })
-      .finally(() => { if (alive) setKeyLoading(false); });
-    return () => { alive = false; };
+    if (profile.hasKey)
+      void call<string>("load_model_key", { profileId: profile.id })
+        .then((value) => {
+          if (alive) setKey(value);
+        })
+        .catch(() => {
+          if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥");
+        })
+        .finally(() => {
+          if (alive) setKeyLoading(false);
+        });
+    return () => {
+      alive = false;
+    };
   }, [profile.id, profile.hasKey]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
-    <Modal
-      title={profile.name ? "编辑模型配置" : "添加模型配置"}
-      onClose={onClose}
-    >
+    <Modal title={profile.name ? "编辑模型配置" : "添加模型配置"} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1111,11 +1278,9 @@ function ModelForm({
             setError("");
             try {
               const url = new URL(form.baseUrl);
-              if (!["https:", "http:"].includes(url.protocol))
-                throw Error("地址必须使用 HTTP(S)");
+              if (!["https:", "http:"].includes(url.protocol)) throw Error("地址必须使用 HTTP(S)");
               if (!profile.hasKey && !key) throw Error("请填写 API Key");
-              if (key)
-                await call("save_model_key", { profileId: form.id, key });
+              if (key) await call("save_model_key", { profileId: form.id, key });
               s.update({
                 profiles: [
                   ...s.profiles.filter((p) => p.id !== form.id),
@@ -1161,8 +1326,7 @@ function ModelForm({
             </SelectField>
           </label>
           <p className="form-hint">
-            自动识别不可用时可手动指定。接口适配由 Lumo 完成，不限制使用的
-            Agent。
+            自动识别不可用时可手动指定。接口适配由 Lumo 完成，不限制使用的 Agent。
           </p>
         </details>
         <label>
@@ -1186,14 +1350,25 @@ function ModelForm({
         <label>
           API Key
           <span className="secret-input">
-            <UiInput aria-label="API Key" type={showKey ? "text" : "password"}
-              autoComplete="off" spellCheck={false} value={key} disabled={keyLoading}
+            <UiInput
+              aria-label="API Key"
+              type={showKey ? "text" : "password"}
+              autoComplete="off"
+              spellCheck={false}
+              value={key}
+              disabled={keyLoading}
               placeholder={keyLoading ? "正在读取已保存的密钥…" : "输入你的 API Key"}
-              onChange={e => setKey(e.target.value)} />
-            <UiButton type="button" className="icon-button" disabled={keyLoading || !key}
-              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} aria-pressed={showKey}
-              onClick={() => setShowKey(value => !value)}>
-              {showKey ? <EyeOff size={16}/> : <Eye size={16}/>}
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <UiButton
+              type="button"
+              className="icon-button"
+              disabled={keyLoading || !key}
+              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+              aria-pressed={showKey}
+              onClick={() => setShowKey((value) => !value)}
+            >
+              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
             </UiButton>
           </span>
         </label>
@@ -1234,35 +1409,37 @@ function ModelForm({
     </Modal>
   );
 }
-export function RoleForm({
-  role,
-  onClose,
-}: {
-  role: Role;
-  onClose: () => void;
-}) {
-  const s = useHub(useShallow(state => ({roles:state.roles,agents:state.agents,detections:state.detections,resources:state.resources,update:state.update,notify:state.notify})));
+export function RoleForm({ role, onClose }: { role: Role; onClose: () => void }) {
+  const s = useHub(
+    useShallow((state) => ({
+      roles: state.roles,
+      agents: state.agents,
+      detections: state.detections,
+      resources: state.resources,
+      update: state.update,
+      notify: state.notify,
+    })),
+  );
   const [form, setForm] = useState(role);
   return (
     <Modal
-      title={
-        s.roles.some((r) => r.id === role.id)
-          ? "编辑团队角色"
-          : "创建一个团队角色"
-      }
+      title={s.roles.some((r) => r.id === role.id) ? "编辑团队角色" : "创建一个团队角色"}
       onClose={onClose}
     >
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!form.identity.trim()) { s.notify("请填写角色身份与工作方式"); return; }
-          if (form.profileId && s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp') {
-            s.notify('当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。');
+          if (!form.identity.trim()) {
+            s.notify("请填写角色身份与工作方式");
+            return;
+          }
+          if (form.profileId && s.agents.find((a) => a.id === form.agentId)?.protocol === "acp") {
+            s.notify("当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。");
             return;
           }
           s.update({
             roles: s.roles.some((r) => r.id === form.id)
-              ? s.roles.map((r) => r.id === form.id ? form : r)
+              ? s.roles.map((r) => (r.id === form.id ? form : r))
               : [...s.roles, form],
           });
           onClose();
@@ -1289,13 +1466,18 @@ export function RoleForm({
             <SelectField
               value={form.agentId}
               onChange={(e) =>
-                setForm({ ...form, agentId: e.target.value, profileId: "", nativeModel:undefined, reasoningEffort:undefined, providerInstanceId: undefined })
+                setForm({
+                  ...form,
+                  agentId: e.target.value,
+                  profileId: "",
+                  nativeModel: undefined,
+                  reasoningEffort: undefined,
+                  providerInstanceId: undefined,
+                })
               }
             >
               {s.agents
-                .filter((a) =>
-                  s.detections.some((d) => d.id === a.id && d.installed),
-                )
+                .filter((a) => s.detections.some((d) => d.id === a.id && d.installed))
                 .map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -1304,23 +1486,89 @@ export function RoleForm({
             </SelectField>
           </label>
         </div>
-        <ProviderInstancePicker agent={s.agents.find(agent=>agent.id===form.agentId)} value={form.providerInstanceId} disabled={false} onChange={providerInstanceId=>setForm({...form,providerInstanceId,nativeModel:undefined,reasoningEffort:undefined})}/>
-        <ModelPicker variant="form" agent={(() => { const agent=s.agents.find(a=>a.id===form.agentId); return agent ? {...agent,instanceId:form.providerInstanceId} : undefined; })()} session={form} disabled={false} patch={data=>setForm(v=>({...v,...("profileId" in data ? {profileId:data.profileId!} : {}),...("nativeModel" in data ? {nativeModel:data.nativeModel} : {}),...("reasoningEffort" in data ? {reasoningEffort:data.reasoningEffort} : {})}))} />
-        {s.agents.find(a=>a.id===form.agentId)?.protocol === 'acp' && <p className="form-hint">Cursor / ACP 当前仅支持账号内模型。请选择 Agent 原生配置；自定义模型接口请使用 Codex 或 Claude Code。</p>}
+        <ProviderInstancePicker
+          agent={s.agents.find((agent) => agent.id === form.agentId)}
+          value={form.providerInstanceId}
+          disabled={false}
+          onChange={(providerInstanceId) =>
+            setForm({
+              ...form,
+              providerInstanceId,
+              nativeModel: undefined,
+              reasoningEffort: undefined,
+            })
+          }
+        />
+        <ModelPicker
+          variant="form"
+          agent={(() => {
+            const agent = s.agents.find((a) => a.id === form.agentId);
+            return agent ? { ...agent, instanceId: form.providerInstanceId } : undefined;
+          })()}
+          session={form}
+          disabled={false}
+          patch={(data) =>
+            setForm((v) => ({
+              ...v,
+              ...("profileId" in data ? { profileId: data.profileId! } : {}),
+              ...("nativeModel" in data ? { nativeModel: data.nativeModel } : {}),
+              ...("reasoningEffort" in data ? { reasoningEffort: data.reasoningEffort } : {}),
+            }))
+          }
+        />
+        {s.agents.find((a) => a.id === form.agentId)?.protocol === "acp" && (
+          <p className="form-hint">
+            Cursor / ACP 当前仅支持账号内模型。请选择 Agent 原生配置；自定义模型接口请使用 Codex 或
+            Claude Code。
+          </p>
+        )}
         <label>
           预定义身份与工作方式
-          <div className="schedule-rich-editor"><RichEditor
-            label="角色身份与能力"
-            submitOnEnter={false}
-            value={form.identity}
-            onChange={(identity, ids) => setForm(v => ({...v, identity, mentionIds: [...new Set([...(v.mentionIds || []), ...ids])]}))}
-            onSubmit={() => {}}
-            onFiles={() => s.notify("请通过 @ 引用 Skill、知识库或项目资源")}
-            placeholder="定义角色，@ 引用 Skill、知识库等能力…"
-            resources={s.resources.map(r => ({id: "resource:" + r.id, name:r.name, kind:r.kind, description:"引用 " + r.kind}))}
-            commands={[]}
-          /></div>
-          {!!form.mentionIds?.length && <div className="schedule-references">{form.mentionIds.map(id => <span className="context-chip" key={id}>{s.resources.find(r => "resource:" + r.id === id)?.name || "资源已移除"}<UiButton type="button" aria-label="移除角色资源引用" onClick={() => setForm(v => ({...v, mentionIds: v.mentionIds?.filter(item => item !== id)}))}>×</UiButton></span>)}</div>}
+          <div className="schedule-rich-editor">
+            <RichEditor
+              label="角色身份与能力"
+              submitOnEnter={false}
+              value={form.identity}
+              onChange={(identity, ids) =>
+                setForm((v) => ({
+                  ...v,
+                  identity,
+                  mentionIds: [...new Set([...(v.mentionIds || []), ...ids])],
+                }))
+              }
+              onSubmit={() => {}}
+              onFiles={() => s.notify("请通过 @ 引用 Skill、知识库或项目资源")}
+              placeholder="定义角色，@ 引用 Skill、知识库等能力…"
+              resources={s.resources.map((r) => ({
+                id: "resource:" + r.id,
+                name: r.name,
+                kind: r.kind,
+                description: "引用 " + r.kind,
+              }))}
+              commands={[]}
+            />
+          </div>
+          {!!form.mentionIds?.length && (
+            <div className="schedule-references">
+              {form.mentionIds.map((id) => (
+                <span className="context-chip" key={id}>
+                  {s.resources.find((r) => "resource:" + r.id === id)?.name || "资源已移除"}
+                  <UiButton
+                    type="button"
+                    aria-label="移除角色资源引用"
+                    onClick={() =>
+                      setForm((v) => ({
+                        ...v,
+                        mentionIds: v.mentionIds?.filter((item) => item !== id),
+                      }))
+                    }
+                  >
+                    ×
+                  </UiButton>
+                </span>
+              ))}
+            </div>
+          )}
         </label>
         <div className="modal-actions">
           {s.roles.some((r) => r.id === role.id) && (

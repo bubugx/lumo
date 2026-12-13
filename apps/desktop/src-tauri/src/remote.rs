@@ -1,6 +1,5 @@
 mod crypto;
 mod transport;
-pub use transport::restore;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State, Webview};
@@ -8,6 +7,7 @@ use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
+pub use transport::restore;
 #[derive(Default)]
 pub struct Relay(
     pub Mutex<std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>>,
@@ -126,7 +126,18 @@ pub async fn remote_connect(
     key: Option<String>,
 ) -> Result<(), String> {
     let channel = remote_channel(channel)?;
-    transport::connect(app, transport::Config { server, room, token, connection_id, channel, key }).await
+    transport::connect(
+        app,
+        transport::Config {
+            server,
+            room,
+            token,
+            connection_id,
+            channel,
+            key,
+        },
+    )
+    .await
 }
 #[tauri::command]
 pub async fn remote_send(
@@ -176,6 +187,19 @@ pub struct UsageMetrics {
     launch: u8,
     task_completed: u16,
     task_failed: u16,
+    #[serde(skip_serializing_if = "zero_counter")]
+    feature_task: u16,
+    #[serde(skip_serializing_if = "zero_counter")]
+    feature_team: u16,
+    #[serde(skip_serializing_if = "zero_counter")]
+    feature_schedule: u16,
+    #[serde(skip_serializing_if = "zero_counter")]
+    feature_plugin: u16,
+    #[serde(skip_serializing_if = "zero_counter")]
+    feature_knowledge: u16,
+}
+fn zero_counter(value: &u16) -> bool {
+    *value == 0
 }
 
 fn usage_payload(
@@ -191,6 +215,15 @@ fn usage_payload(
         || metrics.launch > 1
         || metrics.task_completed > 100
         || metrics.task_failed > 100
+        || [
+            metrics.feature_task,
+            metrics.feature_team,
+            metrics.feature_schedule,
+            metrics.feature_plugin,
+            metrics.feature_knowledge,
+        ]
+        .iter()
+        .any(|value| *value > 100)
     {
         return Err("匿名统计参数无效".into());
     }
@@ -277,7 +310,9 @@ mod usage_tests {
             &UsageMetrics {
                 launch: 1,
                 task_completed: 4,
-                task_failed: 2
+                task_failed: 2,
+                feature_plugin: 4,
+                ..Default::default()
             }
         )
         .is_ok());
@@ -293,6 +328,15 @@ mod usage_tests {
         )
         .is_err());
         assert!(serde_json::from_value::<UsageMetrics>(json!({"prompt":"private"})).is_err());
+        assert!(usage_payload(
+            id,
+            "macos",
+            &UsageMetrics {
+                feature_knowledge: 101,
+                ..Default::default()
+            }
+        )
+        .is_err());
     }
 
     #[tokio::test]
@@ -321,6 +365,8 @@ mod usage_tests {
                 launch: 0,
                 task_completed: 3,
                 task_failed: 1,
+                feature_knowledge: 2,
+                ..Default::default()
             },
             None,
         )
@@ -330,7 +376,7 @@ mod usage_tests {
         result.unwrap();
         assert_eq!(
             payload.unwrap().unwrap(),
-            json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1}})
+            json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1,"feature_knowledge":2}})
         );
     }
 }

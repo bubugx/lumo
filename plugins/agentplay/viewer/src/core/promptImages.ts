@@ -1,4 +1,4 @@
-import type { SessionMap } from './schema';
+import type { SessionMap } from "./schema";
 
 /** One user turn that carried pasted images. */
 export interface PromptImageTurn {
@@ -16,14 +16,11 @@ export interface PromptImageTurn {
  * view, which drops events and shifts the count). A task's window is the
  * events stamped with its number, the same windowing `taskSummaries` uses.
  */
-export function promptImageTurns(
-  map: Pick<SessionMap, 'events'>,
-  task: number
-): PromptImageTurn[] {
+export function promptImageTurns(map: Pick<SessionMap, "events">, task: number): PromptImageTurn[] {
   const out: PromptImageTurn[] = [];
   let turn = 0;
   for (const e of map.events) {
-    if (e.kind !== 'user' || e.agent !== 'main') continue;
+    if (e.kind !== "user" || e.agent !== "main") continue;
     turn += 1;
     const count = e.images ?? 0;
     if (e.task === task && count > 0) out.push({ turn, count });
@@ -38,16 +35,12 @@ export function pasteTag(pasteId: number | null, i: number): string {
 
 /** "PNG" from "image/png"; "SVG" from "image/svg+xml"; '' when unknown. */
 export function mediaTypeLabel(mediaType: string): string {
-  const sub = mediaType.split('/')[1]?.split('+')[0]?.trim();
-  return sub ? sub.toUpperCase() : '';
+  const sub = mediaType.split("/")[1]?.split("+")[0]?.trim();
+  return sub ? sub.toUpperCase() : "";
 }
 
 /** Thumbnail overlay text: "#2 · PNG". */
-export function imageLabel(
-  pasteId: number | null,
-  i: number,
-  mediaType: string
-): string {
+export function imageLabel(pasteId: number | null, i: number, mediaType: string): string {
   const type = mediaTypeLabel(mediaType);
   const tag = pasteTag(pasteId, i);
   return type ? `${tag} · ${type}` : tag;

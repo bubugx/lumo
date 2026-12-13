@@ -56,7 +56,6 @@ const roleWorkflows: Record<string, Workflow[]> = {
 
 export function roleWorkEnvironment(id: string, group: string): string {
   const selected: readonly Workflow[] =
-    roleWorkflows[id] ||
-    (group === "质量安全" || group === "移动开发" ? ["followup"] : []);
+    roleWorkflows[id] || (group === "质量安全" || group === "移动开发" ? ["followup"] : []);
   return [discovery, ...selected.map((key) => workflows[key])].join("\n");
 }

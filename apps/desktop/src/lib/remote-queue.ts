@@ -24,12 +24,8 @@ export async function manageRemoteQueue(
     await actions.lease(id, args.owner, false).catch(() => {});
     return { ok: true };
   }
-  if (!message?.hostQueued)
-    throw new Error("任务已开始执行或已移除，请刷新队列");
-  if (
-    !Number.isSafeInteger(args.revision) ||
-    args.revision !== message.queueRevision
-  )
+  if (!message?.hostQueued) throw new Error("任务已开始执行或已移除，请刷新队列");
+  if (!Number.isSafeInteger(args.revision) || args.revision !== message.queueRevision)
     throw new Error("任务已被更新，请重新打开后编辑");
   switch (args.action) {
     case "read": {

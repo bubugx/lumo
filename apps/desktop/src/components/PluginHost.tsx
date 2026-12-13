@@ -18,8 +18,9 @@ import {
 import type { ToolJob } from "../lib/plugins/runtime-policy";
 import { usePluginArtifact } from "../lib/plugin-artifact";
 import { registerPluginOverlay } from "../lib/plugins/overlay";
+import { recordFeatureUsage } from "../lib/usage";
 const overlaySelector =
-  ".modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog]";
+  ".resize-shield, .modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
 export const PluginHost = memo(function PluginHost({
   plugin,
   hidden = false,
@@ -38,20 +39,22 @@ export const PluginHost = memo(function PluginHost({
   const ref = useRef<HTMLIFrameElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
-  const transport = useRef<
-    NativePluginTransport | PreviewPluginTransport | null
-  >(null);
+  const transport = useRef<NativePluginTransport | PreviewPluginTransport | null>(null);
   const receiveRef = useRef<(message: PluginMessage) => void>(() => {});
   const post = (message: PluginMessage) => transport.current?.send(message);
   const [loaded, setLoaded] = useState(false);
   const [runtimeGeneration, setRuntimeGeneration] = useState(0);
-  const [phase, setPhase] = useState<"starting" | "data" | "ready" | "error">(
-    "starting",
-  );
+  const [phase, setPhase] = useState<"starting" | "data" | "ready" | "error">("starting");
   const [loadError, setLoadError] = useState("");
   const [slow, setSlow] = useState(false);
   const failed = phase === "error";
   const ready = phase === "ready";
+  const wasOpen = useRef("");
+  useEffect(() => {
+    const open = ready && visible && !hidden && !runtimeOnly ? plugin.id : "";
+    if (open && wasOpen.current !== open) recordFeatureUsage("feature_plugin");
+    wasOpen.current = open;
+  }, [ready, visible, hidden, runtimeOnly, plugin.id]);
   // The viewport snapshot backend currently uses WKWebView on macOS.
   const pixelMirror = mirrored && desktop && /Mac/i.test(navigator.platform);
   const mirrorMode = useRef(pixelMirror);
@@ -148,12 +151,7 @@ export const PluginHost = memo(function PluginHost({
     if (loaded) syncVisibility();
   }, [visible, hidden, loaded]);
   useLayoutEffect(() => {
-    if (
-      !desktop ||
-      !loaded ||
-      !(transport.current instanceof NativePluginTransport)
-    )
-      return;
+    if (!desktop || !loaded || !(transport.current instanceof NativePluginTransport)) return;
     const native = transport.current;
     if (pixelMirror && visible && !hidden && !failed && ready) {
       // A native webview is a sibling above the main DOM: CSS transforms and
@@ -190,9 +188,7 @@ export const PluginHost = memo(function PluginHost({
     }
     if (!visible || hidden || failed || !ready) {
       const hide = () =>
-        void native
-          .layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1)
-          .catch(() => {});
+        void native.layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1).catch(() => {});
       if (hidden || failed || !ready) {
         hide();
         return;
@@ -213,10 +209,7 @@ export const PluginHost = memo(function PluginHost({
     const prepare = () => {
       if (snapshot) return Promise.resolve();
       const node = container.current;
-      if (
-        !node ||
-        (typeof node.checkVisibility === "function" && !node.checkVisibility())
-      )
+      if (!node || (typeof node.checkVisibility === "function" && !node.checkVisibility()))
         return Promise.resolve();
       return (preparing ??= (async () => {
         const source = await native.snapshot().catch(() => null);
@@ -235,24 +228,32 @@ export const PluginHost = memo(function PluginHost({
           preparing = undefined;
         }));
     };
-    const unregister = registerPluginOverlay(prepare);
+    const painted = () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    const unregister = registerPluginOverlay(async () => {
+      const hadOverlay = !!document.querySelector(overlaySelector);
+      await prepare();
+      await painted();
+      if (hadOverlay && !document.querySelector(overlaySelector)) return;
+      if (!disposed) await native.layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1);
+    });
     const measure = () => {
       const node = container.current;
       if (!node) return;
       const rect = node.getBoundingClientRect();
-      const blocked = [...document.querySelectorAll(overlaySelector)].some(
-        (overlay) => {
-          const box = overlay.getBoundingClientRect();
-          return (
-            box.width > 0 &&
-            box.height > 0 &&
-            box.left < rect.right &&
-            box.right > rect.left &&
-            box.top < rect.bottom &&
-            box.bottom > rect.top
-          );
-        },
-      );
+      const blocked = [...document.querySelectorAll(overlaySelector)].some((overlay) => {
+        const box = overlay.getBoundingClientRect();
+        return (
+          box.width > 0 &&
+          box.height > 0 &&
+          box.left < rect.right &&
+          box.right > rect.left &&
+          box.top < rect.bottom &&
+          box.bottom > rect.top
+        );
+      });
       occluded = blocked;
       const shell = node.closest(".main-shell");
       const radius =
@@ -263,19 +264,12 @@ export const PluginHost = memo(function PluginHost({
         bounds: {
           x: Math.max(0, rect.x),
           y: Math.max(0, rect.y),
-          width: Math.max(
-            0,
-            Math.min(innerWidth, rect.right) - Math.max(0, rect.x),
-          ),
-          height: Math.max(
-            0,
-            Math.min(innerHeight, rect.bottom) - Math.max(0, rect.y),
-          ),
+          width: Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.x)),
+          height: Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.y)),
         },
         visible:
           !blocked &&
-          (typeof node.checkVisibility !== "function" ||
-            node.checkVisibility()) &&
+          (typeof node.checkVisibility !== "function" || node.checkVisibility()) &&
           rect.width > 0 &&
           rect.height > 0,
         zoom: node.offsetWidth ? rect.width / node.offsetWidth : 1,
@@ -292,6 +286,7 @@ export const PluginHost = memo(function PluginHost({
         // empty plugin page. The image stays in memory only for this overlay.
         if (blocked && !snapshot && rect.width > 0 && rect.height > 0) {
           await prepare();
+          await painted();
         }
         if (stale()) {
           if (!occluded) {
@@ -300,14 +295,11 @@ export const PluginHost = memo(function PluginHost({
           }
           return;
         }
-        await native.layout(
-          layout.bounds,
-          layout.visible,
-          layout.zoom,
-          layout.radius,
-        );
+        await native.layout(layout.bounds, layout.visible, layout.zoom, layout.radius);
         if (stale()) return;
         if (!blocked) {
+          await painted();
+          if (stale()) return;
           backdrop.current?.replaceChildren();
           snapshot = undefined;
         }
@@ -328,17 +320,13 @@ export const PluginHost = memo(function PluginHost({
     const mutation = new MutationObserver((records) => {
       const affectsOverlay = (node: Node) =>
         node instanceof Element &&
-        (node.matches(overlaySelector) ||
-          !!node.querySelector(overlaySelector));
+        (node.matches(overlaySelector) || !!node.querySelector(overlaySelector));
       if (
         records.some((record) =>
           record.type === "attributes"
             ? record.target instanceof Element &&
-              (record.target.contains(container.current) ||
-                record.target.matches(overlaySelector))
-            : [...record.addedNodes, ...record.removedNodes].some(
-                affectsOverlay,
-              ),
+              (record.target.contains(container.current) || record.target.matches(overlaySelector))
+            : [...record.addedNodes, ...record.removedNodes].some(affectsOverlay),
         )
       )
         update();
@@ -379,9 +367,7 @@ export const PluginHost = memo(function PluginHost({
     activeJob.current = null;
     const makeDocument = (assets = plugin) =>
       pluginDocument(assets, token, runtimeOnly, window.document, desktop);
-    const connection = desktop
-      ? new NativePluginTransport()
-      : new PreviewPluginTransport();
+    const connection = desktop ? new NativePluginTransport() : new PreviewPluginTransport();
     transport.current = connection;
     if (container.current && connection instanceof NativePluginTransport)
       container.current.dataset.pluginInstance = connection.instance;
@@ -395,8 +381,7 @@ export const PluginHost = memo(function PluginHost({
       completeJob: (job) => completeJob.current(job),
       createChannel: () => new Channel<Record<string, unknown>>(),
       postEvent: (event, detail) => connection.send({ event, detail }),
-      emit: (event, detail) =>
-        window.dispatchEvent(new CustomEvent(event, { detail })),
+      emit: (event, detail) => window.dispatchEvent(new CustomEvent(event, { detail })),
       storage: {
         getItem: (key) => localStorage.getItem(key),
         removeItem: (key) => localStorage.removeItem(key),
@@ -409,11 +394,7 @@ export const PluginHost = memo(function PluginHost({
         if (["data", "ready", "error"].includes(data.phase)) {
           if (data.phase === "ready" && !recordedReady) {
             recordedReady = true;
-            diagnostic(
-              "native_ok",
-              "plugin_ready",
-              performance.now() - started,
-            );
+            diagnostic("native_ok", "plugin_ready", performance.now() - started);
           }
           setPhase(data.phase);
           if (data.phase === "error") {
@@ -432,11 +413,7 @@ export const PluginHost = memo(function PluginHost({
         const result = await dispatcher.invoke(method, args);
         if (!recordedRead) {
           recordedRead = true;
-          diagnostic(
-            "native_ok",
-            "plugin_first_request",
-            performance.now() - readStarted,
-          );
+          diagnostic("native_ok", "plugin_first_request", performance.now() - readStarted);
         }
         if (!disposed) connection.send({ id, result });
       } catch (error) {
@@ -462,12 +439,8 @@ export const PluginHost = memo(function PluginHost({
                 ? {
                     x: rect.x,
                     y: rect.y,
-                    width: mirrorMode.current
-                      ? container.current!.offsetWidth
-                      : rect.width,
-                    height: mirrorMode.current
-                      ? container.current!.offsetHeight
-                      : rect.height,
+                    width: mirrorMode.current ? container.current!.offsetWidth : rect.width,
+                    height: mirrorMode.current ? container.current!.offsetHeight : rect.height,
                   }
                 : { x: 0, y: 0, width: 1, height: 1 };
             })(),
@@ -502,12 +475,20 @@ export const PluginHost = memo(function PluginHost({
       const workspaceChanged = state.activeWorkspace !== previous.activeWorkspace;
       const pageChanged = state.page !== previous.page;
       const rolesChanged = state.roles !== previous.roles;
-      if (!activeChanged && !sessionsChanged && !workspacesChanged && !workspaceChanged && !pageChanged && !rolesChanged)
+      if (
+        !activeChanged &&
+        !sessionsChanged &&
+        !workspacesChanged &&
+        !workspaceChanged &&
+        !pageChanged &&
+        !rolesChanged
+      )
         return;
-      const activeSession = state.sessions.find(s => s.id === state.activeSession);
-      const previousSession = activeChanged || sessionsChanged
-        ? previous.sessions.find(s => s.id === previous.activeSession)
-        : activeSession;
+      const activeSession = state.sessions.find((s) => s.id === state.activeSession);
+      const previousSession =
+        activeChanged || sessionsChanged
+          ? previous.sessions.find((s) => s.id === previous.activeSession)
+          : activeSession;
       if (
         plugin.manifest.permissions.includes("session.read") &&
         (activeChanged || activeSession !== previousSession || rolesChanged)
@@ -515,16 +496,19 @@ export const PluginHost = memo(function PluginHost({
         connection.send({ event: "collaboration.changed" });
       }
       const projectId = activeSession ? activeSession.workspaceId : state.activeWorkspace;
-      const previousProjectId = previousSession ? previousSession.workspaceId : previous.activeWorkspace;
+      const previousProjectId = previousSession
+        ? previousSession.workspaceId
+        : previous.activeWorkspace;
       let scopeChanged = activeChanged || projectId !== previousProjectId;
       if (!scopeChanged) {
         const directoryChanged = activeSession?.directory !== previousSession?.directory;
         if (directoryChanged || workspacesChanged) {
-          const workspacePath = state.workspaces.find(w => w.id === projectId)?.path;
+          const workspacePath = state.workspaces.find((w) => w.id === projectId)?.path;
           const previousWorkspacePath = workspacesChanged
-            ? previous.workspaces.find(w => w.id === previousProjectId)?.path
+            ? previous.workspaces.find((w) => w.id === previousProjectId)?.path
             : workspacePath;
-          scopeChanged = (workspacePath ?? activeSession?.directory) !==
+          scopeChanged =
+            (workspacePath ?? activeSession?.directory) !==
             (previousWorkspacePath ?? previousSession?.directory);
         }
       }
@@ -547,8 +531,7 @@ export const PluginHost = memo(function PluginHost({
       if (!runtimeOnly && plugin.manifest.permissions.includes("session.read"))
         connection.send({ event: "collaboration.changed" });
     });
-    const requirementsChanged = () =>
-      connection.send({ event: "requirements.changed" });
+    const requirementsChanged = () => connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
     window.addEventListener("lumo:theme-change", syncTheme);
     return () => {
@@ -561,10 +544,7 @@ export const PluginHost = memo(function PluginHost({
       unsubscribeResource();
       unsubscribeDeliveries();
       unsubscribeDesignFocus();
-      window.removeEventListener(
-        "lumo:requirements-change",
-        requirementsChanged,
-      );
+      window.removeEventListener("lumo:requirements-change", requirementsChanged);
       window.removeEventListener("lumo:theme-change", syncTheme);
     };
   }, [
@@ -587,13 +567,7 @@ export const PluginHost = memo(function PluginHost({
       className={hidden ? "plugin-hidden" : "plugin-runtime-container"}
       aria-busy={waiting && phase !== "error"}
     >
-      {desktop && (
-        <div
-          ref={backdrop}
-          className="plugin-native-backdrop"
-          aria-hidden="true"
-        />
-      )}
+      {desktop && <div ref={backdrop} className="plugin-native-backdrop" aria-hidden="true" />}
       {waiting && !hidden && (
         <div
           className="plugin-runtime-loading"
@@ -602,11 +576,7 @@ export const PluginHost = memo(function PluginHost({
         >
           <div className="plugin-runtime-status">
             {phase !== "error" && (
-              <LoaderCircle
-                size={24}
-                className="plugin-runtime-spinner"
-                aria-hidden="true"
-              />
+              <LoaderCircle size={24} className="plugin-runtime-spinner" aria-hidden="true" />
             )}
             <strong>
               {phase === "error"
@@ -642,13 +612,8 @@ export const PluginHost = memo(function PluginHost({
           sandbox="allow-scripts allow-forms allow-downloads"
           srcDoc={frameDocument}
           onLoad={() => {
-            if (
-              transport.current instanceof PreviewPluginTransport &&
-              ref.current
-            )
-              transport.current.connect(ref.current, (message) =>
-                receiveRef.current(message),
-              );
+            if (transport.current instanceof PreviewPluginTransport && ref.current)
+              transport.current.connect(ref.current, (message) => receiveRef.current(message));
             syncTheme();
             setLoaded(true);
           }}

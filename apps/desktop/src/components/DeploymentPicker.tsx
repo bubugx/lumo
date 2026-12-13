@@ -1,10 +1,9 @@
+import { MessageFeedback } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 export function DeploymentContext({ sessionId }: { sessionId: string }) {
-  const plugin = useHub((s) =>
-    s.plugins.find((p) => p.id === "lumo.deploy" && p.enabled),
-  );
+  const plugin = useHub((s) => s.plugins.find((p) => p.id === "lumo.deploy" && p.enabled));
   const [environment, setEnvironment] = useState<{
     id: string;
     name: string;
@@ -19,10 +18,12 @@ export function DeploymentContext({ sessionId }: { sessionId: string }) {
       .getState()
       .save()
       .then(() =>
-        call<{ environment: { id: string; name: string } | null }>(
-          "plugin_deploy",
-          { pluginId: plugin.id, action: "context", args: {}, sessionId },
-        ),
+        call<{ environment: { id: string; name: string } | null }>("plugin_deploy", {
+          pluginId: plugin.id,
+          action: "context",
+          args: {},
+          sessionId,
+        }),
       )
       .then((result) => {
         if (active) setEnvironment(result.environment);
@@ -35,7 +36,7 @@ export function DeploymentContext({ sessionId }: { sessionId: string }) {
     };
   }, [plugin?.id, sessionId]);
   if (!plugin) return <p>尚未启用部署空间插件。</p>;
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <MessageFeedback>{error}</MessageFeedback>;
   return (
     <div className="session-deployment-context">
       <p>

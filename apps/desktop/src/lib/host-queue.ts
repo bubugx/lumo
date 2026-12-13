@@ -31,9 +31,7 @@ type QueueEvent = Pick<StoredHostEvent, "kind" | "sessionId" | "data"> &
   Partial<Pick<StoredHostEvent, "sequence">>;
 export const nativeQueueAvailable = () =>
   typeof window !== "undefined" &&
-  Boolean(
-    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__,
-  );
+  Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
 
 function flags(
   session: Session,
@@ -43,8 +41,7 @@ function flags(
 ): Session {
   // Snapshot reads and live delivery overlap. Only the newer authoritative
   // sequence may change session flags; IPC acknowledgements carry no cursor.
-  if (sequence === undefined || sequence < (session.queueStateSequence ?? -1))
-    return session;
+  if (sequence === undefined || sequence < (session.queueStateSequence ?? -1)) return session;
   return {
     ...session,
     queueStateSequence: sequence,
@@ -53,10 +50,7 @@ function flags(
   };
 }
 
-export function projectQueue(
-  sessions: Session[],
-  event: QueueEvent,
-): Session[] {
+export function projectQueue(sessions: Session[], event: QueueEvent): Session[] {
   if (event.kind === "queue.files")
     return projectExecution(sessions, { ...event, kind: "execution.files" });
   return sessions.map((original) => {
@@ -85,9 +79,7 @@ export function projectQueue(
       queueRevision: entry.revision,
       queueOrdinal: entry.ordinal,
     };
-    const queued = (session.queuedMessages || []).filter(
-      (m) => m.id !== entry.messageId,
-    );
+    const queued = (session.queuedMessages || []).filter((m) => m.id !== entry.messageId);
     let next: Session = {
       ...session,
       queueVersions: {
@@ -113,9 +105,7 @@ export function projectQueue(
         messages = insertTurnReply(messages, user.id, assistant);
       next = { ...next, messages, status: "thinking" };
     } else if (event.kind === "queue.finished") {
-      const status = (
-        entry.status === "interrupted" ? "cancelled" : entry.status
-      ) as Status;
+      const status = (entry.status === "interrupted" ? "cancelled" : entry.status) as Status;
       const messages = session.messages.map((m) =>
         m.id === entry.messageId
           ? {
@@ -145,10 +135,7 @@ export function projectQueue(
   });
 }
 
-export function hydrateQueue(
-  sessions: Session[],
-  snapshot: QueueSnapshot,
-): Session[] {
+export function hydrateQueue(sessions: Session[], snapshot: QueueSnapshot): Session[] {
   let next = sessions;
   for (const entry of snapshot.entries)
     next = projectQueue(next, {

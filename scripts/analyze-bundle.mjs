@@ -6,20 +6,15 @@ import ts from "typescript";
 const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2).filter((arg) => arg !== "--");
 const mode = args.find((arg) => !arg.startsWith("--")) || "current";
-if (!/^[a-zA-Z0-9._-]+$/.test(mode))
-  throw Error("报告名称只能包含字母、数字、点、下划线或横线");
+if (!/^[a-zA-Z0-9._-]+$/.test(mode)) throw Error("报告名称只能包含字母、数字、点、下划线或横线");
 const packArg = args.find((arg) => arg.startsWith("--packages="));
-const packDirectory = packArg
-  ? resolve(root, packArg.slice("--packages=".length))
-  : null;
+const packDirectory = packArg ? resolve(root, packArg.slice("--packages=".length)) : null;
 async function files(directory) {
   const list = [];
-  for (const entry of await readdir(directory, { withFileTypes: true }).catch(
-    (error) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    },
-  )) {
+  for (const entry of await readdir(directory, { withFileTypes: true }).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  })) {
     if (entry.name === "downloads" || entry.name.startsWith(".")) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) list.push(...(await files(path)));
@@ -60,14 +55,8 @@ async function frontend(directory) {
   const assets = await Promise.all(paths.map((path) => asset(path, directory)));
   const known = new Set(assets.map((a) => a.path));
   const initial = new Set();
-  const html = known.has("index.html")
-    ? await readFile(join(directory, "index.html"), "utf8")
-    : "";
-  const queue = [
-    ...html.matchAll(
-      /(?:src|href)=["']([^"']+\.(?:m?js|css)(?:[?#][^"']*)?)["']/g,
-    ),
-  ]
+  const html = known.has("index.html") ? await readFile(join(directory, "index.html"), "utf8") : "";
+  const queue = [...html.matchAll(/(?:src|href)=["']([^"']+\.(?:m?js|css)(?:[?#][^"']*)?)["']/g)]
     .map((match) => resourcePath(match[1], "index.html", known))
     .filter(Boolean);
   while (queue.length) {
@@ -93,9 +82,7 @@ async function frontend(directory) {
   return {
     status: "measured",
     totalBytes: assets.reduce((sum, a) => sum + a.bytes, 0),
-    initialBytes: assets
-      .filter((a) => initial.has(a.path))
-      .reduce((sum, a) => sum + a.bytes, 0),
+    initialBytes: assets.filter((a) => initial.has(a.path)).reduce((sum, a) => sum + a.bytes, 0),
     initialGzipBytes: assets
       .filter((a) => initial.has(a.path))
       .reduce((sum, a) => sum + (a.gzip ?? a.bytes), 0),
@@ -108,9 +95,8 @@ for (const name of ["desktop", "web", "admin", "mobile"])
   frontends[name] = await frontend(
     resolve(
       root,
-      args
-        .find((arg) => arg.startsWith(`--${name}=`))
-        ?.slice(name.length + 3) || `apps/${name}/dist`,
+      args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ||
+        `apps/${name}/dist`,
     ),
   );
 const plugins = {};
@@ -131,13 +117,10 @@ for (const entry of await readdir(pluginRoot, {
     throw error;
   }
   const paths = ["index.js", "panel.html"];
-  const assets = await Promise.all(
-    paths.map((path) => asset(join(directory, path), directory)),
-  );
+  const assets = await Promise.all(paths.map((path) => asset(join(directory, path), directory)));
   let pack;
   if (packDirectory) {
-    const filename =
-      pkg.name.replace(/^@/, "").replace("/", "-") + "-" + pkg.version + ".tgz";
+    const filename = pkg.name.replace(/^@/, "").replace("/", "-") + "-" + pkg.version + ".tgz";
     pack = {
       path: relative(root, join(packDirectory, filename)),
       bytes: (await stat(join(packDirectory, filename))).size,
@@ -156,11 +139,9 @@ for (const entry of await readdir(pluginRoot, {
 const native = {};
 for (const [platform, path] of Object.entries({
   local: "apps/desktop/src-tauri/target/release/lumo",
-  "mac-arm64":
-    "apps/desktop/src-tauri/target/aarch64-apple-darwin/release/lumo",
+  "mac-arm64": "apps/desktop/src-tauri/target/aarch64-apple-darwin/release/lumo",
   "mac-x64": "apps/desktop/src-tauri/target/x86_64-apple-darwin/release/lumo",
-  "windows-x64":
-    "apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/lumo.exe",
+  "windows-x64": "apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/lumo.exe",
 })) {
   try {
     const info = await stat(resolve(root, path));
@@ -184,10 +165,7 @@ if (appFiles.length)
     ),
   };
 const downloads = JSON.parse(
-  await readFile(
-    resolve(root, "apps/web/public/downloads/latest.json"),
-    "utf8",
-  ).catch((error) => {
+  await readFile(resolve(root, "apps/web/public/downloads/latest.json"), "utf8").catch((error) => {
     if (error.code === "ENOENT") return "{}";
     throw error;
   }),

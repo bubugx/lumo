@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { historyIndexAt, historyOffsets, historyViewportRange, historyWindowStart } from "../src/lib/history-window";
+import {
+  historyIndexAt,
+  historyOffsets,
+  historyViewportRange,
+  historyWindowStart,
+} from "../src/lib/history-window";
 const message = (text: string) => ({
   blocks: [{ id: "b", type: "tool" as const, text }],
 });
@@ -21,17 +26,16 @@ it("does not parse a giant older tool record to render the latest exchange", () 
   expect(messages[0].blocks[0].text.length).toBe(12 * 1024 * 1024);
 });
 it("always includes the latest exchange, including an oversized current reply", () => {
-  const messages = [
-    message("old"),
-    message("question"),
-    message("x".repeat(6 * 1024 * 1024)),
-  ];
+  const messages = [message("old"), message("question"), message("x".repeat(6 * 1024 * 1024))];
   expect(historyWindowStart(messages)).toBe(1);
   expect(historyWindowStart([])).toBe(0);
 });
 
 it("uses measured heights and includes the whole viewport through long-history jumps", () => {
-  const items = Array.from({ length: 1200 }, (_, index) => ({ id: String(index), ...message("text") }));
+  const items = Array.from({ length: 1200 }, (_, index) => ({
+    id: String(index),
+    ...message("text"),
+  }));
   const offsets = historyOffsets(items, new Map([["1", 999]]), 800);
   expect(offsets[2] - offsets[1]).toBe(999);
   expect(historyIndexAt(offsets, offsets[1] - 1)).toBe(0);

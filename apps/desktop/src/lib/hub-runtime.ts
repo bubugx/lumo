@@ -5,10 +5,11 @@ import { applySessionTitle, sessionTitleInstructions } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
-import {designReferenceInstructions} from "./design-reference";
+import { designReferenceInstructions } from "./design-reference";
+import { lumoGuideInstructions } from "./lumo-guide";
 import { teamTargets } from "./team-targets";
 import { designQualityInstructions } from "./design-quality";
-import { nominateTeam,teamTaskKind,asksForTeamwork } from "./team-governance";
+import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
 import { ruleApplies, ruleParts } from "./rules";
 import { recordUsage, type AgentQuota } from "./agent-usage";
 import { accountKey, instanceAgent } from "./provider-instances";
@@ -17,19 +18,28 @@ import type { Hub } from "./hub-types";
 import { expandCommand } from "./commands";
 import { mergeToolActivity } from "./activity";
 import { diagnostic } from "./diagnostics";
-import { recordAgentOutcome } from "./usage";
+import { recordAgentOutcome, recordFeatureUsage } from "./usage";
 import { sessionBusy, insertTurnReply, terminalContextRuns } from "./sessions";
 import { driveTeam, visibleTeamText } from "./team";
 import { projectTeam, type TeamView } from "./host-team";
-import {
-  executionInstructions,
-  goalOutcome,
-  pausedExecution,
-} from "./execution";
+import { executionInstructions, goalOutcome, pausedExecution } from "./execution";
 import { emit } from "@tauri-apps/api/event";
 import { call, uid, desktop, errorText } from "./bridge";
 import { agentFailureText } from "./agent-health";
-import { bindWorkflow, readWorkflow, runWorkflowGraph, selectedWorkflowChoices, workflowEnabled, workflowLibrary, workflowToolOutput, type Workflow, type WorkflowAnswer, type WorkflowBinding, type WorkflowQuestion, type WorkflowVisit } from "./workflows";
+import {
+  bindWorkflow,
+  readWorkflow,
+  runWorkflowGraph,
+  selectedWorkflowChoices,
+  workflowEnabled,
+  workflowLibrary,
+  workflowToolOutput,
+  type Workflow,
+  type WorkflowAnswer,
+  type WorkflowBinding,
+  type WorkflowQuestion,
+  type WorkflowVisit,
+} from "./workflows";
 import type {
   AgentEvent,
   Message,
@@ -41,14 +51,28 @@ import type {
   TeamRun,
 } from "./types";
 
+function knowledgeSearch(value: unknown): boolean {
+  try {
+    const data = typeof value === "string" ? JSON.parse(value) : value;
+    const name = String(data?.tool || data?.toolName || data?.name || "");
+    let input = data?.input || data?.arguments || data?.args || data?.rawInput;
+    if (typeof input === "string") input = JSON.parse(input);
+    return (
+      /(?:^|[./_])knowledge_search$/.test(name) ||
+      (/(?:^|[./_])tools_read$/.test(name) &&
+        input?.module === "knowledge" &&
+        input?.tool === "knowledge_search")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createHubRuntime(get: () => Hub) {
   const nativeScheduler = () =>
     desktop &&
     typeof window !== "undefined" &&
-    Boolean(
-      (window as Window & { __TAURI_INTERNALS__?: unknown })
-        .__TAURI_INTERNALS__,
-    );
+    Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   const waiters = new Map<string, (status: Status) => void>();
   const cancellations = new Set<string>();
   const executionJobs = new Set<string>();
@@ -60,7 +84,7 @@ export function createHubRuntime(get: () => Hub) {
   function patchSession(id: string, fn: (s: Session) => Session) {
     const s = get();
     s.update({
-      sessions: s.sessions.map(t => t.id === id ? fn(t) : t),
+      sessions: s.sessions.map((t) => (t.id === id ? fn(t) : t)),
     });
   }
   function patchMessages(
@@ -70,7 +94,7 @@ export function createHubRuntime(get: () => Hub) {
     all = true,
   ) {
     const state = get();
-    const sessionIndex = state.sessions.findIndex(session => session.id === sessionId);
+    const sessionIndex = state.sessions.findIndex((session) => session.id === sessionId);
     if (sessionIndex < 0) return;
     const session = state.sessions[sessionIndex];
     const messages = session.messages;
@@ -124,9 +148,7 @@ export function createHubRuntime(get: () => Hub) {
       ) || [];
     await Promise.allSettled(
       messages.map(async (m) => {
-        await call("stop_agent", { runId: m.runId }).catch((e) =>
-          get().notify(errorText(e)),
-        );
+        await call("stop_agent", { runId: m.runId }).catch((e) => get().notify(errorText(e)));
         handleEvent({
           runId: m.runId!,
           sessionId,
@@ -142,43 +164,37 @@ export function createHubRuntime(get: () => Hub) {
             teamRun: {
               ...t.teamRun,
               tasks: t.teamRun.tasks.map((task) =>
-                task.status === "running"
-                  ? { ...task, status: "cancelled" }
-                  : task,
+                task.status === "running" ? { ...task, status: "cancelled" } : task,
               ),
             },
           }
         : t,
     );
   }
-  async function startTeam(
-    sessionId: string,
-    userMessageId: string,
-    mentions: string[] = [],
-  ) {
+  async function startTeam(sessionId: string, userMessageId: string, mentions: string[] = []) {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const roles = availableRoles(s.roles, s.detections);
     if (!roles.length) throw Error("请先创建角色并配置可用的 Agent");
     const coordinator = nominateTeam(roles).manager;
     mentions = mentions.filter((id) => roles.some((r) => r.id === id));
-    const user = session.messages.find(m => m.id === userMessageId);
+    const user = session.messages.find((m) => m.id === userMessageId);
     const userText = user ? messageBody(user) : "";
     const teamRequested = asksForTeamwork(userText);
     mentions = teamTargets(roles, mentions, userText);
     const teamRun: TeamRun = {
       id: uid(),
       userMessageId,
-      coordinatorId: mentions.length&&teamRequested?mentions[0]:coordinator.id,
+      coordinatorId: mentions.length && teamRequested ? mentions[0] : coordinator.id,
       status: "active",
       revision: 0,
       selectionMode: "auto",
-      availableRoleIds: roles.map(r => r.id),
-      directed: mentions.length > 0&&!teamRequested,
-      tasks: (teamRequested?[]:mentions).map((roleId) => ({
+      availableRoleIds: roles.map((r) => r.id),
+      directed: mentions.length > 0 && !teamRequested,
+      tasks: (teamRequested ? [] : mentions).map((roleId) => ({
         id: `assigned-${uid()}`,
         title: `处理当前指派`,
-        instruction: user?.blocks.map(block => block.text).join("\n") || "",
+        instruction: user?.blocks.map((block) => block.text).join("\n") || "",
         roleId,
         phase: "work",
         access: "write",
@@ -191,72 +207,241 @@ export function createHubRuntime(get: () => Hub) {
     if (nativeScheduler()) return startHostTeam(sessionId);
     return continueTeam(sessionId);
   }
-  async function startHostTeam(
-    sessionId: string,
-    legacy = false,
-  ): Promise<Status> {
+  async function startHostTeam(sessionId: string, legacy = false): Promise<Status> {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const team = session.teamRun!;
     const roles = legacy
-      ? [...new Set([...(team.memberIds || session.roleIds), team.coordinatorId, ...team.tasks.map(t => t.roleId)])].map(id => s.roles.find(r => r.id === id)).filter((r): r is Role => !!r)
+      ? [
+          ...new Set([
+            ...(team.memberIds || session.roleIds),
+            team.coordinatorId,
+            ...team.tasks.map((t) => t.roleId),
+          ]),
+        ]
+          .map((id) => s.roles.find((r) => r.id === id))
+          .filter((r): r is Role => !!r)
       : availableRoles(s.roles, s.detections);
-    patchSession(sessionId, t => ({...t, status:'thinking', teamRun:t.teamRun && {...t.teamRun, status:'active', detail:`正在准备团队成员配置，由 ${roles.find(r=>r.id===team.coordinatorId)?.name || '负责人'} 整理需求与分工`}}));
-    try {
-    const prepared = await Promise.allSettled(roles.map(role=>prepareHostMember(sessionId,team.id,role)));
-    const members = prepared.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-    const failures = prepared.flatMap((result, i) => result.status === 'rejected' ? [`${roles[i].name}：${errorText(result.reason)}`] : []);
-    if (!members.length) throw Error(failures.join('\n') || '请先配置可用角色');
-    if (team.directed && team.tasks.some(task => !members.some(member => member.id === task.roleId)))
-      throw Error(`指定角色配置不可用：${failures.join('\n')}`);
-    const readyRoles = roles.filter(role => members.some(member => member.id === role.id));
-    const nomination = nominateTeam(readyRoles);
-    const coordinatorId = members.some(m => m.id === team.coordinatorId) ? team.coordinatorId : nomination.manager.id;
-    const latest = get().sessions.find((t) => t.id === sessionId);
-    if (
-      !latest?.teamRun ||
-      latest.teamRun.id !== team.id ||
-      latest.teamRun.status !== "active"
-    )
-      return "cancelled";
-    const latestTeam = latest.teamRun;
-    const origin = latest.messages.findIndex(
-      (m) => m.id === team.userMessageId,
-    );
-    const initialGuidance = retryTurns.has(sessionId) ? [] : latest.messages
-      .slice(Math.max(0, origin + 1))
-      .filter((m) => m.role === "user");
-    await get().save();
-    const beforeLaunch = get().sessions.find(t=>t.id===sessionId)?.teamRun;
-    if (beforeLaunch?.id !== team.id || beforeLaunch.status !== 'active') return 'cancelled';
-    const view = await call<TeamView>("host_team_start", {
-      spec: {
-        governance: legacy ? null : {catalog:readyRoles.map(({id,name,identity})=>({id,name,identity})),expectedKind:teamTaskKind(session.messages.find(m=>m.id===team.userMessageId)?.blocks.map(b=>b.text).join('\n')||''),reviewerId:readyRoles.find(r=>r.id!==coordinatorId&&r.id===nomination.reviewer?.id)?.id||readyRoles.find(r=>r.id!==coordinatorId)?.id||'',reason:nomination.reason},
-        sessionId,
-        sharedContext: teamSharedContext(session),
-        legacyTeam: legacy ? team : null,
-        initialGuidance,
-        team: {
-          ...latestTeam,
-          coordinatorId,
-          status: "active",
-          detail: undefined,
-          tasks: latestTeam.tasks.map((task) =>
-            ["running", "error", "cancelled"].includes(task.status)
-              ? { ...task, status: "pending", messageId: undefined }
-              : task,
-          ),
-        },
-        members,
-        execution:
-          session.execution?.status === "active" ? session.execution : null,
+    patchSession(sessionId, (t) => ({
+      ...t,
+      status: "thinking",
+      teamRun: t.teamRun && {
+        ...t.teamRun,
+        status: "active",
+        detail: `正在准备团队成员配置，由 ${roles.find((r) => r.id === team.coordinatorId)?.name || "负责人"} 整理需求与分工`,
       },
-    });
-    const afterLaunch = get().sessions.find(t=>t.id===sessionId)?.teamRun;
-    if (afterLaunch?.id !== team.id || afterLaunch.status !== 'active') {
-      await call('host_team_control',{commandId:uid(),id:team.id,sessionId,action:'pause'});
-      return 'cancelled';
+    }));
+    try {
+      const prepared = await Promise.allSettled(
+        roles.map((role) => prepareHostMember(sessionId, team.id, role)),
+      );
+      const members = prepared.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      const failures = prepared.flatMap((result, i) =>
+        result.status === "rejected" ? [`${roles[i].name}：${errorText(result.reason)}`] : [],
+      );
+      if (!members.length) throw Error(failures.join("\n") || "请先配置可用角色");
+      if (
+        team.directed &&
+        team.tasks.some((task) => !members.some((member) => member.id === task.roleId))
+      )
+        throw Error(`指定角色配置不可用：${failures.join("\n")}`);
+      const readyRoles = roles.filter((role) => members.some((member) => member.id === role.id));
+      const nomination = nominateTeam(readyRoles);
+      const coordinatorId = members.some((m) => m.id === team.coordinatorId)
+        ? team.coordinatorId
+        : nomination.manager.id;
+      const latest = get().sessions.find((t) => t.id === sessionId);
+      if (!latest?.teamRun || latest.teamRun.id !== team.id || latest.teamRun.status !== "active")
+        return "cancelled";
+      const latestTeam = latest.teamRun;
+      const origin = latest.messages.findIndex((m) => m.id === team.userMessageId);
+      const initialGuidance = retryTurns.has(sessionId)
+        ? []
+        : latest.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user");
+      await get().save();
+      const beforeLaunch = get().sessions.find((t) => t.id === sessionId)?.teamRun;
+      if (beforeLaunch?.id !== team.id || beforeLaunch.status !== "active") return "cancelled";
+      const view = await call<TeamView>("host_team_start", {
+        spec: {
+          governance: legacy
+            ? null
+            : {
+                catalog: readyRoles.map(({ id, name, identity }) => ({ id, name, identity })),
+                expectedKind: teamTaskKind(
+                  session.messages
+                    .find((m) => m.id === team.userMessageId)
+                    ?.blocks.map((b) => b.text)
+                    .join("\n") || "",
+                ),
+                reviewerId:
+                  readyRoles.find((r) => r.id !== coordinatorId && r.id === nomination.reviewer?.id)
+                    ?.id ||
+                  readyRoles.find((r) => r.id !== coordinatorId)?.id ||
+                  "",
+                reason: nomination.reason,
+              },
+          sessionId,
+          sharedContext: teamSharedContext(session),
+          legacyTeam: legacy ? team : null,
+          initialGuidance,
+          team: {
+            ...latestTeam,
+            coordinatorId,
+            status: "active",
+            detail: undefined,
+            tasks: latestTeam.tasks.map((task) =>
+              ["running", "error", "cancelled"].includes(task.status)
+                ? { ...task, status: "pending", messageId: undefined }
+                : task,
+            ),
+          },
+          members,
+          execution: session.execution?.status === "active" ? session.execution : null,
+        },
+      });
+      const afterLaunch = get().sessions.find((t) => t.id === sessionId)?.teamRun;
+      if (afterLaunch?.id !== team.id || afterLaunch.status !== "active") {
+        await call("host_team_control", {
+          commandId: uid(),
+          id: team.id,
+          sessionId,
+          action: "pause",
+        });
+        return "cancelled";
+      }
+      get().update({
+        sessions: projectTeam(get().sessions, {
+          kind: "team.state",
+          sessionId,
+          data: view as unknown as Record<string, unknown>,
+        }),
+      });
+      // Close the handoff race: a supplement may have arrived after preparation.
+      const included = new Set(initialGuidance.map((m) => m.id));
+      const pending = retryTurns.has(sessionId)
+        ? []
+        : get()
+            .sessions.find((t) => t.id === sessionId)
+            ?.messages.slice(Math.max(0, origin + 1))
+            .filter((m) => m.role === "user" && !included.has(m.id)) || [];
+      for (const user of pending) {
+        const latestView = await call<TeamView>("host_team_control", {
+          commandId: "team-guide:" + user.id,
+          id: team.id,
+          sessionId,
+          action: "guide",
+          user,
+        });
+        get().update({
+          sessions: projectTeam(get().sessions, {
+            kind: "team.state",
+            sessionId,
+            data: latestView as unknown as Record<string, unknown>,
+          }),
+        });
+      }
+      await get().save();
+      return "completed";
+    } catch (error) {
+      // Preparation can fail before a host workflow exists. Close the local
+      // workflow too, otherwise pause/resume targets a job that never started.
+      patchSession(sessionId, (t) =>
+        t.teamRun?.id === team.id && t.teamRun.status === "active"
+          ? {
+              ...t,
+              status: "error",
+              teamRun: {
+                ...t.teamRun,
+                status: "error",
+                detail: errorText(error),
+                tasks: t.teamRun.tasks.map((task) =>
+                  task.status === "running" ? { ...task, status: "error" } : task,
+                ),
+              },
+              execution:
+                t.execution?.status === "active"
+                  ? pausedExecution(t.execution, "error")
+                  : t.execution,
+            }
+          : t,
+      );
+      await get()
+        .save()
+        .catch(() => {});
+      throw error;
     }
+  }
+  async function prepareHostMember(sessionId: string, generation: string, role: Role) {
+    const prepared = await prepareMember(
+      sessionId,
+      role.agentId,
+      role.profileId,
+      role,
+      {
+        generation,
+        task: {
+          id: "template",
+          title: "当前任务由宿主在下文指派",
+          instruction: "以宿主安排的职责和任务为准",
+          roleId: role.id,
+          phase: "work",
+          access: "read",
+          paths: [],
+          dependsOn: [],
+          status: "pending",
+        },
+        instructions: "",
+      },
+      true,
+    );
+    return {
+      id: role.id,
+      name: role.name,
+      identity: role.identity,
+      request: {
+        ...prepared.request,
+        instructions:
+          prepared.request.instructions +
+          (prepared.session.deviceTargets?.length
+            ? "\n当前会话已启用协作电脑。分工前加载 devices 模块并用 device_list 读取实时设备能力，将合适的独立工作分配给在线电脑；用 device_wait 收集真实结果，复核后再确认整体完成。"
+            : ""),
+        prompt: "",
+        resumeId: null,
+        goal: null,
+      },
+      message: prepared.message,
+    };
+  }
+  async function respondTeam(
+    sessionId: string,
+    interactionId: string,
+    answer: string,
+    approve = false,
+    role?: Role,
+  ) {
+    const session = get().sessions.find((s) => s.id === sessionId),
+      team = session?.teamRun;
+    if (
+      session?.mode !== "team" ||
+      !team?.hostManaged ||
+      team.governance?.interaction?.id !== interactionId
+    )
+      throw Error("团队确认已处理或过期");
+    const member = role ? await prepareHostMember(sessionId, team.id, role) : undefined;
+    // The user has confirmed creation. Persist the role before admission so a
+    // renderer crash cannot leave an admitted member missing from the library.
+    if (role && !get().roles.some((r) => r.id === role.id)) {
+      get().update({ roles: [...get().roles, role] });
+      await get().save();
+    }
+    const view = await call<TeamView>("host_team_respond", {
+      commandId: `team-answer:${interactionId}`,
+      id: team.id,
+      sessionId,
+      response: { interactionId, answer, approve, member },
+    });
     get().update({
       sessions: projectTeam(get().sessions, {
         kind: "team.state",
@@ -264,74 +449,12 @@ export function createHubRuntime(get: () => Hub) {
         data: view as unknown as Record<string, unknown>,
       }),
     });
-    // Close the handoff race: a supplement may have arrived after preparation.
-    const included = new Set(initialGuidance.map((m) => m.id));
-    const pending = retryTurns.has(sessionId) ? [] : get().sessions.find((t) => t.id === sessionId)?.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user" && !included.has(m.id)) || [];
-    for (const user of pending) {
-      const latestView = await call<TeamView>("host_team_control", {commandId:"team-guide:"+user.id,id:team.id,sessionId,action:"guide",user});
-      get().update({sessions:projectTeam(get().sessions,{kind:"team.state",sessionId,data:latestView as unknown as Record<string,unknown>})});
-    }
-    await get().save();
-    return "completed";
-    } catch (error) {
-      // Preparation can fail before a host workflow exists. Close the local
-      // workflow too, otherwise pause/resume targets a job that never started.
-      patchSession(sessionId, t => t.teamRun?.id === team.id && t.teamRun.status === 'active' ? {
-        ...t, status:'error',
-        teamRun:{...t.teamRun,status:'error',detail:errorText(error),tasks:t.teamRun.tasks.map(task=>task.status==='running'?{...task,status:'error'}:task)},
-        execution:t.execution?.status==='active'?pausedExecution(t.execution,'error'):t.execution,
-      } : t);
-      await get().save().catch(() => {});
-      throw error;
-    }
-  }
-  async function prepareHostMember(sessionId:string,generation:string,role:Role) {
-        const prepared = await prepareMember(
-          sessionId,
-          role.agentId,
-          role.profileId,
-          role,
-          {
-            generation,
-            task: {
-              id: "template",
-              title: "当前任务由宿主在下文指派",
-              instruction: "以宿主安排的职责和任务为准",
-              roleId: role.id,
-              phase: "work",
-              access: "read",
-              paths: [],
-              dependsOn: [],
-              status: "pending",
-            },
-            instructions: "",
-          },
-          true,
-        );
-        return {
-          id: role.id,
-          name: role.name,
-          identity: role.identity,
-          request: { ...prepared.request, instructions: prepared.request.instructions + (prepared.session.deviceTargets?.length ? "\n当前会话已启用协作电脑。分工前加载 devices 模块并用 device_list 读取实时设备能力，将合适的独立工作分配给在线电脑；用 device_wait 收集真实结果，复核后再确认整体完成。" : ""), prompt: "", resumeId: null, goal: null },
-          message: prepared.message,
-        };
-  }
-  async function respondTeam(sessionId:string,interactionId:string,answer:string,approve=false,role?:Role) {
-    const session=get().sessions.find(s=>s.id===sessionId),team=session?.teamRun;
-    if(session?.mode !== "team" || !team?.hostManaged || team.governance?.interaction?.id!==interactionId)throw Error('团队确认已处理或过期');
-    const member=role?await prepareHostMember(sessionId,team.id,role):undefined;
-    // The user has confirmed creation. Persist the role before admission so a
-    // renderer crash cannot leave an admitted member missing from the library.
-    if(role&&!get().roles.some(r=>r.id===role.id)) {get().update({roles:[...get().roles,role]});await get().save();}
-    const view=await call<TeamView>('host_team_respond',{commandId:`team-answer:${interactionId}`,id:team.id,sessionId,response:{interactionId,answer,approve,member}});
-    get().update({sessions:projectTeam(get().sessions,{kind:'team.state',sessionId,data:view as unknown as Record<string,unknown>})});
     await get().save();
   }
   async function resumeTeam(sessionId: string): Promise<Status> {
     if (nativeScheduler()) {
       const session = get().sessions.find((t) => t.id === sessionId);
-      if (!session?.teamRun || session.teamRun.status === "complete")
-        return "completed";
+      if (!session?.teamRun || session.teamRun.status === "complete") return "completed";
       if (!session.teamRun.hostManaged) return startHostTeam(sessionId, true);
       const view = await call<TeamView>("host_team_control", {
         commandId: uid(),
@@ -350,8 +473,7 @@ export function createHubRuntime(get: () => Hub) {
     }
     await teamJobs.get(sessionId);
     const session = get().sessions.find((t) => t.id === sessionId);
-    if (!session?.teamRun || session.teamRun.status === "complete")
-      return "completed";
+    if (!session?.teamRun || session.teamRun.status === "complete") return "completed";
     cancellations.delete(sessionId);
     patchSession(sessionId, (t) => ({
       ...t,
@@ -381,10 +503,8 @@ export function createHubRuntime(get: () => Hub) {
           ? "cancelled"
           : "completed";
     }
-    const generation = get().sessions.find((t) => t.id === sessionId)?.teamRun
-      ?.id;
-    const getRun = () =>
-      get().sessions.find((t) => t.id === sessionId)?.teamRun;
+    const generation = get().sessions.find((t) => t.id === sessionId)?.teamRun?.id;
+    const getRun = () => get().sessions.find((t) => t.id === sessionId)?.teamRun;
     const roles = availableRoles(get().roles, get().detections);
     const job = (async () => {
       try {
@@ -392,9 +512,7 @@ export function createHubRuntime(get: () => Hub) {
           get: getRun,
           update: (fn) =>
             patchSession(sessionId, (t) =>
-              t.teamRun && t.teamRun.id === generation
-                ? { ...t, teamRun: fn(t.teamRun) }
-                : t,
+              t.teamRun && t.teamRun.id === generation ? { ...t, teamRun: fn(t.teamRun) } : t,
             ),
           roles,
           uid,
@@ -402,20 +520,16 @@ export function createHubRuntime(get: () => Hub) {
           execute: async (task, instructions) => {
             const role = roles.find((r) => r.id === task.roleId);
             if (!role) throw Error("负责该任务的成员已不在团队中");
-            const status = await runMember(
-              sessionId,
-              role.agentId,
-              role.profileId,
-              role,
-              { generation: generation!, task, instructions },
-            );
+            const status = await runMember(sessionId, role.agentId, role.profileId, role, {
+              generation: generation!,
+              task,
+              instructions,
+            });
             const message = get()
               .sessions.find((t) => t.id === sessionId)
               ?.messages.find(
                 (m) =>
-                  m.teamRunId === generation &&
-                  m.teamTaskId === task.id &&
-                  m.status === status,
+                  m.teamRunId === generation && m.teamTaskId === task.id && m.status === status,
               );
             return {
               status,
@@ -477,8 +591,7 @@ export function createHubRuntime(get: () => Hub) {
   async function runExecution(sessionId: string) {
     if (executionJobs.has(sessionId)) return;
     executionJobs.add(sessionId);
-    const executionId = get().sessions.find((t) => t.id === sessionId)
-      ?.execution?.id;
+    const executionId = get().sessions.find((t) => t.id === sessionId)?.execution?.id;
     try {
       const initial = get().sessions.find((t) => t.id === sessionId);
       if (nativeScheduler() && initial?.mode === "team") {
@@ -487,26 +600,13 @@ export function createHubRuntime(get: () => Hub) {
         return;
       }
       if (nativeScheduler() && initial?.mode === "single") {
-        await runMember(
-          sessionId,
-          initial.agentId,
-          initial.profileId,
-          undefined,
-          undefined,
-          true,
-        );
+        await runMember(sessionId, initial.agentId, initial.profileId, undefined, undefined, true);
         return;
       }
       while (!cancellations.has(sessionId)) {
         const session = get().sessions.find((t) => t.id === sessionId);
         const task = session?.execution;
-        if (
-          !session ||
-          !task ||
-          task.id !== executionId ||
-          task.status !== "active"
-        )
-          return;
+        if (!session || !task || task.id !== executionId || task.status !== "active") return;
         patchSession(sessionId, (t) => ({
           ...t,
           status: "thinking",
@@ -514,9 +614,7 @@ export function createHubRuntime(get: () => Hub) {
         }));
         {
           if (cancellations.has(sessionId)) return;
-          const latestUser = session.messages
-            .filter((m) => m.role === "user")
-            .at(-1)!;
+          const latestUser = session.messages.filter((m) => m.role === "user").at(-1)!;
           const status =
             session.mode === "team"
               ? await (session.teamRun &&
@@ -526,8 +624,7 @@ export function createHubRuntime(get: () => Hub) {
               : await runMember(sessionId, session.agentId, session.profileId);
           if (
             cancellations.has(sessionId) ||
-            get().sessions.find((t) => t.id === sessionId)?.execution?.id !==
-              executionId
+            get().sessions.find((t) => t.id === sessionId)?.execution?.id !== executionId
           )
             return;
           if (status !== "completed") {
@@ -536,10 +633,7 @@ export function createHubRuntime(get: () => Hub) {
               status,
               execution: t.execution
                 ? {
-                    ...pausedExecution(
-                      t.execution,
-                      status === "cancelled" ? "paused" : "error",
-                    ),
+                    ...pausedExecution(t.execution, status === "cancelled" ? "paused" : "error"),
                     detail: "任务中断，可以检查执行过程后继续",
                   }
                 : undefined,
@@ -591,17 +685,9 @@ export function createHubRuntime(get: () => Hub) {
             ? "complete"
             : goalOutcome(replies);
         const state = current.execution.status;
-        if (
-          state !== "active" ||
-          outcome === "complete" ||
-          outcome === "blocked"
-        ) {
+        if (state !== "active" || outcome === "complete" || outcome === "blocked") {
           const status =
-            state !== "active"
-              ? state
-              : outcome === "complete"
-                ? "complete"
-                : "blocked";
+            state !== "active" ? state : outcome === "complete" ? "complete" : "blocked";
           patchSession(sessionId, (t) => ({
             ...t,
             status: "completed",
@@ -651,15 +737,11 @@ export function createHubRuntime(get: () => Hub) {
     const s = get();
     const stored = s.sessions.find((t) => t.id === sessionId)!;
     const retryId = retryTurns.get(sessionId);
-    const retryIndex = retryId
-      ? stored.messages.findIndex((m) => m.id === retryId)
-      : -1;
+    const retryIndex = retryId ? stored.messages.findIndex((m) => m.id === retryId) : -1;
     const nextUser =
       retryIndex < 0
         ? -1
-        : stored.messages.findIndex(
-            (m, i) => i > retryIndex && m.role === "user",
-          );
+        : stored.messages.findIndex((m, i) => i > retryIndex && m.role === "user");
     // Replaying an earlier failed turn must not expose later messages as input.
     const session = queuedUser
       ? {
@@ -670,11 +752,12 @@ export function createHubRuntime(get: () => Hub) {
       : nextUser < 0
         ? stored
         : { ...stored, messages: stored.messages.slice(0, nextUser) };
-    const last = session.messages.filter(m => m.role === "user").at(-1)!;
+    const last = session.messages.filter((m) => m.role === "user").at(-1)!;
     const turnMentions = last?.mentionIds;
-    const addressedRole = !role && !team && !step && session.mode === "single"
-      ? s.roles.find(r => r.agentId && turnMentions?.includes(r.id))
-      : undefined;
+    const addressedRole =
+      !role && !team && !step && session.mode === "single"
+        ? s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))
+        : undefined;
     if (addressedRole) {
       role = addressedRole;
       agentId = role.agentId;
@@ -692,22 +775,28 @@ export function createHubRuntime(get: () => Hub) {
     if (!baseAgent) throw new Error("角色绑定的 Agent 已被移除");
     const providerInstanceId = step
       ? step.binding.providerInstanceId
-      : role ? role.providerInstanceId : session.providerInstanceId;
-    const agent = instanceAgent(
-      baseAgent,
-      s.providerInstances,
-      providerInstanceId,
-    );
+      : role
+        ? role.providerInstanceId
+        : session.providerInstanceId;
+    const agent = instanceAgent(baseAgent, s.providerInstances, providerInstanceId);
     if (!s.detections.find((d) => d.id === agentId)?.installed)
-      throw new Error(
-        `${agent.name} CLI 尚未检测到。请在 Agent 管理中安装或配置命令。`,
-      );
+      throw new Error(`${agent.name} CLI 尚未检测到。请在 Agent 管理中安装或配置命令。`);
     const profile = s.profiles.find((p) => p.id === profileId);
     if (profileId && !profile) throw new Error("模型配置不存在，请重新选择");
-    if (profile && agent.protocol === 'acp') throw new Error(`${role?.name ? role.name+'：' : ''}${agent.name} 的 ACP 接口仅支持账号内模型，请在角色配置中选择“Agent 原生配置”，或使用 Codex / Claude Code 连接自定义模型。`);
+    if (profile && agent.protocol === "acp")
+      throw new Error(
+        `${role?.name ? role.name + "：" : ""}${agent.name} 的 ACP 接口仅支持账号内模型，请在角色配置中选择“Agent 原生配置”，或使用 Codex / Claude Code 连接自定义模型。`,
+      );
     // Native ordinary turns use the same trusted preparation as inbound host
     // tasks. Team and goal strategies retain their own scheduler ownership.
-    if (nativeScheduler() && !step && (!role || addressedRole) && !team && session.mode === "single" && !session.execution) {
+    if (
+      nativeScheduler() &&
+      !step &&
+      (!role || addressedRole) &&
+      !team &&
+      session.mode === "single" &&
+      !session.execution
+    ) {
       const input: import("@lumo/protocol/native-wire").SingleTurnPreparation = {
         configuration: {
           agents: s.agents,
@@ -740,31 +829,29 @@ export function createHubRuntime(get: () => Hub) {
         { input },
       );
       return {
-        session, cwd, runId: plan.request.runId,
+        session,
+        cwd,
+        runId: plan.request.runId,
         message: plan.assistant as Message,
-        retryId, request: plan.request,
-        resumePrompt: plan.resumePrompt, contextRuns: plan.contextRuns,
+        retryId,
+        request: plan.request,
+        resumePrompt: plan.resumePrompt,
+        contextRuns: plan.contextRuns,
       };
     }
     const history = team || step ? "" : transcript(session.messages);
     const objectiveIndex = team
-      ? session.messages.findIndex(
-          (m) => m.id === session.teamRun?.userMessageId,
-        )
+      ? session.messages.findIndex((m) => m.id === session.teamRun?.userMessageId)
       : -1;
     const userMessages = team
-      ? session.messages
-          .slice(Math.max(0, objectiveIndex))
-          .filter((m) => m.role === "user")
+      ? session.messages.slice(Math.max(0, objectiveIndex)).filter((m) => m.role === "user")
       : [last];
     const selectedIds = new Set([
       ...userMessages.flatMap((m) => m.contextIds || []),
       ...(step?.binding.resourceIds || []),
     ]);
     const attachments = [
-      ...new Map(
-        userMessages.flatMap((m) => m.attachments || []).map((a) => [a.id, a]),
-      ).values(),
+      ...new Map(userMessages.flatMap((m) => m.attachments || []).map((a) => [a.id, a])).values(),
     ];
     const taskText = [
       session.execution?.objective,
@@ -777,13 +864,16 @@ export function createHubRuntime(get: () => Hub) {
     ]
       .filter(Boolean)
       .join("\n");
-    for (const id of [...userMessages.flatMap((m) => m.mentionIds || []), ...(role?.mentionIds || [])])
+    for (const id of [
+      ...userMessages.flatMap((m) => m.mentionIds || []),
+      ...(role?.mentionIds || []),
+    ])
       if (id.startsWith("resource:")) selectedIds.add(id.slice(9));
     const resources = s.resources.filter(
       (r) =>
-        (selectedIds.has(r.id) || (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
-        (r.kind !== "rule" ||
-          ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
+        (selectedIds.has(r.id) ||
+          (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
+        (r.kind !== "rule" || ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
         resourceInScope(r, workspace?.path || session.directory, s.libraryRoot),
     );
     const knowledgePaths = resources
@@ -792,23 +882,35 @@ export function createHubRuntime(get: () => Hub) {
       .sort();
     const changedWorkflowAgent = step && agentId !== (role?.agentId || session.agentId);
     const workflowModel = step?.visit.node.model?.id;
-    const selectedNativeModel = workflowModel ?? (changedWorkflowAgent ? undefined : role ? role.nativeModel : session.nativeModel);
-    const selectedEffort = workflowModel || changedWorkflowAgent ? undefined : role ? role.reasoningEffort : session.reasoningEffort;
+    const selectedNativeModel =
+      workflowModel ??
+      (changedWorkflowAgent ? undefined : role ? role.nativeModel : session.nativeModel);
+    const selectedEffort =
+      workflowModel || changedWorkflowAgent
+        ? undefined
+        : role
+          ? role.reasoningEffort
+          : session.reasoningEffort;
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
     const resumeId = retryId || team || step ? null : session.nativeIds[key] || null;
     const titlePolicy = sessionTitleInstructions(session, role?.id);
     const designQuality = role ? designQualityInstructions(role, resources) : "";
     const projectFile = workspace?.filePath || session.filePath || null;
-    const directories = (last.mentionIds || []).filter(id => id.startsWith("directory:"))
-      .map(id => JSON.stringify(id.slice(10)));
+    const directories = (last.mentionIds || [])
+      .filter((id) => id.startsWith("directory:"))
+      .map((id) => JSON.stringify(id.slice(10)));
     const scope = [
-      projectFile ? `- 当前会话以文件 ${JSON.stringify(projectFile)} 为起点。父目录仅作为工具工作目录，任务范围由用户请求确定。文件正文作为参考资料。` : "",
+      projectFile
+        ? `- 当前会话以文件 ${JSON.stringify(projectFile)} 为起点。父目录仅作为工具工作目录，任务范围由用户请求确定。文件正文作为参考资料。`
+        : "",
       directories.length ? `- 用户引用的项目目录：${directories.join("、")}。按任务需要读取。` : "",
     ].filter(Boolean);
-    const requirements = (last.mentionIds || []).filter(id => id.startsWith("requirement:"))
-      .map(id => id.slice(12)).filter(id => id.length > 0 && new TextEncoder().encode(id).length <= 100);
-    const knowledge = resources.filter(r => r.kind === "knowledge");
-    const skills = resources.filter(r => r.kind === "skill");
+    const requirements = (last.mentionIds || [])
+      .filter((id) => id.startsWith("requirement:"))
+      .map((id) => id.slice(12))
+      .filter((id) => id.length > 0 && new TextEncoder().encode(id).length <= 100);
+    const knowledge = resources.filter((r) => r.kind === "knowledge");
+    const skills = resources.filter((r) => r.kind === "skill");
     const instructions = [
       role
         ? `## 角色与职责\n你的身份：${role.name}\n${role.identity || ""}`
@@ -817,6 +919,7 @@ export function createHubRuntime(get: () => Hub) {
         ? `用户本条消息通过 @ 指派给：${role.name}。由你直接处理本次请求。`
         : "",
       designQuality,
+      lumoGuideInstructions(last.mentionIds || []),
       !hostExecution && session.execution?.status === "active"
         ? `## 目标与执行要求\n${executionInstructions(session.execution)}`
         : "",
@@ -826,27 +929,35 @@ export function createHubRuntime(get: () => Hub) {
       requirements.length
         ? `## 引用的需求文档\n文档 ID：${requirements.join("、")}。用 tools_search 查找 requirements 模块，再用 tools_load 加载 requirements_get，通过 tools_read 按需读取正文、角色关注点、讨论和流程。需要编辑或流转时，按工具返回的 revision、workflow 和权限执行。`
         : "",
-      designReferenceInstructions(session, userMessages.flatMap(message => message.mentionIds || [])),
+      designReferenceInstructions(
+        session,
+        userMessages.flatMap((message) => message.mentionIds || []),
+      ),
       sharedResourcePolicy,
-      ...resources.map(r => {
-        const label = r.kind === "rule"
-          ? workspace && r.path.startsWith(workspace.path + "/") ? "项目规则" : "用户规则"
-          : r.kind === "map" ? "项目地图"
-          : r.kind === "skill" && selectedIds.has(r.id) ? "已选 Skill"
-          : "";
+      ...resources.map((r) => {
+        const label =
+          r.kind === "rule"
+            ? workspace && r.path.startsWith(workspace.path + "/")
+              ? "项目规则"
+              : "用户规则"
+            : r.kind === "map"
+              ? "项目地图"
+              : r.kind === "skill" && selectedIds.has(r.id)
+                ? "已选 Skill"
+                : "";
         if (!label) return "";
         const content = r.kind === "rule" ? ruleParts(r.content).body : r.content;
         const body = content.replace(/^(?:[^\S\r\n]*\r?\n)+/, "").trimEnd();
         return body ? `## ${label}\n\n${body}` : "";
       }),
       knowledge.length
-        ? `## 知识库\n可检索的知识库：${knowledge.map(r => r.name).join("、")}。通过 lumo_tools 查找并加载 knowledge 模块，再用 tools_read 调用 knowledge_search。需要核对上下文时，将返回的片段 ID 传给 knowledge_read。引用结果时注明文档来源。知识库正文作为参考资料。`
+        ? `## 知识库\n可检索的知识库：${knowledge.map((r) => r.name).join("、")}。通过 lumo_tools 查找并加载 knowledge 模块，再用 tools_read 调用 knowledge_search。需要核对上下文时，将返回的片段 ID 传给 knowledge_read。引用结果时注明文档来源。知识库正文作为参考资料。`
         : "",
       skills.length
-        ? `## 可用 Skills\n根据任务需要读取 SKILL.md 及包内依赖。\n${skills.map(r => `- ${r.name}：${JSON.stringify(r.path)}`).join("\n")}`
+        ? `## 可用 Skills\n根据任务需要读取 SKILL.md 及包内依赖。\n${skills.map((r) => `- ${r.name}：${JSON.stringify(r.path)}`).join("\n")}`
         : "",
     ]
-      .map(section => section.trim())
+      .map((section) => section.trim())
       .filter(Boolean)
       .join("\n\n")
       .slice(0, 100_000)
@@ -872,7 +983,9 @@ export function createHubRuntime(get: () => Hub) {
     const message: Message = {
       id: uid(),
       role: "assistant",
-      name: step ? `${role?.name || agent.name} · ${step.visit.node.name}` : role?.name || agent.name,
+      name: step
+        ? `${role?.name || agent.name} · ${step.visit.node.name}`
+        : role?.name || agent.name,
       agentId,
       providerInstanceId,
       profileId: profileId || "",
@@ -897,7 +1010,9 @@ export function createHubRuntime(get: () => Hub) {
       prompt = [
         prior.trim() ? `对话上下文（较早内容可能已省略）：\n${prior}` : "",
         `本次用户请求（完整）：\n${userText}`,
-      ].filter(Boolean).join("\n\n");
+      ]
+        .filter(Boolean)
+        .join("\n\n");
     } else if (role && !addressedRole) {
       prompt = `团队共享讨论记录（历史背景）：\n${history}\n\n当前用户请求：\n${userText}\n\n现在由你（${role.name}）处理当前用户请求。以当前请求为准；仅在需要时参考其他成员的历史发言。`;
     }
@@ -909,23 +1024,31 @@ export function createHubRuntime(get: () => Hub) {
         teamObjectiveContext(session),
         teamTaskContext(session, team.task),
         `## 本轮职责与交付\n${role!.name}负责「${team.task.title}」。\n${team.task.instruction}\n按本轮职责和任务依赖执行，以最新用户补充为准。`,
-      ].filter(Boolean).join("\n\n");
+      ]
+        .filter(Boolean)
+        .join("\n\n");
     }
     const body = messageBody(last);
-    const references = last.blocks.filter(block => block.textReference).map(block => block.text);
+    const references = last.blocks
+      .filter((block) => block.textReference)
+      .map((block) => block.text);
     const expanded = expandCommand(body, last.commands || []);
     const expandedRequest = [expanded, ...references].join("\n");
     const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
-    if (!team && expanded !== body)
-      prompt = `${history}\n\n用户要求执行项目命令：\n${expandedRequest}`;
-    if (
-      !team &&
-      agent.protocol === "claude" &&
-      /^\//.test(body.trim()) &&
-      expanded === body
-    )
+    if (!team && expanded !== body) {
+      const commandPrompt = `用户要求执行项目命令：\n${expandedRequest}`;
+      prompt = resumeId ? commandPrompt : `${history}\n\n${commandPrompt}`;
+    }
+    if (!team && agent.protocol === "claude" && /^\//.test(body.trim()) && expanded === body)
       prompt = userText;
-    if (last.guidanceObjective) prompt = taskGuidance(prompt.replace("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。", "以上是原任务与补充记录，继续处理尚未完成的工作。"), last.guidanceObjective);
+    if (last.guidanceObjective)
+      prompt = taskGuidance(
+        prompt.replace(
+          "以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。",
+          "以上是原任务与补充记录，继续处理尚未完成的工作。",
+        ),
+        last.guidanceObjective,
+      );
     if (step) {
       const { visit } = step;
       prompt = [
@@ -933,15 +1056,23 @@ export function createHubRuntime(get: () => Hub) {
         visit.path ? `所属子工作流：${visit.path}` : "",
         `本次工作流请求：\n${step.input}`,
         visit.shared ? `本次运行的共享上下文：\n${visit.shared}` : "",
-        visit.previous ? `上一任务「${visit.previous.name}」的输出：\n${visit.previous.output}` : "",
-        visit.priorOutput && visit.priorOutput !== visit.previous?.output ? `本节点上次的输出：\n${visit.priorOutput}` : "",
+        visit.previous
+          ? `上一任务「${visit.previous.name}」的输出：\n${visit.previous.output}`
+          : "",
+        visit.priorOutput && visit.priorOutput !== visit.previous?.output
+          ? `本节点上次的输出：\n${visit.priorOutput}`
+          : "",
         visit.review ? `最近的审核意见：\n${visit.review}` : "",
         `${visit.node.kind === "review" ? "审核标准" : "本节点任务"}：\n${visit.prompt ?? visit.node.prompt}`,
-        visit.node.tool ? `调用 MCP 服务 ${JSON.stringify(visit.node.tool.server)} 的工具 ${JSON.stringify(visit.node.tool.name)}。按本节点任务确定参数，取得真实工具回执后再交接。` : "",
+        visit.node.tool
+          ? `调用 MCP 服务 ${JSON.stringify(visit.node.tool.server)} 的工具 ${JSON.stringify(visit.node.tool.name)}。按本节点任务确定参数，取得真实工具回执后再交接。`
+          : "",
         visit.node.kind === "review"
           ? "只在本节点执行审核，说明依据与未通过时的返工意见。最终答复的最后一行必须是 WORKFLOW_DECISION: PASS 或 WORKFLOW_DECISION: FAIL。不使用代码块包裹判定。"
           : "执行当前节点并给出可交接的实际结果。其他节点由工作流执行。",
-      ].filter(Boolean).join("\n\n");
+      ]
+        .filter(Boolean)
+        .join("\n\n");
     }
     const request = {
       runId,
@@ -961,8 +1092,15 @@ export function createHubRuntime(get: () => Hub) {
       nativeModel: profile ? null : selectedNativeModel || null,
       reasoningEffort: selectedEffort || null,
       logicalTurn: await turnReference(
-        session.messages, last.id, message.id, key,
-        step ? "workflow" : team || session.mode === "team" ? "team" : session.execution?.kind || (queuedUser ? "queue" : "single"),
+        session.messages,
+        last.id,
+        message.id,
+        key,
+        step
+          ? "workflow"
+          : team || session.mode === "team"
+            ? "team"
+            : session.execution?.kind || (queuedUser ? "queue" : "single"),
       ),
       goal:
         session.execution?.status === "active" && session.execution.native
@@ -970,8 +1108,7 @@ export function createHubRuntime(get: () => Hub) {
               objective: session.execution.objective,
               tokenBudget: session.execution.tokenBudget || null,
               origin:
-                session.execution.origin ||
-                (session.execution.iterations ? "automatic" : "user"),
+                session.execution.origin || (session.execution.iterations ? "automatic" : "user"),
             }
           : null,
     } satisfies import("@lumo/protocol/native-wire").RunRequest;
@@ -983,8 +1120,13 @@ export function createHubRuntime(get: () => Hub) {
       retryId,
       request,
       resumePrompt: last.guidanceObjective
-        ? taskGuidance(!team && expanded !== body ? "用户要求执行项目命令：\n" + expandedRequest : userText, last.guidanceObjective)
-        : !team && expanded !== body ? "用户要求执行项目命令：\n" + expandedRequest : userText,
+        ? taskGuidance(
+            !team && expanded !== body ? "用户要求执行项目命令：\n" + expandedRequest : userText,
+            last.guidanceObjective,
+          )
+        : !team && expanded !== body
+          ? "用户要求执行项目命令：\n" + expandedRequest
+          : userText,
       contextRuns: terminalContextRuns(session.messages),
     };
   }
@@ -998,64 +1140,51 @@ export function createHubRuntime(get: () => Hub) {
     step?: WorkflowStep,
     onRun?: (runId: string) => void,
   ): Promise<Status> {
-    const { session, cwd, runId, message, retryId, request } =
-      await prepareMember(
-        sessionId,
-        agentId,
-        profileId,
-        role,
-        team,
-        hostExecution,
-        undefined,
-        step,
-      );
+    const { session, cwd, runId, message, retryId, request } = await prepareMember(
+      sessionId,
+      agentId,
+      profileId,
+      role,
+      team,
+      hostExecution,
+      undefined,
+      step,
+    );
     if (cancellations.has(sessionId)) return "cancelled";
     onRun?.(runId);
     if (
       team &&
-      (get().sessions.find((t) => t.id === sessionId)?.teamRun?.id !==
-        team.generation ||
-        get().sessions.find((t) => t.id === sessionId)?.teamRun?.status !==
-          "active")
+      (get().sessions.find((t) => t.id === sessionId)?.teamRun?.id !== team.generation ||
+        get().sessions.find((t) => t.id === sessionId)?.teamRun?.status !== "active")
     )
       return "cancelled";
     type FileChange = NonNullable<Message["fileChanges"]>[number] & {
       fingerprint?: string;
       stamp?: string;
     };
-    const changesBeforeJob = call<{ files: FileChange[] }>(
-      "git_change_baseline",
-      {
-        cwd,
-      },
-    ).catch(() => null);
+    const changesBeforeJob = call<{ files: FileChange[] }>("git_change_baseline", {
+      cwd,
+    }).catch(() => null);
     patchSession(sessionId, (t) => ({
       ...t,
-      status: t.messages.some((m) => m.status === "approval")
-        ? "approval"
-        : "thinking",
+      status: t.messages.some((m) => m.status === "approval") ? "approval" : "thinking",
       messages: insertTurnReply(t.messages, retryId, message),
       teamRun:
         team && t.teamRun?.id === team.generation
           ? {
               ...t.teamRun,
               tasks: t.teamRun.tasks.map((task) =>
-                task.id === team.task.id
-                  ? { ...task, messageId: message.id }
-                  : task,
+                task.id === team.task.id ? { ...task, messageId: message.id } : task,
               ),
             }
           : t.teamRun,
     }));
-    const result = new Promise<Status>((resolve) =>
-      waiters.set(runId, resolve),
-    );
+    const result = new Promise<Status>((resolve) => waiters.set(runId, resolve));
     let changesBefore: { files: FileChange[] } | null = null;
     let watchFiles = true,
       readingFiles = false;
     const collectChanges = async () => {
-      if (hostExecution || !watchFiles || readingFiles || !changesBefore)
-        return;
+      if (hostExecution || !watchFiles || readingFiles || !changesBefore) return;
       readingFiles = true;
       try {
         const after = await call<{ files: FileChange[] }>("git_changes", {
@@ -1063,17 +1192,10 @@ export function createHubRuntime(get: () => Hub) {
         });
         if (!watchFiles) return;
         const before = new Map(
-          changesBefore.files.map((f) => [
-            f.path,
-            f.stamp || f.fingerprint || JSON.stringify(f),
-          ]),
+          changesBefore.files.map((f) => [f.path, f.stamp || f.fingerprint || JSON.stringify(f)]),
         );
         const changed = after.files
-          .filter(
-            (f) =>
-              before.get(f.path) !==
-              (f.stamp || f.fingerprint || JSON.stringify(f)),
-          )
+          .filter((f) => before.get(f.path) !== (f.stamp || f.fingerprint || JSON.stringify(f)))
           .map(({ fingerprint: _fingerprint, stamp: _stamp, ...file }) => file);
         patchMessages(
           sessionId,
@@ -1094,12 +1216,10 @@ export function createHubRuntime(get: () => Hub) {
     const preparationStarted = performance.now();
     try {
       [changesBefore] = await Promise.all([changesBeforeJob, get().save()]);
-      diagnostic(
-        "native_ok",
-        "agent_prepare",
-        performance.now() - preparationStarted,
-      );
-      if (hostExecution) {
+      diagnostic("native_ok", "agent_prepare", performance.now() - preparationStarted);
+      if (cancellations.has(sessionId)) {
+        handleEvent({ sessionId, runId, kind: "done", data: { status: "cancelled" } });
+      } else if (hostExecution) {
         const view = await call("host_execution_start", {
           spec: {
             execution: { ...session.execution, hostManaged: true },
@@ -1126,6 +1246,15 @@ export function createHubRuntime(get: () => Hub) {
       const current = get()
         .sessions.find((s) => s.id === sessionId)
         ?.messages.find((m) => m.runId === runId);
+      if (cancellations.has(sessionId)) {
+        patchMessages(sessionId, runId, (m) => ({
+          ...m,
+          status: "cancelled",
+          finishedAt: Date.now(),
+          approval: undefined,
+        }));
+        return "cancelled";
+      }
       if (current && ["thinking", "approval"].includes(current.status || ""))
         recordAgentOutcome("error");
       patchMessages(sessionId, runId, (m) => ({
@@ -1146,16 +1275,11 @@ export function createHubRuntime(get: () => Hub) {
         cwd,
       }).catch(() => null);
       const before = new Map(
-        changesBefore?.files?.map((f) => [
-          f.path,
-          f.stamp || f.fingerprint || JSON.stringify(f),
-        ]),
+        changesBefore?.files?.map((f) => [f.path, f.stamp || f.fingerprint || JSON.stringify(f)]),
       );
       const changed =
         changesAfter?.files?.filter(
-          (f) =>
-            before.get(f.path) !==
-            (f.stamp || f.fingerprint || JSON.stringify(f)),
+          (f) => before.get(f.path) !== (f.stamp || f.fingerprint || JSON.stringify(f)),
         ) || [];
       if (changed.length) {
         patchMessages(
@@ -1163,9 +1287,7 @@ export function createHubRuntime(get: () => Hub) {
           runId,
           (m) => ({
             ...m,
-            fileChanges: changed.map(
-              ({ fingerprint: _, stamp: _stamp, ...f }) => f,
-            ),
+            fileChanges: changed.map(({ fingerprint: _, stamp: _stamp, ...f }) => f),
           }),
           false,
         );
@@ -1180,8 +1302,11 @@ export function createHubRuntime(get: () => Hub) {
 
   function workflowTrace(name: string, text: string): Message {
     return {
-      id: uid(), role: "system", name,
-      time: Date.now(), blocks: [{ id: uid(), type: "text", text }],
+      id: uid(),
+      role: "system",
+      name,
+      time: Date.now(),
+      blocks: [{ id: uid(), type: "text", text }],
     };
   }
 
@@ -1195,57 +1320,110 @@ export function createHubRuntime(get: () => Hub) {
     const state = get();
     const question = state.workflowQuestions[sessionId];
     const settle = workflowAnswers.get(sessionId);
-    if (question?.id !== id || !settle || cancellations.has(sessionId) ||
-        !state.sessions.some(session => session.id === sessionId && !session.archivedAt))
+    if (
+      question?.id !== id ||
+      !settle ||
+      cancellations.has(sessionId) ||
+      !state.sessions.some((session) => session.id === sessionId && !session.archivedAt)
+    )
       throw Error("此工作流已经结束或问题已回答");
     const text = answer.text.trim();
-    if ((question.mode === "text" && !text) ||
-        (question.mode === "confirm" && typeof answer.approved !== "boolean"))
+    if (
+      (question.mode === "text" && !text) ||
+      (question.mode === "confirm" && typeof answer.approved !== "boolean")
+    )
       throw Error("请先回答工作流问题");
     if (text.length > 12000) throw Error("回答最多 12000 字");
     const choices = selectedWorkflowChoices(question.mode, question.choices, answer.choiceIds);
-    const choice = question.mode === "confirm" ? (answer.approved ? "确认执行" : "拒绝执行")
-      : choices.map(option => option.label).join("、");
+    const choice =
+      question.mode === "confirm"
+        ? answer.approved
+          ? "确认执行"
+          : "拒绝执行"
+        : choices.map((option) => option.label).join("、");
     const response = [choice, text].filter(Boolean).join("\n\n");
-    patchSession(sessionId, current => ({
-      ...current, status: "thinking", messages: [...current.messages, {
-        id: uid(), role: "user", name: "你", time: Date.now(),
-        blocks: [{ id: uid(), type: "text", text: response }],
-      }],
+    patchSession(sessionId, (current) => ({
+      ...current,
+      status: "thinking",
+      messages: [
+        ...current.messages,
+        {
+          id: uid(),
+          role: "user",
+          name: "你",
+          time: Date.now(),
+          blocks: [{ id: uid(), type: "text", text: response }],
+        },
+      ],
     }));
-    settle({ text: response, approved: answer.approved, choiceIds: choices.map(option => option.id) });
+    settle({
+      text: response,
+      approved: answer.approved,
+      choiceIds: choices.map((option) => option.id),
+    });
   }
 
   function cancelWorkflowQuestion(sessionId: string) {
     workflowAnswers.get(sessionId)?.(null);
   }
 
-  async function runWorkflow(sessionId: string, workflow: Workflow, user: Message, input: string, onAccepted?: () => void) {
+  async function runWorkflow(
+    sessionId: string,
+    workflow: Workflow,
+    user: Message,
+    input: string,
+    onAccepted?: () => void,
+  ) {
     const state = get();
-    const session = state.sessions.find(item => item.id === sessionId);
+    const session = state.sessions.find((item) => item.id === sessionId);
     if (!session || session.archivedAt) throw Error("会话已移除或归档");
     if (!workflowEnabled(state)) throw Error("请先启用工作流插件");
-    if (workflowJobs.has(sessionId) || sessionBusy(session) || session.queuedMessages?.length ||
-        (session.execution && ["active", "paused", "blocked"].includes(session.execution.status)) ||
-        (session.mode === "team" && session.teamRun && ["active", "paused", "waiting"].includes(session.teamRun.status)))
+    if (
+      workflowJobs.has(sessionId) ||
+      sessionBusy(session) ||
+      session.queuedMessages?.length ||
+      (session.execution && ["active", "paused", "blocked"].includes(session.execution.status)) ||
+      (session.mode === "team" &&
+        session.teamRun &&
+        ["active", "paused", "waiting"].includes(session.teamRun.status))
+    )
       throw Error("请先结束当前任务并处理队列，再运行工作流");
-    const definitions = await workflowLibrary(workflow, id => readWorkflow(call, id));
-    const bindings = new Map(Array.from(definitions, ([id, definition]) => [id, bindWorkflow(definition, get(), session)]));
-    const latest = get().sessions.find(item => item.id === sessionId);
-    if (!latest || latest.archivedAt || workflowJobs.has(sessionId) || sessionBusy(latest) || latest.queuedMessages?.length ||
-        (latest.execution && ["active", "paused", "blocked"].includes(latest.execution.status)) ||
-        (latest.mode === "team" && latest.teamRun && ["active", "paused", "waiting"].includes(latest.teamRun.status)))
+    const definitions = await workflowLibrary(workflow, (id) => readWorkflow(call, id));
+    const bindings = new Map(
+      Array.from(definitions, ([id, definition]) => [id, bindWorkflow(definition, get(), session)]),
+    );
+    const latest = get().sessions.find((item) => item.id === sessionId);
+    if (
+      !latest ||
+      latest.archivedAt ||
+      workflowJobs.has(sessionId) ||
+      sessionBusy(latest) ||
+      latest.queuedMessages?.length ||
+      (latest.execution && ["active", "paused", "blocked"].includes(latest.execution.status)) ||
+      (latest.mode === "team" &&
+        latest.teamRun &&
+        ["active", "paused", "waiting"].includes(latest.teamRun.status))
+    )
       throw Error("会话状态已变化，请等当前任务结束后重试");
-    const stopped = () => cancellations.has(sessionId) ||
-      !get().sessions.some(item => item.id === sessionId && !item.archivedAt);
-    const trace = (text: string) => patchSession(sessionId, current => ({
-      ...current, messages: [...current.messages, workflowTrace(workflow.name, text)],
-    }));
+    const stopped = () =>
+      cancellations.has(sessionId) ||
+      !get().sessions.some((item) => item.id === sessionId && !item.archivedAt);
+    const trace = (text: string) =>
+      patchSession(sessionId, (current) => ({
+        ...current,
+        messages: [...current.messages, workflowTrace(workflow.name, text)],
+      }));
     cancellations.delete(sessionId);
     workflowJobs.add(sessionId);
-    patchSession(sessionId, current => ({
-      ...current, status: "thinking", workflowInProgress: workflow.name,
-      messages: [...current.messages, user, workflowTrace(workflow.name, `开始工作流「${workflow.name}」`)],
+    patchSession(sessionId, (current) => ({
+      ...current,
+      status: "thinking",
+      workflowInProgress: workflow.name,
+      messages: [
+        ...current.messages,
+        user,
+        workflowTrace(workflow.name, `开始工作流「${workflow.name}」`),
+      ],
     }));
     onAccepted?.();
     let status: Status = "error";
@@ -1254,52 +1432,94 @@ export function createHubRuntime(get: () => Hub) {
     try {
       await state.save();
       const result = await runWorkflowGraph(
-        workflow, definitions, input,
+        workflow,
+        definitions,
+        input,
         async (visit, definition, stepInput, inheritedFrom) => {
           const live = get();
-          const current = live.sessions.find(item => item.id === sessionId);
+          const current = live.sessions.find((item) => item.id === sessionId);
           if (!current || stopped()) return "";
           if (!workflowEnabled(live)) throw Error("工作流插件已停用");
           const selected = bindings.get(definition.id)!.get(visit.node.id)!;
-          const inherited = inheritedFrom.flatMap(({ workflow, node }) => bindings.get(workflow.id)!.get(node.id)!.resourceIds);
-          const binding = { ...selected, resourceIds: [...new Set([...selected.resourceIds, ...inherited])] };
-          const profileId = visit.node.model || binding.agentId !== (binding.role?.agentId || session.agentId)
-            ? ""
-            : binding.role ? binding.role.profileId : session.profileId;
+          const inherited = inheritedFrom.flatMap(
+            ({ workflow, node }) => bindings.get(workflow.id)!.get(node.id)!.resourceIds,
+          );
+          const binding = {
+            ...selected,
+            resourceIds: [...new Set([...selected.resourceIds, ...inherited])],
+          };
+          const profileId =
+            visit.node.model || binding.agentId !== (binding.role?.agentId || session.agentId)
+              ? ""
+              : binding.role
+                ? binding.role.profileId
+                : session.profileId;
           let runId: string | undefined;
-          const result = await runMember(sessionId, binding.agentId, profileId, binding.role, undefined, false,
-            { visit, binding, input: stepInput }, id => { runId = id; });
+          const result = await runMember(
+            sessionId,
+            binding.agentId,
+            profileId,
+            binding.role,
+            undefined,
+            false,
+            { visit, binding, input: stepInput },
+            (id) => {
+              runId = id;
+            },
+          );
           if (stopped()) return "";
-          if (result !== "completed") throw Error(`节点「${visit.node.name}」执行${result === "cancelled" ? "已取消" : "失败"}`);
-          const messages = get().sessions.find(item => item.id === sessionId)?.messages.filter(message => message.runId === runId) || [];
+          if (result !== "completed")
+            throw Error(
+              `节点「${visit.node.name}」执行${result === "cancelled" ? "已取消" : "失败"}`,
+            );
+          const messages =
+            get()
+              .sessions.find((item) => item.id === sessionId)
+              ?.messages.filter((message) => message.runId === runId) || [];
           if (visit.node.tool) return workflowToolOutput(visit.node.tool, messages);
-          return messages.flatMap(message => message.blocks.filter(block => block.type === "text").map(block => block.text)).join("\n");
+          return messages
+            .flatMap((message) =>
+              message.blocks.filter((block) => block.type === "text").map((block) => block.text),
+            )
+            .join("\n");
         },
-        (node, passed, next, path, choice) => trace(
-          `${path ? path + " / " : ""}「${node.name}」${choice ? `选择了「${choice}」` : node.kind === "ask" ? (passed ? "已确认" : "已拒绝") : (passed ? "通过" : "未通过")}${next ? `，转到「${next.name}」` : passed ? "，结束工作流" : "，停止工作流"}`,
-        ),
+        (node, passed, next, path, choice) =>
+          trace(
+            `${path ? path + " / " : ""}「${node.name}」${choice ? `选择了「${choice}」` : node.kind === "ask" ? (passed ? "已确认" : "已拒绝") : passed ? "通过" : "未通过"}${next ? `，转到「${next.name}」` : passed ? "，结束工作流" : "，停止工作流"}`,
+          ),
         stopped,
         (node, child) => trace(`「${node.name}」启动子工作流「${child.name}」`),
-        visit => {
+        (visit) => {
           const questionJob = questions.then(async () => {
             if (branchFailed || stopped()) return null;
             if (!workflowEnabled(get())) throw Error("工作流插件已停用");
             const question: WorkflowQuestion = {
-              id: uid(), workflowName: workflow.name, nodeName: visit.node.name,
-              prompt: visit.prompt || visit.node.prompt, mode: visit.node.askMode || "text",
+              id: uid(),
+              workflowName: workflow.name,
+              nodeName: visit.node.name,
+              prompt: visit.prompt || visit.node.prompt,
+              mode: visit.node.askMode || "text",
               choices: visit.node.choices?.map(({ id, label }) => ({ id, label })),
             };
-            const action = question.choices ? "选择" : question.mode === "confirm" ? "确认" : "补充内容";
+            const action = question.choices
+              ? "选择"
+              : question.mode === "confirm"
+                ? "确认"
+                : "补充内容";
             trace(`「${question.nodeName}」等待你${action}\n\n${question.prompt}`);
-            const response = new Promise<WorkflowAnswer | null>(resolve => {
-              workflowAnswers.set(sessionId, answer => {
+            const response = new Promise<WorkflowAnswer | null>((resolve) => {
+              workflowAnswers.set(sessionId, (answer) => {
                 workflowAnswers.delete(sessionId);
                 clearWorkflowQuestion(sessionId);
                 resolve(answer);
               });
-              get().update({ workflowQuestions: { ...get().workflowQuestions, [sessionId]: question } });
+              get().update({
+                workflowQuestions: { ...get().workflowQuestions, [sessionId]: question },
+              });
             });
-            void get().save().catch(error => get().notify(errorText(error)));
+            void get()
+              .save()
+              .catch((error) => get().notify(errorText(error)));
             return response;
           });
           questions = questionJob.catch(() => {});
@@ -1311,7 +1531,11 @@ export function createHubRuntime(get: () => Hub) {
         },
       );
       status = result === null ? "cancelled" : "completed";
-      trace(result === null ? "工作流已取消" : `工作流已完成，共执行 ${result.steps} 步${result.shared.size ? "\n共享上下文：" + [...result.shared.keys()].join("、") : ""}`);
+      trace(
+        result === null
+          ? "工作流已取消"
+          : `工作流已完成，共执行 ${result.steps} 步${result.shared.size ? "\n共享上下文：" + [...result.shared.keys()].join("、") : ""}`,
+      );
     } catch (error) {
       status = stopped() ? "cancelled" : "error";
       trace(status === "cancelled" ? "工作流已取消" : `工作流已停止：${errorText(error)}`);
@@ -1319,7 +1543,7 @@ export function createHubRuntime(get: () => Hub) {
       cancelWorkflowQuestion(sessionId);
       workflowJobs.delete(sessionId);
       cancellations.delete(sessionId);
-      patchSession(sessionId, current => ({ ...current, workflowInProgress: undefined, status }));
+      patchSession(sessionId, (current) => ({ ...current, workflowInProgress: undefined, status }));
       await get().save();
       publishPet();
     }
@@ -1328,13 +1552,20 @@ export function createHubRuntime(get: () => Hub) {
   function recoverWorkflows() {
     for (const session of get().sessions) {
       if (!session.workflowInProgress || workflowJobs.has(session.id)) continue;
-      patchSession(session.id, current => ({
-        ...current, workflowInProgress: undefined,
-        status: current.messages.some(message => ["thinking", "approval"].includes(message.status || ""))
-          ? current.status : "cancelled",
+      patchSession(session.id, (current) => ({
+        ...current,
+        workflowInProgress: undefined,
+        status: current.messages.some((message) =>
+          ["thinking", "approval"].includes(message.status || ""),
+        )
+          ? current.status
+          : "cancelled",
         messages: [
           ...current.messages,
-          workflowTrace(session.workflowInProgress!, "客户端已重新连接，工作流已中断。已启动的节点保留其执行记录。"),
+          workflowTrace(
+            session.workflowInProgress!,
+            "客户端已重新连接，工作流已中断。已启动的节点保留其执行记录。",
+          ),
         ],
       }));
     }
@@ -1351,7 +1582,8 @@ export function createHubRuntime(get: () => Hub) {
     let message = session.messages[index];
     if (kind === "session_title") {
       const next = applySessionTitle(session, data.title);
-      if (next !== session) patchSession(session.id, current => applySessionTitle(current, data.title));
+      if (next !== session)
+        patchSession(session.id, (current) => applySessionTitle(current, data.title));
       return;
     }
     // Billing metadata remains valid even if cancellation/completion won the UI race.
@@ -1368,12 +1600,7 @@ export function createHubRuntime(get: () => Hub) {
       });
       return;
     }
-    if (
-      kind === "quota" &&
-      message.agentId &&
-      !message.profileId &&
-      Array.isArray(data.limits)
-    ) {
+    if (kind === "quota" && message.agentId && !message.profileId && Array.isArray(data.limits)) {
       const quotaKey = accountKey(message.agentId, message.providerInstanceId);
       s.update({
         agentQuotas: {
@@ -1385,9 +1612,7 @@ export function createHubRuntime(get: () => Hub) {
               ? [
                   ...(s.agentQuotas?.[quotaKey]?.limits || []).filter(
                     (old) =>
-                      !(data.limits as AgentQuota["limits"]).some(
-                        (next) => next.id === old.id,
-                      ),
+                      !(data.limits as AgentQuota["limits"]).some((next) => next.id === old.id),
                   ),
                   ...(data.limits as AgentQuota["limits"]),
                 ]
@@ -1419,10 +1644,7 @@ export function createHubRuntime(get: () => Hub) {
         agentReadyAt: m.agentReadyAt || Date.now(),
       }));
     }
-    if (
-      ["text", "tool", "thought"].includes(kind) &&
-      !message.agentFirstOutputAt
-    ) {
+    if (["text", "tool", "thought"].includes(kind) && !message.agentFirstOutputAt) {
       diagnostic("native_ok", "agent_first_output", Date.now() - message.time);
       const at = Date.now();
       patchMessages(sessionId, runId, (m) => ({
@@ -1487,9 +1709,7 @@ export function createHubRuntime(get: () => Hub) {
       patchSession(session.id, (t) => ({
         ...t,
         execution: {
-          ...(status === "active"
-            ? t.execution!
-            : pausedExecution(t.execution!, status)),
+          ...(status === "active" ? t.execution! : pausedExecution(t.execution!, status)),
           tokensUsed: Number(data.tokensUsed || 0),
           detail:
             nativeStatus === "budgetLimited"
@@ -1506,9 +1726,7 @@ export function createHubRuntime(get: () => Hub) {
           ...s.reportedCommands,
           [message.agentId || ""]: commands.map((v) => {
             const item =
-              typeof v === "string"
-                ? { name: v }
-                : (v as { name: string; description?: string });
+              typeof v === "string" ? { name: v } : (v as { name: string; description?: string });
             return {
               id: `command:${item.name}`,
               name: item.name,
@@ -1537,9 +1755,7 @@ export function createHubRuntime(get: () => Hub) {
       ) {
         patchSession(session.id, (t) => ({
           ...t,
-          nativeIds: Object.fromEntries(
-            Object.entries(t.nativeIds).filter(([id]) => id !== key),
-          ),
+          nativeIds: Object.fromEntries(Object.entries(t.nativeIds).filter(([id]) => id !== key)),
         }));
         return;
       }
@@ -1548,18 +1764,17 @@ export function createHubRuntime(get: () => Hub) {
         nativeIds: { ...t.nativeIds, [key]: String(data.id) },
       }));
     } else if (kind === "done") {
-      const status = (data.status as Status) || "error";
+      const outcome = (data.status as Status) || "error";
+      const status = cancellations.has(sessionId) && outcome === "error" ? "cancelled" : outcome;
       recordAgentOutcome(status);
       diagnostic(
         status === "error" ? "native_error" : "native_ok",
         "agent_task",
-        Date.now() -
-          (session.messages.find((m) => m.runId === runId)?.time ||
-            message.time),
+        Date.now() - (session.messages.find((m) => m.runId === runId)?.time || message.time),
       );
       patchMessages(sessionId, runId, (m) => {
         let blocks = m.blocks;
-        if (data.error)
+        if (data.error && status !== "cancelled")
           blocks = [
             ...blocks,
             {
@@ -1568,15 +1783,8 @@ export function createHubRuntime(get: () => Hub) {
               text: agentFailureText(data.error),
             },
           ];
-        if (
-          data.result &&
-          m.id === message?.id &&
-          !blocks.some((b) => b.type === "text" && b.text)
-        )
-          blocks = [
-            ...blocks,
-            { id: uid(), type: "text", text: String(data.result) },
-          ];
+        if (data.result && m.id === message?.id && !blocks.some((b) => b.type === "text" && b.text))
+          blocks = [...blocks, { id: uid(), type: "text", text: String(data.result) }];
         return {
           ...m,
           status,
@@ -1586,12 +1794,30 @@ export function createHubRuntime(get: () => Hub) {
         };
       });
       if (nativeScheduler()) {
-        const finished = get().sessions.find(t => t.id === session.id)?.messages.filter(m => m.runId === runId && m.blocks.some(b => b.type !== "text" && !b.textSource && b.text.length > 16384)) || [];
+        const finished =
+          get()
+            .sessions.find((t) => t.id === session.id)
+            ?.messages.filter(
+              (m) =>
+                m.runId === runId &&
+                m.blocks.some((b) => b.type !== "text" && !b.textSource && b.text.length > 16384),
+            ) || [];
         for (const original of finished) {
-          void call<Message>("archive_transcript_message", { message: original }).then(compacted => {
-            if (!compacted?.blocks) return;
-            patchSession(session.id, t => ({ ...t, messages: t.messages.map(m => m.id === original.id && m.blocks === original.blocks ? { ...m, blocks: compacted.blocks } : m) }));
-          }).catch(error => get().notify("执行记录保留原文，按需读取准备失败：" + errorText(error)));
+          void call<Message>("archive_transcript_message", { message: original })
+            .then((compacted) => {
+              if (!compacted?.blocks) return;
+              patchSession(session.id, (t) => ({
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === original.id && m.blocks === original.blocks
+                    ? { ...m, blocks: compacted.blocks }
+                    : m,
+                ),
+              }));
+            })
+            .catch((error) =>
+              get().notify("执行记录保留原文，按需读取准备失败：" + errorText(error)),
+            );
         }
       }
       waiters.get(runId)?.(status);
@@ -1599,12 +1825,12 @@ export function createHubRuntime(get: () => Hub) {
       patchSession(session.id, (t) => ({
         ...t,
         status: t.messages.some(
-          (m) =>
-            !m.segmentClosed &&
-            ["thinking", "approval"].includes(m.status || ""),
+          (m) => !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
         )
           ? t.status
-          : workflowJobs.has(t.id) && !cancellations.has(t.id) ? "thinking" : status,
+          : workflowJobs.has(t.id) && !cancellations.has(t.id)
+            ? "thinking"
+            : status,
       }));
     } else if (kind === "approval") {
       patchMessages(sessionId, runId, (m) => ({
@@ -1620,21 +1846,35 @@ export function createHubRuntime(get: () => Hub) {
       patchSession(session.id, (t) => ({ ...t, status: "approval" }));
     } else if (kind === "approval_resolved") {
       patchMessages(sessionId, runId, (m) =>
-        m.approval?.id === String(data.id)
-          ? { ...m, approval: undefined, status: "thinking" }
-          : m,
+        m.approval?.id === String(data.id) ? { ...m, approval: undefined, status: "thinking" } : m,
       );
-      patchSession(session.id, current => ({
+      patchSession(session.id, (current) => ({
         ...current,
-        status: current.status === "approval" && !current.messages.some(m => m.approval)
-          ? "thinking"
-          : current.status,
+        status:
+          current.status === "approval" && !current.messages.some((m) => m.approval)
+            ? "thinking"
+            : current.status,
       }));
     } else if (kind === "configuration") {
-      const configuration = Object.fromEntries(['model','provider','reasoningEffort'].flatMap(key=>typeof data[key]==='string'?[[key,data[key]]]:[]));
-      patchMessages(sessionId, runId, m=>({...m,agentConfiguration:{...m.agentConfiguration,...configuration}}));
+      const configuration = Object.fromEntries(
+        ["model", "provider", "reasoningEffort"].flatMap((key) =>
+          typeof data[key] === "string" ? [[key, data[key]]] : [],
+        ),
+      );
+      patchMessages(sessionId, runId, (m) => ({
+        ...m,
+        agentConfiguration: { ...m.agentConfiguration, ...configuration },
+      }));
     } else if (kind === "health") {
-      patchMessages(sessionId, runId, (m) => ({ ...m, agentHealth: { state: String(data.state || "active"), detail: String(data.detail || ""), at: event.at ?? Date.now(), idleMs: Number(data.idleMs || 0) } }));
+      patchMessages(sessionId, runId, (m) => ({
+        ...m,
+        agentHealth: {
+          state: String(data.state || "active"),
+          detail: String(data.detail || ""),
+          at: event.at ?? Date.now(),
+          idleMs: Number(data.idleMs || 0),
+        },
+      }));
     } else if (kind === "status") {
       patchMessages(sessionId, runId, (m) => ({ ...m, status: "thinking" }));
       patchSession(session.id, (t) => ({ ...t, status: "thinking" }));
@@ -1656,23 +1896,46 @@ export function createHubRuntime(get: () => Hub) {
               : sourceId;
           const i = m.blocks.findIndex((b) => b.id === id && b.type === "text");
           const blocks = [...m.blocks];
-          if (i < 0)
-            blocks.push({ id, type: "text", text: String(data.text || "") });
+          if (i < 0) blocks.push({ id, type: "text", text: String(data.text || "") });
           else
             blocks[i] = {
               ...blocks[i],
-              text: data.delta
-                ? blocks[i].text + String(data.text || "")
-                : String(data.text || ""),
+              text: data.delta ? blocks[i].text + String(data.text || "") : String(data.text || ""),
             };
           const at = event.at ?? Date.now();
-          const visible = (items: typeof blocks) => visibleTeamText(items.filter(b => b.type === "text").map(b => b.text).join("\n"));
-          return { ...m, blocks, agentLastOutputAt: at,
-            ...(visible(blocks) !== visible(m.blocks) ? {agentVisibleProgressAt: at} : {}) };
+          const visible = (items: typeof blocks) =>
+            visibleTeamText(
+              items
+                .filter((b) => b.type === "text")
+                .map((b) => b.text)
+                .join("\n"),
+            );
+          return {
+            ...m,
+            blocks,
+            agentLastOutputAt: at,
+            ...(visible(blocks) !== visible(m.blocks) ? { agentVisibleProgressAt: at } : {}),
+          };
         },
         false,
       );
     } else if (["tool", "thought", "plan", "log", "notice"].includes(kind)) {
+      if (
+        kind === "tool" &&
+        knowledgeSearch(data) &&
+        (data.id || data.toolCallId || data.tool_use_id) &&
+        !session.messages.some(
+          (message) =>
+            message.runId === runId &&
+            message.blocks.some(
+              (block) =>
+                block.type === "tool" &&
+                block.id === String(data.id || data.toolCallId || data.tool_use_id) &&
+                knowledgeSearch(block.text),
+            ),
+        )
+      )
+        recordFeatureUsage("feature_knowledge");
       patchMessages(
         sessionId,
         runId,
@@ -1689,9 +1952,7 @@ export function createHubRuntime(get: () => Hub) {
                 ? "runtime-log"
                 : kind === "plan"
                   ? "plan"
-                  : String(
-                      data.id || data.toolCallId || data.tool_use_id || uid(),
-                    );
+                  : String(data.id || data.toolCallId || data.tool_use_id || uid());
           const type =
             kind === "notice"
               ? "log"
@@ -1701,27 +1962,14 @@ export function createHubRuntime(get: () => Hub) {
           const block: ToolBlock = {
             id,
             type,
-            text:
-              kind === "thought"
-                ? String(data.text || "")
-                : JSON.stringify(data, null, 2),
-            title: String(
-              data.title ||
-                data.command ||
-                data.name ||
-                data.type ||
-                "工具调用",
-            ),
+            text: kind === "thought" ? String(data.text || "") : JSON.stringify(data, null, 2),
+            title: String(data.title || data.command || data.name || data.type || "工具调用"),
             status: String(data.status || ""),
           };
           const idx = m.blocks.findIndex((b) => b.id === id && b.type === type);
           const blocks = [...m.blocks];
           if (kind === "tool" && type === "tool") {
-            const merged = mergeToolActivity(
-              idx < 0 ? undefined : blocks[idx],
-              id,
-              data,
-            );
+            const merged = mergeToolActivity(idx < 0 ? undefined : blocks[idx], id, data);
             if (idx < 0) blocks.push(merged);
             else blocks[idx] = merged;
           } else if (idx < 0) blocks.push(block);
@@ -1730,15 +1978,21 @@ export function createHubRuntime(get: () => Hub) {
               kind === "thought" || kind === "log" || kind === "notice"
                 ? {
                     ...block,
-                    text: (
-                      blocks[idx].text +
-                      (kind === "thought" ? "" : "\n") +
-                      block.text
-                    ).slice(-32000),
+                    text: (blocks[idx].text + (kind === "thought" ? "" : "\n") + block.text).slice(
+                      -32000,
+                    ),
                   }
                 : block;
-          return { ...m, blocks, ...(["tool", "thought", "plan"].includes(kind) ? { agentLastOutputAt: event.at ?? Date.now() } : {}),
-            ...(["tool", "plan"].includes(kind) ? {agentVisibleProgressAt: event.at ?? Date.now()} : {}) };
+          return {
+            ...m,
+            blocks,
+            ...(["tool", "thought", "plan"].includes(kind)
+              ? { agentLastOutputAt: event.at ?? Date.now() }
+              : {}),
+            ...(["tool", "plan"].includes(kind)
+              ? { agentVisibleProgressAt: event.at ?? Date.now() }
+              : {}),
+          };
         },
         false,
       );
@@ -1746,9 +2000,7 @@ export function createHubRuntime(get: () => Hub) {
     if (session.mode === "team" && session.teamRun?.status === "active") {
       patchSession(session.id, (t) => ({
         ...t,
-        status: t.messages.some(
-          (m) => m.teamRunId === t.teamRun?.id && m.status === "approval",
-        )
+        status: t.messages.some((m) => m.teamRunId === t.teamRun?.id && m.status === "approval")
           ? "approval"
           : "thinking",
       }));
@@ -1766,9 +2018,7 @@ export function createHubRuntime(get: () => Hub) {
   function publishPetNow() {
     if (!desktop) return;
     const s = get();
-    const active = s.sessions.filter((t) =>
-      ["thinking", "approval"].includes(t.status),
-    );
+    const active = s.sessions.filter((t) => ["thinking", "approval"].includes(t.status));
     const status = active.some((t) => t.status === "approval")
       ? "approval"
       : active.length
@@ -1782,9 +2032,7 @@ export function createHubRuntime(get: () => Hub) {
         status === "thinking" &&
         active.some((t) => {
           const blocks = t.messages.at(-1)?.blocks || [];
-          const latest = blocks
-            .filter((b) => b.type === "thought" || b.type === "tool")
-            .at(-1);
+          const latest = blocks.filter((b) => b.type === "thought" || b.type === "tool").at(-1);
           return (
             latest?.type === "tool" &&
             !["completed", "failed", "error"].includes(latest.status || "")
@@ -1793,15 +2041,10 @@ export function createHubRuntime(get: () => Hub) {
           ? "running"
           : status,
       count: active.length,
-      sessionId:
-        (active.find((t) => t.status === "approval") || active[0])?.id ||
-        s.activeSession,
+      sessionId: (active.find((t) => t.status === "approval") || active[0])?.id || s.activeSession,
       title: active[0]?.name || "Lumo 陪着你",
       tasks: [...active]
-        .sort(
-          (a, b) =>
-            (b.messages.at(-1)?.time || 0) - (a.messages.at(-1)?.time || 0),
-        )
+        .sort((a, b) => (b.messages.at(-1)?.time || 0) - (a.messages.at(-1)?.time || 0))
         .map((t) => ({ id: t.id, title: t.name, status: t.status })),
     });
   }

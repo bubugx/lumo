@@ -10,11 +10,7 @@ test("parallel and subsequent plugin reads share a successful state flush", asyn
       }),
   );
   const state = { save };
-  const requests = [
-    syncPluginState(state),
-    syncPluginState(state),
-    syncPluginState(state),
-  ];
+  const requests = [syncPluginState(state), syncPluginState(state), syncPluginState(state)];
   await Promise.resolve();
   expect(save).toHaveBeenCalledTimes(1);
   release();
@@ -28,10 +24,7 @@ test("parallel and subsequent plugin reads share a successful state flush", asyn
 
 test("a failed save blocks native reads but can be retried", async () => {
   const state = {
-    save: vi
-      .fn()
-      .mockRejectedValueOnce(Error("disk unavailable"))
-      .mockResolvedValue(undefined),
+    save: vi.fn().mockRejectedValueOnce(Error("disk unavailable")).mockResolvedValue(undefined),
   };
   await expect(syncPluginState(state)).rejects.toThrow("disk unavailable");
   await syncPluginState(state);
@@ -42,9 +35,7 @@ test("streamed messages and navigation share authorization, permission changes r
   const save = vi.fn(async () => {});
   const initial = {
     save,
-    plugins: [
-      { id: "p", enabled: true, manifest: { permissions: ["storage"] } },
-    ],
+    plugins: [{ id: "p", enabled: true, manifest: { permissions: ["storage"] } }],
     sessions: [{ id: "s", messages: [] }],
     workspaces: [],
     resources: [],
@@ -55,9 +46,7 @@ test("streamed messages and navigation share authorization, permission changes r
   await syncPluginState({
     ...initial,
     page: "workbench",
-    sessions: [
-      { ...initial.sessions[0], messages: [{ text: "stream delta" }] },
-    ],
+    sessions: [{ ...initial.sessions[0], messages: [{ text: "stream delta" }] }],
   });
   expect(save).toHaveBeenCalledTimes(1);
   await syncPluginState({

@@ -1,0 +1,462 @@
+:root {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif !important;
+}
+.requirements-app {
+  --green: light-dark(#456f59, #9bcab0);
+  --green-soft: color-mix(in srgb, var(--green) 10%, var(--surface));
+  --red: light-dark(#a23b32, #f2a296);
+  --muted-strong: var(--text-secondary, #565656);
+  --line: var(--border);
+}
+.requirements-app .lumo-button {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  line-height: 20px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.requirements-app .icon-button {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+.requirements-app .lumo-button.primary {
+  border-color: transparent;
+}
+.requirements-app .lumo-button.primary:enabled:hover {
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 90%, var(--on-accent));
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.requirements-app .lumo-button.primary:disabled {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: transparent;
+}
+.hub-header {
+  height: auto;
+  min-height: 56px;
+  padding: 10px 20px;
+  gap: 12px;
+  background: var(--soft);
+}
+.hub-header .brand {
+  gap: 8px;
+  min-width: 0;
+}
+.hub-header .brand-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-strong);
+}
+.hub-header .brand-icon svg {
+  width: 19px;
+  height: 19px;
+}
+.hub-header .brand h1 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+.hub-header-actions {
+  gap: 6px;
+  flex: none;
+}
+.requirements-app > .hub-content {
+  padding: 16px 20px 8px;
+}
+.management-summary {
+  min-height: 32px;
+  margin-bottom: 12px;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted-strong);
+}
+.view-switch {
+  padding: 3px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+  gap: 3px;
+}
+.requirements-app .view-switch .lumo-button {
+  min-height: 26px;
+  line-height: 18px;
+  padding: 4px 9px;
+  border: 0;
+  font-size: 12px;
+  background: transparent;
+  color: var(--muted-strong);
+}
+.requirements-app .view-switch button[aria-pressed="true"] {
+  color: var(--selection-text, var(--text));
+  background: var(--selection);
+  box-shadow: none;
+  font-weight: 500;
+}
+.filters {
+  gap: 8px;
+  margin-bottom: 16px;
+  align-items: center;
+}
+.filters > .search {
+  min-width: 180px;
+  gap: 7px;
+  border: 1px solid var(--ui-field-border, transparent);
+  border-radius: 7px;
+  background: var(--ui-field-background, var(--soft));
+  height: 32px;
+  min-height: 32px;
+  padding: 0 9px;
+}
+.filters > .search:hover {
+  background: var(--ui-field-hover, var(--hover));
+}
+.filters > .search .lumo-input {
+  height: 30px !important;
+  min-height: 30px !important;
+  background: transparent !important;
+  padding: 3px 0 !important;
+  border: 0 !important;
+}
+.filters > .search svg {
+  color: var(--muted-strong);
+  width: 15px;
+}
+.requirements-app .archive-filter {
+  border: 0;
+  background: var(--soft);
+  color: var(--muted-strong);
+}
+.requirements-app .archive-filter[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+}
+.requirements-table {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: auto;
+  min-height: 0;
+}
+.req-table-head {
+  background: var(--soft);
+  font-size: 11px;
+  min-height: 34px;
+  padding: 7px 12px;
+}
+.req-table-row {
+  min-height: 46px;
+  padding: 10px 12px;
+  border-radius: 0;
+  font-size: 12px;
+  transition: background-color 140ms ease;
+}
+.req-table-row:hover {
+  background: var(--hover);
+}
+.req-table-row:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.req-table-title {
+  gap: 8px;
+  min-width: 0;
+}
+.req-table-title strong {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.req-table-title small {
+  font-size: 11px;
+  color: var(--muted-strong);
+}
+.req-table-title em {
+  background: var(--soft);
+  color: var(--muted-strong);
+  font-size: 10px;
+}
+.group-header-row {
+  background: var(--soft);
+  padding-inline: 4px;
+}
+.group-header-row .group-heading {
+  min-height: 36px;
+  padding: 7px 8px !important;
+  gap: 7px;
+  font-size: 12px;
+}
+.group-header-row .group-manage {
+  margin-right: 4px;
+  padding: 3px 7px;
+  min-height: 28px;
+}
+.list-label {
+  display: none;
+}
+.hub-footer {
+  min-height: 36px;
+  padding-top: 12px;
+  border: 0;
+  font-size: 11px;
+  color: var(--muted-strong);
+}
+.online-dot {
+  background: var(--green);
+}
+.detail-nav {
+  padding: 8px 16px;
+  background: var(--soft);
+  gap: 8px;
+  min-height: 56px;
+}
+.detail-controls {
+  gap: 8px;
+}
+.discussion-panel {
+  background: var(--surface);
+}
+.status-panel {
+  padding: 16px;
+}
+.stage-track {
+  gap: 6px;
+  margin: 12px 0;
+}
+.stage-track > .lumo-button {
+  height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
+  line-height: 20px;
+  border: 1px solid transparent;
+  background: var(--soft);
+  color: var(--muted-strong);
+  box-shadow: none;
+}
+.stage-track > .lumo-button.stage-available {
+  color: var(--text);
+}
+.stage-track > .lumo-button.stage-available:enabled:hover {
+  background: var(--hover);
+}
+.stage-track > .lumo-button.stage-current {
+  background: var(--workbench-selection, var(--accent-soft, var(--soft)));
+  color: var(--selection-text, var(--text));
+  border-color: transparent;
+  font-weight: 600;
+  opacity: 1;
+}
+.stage-track > .lumo-button:disabled:not(.stage-current) {
+  color: var(--muted);
+  opacity: 0.65;
+}
+.stage-track > .lumo-button > span {
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.discussion-tabs {
+  flex: none;
+  margin: 12px 16px 0;
+  padding: 3px;
+  gap: 3px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--soft);
+}
+.requirements-app .discussion-tabs .lumo-button {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 5px 7px;
+  gap: 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--muted-strong);
+}
+.requirements-app .discussion-tabs .lumo-button[aria-selected="true"] {
+  background: var(--workbench-selection, var(--accent-soft, var(--surface)));
+  color: var(--selection-text, var(--text));
+  border-bottom-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.requirements-app .discussion-tabs .lumo-button:not([aria-selected="true"]):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.discussion-tabs span {
+  padding: 0 4px;
+  min-width: 16px;
+  line-height: 16px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.discussion-filter .lumo-button {
+  min-height: 28px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.comment-compose {
+  padding: 12px;
+}
+.requirements-app .comment-compose > .comment-input-shell {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--soft);
+}
+.requirements-app .comment-input-shell > .lde-role-input,
+.requirements-app .comment-input-shell .lde-role-prose {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+}
+.requirements-app .comment-input-shell .lde-role-prose {
+  padding: 10px 10px 48px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.requirements-app .comment-input-shell > .comment-send {
+  height: 32px;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.requirement-kicker,
+.document-kicker {
+  color: var(--muted-strong);
+  letter-spacing: 0;
+}
+.document-kicker {
+  display: none;
+}
+.document-heading h1 {
+  font-size: 26px;
+  line-height: 1.4;
+  letter-spacing: -0.4px;
+}
+.requirements-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+.requirements-dialog form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.requirements-dialog label {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.requirements-dialog .modal-body,
+.requirements-dialog .modal-fields {
+  padding: 0;
+  gap: 14px;
+  overflow: visible;
+}
+.requirements-dialog label {
+  font-size: 12px;
+  gap: 7px;
+}
+.requirements-dialog footer {
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+}
+.requirements-dialog.gantt-expanded {
+  width: min(1240px, calc(100vw - 32px));
+}
+.requirements-dialog.workflow-modal {
+  width: min(1240px, calc(100vw - 32px));
+}
+.requirements-dialog .workflow-designer-body {
+  padding: 0;
+}
+.requirements-dialog .workflow-node > button:first-child {
+  border-color: var(--input-border, var(--border)) !important;
+}
+.requirements-dialog .workflow-node.selected > button:first-child {
+  border-color: var(--green) !important;
+}
+.requirements-dialog .workflow-node .workflow-connect {
+  border-color: var(--green) !important;
+}
+.requirements-dialog .workflow-inspector .lumo-input,
+.requirements-dialog .workflow-inspector .lumo-button {
+  min-height: 32px;
+}
+.status-ready {
+  color: light-dark(#806025, #e2be76);
+}
+.status-developing {
+  color: light-dark(#3f6484, #9cbde2);
+}
+.status-testing {
+  color: light-dark(#795a96, #cfb2e7);
+}
+.status-done {
+  color: var(--green);
+}
+@container (max-width:700px) {
+  .hub-header {
+    padding: 10px 12px;
+    flex-wrap: wrap;
+  }
+  .hub-header-actions {
+    margin-left: auto;
+  }
+  .requirements-app > .hub-content {
+    padding: 12px;
+  }
+  .management-summary {
+    margin-bottom: 10px;
+  }
+  .filters {
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .req-table-title > strong {
+    flex-basis: auto;
+  }
+  .req-table-row,
+  .req-table-head {
+    padding: 9px 10px;
+    grid-template-columns: minmax(0, 1fr) 76px;
+  }
+  .req-table-title {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+  .group-header-row .group-heading {
+    padding: 7px 6px !important;
+  }
+  .detail-nav {
+    padding: 8px 10px;
+  }
+  .requirements-dialog .lumo-dialog-body {
+    padding: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .req-table-row {
+    transition: none;
+  }
+}

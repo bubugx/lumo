@@ -12,7 +12,10 @@ import {
 import { errorText } from "../../apps/desktop/src/lib/bridge";
 import { useHub } from "../../apps/desktop/src/lib/store";
 import { Modal } from "../../apps/desktop/src/components/Modal";
-import { ManagementSearch, matchesSearch } from "../../apps/desktop/src/components/ManagementSearch";
+import {
+  ManagementSearch,
+  matchesSearch,
+} from "../../apps/desktop/src/components/ManagementSearch";
 import "./control-mcp-lab.css";
 
 export function ControlMcpSettings() {
@@ -95,8 +98,7 @@ export function ControlMcpSettings() {
   }, [state?.resource]);
   const pending = state?.pending.filter((p) => p.expiresAt > Date.now()) || [];
   const selected = consent && pending.find((p) => p.id === consent.id);
-  const clients =
-    state?.clients.filter((c) => matchesSearch(query, c.name, c.id)) || [];
+  const clients = state?.clients.filter((c) => matchesSearch(query, c.name, c.id)) || [];
   const grants =
     state?.grants.filter((g) =>
       matchesSearch(query, g.clientName, ...g.projects.map((p) => p.name)),
@@ -117,15 +119,11 @@ export function ControlMcpSettings() {
           <RefreshCw size={17} />
         </button>
       </header>
-      {(error || loadError) &&
-        !register &&
-        !editing &&
-        !selected &&
-        !revoke && (
-          <p role="alert" className="control-error">
-            {error || loadError}
-          </p>
-        )}
+      {(error || loadError) && !register && !editing && !selected && !revoke && (
+        <p role="alert" className="control-error">
+          {error || loadError}
+        </p>
+      )}
       {initial ? (
         <div className="control-empty" role="status">
           <Loader2 size={20} className="spin" />
@@ -148,21 +146,11 @@ export function ControlMcpSettings() {
                 onClick={() =>
                   void action(() => {
                     const parsed = Number(port);
-                    if (
-                      !Number.isInteger(parsed) ||
-                      parsed < 1024 ||
-                      parsed > 65535
-                    )
-                      return Promise.reject(
-                        new Error("请选择 1024–65535 之间的端口"),
-                      );
+                    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535)
+                      return Promise.reject(new Error("请选择 1024–65535 之间的端口"));
                     setVerified(false);
                     setCopied(false);
-                    return controlMcp.toggle(
-                      !state?.resource,
-                      parsed,
-                      publicOrigin.trim(),
-                    );
+                    return controlMcp.toggle(!state?.resource, parsed, publicOrigin.trim());
                   })
                 }
               >
@@ -218,9 +206,7 @@ export function ControlMcpSettings() {
             )}
             {state?.publicOrigin && (
               <div className="control-proxy-status">
-                <p className="form-hint">
-                  本机监听 {state.localAddress}；代理需保留入口的主机名。
-                </p>
+                <p className="form-hint">本机监听 {state.localAddress}；代理需保留入口的主机名。</p>
                 <button
                   className="secondary"
                   disabled={busy}
@@ -232,11 +218,7 @@ export function ControlMcpSettings() {
                     })
                   }
                 >
-                  {busy ? (
-                    <Loader2 size={14} className="spin" />
-                  ) : (
-                    <ShieldCheck size={14} />
-                  )}
+                  {busy ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />}
                   检查 HTTPS 入口
                 </button>
                 {verified && (
@@ -253,22 +235,15 @@ export function ControlMcpSettings() {
           </section>
           <section className="setting-section">
             <h3>
-              待批准访问{" "}
-              {pending.length > 0 && (
-                <span className="badge">{pending.length}</span>
-              )}
+              待批准访问 {pending.length > 0 && <span className="badge">{pending.length}</span>}
             </h3>
             {pending.length ? (
               pending.map((p) => (
                 <article className="setting-row" key={p.id}>
                   <div>
                     <strong>{p.clientName}</strong>
-                    <p className="form-hint">
-                      {p.scopes.map(scopeLabel).join(" · ")}
-                    </p>
-                    <small>
-                      申请于 {new Date(p.createdAt).toLocaleTimeString()}
-                    </small>
+                    <p className="form-hint">{p.scopes.map(scopeLabel).join(" · ")}</p>
+                    <small>申请于 {new Date(p.createdAt).toLocaleTimeString()}</small>
                   </div>
                   <button
                     className="secondary"
@@ -291,19 +266,11 @@ export function ControlMcpSettings() {
               <p className="control-empty">没有待批准的申请</p>
             )}
           </section>
-          <ManagementSearch
-            value={query}
-            onChange={setQuery}
-            label="搜索客户端、授权或项目"
-          />
+          <ManagementSearch value={query} onChange={setQuery} label="搜索客户端、授权或项目" />
           <section className="setting-section">
             <div className="control-section-heading">
               <h3>已登记客户端</h3>
-              <button
-                className="secondary"
-                disabled={busy}
-                onClick={() => setRegister(true)}
-              >
+              <button className="secondary" disabled={busy} onClick={() => setRegister(true)}>
                 <Plus size={14} />
                 登记客户端
               </button>
@@ -313,25 +280,17 @@ export function ControlMcpSettings() {
                 <div>
                   <strong>{c.name}</strong>
                   <code className="control-id">{c.id}</code>
-                  <small>
-                    {c.disabled ? "已停用" : "已登记；每次授权仍需本机批准"}
-                  </small>
+                  <small>{c.disabled ? "已停用" : "已登记；每次授权仍需本机批准"}</small>
                 </div>
                 {!c.disabled && (
                   <div className="control-row-actions">
-                    <button
-                      className="secondary"
-                      disabled={busy}
-                      onClick={() => setEditing(c)}
-                    >
+                    <button className="secondary" disabled={busy} onClick={() => setEditing(c)}>
                       修改回调
                     </button>
                     <button
                       className="secondary"
                       disabled={busy}
-                      onClick={() =>
-                        setRevoke({ id: c.id, name: c.name, client: true })
-                      }
+                      onClick={() => setRevoke({ id: c.id, name: c.name, client: true })}
                     >
                       停用
                     </button>
@@ -341,9 +300,7 @@ export function ControlMcpSettings() {
             ))}
             {!clients.length && (
               <p className="control-empty">
-                {query
-                  ? "没有匹配的客户端"
-                  : "先登记客户端名称和精确回调地址，再配置外部客户端"}
+                {query ? "没有匹配的客户端" : "先登记客户端名称和精确回调地址，再配置外部客户端"}
               </p>
             )}
           </section>
@@ -361,9 +318,7 @@ export function ControlMcpSettings() {
                       </span>
                     </strong>
                     <p>{g.projects.map((p) => p.name).join("、")}</p>
-                    <p className="form-hint">
-                      {g.scopes.map(scopeLabel).join(" · ")}
-                    </p>
+                    <p className="form-hint">{g.scopes.map(scopeLabel).join(" · ")}</p>
                     <small>到期 {new Date(g.expiresAt).toLocaleString()}</small>
                   </div>
                   {!inactive && (
@@ -385,9 +340,7 @@ export function ControlMcpSettings() {
               );
             })}
             {!grants.length && (
-              <p className="control-empty">
-                没有{query ? "匹配的" : "已批准的"}项目授权
-              </p>
+              <p className="control-empty">没有{query ? "匹配的" : "已批准的"}项目授权</p>
             )}
           </section>
           <details className="setting-section">
@@ -399,9 +352,7 @@ export function ControlMcpSettings() {
                   <time>{new Date(a.at).toLocaleString()}</time>
                 </div>
               ))}
-              {!state?.audit.length && (
-                <p className="control-empty">暂无记录</p>
-              )}
+              {!state?.audit.length && <p className="control-empty">暂无记录</p>}
             </div>
           </details>
         </>
@@ -461,10 +412,7 @@ export function ControlMcpSettings() {
               。
             </p>
             <div className="control-dialog-actions">
-              <button
-                className="secondary"
-                onClick={() => setRevoke(undefined)}
-              >
+              <button className="secondary" onClick={() => setRevoke(undefined)}>
                 取消
               </button>
               <button
@@ -552,10 +500,7 @@ function RegisterClient({
           <button className="secondary" type="button" onClick={onClose}>
             取消
           </button>
-          <button
-            className="primary"
-            disabled={busy || !name.trim() || !uris.trim()}
-          >
+          <button className="primary" disabled={busy || !name.trim() || !uris.trim()}>
             {client ? "保存回调并撤销原授权" : "登记"}
           </button>
         </div>
@@ -620,9 +565,7 @@ function ConsentDialog({
               </span>
             </label>
           ))}
-          {!state.projects?.length && (
-            <p className="form-hint">请先在客户端添加可用项目。</p>
-          )}
+          {!state.projects?.length && <p className="form-hint">请先在客户端添加可用项目。</p>}
         </fieldset>
         <fieldset>
           <legend>允许的权限</legend>
@@ -639,25 +582,15 @@ function ConsentDialog({
           ))}
         </fieldset>
         <p className="form-hint">
-          仅批准勾选的项目与权限，授权最长 30
-          天，可随时撤销。文件访问只限所选项目。
+          仅批准勾选的项目与权限，授权最长 30 天，可随时撤销。文件访问只限所选项目。
         </p>
         <div className="control-dialog-actions">
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => onSubmit(false, [], [])}
-          >
+          <button className="secondary" disabled={busy} onClick={() => onSubmit(false, [], [])}>
             拒绝
           </button>
           <button
             className="primary"
-            disabled={
-              busy ||
-              !projects.length ||
-              !scopes.length ||
-              consent.expiresAt <= Date.now()
-            }
+            disabled={busy || !projects.length || !scopes.length || consent.expiresAt <= Date.now()}
             onClick={() => onSubmit(true, projects, scopes)}
           >
             允许所选访问

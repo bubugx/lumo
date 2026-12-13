@@ -1,8 +1,8 @@
-const { withProjectBuildGradle } = require('expo/config-plugins');
+const { withProjectBuildGradle } = require("expo/config-plugins");
 
 module.exports = function withAndroidRepositories(config) {
-  return withProjectBuildGradle(config, config => {
-    const marker = '// Lumo: repositories for dynamically linked Expo modules';
+  return withProjectBuildGradle(config, (config) => {
+    const marker = "// Lumo: repositories for dynamically linked Expo modules";
     if (!config.modResults.contents.includes(marker)) {
       config.modResults.contents += `
 ${marker}

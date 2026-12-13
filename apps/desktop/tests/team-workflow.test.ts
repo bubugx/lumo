@@ -42,8 +42,7 @@ describe("team workflow projection", () => {
       ]),
       ["lead", "a", "b", "c", "idle"],
     );
-    const level = (id: string) =>
-      graph.nodes.find((n) => n.task.id === id)!.level;
+    const level = (id: string) => graph.nodes.find((n) => n.task.id === id)!.level;
     expect(level("a")).toBe(level("b"));
     expect(level("c")).toBeGreaterThan(level("a"));
     expect(level("review")).toBeGreaterThan(level("c"));
@@ -82,11 +81,7 @@ describe("team workflow projection", () => {
     expect(graph.cyclic).toBe(true);
     expect(graph.nodes.every((n) => Number.isFinite(n.y))).toBe(true);
     const same = teamWorkflow(
-      run(
-        Array.from({ length: 500 }, (_, i) =>
-          task(String(i), { roleId: "lead" }),
-        ),
-      ),
+      run(Array.from({ length: 500 }, (_, i) => task(String(i), { roleId: "lead" }))),
       ["lead"],
     );
     expect(new Set(same.nodes.map((n) => n.y)).size).toBe(500);
@@ -116,9 +111,45 @@ describe("team workflow projection", () => {
     ).toEqual(["first", "latest"]);
   });
   it("summarizes actual simultaneous role activation and preserves role history across task runs", () => {
-    const graph = teamWorkflow(run([task("plan", {roleId:"lead", phase:"plan", status:"completed"}), task("a", {roleId:"dev", handoffFrom:["plan"], status:"running"}), task("b", {roleId:"qa", handoffFrom:["plan"], status:"running"})]), ["lead","dev","qa"]);
-    expect(graph.steps.map(s => [s.level, s.active, s.roleCount])).toEqual([[0,false,1],[1,true,2]]);
-    const message = (id: string, roleId: string, teamRunId: string, teamTaskId: string): Message => ({id,role:"assistant",name:roleId,roleId,teamRunId,teamTaskId,teamTaskTitle:"验证文件预览",blocks:[],time:1});
-    expect(teamRoleHistory([message("first","dev","old","fix"),message("other","qa","old","qa"),message("steer","dev","old","fix"),message("new","dev","team","a")],"dev","team").map(g=>({title:g.title,ids:g.messages.map(m=>m.id)}))).toEqual([{title:"验证文件预览",ids:["first","steer"]}]);
+    const graph = teamWorkflow(
+      run([
+        task("plan", { roleId: "lead", phase: "plan", status: "completed" }),
+        task("a", { roleId: "dev", handoffFrom: ["plan"], status: "running" }),
+        task("b", { roleId: "qa", handoffFrom: ["plan"], status: "running" }),
+      ]),
+      ["lead", "dev", "qa"],
+    );
+    expect(graph.steps.map((s) => [s.level, s.active, s.roleCount])).toEqual([
+      [0, false, 1],
+      [1, true, 2],
+    ]);
+    const message = (
+      id: string,
+      roleId: string,
+      teamRunId: string,
+      teamTaskId: string,
+    ): Message => ({
+      id,
+      role: "assistant",
+      name: roleId,
+      roleId,
+      teamRunId,
+      teamTaskId,
+      teamTaskTitle: "验证文件预览",
+      blocks: [],
+      time: 1,
+    });
+    expect(
+      teamRoleHistory(
+        [
+          message("first", "dev", "old", "fix"),
+          message("other", "qa", "old", "qa"),
+          message("steer", "dev", "old", "fix"),
+          message("new", "dev", "team", "a"),
+        ],
+        "dev",
+        "team",
+      ).map((g) => ({ title: g.title, ids: g.messages.map((m) => m.id) })),
+    ).toEqual([{ title: "验证文件预览", ids: ["first", "steer"] }]);
   });
 });

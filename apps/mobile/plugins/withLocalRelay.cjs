@@ -1,7 +1,4 @@
-const {
-  withAndroidManifest,
-  withDangerousMod,
-} = require("expo/config-plugins");
+const { withAndroidManifest, withDangerousMod } = require("expo/config-plugins");
 const { mkdir, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 
@@ -10,18 +7,13 @@ const path = require("node:path");
 module.exports = function withLocalRelay(config) {
   config = withAndroidManifest(config, (config) => {
     const application = config.modResults.manifest.application?.[0];
-    if (application)
-      application.$["android:networkSecurityConfig"] =
-        "@xml/lumo_network_security";
+    if (application) application.$["android:networkSecurityConfig"] = "@xml/lumo_network_security";
     return config;
   });
   return withDangerousMod(config, [
     "android",
     async (config) => {
-      const directory = path.join(
-        config.modRequest.platformProjectRoot,
-        "app/src/main/res/xml",
-      );
+      const directory = path.join(config.modRequest.platformProjectRoot, "app/src/main/res/xml");
       await mkdir(directory, { recursive: true });
       await writeFile(
         path.join(directory, "lumo_network_security.xml"),

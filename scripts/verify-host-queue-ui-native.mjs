@@ -1,24 +1,57 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn,execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-import {PNG} from 'pngjs';
-const output=resolve('work/deploy/host-queue-ui-native');
-await rm(join(homedir(),'.lumo/instances/studio.lumo.qa.host-queue-ui'),{recursive:true,force:true});
-const temp=await mkdtemp(join(tmpdir(),'lumo-queue-ui-'));
-const project=join(temp,'project'),log=join(temp,'turns.jsonl');await mkdir(project);await writeFile(log,'');await writeFile(join(project,'notes.md'),'# baseline\n');
-for(const args of [['init'],['config','user.name','QA'],['config','user.email','qa@example.test'],['add','.'],['commit','-m','baseline']])execFileSync('git',args,{cwd:project,stdio:'ignore'});
-let finish;const result=new Promise(done=>finish=done);
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let data='';for await(const chunk of req)data+=chunk;res.end('ok');if(req.url==='/result')finish(JSON.parse(data));else console.log('PROGRESS',data);});
-await new Promise(done=>server.listen(0,'127.0.0.1',done));
-const endpoint=`http://127.0.0.1:${server.address().port}`;
-const agent={id:'codex',name:'队列界面验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/queue-peer.mjs')],protocol:'codex',env:{LUMO_QA_QUEUE_LOG:log,LUMO_QA_QUEUE_PROJECT:project},description:'本地协议验收',color:'#777'};
-const pixels=new PNG({width:4,height:3});pixels.data.fill(240);const imageData=PNG.sync.write(pixels).toString('base64');
-const source=`
-import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{openSources}from'./lib/tool-resources';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+import { PNG } from "pngjs";
+const output = resolve("work/deploy/host-queue-ui-native");
+await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.host-queue-ui"), {
+  recursive: true,
+  force: true,
+});
+const temp = await mkdtemp(join(tmpdir(), "lumo-queue-ui-"));
+const project = join(temp, "project"),
+  log = join(temp, "turns.jsonl");
+await mkdir(project);
+await writeFile(log, "");
+await writeFile(join(project, "notes.md"), "# baseline\n");
+for (const args of [
+  ["init"],
+  ["config", "user.name", "QA"],
+  ["config", "user.email", "qa@example.test"],
+  ["add", "."],
+  ["commit", "-m", "baseline"],
+])
+  execFileSync("git", args, { cwd: project, stdio: "ignore" });
+let finish;
+const result = new Promise((done) => (finish = done));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let data = "";
+  for await (const chunk of req) data += chunk;
+  res.end("ok");
+  if (req.url === "/result") finish(JSON.parse(data));
+  else console.log("PROGRESS", data);
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const agent = {
+  id: "codex",
+  name: "队列界面验收",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/queue-peer.mjs")],
+  protocol: "codex",
+  env: { LUMO_QA_QUEUE_LOG: log, LUMO_QA_QUEUE_PROJECT: project },
+  description: "本地协议验收",
+  color: "#777",
+};
+const pixels = new PNG({ width: 4, height: 3 });
+pixels.data.fill(240);
+const imageData = PNG.sync.write(pixels).toString("base64");
+const source = `
+import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{openSources}from'./lib/tool-resources';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const check=(v,m)=>{if(!v)throw Error(m)},wait=ms=>new Promise(r=>setTimeout(r,ms));
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
@@ -164,17 +197,117 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',composerClearsOnSend:true,composerQueuesByButtonAndEnter:true,composerRemovesQuote:true,fullscreenTitleClearance:true,attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'queue-ui-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({identifier:'studio.lumo.qa.host-queue-ui',build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 队列界面原生验收',width:1080,height:760}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native queue UI timeout')),90000))]).finally(()=>clearTimeout(timer));
- const turns=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(e=>e.kind==='turn');
- await writeFile(resolve(output,'last-report.json'),JSON.stringify({...report,turns:turns.map(t=>({task:t.task,prompt:t.prompt}))},null,2));
- assert.equal(report.passed,true,JSON.stringify(report));
- const guided=turns.find(t=>t.task==='TASK_G');assert(guided?.prompt.includes('原任务：')&&guided.prompt.includes('TASK_HOLD')&&guided.prompt.includes('不得将原任务缩减为只处理最新消息'),'native immediate resume lost original work');
- const evidence={...report,guidanceObjectivePreserved:true,turns:turns.map(t=>({task:t.task,pid:t.pid})),checkedAt:new Date().toISOString()};
- await writeFile('work/agent-install-research/host-queue-ui-native-result.json',JSON.stringify(evidence,null,2));assert.equal(report.passed,true,JSON.stringify(report));
- assert.deepEqual(turns.map(t=>t.task),['TASK_A','TASK_B','TASK_HOLD','TASK_G','TASK_HOLD','TASK_RETRY','TASK_E','TASK_RETRY','TASK_C','TASK_G']);const retry=turns.filter(t=>t.task==='TASK_RETRY').at(-1);assert(!retry.prompt.includes('TASK_E'),'historical retry leaked later context');console.log('PASS',evidence);
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "queue-ui-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier: "studio.lumo.qa.host-queue-ui",
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [{ label: "main", title: "Lumo 队列界面原生验收", width: 1080, height: 760 }],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) => (timer = setTimeout(() => reject(Error("native queue UI timeout")), 90000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  const turns = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((e) => e.kind === "turn");
+  await writeFile(
+    resolve(output, "last-report.json"),
+    JSON.stringify(
+      { ...report, turns: turns.map((t) => ({ task: t.task, prompt: t.prompt })) },
+      null,
+      2,
+    ),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  const guided = turns.find((t) => t.task === "TASK_G");
+  assert(
+    guided?.prompt.includes("原任务：") &&
+      guided.prompt.includes("TASK_HOLD") &&
+      guided.prompt.includes("不得将原任务缩减为只处理最新消息"),
+    "native immediate resume lost original work",
+  );
+  const evidence = {
+    ...report,
+    guidanceObjectivePreserved: true,
+    turns: turns.map((t) => ({ task: t.task, pid: t.pid })),
+    checkedAt: new Date().toISOString(),
+  };
+  await writeFile(
+    "work/agent-install-research/host-queue-ui-native-result.json",
+    JSON.stringify(evidence, null, 2),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.deepEqual(
+    turns.map((t) => t.task),
+    [
+      "TASK_A",
+      "TASK_B",
+      "TASK_HOLD",
+      "TASK_G",
+      "TASK_HOLD",
+      "TASK_RETRY",
+      "TASK_E",
+      "TASK_RETRY",
+      "TASK_C",
+      "TASK_G",
+    ],
+  );
+  const retry = turns.filter((t) => t.task === "TASK_RETRY").at(-1);
+  assert(!retry.prompt.includes("TASK_E"), "historical retry leaked later context");
+  console.log("PASS", evidence);
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+}

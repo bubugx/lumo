@@ -4,12 +4,16 @@ import type { AgentEvent, Session } from "../src/lib/types";
 const mock = vi.hoisted(() => ({
   call: vi.fn(),
   outcome: vi.fn(),
+  feature: vi.fn(),
   phase: vi.fn(),
   pickDirectory: vi.fn(),
   pickFile: vi.fn(),
   listener: null as null | ((e: { payload: AgentEvent }) => void),
 }));
-vi.mock("../src/lib/usage", () => ({ recordAgentOutcome: mock.outcome }));
+vi.mock("../src/lib/usage", () => ({
+  recordAgentOutcome: mock.outcome,
+  recordFeatureUsage: mock.feature,
+}));
 vi.mock("../src/lib/diagnostics", () => ({ diagnostic: mock.phase }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: true,
@@ -26,7 +30,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
   emit: vi.fn(async () => {}),
 }));
-import { useHub, handleEvent, publishPet, setSessionMode, setSessionPermission, restoreHostSnapshot } from "../src/lib/store";
+import {
+  useHub,
+  handleEvent,
+  publishPet,
+  setSessionMode,
+  setSessionPermission,
+  restoreHostSnapshot,
+} from "../src/lib/store";
 import { permissionPreference } from "../src/lib/permission-preferences";
 import { emit, listen } from "@tauri-apps/api/event";
 const seed = useHub.getState();
@@ -86,18 +97,32 @@ beforeEach(() => {
     ],
     ready: true,
   });
-  mock.call.mockImplementation(
-    async (command: string, args?: Record<string, unknown>) => {
-      if (command === "run_agent")
-        complete(args!.request as Record<string, unknown>);
-    },
-  );
+  mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "run_agent") complete(args!.request as Record<string, unknown>);
+  });
 });
 describe("Agent execution lifecycle", () => {
+  it("sends @lumo as a capability reference without requiring a matching role or plugin", async () => {
+    await useHub
+      .getState()
+      .send('[@ id="lumo:guide" label="lumo"] 如何在 Lumo 中开发并验收网页？', [], {
+        mentionIds: ["lumo:guide"],
+      });
+    const runs = mock.call.mock.calls.filter(([command]) => command === "run_agent");
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1].request.instructions).toContain("## @lumo 能力指南");
+    expect(runs[0][1].request.instructions).toContain("lumo_guide");
+    expect(runs[0][1].request.prompt).toContain("@lumo 如何在 Lumo 中开发并验收网页？");
+    expect(
+      useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.mentionIds,
+    ).toEqual(["lumo:guide"]);
+  });
   it("keeps the workbench gated until the startup snapshot has loaded", async () => {
     const canonical = useHub.getState().sessions;
     let rejectLoad!: (error: Error) => void;
-    const reading = new Promise<never>((_, reject) => { rejectLoad = reject; });
+    const reading = new Promise<never>((_, reject) => {
+      rejectLoad = reject;
+    });
     const captured = vi.fn();
     mock.call.mockImplementation(async (command, args) => {
       if (command !== "load_state") return;
@@ -127,8 +152,12 @@ describe("Agent execution lifecycle", () => {
     let launches = 0;
     let releaseSave!: () => void;
     let launchRetry!: () => void;
-    const saving = new Promise<void>(resolve => { releaseSave = resolve; });
-    const retried = new Promise<void>(resolve => { launchRetry = resolve; });
+    const saving = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const retried = new Promise<void>((resolve) => {
+      launchRetry = resolve;
+    });
     mock.call.mockImplementation(async (command, args) => {
       if (command === "save_state" && launches === 1) await saving;
       if (command !== "run_agent") return;
@@ -137,20 +166,28 @@ describe("Agent execution lifecycle", () => {
         complete(request);
         launchRetry();
       } else {
-        queueMicrotask(() => handleEvent({ runId: request.runId, sessionId: "task", kind: "done", data: {
-          status: "error", error: "Agent 连接已关闭",
-        }}));
+        queueMicrotask(() =>
+          handleEvent({
+            runId: request.runId,
+            sessionId: "task",
+            kind: "done",
+            data: {
+              status: "error",
+              error: "Agent 连接已关闭",
+            },
+          }),
+        );
       }
     });
     const first = useHub.getState().send("Try this first");
     await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("error"));
-    const user = useHub.getState().sessions[0].messages.find(message => message.role === "user")!;
+    const user = useHub.getState().sessions[0].messages.find((message) => message.role === "user")!;
     const retry = { sessionId: "task", retryMessageId: user.id };
     try {
       await useHub.getState().send("Try this first", [], retry);
       await useHub.getState().send("Try this first", [], retry);
       expect(launches).toBe(1);
-      expect(useHub.getState().notice).toContain("已安排重试");
+      expect(useHub.getState().notice).toBe(seed.notice);
     } finally {
       releaseSave();
     }
@@ -158,35 +195,170 @@ describe("Agent execution lifecycle", () => {
     await retried;
     await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
     expect(launches).toBe(2);
-    expect(useHub.getState().sessions[0].messages.filter(message => message.role === "user")).toHaveLength(1);
+    expect(
+      useHub.getState().sessions[0].messages.filter((message) => message.role === "user"),
+    ).toHaveLength(1);
+  });
+  it("replays the latest edit after a stopped turn settles and finishes saving", async () => {
+    let launches = 0;
+    let releaseSave!: () => void;
+    let firstRun = "";
+    const saving = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "save_state" && launches === 1) await saving;
+      if (command !== "run_agent") return;
+      if (++launches === 1) firstRun = args.request.runId;
+      else complete(args.request);
+    });
+    const first = useHub.getState().send("Original request");
+    await vi.waitFor(() => expect(firstRun).not.toBe(""));
+    const userId = useHub.getState().sessions[0].messages[0].id;
+    try {
+      await useHub.getState().stop("task");
+      const options = { sessionId: "task", editMessageId: userId };
+      await expect(useHub.getState().send("First edit", [], options)).resolves.toBeUndefined();
+      await expect(useHub.getState().send("Latest edit", [], options)).resolves.toBeUndefined();
+      expect(launches).toBe(1);
+      handleEvent({
+        sessionId: "task",
+        runId: firstRun,
+        kind: "done",
+        data: {
+          status: "error",
+          error: "任务已停止，协议请求已取消",
+        },
+      });
+      expect(useHub.getState().sessions[0].status).toBe("cancelled");
+      expect(useHub.getState().sessions[0].messages.at(-1)?.blocks).toEqual([]);
+    } finally {
+      releaseSave();
+    }
+    await first;
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
+    expect(launches).toBe(2);
+    const messages = useHub.getState().sessions[0].messages;
+    expect(messages.filter((message) => message.role === "user")).toEqual([
+      expect.objectContaining({
+        id: userId,
+        blocks: [expect.objectContaining({ text: "Latest edit" })],
+      }),
+    ]);
+    expect(
+      messages.some((message) => message.status === "error" || message.role === "system"),
+    ).toBe(false);
+    const request = mock.call.mock.calls.filter(([command]) => command === "run_agent").at(-1)![1]
+      .request;
+    expect(request.prompt).toContain("Latest edit");
+    expect(request.prompt).not.toContain("Original request");
+    expect(request.resumeId).toBeFalsy();
+  });
+  it("does not dispatch a task stopped while its initial snapshot is saving", async () => {
+    useHub.setState({
+      sessions: [{ ...session(), id: "stopped-before-dispatch" }],
+      activeSession: "stopped-before-dispatch",
+    });
+    let releaseSave!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "save_state") await saving;
+    });
+    const sending = useHub.getState().send("Stop before dispatch");
+    await vi.waitFor(() =>
+      expect(mock.call.mock.calls.some(([command]) => command === "save_state")).toBe(true),
+    );
+    try {
+      await useHub.getState().stop("stopped-before-dispatch");
+    } finally {
+      releaseSave();
+    }
+    await sending;
+    expect(mock.call.mock.calls.some(([command]) => command === "run_agent")).toBe(false);
+    expect(useHub.getState().sessions[0].status).toBe("cancelled");
+    expect(useHub.getState().sessions[0].messages.at(-1)).toMatchObject({
+      status: "cancelled",
+      blocks: [],
+    });
+  });
+  it("keeps a cancelled launch rejection out of the failure transcript", async () => {
+    useHub.setState({
+      sessions: [{ ...session(), id: "cancelled-during-launch" }],
+      activeSession: "cancelled-during-launch",
+    });
+    let rejectLaunch!: (error: Error) => void;
+    const launching = new Promise<never>((_, reject) => {
+      rejectLaunch = reject;
+    });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "run_agent") return launching;
+    });
+    const sending = useHub.getState().send("Stop during launch");
+    await vi.waitFor(() =>
+      expect(mock.call.mock.calls.some(([command]) => command === "run_agent")).toBe(true),
+    );
+    await useHub.getState().stop("cancelled-during-launch");
+    rejectLaunch(new Error("任务已停止，协议请求已取消"));
+    await sending;
+    expect(useHub.getState().sessions[0].status).toBe("cancelled");
+    expect(useHub.getState().sessions[0].messages.at(-1)).toMatchObject({
+      status: "cancelled",
+      blocks: [],
+    });
+    expect(
+      useHub
+        .getState()
+        .sessions[0].messages.some(
+          (message) => message.role === "system" || message.status === "error",
+        ),
+    ).toBe(false);
   });
   it("cleans up and retries a failed host replay without interrupting an active run", async () => {
     const liveSession: Session = {
       ...session(),
       status: "thinking",
-      messages: [{
-        id: "pending", role: "assistant", name: "Codex", agentId: "codex",
-        runId: "running-command", status: "thinking", blocks: [], time: 1,
-      }],
+      messages: [
+        {
+          id: "pending",
+          role: "assistant",
+          name: "Codex",
+          agentId: "codex",
+          runId: "running-command",
+          status: "thinking",
+          blocks: [],
+          time: 1,
+        },
+      ],
     };
     const listeners = new Set<string>();
     vi.mocked(listen).mockImplementation(async (name) => {
       expect(listeners.has(name)).toBe(false);
       listeners.add(name);
-      return () => { listeners.delete(name); };
+      return () => {
+        listeners.delete(name);
+      };
     });
     let replayFails = true;
     mock.call.mockImplementation(async (name, args) => {
-      if (name === "load_state")
-        return { ...seed, hostEventCursor: 0, sessions: [liveSession] };
+      if (name === "load_state") return { ...seed, hostEventCursor: 0, sessions: [liveSession] };
       if (name === "host_event_replay") {
         if (args.cursor === 0) {
           return {
-            events: [{
-              sequence: 1, commandId: "running-command", sessionId: liveSession.id,
-              kind: "command.running", data: {}, at: 1,
-            }],
-            nextCursor: 1, snapshotRequired: false, hasMore: replayFails,
+            events: [
+              {
+                sequence: 1,
+                commandId: "running-command",
+                sessionId: liveSession.id,
+                kind: "command.running",
+                data: {},
+                at: 1,
+              },
+            ],
+            nextCursor: 1,
+            snapshotRequired: false,
+            hasMore: replayFails,
           };
         }
         if (replayFails) throw new Error("host replay unavailable");
@@ -217,16 +389,66 @@ describe("Agent execution lifecycle", () => {
       });
     }
   });
-  it('shows effective model and provider failure as readable text without replaying the turn',()=>{
-    useHub.setState({sessions:[{...session(),messages:[{id:'pending',role:'assistant',name:'统筹',runId:'r',blocks:[],status:'thinking',time:1}]}]});
-    handleEvent({sessionId:'task',runId:'r',kind:'configuration',data:{model:'native-model',reasoningEffort:'medium',provider:'local',secret:'NEVER EXPOSE'}});
-    handleEvent({sessionId:'task',runId:'r',kind:'health',at:1000,data:{state:'retrying',detail:'模型服务连接中断（HTTP 502）',idleMs:5000}});
-    const m=useHub.getState().sessions[0].messages[0];
-    expect(m.agentConfiguration).toEqual({model:'native-model',reasoningEffort:'medium',provider:'local'});
-    expect(m.agentHealth?.state).toBe('retrying');
-    handleEvent({sessionId:'task',runId:'r',kind:'done',data:{status:'error',error:{code:'model_connection_stalled',message:'模型服务连接失败（HTTP 502），请检查后继续。'}}});
-    expect(useHub.getState().sessions[0].messages[0].blocks.at(-1)?.text).toBe('模型服务连接失败（HTTP 502），请检查后继续。');
-    expect(mock.call.mock.calls.filter(([name])=>name==='run_agent')).toHaveLength(0);
+  it("shows effective model and provider failure as readable text without replaying the turn", () => {
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          messages: [
+            {
+              id: "pending",
+              role: "assistant",
+              name: "统筹",
+              runId: "r",
+              blocks: [],
+              status: "thinking",
+              time: 1,
+            },
+          ],
+        },
+      ],
+    });
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "configuration",
+      data: {
+        model: "native-model",
+        reasoningEffort: "medium",
+        provider: "local",
+        secret: "NEVER EXPOSE",
+      },
+    });
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "health",
+      at: 1000,
+      data: { state: "retrying", detail: "模型服务连接中断（HTTP 502）", idleMs: 5000 },
+    });
+    const m = useHub.getState().sessions[0].messages[0];
+    expect(m.agentConfiguration).toEqual({
+      model: "native-model",
+      reasoningEffort: "medium",
+      provider: "local",
+    });
+    expect(m.agentHealth?.state).toBe("retrying");
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "done",
+      data: {
+        status: "error",
+        error: {
+          code: "model_connection_stalled",
+          message: "模型服务连接失败（HTTP 502），请检查后继续。",
+        },
+      },
+    });
+    expect(useHub.getState().sessions[0].messages[0].blocks.at(-1)?.text).toBe(
+      "模型服务连接失败（HTTP 502），请检查后继续。",
+    );
+    expect(mock.call.mock.calls.filter(([name]) => name === "run_agent")).toHaveLength(0);
   });
   it("does not serialize the transcript for navigation but still persists content changes", async () => {
     vi.useFakeTimers();
@@ -237,51 +459,177 @@ describe("Agent execution lifecycle", () => {
       useHub.getState().update({ sessions: [...useHub.getState().sessions] });
       await vi.advanceTimersByTimeAsync(500);
       expect(mock.call.mock.calls.filter(([name]) => name === "save_state")).toHaveLength(1);
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("retains design mentions as team guidance while a question is pending", async () => {
     const respondTeam = vi.fn();
     const teamSession: Session = {
       ...session("team"),
-      teamRun: { id: "team", userMessageId: "original", coordinatorId: "architect", status: "waiting", tasks: [], hostManaged: true,
-        governance: { kind: "delivery", reviewerId: "reviewer", reason: "", artifacts: [], finalArtifacts: [],
-          interaction: { id: "question", kind: "question", title: "如何调整？" } } },
-      pluginContexts: [{ id: "ref-node", pluginId: "lumo.figma", label: "主标题", scope: { fileKey: "doc", projectId: "doc", nodeId: "title", access: "write" }, dataKey: "studio:doc" }],
+      teamRun: {
+        id: "team",
+        userMessageId: "original",
+        coordinatorId: "architect",
+        status: "waiting",
+        tasks: [],
+        hostManaged: true,
+        governance: {
+          kind: "delivery",
+          reviewerId: "reviewer",
+          reason: "",
+          artifacts: [],
+          finalArtifacts: [],
+          interaction: { id: "question", kind: "question", title: "如何调整？" },
+        },
+      },
+      pluginContexts: [
+        {
+          id: "ref-node",
+          pluginId: "lumo.figma",
+          label: "主标题",
+          scope: { fileKey: "doc", projectId: "doc", nodeId: "title", access: "write" },
+          dataKey: "studio:doc",
+        },
+      ],
     };
-    useHub.setState({ sessions: [teamSession], respondTeam, plugins: [{ id: "lumo.figma", enabled: true } as never] });
-    mock.call.mockImplementation(async (command) => command === "host_team_control" ? { id: "team", sessionId: "task", revision: 1, teamRun: teamSession.teamRun, execution: null, status: "idle" } : undefined);
+    useHub.setState({
+      sessions: [teamSession],
+      respondTeam,
+      plugins: [{ id: "lumo.figma", enabled: true } as never],
+    });
+    mock.call.mockImplementation(async (command) =>
+      command === "host_team_control"
+        ? {
+            id: "team",
+            sessionId: "task",
+            revision: 1,
+            teamRun: teamSession.teamRun,
+            execution: null,
+            status: "idle",
+          }
+        : undefined,
+    );
     await useHub.getState().send("请调整这个节点", [], { mentionIds: ["design:ref-node"] });
     expect(respondTeam).not.toHaveBeenCalled();
-    expect(mock.call).toHaveBeenCalledWith("host_team_control", expect.objectContaining({ action: "guide", user: expect.objectContaining({ mentionIds: ["design:ref-node"], blocks: [expect.objectContaining({ text: "请调整这个节点" })] }) }));
+    expect(mock.call).toHaveBeenCalledWith(
+      "host_team_control",
+      expect.objectContaining({
+        action: "guide",
+        user: expect.objectContaining({
+          mentionIds: ["design:ref-node"],
+          blocks: [expect.objectContaining({ text: "请调整这个节点" })],
+        }),
+      }),
+    );
     expect(useHub.getState().sessions[0].messages.at(-1)?.mentionIds).toEqual(["design:ref-node"]);
   });
   it("preserves host event time for progress age across replay and ignores log heartbeats", () => {
-    useHub.setState({ sessions: [{ ...session(), status: "thinking", messages: [{ id: "pending", role: "assistant", name: "Claude", agentId: "claude", runId: "r", blocks: [], status: "thinking", time: 1 }] }] });
-    handleEvent({sessionId:"task",runId:"r",kind:"text",at:1000,data:{id:"t",text:"规划",delta:true}});
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          status: "thinking",
+          messages: [
+            {
+              id: "pending",
+              role: "assistant",
+              name: "Claude",
+              agentId: "claude",
+              runId: "r",
+              blocks: [],
+              status: "thinking",
+              time: 1,
+            },
+          ],
+        },
+      ],
+    });
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "text",
+      at: 1000,
+      data: { id: "t", text: "规划", delta: true },
+    });
     expect(useHub.getState().sessions[0].messages[0].agentLastOutputAt).toBe(1000);
-    handleEvent({sessionId:"task",runId:"r",kind:"notice",at:9000,data:{text:"connection alive"}});
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "notice",
+      at: 9000,
+      data: { text: "connection alive" },
+    });
     expect(useHub.getState().sessions[0].messages[0].agentLastOutputAt).toBe(1000);
-    handleEvent({sessionId:"task",runId:"r",kind:"thought",at:11000,data:{text:"正在检查依赖"}});
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "thought",
+      at: 11000,
+      data: { text: "正在检查依赖" },
+    });
     expect(useHub.getState().sessions[0].messages[0].agentLastOutputAt).toBe(11000);
   });
   it("saves the one-time role catalog migration and keeps removed specialists removed after restart", async () => {
-    const original = { ...seed, roleCatalogVersion: undefined, roles: seed.roles.slice(0, 3), hostEventCursor: 0 };
-    mock.call.mockImplementation(async (command, args) => command === "load_state" ? original : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" || command === "scan_resources" ? [] : "");
+    const original = {
+      ...seed,
+      roleCatalogVersion: undefined,
+      roles: seed.roles.slice(0, 3),
+      hostEventCursor: 0,
+    };
+    mock.call.mockImplementation(async (command, args) =>
+      command === "load_state"
+        ? original
+        : command === "host_event_replay"
+          ? emptyReplay(args.cursor)
+          : command === "detect_agents" || command === "scan_resources"
+            ? []
+            : "",
+    );
     await useHub.getState().init();
-    expect(useHub.getState().roles.some(r => r.id === "qa-lead")).toBe(true);
-    useHub.getState().update({ roles: useHub.getState().roles.filter(r => r.id !== "qa-lead") });
+    expect(useHub.getState().roles.some((r) => r.id === "qa-lead")).toBe(true);
+    useHub.getState().update({ roles: useHub.getState().roles.filter((r) => r.id !== "qa-lead") });
     await useHub.getState().save();
-    const saved = structuredClone(mock.call.mock.calls.filter(c => c[0] === "save_state").at(-1)![1].snapshot);
+    const saved = structuredClone(
+      mock.call.mock.calls.filter((c) => c[0] === "save_state").at(-1)![1].snapshot,
+    );
     expect(saved.roleCatalogVersion).toBe(ROLE_CATALOG_VERSION);
-    mock.call.mockImplementation(async (command, args) => command === "load_state" ? saved : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" || command === "scan_resources" ? [] : "");
+    mock.call.mockImplementation(async (command, args) =>
+      command === "load_state"
+        ? saved
+        : command === "host_event_replay"
+          ? emptyReplay(args.cursor)
+          : command === "detect_agents" || command === "scan_resources"
+            ? []
+            : "",
+    );
     await useHub.getState().init();
-    expect(useHub.getState().roles.some(r => r.id === "qa-lead")).toBe(false);
+    expect(useHub.getState().roles.some((r) => r.id === "qa-lead")).toBe(false);
     useHub.setState({ detections: [{ id: "codex", installed: true }] });
     const team = useHub.getState().newSession("team");
     expect(team?.roleIds).toEqual([]);
   });
   it("records CLI readiness once without replacing the native conversation on command updates", () => {
-    useHub.setState({ sessions: [{ ...session(), status: "thinking", messages: [{ id: "pending", role: "assistant", name: "Claude", agentId: "claude", runId: "r", blocks: [], status: "thinking", time: 1 }] }] });
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          status: "thinking",
+          messages: [
+            {
+              id: "pending",
+              role: "assistant",
+              name: "Claude",
+              agentId: "claude",
+              runId: "r",
+              blocks: [],
+              status: "thinking",
+              time: 1,
+            },
+          ],
+        },
+      ],
+    });
     handleEvent({ sessionId: "task", runId: "r", kind: "session", data: { id: "native" } });
     const ready = useHub.getState().sessions[0].messages[0].agentReadyAt;
     expect(ready).toBeGreaterThan(0);
@@ -300,14 +648,28 @@ describe("Agent execution lifecycle", () => {
     expect(JSON.stringify(mock.phase.mock.calls)).not.toContain("startup timing check");
   });
   it("persists permission changes and restores the default for new conversations after restart", async () => {
-    useHub.setState({ sessions: [session(), { ...session(), id: "other", permissionMode: "ask" }] });
+    useHub.setState({
+      sessions: [session(), { ...session(), id: "other", permissionMode: "ask" }],
+    });
     await setSessionPermission("task", "full");
-    const saved = structuredClone(mock.call.mock.calls.filter(c => c[0] === "save_state").at(-1)![1].snapshot);
+    const saved = structuredClone(
+      mock.call.mock.calls.filter((c) => c[0] === "save_state").at(-1)![1].snapshot,
+    );
     expect(saved.defaultPermissionMode).toBe("full");
     expect(saved.sessions.find((s: Session) => s.id === "task").permissionMode).toBe("full");
     expect(saved.sessions.find((s: Session) => s.id === "other").permissionMode).toBe("ask");
     useHub.setState({ ...seed });
-    mock.call.mockImplementation(async (command, args) => command === "load_state" ? saved : command === "host_event_replay" ? emptyReplay(args.cursor) : command === "detect_agents" ? [] : command === "scan_resources" ? [] : "");
+    mock.call.mockImplementation(async (command, args) =>
+      command === "load_state"
+        ? saved
+        : command === "host_event_replay"
+          ? emptyReplay(args.cursor)
+          : command === "detect_agents"
+            ? []
+            : command === "scan_resources"
+              ? []
+              : "",
+    );
     await useHub.getState().init();
     expect(useHub.getState().defaultPermissionMode).toBe("full");
     expect(useHub.getState().newSession()?.permissionMode).toBe("full");
@@ -315,30 +677,98 @@ describe("Agent execution lifecycle", () => {
   it("saves a permission preference before a conversation is created", async () => {
     useHub.setState({ sessions: [], activeSession: "" });
     await setSessionPermission("", "ask");
-    expect(mock.call.mock.calls.some(c => c[0] === "set_session_permission")).toBe(false);
+    expect(mock.call.mock.calls.some((c) => c[0] === "set_session_permission")).toBe(false);
     expect(useHub.getState().newSession()?.permissionMode).toBe("ask");
   });
   it("does not change the remembered mode when the native permission update fails", async () => {
-    mock.call.mockImplementation(async command => { if (command === "set_session_permission") throw Error("failed"); });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "set_session_permission") throw Error("failed");
+    });
     await expect(setSessionPermission("task", "full")).rejects.toThrow("failed");
     expect(useHub.getState().defaultPermissionMode).toBe("auto");
   });
   it("migrates only the selected old conversation's explicit preference", () => {
-    expect(permissionPreference({ activeSession: "task", sessions: [{ ...session(), permissionMode: "full" }] })).toBe("full");
-    expect(permissionPreference({ activeSession: "missing", sessions: [{ ...session(), permissionMode: "full" }] })).toBe("auto");
-    expect(permissionPreference({ defaultPermissionMode: "ask", activeSession: "task", sessions: [{ ...session(), permissionMode: "full" }] })).toBe("ask");
+    expect(
+      permissionPreference({
+        activeSession: "task",
+        sessions: [{ ...session(), permissionMode: "full" }],
+      }),
+    ).toBe("full");
+    expect(
+      permissionPreference({
+        activeSession: "missing",
+        sessions: [{ ...session(), permissionMode: "full" }],
+      }),
+    ).toBe("auto");
+    expect(
+      permissionPreference({
+        defaultPermissionMode: "ask",
+        activeSession: "task",
+        sessions: [{ ...session(), permissionMode: "full" }],
+      }),
+    ).toBe("ask");
   });
   it("counts live Agent results once and ignores duplicate terminal events", async () => {
     await useHub.getState().send("synthetic task");
     const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
-    handleEvent({ runId: request.runId, sessionId: "task", kind: "done", data: { status: "completed" } });
+    handleEvent({
+      runId: request.runId,
+      sessionId: "task",
+      kind: "done",
+      data: { status: "completed" },
+    });
     expect(mock.outcome.mock.calls).toEqual([["completed"]]);
+    expect(mock.feature.mock.calls).toEqual([["feature_task"]]);
+  });
+  it("classifies scheduled requests separately and does not recount queued requests", async () => {
+    useHub.setState({ sessions: [{ ...session(), scheduleId: "daily" }] });
+    await useHub.getState().send("scheduled request");
+    expect(mock.feature.mock.calls).toEqual([["feature_schedule"]]);
+    await useHub
+      .getState()
+      .send("previously accepted queue item", [], { queuedMessageId: "queued" });
+    expect(mock.feature).toHaveBeenCalledOnce();
+  });
+  it("counts direct and catalog knowledge searches once as tool arguments arrive", async () => {
+    mock.call.mockImplementation(async (command, args) => {
+      if (command !== "run_agent") return;
+      const request = args.request;
+      const tool = (data) =>
+        handleEvent({ runId: request.runId, sessionId: "task", kind: "tool", data });
+      tool({ id: "direct", name: "mcp__knowledge__knowledge_search", status: "running" });
+      tool({ id: "direct", name: "mcp__knowledge__knowledge_search", status: "completed" });
+      tool({ id: "catalog", name: "mcp__lumo_tools__tools_read", status: "running" });
+      const input = JSON.stringify({
+        module: "knowledge",
+        tool: "knowledge_search",
+        arguments: { query: "private text" },
+      });
+      tool({ id: "catalog", name: "mcp__lumo_tools__tools_read", input, status: "running" });
+      tool({ id: "catalog", name: "mcp__lumo_tools__tools_read", input, status: "completed" });
+      tool({
+        id: "other",
+        name: "mcp__lumo_tools__tools_read",
+        input: { module: "memory", tool: "search" },
+      });
+      complete(request);
+    });
+    await useHub.getState().send("inspect knowledge");
+    expect(mock.feature.mock.calls).toEqual([
+      ["feature_task"],
+      ["feature_knowledge"],
+      ["feature_knowledge"],
+    ]);
   });
   it("counts a launch failure once even if its terminal error event arrived first", async () => {
     mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command !== "run_agent") return;
       const request = args!.request as Record<string, unknown>;
-      handleEvent({ runId: String(request.runId), sessionId: "task", kind: "done", data: { status: "error" } });
+      handleEvent({
+        runId: String(request.runId),
+        sessionId: "task",
+        kind: "done",
+        data: { status: "error" },
+      });
       throw new Error("synthetic launch failure");
     });
     await useHub.getState().send("synthetic task");
@@ -350,46 +780,46 @@ describe("Agent execution lifecycle", () => {
     });
     await useHub.getState().send("synthetic task");
     expect(mock.outcome.mock.calls).toEqual([["error"]]);
-    expect(useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.status).toBe("error");
-    mock.call.mockImplementation(async (command, args) => { if (command === "run_agent") complete(args.request); });
+    expect(useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.status).toBe(
+      "error",
+    );
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "run_agent") complete(args.request);
+    });
     await useHub.getState().send("success after failure");
     expect(useHub.getState().sessions[0].status).toBe("completed");
-    expect(useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.status).toBe("error");
+    expect(useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.status).toBe(
+      "error",
+    );
   });
   it("passes the selected native model without creating a provider profile", async () => {
     useHub.setState({
       sessions: [{ ...session(), nativeModel: "gpt-fixture" }],
     });
     await useHub.getState().send("Inspect");
-    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1]
-      .request;
+    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
     expect(request.nativeModel).toBe("gpt-fixture");
     expect(request.profile).toBeNull();
   });
   it("continues a goal until the native agent reports completion and keeps a single user request", async () => {
     let turns = 0;
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const request = args!.request as Record<string, unknown>;
-        const turn = ++turns;
-        queueMicrotask(() =>
-          handleEvent({
-            runId: String(request.runId),
-            sessionId: "task",
-            kind: "goal",
-            data: {
-              status: turn === 2 ? "complete" : "active",
-              tokensUsed: turn * 50,
-            },
-          }),
-        );
-        complete(
-          request,
-          turn === 2 ? "Verified result" : "First implementation",
-        );
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const request = args!.request as Record<string, unknown>;
+      const turn = ++turns;
+      queueMicrotask(() =>
+        handleEvent({
+          runId: String(request.runId),
+          sessionId: "task",
+          kind: "goal",
+          data: {
+            status: turn === 2 ? "complete" : "active",
+            tokensUsed: turn * 50,
+          },
+        }),
+      );
+      complete(request, turn === 2 ? "Verified result" : "First implementation");
+    });
     await useHub.getState().send("/goal build and verify");
     const current = useHub.getState().sessions[0];
     expect(turns).toBe(2);
@@ -408,9 +838,7 @@ describe("Agent execution lifecycle", () => {
       iterations: 1,
       intervalMs: 10000,
     });
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(1);
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(1);
     useHub.setState({
       sessions: [
         {
@@ -419,32 +847,20 @@ describe("Agent execution lifecycle", () => {
         },
       ],
     });
-    await Promise.all([
-      useHub.getState().tickExecutions(),
-      useHub.getState().tickExecutions(),
-    ]);
-    await vi.waitFor(() =>
-      expect(useHub.getState().sessions[0].execution?.iterations).toBe(2),
-    );
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(2);
+    await Promise.all([useHub.getState().tickExecutions(), useHub.getState().tickExecutions()]);
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].execution?.iterations).toBe(2));
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(2);
     await useHub.getState().controlExecution("task", "pause");
     current = useHub.getState().sessions[0];
     expect(current.execution?.status).toBe("paused");
     await useHub.getState().tickExecutions();
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(2);
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(2);
   });
   it("ignores a paused generation's late goal events and treats resume as a user action", async () => {
     const requests: Record<string, unknown>[] = [];
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command === "run_agent")
-          requests.push(args!.request as Record<string, unknown>);
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "run_agent") requests.push(args!.request as Record<string, unknown>);
+    });
     const firstRun = useHub.getState().send("/goal build and verify");
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     const current = useHub.getState().sessions[0];
@@ -479,9 +895,7 @@ describe("Agent execution lifecycle", () => {
       data: { status: "complete" },
     });
     complete(requests[1]);
-    await vi.waitFor(() =>
-      expect(useHub.getState().sessions[0].execution).toBeUndefined(),
-    );
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].execution).toBeUndefined());
   });
   it("keeps Lumo messages while discarding shared native session ids on storage migration", async () => {
     const saved = {
@@ -516,90 +930,83 @@ describe("Agent execution lifecycle", () => {
         ? saved
         : command === "host_event_replay"
           ? emptyReplay(args.cursor)
-        : command === "detect_agents"
-          ? []
-          : command === "scan_resources"
-            ? { resources: [], libraryRoot: "" }
-            : undefined,
+          : command === "detect_agents"
+            ? []
+            : command === "scan_resources"
+              ? { resources: [], libraryRoot: "" }
+              : undefined,
     );
     await useHub.getState().init();
     const migrated = useHub.getState().sessions[0];
     expect(migrated.nativeIds).toEqual({});
-    expect(migrated.messages[0].blocks[0].text).toBe(
-      "Existing Lumo conversation",
-    );
+    expect(migrated.messages[0].blocks[0].text).toBe("Existing Lumo conversation");
     expect(useHub.getState().agentStateVersion).toBe(1);
     expect(mock.outcome).not.toHaveBeenCalled();
   });
   it("publishes only active tasks to the pet, including tasks waiting for approval", async () => {
     useHub.setState({
-      sessions: [
-        "thinking",
-        "approval",
-        "completed",
-        "error",
-        "cancelled",
-        "idle",
-      ].map((status) => ({
-        ...session(),
-        id: status,
-        status: status as Session["status"],
-      })),
+      sessions: ["thinking", "approval", "completed", "error", "cancelled", "idle"].map(
+        (status) => ({
+          ...session(),
+          id: status,
+          status: status as Session["status"],
+        }),
+      ),
     });
     publishPet();
-    await vi.waitFor(()=>expect(emit).toHaveBeenLastCalledWith(
-      "companion-status",
-      expect.objectContaining({
-        count: 2,
-        status: "approval",
-        tasks: [
-          expect.objectContaining({ id: "thinking", status: "thinking" }),
-          expect.objectContaining({ id: "approval", status: "approval" }),
-        ],
-      }),
-    ));
+    await vi.waitFor(() =>
+      expect(emit).toHaveBeenLastCalledWith(
+        "companion-status",
+        expect.objectContaining({
+          count: 2,
+          status: "approval",
+          tasks: [
+            expect.objectContaining({ id: "thinking", status: "thinking" }),
+            expect.objectContaining({ id: "approval", status: "approval" }),
+          ],
+        }),
+      ),
+    );
     useHub.setState({ sessions: [{ ...session(), status: "completed" }] });
     publishPet();
-    await vi.waitFor(() => expect(emit).toHaveBeenLastCalledWith(
-      "companion-status",
-      expect.objectContaining({ count: 0, tasks: [] }),
-    ));
+    await vi.waitFor(() =>
+      expect(emit).toHaveBeenLastCalledWith(
+        "companion-status",
+        expect.objectContaining({ count: 0, tasks: [] }),
+      ),
+    );
   });
   it("keeps a stream delta and its final text once, and resumes the native thread", async () => {
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command === "run_agent") {
-          const request = args!.request as Record<string, unknown>;
-          queueMicrotask(() => {
-            for (const event of [
-              { kind: "session", data: { id: "native-thread" } },
-              {
-                kind: "text",
-                data: { id: "answer", text: "hello", delta: true },
-              },
-              {
-                kind: "text",
-                data: { id: "answer", text: " world", delta: true },
-              },
-              {
-                kind: "text",
-                data: { id: "answer", text: "hello world", delta: false },
-              },
-              { kind: "done", data: { status: "completed" } },
-            ])
-              handleEvent({
-                runId: String(request.runId),
-                sessionId: "task",
-                ...event,
-              });
-          });
-        }
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "run_agent") {
+        const request = args!.request as Record<string, unknown>;
+        queueMicrotask(() => {
+          for (const event of [
+            { kind: "session", data: { id: "native-thread" } },
+            {
+              kind: "text",
+              data: { id: "answer", text: "hello", delta: true },
+            },
+            {
+              kind: "text",
+              data: { id: "answer", text: " world", delta: true },
+            },
+            {
+              kind: "text",
+              data: { id: "answer", text: "hello world", delta: false },
+            },
+            { kind: "done", data: { status: "completed" } },
+          ])
+            handleEvent({
+              runId: String(request.runId),
+              sessionId: "task",
+              ...event,
+            });
+        });
+      }
+    });
     await useHub.getState().send("one");
-    expect(useHub.getState().sessions[0].messages[1].blocks[0].text).toBe(
-      "hello world",
-    );
+    expect(useHub.getState().sessions[0].messages[1].blocks[0].text).toBe("hello world");
     await useHub.getState().send("two");
     const calls = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
     expect(calls[1][1].request.resumeId).toBe("native-thread");
@@ -607,26 +1014,23 @@ describe("Agent execution lifecycle", () => {
   it("plans tasks, shares each dependency result and lets the coordinator review delivery", async () => {
     useHub.setState({ sessions: [session("team")] });
     let turn = 0;
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const responses = [
-          '需求分工<lumo-team>{"state":"continue","tasks":[{"id":"spec","title":"需求","instruction":"写清验收","roleId":"architect","dependsOn":[],"access":"read","paths":[]},{"id":"check","title":"验收","instruction":"检查需求","roleId":"reviewer","dependsOn":["spec"],"access":"read","paths":[]}]}</lumo-team>',
-          'SPEC_RESULT<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-          'CHECK_RESULT<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-          '交付已验证<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-        ];
-        complete(args!.request as Record<string, unknown>, responses[turn++]);
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const responses = [
+        '需求分工<lumo-team>{"state":"continue","tasks":[{"id":"spec","title":"需求","instruction":"写清验收","roleId":"architect","dependsOn":[],"access":"read","paths":[]},{"id":"check","title":"验收","instruction":"检查需求","roleId":"reviewer","dependsOn":["spec"],"access":"read","paths":[]}]}</lumo-team>',
+        'SPEC_RESULT<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+        'CHECK_RESULT<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+        '交付已验证<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+      ];
+      complete(args!.request as Record<string, unknown>, responses[turn++]);
+    });
     await useHub.getState().send("Discuss architecture");
     const runs = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
     expect(runs).toHaveLength(4);
+    expect(mock.feature.mock.calls).toEqual([["feature_team"]]);
     expect(runs[2][1].request.instructions).toContain("审阅者");
     expect(runs[2][1].request.prompt).toContain("架构师: SPEC_RESULT");
-    expect(runs[2][1].request.prompt).toContain(
-      "## 原始目标（完整）\nDiscuss architecture",
-    );
+    expect(runs[2][1].request.prompt).toContain("## 原始目标（完整）\nDiscuss architecture");
     expect(runs[2][1].request.prompt.match(/Discuss architecture/g)).toHaveLength(1);
     expect(runs[2][1].request.prompt).not.toContain("## 最新用户补充");
     expect(runs[2][1].request.prompt).not.toMatch(/\n{3,}/);
@@ -637,31 +1041,27 @@ describe("Agent execution lifecycle", () => {
   });
   it("stops the team on a failed member and discards late output", async () => {
     useHub.setState({ sessions: [session("team")] });
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command === "run_agent") {
-          const req = args!.request as Record<string, unknown>;
-          queueMicrotask(() => {
-            handleEvent({
-              runId: String(req.runId),
-              sessionId: "task",
-              kind: "done",
-              data: { status: "error", error: "provider offline" },
-            });
-            handleEvent({
-              runId: String(req.runId),
-              sessionId: "task",
-              kind: "text",
-              data: { text: "late", id: "late", delta: true },
-            });
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "run_agent") {
+        const req = args!.request as Record<string, unknown>;
+        queueMicrotask(() => {
+          handleEvent({
+            runId: String(req.runId),
+            sessionId: "task",
+            kind: "done",
+            data: { status: "error", error: "provider offline" },
           });
-        }
-      },
-    );
+          handleEvent({
+            runId: String(req.runId),
+            sessionId: "task",
+            kind: "text",
+            data: { text: "late", id: "late", delta: true },
+          });
+        });
+      }
+    });
     await useHub.getState().send("Discuss");
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(1);
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(1);
     expect(useHub.getState().sessions[0].status).toBe("error");
     expect(JSON.stringify(useHub.getState().sessions)).not.toContain("late");
   });
@@ -687,8 +1087,7 @@ describe("Agent execution lifecycle", () => {
       ],
     });
     await useHub.getState().send("Inspect");
-    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1]
-      .request;
+    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
     expect(req.instructions).toContain("local-rule");
     expect(req.instructions).not.toContain("private-unrelated");
   });
@@ -714,11 +1113,8 @@ describe("Agent execution lifecycle", () => {
       sessions: [{ ...session(), profileId: "anthropic" }],
     });
     await useHub.getState().send("test");
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(1);
-    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")?.[1]
-      .request;
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(1);
+    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")?.[1].request;
     expect(request.profile.protocol).toBe("anthropic");
     expect(request.agent.protocol).toBe("codex");
     expect(useHub.getState().sessions[0].status).toBe("completed");
@@ -740,13 +1136,10 @@ describe("Optional workspace and attachments", () => {
       activeWorkspace: "",
       sessions: [{ ...session(), workspaceId: "" }],
     });
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command === "session_directory") return "/managed/chat-task";
-        if (command === "run_agent")
-          complete(args!.request as Record<string, unknown>);
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "session_directory") return "/managed/chat-task";
+      if (command === "run_agent") complete(args!.request as Record<string, unknown>);
+    });
     const attachments = [
       {
         id: "image",
@@ -757,27 +1150,22 @@ describe("Optional workspace and attachments", () => {
       },
     ];
     await useHub.getState().send("", attachments);
-    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1]
-      .request;
+    const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
     expect(request.cwd).toBe("/managed/chat-task");
     expect(request.attachments).toEqual(attachments);
-    expect(useHub.getState().sessions[0].messages[0].attachments).toEqual(
-      attachments,
-    );
+    expect(useHub.getState().sessions[0].messages[0].attachments).toEqual(attachments);
     expect(useHub.getState().sessions[0].status).toBe("completed");
   });
   it("uses the run's captured session key when the UI switches profiles while running", async () => {
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const req = args!.request as Record<string, unknown>;
-        const before = useHub.getState().sessions[0];
-        useHub.setState({
-          sessions: [{ ...before, profileId: "changed-in-settings" }],
-        });
-        complete(req);
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const req = args!.request as Record<string, unknown>;
+      const before = useHub.getState().sessions[0];
+      useHub.setState({
+        sessions: [{ ...before, profileId: "changed-in-settings" }],
+      });
+      complete(req);
+    });
     await useHub.getState().send("test");
     const t = useHub.getState().sessions[0];
     expect(Object.keys(t.nativeIds)).toEqual([t.messages[1].nativeKey]);
@@ -795,7 +1183,7 @@ describe("Directed team work and composer context", () => {
     const teamSession = useHub.getState().sessions[0];
     expect(teamSession.messages.slice(0, firstTurn.length)).toEqual(firstTurn);
     expect(teamSession.teamRun?.status).toBe("complete");
-    expect(teamSession.messages.some(message => message.roleId === "reviewer")).toBe(true);
+    expect(teamSession.messages.some((message) => message.roleId === "reviewer")).toBe(true);
 
     setSessionMode("task", "single");
     await useHub.getState().send("总结刚才的协作");
@@ -810,49 +1198,37 @@ describe("Directed team work and composer context", () => {
   });
   it("runs only explicitly mentioned members once, retaining the rest of the team", async () => {
     useHub.setState({ sessions: [session("team")] });
-    await useHub
-      .getState()
-      .send('[@ id="reviewer" label="审阅者"] 检查方案', [], {
-        mentionIds: ["reviewer"],
-      });
+    await useHub.getState().send('[@ id="reviewer" label="审阅者"] 检查方案', [], {
+      mentionIds: ["reviewer"],
+    });
     const runs = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
     expect(runs).toHaveLength(1);
     expect(runs[0][1].request.instructions).toContain("审阅者");
     expect(runs[0][1].request.prompt).toContain("@审阅者 检查方案");
-    expect(useHub.getState().sessions[0].roleIds).toEqual([
-      "architect",
-      "reviewer",
-    ]);
+    expect(useHub.getState().sessions[0].roleIds).toEqual(["architect", "reviewer"]);
   });
   it("pauses and resumes the unfinished task without replaying completed work, rejecting late events", async () => {
     useHub.setState({ sessions: [session("team")] });
     const requests: Record<string, unknown>[] = [];
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const request = args!.request as Record<string, unknown>;
-        requests.push(request);
-        if (requests.length === 1)
-          complete(
-            request,
-            '计划<lumo-team>{"state":"continue","tasks":[{"id":"build","roleId":"reviewer","title":"执行任务","instruction":"检查方案","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
-          );
-        if (requests.length > 2)
-          complete(
-            request,
-            '已完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-          );
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const request = args!.request as Record<string, unknown>;
+      requests.push(request);
+      if (requests.length === 1)
+        complete(
+          request,
+          '计划<lumo-team>{"state":"continue","tasks":[{"id":"build","roleId":"reviewer","title":"执行任务","instruction":"检查方案","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
+        );
+      if (requests.length > 2)
+        complete(request, '已完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>');
+    });
     const job = useHub.getState().send("完成方案");
     await vi.waitFor(() => expect(requests).toHaveLength(2));
     const oldGeneration = useHub.getState().sessions[0].teamRun!.id;
     await useHub.getState().controlTeam("task", "pause");
     await job;
     expect(useHub.getState().sessions[0].teamRun!.status).toBe("paused");
-    expect(useHub.getState().sessions[0].teamRun!.tasks[0].status).toBe(
-      "completed",
-    );
+    expect(useHub.getState().sessions[0].teamRun!.tasks[0].status).toBe("completed");
     await useHub.getState().controlTeam("task", "resume");
     expect(useHub.getState().sessions[0].teamRun!.id).not.toBe(oldGeneration);
     expect(requests).toHaveLength(4);
@@ -862,31 +1238,24 @@ describe("Directed team work and composer context", () => {
       kind: "text",
       data: { id: "late", text: "LATE_OUTPUT", delta: true },
     });
-    expect(JSON.stringify(useHub.getState().sessions)).not.toContain(
-      "LATE_OUTPUT",
-    );
+    expect(JSON.stringify(useHub.getState().sessions)).not.toContain("LATE_OUTPUT");
     expect(useHub.getState().sessions[0].teamRun!.status).toBe("complete");
   });
   it("replans after a mid-task user supplement, keeps shared attachments and aggregate approvals", async () => {
     useHub.setState({ sessions: [session("team")] });
     const requests: Record<string, unknown>[] = [];
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const request = args!.request as Record<string, unknown>;
-        requests.push(request);
-        if (requests.length === 1)
-          complete(
-            request,
-            '计划<lumo-team>{"state":"continue","tasks":[{"id":"a","roleId":"architect","title":"分析","instruction":"分析需求","dependsOn":[],"access":"read","paths":[]},{"id":"b","roleId":"reviewer","title":"审阅","instruction":"审阅需求","dependsOn":[],"access":"read","paths":[]},{"id":"later","roleId":"reviewer","title":"旧任务","instruction":"旧要求","dependsOn":["b"],"access":"read","paths":[]}]}</lumo-team>',
-          );
-        if (requests.length > 3)
-          complete(
-            request,
-            '按补充交付<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-          );
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const request = args!.request as Record<string, unknown>;
+      requests.push(request);
+      if (requests.length === 1)
+        complete(
+          request,
+          '计划<lumo-team>{"state":"continue","tasks":[{"id":"a","roleId":"architect","title":"分析","instruction":"分析需求","dependsOn":[],"access":"read","paths":[]},{"id":"b","roleId":"reviewer","title":"审阅","instruction":"审阅需求","dependsOn":[],"access":"read","paths":[]},{"id":"later","roleId":"reviewer","title":"旧任务","instruction":"旧要求","dependsOn":["b"],"access":"read","paths":[]}]}</lumo-team>',
+        );
+      if (requests.length > 3)
+        complete(request, '按补充交付<lumo-team>{"state":"complete","tasks":[]}</lumo-team>');
+    });
     const attachment = {
       id: "a",
       name: "spec.png",
@@ -914,10 +1283,7 @@ describe("Directed team work and composer context", () => {
       requests[1],
       '旧结果<lumo-team>{"state":"continue","tasks":[{"id":"stale","roleId":"reviewer","title":"过时安排","instruction":"旧要求","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
     );
-    complete(
-      requests[2],
-      '检查完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-    );
+    complete(requests[2], '检查完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>');
     await job;
     expect(requests).toHaveLength(5);
     expect(requests[3].prompt).toContain("补充：增加移动端验收");
@@ -930,38 +1296,30 @@ describe("Directed team work and composer context", () => {
   it("pauses and resumes a team goal through the execution controls without losing the task list", async () => {
     useHub.setState({ sessions: [session("team")] });
     const requests: Record<string, unknown>[] = [];
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const request = args!.request as Record<string, unknown>;
-        requests.push(request);
-        if (requests.length > 1)
-          complete(
-            request,
-            '已完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-          );
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const request = args!.request as Record<string, unknown>;
+      requests.push(request);
+      if (requests.length > 1)
+        complete(request, '已完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>');
+    });
     const job = useHub.getState().send("/goal 完成团队验收");
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     await useHub.getState().controlExecution("task", "pause");
     await job;
     expect(useHub.getState().sessions[0].teamRun!.status).toBe("paused");
     await useHub.getState().controlExecution("task", "resume");
-    await vi.waitFor(() =>
-      expect(useHub.getState().sessions[0].execution).toBeUndefined(),
-    );
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].execution).toBeUndefined());
     expect(requests).toHaveLength(3);
     expect(useHub.getState().sessions[0].teamRun!.tasks).toHaveLength(2);
   });
   it("rejects a mention of a role removed from the library", async () => {
-    useHub.setState({ sessions: [session("team")], roles: seed.roles.filter(role => role.id !== "builder") });
-    await useHub
-      .getState()
-      .send("@工程师 检查", [], { mentionIds: ["builder"] });
-    expect(
-      mock.call.mock.calls.filter((c) => c[0] === "run_agent"),
-    ).toHaveLength(0);
+    useHub.setState({
+      sessions: [session("team")],
+      roles: seed.roles.filter((role) => role.id !== "builder"),
+    });
+    await useHub.getState().send("@工程师 检查", [], { mentionIds: ["builder"] });
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(0);
     expect(useHub.getState().sessions[0].messages).toHaveLength(0);
   });
   it("injects the selected skill, attaches knowledge retrieval without its full text, and passes the permission mode", async () => {
@@ -993,8 +1351,7 @@ describe("Directed team work and composer context", () => {
       ],
     });
     await useHub.getState().send("review");
-    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1]
-      .request;
+    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
     expect(req.instructions).toContain("SKILL_EXPLICIT_CONTENT");
     expect(req.instructions).not.toContain("KNOWLEDGE_EXPLICIT_CONTENT");
     expect(req.prompt).not.toContain("KNOWLEDGE_EXPLICIT_CONTENT");
@@ -1031,506 +1388,1149 @@ describe("Directed team work and composer context", () => {
         { ...session(), id: "other", permissionMode: "ask", agentId: "claude" },
       ],
     });
-    mock.call.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "run_agent") return;
-        const req = args!.request as Record<string, unknown>;
-        queueMicrotask(() =>
-          handleEvent({
-            runId: String(req.runId),
-            sessionId: String(req.sessionId),
-            kind: "done",
-            data: { status: "completed" },
-          }),
-        );
-      },
-    );
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const req = args!.request as Record<string, unknown>;
+      queueMicrotask(() =>
+        handleEvent({
+          runId: String(req.runId),
+          sessionId: String(req.sessionId),
+          kind: "done",
+          data: { status: "completed" },
+        }),
+      );
+    });
     await useHub.getState().send("background", [], { sessionId: "other" });
     expect(useHub.getState().activeSession).toBe("task");
     expect(useHub.getState().sessions[0].messages).toHaveLength(0);
-    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1]
-      .request;
+    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
     expect(req.agent.id).toBe("claude");
     expect(req.permissionMode).toBe("ask");
   });
 });
 
-describe('Session management', () => {
-  it('persists pin, archive and restore without dropping history or pin state', async () => {
-    const s=useHub.getState();
-    s.pinSession('task');expect(useHub.getState().sessions[0].pinnedAt).toBeGreaterThan(0);
-    s.archiveSession('task');expect(useHub.getState().activeSession).toBe('');expect(useHub.getState().sessions[0].archivedAt).toBeGreaterThan(0);
+describe("Session management", () => {
+  it("persists pin, archive and restore without dropping history or pin state", async () => {
+    const s = useHub.getState();
+    s.pinSession("task");
+    expect(useHub.getState().sessions[0].pinnedAt).toBeGreaterThan(0);
+    s.archiveSession("task");
+    expect(useHub.getState().activeSession).toBe("");
+    expect(useHub.getState().sessions[0].archivedAt).toBeGreaterThan(0);
     await useHub.getState().save();
-    const saved=mock.call.mock.calls.filter(c=>c[0]==='save_state').at(-1)![1].snapshot;
+    const saved = mock.call.mock.calls.filter((c) => c[0] === "save_state").at(-1)![1].snapshot;
     expect(saved.sessions[0].archivedAt).toBeGreaterThan(0);
-    s.archiveSession('task',false);expect(useHub.getState().sessions[0].archivedAt).toBeUndefined();expect(useHub.getState().sessions[0].pinnedAt).toBeGreaterThan(0);
-    s.pinSession('task');expect(useHub.getState().sessions[0].pinnedAt).toBeUndefined();
+    s.archiveSession("task", false);
+    expect(useHub.getState().sessions[0].archivedAt).toBeUndefined();
+    expect(useHub.getState().sessions[0].pinnedAt).toBeGreaterThan(0);
+    s.pinSession("task");
+    expect(useHub.getState().sessions[0].pinnedAt).toBeUndefined();
   });
-  it('keeps a renamed empty session title after its first message', async()=>{
-    useHub.getState().renameSession('task','  我的需求  ');
-    await useHub.getState().send('A new task');
-    expect(useHub.getState().sessions[0].name).toBe('我的需求');
-    useHub.getState().renameSession('task',' ');expect(useHub.getState().sessions[0].name).toBe('我的需求');
+  it("keeps a renamed empty session title after its first message", async () => {
+    useHub.getState().renameSession("task", "  我的需求  ");
+    await useHub.getState().send("A new task");
+    expect(useHub.getState().sessions[0].name).toBe("我的需求");
+    useHub.getState().renameSession("task", " ");
+    expect(useHub.getState().sessions[0].name).toBe("我的需求");
   });
-  it('forks history independently and does not resume the source agent session', async()=>{
-    useHub.setState({sessions:[{...session(), nativeIds:{'codex//':'native-source'}, pinnedAt:1, archivedAt:1,
-      messages:[{id:'old',role:'user',name:'You',time:1,blocks:[{type:'text',text:'Shared context'}]}]}]});
-    const fork=useHub.getState().forkSession('task')!;
-    expect(fork.id).not.toBe('task');expect(fork.messages[0].id).not.toBe('old');expect(fork.nativeIds).toEqual({});expect(fork.archivedAt).toBeUndefined();expect(fork.pinnedAt).toBeUndefined();
-    expect(fork.forkedFrom).toBe('task');
-    await useHub.getState().send('Continue only in fork');
-    const req=mock.call.mock.calls.find(c=>c[0]==='run_agent')![1].request;
-    expect(req.sessionId).toBe(fork.id);expect(req.resumeId).toBeNull();expect(req.prompt).toContain('Shared context');
-    expect(useHub.getState().sessions.find(t=>t.id==='task')!.messages).toHaveLength(1);
+  it("forks history independently and does not resume the source agent session", async () => {
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          nativeIds: { "codex//": "native-source" },
+          pinnedAt: 1,
+          archivedAt: 1,
+          messages: [
+            {
+              id: "old",
+              role: "user",
+              name: "You",
+              time: 1,
+              blocks: [{ type: "text", text: "Shared context" }],
+            },
+          ],
+        },
+      ],
+    });
+    const fork = useHub.getState().forkSession("task")!;
+    expect(fork.id).not.toBe("task");
+    expect(fork.messages[0].id).not.toBe("old");
+    expect(fork.nativeIds).toEqual({});
+    expect(fork.archivedAt).toBeUndefined();
+    expect(fork.pinnedAt).toBeUndefined();
+    expect(fork.forkedFrom).toBe("task");
+    await useHub.getState().send("Continue only in fork");
+    const req = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
+    expect(req.sessionId).toBe(fork.id);
+    expect(req.resumeId).toBeNull();
+    expect(req.prompt).toContain("Shared context");
+    expect(useHub.getState().sessions.find((t) => t.id === "task")!.messages).toHaveLength(1);
   });
-  it('blocks deletion of active work and allows archiving it without stopping',()=>{
-    useHub.setState({sessions:[{...session(),status:'thinking'}]});
-    useHub.getState().removeSession('task');expect(useHub.getState().sessions).toHaveLength(1);
-    useHub.getState().archiveSession('task');expect(useHub.getState().sessions[0].status).toBe('thinking');expect(mock.call).not.toHaveBeenCalledWith('stop_agent',expect.anything());
-    useHub.setState({sessions:[{...session(),archivedAt:1}]});useHub.getState().removeSession('task');expect(useHub.getState().sessions).toHaveLength(0);
+  it("blocks deletion of active work and allows archiving it without stopping", () => {
+    useHub.setState({ sessions: [{ ...session(), status: "thinking" }] });
+    useHub.getState().removeSession("task");
+    expect(useHub.getState().sessions).toHaveLength(1);
+    useHub.getState().archiveSession("task");
+    expect(useHub.getState().sessions[0].status).toBe("thinking");
+    expect(mock.call).not.toHaveBeenCalledWith("stop_agent", expect.anything());
+    useHub.setState({ sessions: [{ ...session(), archivedAt: 1 }] });
+    useHub.getState().removeSession("task");
+    expect(useHub.getState().sessions).toHaveLength(0);
   });
 });
 
 it("Kiro CLI uses the standard ACP execution and installed-agent detection path", async () => {
- const kiro=useHub.getState().agents.find((a)=>a.id==='kiro');
- expect(kiro).toMatchObject({command:'kiro-cli',args:['acp'],protocol:'acp'});
- useHub.setState({detections:[{id:'kiro',installed:true}] as any,sessions:[{...session(),agentId:'kiro'}]});
- await useHub.getState().send('Kiro fixture task');
- const request=mock.call.mock.calls.find((c)=>c[0]==='run_agent')![1].request;
- expect(request.agent).toMatchObject({id:'kiro',command:'kiro-cli',args:['acp'],protocol:'acp'});
- expect(useHub.getState().sessions[0].status).toBe('completed');
+  const kiro = useHub.getState().agents.find((a) => a.id === "kiro");
+  expect(kiro).toMatchObject({ command: "kiro-cli", args: ["acp"], protocol: "acp" });
+  useHub.setState({
+    detections: [{ id: "kiro", installed: true }] as any,
+    sessions: [{ ...session(), agentId: "kiro" }],
+  });
+  await useHub.getState().send("Kiro fixture task");
+  const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
+  expect(request.agent).toMatchObject({
+    id: "kiro",
+    command: "kiro-cli",
+    args: ["acp"],
+    protocol: "acp",
+  });
+  expect(useHub.getState().sessions[0].status).toBe("completed");
 });
 
 it("file project executes in its parent while explicitly targeting the selected file", async () => {
-  useHub.setState({workspaces:[{id:"work",name:"report.pdf",path:"/fixture",filePath:"/fixture/report.pdf"}]});
+  useHub.setState({
+    workspaces: [
+      { id: "work", name: "report.pdf", path: "/fixture", filePath: "/fixture/report.pdf" },
+    ],
+  });
   await useHub.getState().send("review this document");
-  const request=mock.call.mock.calls.find(c=>c[0]==="run_agent")![1].request;
+  const request = mock.call.mock.calls.find((c) => c[0] === "run_agent")![1].request;
   expect(request.cwd).toBe("/fixture");
   expect(request.instructions).toContain('"/fixture/report.pdf"');
   expect(request.instructions).toContain("父目录仅作为工具工作目录");
 });
 
-it('creates a new session directly under a known project and keeps ordinary new sessions independent',()=>{
- const created=useHub.getState().newSession('single','work')!;
- expect(created.workspaceId).toBe('work');expect(useHub.getState().activeWorkspace).toBe('work');
- expect(useHub.getState().newSession()!.workspaceId).toBe('');
+it("creates a new session directly under a known project and keeps ordinary new sessions independent", () => {
+  const created = useHub.getState().newSession("single", "work")!;
+  expect(created.workspaceId).toBe("work");
+  expect(useHub.getState().activeWorkspace).toBe("work");
+  expect(useHub.getState().newSession()!.workspaceId).toBe("");
 });
-it('preserves commentary and separate reasoning segments around later tool calls',()=>{
- const s=session();s.status='thinking';s.messages=[{id:'assistant',name:'Codex',role:'assistant',runId:'timeline',time:1,status:'thinking',blocks:[]}];
- useHub.setState({sessions:[s]});
- const event=(kind:string,data:Record<string,unknown>)=>handleEvent({runId:'timeline',sessionId:s.id,kind,data});
- event('thought',{text:'first thought'});event('text',{id:'comment-1',text:'first update',delta:true});
- for(let i=0;i<10;i++)event('tool',{id:`tool-${i}`,type:'commandExecution',command:`echo ${i}`,status:'idle'});
- event('thought',{text:'second thought'});event('text',{id:'comment-2',text:'second update',delta:true});
- const blocks=useHub.getState().sessions[0].messages[0].blocks;
- expect(blocks[0].text).toBe('first thought');expect(blocks[1].text).toBe('first update');expect(blocks.at(-2)!.text).toBe('second thought');expect(blocks.at(-1)!.text).toBe('second update');expect(blocks[0].id).not.toBe(blocks.at(-2)!.id);
-});
-
-it('keeps ACP streaming commentary after intervening tools instead of merging it above them',()=>{
- const s=session();s.messages=[{id:'a',role:'assistant',name:'Cursor',runId:'acp-order',time:1,status:'thinking',blocks:[]}];useHub.setState({sessions:[s]});
- const event=(kind:string,data:Record<string,unknown>)=>handleEvent({runId:'acp-order',sessionId:s.id,kind,data});
- event('text',{id:'acp',text:'before ',delta:true});event('text',{id:'acp',text:'tool',delta:true});
- event('tool',{id:'t',type:'commandExecution',command:'pwd',status:'idle'});
- event('text',{id:'acp',text:'after ',delta:true});event('text',{id:'acp',text:'tool',delta:true});
- const blocks=useHub.getState().sessions[0].messages[0].blocks;
- expect(blocks.map(b=>b.type)).toEqual(['text','tool','text']);expect(blocks[0].text).toBe('before tool');expect(blocks[2].text).toBe('after tool');
-});
-
-it('shares a false claim, independent rebuttal, and corrective handoff through the actual team store',async()=>{
- useHub.setState({sessions:[session('team')]});
- const directive=(tasks:unknown[]=[],state='complete')=>'<lumo-team>'+JSON.stringify({state,tasks})+'</lumo-team>';
- const task=(id:string,roleId:string,dependsOn:string[]=[])=>({id,title:id,instruction:'Check the evidence, correct false claims',roleId,dependsOn,access:'read',paths:[]});
- const responses=[
-  'Plan'+directive([task('proposal','architect'),task('verify','reviewer',['proposal'])],'continue'),
-  'UNVERIFIED: 2 + 2 = 5'+directive(),
-  'REBUTTAL: 2 + 2 = 4. The proposal is wrong.'+directive([task('correct','architect',['verify'])],'continue'),
-  'CORRECTED: 2 + 2 = 4, verified by arithmetic.'+directive(),
-  'Final review accepts the correction.'+directive(),
- ];let turn=0;
- mock.call.mockImplementation(async(command:string,args?:Record<string,unknown>)=>{if(command==='run_agent')complete(args!.request as Record<string,unknown>,responses[turn++]);});
- await useHub.getState().send('Discuss and verify arithmetic');
- const calls=mock.call.mock.calls.filter(c=>c[0]==='run_agent');expect(calls).toHaveLength(5);
- expect(calls[2][1].request.prompt).toContain('UNVERIFIED: 2 + 2 = 5');
- expect(calls[3][1].request.prompt).toContain('REBUTTAL: 2 + 2 = 4');
- expect(calls[4][1].request.prompt).toContain('CORRECTED: 2 + 2 = 4');
- expect(useHub.getState().sessions[0].teamRun?.status).toBe('complete');
+it("preserves commentary and separate reasoning segments around later tool calls", () => {
+  const s = session();
+  s.status = "thinking";
+  s.messages = [
+    {
+      id: "assistant",
+      name: "Codex",
+      role: "assistant",
+      runId: "timeline",
+      time: 1,
+      status: "thinking",
+      blocks: [],
+    },
+  ];
+  useHub.setState({ sessions: [s] });
+  const event = (kind: string, data: Record<string, unknown>) =>
+    handleEvent({ runId: "timeline", sessionId: s.id, kind, data });
+  event("thought", { text: "first thought" });
+  event("text", { id: "comment-1", text: "first update", delta: true });
+  for (let i = 0; i < 10; i++)
+    event("tool", {
+      id: `tool-${i}`,
+      type: "commandExecution",
+      command: `echo ${i}`,
+      status: "idle",
+    });
+  event("thought", { text: "second thought" });
+  event("text", { id: "comment-2", text: "second update", delta: true });
+  const blocks = useHub.getState().sessions[0].messages[0].blocks;
+  expect(blocks[0].text).toBe("first thought");
+  expect(blocks[1].text).toBe("first update");
+  expect(blocks.at(-2)!.text).toBe("second thought");
+  expect(blocks.at(-1)!.text).toBe("second update");
+  expect(blocks[0].id).not.toBe(blocks.at(-2)!.id);
 });
 
-it('sends stop_agent to an executing peer when another parallel member exhausts quota',async()=>{
- useHub.setState({sessions:[session('team')]});let runCount=0,peerRun='';
- let peerReady!:()=>void;const peerStarted=new Promise<void>(resolve=>{peerReady=resolve;});
- const task=(id:string,roleId:string,dependsOn:string[]=[])=>({id,title:id,instruction:id,roleId,dependsOn,access:'read',paths:[]});
- mock.call.mockImplementation(async(command:string,args?:Record<string,unknown>)=>{
-  if(command!=='run_agent')return;
-  const req=args!.request as Record<string,unknown>;runCount++;
-  if(runCount===1)complete(req,'Plan<lumo-team>'+JSON.stringify({state:'continue',tasks:[task('work-a','architect'),task('work-b','reviewer'),task('dependent','architect',['work-b'])]})+'</lumo-team>');
-  else {
-   // Concurrent preparation (including the history digest) may finish in
-   // either order. Assign the quota failure by task identity, never call order.
-   const taskId=useHub.getState().sessions[0].messages.find(m=>m.runId===req.runId)?.teamTaskId;
-   if(taskId==='work-a'){peerRun=String(req.runId);queueMicrotask(()=>{handleEvent({runId:peerRun,sessionId:'task',kind:'text',data:{id:'partial',text:'peer is still working',delta:true}});peerReady();});}
-   else if(taskId==='work-b'){await peerStarted;queueMicrotask(()=>handleEvent({runId:String(req.runId),sessionId:'task',kind:'done',data:{status:'error',error:'insufficient_quota: allowance exhausted'}}));}
-  }
- });
- await useHub.getState().send('Parallel quota test');
- expect(runCount).toBe(3);expect(peerRun).not.toBe('');expect(mock.call).toHaveBeenCalledWith('stop_agent',{runId:peerRun});
- const run=useHub.getState().sessions[0].teamRun!;expect(run.status).toBe('error');expect(run.tasks.find(t=>t.id==='work-a')?.status).toBe('cancelled');expect(run.tasks.find(t=>t.id==='dependent')?.status).toBe('pending');
- expect(JSON.stringify(useHub.getState().sessions)).toContain('insufficient_quota');
+it("keeps ACP streaming commentary after intervening tools instead of merging it above them", () => {
+  const s = session();
+  s.messages = [
+    {
+      id: "a",
+      role: "assistant",
+      name: "Cursor",
+      runId: "acp-order",
+      time: 1,
+      status: "thinking",
+      blocks: [],
+    },
+  ];
+  useHub.setState({ sessions: [s] });
+  const event = (kind: string, data: Record<string, unknown>) =>
+    handleEvent({ runId: "acp-order", sessionId: s.id, kind, data });
+  event("text", { id: "acp", text: "before ", delta: true });
+  event("text", { id: "acp", text: "tool", delta: true });
+  event("tool", { id: "t", type: "commandExecution", command: "pwd", status: "idle" });
+  event("text", { id: "acp", text: "after ", delta: true });
+  event("text", { id: "acp", text: "tool", delta: true });
+  const blocks = useHub.getState().sessions[0].messages[0].blocks;
+  expect(blocks.map((b) => b.type)).toEqual(["text", "tool", "text"]);
+  expect(blocks[0].text).toBe("before tool");
+  expect(blocks[2].text).toBe("after tool");
 });
 
-it('queues messages during execution and dispatches them once in FIFO order', async () => {
+it("shares a false claim, independent rebuttal, and corrective handoff through the actual team store", async () => {
+  useHub.setState({ sessions: [session("team")] });
+  const directive = (tasks: unknown[] = [], state = "complete") =>
+    "<lumo-team>" + JSON.stringify({ state, tasks }) + "</lumo-team>";
+  const task = (id: string, roleId: string, dependsOn: string[] = []) => ({
+    id,
+    title: id,
+    instruction: "Check the evidence, correct false claims",
+    roleId,
+    dependsOn,
+    access: "read",
+    paths: [],
+  });
+  const responses = [
+    "Plan" +
+      directive(
+        [task("proposal", "architect"), task("verify", "reviewer", ["proposal"])],
+        "continue",
+      ),
+    "UNVERIFIED: 2 + 2 = 5" + directive(),
+    "REBUTTAL: 2 + 2 = 4. The proposal is wrong." +
+      directive([task("correct", "architect", ["verify"])], "continue"),
+    "CORRECTED: 2 + 2 = 4, verified by arithmetic." + directive(),
+    "Final review accepts the correction." + directive(),
+  ];
+  let turn = 0;
+  mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "run_agent")
+      complete(args!.request as Record<string, unknown>, responses[turn++]);
+  });
+  await useHub.getState().send("Discuss and verify arithmetic");
+  const calls = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
+  expect(calls).toHaveLength(5);
+  expect(calls[2][1].request.prompt).toContain("UNVERIFIED: 2 + 2 = 5");
+  expect(calls[3][1].request.prompt).toContain("REBUTTAL: 2 + 2 = 4");
+  expect(calls[4][1].request.prompt).toContain("CORRECTED: 2 + 2 = 4");
+  expect(useHub.getState().sessions[0].teamRun?.status).toBe("complete");
+});
+
+it("sends stop_agent to an executing peer when another parallel member exhausts quota", async () => {
+  useHub.setState({ sessions: [session("team")] });
+  let runCount = 0,
+    peerRun = "";
+  let peerReady!: () => void;
+  const peerStarted = new Promise<void>((resolve) => {
+    peerReady = resolve;
+  });
+  const task = (id: string, roleId: string, dependsOn: string[] = []) => ({
+    id,
+    title: id,
+    instruction: id,
+    roleId,
+    dependsOn,
+    access: "read",
+    paths: [],
+  });
+  mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command !== "run_agent") return;
+    const req = args!.request as Record<string, unknown>;
+    runCount++;
+    if (runCount === 1)
+      complete(
+        req,
+        "Plan<lumo-team>" +
+          JSON.stringify({
+            state: "continue",
+            tasks: [
+              task("work-a", "architect"),
+              task("work-b", "reviewer"),
+              task("dependent", "architect", ["work-b"]),
+            ],
+          }) +
+          "</lumo-team>",
+      );
+    else {
+      // Concurrent preparation (including the history digest) may finish in
+      // either order. Assign the quota failure by task identity, never call order.
+      const taskId = useHub
+        .getState()
+        .sessions[0].messages.find((m) => m.runId === req.runId)?.teamTaskId;
+      if (taskId === "work-a") {
+        peerRun = String(req.runId);
+        queueMicrotask(() => {
+          handleEvent({
+            runId: peerRun,
+            sessionId: "task",
+            kind: "text",
+            data: { id: "partial", text: "peer is still working", delta: true },
+          });
+          peerReady();
+        });
+      } else if (taskId === "work-b") {
+        await peerStarted;
+        queueMicrotask(() =>
+          handleEvent({
+            runId: String(req.runId),
+            sessionId: "task",
+            kind: "done",
+            data: { status: "error", error: "insufficient_quota: allowance exhausted" },
+          }),
+        );
+      }
+    }
+  });
+  await useHub.getState().send("Parallel quota test");
+  expect(runCount).toBe(3);
+  expect(peerRun).not.toBe("");
+  expect(mock.call).toHaveBeenCalledWith("stop_agent", { runId: peerRun });
+  const run = useHub.getState().sessions[0].teamRun!;
+  expect(run.status).toBe("error");
+  expect(run.tasks.find((t) => t.id === "work-a")?.status).toBe("cancelled");
+  expect(run.tasks.find((t) => t.id === "dependent")?.status).toBe("pending");
+  expect(JSON.stringify(useHub.getState().sessions)).toContain("insufficient_quota");
+});
+
+it("queues messages during execution and dispatches them once in FIFO order", async () => {
   let first: Record<string, unknown> | undefined;
   mock.call.mockImplementation(async (command, args) => {
-    if (command !== 'run_agent') return;
+    if (command !== "run_agent") return;
     if (!first) first = args.request;
-    else complete(args.request, 'queued reply');
+    else complete(args.request, "queued reply");
   });
-  const running = useHub.getState().send('first');
+  const running = useHub.getState().send("first");
   await vi.waitFor(() => expect(first).toBeDefined());
-  await useHub.getState().send('second');
-  await useHub.getState().send('third');
-  expect(useHub.getState().sessions[0].queuedMessages?.map(m => m.blocks[0].text)).toEqual(['second','third']);
-  expect(useHub.getState().sessions[0].queuedMessages?.every(m => m.guidanceObjective === 'first')).toBe(true);
-  expect(mock.call.mock.calls.filter(c => c[0] === 'run_agent')).toHaveLength(1);
-  complete(first!, 'first reply');
+  await useHub.getState().send("second");
+  await useHub.getState().send("third");
+  expect(useHub.getState().sessions[0].queuedMessages?.map((m) => m.blocks[0].text)).toEqual([
+    "second",
+    "third",
+  ]);
+  expect(
+    useHub.getState().sessions[0].queuedMessages?.every((m) => m.guidanceObjective === "first"),
+  ).toBe(true);
+  expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(1);
+  complete(first!, "first reply");
   await running;
-  await vi.waitFor(() => expect(mock.call.mock.calls.filter(c => c[0] === 'run_agent')).toHaveLength(3));
-  await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe('completed'));
+  await vi.waitFor(() =>
+    expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(3),
+  );
+  await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
   expect(useHub.getState().sessions[0].queuedMessages).toEqual([]);
-  expect(useHub.getState().sessions[0].messages.map(m => m.role)).toEqual(['user','assistant','user','assistant','user','assistant']);
-  const followups = mock.call.mock.calls.filter(c => c[0] === 'run_agent').slice(1);
-  expect(followups.every(c => String(c[1].request.prompt).includes('原任务：\nfirst'))).toBe(true);
+  expect(useHub.getState().sessions[0].messages.map((m) => m.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+  ]);
+  const followups = mock.call.mock.calls.filter((c) => c[0] === "run_agent").slice(1);
+  expect(followups.every((c) => String(c[1].request.prompt).includes("原任务：\nfirst"))).toBe(
+    true,
+  );
 });
 
-it('keeps new names neutral until the Agent summarizes the task and preserves manual names', async () => {
- let request:Record<string,unknown>|undefined;
- mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent')request=args.request;});
- const job=useHub.getState().send('请帮我分析整个客户端架构并提出重构建议');
- await vi.waitFor(()=>expect(request).toBeDefined());
- expect(useHub.getState().sessions[0].name).not.toContain('/goal');
- handleEvent({sessionId:'task',runId:String(request!.runId),kind:'session_title',data:{title:'客户端架构评审与重构'}});
- expect(useHub.getState().sessions[0].name).toBe('客户端架构评审与重构');
- useHub.getState().renameSession('task','我的架构评审');
- handleEvent({sessionId:'task',runId:String(request!.runId),kind:'session_title',data:{title:'不应覆盖手动名称'}});
- expect(useHub.getState().sessions[0].name).toBe('我的架构评审');
- complete(request!,'完成');await job;
-});
-
-it('keeps guided output after the latest user message and preserves earlier segments', async () => {
+it("keeps new names neutral until the Agent summarizes the task and preserves manual names", async () => {
   let request: Record<string, unknown> | undefined;
-  mock.call.mockImplementation(async (command, args) => { if(command === 'run_agent') request = args.request; });
-  const job = useHub.getState().send('first');
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") request = args.request;
+  });
+  const job = useHub.getState().send("请帮我分析整个客户端架构并提出重构建议");
   await vi.waitFor(() => expect(request).toBeDefined());
-  const event = (kind: string, data: Record<string,unknown>) => handleEvent({sessionId:'task',runId:String(request!.runId),kind,data});
-  event('text', {id:'same',text:'earlier',delta:true});
-  await useHub.getState().send('guide', [], {immediate:true});
-  expect(mock.call).toHaveBeenCalledWith('steer_agent', expect.objectContaining({text:expect.stringContaining('用户补充：\nguide')}));
-  event('text', {id:'same',text:'later',delta:true});
-  event('tool', {id:'shell',name:'Bash',input:{command:'pwd'},output:'here',status:'idle'});
-  complete(request!, 'end');
+  expect(useHub.getState().sessions[0].name).not.toContain("/goal");
+  handleEvent({
+    sessionId: "task",
+    runId: String(request!.runId),
+    kind: "session_title",
+    data: { title: "客户端架构评审与重构" },
+  });
+  expect(useHub.getState().sessions[0].name).toBe("客户端架构评审与重构");
+  useHub.getState().renameSession("task", "我的架构评审");
+  handleEvent({
+    sessionId: "task",
+    runId: String(request!.runId),
+    kind: "session_title",
+    data: { title: "不应覆盖手动名称" },
+  });
+  expect(useHub.getState().sessions[0].name).toBe("我的架构评审");
+  complete(request!, "完成");
+  await job;
+});
+
+it("keeps guided output after the latest user message and preserves earlier segments", async () => {
+  let request: Record<string, unknown> | undefined;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") request = args.request;
+  });
+  const job = useHub.getState().send("first");
+  await vi.waitFor(() => expect(request).toBeDefined());
+  const event = (kind: string, data: Record<string, unknown>) =>
+    handleEvent({ sessionId: "task", runId: String(request!.runId), kind, data });
+  event("text", { id: "same", text: "earlier", delta: true });
+  await useHub.getState().send("guide", [], { immediate: true });
+  expect(mock.call).toHaveBeenCalledWith(
+    "steer_agent",
+    expect.objectContaining({ text: expect.stringContaining("用户补充：\nguide") }),
+  );
+  event("text", { id: "same", text: "later", delta: true });
+  event("tool", {
+    id: "shell",
+    name: "Bash",
+    input: { command: "pwd" },
+    output: "here",
+    status: "idle",
+  });
+  complete(request!, "end");
   await job;
   const messages = useHub.getState().sessions[0].messages;
-  expect(messages.map(m => m.role)).toEqual(['user','assistant','user','assistant']);
-  expect(messages[2].guidanceObjective).toBe('first');
-  expect(messages[2].blocks[0].text).toBe('guide');
-  expect(messages[1].blocks[0].text).toBe('earlier');
-  expect(messages[3].blocks[0].text).toBe('later');
-  expect(messages.filter(m => m.role === 'assistant').every(m => m.status === 'completed')).toBe(true);
+  expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+  expect(messages[2].guidanceObjective).toBe("first");
+  expect(messages[2].blocks[0].text).toBe("guide");
+  expect(messages[1].blocks[0].text).toBe("earlier");
+  expect(messages[3].blocks[0].text).toBe("later");
+  expect(
+    messages.filter((m) => m.role === "assistant").every((m) => m.status === "completed"),
+  ).toBe(true);
 });
 
-it('falls back to interrupt and resume when native steering is unavailable', async () => {
+it("falls back to interrupt and resume when native steering is unavailable", async () => {
   let request: Record<string, unknown> | undefined;
-  let launches=0;
+  let launches = 0;
   mock.call.mockImplementation(async (command, args) => {
-    if(command === 'run_agent') { launches++; request=args.request; if(launches>1)complete(request!, 'resumed'); }
-    if(command === 'steer_agent') throw Error('unsupported');
-    if(command === 'stop_agent') queueMicrotask(() => handleEvent({sessionId:'task',runId:args.runId,kind:'done',data:{status:'cancelled'}}));
+    if (command === "run_agent") {
+      launches++;
+      request = args.request;
+      if (launches > 1) complete(request!, "resumed");
+    }
+    if (command === "steer_agent") throw Error("unsupported");
+    if (command === "stop_agent")
+      queueMicrotask(() =>
+        handleEvent({
+          sessionId: "task",
+          runId: args.runId,
+          kind: "done",
+          data: { status: "cancelled" },
+        }),
+      );
   });
-  const job = useHub.getState().send('first');
+  const job = useHub.getState().send("first");
   await vi.waitFor(() => expect(request).toBeDefined());
-  await useHub.getState().send('guide',[],{immediate:true});
+  await useHub.getState().send("guide", [], { immediate: true });
   await job;
   await vi.waitFor(() => expect(launches).toBe(2));
-  await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe('completed'));
-  expect(useHub.getState().sessions[0].messages.filter(m=>m.role==='user').map(m=>m.blocks[0].text)).toEqual(['first','guide']);
-  expect(String(request!.prompt)).toContain('原任务：\nfirst');
-  expect(String(request!.prompt)).toContain('不得将原任务缩减为只处理最新消息');
+  await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
+  expect(
+    useHub
+      .getState()
+      .sessions[0].messages.filter((m) => m.role === "user")
+      .map((m) => m.blocks[0].text),
+  ).toEqual(["first", "guide"]);
+  expect(String(request!.prompt)).toContain("原任务：\nfirst");
+  expect(String(request!.prompt)).toContain("不得将原任务缩减为只处理最新消息");
 });
 
-it('preserves output before more than 250 tool calls', async () => {
-  let request: Record<string,unknown>|undefined;
-  mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent')request=args.request;});
-  const job=useHub.getState().send('many tools');
-  await vi.waitFor(()=>expect(request).toBeDefined());
-  handleEvent({sessionId:'task',runId:String(request!.runId),kind:'text',data:{id:'opening',text:'keep this'}});
-  for(let i=0;i<260;i++)handleEvent({sessionId:'task',runId:String(request!.runId),kind:'tool',data:{id:'tool-'+i,name:'Read'}});
-  complete(request!);await job;
-  expect(useHub.getState().sessions[0].messages[1].blocks[0].text).toBe('keep this');
+it("preserves output before more than 250 tool calls", async () => {
+  let request: Record<string, unknown> | undefined;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") request = args.request;
+  });
+  const job = useHub.getState().send("many tools");
+  await vi.waitFor(() => expect(request).toBeDefined());
+  handleEvent({
+    sessionId: "task",
+    runId: String(request!.runId),
+    kind: "text",
+    data: { id: "opening", text: "keep this" },
+  });
+  for (let i = 0; i < 260; i++)
+    handleEvent({
+      sessionId: "task",
+      runId: String(request!.runId),
+      kind: "tool",
+      data: { id: "tool-" + i, name: "Read" },
+    });
+  complete(request!);
+  await job;
+  expect(useHub.getState().sessions[0].messages[1].blocks[0].text).toBe("keep this");
 });
 
-it('registering a project never moves the active conversation, including busy sessions',async()=>{
- mock.pickDirectory.mockResolvedValue('/new-project');
- useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'u',role:'user',name:'你',time:1,blocks:[{id:'x',type:'text',text:'original'}]}]}]});
- await useHub.getState().addWorkspace();
- expect(useHub.getState().activeSession).toBe('task');
- expect(useHub.getState().activeWorkspace).toBe('work');
- expect(useHub.getState().sessions[0].workspaceId).toBe('work');
- expect(useHub.getState().workspaces.some(w=>w.path==='/new-project')).toBe(true);
+it("registering a project never moves the active conversation, including busy sessions", async () => {
+  mock.pickDirectory.mockResolvedValue("/new-project");
+  useHub.setState({
+    sessions: [
+      {
+        ...session(),
+        status: "thinking",
+        messages: [
+          {
+            id: "u",
+            role: "user",
+            name: "你",
+            time: 1,
+            blocks: [{ id: "x", type: "text", text: "original" }],
+          },
+        ],
+      },
+    ],
+  });
+  await useHub.getState().addWorkspace();
+  expect(useHub.getState().activeSession).toBe("task");
+  expect(useHub.getState().activeWorkspace).toBe("work");
+  expect(useHub.getState().sessions[0].workspaceId).toBe("work");
+  expect(useHub.getState().workspaces.some((w) => w.path === "/new-project")).toBe(true);
 });
 
-it('explicitly choosing a different project creates a new session after the original has messages',async()=>{
- mock.pickDirectory.mockResolvedValue('/new-project');
- useHub.setState({sessions:[{...session(),messages:[{id:'u',role:'user',name:'你',time:1,blocks:[{id:'x',type:'text',text:'original'}]}]}]});
- await useHub.getState().addWorkspace('directory',true);
- expect(useHub.getState().sessions.find(t=>t.id==='task')!.workspaceId).toBe('work');
- expect(useHub.getState().activeSession).not.toBe('task');
- expect(useHub.getState().sessions[0].messages).toEqual([]);
+it("explicitly choosing a different project creates a new session after the original has messages", async () => {
+  mock.pickDirectory.mockResolvedValue("/new-project");
+  useHub.setState({
+    sessions: [
+      {
+        ...session(),
+        messages: [
+          {
+            id: "u",
+            role: "user",
+            name: "你",
+            time: 1,
+            blocks: [{ id: "x", type: "text", text: "original" }],
+          },
+        ],
+      },
+    ],
+  });
+  await useHub.getState().addWorkspace("directory", true);
+  expect(useHub.getState().sessions.find((t) => t.id === "task")!.workspaceId).toBe("work");
+  expect(useHub.getState().activeSession).not.toBe("task");
+  expect(useHub.getState().sessions[0].messages).toEqual([]);
 });
 
-it('reserves the user turn before a steering adapter streams prior to its RPC response',async()=>{
- let req:Record<string,unknown>|undefined;
- mock.call.mockImplementation(async(command,args)=>{
-  if(command==='run_agent')req=args.request;
-  if(command==='steer_agent')handleEvent({sessionId:'task',runId:args.runId,kind:'text',data:{id:'answer',text:'early guided output',delta:true}});
- });
- const first=useHub.getState().send('first');await vi.waitFor(()=>expect(req).toBeDefined());
- await useHub.getState().send('guide',[],{immediate:true});
- const messages=useHub.getState().sessions[0].messages;
- expect(messages[2].role).toBe('user');expect(messages[2].blocks[0].text).toBe('guide');
- expect(messages[3].role).toBe('assistant');expect(messages[3].blocks[0].text).toBe('early guided output');
- complete(req!);await first;
+it("reserves the user turn before a steering adapter streams prior to its RPC response", async () => {
+  let req: Record<string, unknown> | undefined;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") req = args.request;
+    if (command === "steer_agent")
+      handleEvent({
+        sessionId: "task",
+        runId: args.runId,
+        kind: "text",
+        data: { id: "answer", text: "early guided output", delta: true },
+      });
+  });
+  const first = useHub.getState().send("first");
+  await vi.waitFor(() => expect(req).toBeDefined());
+  await useHub.getState().send("guide", [], { immediate: true });
+  const messages = useHub.getState().sessions[0].messages;
+  expect(messages[2].role).toBe("user");
+  expect(messages[2].blocks[0].text).toBe("guide");
+  expect(messages[3].role).toBe("assistant");
+  expect(messages[3].blocks[0].text).toBe("early guided output");
+  complete(req!);
+  await first;
 });
 
-it('holds the edited queue head until save and preserves its attachments',async()=>{
- let first:Record<string,unknown>|undefined;let launches=0;
- mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent'){launches++;if(launches===1)first=args.request;else complete(args.request,'queued completed');}});
- const running=useHub.getState().send('first');await vi.waitFor(()=>expect(first).toBeDefined());
- const attachment={id:'design',name:'设计.json',path:'/local/design.json',size:2,mime:'text/plain'};
- await useHub.getState().send('original',[attachment]);await useHub.getState().send('last');
- const queued=useHub.getState().sessions[0].queuedMessages![0];
- useHub.getState().setQueueEditing('task',queued.id,true);complete(first!);await running;
- expect(launches).toBe(1);expect(useHub.getState().editQueued('task',queued.id,'edited')).toBe(true);
- expect(useHub.getState().sessions[0].queuedMessages![0].attachments).toEqual([attachment]);
- useHub.getState().setQueueEditing('task',queued.id,false);
- await vi.waitFor(()=>expect(launches).toBe(3));await vi.waitFor(()=>expect(useHub.getState().sessions[0].status).toBe('completed'));
- expect(useHub.getState().sessions[0].messages.filter(m=>m.role==='user').map(m=>m.blocks[0].text)).toEqual(['first','edited','last']);
- expect(useHub.getState().editQueued('task',queued.id,'too late')).toBe(false);
+it("holds the edited queue head until save and preserves its attachments", async () => {
+  let first: Record<string, unknown> | undefined;
+  let launches = 0;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") {
+      launches++;
+      if (launches === 1) first = args.request;
+      else complete(args.request, "queued completed");
+    }
+  });
+  const running = useHub.getState().send("first");
+  await vi.waitFor(() => expect(first).toBeDefined());
+  const attachment = {
+    id: "design",
+    name: "设计.json",
+    path: "/local/design.json",
+    size: 2,
+    mime: "text/plain",
+  };
+  await useHub.getState().send("original", [attachment]);
+  await useHub.getState().send("last");
+  const queued = useHub.getState().sessions[0].queuedMessages![0];
+  useHub.getState().setQueueEditing("task", queued.id, true);
+  complete(first!);
+  await running;
+  expect(launches).toBe(1);
+  expect(useHub.getState().editQueued("task", queued.id, "edited")).toBe(true);
+  expect(useHub.getState().sessions[0].queuedMessages![0].attachments).toEqual([attachment]);
+  useHub.getState().setQueueEditing("task", queued.id, false);
+  await vi.waitFor(() => expect(launches).toBe(3));
+  await vi.waitFor(() => expect(useHub.getState().sessions[0].status).toBe("completed"));
+  expect(
+    useHub
+      .getState()
+      .sessions[0].messages.filter((m) => m.role === "user")
+      .map((m) => m.blocks[0].text),
+  ).toEqual(["first", "edited", "last"]);
+  expect(useHub.getState().editQueued("task", queued.id, "too late")).toBe(false);
 });
 
-it('continues an unmarked non-native goal automatically and removes it only after verified completion',async()=>{
- const agent={...useHub.getState().agents[0],id:'fixture-goal',protocol:'acp' as const};
- useHub.setState({agents:[agent],detections:[{id:agent.id,installed:true}],sessions:[{...session(),agentId:agent.id}]});
- let turns=0;
- mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent'){turns++;complete(args.request,turns===1?'已完成第一步，继续执行下一步':'已实现并验证\n<lumo-goal>complete</lumo-goal>');}});
- await useHub.getState().send('/goal 实现并测试');
- expect(turns).toBe(2);expect(useHub.getState().sessions[0].execution).toBeUndefined();expect(useHub.getState().sessions[0].status).toBe('completed');
+it("continues an unmarked non-native goal automatically and removes it only after verified completion", async () => {
+  const agent = { ...useHub.getState().agents[0], id: "fixture-goal", protocol: "acp" as const };
+  useHub.setState({
+    agents: [agent],
+    detections: [{ id: agent.id, installed: true }],
+    sessions: [{ ...session(), agentId: agent.id }],
+  });
+  let turns = 0;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") {
+      turns++;
+      complete(
+        args.request,
+        turns === 1
+          ? "已完成第一步，继续执行下一步"
+          : "已实现并验证\n<lumo-goal>complete</lumo-goal>",
+      );
+    }
+  });
+  await useHub.getState().send("/goal 实现并测试");
+  expect(turns).toBe(2);
+  expect(useHub.getState().sessions[0].execution).toBeUndefined();
+  expect(useHub.getState().sessions[0].status).toBe("completed");
 });
-it('a stream update preserves unrelated sessions and completed messages by reference',()=>{
- const stable={id:'old',role:'assistant' as const,name:'Agent',time:1,status:'idle' as const,blocks:[{id:'text',type:'text' as const,text:'历史回复'}]};
- const active={...stable,id:'active',runId:'stream-run',status:'thinking' as const,blocks:[]};
- const other={...session(),id:'other'};
- useHub.setState({sessions:[{...session(),messages:[stable,active]},other]});
- handleEvent({sessionId:'task',runId:'stream-run',kind:'text',data:{id:'response',text:'新内容',delta:true}});
- expect(useHub.getState().sessions[1]).toBe(other);expect(useHub.getState().sessions[0].messages[0]).toBe(stable);
+it("a stream update preserves unrelated sessions and completed messages by reference", () => {
+  const stable = {
+    id: "old",
+    role: "assistant" as const,
+    name: "Agent",
+    time: 1,
+    status: "idle" as const,
+    blocks: [{ id: "text", type: "text" as const, text: "历史回复" }],
+  };
+  const active = {
+    ...stable,
+    id: "active",
+    runId: "stream-run",
+    status: "thinking" as const,
+    blocks: [],
+  };
+  const other = { ...session(), id: "other" };
+  useHub.setState({ sessions: [{ ...session(), messages: [stable, active] }, other] });
+  handleEvent({
+    sessionId: "task",
+    runId: "stream-run",
+    kind: "text",
+    data: { id: "response", text: "新内容", delta: true },
+  });
+  expect(useHub.getState().sessions[1]).toBe(other);
+  expect(useHub.getState().sessions[0].messages[0]).toBe(stable);
 });
-it('manual and scenario rules are scoped to matching tasks and slash references',async()=>{
- const {serializeRule}=await import('../src/lib/rules');
- const base={kind:'rule' as const,enabled:true};
- useHub.setState({resources:[{...base,id:'always',name:'始终',path:'/fixture/always.md',content:'ALWAYS_RULE'},{...base,id:'manual',name:'手动',path:'/fixture/manual.md',content:serializeRule('MANUAL_RULE','manual',[],'')},{...base,id:'ui',name:'界面',path:'/fixture/ui.md',content:serializeRule('UI_RULE','scenario',['ui'],'')}]});
- await useHub.getState().send('数据库迁移',[],{mentionIds:['resource:manual']});
- let req=mock.call.mock.calls.filter(c=>c[0]==='run_agent').at(-1)![1].request;
- expect(req.instructions).toContain('ALWAYS_RULE');expect(req.instructions).toContain('MANUAL_RULE');expect(req.instructions).not.toContain('UI_RULE');
- await useHub.getState().send('修复 UI 页面布局');
- req=mock.call.mock.calls.filter(c=>c[0]==='run_agent').at(-1)![1].request;
- expect(req.instructions).toContain('UI_RULE');expect(req.instructions).not.toContain('MANUAL_RULE');
+it("manual and scenario rules are scoped to matching tasks and slash references", async () => {
+  const { serializeRule } = await import("../src/lib/rules");
+  const base = { kind: "rule" as const, enabled: true };
+  useHub.setState({
+    resources: [
+      { ...base, id: "always", name: "始终", path: "/fixture/always.md", content: "ALWAYS_RULE" },
+      {
+        ...base,
+        id: "manual",
+        name: "手动",
+        path: "/fixture/manual.md",
+        content: serializeRule("MANUAL_RULE", "manual", [], ""),
+      },
+      {
+        ...base,
+        id: "ui",
+        name: "界面",
+        path: "/fixture/ui.md",
+        content: serializeRule("UI_RULE", "scenario", ["ui"], ""),
+      },
+    ],
+  });
+  await useHub.getState().send("数据库迁移", [], { mentionIds: ["resource:manual"] });
+  let req = mock.call.mock.calls.filter((c) => c[0] === "run_agent").at(-1)![1].request;
+  expect(req.instructions).toContain("ALWAYS_RULE");
+  expect(req.instructions).toContain("MANUAL_RULE");
+  expect(req.instructions).not.toContain("UI_RULE");
+  await useHub.getState().send("修复 UI 页面布局");
+  req = mock.call.mock.calls.filter((c) => c[0] === "run_agent").at(-1)![1].request;
+  expect(req.instructions).toContain("UI_RULE");
+  expect(req.instructions).not.toContain("MANUAL_RULE");
 });
 
-it('restores a terminal host projection without relaunching the waiting task or recounting its outcome',async()=>{
- let request:Record<string,unknown>|undefined;
- mock.call.mockImplementation(async(command,args)=>{if(command==='run_agent')request=args.request;});
- const job=useHub.getState().send('snapshot task');await vi.waitFor(()=>expect(request).toBeDefined());
- const recovered=JSON.parse(JSON.stringify(useHub.getState()));
- recovered.hostEventCursor=15;
- recovered.sessions[0].status='completed';
- recovered.sessions[0].nativeIds={'codex//':'canonical-thread'};
- const assistant=recovered.sessions[0].messages.find((m:{role:string})=>m.role==='assistant');
- assistant.status='completed';assistant.blocks=[{id:'answer',type:'text',text:'canonical recovered answer'}];
- useHub.setState({page:'settings',tool:'browser'});
- restoreHostSnapshot(recovered);await job;
- expect(mock.call.mock.calls.filter(c=>c[0]==='run_agent')).toHaveLength(1);
- expect(mock.outcome).not.toHaveBeenCalled();
- expect(useHub.getState().hostEventCursor).toBe(15);
- expect(useHub.getState().sessions[0].nativeIds).toEqual({'codex//':'canonical-thread'});
- expect(useHub.getState().sessions[0].messages.at(-1)!.blocks[0].text).toBe('canonical recovered answer');
- expect(useHub.getState().page).toBe('settings');expect(useHub.getState().tool).toBe('browser');
- handleEvent({sessionId:'task',runId:String(request!.runId),kind:'done',data:{status:'idle'}});
- expect(mock.outcome).not.toHaveBeenCalled();
+it("restores a terminal host projection without relaunching the waiting task or recounting its outcome", async () => {
+  let request: Record<string, unknown> | undefined;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") request = args.request;
+  });
+  const job = useHub.getState().send("snapshot task");
+  await vi.waitFor(() => expect(request).toBeDefined());
+  const recovered = JSON.parse(JSON.stringify(useHub.getState()));
+  recovered.hostEventCursor = 15;
+  recovered.sessions[0].status = "completed";
+  recovered.sessions[0].nativeIds = { "codex//": "canonical-thread" };
+  const assistant = recovered.sessions[0].messages.find(
+    (m: { role: string }) => m.role === "assistant",
+  );
+  assistant.status = "completed";
+  assistant.blocks = [{ id: "answer", type: "text", text: "canonical recovered answer" }];
+  useHub.setState({ page: "settings", tool: "browser" });
+  restoreHostSnapshot(recovered);
+  await job;
+  expect(mock.call.mock.calls.filter((c) => c[0] === "run_agent")).toHaveLength(1);
+  expect(mock.outcome).not.toHaveBeenCalled();
+  expect(useHub.getState().hostEventCursor).toBe(15);
+  expect(useHub.getState().sessions[0].nativeIds).toEqual({ "codex//": "canonical-thread" });
+  expect(useHub.getState().sessions[0].messages.at(-1)!.blocks[0].text).toBe(
+    "canonical recovered answer",
+  );
+  expect(useHub.getState().page).toBe("settings");
+  expect(useHub.getState().tool).toBe("browser");
+  handleEvent({
+    sessionId: "task",
+    runId: String(request!.runId),
+    kind: "done",
+    data: { status: "idle" },
+  });
+  expect(mock.outcome).not.toHaveBeenCalled();
 });
-it('does not mutate the current workspace if a recovered snapshot is invalid',()=>{
- const original=useHub.getState();
- const broken={...original,hostEventCursor:7,sessions:null};
- expect(()=>restoreHostSnapshot(broken as unknown as import('../src/lib/types').Snapshot)).toThrow('快照格式无效');
- expect(useHub.getState()).toBe(original);
+it("does not mutate the current workspace if a recovered snapshot is invalid", () => {
+  const original = useHub.getState();
+  const broken = { ...original, hostEventCursor: 7, sessions: null };
+  expect(() =>
+    restoreHostSnapshot(broken as unknown as import("../src/lib/types").Snapshot),
+  ).toThrow("快照格式无效");
+  expect(useHub.getState()).toBe(original);
 });
 
-it('keeps native historical retry output at its original position after renderer-local retry state is gone', () => {
-  const oldUser={id:'old-user',role:'user' as const,name:'你',time:1,blocks:[{id:'u',type:'text' as const,text:'original'}]};
-  const reply={id:'retry-reply',role:'assistant' as const,name:'Agent',agentId:'codex',nativeKey:'codex/default',retryOf:'old-user',runId:'retry-run',status:'thinking' as const,time:2,blocks:[]};
-  const laterUser={...oldUser,id:'later-user',time:3};
-  const laterReply={...reply,id:'later-reply',runId:'later-run',retryOf:undefined,status:'idle' as const,time:4};
-  useHub.setState({sessions:[{...session(),messages:[oldUser,reply,laterUser,laterReply],nativeIds:{'codex/default':'later-thread'},status:'thinking'}]});
-  handleEvent({sessionId:'task',runId:'retry-run',kind:'session',data:{id:'historical-thread'}});
-  handleEvent({sessionId:'task',runId:'retry-run',kind:'text',data:{id:'answer',text:'retry output',delta:true}});
-  expect(useHub.getState().sessions[0].messages.map(m=>m.id)).toEqual(['old-user','retry-reply','later-user','later-reply']);
-  expect(useHub.getState().sessions[0].messages[1].blocks.some(b=>b.text==='retry output')).toBe(true);
-  expect(useHub.getState().sessions[0].nativeIds['codex/default']).toBeUndefined();
+it("keeps native historical retry output at its original position after renderer-local retry state is gone", () => {
+  const oldUser = {
+    id: "old-user",
+    role: "user" as const,
+    name: "你",
+    time: 1,
+    blocks: [{ id: "u", type: "text" as const, text: "original" }],
+  };
+  const reply = {
+    id: "retry-reply",
+    role: "assistant" as const,
+    name: "Agent",
+    agentId: "codex",
+    nativeKey: "codex/default",
+    retryOf: "old-user",
+    runId: "retry-run",
+    status: "thinking" as const,
+    time: 2,
+    blocks: [],
+  };
+  const laterUser = { ...oldUser, id: "later-user", time: 3 };
+  const laterReply = {
+    ...reply,
+    id: "later-reply",
+    runId: "later-run",
+    retryOf: undefined,
+    status: "idle" as const,
+    time: 4,
+  };
+  useHub.setState({
+    sessions: [
+      {
+        ...session(),
+        messages: [oldUser, reply, laterUser, laterReply],
+        nativeIds: { "codex/default": "later-thread" },
+        status: "thinking",
+      },
+    ],
+  });
+  handleEvent({
+    sessionId: "task",
+    runId: "retry-run",
+    kind: "session",
+    data: { id: "historical-thread" },
+  });
+  handleEvent({
+    sessionId: "task",
+    runId: "retry-run",
+    kind: "text",
+    data: { id: "answer", text: "retry output", delta: true },
+  });
+  expect(useHub.getState().sessions[0].messages.map((m) => m.id)).toEqual([
+    "old-user",
+    "retry-reply",
+    "later-user",
+    "later-reply",
+  ]);
+  expect(
+    useHub.getState().sessions[0].messages[1].blocks.some((b) => b.text === "retry output"),
+  ).toBe(true);
+  expect(useHub.getState().sessions[0].nativeIds["codex/default"]).toBeUndefined();
 });
 
 it("persists a promoted project after completion, archiving and snapshot reload", async () => {
-  const workspaces = [{id:'first',name:'First',path:'/first'}, {id:'work',name:'Working',path:'/work'}];
-  useHub.setState({workspaces,sessions:[session()]});
-  useHub.getState().update({sessions:[{...session(),status:'thinking'}]});
-  expect(useHub.getState().workspaces.map(w=>w.id)).toEqual(['work','first']);
-  useHub.getState().update({sessions:[{...session(),status:'idle'}]});
-  useHub.getState().update({sessions:[{...session(),archivedAt:100}]});
+  const workspaces = [
+    { id: "first", name: "First", path: "/first" },
+    { id: "work", name: "Working", path: "/work" },
+  ];
+  useHub.setState({ workspaces, sessions: [session()] });
+  useHub.getState().update({ sessions: [{ ...session(), status: "thinking" }] });
+  expect(useHub.getState().workspaces.map((w) => w.id)).toEqual(["work", "first"]);
+  useHub.getState().update({ sessions: [{ ...session(), status: "idle" }] });
+  useHub.getState().update({ sessions: [{ ...session(), archivedAt: 100 }] });
   await useHub.getState().save();
-  const stored = mock.call.mock.calls.filter(c=>c[0]==='save_state').at(-1)![1].snapshot;
-  expect(stored.workspaces.map((w:any)=>w.id)).toEqual(['work','first']);
-  useHub.setState({...stored});
-  expect(useHub.getState().workspaces.map(w=>w.id)).toEqual(['work','first']);
+  const stored = mock.call.mock.calls.filter((c) => c[0] === "save_state").at(-1)![1].snapshot;
+  expect(stored.workspaces.map((w: any) => w.id)).toEqual(["work", "first"]);
+  useHub.setState({ ...stored });
+  expect(useHub.getState().workspaces.map((w) => w.id)).toEqual(["work", "first"]);
 });
 
-it('does not publish or save an unchanged resource scan during repeated navigation', async () => {
-  const resource = { id:'nav-rule', kind:'rule' as const, name:'Rule', path:'/fixture/project/rule.md', content:'unchanged', enabled:false };
+it("does not publish or save an unchanged resource scan during repeated navigation", async () => {
+  const resource = {
+    id: "nav-rule",
+    kind: "rule" as const,
+    name: "Rule",
+    path: "/fixture/project/rule.md",
+    content: "unchanged",
+    enabled: false,
+  };
   const resources = [resource];
-  useHub.setState({libraryRoot:'/fixture/library',resources,workspaces:[{id:'work',name:'Project',path:'/fixture/project'}]});
-  mock.call.mockImplementation(async (command,args) => command === 'scan_resources' && args.cwd === '/fixture/project' ? [{...resource,enabled:true}] : []);
+  useHub.setState({
+    libraryRoot: "/fixture/library",
+    resources,
+    workspaces: [{ id: "work", name: "Project", path: "/fixture/project" }],
+  });
+  mock.call.mockImplementation(async (command, args) =>
+    command === "scan_resources" && args.cwd === "/fixture/project"
+      ? [{ ...resource, enabled: true }]
+      : [],
+  );
   const updates = vi.fn();
   const unsubscribe = useHub.subscribe(updates);
   try {
-    await Promise.all([useHub.getState().scan(),useHub.getState().scan()]);
-    expect(mock.call.mock.calls.filter(call => call[0] === 'scan_resources')).toHaveLength(2);
+    await Promise.all([useHub.getState().scan(), useHub.getState().scan()]);
+    expect(mock.call.mock.calls.filter((call) => call[0] === "scan_resources")).toHaveLength(2);
     expect(useHub.getState().resources).toBe(resources);
     expect(updates).not.toHaveBeenCalled();
-    expect(mock.call.mock.calls.some(call => call[0] === 'save_state')).toBe(false);
-  } finally { unsubscribe(); }
+    expect(mock.call.mock.calls.some((call) => call[0] === "save_state")).toBe(false);
+  } finally {
+    unsubscribe();
+  }
 });
 
-it('merges a delayed scan into the current workspace resources without reverting a user toggle', async () => {
+it("merges a delayed scan into the current workspace resources without reverting a user toggle", async () => {
   let finish!: (resources: unknown[]) => void;
-  const first = { id:'first-rule',kind:'rule' as const,name:'First',path:'/fixture/project/rule.md',content:'first',enabled:true };
-  useHub.setState({libraryRoot:'/fixture/library',resources:[first],workspaces:[{id:'work',name:'Project',path:'/fixture/project'}]});
-  mock.call.mockImplementation(async (command,args) => {
-    if(command === 'scan_resources' && args.cwd === '/fixture/project') return new Promise(resolve => {finish=resolve;});
+  const first = {
+    id: "first-rule",
+    kind: "rule" as const,
+    name: "First",
+    path: "/fixture/project/rule.md",
+    content: "first",
+    enabled: true,
+  };
+  useHub.setState({
+    libraryRoot: "/fixture/library",
+    resources: [first],
+    workspaces: [{ id: "work", name: "Project", path: "/fixture/project" }],
+  });
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "scan_resources" && args.cwd === "/fixture/project")
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
     return [];
   });
   const scan = useHub.getState().scan();
-  const second = {...first,id:'second-rule',path:'/other/rule.md'};
-  useHub.setState({resources:[{...first,enabled:false},second]});
-  finish([{...first,content:'changed'}]);
+  const second = { ...first, id: "second-rule", path: "/other/rule.md" };
+  useHub.setState({ resources: [{ ...first, enabled: false }, second] });
+  finish([{ ...first, content: "changed" }]);
   await scan;
-  expect(useHub.getState().resources).toEqual([second,{...first,content:'changed',enabled:false}]);
+  expect(useHub.getState().resources).toEqual([
+    second,
+    { ...first, content: "changed", enabled: false },
+  ]);
 });
-it('edits a historical message in place and preserves later turns',async()=>{
- const user={id:'edit-user',role:'user' as const,name:'你',time:1,blocks:[{id:'text',type:'text' as const,text:'original'}]};
- const later={...user,id:'later-user',time:3,blocks:[{id:'later-text',type:'text' as const,text:'later request'}]};
- const reply={id:'old-answer',role:'assistant' as const,name:'Codex',time:2,status:'completed' as const,blocks:[{id:'answer',type:'text' as const,text:'old reply'}]};
- useHub.setState({sessions:[{...session(),nativeIds:{'codex//':'old-thread'},messages:[user,reply,later,{...reply,id:'later-answer',time:4}]}]});
- await useHub.getState().send('edited request',[],{sessionId:'task',editMessageId:'edit-user'});
- const messages=useHub.getState().sessions[0].messages;
- expect(messages.map(m=>m.id)).toEqual(['edit-user',expect.any(String),'later-user','later-answer']);
- expect(messages[0]).toMatchObject({time:1,blocks:[expect.objectContaining({text:'edited request'})]});
- const request=mock.call.mock.calls.find(([command])=>command==='run_agent')?.[1]?.request;
- expect(request.prompt).toContain('edited request');expect(request.prompt).not.toContain('later request');expect(request.resumeId).toBeFalsy();
+it("edits a historical message in place and preserves later turns", async () => {
+  const user = {
+    id: "edit-user",
+    role: "user" as const,
+    name: "你",
+    time: 1,
+    blocks: [{ id: "text", type: "text" as const, text: "original" }],
+  };
+  const later = {
+    ...user,
+    id: "later-user",
+    time: 3,
+    blocks: [{ id: "later-text", type: "text" as const, text: "later request" }],
+  };
+  const reply = {
+    id: "old-answer",
+    role: "assistant" as const,
+    name: "Codex",
+    time: 2,
+    status: "completed" as const,
+    blocks: [{ id: "answer", type: "text" as const, text: "old reply" }],
+  };
+  useHub.setState({
+    sessions: [
+      {
+        ...session(),
+        nativeIds: { "codex//": "old-thread" },
+        messages: [user, reply, later, { ...reply, id: "later-answer", time: 4 }],
+      },
+    ],
+  });
+  await useHub
+    .getState()
+    .send("edited request", [], { sessionId: "task", editMessageId: "edit-user" });
+  const messages = useHub.getState().sessions[0].messages;
+  expect(messages.map((m) => m.id)).toEqual([
+    "edit-user",
+    expect.any(String),
+    "later-user",
+    "later-answer",
+  ]);
+  expect(messages[0]).toMatchObject({
+    time: 1,
+    blocks: [expect.objectContaining({ text: "edited request" })],
+  });
+  const request = mock.call.mock.calls.find(([command]) => command === "run_agent")?.[1]?.request;
+  expect(request.prompt).toContain("edited request");
+  expect(request.prompt).not.toContain("later request");
+  expect(request.resumeId).toBeFalsy();
 });
-it('removes selected messages and invalidates the old native context',()=>{
- const messages=['keep','remove','keep-too'].map(id=>({id,role:'user' as const,name:'你',time:1,blocks:[{id:id+'-text',type:'text' as const,text:id}]}));
- useHub.setState({sessions:[{...session(),nativeIds:{key:'old'},messages}]});
- useHub.getState().removeMessages('task',['remove']);
- expect(useHub.getState().sessions[0].messages.map(m=>m.id)).toEqual(['keep','keep-too']);
- expect(useHub.getState().sessions[0].nativeIds).toEqual({});
+it("removes selected messages and invalidates the old native context", () => {
+  const messages = ["keep", "remove", "keep-too"].map((id) => ({
+    id,
+    role: "user" as const,
+    name: "你",
+    time: 1,
+    blocks: [{ id: id + "-text", type: "text" as const, text: id }],
+  }));
+  useHub.setState({ sessions: [{ ...session(), nativeIds: { key: "old" }, messages }] });
+  useHub.getState().removeMessages("task", ["remove"]);
+  expect(useHub.getState().sessions[0].messages.map((m) => m.id)).toEqual(["keep", "keep-too"]);
+  expect(useHub.getState().sessions[0].nativeIds).toEqual({});
 });
 
-it('loads a role-referenced disabled skill and knowledge scope without leaking them to another role',async()=>{
- const roles=seed.roles.filter(role=>['architect','reviewer'].includes(role.id)).map(role=>role.id==='architect'?{...role,mentionIds:['resource:role-skill','resource:role-knowledge']}:role);
- useHub.setState({sessions:[session('team')],roles,resources:[
-  {id:'role-skill',kind:'skill',name:'角色技能',path:'/fixture/.lumo/skills/role/SKILL.md',content:'ROLE_ONLY_CAPABILITY',enabled:false},
-  {id:'role-knowledge',kind:'knowledge',name:'角色知识库',path:'/fixture/.lumo/knowledge/role',content:'',enabled:false},
- ] as any});
- let turn=0;
- mock.call.mockImplementation(async(command,args)=>{
-  if(command!=='run_agent')return;
-  const responses=[
-   '安排<lumo-team>{"state":"continue","tasks":[{"id":"check","title":"检查","instruction":"检查","roleId":"reviewer","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
-   '完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-   '交付<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
-  ];
-  complete(args!.request as any,responses[turn++]);
- });
- await useHub.getState().send('按角色能力执行');
- const calls=mock.call.mock.calls.filter(c=>c[0]==='run_agent');
- expect(calls[0][1].request.instructions).toContain('ROLE_ONLY_CAPABILITY');
- expect(calls[0][1].request.knowledgePaths).toContain('/fixture/.lumo/knowledge/role');
- expect(calls[1][1].request.instructions).not.toContain('ROLE_ONLY_CAPABILITY');
- expect(calls[1][1].request.knowledgePaths).not.toContain('/fixture/.lumo/knowledge/role');
+it("loads a role-referenced disabled skill and knowledge scope without leaking them to another role", async () => {
+  const roles = seed.roles
+    .filter((role) => ["architect", "reviewer"].includes(role.id))
+    .map((role) =>
+      role.id === "architect"
+        ? { ...role, mentionIds: ["resource:role-skill", "resource:role-knowledge"] }
+        : role,
+    );
+  useHub.setState({
+    sessions: [session("team")],
+    roles,
+    resources: [
+      {
+        id: "role-skill",
+        kind: "skill",
+        name: "角色技能",
+        path: "/fixture/.lumo/skills/role/SKILL.md",
+        content: "ROLE_ONLY_CAPABILITY",
+        enabled: false,
+      },
+      {
+        id: "role-knowledge",
+        kind: "knowledge",
+        name: "角色知识库",
+        path: "/fixture/.lumo/knowledge/role",
+        content: "",
+        enabled: false,
+      },
+    ] as any,
+  });
+  let turn = 0;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command !== "run_agent") return;
+    const responses = [
+      '安排<lumo-team>{"state":"continue","tasks":[{"id":"check","title":"检查","instruction":"检查","roleId":"reviewer","dependsOn":[],"access":"read","paths":[]}]}</lumo-team>',
+      '完成<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+      '交付<lumo-team>{"state":"complete","tasks":[]}</lumo-team>',
+    ];
+    complete(args!.request as any, responses[turn++]);
+  });
+  await useHub.getState().send("按角色能力执行");
+  const calls = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
+  expect(calls[0][1].request.instructions).toContain("ROLE_ONLY_CAPABILITY");
+  expect(calls[0][1].request.knowledgePaths).toContain("/fixture/.lumo/knowledge/role");
+  expect(calls[1][1].request.instructions).not.toContain("ROLE_ONLY_CAPABILITY");
+  expect(calls[1][1].request.knowledgePaths).not.toContain("/fixture/.lumo/knowledge/role");
 });
 
-describe('@team and prompt queue acknowledgement', () => {
-  it('promotes an existing ordinary conversation and preserves its history', async () => {
-    const prior = { id:'old', role:'assistant' as const, name:'Agent', time:1, status:'completed' as const, blocks:[{id:'body',type:'text' as const,text:'已有结论'}] };
-    useHub.setState({sessions:[{...session(),messages:[{id:'old-user',role:'user',name:'你',time:0,blocks:[{id:'q',type:'text',text:'前一轮请求'}]},prior]}]});
-    mock.call.mockImplementation(async (command,args) => {
-      if(command==='run_agent') {
-        const request=args!.request;
-        const phase=String(request.instructions);
-        const control=phase.includes('作为协调者，分析用户需求')
-          ? {state:'continue',tasks:[{id:'do-work',roleId:'architect',title:'执行',instruction:'实际执行',dependsOn:[],access:'read',paths:[]}]}
-          : {state:'complete',tasks:[]};
-        complete(request,'真实结果\n<lumo-team>'+JSON.stringify(control)+'</lumo-team>');
+describe("@team and prompt queue acknowledgement", () => {
+  it("promotes an existing ordinary conversation and preserves its history", async () => {
+    const prior = {
+      id: "old",
+      role: "assistant" as const,
+      name: "Agent",
+      time: 1,
+      status: "completed" as const,
+      blocks: [{ id: "body", type: "text" as const, text: "已有结论" }],
+    };
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          messages: [
+            {
+              id: "old-user",
+              role: "user",
+              name: "你",
+              time: 0,
+              blocks: [{ id: "q", type: "text", text: "前一轮请求" }],
+            },
+            prior,
+          ],
+        },
+      ],
+    });
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "run_agent") {
+        const request = args!.request;
+        const phase = String(request.instructions);
+        const control = phase.includes("作为协调者，分析用户需求")
+          ? {
+              state: "continue",
+              tasks: [
+                {
+                  id: "do-work",
+                  roleId: "architect",
+                  title: "执行",
+                  instruction: "实际执行",
+                  dependsOn: [],
+                  access: "read",
+                  paths: [],
+                },
+              ],
+            }
+          : { state: "complete", tasks: [] };
+        complete(request, "真实结果\n<lumo-team>" + JSON.stringify(control) + "</lumo-team>");
       }
     });
-    await useHub.getState().send('@team 请一起完成这项工作');
-    const current=useHub.getState().sessions[0];
-    expect(current.mode).toBe('team');
-    expect(current.messages.slice(0,2)).toEqual([{id:'old-user',role:'user',name:'你',time:0,blocks:[{id:'q',type:'text',text:'前一轮请求'}]},prior]);
+    await useHub.getState().send("@team 请一起完成这项工作");
+    const current = useHub.getState().sessions[0];
+    expect(current.mode).toBe("team");
+    expect(current.messages.slice(0, 2)).toEqual([
+      {
+        id: "old-user",
+        role: "user",
+        name: "你",
+        time: 0,
+        blocks: [{ id: "q", type: "text", text: "前一轮请求" }],
+      },
+      prior,
+    ]);
     expect(current.teamRun).toBeDefined();
-    expect(current.messages.some(m=>m.role==='assistant'&&m.roleId)).toBe(true);
+    expect(current.messages.some((m) => m.role === "assistant" && m.roleId)).toBe(true);
   });
-  it('starts a queued @team request after the ordinary turn ends, without requeuing itself', async () => {
-    useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'previous',role:'assistant',runId:'old',name:'Agent',time:1,status:'thinking',blocks:[]}]}]});
-    await useHub.getState().send('@team 请一起完成后续任务');
-    expect(useHub.getState().sessions[0].mode).toBe('single');
+  it("starts a queued @team request after the ordinary turn ends, without requeuing itself", async () => {
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          status: "thinking",
+          messages: [
+            {
+              id: "previous",
+              role: "assistant",
+              runId: "old",
+              name: "Agent",
+              time: 1,
+              status: "thinking",
+              blocks: [],
+            },
+          ],
+        },
+      ],
+    });
+    await useHub.getState().send("@team 请一起完成后续任务");
+    expect(useHub.getState().sessions[0].mode).toBe("single");
     expect(useHub.getState().sessions[0].queuedMessages?.[0]?.teamRequested).toBe(true);
-    useHub.setState({sessions:useHub.getState().sessions.map(s=>({...s,status:'completed',messages:s.messages.map(m=>({...m,status:'completed'}))}))});
-    mock.call.mockImplementation(async(command,args)=>{
-      if(command==='run_agent')complete(args!.request,'结果\n<lumo-team>'+JSON.stringify({state:'complete',tasks:[]})+'</lumo-team>');
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((s) => ({
+        ...s,
+        status: "completed",
+        messages: s.messages.map((m) => ({ ...m, status: "completed" })),
+      })),
+    });
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "run_agent")
+        complete(
+          args!.request,
+          "结果\n<lumo-team>" + JSON.stringify({ state: "complete", tasks: [] }) + "</lumo-team>",
+        );
     });
     await useHub.getState().tickExecutions();
-    await vi.waitFor(()=>expect(useHub.getState().sessions[0].teamRun).toBeDefined());
-    await vi.waitFor(()=>expect(useHub.getState().sessions[0].status).not.toBe('thinking'));
-    expect(useHub.getState().sessions[0].mode).toBe('team');
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].teamRun).toBeDefined());
+    await vi.waitFor(() => expect(useHub.getState().sessions[0].status).not.toBe("thinking"));
+    expect(useHub.getState().sessions[0].mode).toBe("team");
     expect(useHub.getState().sessions[0].queuedMessages).toHaveLength(0);
   });
-  it('acknowledges the durable queue before native preparation finishes', async () => {
-    vi.stubGlobal('window',{__TAURI_INTERNALS__:{}});
-    const running={id:'active',role:'assistant' as const,name:'Agent',runId:'active-run',time:1,status:'thinking' as const,blocks:[]};
-    useHub.setState({sessions:[{...session(),status:'thinking',messages:[{id:'u',role:'user',name:'你',time:0,blocks:[{id:'t',type:'text',text:'原任务'}]},running]}]});
-    let release!: (value:unknown)=>void;
-    mock.call.mockImplementation(async(command,args)=>{
-      if(command==='host_prepare_single')return new Promise(resolve=>{release=resolve;});
-      if(command==='host_queue_enqueue'||command==='host_queue_schedule') {
-        const preparing=command==='host_queue_enqueue';
-        return {messageId:args!.message.id,sessionId:'task',revision:preparing?0:1,ordinal:1,status:'queued',message:args!.message,createdAt:1,updatedAt:1,preparing};
+  it("acknowledges the durable queue before native preparation finishes", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const running = {
+      id: "active",
+      role: "assistant" as const,
+      name: "Agent",
+      runId: "active-run",
+      time: 1,
+      status: "thinking" as const,
+      blocks: [],
+    };
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          status: "thinking",
+          messages: [
+            {
+              id: "u",
+              role: "user",
+              name: "你",
+              time: 0,
+              blocks: [{ id: "t", type: "text", text: "原任务" }],
+            },
+            running,
+          ],
+        },
+      ],
+    });
+    let release!: (value: unknown) => void;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "host_prepare_single")
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      if (command === "host_queue_enqueue" || command === "host_queue_schedule") {
+        const preparing = command === "host_queue_enqueue";
+        return {
+          messageId: args!.message.id,
+          sessionId: "task",
+          revision: preparing ? 0 : 1,
+          ordinal: 1,
+          status: "queued",
+          message: args!.message,
+          createdAt: 1,
+          updatedAt: 1,
+          preparing,
+        };
       }
     });
-    const job=useHub.getState().send('执行时的补充');
-    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({queuePending:true});
+    const job = useHub.getState().send("执行时的补充");
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({ queuePending: true });
     await job;
-    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({hostQueued:true,queuePreparing:true});
+    expect(useHub.getState().sessions[0].queuedMessages?.[0]).toMatchObject({
+      hostQueued: true,
+      queuePreparing: true,
+    });
     expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePending).toBeUndefined();
-    await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
-    release({request:{},assistant:{},resumePrompt:'补充',contextRuns:[]});
-    await vi.waitFor(()=>expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePreparing).toBe(false));
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    release({ request: {}, assistant: {}, resumePrompt: "补充", contextRuns: [] });
+    await vi.waitFor(() =>
+      expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePreparing).toBe(false),
+    );
     vi.unstubAllGlobals();
   });
 });

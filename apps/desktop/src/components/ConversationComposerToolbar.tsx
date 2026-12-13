@@ -23,7 +23,17 @@ export function ConversationComposerToolbar({
   team,
   children,
 }: {
-  session?: Partial<Pick<Session, "workspaceId" | "contextIds" | "providerInstanceId" | "nativeModel" | "profileId" | "reasoningEffort">>;
+  session?: Partial<
+    Pick<
+      Session,
+      | "workspaceId"
+      | "contextIds"
+      | "providerInstanceId"
+      | "nativeModel"
+      | "profileId"
+      | "reasoningEffort"
+    >
+  >;
   agent?: Agent;
   installed: Agent[];
   permission: PermissionMode;

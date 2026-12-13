@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
-import { Input } from "@lumo/ui";
+import { Input, MessageFeedback } from "@lumo/ui";
 import { call, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import type {
-  NotificationChannel,
-  NotificationKind,
-} from "../lib/notifications";
+import type { NotificationChannel, NotificationKind } from "../lib/notifications";
 import { Select } from "./Select";
 interface Field {
   key: string;
@@ -36,8 +33,7 @@ const fields: Partial<Record<NotificationKind, Field[]>> = {
   ],
 };
 const guides: Partial<Record<NotificationKind, string>> = {
-  wechat:
-    "复用扫码建立的 ClawBot 会话，只接受扫码用户的私聊。开启后新收到的文字可直接创建任务。",
+  wechat: "复用扫码建立的 ClawBot 会话，只接受扫码用户的私聊。开启后新收到的文字可直接创建任务。",
   feishu:
     "创建企业自建应用，启用机器人和长连接事件订阅 im.message.receive_v1，授予接收消息和发送消息权限并发布。接收会话填 chat_id（oc_…），授权用户填 open_id（ou_…）。群中需 @当前应用机器人。",
   wecom:
@@ -114,9 +110,7 @@ export function ChannelControlSettings({
               label="聊天任务 Agent"
               value={value.config.controlAgentId || ""}
               options={agents
-                .filter((a) =>
-                  detections.some((d) => d.id === a.id && d.installed),
-                )
+                .filter((a) => detections.some((d) => d.id === a.id && d.installed))
                 .map((a) => ({ value: a.id, label: a.name }))}
               onValueChange={(id) => patch("controlAgentId", id)}
             />
@@ -153,15 +147,10 @@ export function ChannelControlSettings({
                 autoComplete="off"
                 spellCheck={false}
                 type={field.secret ? "password" : "text"}
-                required={
-                  !field.optional &&
-                  !value.configuredSecrets.includes(field.key)
-                }
+                required={!field.optional && !value.configuredSecrets.includes(field.key)}
                 value={value.config[field.key] || ""}
                 placeholder={
-                  value.configuredSecrets.includes(field.key)
-                    ? "已保存，留空保留"
-                    : undefined
+                  value.configuredSecrets.includes(field.key) ? "已保存，留空保留" : undefined
                 }
                 onChange={(e) => patch(field.key, e.target.value)}
               />
@@ -202,16 +191,15 @@ export function ChannelControlSettings({
             </label>
           )}
           <p className="notification-help">
-            直接发送文字创建独立任务；/status 查看状态，/result 查看结果，/stop
-            停止，/reply 任务ID 补充内容。只处理开启后收到的新消息，最多同时执行
-            3 个聊天任务。权限确认在 Lumo 中完成。
+            直接发送文字创建独立任务；/status 查看状态，/result 查看结果，/stop 停止，/reply 任务ID
+            补充内容。只处理开启后收到的新消息，最多同时执行 3 个聊天任务。权限确认在 Lumo 中完成。
           </p>
           <p className="notification-help" role="status">
             {connection
               ? `${connection.state === "connected" ? "已连接" : connection.state === "error" ? "连接异常" : "连接中"} · ${connection.detail}`
               : "保存渠道后建立接收连接。"}
-            {error && ` ${error}`}
           </p>
+          {error && <MessageFeedback>{error}</MessageFeedback>}
         </>
       )}
     </fieldset>

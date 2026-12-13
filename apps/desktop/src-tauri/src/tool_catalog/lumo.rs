@@ -1,0 +1,198 @@
+//! Read-only product guidance, with availability from this connection's catalog.
+use super::Module;
+use serde_json::{json, Value};
+
+pub(crate) fn reference_instructions(mentions: &[&str]) -> Option<String> {
+    let reference: Value = serde_json::from_str(include_str!("../../resources/lumo-guide.json"))
+        .expect("embedded Lumo reference");
+    mentions
+        .contains(&reference["id"].as_str()?)
+        .then(|| reference["instructions"].as_str().unwrap().to_owned())
+}
+
+pub(crate) fn message_instructions(message: &Value) -> Option<String> {
+    let mentions = message["mentionIds"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    reference_instructions(&mentions)
+}
+
+pub(super) fn module() -> Module {
+    Module {
+        id: "lumo".into(),
+        label: "Lumo 能力指南".into(),
+        description: "了解 Lumo 客户端可以做什么、如何组合能力实现用户需求；查看当前连接的可用模块和使用条件 lumo capabilities guide help 能力 指南 使用 方案".into(),
+        source: Value::Null,
+        tools: vec![json!({
+            "name": "lumo_guide",
+            "description": "只读查询 Lumo 能力指南。按用户问题返回适用场景、操作步骤、当前可发现的工具与使用条件，帮助规划在 Lumo 内的实现方案。不会创建或执行任务，不读取会话、文件或密钥。",
+            "inputSchema": {"type":"object","properties":{"question":{"type":"string","maxLength":2000}},"additionalProperties":false},
+            "annotations": {"readOnlyHint":true,"destructiveHint":false}
+        })],
+        declared: vec![],
+    }
+}
+
+pub(super) fn guide(modules: &[Module], question: &str) -> Value {
+    let scenarios = json!([
+        {"name":"设计界面与原型","keywords":"design 设计 界面 原型 画布 app ui","modules":["plugin:lumo.figma"],"steps":["在工具中启用 Design；已有设计从插件选取页面或节点并发送到当前会话。","Agent 搜索 design，加载 design_create 或 design_document；按引用和 revision 编辑真实节点。","调用 design_preview 检查实际渲染，修复溢出和遮挡后重新读取确认。"]},
+        {"name":"开发网页并验收","keywords":"web website browser 网站 网页 前端 开发 测试 验收","modules":["terminal","browser"],"steps":["在项目中打开会话，明确页面、功能和验收条件。","Agent 用 terminal_start 启动持续开发服务，terminal_read 检查日志。","用 browser_open 在 Lumo 工具浏览器打开服务，结合 snapshot、交互操作和截图验收，不能只凭编译通过交付。"]},
+        {"name":"需求到团队协作交付","keywords":"team requirement 项目 需求 团队 角色 协作 评审 分工","modules":["plugin:lumo.requirements","devices"],"steps":["在需求空间整理目标和验收条件，选取需求文档加入会话；未启用该插件时可先在普通会话讨论。","用户通过 @team 或会话模式启用团队协作，选择或配置角色和 Agent。","Agent 按需读取需求并分工；有独立跨电脑任务时先 device_list 核实可用电脑，再派发并等待结果。","由协调者检查实际产物和验收证据，在需求中记录进度与结论。"]},
+        {"name":"可重复流程与定时检查","keywords":"workflow schedule automation 工作流 流程 自动化 定时 巡检 收件箱 待办","modules":["task_inbox"],"steps":["在工作流工具中编排步骤、角色、输入和验收条件；可用时通过 @需求整理把已完成会话整理为可复用工作流。","在计划任务中配置时间、执行项目和 Agent；保存并核对计划状态。","让检查任务通过 task_inbox_propose 提交有依据的后续工作，进入收件箱等待用户确认；提交不等于执行。","工作流与计划的创建配置以客户端实际界面为准，指南不提供代替用户点击的写入接口。"]},
+        {"name":"知识、规则和经验复用","keywords":"knowledge memory skill 知识 文档 资料 记忆 经验 规则 技能","modules":["knowledge","memory"],"steps":["在资源管理中添加知识库、规则和 Skill，在当前项目或会话中启用或通过 @ 引用。","Agent 搜索并加载 knowledge 或 memory，按需检索来源与证据；引用具体片段，不把全部资料塞进每一轮。","Skill 是可读取的工作指南，MCP 是工具连接；只有实际配置且授权的资源可用。"]},
+        {"name":"办公文件与本机应用","keywords":"office docx pptx xlsx word excel 文档 报告 演示 幻灯 表格 应用 电脑","modules":["office","computer"],"steps":["Agent 查询 office 工具参数，创建真实可编辑的文档、演示或工作簿，并检查预览和内容。","需要使用本机应用时先发现 computer 工具并读取实际界面，再在授权范围内操作；受系统权限和平台支持限制。","将实际生成的文件作为交付物，说明验证结果。"]},
+        {"name":"扩展工具与项目工作区","keywords":"plugin mcp git deploy 插件 扩展 工具 部署 代码 分支","modules":[],"steps":["在工具或插件管理中启用已安装的插件，例如 Git 工作区、部署工具；在资源管理中配置 MCP。","插件声明 Agent 工具且当前会话满足资源条件后，可通过 tools_search 发现；仅有界面功能的插件需要用户在客户端操作。","Agent 根据当前工具返回的参数和权限执行，不能假定未返回的部署、Git 或客户端设置接口存在。"]}
+    ]);
+    let query = question.trim().to_lowercase();
+    let mut terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(String::from)
+        .collect();
+    let chars: Vec<char> = query.chars().collect();
+    terms.extend(
+        chars
+            .windows(2)
+            .filter(|pair| pair.iter().all(|c| !c.is_ascii() && c.is_alphanumeric()))
+            .map(|pair| pair.iter().collect::<String>()),
+    );
+    let mut ranked: Vec<_> = scenarios
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scenario| {
+            let haystack = format!("{} {}", scenario["name"], scenario["keywords"]).to_lowercase();
+            let score = terms
+                .iter()
+                .filter(|term| haystack.contains(term.as_str()))
+                .count();
+            let mut scenario = scenario.clone();
+            scenario.as_object_mut().unwrap().remove("keywords");
+            scenario["moduleAvailability"] = json!(scenario["modules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| {
+                    let module = modules.iter().find(|m| id.as_str() == Some(m.id.as_str()));
+                    json!({"module":id,"status":match module {
+                        Some(m) if !m.tools.is_empty() => "discoverable",
+                        Some(_) => "needs_reference",
+                        None => "not_in_current_connection"
+                    }})
+                })
+                .collect::<Vec<_>>());
+            (score, scenario)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let has_matches = ranked.iter().any(|(score, _)| *score > 0);
+    json!({
+        "title":"Lumo 能力指南",
+        "question":question,
+        "purpose":"结合用户目标选择 Lumo 内的能力与步骤，给出可实施的方案和验收方式。",
+        "consultationOnly":true,
+        "availabilityNote":"以下是当前工具连接可发现的模块。可发现不代表每项操作已获授权；实际调用仍校验会话、引用、平台和系统权限。未出现不代表客户端完全不支持，可能尚未安装、启用或关联资源。",
+        "availableModules": modules.iter().filter(|m|m.id!="lumo").map(|m|json!({
+            "module":m.id,"name":m.label,"description":m.description,
+            "availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),
+            "needsReference":m.declared.iter().filter(|t|!m.tools.iter().any(|a|a["name"]==t["name"]))
+                .map(|t|t["name"].clone()).collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
+        "scenarios":ranked.into_iter().filter(|(score,_)| !has_matches || *score>0).map(|(_,scenario)|scenario).collect::<Vec<_>>(),
+        "toolWorkflow":["tools_search 查询相关模块；空查询可分页查看当前目录。","tools_load 只加载本次所需工具，遵守模块 instructions。","只读操作用 tools_read，修改操作用 tools_call；使用返回的准确 module、tool 和 schema。","执行后读取真实结果并验证，工具不可用时说明原因与需要用户完成的配置。"],
+        "clientSetup":["在 Agent 管理中安装或配置 CLI、账号与模型，选择执行项目。","主会话和侧边会话均可通过 @lumo 请求能力咨询；通过 @ 引用角色、资料或插件资源。","团队、工作流、计划任务和插件功能受当前配置影响；需要用户在对应界面配置的步骤应明确列出。"],
+        "answerFormat":["先说明推荐方案及其与用户目标的关系。","列出所用能力、当前可用情况、前置条件和具体步骤。","区分用户界面操作与 Agent 可调用工具，并给出结果验证方式。","咨询时先给方案；只有用户要求实施时才执行写入或派发，不编造完成状态。"]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        tests::{call, payload},
+        Gateway,
+    };
+    use super::*;
+
+    #[tokio::test]
+    async fn guide_is_discoverable_loadable_and_readable_without_other_sources() {
+        let mut gateway = Gateway::default();
+        let found = payload(&call(&mut gateway, "tools_search", json!({"query":"lumo"})).await);
+        assert_eq!(found["modules"][0]["module"], "lumo");
+        let denied = call(
+            &mut gateway,
+            "tools_read",
+            json!({"module":"lumo","tool":"lumo_guide","arguments":{}}),
+        )
+        .await;
+        assert_eq!(denied["result"]["isError"], true);
+        let loaded = payload(&call(&mut gateway, "tools_load", json!({"module":"lumo"})).await);
+        assert_eq!(loaded["tools"][0]["annotations"]["readOnlyHint"], true);
+        let guide = payload(&call(&mut gateway, "tools_read", json!({"module":"lumo","tool":"lumo_guide","arguments":{"question":"如何开发网页并验收？"}})).await);
+        assert_eq!(guide["consultationOnly"], true);
+        assert_eq!(guide["availableModules"], json!([]));
+        assert_eq!(guide["scenarios"][0]["name"], "开发网页并验收");
+        assert_eq!(
+            guide["scenarios"][0]["moduleAvailability"][0]["status"],
+            "not_in_current_connection"
+        );
+        let invalid = call(
+            &mut gateway,
+            "tools_read",
+            json!({"module":"lumo","tool":"lumo_guide","arguments":{"execute":true}}),
+        )
+        .await;
+        assert_eq!(invalid["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn guide_rechecks_current_catalog_and_never_serializes_source_credentials() {
+        let mut gateway = Gateway {
+            sources: vec![
+                json!({"args":["--browser-mcp","http://127.0.0.1:1/private"],"env":{"LUMO_BROWSER_CAPABILITY":"secret-token"}}),
+            ],
+            ..Default::default()
+        };
+        call(&mut gateway, "tools_load", json!({"module":"lumo"})).await;
+        let request = json!({"module":"lumo","tool":"lumo_guide","arguments":{}});
+        let first = payload(&call(&mut gateway, "tools_read", request.clone()).await);
+        let browser = first["availableModules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["module"] == "browser")
+            .unwrap();
+        assert!(browser["availableTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "browser_open"));
+        assert!(!first.to_string().contains("secret-token"));
+        assert!(!first.to_string().contains("127.0.0.1"));
+        gateway.sources.clear();
+        let refreshed = payload(&call(&mut gateway, "tools_read", request).await);
+        assert_eq!(refreshed["availableModules"], json!([]));
+    }
+
+    #[test]
+    fn declared_plugin_tools_are_shown_as_needing_references() {
+        let modules = vec![Module {
+            id: "plugin:lumo.figma".into(),
+            label: "Design".into(),
+            description: "Design".into(),
+            source: Value::Null,
+            tools: vec![],
+            declared: vec![json!({"name":"lumo_figma_design_document"})],
+        }];
+        let result = guide(&modules, "设计原型");
+        assert_eq!(
+            result["availableModules"][0]["needsReference"][0],
+            "lumo_figma_design_document"
+        );
+        assert_eq!(
+            result["scenarios"][0]["moduleAvailability"][0]["status"],
+            "needs_reference"
+        );
+    }
+}

@@ -1,0 +1,384 @@
+.tool-history {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  container: execution-history / inline-size;
+}
+.tool-history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--workbench-toolbar, var(--soft));
+}
+.tool-history-toolbar > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.tool-history-toolbar strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.tool-history-toolbar > div > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.tool-history-toolbar .lumo-search-input {
+  width: min(260px, 50%);
+  min-width: 130px;
+  height: 32px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+  font-size: 12px;
+}
+.tool-history-toolbar .lumo-search-input > input {
+  height: 30px;
+  min-height: 30px;
+  font-size: 12px;
+  background: transparent;
+}
+.tool-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 10px 10px;
+  scrollbar-gutter: stable;
+}
+.tool-history-list > .history-item {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+.tool-history-list > .history-item > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  list-style: none;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 20px;
+  overflow: hidden;
+}
+.tool-history-list > .history-item > summary::-webkit-details-marker {
+  display: none;
+}
+.tool-history-list > .history-item > summary:hover {
+  background: var(--hover);
+}
+.tool-history-list > .history-item > summary:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tool-history-list > .history-item.selected > summary {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+}
+.tool-history-list .history-chevron {
+  flex: none;
+  color: var(--text-secondary);
+  transition: transform 140ms ease;
+}
+.tool-history-list details[open] .history-chevron {
+  transform: rotate(90deg);
+}
+.tool-history-list .history-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 24px;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.tool-history-list summary > strong {
+  flex: none;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.tool-history-list summary > .history-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.tool-history-list summary > .history-state {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 20px;
+  margin: 0 0 0 auto;
+  color: var(--text-secondary);
+}
+.tool-history-list .history-state > i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tool-history-list summary > .history-state.completed {
+  color: light-dark(#456f59, #9bcab0);
+}
+.tool-history-list > .history-item.failed .history-state,
+.tool-history-list > .history-item.failed .history-kind {
+  color: light-dark(#a23b32, #f2a296);
+}
+.tool-history-list > .history-item.running .history-state {
+  color: light-dark(#806025, #e2be76);
+}
+.tool-history-list > .history-item > section {
+  margin: 0;
+  padding: 8px 16px 10px 38px;
+  border-top: 1px solid var(--border);
+  background: var(--soft);
+}
+.tool-history-list > .history-item > section > small {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+.tool-history-list > .history-item > section > pre {
+  margin: 0;
+  max-height: 400px;
+  overflow: auto;
+  font:
+    12px/1.55 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.tool-history-list > .history-item > p {
+  font-size: 12px;
+  padding: 8px 16px;
+  color: var(--text-secondary);
+}
+.source-workbench {
+  min-height: 0;
+  container: source-workspace / inline-size;
+  background: var(--surface);
+}
+.source-workbench > .source-viewer {
+  overflow: hidden;
+  min-height: 0;
+}
+.source-workbench > .source-viewer > header {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  min-height: 52px;
+  padding: 8px 14px;
+  background: var(--workbench-toolbar, var(--soft));
+}
+.source-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.source-heading small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-workbench > .source-viewer > header strong {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 18px;
+}
+.source-workbench > .source-viewer > header small {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.source-viewer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.source-viewer-actions button {
+  height: 28px;
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+.source-workbench > aside {
+  flex: 0 0 clamp(170px, 25%, 240px);
+  min-height: 0;
+  background: var(--surface);
+}
+.source-list-heading {
+  min-height: 42px;
+  padding: 10px 12px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  font-size: 12px;
+}
+.source-list-heading strong {
+  font-weight: 550;
+}
+.source-list-heading > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.source-workbench .source-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 8px 8px;
+  padding: 0 8px;
+  min-height: 32px;
+  height: 32px;
+  flex: none;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--text-secondary);
+}
+.source-workbench .source-search input {
+  height: 30px;
+  min-height: 30px;
+  font-size: 12px;
+  background: transparent;
+  padding: 4px 0;
+  border: 0;
+  box-shadow: none;
+}
+.source-workbench .source-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 8px 12px;
+}
+.source-workbench .source-list > button {
+  min-height: 48px;
+  padding: 7px 8px;
+  margin-bottom: 3px;
+  gap: 9px;
+  font-size: 12px;
+  border-radius: 7px;
+  color: var(--text);
+}
+.source-workbench .source-list > button:hover {
+  background: var(--hover);
+}
+.source-workbench .source-list > button[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+}
+.source-workbench .source-list > button img {
+  width: 30px;
+  height: 32px;
+  flex: none;
+  object-fit: contain;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.source-workbench .source-list .source-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.source-item-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+}
+.source-item-copy small {
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-secondary);
+}
+.source-list > button[aria-pressed="true"] .source-item-copy small {
+  color: inherit;
+}
+.source-workbench .source-list > .lumo-empty {
+  padding: 24px 8px;
+  min-height: 0;
+}
+@container source-workspace (max-width:500px) {
+  .source-workbench > aside {
+    flex-basis: 150px;
+  }
+  .source-workbench > .source-viewer > header {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .source-workbench .source-list > button {
+    gap: 6px;
+    padding-inline: 6px;
+  }
+  .source-workbench .source-list > button img {
+    width: 24px;
+    height: 28px;
+  }
+  .source-list-heading {
+    padding-inline: 10px;
+  }
+}
+@container execution-history (max-width:420px) {
+  .tool-history-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .tool-history-toolbar .lumo-search-input {
+    width: 100%;
+    max-width: none;
+  }
+  .tool-history-list summary {
+    gap: 5px;
+  }
+  .tool-history-list .history-kind {
+    width: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-history-list .history-chevron {
+    transition: none;
+  }
+}

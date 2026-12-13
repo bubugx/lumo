@@ -61,14 +61,9 @@ export const controlMcp = {
   verify: () => call<void>("control_mcp_verify"),
   register: (name: string, redirectUris: string[]) =>
     call<ControlClient>("control_mcp_register", { name, redirectUris }),
-  decide: (
-    id: string,
-    allow: boolean,
-    projectIds: string[],
-    scopes: string[],
-  ) => call<void>("control_mcp_decide", { id, allow, projectIds, scopes }),
-  revoke: (id: string, client: boolean) =>
-    call<void>("control_mcp_revoke", { id, client }),
+  decide: (id: string, allow: boolean, projectIds: string[], scopes: string[]) =>
+    call<void>("control_mcp_decide", { id, allow, projectIds, scopes }),
+  revoke: (id: string, client: boolean) => call<void>("control_mcp_revoke", { id, client }),
 };
 export const scopeLabel = (scope: string) =>
   ({
@@ -76,6 +71,7 @@ export const scopeLabel = (scope: string) =>
     "lumo:files": "项目文件只读访问",
     "lumo:create": "创建会话",
     "lumo:execute": "执行任务",
+    "lumo:propose": "提交待确认任务",
   })[scope] || "未知权限";
 export const auditLabel = (action: string) =>
   ({
@@ -92,6 +88,7 @@ export const auditLabel = (action: string) =>
     "grant.revoked": "撤销授权",
     "thread.created": "创建会话",
     "task.queued": "任务已入队",
+    "task.proposed": "提交任务提案",
     "task.stop_requested": "请求停止任务",
     "token.issued": "发放令牌",
     "token.refreshed": "轮换令牌",

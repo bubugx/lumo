@@ -313,6 +313,9 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         role.map(|role| format!("## 角色与职责\n你的身份：{}\n{}", string(role, "name"), string(role, "identity")))
             .unwrap_or_else(|| "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。".into()),
     ];
+    if let Some(guide) = crate::tool_catalog::lumo::reference_instructions(&mentions) {
+        instructions.push(guide);
+    }
     if let Some(role) = role {
         instructions.push(format!("用户本条消息通过 @ 指派给：{}。由你直接处理本次请求。", string(role, "name")));
     }
@@ -379,7 +382,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
     if command_expanded {
-        prompt = format!("{}\n\n用户要求执行项目命令：\n{expanded_request}", transcript(messages));
+        let command_prompt = format!("用户要求执行项目命令：\n{expanded_request}");
+        prompt = if resume_id.is_some() { command_prompt } else {
+            format!("{}\n\n{command_prompt}", transcript(messages))
+        };
     }
     if agent.protocol == "claude" && body.trim().starts_with('/') && !command_expanded {
         prompt = user_text.clone();

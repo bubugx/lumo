@@ -21,7 +21,8 @@ export async function openConversationImageInSystem(
 }
 
 export async function openChatImagePreview(sessionId: string, attachmentId: string) {
-  const open = () => call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
+  const open = () =>
+    call<{ id: string; url: string }>("open_chat_image_preview", { sessionId, attachmentId });
   try {
     return await open();
   } catch (error) {
@@ -50,15 +51,11 @@ export interface CheckpointFilePreview {
   reason?: string | null;
 }
 export function artifactPath(href: string): string | null {
-  if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href))
-    return null;
+  if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href)) return null;
   try {
     const path = href.startsWith("file:") ? new URL(href).pathname : href;
     if (/^[a-z]+:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return null;
-    return decodeURIComponent(path).replace(
-      /(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/,
-      "",
-    );
+    return decodeURIComponent(path).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
   } catch {
     return null;
   }
@@ -86,12 +83,13 @@ export function openArtifact(
       path,
       revision: s.revision + 1,
     }));
-    if (foreground) hub.update({
-      tool: "files",
-      page: "workbench",
-      pluginId: plugin.id,
-      pluginSurface: surface,
-    });
+    if (foreground)
+      hub.update({
+        tool: "files",
+        page: "workbench",
+        pluginId: plugin.id,
+        pluginSurface: surface,
+      });
     return;
   }
   useFileRequest.setState((s) => ({
@@ -117,24 +115,21 @@ export function previewKind(path: string) {
   if (extension === "pptx") return "pptx";
   if (extension === "docx") return "docx";
   if (extension === "xlsx") return "xlsx";
-  if (
-    ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].includes(
-      extension,
-    )
-  )
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].includes(extension))
     return "image";
   if (["html", "htm"].includes(extension)) return "html";
   if (["mp4", "webm", "mov"].includes(extension)) return "video";
   if (["mp3", "wav", "ogg", "m4a"].includes(extension)) return "audio";
-  if (
-    ["ppt", "doc", "xls", "zip", "exe", "dmg", "woff", "ttf"].includes(
-      extension,
-    )
-  )
+  if (["ppt", "doc", "xls", "zip", "exe", "dmg", "woff", "ttf"].includes(extension))
     return "unsupported";
   return "code";
 }
 
 export function artifactUrlTransform(url: string) {
   return artifactPath(url) ? url : defaultUrlTransform(url);
+}
+
+export function initialFileView(path: string, diff = false): "code" | "diff" | "preview" {
+  if (diff) return "diff";
+  return ["code", "markdown", "html"].includes(previewKind(path)) ? "code" : "preview";
 }

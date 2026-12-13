@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./index.jsx",
-    "./style.css": "./style.css"
+    ".": "./index.tsx",
+    "./style.less": "./style.less"
   },
   "dependencies": {
     "react-dom": "19.1.0",
@@ -13,6 +13,7 @@
     "@lumo/ui": "workspace:*"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --noEmit -p tsconfig.json"
   }
 }

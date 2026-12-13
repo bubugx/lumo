@@ -23,8 +23,7 @@ const server = createServer(async (req, res) => {
   }
   if (req.url === "/emit") {
     const events = JSON.parse(body);
-    for (const event of events)
-      for (const socket of sockets) socket.send(JSON.stringify(event));
+    for (const event of events) for (const socket of sockets) socket.send(JSON.stringify(event));
     res.end("ok");
     return;
   }
@@ -50,7 +49,7 @@ ws.on("connection", (socket) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const endpoint = `http://127.0.0.1:${server.address().port}`;
-const source = `import React from'react';import{createRoot}from'react-dom/client';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{pollChannelTasks}from'./lib/channel-tasks';import{NotificationSettings}from'./components/NotificationSettings';import'./styles.css';import'./theme.css';
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{pollChannelTasks}from'./lib/channel-tasks';import{NotificationSettings}from'./components/NotificationSettings';import'./styles.less';import'./theme.less';
 const endpoint=${JSON.stringify(endpoint)};const checks=[];let timer;const check=(v,m)=>{if(!v)throw Error(m);checks.push(m)};const wait=async(fn)=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(r=>setTimeout(r,100));}throw Error('condition timeout');};const emit=async(events)=>fetch(endpoint+'/emit',{method:'POST',body:JSON.stringify(events)});const event=(id,text,user=123)=>({post_type:'message',message_type:'private',self_id:999,user_id:user,message_id:id,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text}}]});
 (async()=>{try{
 let dispatches=0;useHub.setState({...initial,sessions:[],workspaces:[{id:'qa-workspace',name:'隔离验收',path:${JSON.stringify(output)}}],detections:[{id:'codex',installed:true}],notify:()=>{},send:async(text,files,options)=>{dispatches++;useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===options.sessionId?{...s,status:'completed',messages:[...s.messages,{id:crypto.randomUUID(),role:'user',name:'用户',time:Date.now(),blocks:[{id:'u',type:'text',text}]},{id:crypto.randomUUID(),role:'assistant',name:'QA Agent',time:Date.now(),status:'completed',finishedAt:Date.now(),blocks:[{id:'text',type:'text',text:'QA 执行结果：'+text}]}]}:s)});}});
@@ -130,35 +129,16 @@ try {
   const result = await Promise.race([
     done,
     new Promise(
-      (_, j) =>
-        (timeout = setTimeout(
-          () => j(Error("Native channel task QA timeout")),
-          60000,
-        )),
+      (_, j) => (timeout = setTimeout(() => j(Error("Native channel task QA timeout")), 60000)),
     ),
   ]).finally(() => clearTimeout(timeout));
   assert.equal(result.passed, true, JSON.stringify(result));
   assert.equal(result.dispatches, 2);
   assert(replies.length >= 7, JSON.stringify(replies));
-  assert(
-    replies.every(
-      (r) =>
-        r.auth === "Bearer fixture-control-token" && r.body.user_id === 123,
-    ),
-  );
-  assert(
-    replies.some((r) =>
-      r.body.message[0].data.text.includes("QA 执行结果：生成报告"),
-    ),
-  );
-  assert(
-    replies.some((r) =>
-      r.body.message[0].data.text.includes("QA 执行结果：增加图表"),
-    ),
-  );
-  assert(
-    replies.some((r) => r.body.message[0].data.text.includes("已请求停止")),
-  );
+  assert(replies.every((r) => r.auth === "Bearer fixture-control-token" && r.body.user_id === 123));
+  assert(replies.some((r) => r.body.message[0].data.text.includes("QA 执行结果：生成报告")));
+  assert(replies.some((r) => r.body.message[0].data.text.includes("QA 执行结果：增加图表")));
+  assert(replies.some((r) => r.body.message[0].data.text.includes("已请求停止")));
   await writeFile(
     resolve(output, "result.json"),
     JSON.stringify(

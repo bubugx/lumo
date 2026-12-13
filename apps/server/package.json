@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file-if-exists=../../.env --watch src/index.mjs",
-    "start": "node --env-file-if-exists=../../.env src/index.mjs",
-    "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/app.mjs"
+    "dev": "node --experimental-strip-types --env-file-if-exists=../../.env --watch src/index.ts",
+    "start": "node --experimental-strip-types --env-file-if-exists=../../.env src/index.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --noEmit"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

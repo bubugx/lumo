@@ -35,12 +35,13 @@ export async function turnDigest(value: unknown): Promise<string> {
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(value)),
   );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const archivedDigests = new WeakMap<Message[], Map<string, Promise<{historyDigest:string;userDigest:string}>>>();
+const archivedDigests = new WeakMap<
+  Message[],
+  Map<string, Promise<{ historyDigest: string; userDigest: string }>>
+>();
 export async function turnReference(
   messages: Message[],
   userId: string,
@@ -48,26 +49,27 @@ export async function turnReference(
   nativeKey: string,
   kind: string,
 ): Promise<LogicalTurn | null> {
-  const index = messages.findIndex(
-    (message) => message.id === userId && message.role === "user",
-  );
-  if (index < 0 || messages.length > 20_000 || !globalThis.crypto?.subtle)
-    return null;
+  const index = messages.findIndex((message) => message.id === userId && message.role === "user");
+  if (index < 0 || messages.length > 20_000 || !globalThis.crypto?.subtle) return null;
   const before = messages.slice(0, index);
   let historyDigest: string, userDigest: string;
-  if (desktop && [...before, messages[index]].some(m => m.blocks.some(b => b.textSource))) {
+  if (desktop && [...before, messages[index]].some((m) => m.blocks.some((b) => b.textSource))) {
     let byUser = archivedDigests.get(messages);
-    if (!byUser) { byUser = new Map(); archivedDigests.set(messages, byUser); }
+    if (!byUser) {
+      byUser = new Map();
+      archivedDigests.set(messages, byUser);
+    }
     let job = byUser.get(userId);
     if (!job) {
       job = call("transcript_digests", { messages: [...before, messages[index]] });
       byUser.set(userId, job);
       void job.catch(() => byUser!.delete(userId));
     }
-    ({historyDigest, userDigest} = await job);
+    ({ historyDigest, userDigest } = await job);
   } else {
     [historyDigest, userDigest] = await Promise.all([
-      turnDigest(before.map(turnMessage)), turnDigest(turnMessage(messages[index])),
+      turnDigest(before.map(turnMessage)),
+      turnDigest(turnMessage(messages[index])),
     ]);
   }
   return {

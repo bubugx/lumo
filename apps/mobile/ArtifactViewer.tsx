@@ -1,10 +1,4 @@
-import React, {
-  createContext,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -22,9 +16,16 @@ import { colors } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 
 type ArtifactPage = { data: string; bytes: number; revision?: string; nextOffset: number | null };
-type CachedArtifact = { page: ArtifactPage; plain: boolean; blob?: Blob; size: number; expires: number };
+type CachedArtifact = {
+  page: ArtifactPage;
+  plain: boolean;
+  blob?: Blob;
+  size: number;
+  expires: number;
+};
 const artifactCache = new Map<string, CachedArtifact>();
-const knownText = /^(MD|MDX|MARKDOWN|TXT|CSV|TSV|JSONL?|CSS|SCSS|JSX?|MJS|CJS|TSX?|VUE|SVELTE|PY|RS|GO|JAVA|C|CPP|H|CS|RB|PHP|SH|BASH|SQL|XML|YA?ML|TOML|INI|LOG|DIFF|PATCH|CONFIG|ENV)$/i;
+const knownText =
+  /^(MD|MDX|MARKDOWN|TXT|CSV|TSV|JSONL?|CSS|SCSS|JSX?|MJS|CJS|TSX?|VUE|SVELTE|PY|RS|GO|JAVA|C|CPP|H|CS|RB|PHP|SH|BASH|SQL|XML|YA?ML|TOML|INI|LOG|DIFF|PATCH|CONFIG|ENV)$/i;
 function remember(key: string, page: ArtifactPage, plain: boolean, blob?: Blob) {
   const size = blob?.size ?? page.data.length * 2;
   const budget = 128 * 1024 * 1024;
@@ -39,16 +40,8 @@ function remember(key: string, page: ArtifactPage, plain: boolean, blob?: Blob) 
   }
 }
 type Artifact = { path: string; name: string; extension: string };
-const ArtifactContext = createContext<((href: string) => void) | undefined>(
-  undefined,
-);
-export function ArtifactTextLink({
-  href,
-  children,
-}: {
-  href: string;
-  children: React.ReactNode;
-}) {
+const ArtifactContext = createContext<((href: string) => void) | undefined>(undefined);
+export function ArtifactTextLink({ href, children }: { href: string; children: React.ReactNode }) {
   const open = useContext(ArtifactContext);
   return (
     <Text
@@ -65,9 +58,7 @@ export function ArtifactTextLink({
 }
 function pathOf(href: string) {
   try {
-    return decodeURIComponent(
-      href.startsWith("file:") ? new URL(href).pathname : href,
-    )
+    return decodeURIComponent(href.startsWith("file:") ? new URL(href).pathname : href)
       .replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "")
       .replaceAll("\\", "/")
       .replace(/^\.\//, "");
@@ -125,7 +116,14 @@ export function ArtifactScope({
   const paged = !!connection.state.snapshot.capabilities?.includes("artifact_pages");
   const textPreview = !!selected && knownText.test(selected.extension);
   const pairing = connection.state.pairing;
-  const cachePrefix = JSON.stringify([connection.state.activeDeviceId, pairing?.server, pairing?.room, sessionId, message.id, message.time]);
+  const cachePrefix = JSON.stringify([
+    connection.state.activeDeviceId,
+    pairing?.server,
+    pairing?.room,
+    sessionId,
+    message.id,
+    message.time,
+  ]);
   useEffect(() => {
     setSelected(undefined);
     return () => {
@@ -142,15 +140,13 @@ export function ArtifactScope({
     setError("");
     if (!selected) return;
     setBusy(true);
-    if (
-      !connection.state.snapshot.capabilities?.includes("message_artifacts")
-    ) {
+    if (!connection.state.snapshot.capabilities?.includes("message_artifacts")) {
       setError("请先将电脑端 Lumo 更新到支持产物查看的版本");
       setBusy(false);
       return;
     }
     const html = /^(HTML|HTM)$/.test(selected.extension);
-    let format = paged && !html ? textPreview ? "text" : "binary" : undefined;
+    let format = paged && !html ? (textPreview ? "text" : "binary") : undefined;
     const key = JSON.stringify([cachePrefix, selected.path, format, offset]);
     const show = (page: ArtifactPage) => {
       setData(page.data);
@@ -174,12 +170,21 @@ export function ArtifactScope({
     }
     let objectUrl = "";
     void (async () => {
-      const request = (position: number) => connection.request<ArtifactPage>("get_message_artifact", {
-        sessionId, messageId: message.id, path: selected.path, offset: position, format,
-      });
+      const request = (position: number) =>
+        connection.request<ArtifactPage>("get_message_artifact", {
+          sessionId,
+          messageId: message.id,
+          path: selected.path,
+          offset: position,
+          format,
+        });
       if (html && paged) {
         const metadata = await connection.request<{ bytes: number }>("get_message_artifact", {
-          sessionId, messageId: message.id, path: selected.path, offset: 0, format: "metadata",
+          sessionId,
+          messageId: message.id,
+          path: selected.path,
+          offset: 0,
+          format: "metadata",
         });
         if (stamp !== generation.current) return;
         if (metadata.bytes > 4 * 1024 * 1024) format = "text";
@@ -187,7 +192,9 @@ export function ArtifactScope({
       let page = await request(offset);
       if (stamp !== generation.current) return;
       const fileType = mime(selected.extension);
-      const fileBacked = format === "binary" && Platform.OS === "web" &&
+      const fileBacked =
+        format === "binary" &&
+        Platform.OS === "web" &&
         (/^(video|audio|image)\//.test(fileType) || fileType === "application/pdf");
       if (format === "binary" && !fileBacked && !fileType.startsWith("image/")) {
         // Unsupported inline formats can be downloaded directly without
@@ -198,7 +205,8 @@ export function ArtifactScope({
       const fragments: string[] = [];
       const binaryParts: BlobPart[] = [];
       const add = (chunk: string) => {
-        if (fileBacked) binaryParts.push(Uint8Array.from(atob(chunk), value => value.charCodeAt(0)));
+        if (fileBacked)
+          binaryParts.push(Uint8Array.from(atob(chunk), (value) => value.charCodeAt(0)));
         else fragments.push(chunk);
       };
       const bytes = page.bytes;
@@ -209,7 +217,8 @@ export function ArtifactScope({
           const position = page.nextOffset;
           page = await request(position);
           if (stamp !== generation.current) return;
-          if (page.revision !== revision || page.bytes !== bytes) throw Error("文件已更新，请重新打开预览");
+          if (page.revision !== revision || page.bytes !== bytes)
+            throw Error("文件已更新，请重新打开预览");
           if (page.nextOffset !== null && page.nextOffset <= position) throw Error("文件读取中断");
           add(page.data);
         }
@@ -272,7 +281,7 @@ export function ArtifactScope({
       const handle = file?.open();
       const parts: BlobPart[] = [];
       const write = (chunk: string) => {
-        const bytes = Uint8Array.from(atob(chunk), c => c.charCodeAt(0));
+        const bytes = Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0));
         if (handle) handle.writeBytes(bytes);
         else parts.push(bytes);
       };
@@ -284,12 +293,16 @@ export function ArtifactScope({
           while (position !== null) {
             if (stamp !== generation.current) return;
             const page: ArtifactPage = await connection.request("get_message_artifact", {
-              sessionId, messageId: message.id, path: selected.path, offset: position,
+              sessionId,
+              messageId: message.id,
+              path: selected.path,
+              offset: position,
               format: paged && (!html || plain) ? "binary" : undefined,
             });
             if (position === 0) revision = page.revision;
             if (revision !== page.revision) throw Error("文件已更新，请重新下载");
-            if (page.nextOffset !== null && page.nextOffset <= position) throw Error("文件读取中断");
+            if (page.nextOffset !== null && page.nextOffset <= position)
+              throw Error("文件读取中断");
             write(page.data);
             position = page.nextOffset;
           }
@@ -300,7 +313,8 @@ export function ArtifactScope({
       if (stamp !== generation.current) return;
       if (file) {
         const Sharing = await import("expo-sharing");
-        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri, { mimeType: fileType });
+        if (await Sharing.isAvailableAsync())
+          await Sharing.shareAsync(file.uri, { mimeType: fileType });
         else throw Error("当前设备不支持打开文件");
       } else {
         const url = URL.createObjectURL(new Blob(parts, { type: fileType }));
@@ -330,11 +344,7 @@ export function ArtifactScope({
               onPress={() => open(file.path)}
               style={s.card}
             >
-              <Ionicons
-                name="document-text-outline"
-                color={colors.secondary}
-                size={21}
-              />
+              <Ionicons name="document-text-outline" color={colors.secondary} size={21} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text numberOfLines={2} style={s.text}>
                   {file.name}
@@ -347,11 +357,7 @@ export function ArtifactScope({
         </View>
       )}
       {!!selected && (
-        <Modal
-          visible
-          animationType="slide"
-          onRequestClose={() => setSelected(undefined)}
-        >
+        <Modal visible animationType="slide" onRequestClose={() => setSelected(undefined)}>
           <View style={s.modal}>
             <View style={s.header}>
               <Text numberOfLines={1} style={[s.text, { flex: 1 }]}>
@@ -364,21 +370,22 @@ export function ArtifactScope({
                 onPress={() => void save()}
                 style={s.action}
               >
-                <Ionicons
-                  name="download-outline"
-                  size={22}
-                  color={colors.text}
-                />
+                <Ionicons name="download-outline" size={22} color={colors.text} />
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="刷新产物预览"
-                disabled={busy || downloadBusy} style={s.action} onPress={() => {
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="刷新产物预览"
+                disabled={busy || downloadBusy}
+                style={s.action}
+                onPress={() => {
                   for (const key of artifactCache.keys()) {
                     const [scope, path] = JSON.parse(key) as [string, string];
                     if (scope === cachePrefix && path === selected.path) artifactCache.delete(key);
                   }
                   setOffset(0);
-                  setReload(value => value + 1);
-                }}>
+                  setReload((value) => value + 1);
+                }}
+              >
                 <Ionicons name="refresh-outline" size={21} color={colors.text} />
               </Pressable>
               <Pressable
@@ -390,28 +397,59 @@ export function ArtifactScope({
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
             </View>
-            {busy && (
-              <ActivityIndicator
-                accessibilityLabel="加载产物"
-                color={colors.accent}
-              />
-            )}{" "}
+            {busy && <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />}{" "}
             {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
             {displayReady && (
-              <ArtifactBody key={offset} data={data} uri={previewUri} file={selected} plain={plain} />
+              <ArtifactBody
+                key={offset}
+                data={data}
+                uri={previewUri}
+                file={selected}
+                plain={plain}
+              />
             )}
-            {downloadBusy && <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />}
-            {displayReady && (offset > 0 || nextOffset !== null) && <View style={s.header}>
-              {offset > 0 && <Pressable accessibilityRole="button" style={s.action} onPress={() => setOffset(0)}><Text style={s.text}>回到开头</Text></Pressable>}
-              {nextOffset !== null && <Pressable accessibilityRole="button" style={s.action} onPress={() => setOffset(nextOffset)}><Text style={s.text}>下一段</Text></Pressable>}
-            </View>}
+            {downloadBusy && (
+              <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
+            )}
+            {displayReady && (offset > 0 || nextOffset !== null) && (
+              <View style={s.header}>
+                {offset > 0 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={s.action}
+                    onPress={() => setOffset(0)}
+                  >
+                    <Text style={s.text}>回到开头</Text>
+                  </Pressable>
+                )}
+                {nextOffset !== null && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={s.action}
+                    onPress={() => setOffset(nextOffset)}
+                  >
+                    <Text style={s.text}>下一段</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
           </View>
         </Modal>
       )}
     </ArtifactContext.Provider>
   );
 }
-function ArtifactBody({ data, uri, file, plain }: { data: string; uri: string; file: Artifact; plain: boolean }) {
+function ArtifactBody({
+  data,
+  uri,
+  file,
+  plain,
+}: {
+  data: string;
+  uri: string;
+  file: Artifact;
+  plain: boolean;
+}) {
   const type = mime(file.extension),
     url = uri || `data:${type};base64,${data}`;
   const loaded = !!(uri || data);
@@ -431,9 +469,7 @@ function ArtifactBody({ data, uri, file, plain }: { data: string; uri: string; f
       />
     );
   if (data && (file.extension === "HTML" || file.extension === "HTM")) {
-    const text = new TextDecoder().decode(
-      Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
-    );
+    const text = new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
     if (Platform.OS === "web")
       return React.createElement("iframe", {
         title: file.name,
@@ -450,15 +486,12 @@ function ArtifactBody({ data, uri, file, plain }: { data: string; uri: string; f
       style: { flex: 1, width: "100%", border: 0 },
     });
   if (plain || (data && (knownText.test(file.extension) || /^(HTML|HTM)$/.test(file.extension)))) {
-    const text = plain ? data : new TextDecoder().decode(
-      Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
-    );
+    const text = plain
+      ? data
+      : new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
-        <Text
-          selectable
-          style={[s.text, { fontFamily: "monospace", lineHeight: 23 }]}
-        >
+        <Text selectable style={[s.text, { fontFamily: "monospace", lineHeight: 23 }]}>
           {text}
         </Text>
       </ScrollView>
@@ -475,9 +508,7 @@ function ArtifactBody({ data, uri, file, plain }: { data: string; uri: string; f
       }}
     >
       <Ionicons name="document-outline" size={40} color={colors.muted} />
-      <Text style={s.text}>
-        使用右上角下载，在设备上的应用中查看此文件。
-      </Text>
+      <Text style={s.text}>使用右上角下载，在设备上的应用中查看此文件。</Text>
     </View>
   );
 }

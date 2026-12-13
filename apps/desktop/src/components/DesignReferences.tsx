@@ -14,9 +14,7 @@ export function DesignReferences({
   pending?: string[];
   onRemove?: (mention: string) => void;
 }) {
-  const references = useHub(
-    (s) => s.sessions.find((t) => t.id === sessionId)?.pluginContexts,
-  );
+  const references = useHub((s) => s.sessions.find((t) => t.id === sessionId)?.pluginContexts);
   const nodes = mentions.flatMap((mention) => {
     const id = designReferenceId(mention);
     const reference = id && references?.find((r) => r.id === id);
@@ -37,11 +35,7 @@ export function DesignReferences({
             <Frame size={14} />
             <span>{reference.label}</span>
             {pending.includes(reference.id) && (
-              <Loader2
-                size={12}
-                className="spin"
-                aria-label="正在关联设计节点"
-              />
+              <Loader2 size={12} className="spin" aria-label="正在关联设计节点" />
             )}
           </Button>
           {onRemove && (

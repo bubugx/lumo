@@ -1,31 +1,15 @@
 import { SessionDeliveries } from "./SessionDeliveries";
+import { Subagents } from "./Subagents";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useMemo, useRef } from "react";
-import {
-  File,
-  FilePlus2,
-  Image,
-  ListTree,
-  Plus,
-  Terminal,
-} from "lucide-react";
+import { File, FilePlus2, Image, ListTree, Plus, Terminal } from "lucide-react";
 import { useHub } from "../lib/store";
 import { openArtifact } from "../lib/file-preview";
-import {
-  executionOverview,
-} from "../lib/execution-overview";
-import {
-  openLiveTerminal,
-  openSources,
-  useTerminals,
-  watchTerminals,
-} from "../lib/tool-resources";
+import { executionOverview } from "../lib/execution-overview";
+import { openLiveTerminal, openSources, useTerminals, watchTerminals } from "../lib/tool-resources";
 import { Menu } from "./Select";
 import { executionStarted, sessionBusy } from "../lib/sessions";
-import {
-  executionFloatVisible,
-  useExecutionFloat,
-} from "../lib/execution-float-state";
+import { executionFloatVisible, useExecutionFloat } from "../lib/execution-float-state";
 
 function createArtifact(kind: string) {
   const hub = useHub.getState();
@@ -58,38 +42,49 @@ function createArtifact(kind: string) {
   );
 }
 export function ActivityFloat() {
-  const session = useHub((s) =>
-    s.sessions.find((t) => t.id === s.activeSession),
-  );
+  const session = useHub((s) => s.sessions.find((t) => t.id === s.activeSession));
   const enabled = useHub((s) => s.activityFloatEnabled !== false);
   const page = useHub((s) => s.page);
   const floatState = useExecutionFloat();
   const terminals = useTerminals((s) => s.items);
   const terminalError = useTerminals((s) => s.error);
-  const overview = useMemo(
-    () => executionOverview(session),
-    [session?.messages],
-  );
+  const overview = useMemo(() => executionOverview(session), [session?.messages]);
   const outputFiles = session && sessionBusy(session) ? [] : overview.files;
   const ref = useRef<HTMLElement>(null);
+  const reopenWidth = useRef<number>(undefined);
   useEffect(watchTerminals, []);
   useEffect(() => {
-    const host = ref.current?.closest(".workbench");
+    const host = ref.current?.closest<HTMLElement>(".workbench");
     if (!host) return;
     let frame = 0;
+    let previousWidth = host.getBoundingClientRect().width;
     const update = (width: number) => {
       const messageWidth =
-        Number.parseFloat(
-          getComputedStyle(host.querySelector(".messages") || host).maxWidth,
-        ) || 850;
+        Number.parseFloat(getComputedStyle(host.querySelector(".messages") || host).maxWidth) ||
+        850;
       const gutter = (width - messageWidth) / 2;
-      // A fixed overlay must fit beside centered messages, including their
-      // timestamp/copy actions. Never shrink the chat to make room for it.
-      const compact =
-        width < 1120 ||
-        window.innerHeight < 650 ||
-        gutter < 324;
+      const overviewWidth = Math.max(200, Math.min(292, width - 720));
+      const overviewSpace = overviewWidth + 32;
+      const compact = width < 840;
+      const state = useExecutionFloat.getState();
+      const enabled = useHub.getState().activityFloatEnabled !== false;
+      if (!enabled) reopenWidth.current = undefined;
+      if (compact && width < previousWidth - 1 && state.manualOpen) {
+        reopenWidth.current = enabled ? previousWidth : undefined;
+        state.reset();
+      }
+      previousWidth = width;
       useExecutionFloat.getState().setCompact(compact);
+      if (enabled && reopenWidth.current != null && width >= reopenWidth.current - 1) {
+        reopenWidth.current = undefined;
+        if (compact) useExecutionFloat.setState({ manualOpen: true });
+      }
+      host.toggleAttribute("data-overview-room", !compact);
+      host.style.setProperty("--execution-float-width", `${overviewWidth}px`);
+      host.style.setProperty(
+        "--execution-float-inset",
+        `${Math.max(0, Math.min(overviewSpace, messageWidth + 2 * overviewSpace - width))}px`,
+      );
       document.documentElement.style.setProperty(
         "--tool-mirror-width",
         `${Math.max(200, Math.min(292, gutter - 32))}px`,
@@ -105,16 +100,18 @@ export function ActivityFloat() {
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      host.removeAttribute("data-overview-room");
+      host.style.removeProperty("--execution-float-width");
+      host.style.removeProperty("--execution-float-inset");
     };
   }, []);
   useEffect(() => {
+    reopenWidth.current = undefined;
     useExecutionFloat.getState().reset();
     return () => useExecutionFloat.getState().reset();
   }, [session?.id, page]);
   const visible =
-    page === "workbench" &&
-    executionStarted(session) &&
-    executionFloatVisible(floatState, enabled);
+    page === "workbench" && executionStarted(session) && executionFloatVisible(floatState, enabled);
   useEffect(() => {
     const element = ref.current;
     let frame = 0;
@@ -133,22 +130,12 @@ export function ActivityFloat() {
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      document.documentElement.style.setProperty(
-        "--execution-float-height",
-        "0px",
-      );
+      document.documentElement.style.setProperty("--execution-float-height", "0px");
     };
   }, [visible]);
-  const processes = terminals.filter(
-    (t) => t.running && t.sessionId === session?.id,
-  );
+  const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
-    <aside
-      ref={ref}
-      className="execution-float"
-      hidden={!visible}
-      aria-label="会话执行概览"
-    >
+    <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
       <section>
         <header>
           <span>输出内容</span>
@@ -177,19 +164,12 @@ export function ActivityFloat() {
             >
               <File size={14} />
               <span>{file.path.split(/[\\/]/).pop()}</span>
-              {file.additions != null && (
-                <small className="lines-added">+{file.additions}</small>
-              )}
-              {file.deletions != null && (
-                <small className="lines-removed">−{file.deletions}</small>
-              )}
+              {file.additions != null && <small className="lines-added">+{file.additions}</small>}
+              {file.deletions != null && <small className="lines-removed">−{file.deletions}</small>}
             </UiButton>
           ))
         ) : (
-          <UiButton
-            className="execution-empty-action"
-            onClick={() => createArtifact("文档")}
-          >
+          <UiButton className="execution-empty-action" onClick={() => createArtifact("文档")}>
             <FilePlus2 size={14} />
             创建文件或站点
           </UiButton>
@@ -204,6 +184,7 @@ export function ActivityFloat() {
         )}
       </section>
       <SessionDeliveries session={page === "workbench" ? session : undefined} />
+      {visible && <Subagents key={session?.id} session={session} />}
       <section>
         <header>
           <span>后台进程</span>
@@ -222,9 +203,7 @@ export function ActivityFloat() {
           </UiButton>
         ))}
         {!processes.length && (
-          <p className="execution-empty">
-            {terminalError ? "无法读取本机进程" : "暂无后台进程"}
-          </p>
+          <p className="execution-empty">{terminalError ? "无法读取本机进程" : "暂无后台进程"}</p>
         )}
       </section>
       <section>
@@ -255,19 +234,12 @@ export function ActivityFloat() {
             <span>{source.name}</span>
           </UiButton>
         ))}
-        {!overview.sources.length && (
-          <p className="execution-empty">本会话发送的图片和文件</p>
-        )}
+        {!overview.sources.length && <p className="execution-empty">本会话发送的图片和文件</p>}
         {!!overview.sources.length && (
-          <UiButton
-            className="execution-see-all"
-            onClick={() => openSources(session!.id)}
-          >
+          <UiButton className="execution-see-all" onClick={() => openSources(session!.id)}>
             <ListTree size={13} />
             查看全部
-            {overview.sources.length > 2
-              ? ` ${overview.sources.length} 项`
-              : ""}
+            {overview.sources.length > 2 ? ` ${overview.sources.length} 项` : ""}
           </UiButton>
         )}
       </section>

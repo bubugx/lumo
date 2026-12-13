@@ -21,14 +21,9 @@ async function sourceFiles(directory, outputs = [], prefix = "") {
     withFileTypes: true,
   })) {
     const name = prefix + entry.name;
-    if (
-      ignored.has(entry.name) ||
-      name.endsWith(".tsbuildinfo") ||
-      outputs.includes(name)
-    )
+    if (ignored.has(entry.name) || name.endsWith(".tsbuildinfo") || outputs.includes(name))
       continue;
-    if (entry.isDirectory())
-      files.push(...(await sourceFiles(directory, outputs, name + "/")));
+    if (entry.isDirectory()) files.push(...(await sourceFiles(directory, outputs, name + "/")));
     else if (entry.isFile() || entry.isSymbolicLink()) files.push(name);
   }
   return files;
@@ -51,12 +46,7 @@ export async function buildDevPlugins(root, env) {
       .filter(([key]) => key.startsWith("VITE_") || key === "NODE_ENV")
       .sort();
     const hash = createHash("sha256").update(
-      JSON.stringify([
-        process.version,
-        process.platform,
-        process.arch,
-        buildEnv,
-      ]),
+      JSON.stringify([process.version, process.platform, process.arch, buildEnv]),
     );
     for (const file of [".npmrc", "node_modules/.modules.yaml"]) {
       const content = await optional(() => readFile(resolve(root, file)));
@@ -85,11 +75,8 @@ export async function buildDevPlugins(root, env) {
       const source = await sourceHash();
       const record = resolve(cache, basename(directory) + ".json");
       const saved = await optional(() => readFile(record, "utf8"));
-      const assets =
-        saved && (await optional(() => fingerprint(directory, outputs)));
-      const fresh = Boolean(
-        assets && saved === JSON.stringify([shared, source, assets]),
-      );
+      const assets = saved && (await optional(() => fingerprint(directory, outputs)));
+      const fresh = Boolean(assets && saved === JSON.stringify([shared, source, assets]));
       return {
         directory,
         name: pkg.name,
@@ -104,9 +91,7 @@ export async function buildDevPlugins(root, env) {
   const pending = plans.filter((plugin) => !plugin.fresh);
   const reused = plans.length - pending.length;
   if (pending.length) {
-    console.log(
-      `[Lumo] Building ${pending.length} local plugins (${reused} cached).`,
-    );
+    console.log(`[Lumo] Building ${pending.length} local plugins (${reused} cached).`);
     const filters = pending.flatMap((plugin) => ["--filter", plugin.name]);
     const build = spawnSync(
       "pnpm",
@@ -124,18 +109,13 @@ export async function buildDevPlugins(root, env) {
     if ((await sharedHash()) === shared) {
       await mkdir(cache, { recursive: true });
       await Promise.all(
-        pending.map(
-          async ({ directory, outputs, source, sourceHash, record }) => {
-            const assets = await fingerprint(directory, outputs);
-            if ((await sourceHash()) !== source) return;
-            const temporary = record + "." + randomUUID() + ".tmp";
-            await writeFile(
-              temporary,
-              JSON.stringify([shared, source, assets]),
-            );
-            await rename(temporary, record);
-          },
-        ),
+        pending.map(async ({ directory, outputs, source, sourceHash, record }) => {
+          const assets = await fingerprint(directory, outputs);
+          if ((await sourceHash()) !== source) return;
+          const temporary = record + "." + randomUUID() + ".tmp";
+          await writeFile(temporary, JSON.stringify([shared, source, assets]));
+          await rename(temporary, record);
+        }),
       );
     }
   }

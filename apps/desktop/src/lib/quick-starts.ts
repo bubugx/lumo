@@ -50,9 +50,7 @@ export function validateQuickStarts(value: unknown): QuickStart[] {
       !item.prompt.trim() ||
       item.prompt.trim().length > 8000
     )
-      throw new Error(
-        "请为每条提示填写标题（最多 40 字）与提示词（最多 8000 字）",
-      );
+      throw new Error("请为每条提示填写标题（最多 40 字）与提示词（最多 8000 字）");
     ids.add(item.id);
     return {
       id: item.id,

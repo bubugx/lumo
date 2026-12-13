@@ -30,11 +30,7 @@ export function MessageSelection({
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (
-          pointerSelecting ||
-          actions.current?.contains(document.activeElement)
-        )
-          return;
+        if (pointerSelecting || actions.current?.contains(document.activeElement)) return;
         const range = window.getSelection();
         if (
           !range ||
@@ -47,12 +43,8 @@ export function MessageSelection({
           return;
         }
         const text = range.toString().trim();
-        const { left, top, bottom, width, height } = range
-          .getRangeAt(0)
-          .getBoundingClientRect();
-        const viewport = host.current
-          .closest(".conversation-scroll")
-          ?.getBoundingClientRect();
+        const { left, top, bottom, width, height } = range.getRangeAt(0).getBoundingClientRect();
+        const viewport = host.current.closest(".conversation-scroll")?.getBoundingClientRect();
         if (
           !text ||
           (!height && !width) ||
@@ -62,9 +54,7 @@ export function MessageSelection({
           return;
         }
         const articleOf = (node: Node | null) =>
-          (node instanceof Element ? node : node?.parentElement)?.closest(
-            "article.message",
-          );
+          (node instanceof Element ? node : node?.parentElement)?.closest("article.message");
         const article = articleOf(range.anchorNode);
         setSelection({
           text,
@@ -121,9 +111,7 @@ export function MessageSelection({
       text: selection.text,
       sessionId,
       messageId: selection.messageId,
-      source: useHub
-        .getState()
-        .sessions.find((session) => session.id === sessionId)?.name,
+      source: useHub.getState().sessions.find((session) => session.id === sessionId)?.name,
     };
     window.getSelection()?.removeAllRanges();
     setSelection(undefined);

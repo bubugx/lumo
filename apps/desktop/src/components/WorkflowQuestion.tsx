@@ -1,12 +1,18 @@
-import { Button, Textarea } from "@lumo/ui";
+import { MessageFeedback, Button, Textarea } from "@lumo/ui";
 import { MessageCircleQuestion } from "lucide-react";
 import { useId, useState } from "react";
 import { errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import type { WorkflowQuestion as Question } from "../lib/workflows";
-import "../question-interaction.css";
+import "../question-interaction.less";
 
-export function WorkflowQuestion({ sessionId, question }: { sessionId: string; question: Question }) {
+export function WorkflowQuestion({
+  sessionId,
+  question,
+}: {
+  sessionId: string;
+  question: Question;
+}) {
   const field = useId();
   const [text, setText] = useState("");
   const [choiceIds, setChoiceIds] = useState<string[]>([]);
@@ -23,42 +29,86 @@ export function WorkflowQuestion({ sessionId, question }: { sessionId: string; q
     }
   }
 
-  return <form className="team-decision workflow-question" aria-label="工作流询问用户" onSubmit={event => {
-    event.preventDefault();
-    respond(confirm ? true : undefined);
-  }}>
-    <header className="decision-header">
-      <span className="decision-icon"><MessageCircleQuestion size={18} aria-hidden="true"/></span>
-      <div className="decision-heading">
-        <strong>{question.nodeName}</strong>
-        <span>{question.workflowName}</span>
+  return (
+    <form
+      className="team-decision workflow-question"
+      aria-label="工作流询问用户"
+      onSubmit={(event) => {
+        event.preventDefault();
+        respond(confirm ? true : undefined);
+      }}
+    >
+      <header className="decision-header">
+        <span className="decision-icon">
+          <MessageCircleQuestion size={18} aria-hidden="true" />
+        </span>
+        <div className="decision-heading">
+          <strong>{question.nodeName}</strong>
+          <span>{question.workflowName}</span>
+        </div>
+        <span className="decision-status" role="status">
+          {confirm ? "等待确认" : "等待回答"}
+        </span>
+      </header>
+      <div className="decision-body">
+        <p className="decision-question">{question.prompt}</p>
+        {question.choices ? (
+          <fieldset className="workflow-answer-options">
+            <legend>{multiple ? "选择一项或多项" : "选择一项"}</legend>
+            {question.choices.map((option) => (
+              <label key={option.id}>
+                <input
+                  type={multiple ? "checkbox" : "radio"}
+                  name={field}
+                  value={option.id}
+                  checked={choiceIds.includes(option.id)}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setChoiceIds((ids) =>
+                      multiple
+                        ? checked
+                          ? [...ids, option.id]
+                          : ids.filter((id) => id !== option.id)
+                        : [option.id],
+                    );
+                  }}
+                />
+                {option.label}
+              </label>
+            ))}
+          </fieldset>
+        ) : (
+          <label className="decision-note" htmlFor={field}>
+            {confirm ? "补充说明（可选）" : "你的回答"}
+            <Textarea
+              id={field}
+              value={text}
+              rows={3}
+              maxLength={12000}
+              required={!confirm}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </label>
+        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
       </div>
-      <span className="decision-status" role="status">{confirm ? "等待确认" : "等待回答"}</span>
-    </header>
-    <div className="decision-body">
-      <p className="decision-question">{question.prompt}</p>
-      {question.choices ? <fieldset className="workflow-answer-options">
-        <legend>{multiple ? "选择一项或多项" : "选择一项"}</legend>
-        {question.choices.map(option => <label key={option.id}>
-          <input type={multiple ? "checkbox" : "radio"} name={field} value={option.id}
-            checked={choiceIds.includes(option.id)} onChange={event => {
-              const checked = event.target.checked;
-              setChoiceIds(ids => multiple
-                ? checked ? [...ids, option.id] : ids.filter(id => id !== option.id)
-                : [option.id]);
-            }}/>
-          {option.label}
-        </label>)}
-      </fieldset> : <label className="decision-note" htmlFor={field}>
-        {confirm ? "补充说明（可选）" : "你的回答"}
-        <Textarea id={field} value={text} rows={3} maxLength={12000} required={!confirm} onChange={event => setText(event.target.value)}/>
-      </label>}
-      {error && <p role="alert">{error}</p>}
-    </div>
-    <footer className="decision-footer">
-      <Button type="button" className="secondary" onClick={() => void useHub.getState().stop(sessionId)}>停止流程</Button>
-      {confirm && <Button type="button" className="secondary" onClick={() => respond(false)}>拒绝执行</Button>}
-      <Button type="submit" className="primary" disabled={!ready}>{confirm ? "确认执行" : "提交回答"}</Button>
-    </footer>
-  </form>;
+      <footer className="decision-footer">
+        <Button
+          type="button"
+          className="secondary"
+          onClick={() => void useHub.getState().stop(sessionId)}
+        >
+          停止流程
+        </Button>
+        {confirm && (
+          <Button type="button" className="secondary" onClick={() => respond(false)}>
+            拒绝执行
+          </Button>
+        )}
+        <Button type="submit" className="primary" disabled={!ready}>
+          {confirm ? "确认执行" : "提交回答"}
+        </Button>
+      </footer>
+    </form>
+  );
 }

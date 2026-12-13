@@ -41,18 +41,28 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         &[
             &item("new", "新建会话", Some("CmdOrCtrl+N"))?,
             &item("project", "添加项目…", Some("CmdOrCtrl+O"))?,
-            &item("search", "搜索会话…", Some("CmdOrCtrl+K"))?,
+            &item("search", "全局搜索…", Some("CmdOrCtrl+K"))?,
             &separator()?,
             &Native::close_window(app, Some("关闭窗口"))?,
         ],
     )?;
+    #[cfg(target_os = "macos")]
+    let (undo, redo) = (
+        item("edit-undo", "撤销", Some("CmdOrCtrl+Z"))?,
+        item("edit-redo", "重做", Some("CmdOrCtrl+Shift+Z"))?,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (undo, redo) = (
+        Native::undo(app, Some("撤销"))?,
+        Native::redo(app, Some("重做"))?,
+    );
     let edit = Submenu::with_items(
         app,
         "编辑",
         true,
         &[
-            &Native::undo(app, Some("撤销"))?,
-            &Native::redo(app, Some("重做"))?,
+            &undo,
+            &redo,
             &separator()?,
             &Native::cut(app, Some("剪切"))?,
             &Native::copy(app, Some("复制"))?,
@@ -105,6 +115,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 }
 pub fn action(app: &AppHandle, id: &str) {
     match id {
+        #[cfg(target_os = "macos")]
+        "edit-undo" | "edit-redo" => {
+            let redo = id == "edit-redo";
+            let _ = app.run_on_main_thread(move || crate::macos::editor_edit(redo));
+        }
         "main" => {
             let _ = crate::focus_main(app.clone());
         }

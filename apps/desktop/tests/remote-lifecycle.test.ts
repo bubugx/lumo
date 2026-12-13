@@ -66,9 +66,7 @@ test("disconnect clears the UI without waiting for delayed credential persistenc
     approved: false,
     peer: "",
   });
-  expect(
-    call.mock.calls.filter(([name]) => name === "remote_credentials"),
-  ).toHaveLength(1);
+  expect(call.mock.calls.filter(([name]) => name === "remote_credentials")).toHaveLength(1);
   call.mockResolvedValue(null);
   finish();
   await saved;
@@ -88,7 +86,7 @@ test("a failed server revocation still removes local control and reports failure
       : Promise.resolve(null),
   );
   await expect(remoteClose()).rejects.toThrow("network unavailable");
-  expect(call).toHaveBeenCalledWith("remote_disconnect",{channel:"desktop"});
+  expect(call).toHaveBeenCalledWith("remote_disconnect", { channel: "desktop" });
   expect(useRemote.getState()).toMatchObject({
     config: undefined,
     approved: false,
@@ -99,15 +97,13 @@ test("a failed server revocation still removes local control and reports failure
 test("restoring a pairing from a previous deployment never sends its token to a different service", async () => {
   call.mockResolvedValue({ ...config, server: "https://previous.example.com" });
   await expect(restoreRemote()).rejects.toThrow("应用服务已更新");
-  expect(call.mock.calls.some(([name]) => name === "remote_connect")).toBe(
-    false,
-  );
+  expect(call.mock.calls.some(([name]) => name === "remote_connect")).toBe(false);
 });
 
 test("new connections accept only the current deployment service", async () => {
-  await expect(
-    remoteStart({ ...config, server: "https://other.example.com" }),
-  ).rejects.toThrow("重新连接手机");
+  await expect(remoteStart({ ...config, server: "https://other.example.com" })).rejects.toThrow(
+    "重新连接手机",
+  );
   expect(call).not.toHaveBeenCalled();
   await remoteStart(config);
   expect(call).toHaveBeenCalledWith("remote_connect", {
@@ -116,15 +112,13 @@ test("new connections accept only the current deployment service", async () => {
     token: config.desktopToken,
     key: config.key,
     connectionId: expect.any(String),
-    channel:"desktop",
+    channel: "desktop",
   });
 });
 
 test("pairing credentials have no version or time-based expiry and restore without rescanning", async () => {
   call.mockImplementation(async (name) =>
-    name === "remote_credentials"
-      ? { ...config, expires: 1, trusted: true }
-      : null,
+    name === "remote_credentials" ? { ...config, expires: 1, trusted: true } : null,
   );
   await restoreRemote();
   expect(useRemote.getState().config?.trusted).toBe(true);

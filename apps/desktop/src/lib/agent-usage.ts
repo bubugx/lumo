@@ -68,10 +68,7 @@ export function quotaWindows(quota?: AgentQuota) {
   );
 }
 const numeric = (v: unknown): v is number =>
-  typeof v === "number" &&
-  Number.isFinite(v) &&
-  v >= 0 &&
-  v <= Number.MAX_SAFE_INTEGER;
+  typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;
 export function recordUsage(
   records: Record<string, UsageRecord>,
   agentId: string,
@@ -114,9 +111,7 @@ export function recordUsage(
   ] as const) {
     const value = data[field];
     if (numeric(value)) {
-      next[field] = field.startsWith("context")
-        ? value
-        : Math.max(value, previous?.[field] || 0);
+      next[field] = field.startsWith("context") ? value : Math.max(value, previous?.[field] || 0);
       valid = true;
     } else if (previous?.[field] !== undefined) next[field] = previous[field];
   }
@@ -124,9 +119,7 @@ export function recordUsage(
   return { ...records, [key]: next };
 }
 export function summarizeUsage(records: UsageRecord[]) {
-  const tokens = records.filter(
-    (r) => r.totalTokens !== undefined && r.scope !== "context",
-  );
+  const tokens = records.filter((r) => r.totalTokens !== undefined && r.scope !== "context");
   const sum = (
     field:
       | "inputTokens"
@@ -151,8 +144,6 @@ export function summarizeUsage(records: UsageRecord[]) {
     reasoning: tokens.some((r) => r.reasoningOutputTokens !== undefined)
       ? sum("reasoningOutputTokens")
       : undefined,
-    cost: tokens.some((r) => r.costUsd !== undefined)
-      ? sum("costUsd")
-      : undefined,
+    cost: tokens.some((r) => r.costUsd !== undefined) ? sum("costUsd") : undefined,
   };
 }

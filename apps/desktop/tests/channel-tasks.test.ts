@@ -43,35 +43,35 @@ async function tick(item?: ChannelIncoming) {
   await Promise.resolve();
 }
 const replies = () =>
-  fixture.call.mock.calls
-    .filter(([c]) => c === "notification_control_reply")
-    .map(([, a]) => a);
+  fixture.call.mock.calls.filter(([c]) => c === "notification_control_reply").map(([, a]) => a);
 beforeEach(() => {
   fixture.pending = [];
   fixture.claimed.clear();
   fixture.receipts.clear();
-  fixture.call
-    .mockReset()
-    .mockImplementation(async (command: string, args: any) => {
-      if (command === "notification_control_pending") return fixture.pending;
-      if (command === "notification_control_claim") {
-        if (fixture.claimed.has(args.id)) return false;
-        fixture.claimed.add(args.id);
-        return true;
-      }
-      if (command === "notification_control_reply") {
-        const key = args.id + args.phase;
-        const receipt = fixture.receipts.get(key) || {
-          channelId: "channel",
-          name: "chat",
-          status: "sent",
-          at: Date.now(),
-        };
-        fixture.receipts.set(key, receipt);
-        return receipt;
-      }
-      throw new Error(command);
-    });
+  fixture.call.mockReset().mockImplementation(async (command: string, args: any) => {
+    if (command === "notification_control_pending") return fixture.pending;
+    if (command === "notification_control_propose") {
+      fixture.claimed.add(args.id);
+      return { id: "proposal-1" };
+    }
+    if (command === "notification_control_claim") {
+      if (fixture.claimed.has(args.id)) return false;
+      fixture.claimed.add(args.id);
+      return true;
+    }
+    if (command === "notification_control_reply") {
+      const key = args.id + args.phase;
+      const receipt = fixture.receipts.get(key) || {
+        channelId: "channel",
+        name: "chat",
+        status: "sent",
+        at: Date.now(),
+      };
+      fixture.receipts.set(key, receipt);
+      return receipt;
+    }
+    throw new Error(command);
+  });
   fixture.state = {
     sessions: [],
     workspaces: [{ id: "workspace" }],
@@ -132,14 +132,20 @@ describe("client chat task runtime", () => {
     const stop = watchChannelTasks();
     let stopped = false;
     try {
-      const pendingCalls = () => fixture.call.mock.calls.filter(([command]) => command === "notification_control_pending");
+      const pendingCalls = () =>
+        fixture.call.mock.calls.filter(([command]) => command === "notification_control_pending");
       await vi.advanceTimersByTimeAsync(0);
       expect(pendingCalls()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(60000);
       expect(pendingCalls()).toHaveLength(3);
 
       let completeRead!: (items: ChannelIncoming[]) => void;
-      fixture.call.mockImplementationOnce(() => new Promise(resolve => { completeRead = resolve; }));
+      fixture.call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            completeRead = resolve;
+          }),
+      );
       const receive = fixture.listen.mock.calls[0][1];
       receive();
       await vi.advanceTimersByTimeAsync(0);
@@ -172,6 +178,18 @@ describe("client chat task runtime", () => {
       command: "result",
       args: "task-id",
     });
+    expect(parseChannelCommand("/propose\n先检查\n再提出修复任务")).toEqual({
+      command: "propose",
+      args: "先检查\n再提出修复任务",
+    });
+  });
+  it("routes proposals to the durable native inbox and acknowledges without executing", async () => {
+    await tick(incoming({ text: "/propose\n先检查\n再提出修复任务" }));
+    await tick();
+    expect(fixture.call).toHaveBeenCalledWith("notification_control_propose", { id: "inbox-1" });
+    expect(fixture.state.newSession).not.toHaveBeenCalled();
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(replies().some((reply) => reply.notice.title.includes("已加入任务收件箱"))).toBe(true);
   });
   it("claims and persists before dispatch, then sends the actual result to the origin", async () => {
     await tick(incoming());
@@ -231,11 +249,7 @@ describe("client chat task runtime", () => {
     expect(fixture.state.send).toHaveBeenCalledTimes(1);
     expect(replies().at(-1).notice.text).toContain("没有自动重复执行");
   });
-  it.each([
-    { sender: "other" },
-    { conversation: "other" },
-    { channelId: "other" },
-  ])(
+  it.each([{ sender: "other" }, { conversation: "other" }, { channelId: "other" }])(
     "keeps commands scoped to sender, conversation and channel (%j)",
     async (patch) => {
       await tick(incoming());
@@ -250,10 +264,7 @@ describe("client chat task runtime", () => {
     await tick();
     fixture.state.sessions[0].execution = { status: "active" };
     await tick(incoming({ id: "stop", text: "/stop session-1" }));
-    expect(fixture.state.controlExecution).toHaveBeenCalledWith(
-      "session-1",
-      "pause",
-    );
+    expect(fixture.state.controlExecution).toHaveBeenCalledWith("session-1", "pause");
     expect(fixture.state.stop).toHaveBeenCalledWith("session-1");
   });
   it("continues the owned session on /reply without creating a new one", async () => {
@@ -300,9 +311,7 @@ describe("client chat task runtime", () => {
     });
     await tick(incoming({ id: "help", text: "/help" }));
     expect(replies().at(-1).phase).toBe("command");
-    expect(fixture.state.sessions[0].channelTask.resultReceipt.status).toBe(
-      "error",
-    );
+    expect(fixture.state.sessions[0].channelTask.resultReceipt.status).toBe("error");
   });
   it("result text excludes a later manual conversation", async () => {
     await tick(incoming());

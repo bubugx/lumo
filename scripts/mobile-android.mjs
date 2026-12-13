@@ -26,9 +26,7 @@ if (!env.JAVA_HOME) {
 env.ANDROID_HOME ||= env.ANDROID_SDK_ROOT;
 if (!env.ANDROID_HOME && existsSync(localSdk)) env.ANDROID_HOME = localSdk;
 if (!env.JAVA_HOME || !existsSync(resolve(env.JAVA_HOME, "bin/java")))
-  throw Error(
-    "需要 JDK 17；设置 JAVA_HOME，或安装到项目 .tools/jdk17/Contents/Home。",
-  );
+  throw Error("需要 JDK 17；设置 JAVA_HOME，或安装到项目 .tools/jdk17/Contents/Home。");
 if (!env.ANDROID_HOME || !existsSync(env.ANDROID_HOME))
   throw Error(
     "需要 Android SDK；设置 ANDROID_HOME，或安装到项目 .tools/android-sdk。详见 docs/mobile.md。",
@@ -46,7 +44,12 @@ env.PATH = [
   .join(delimiter);
 const run = (command, args, cwd) =>
   new Promise((done, fail) => {
-    const child = spawn(command, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(command) });
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: "inherit",
+      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(command),
+    });
     child.on("error", fail);
     child.on("exit", (code, signal) =>
       code === 0 ? done() : fail(Error(`${command} 退出：${code ?? signal}`)),
@@ -59,9 +62,7 @@ await run(
 );
 const architectures = process.env.LUMO_ANDROID_ARCHITECTURES || "arm64-v8a";
 if (
-  !/^(arm64-v8a|armeabi-v7a|x86|x86_64)(,(arm64-v8a|armeabi-v7a|x86|x86_64))*$/.test(
-    architectures,
-  )
+  !/^(arm64-v8a|armeabi-v7a|x86|x86_64)(,(arm64-v8a|armeabi-v7a|x86|x86_64))*$/.test(architectures)
 )
   throw Error("LUMO_ANDROID_ARCHITECTURES 不是支持的 Android ABI 列表。");
 console.log("构建 Lumo Android 本机预览包（Expo 默认开发签名）。");
@@ -90,10 +91,7 @@ await run(
   ],
   resolve(mobile, "android"),
 );
-const artifact = resolve(
-  mobile,
-  "android/app/build/outputs/apk/release/app-release.apk",
-);
+const artifact = resolve(mobile, "android/app/build/outputs/apk/release/app-release.apk");
 const bytes = await readFile(artifact);
 console.log(
   JSON.stringify(

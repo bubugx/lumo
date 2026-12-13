@@ -22,11 +22,7 @@ const team: TeamRun = {
   tasks: [],
   hostManaged: true,
 };
-const event = (
-  revision = 1,
-  sequence: number | undefined = 1,
-  id = "team",
-) => ({
+const event = (revision = 1, sequence: number | undefined = 1, id = "team") => ({
   kind: "team.state",
   sessionId: "s",
   sequence,
@@ -59,10 +55,16 @@ describe("host team projections", () => {
   });
   it("retains a team's result without overwriting the current Agent turn", () => {
     const completed = { ...team, status: "complete" } as const;
-    const switched = { ...session, mode: "single", status: "thinking", teamRun: completed } as const;
+    const switched = {
+      ...session,
+      mode: "single",
+      status: "thinking",
+      teamRun: completed,
+    } as const;
     const latest = event(2, 2);
     const states = projectTeam([switched], {
-      ...latest, data: { ...latest.data, teamRun: completed, status: "completed" },
+      ...latest,
+      data: { ...latest.data, teamRun: completed, status: "completed" },
     });
     expect(states[0]).toMatchObject({ mode: "single", status: "thinking", teamRun: completed });
     expect(projectTeam(states, event(3, 3, "older-team"))).toEqual(states);
@@ -145,9 +147,7 @@ describe("host team projections", () => {
         sessionId: "s",
         data: {
           runId: "r",
-          files: [
-            { path: "src/main.ts", status: "modified", added: 3, removed: 1 },
-          ],
+          files: [{ path: "src/main.ts", status: "modified", added: 3, removed: 1 }],
         },
       },
     );
@@ -164,10 +164,14 @@ describe("host team projections", () => {
     expect(states[0].status).toBe("completed");
   });
 });
-it('inserts a historical team replay beside its original user turn',()=>{
- const user=(id:string)=>({id,role:'user' as const,name:'你',time:1,blocks:[]});
- const view={...session,messages:[user('old'),user('later')],teamRun:{...team,userMessageId:'old'}};
- const message={...assistant,id:'historical-reply',teamRunId:'team'};
- const updated=projectTeam([view],{kind:'team.turn',sessionId:'s',data:{message}})[0];
- expect(updated.messages.map(m=>m.id)).toEqual(['old','historical-reply','later']);
+it("inserts a historical team replay beside its original user turn", () => {
+  const user = (id: string) => ({ id, role: "user" as const, name: "你", time: 1, blocks: [] });
+  const view = {
+    ...session,
+    messages: [user("old"), user("later")],
+    teamRun: { ...team, userMessageId: "old" },
+  };
+  const message = { ...assistant, id: "historical-reply", teamRunId: "team" };
+  const updated = projectTeam([view], { kind: "team.turn", sessionId: "s", data: { message } })[0];
+  expect(updated.messages.map((m) => m.id)).toEqual(["old", "historical-reply", "later"]);
 });

@@ -97,34 +97,43 @@ export function teamWorkflow(run: TeamRun, roleIds: string[]) {
     edges,
     cyclic,
     missing,
-    steps: [...new Set(nodes.map(n => n.level))].sort((a, b) => a - b).map(level => {
-      const tasks = nodes.filter(n => n.level === level).map(n => n.task);
-      return {level, tasks, active: run.status === "active" && tasks.some(t => t.status === "running"), roleCount: new Set(tasks.map(t => t.roleId)).size};
-    }),
+    steps: [...new Set(nodes.map((n) => n.level))]
+      .sort((a, b) => a - b)
+      .map((level) => {
+        const tasks = nodes.filter((n) => n.level === level).map((n) => n.task);
+        return {
+          level,
+          tasks,
+          active: run.status === "active" && tasks.some((t) => t.status === "running"),
+          roleCount: new Set(tasks.map((t) => t.roleId)).size,
+        };
+      }),
     width: Math.max(g.lane, ids.length * g.lane + g.inset * 2),
-    height: Math.max(
-      240,
-      g.top + (Math.max(0, ...levels.values()) + 1) * g.step,
-    ),
+    height: Math.max(240, g.top + (Math.max(0, ...levels.values()) + 1) * g.step),
   };
 }
 /** History is grouped from actual messages; no missing tasks or phases are inferred. */
 export function teamRoleHistory(messages: Message[], roleId: string, currentRunId: string) {
-  const groups = new Map<string, {id: string; title: string; messages: Message[]}>();
+  const groups = new Map<string, { id: string; title: string; messages: Message[] }>();
   for (const message of messages) {
-    if (message.role !== "assistant" || message.roleId !== roleId || !message.teamRunId || message.teamRunId === currentRunId) continue;
+    if (
+      message.role !== "assistant" ||
+      message.roleId !== roleId ||
+      !message.teamRunId ||
+      message.teamRunId === currentRunId
+    )
+      continue;
     const id = `${message.teamRunId}/${message.teamTaskId || message.id}`;
     let group = groups.get(id);
-    if (!group) { group = {id, title: message.teamTaskTitle || "先前任务", messages: []}; groups.set(id, group); }
+    if (!group) {
+      group = { id, title: message.teamTaskTitle || "先前任务", messages: [] };
+      groups.set(id, group);
+    }
     group.messages.push(message);
   }
   return [...groups.values()];
 }
-export function teamTaskMessages(
-  messages: Message[],
-  runId: string,
-  task: TeamTask,
-) {
+export function teamTaskMessages(messages: Message[], runId: string, task: TeamTask) {
   return messages.filter(
     (m) =>
       m.role === "assistant" &&

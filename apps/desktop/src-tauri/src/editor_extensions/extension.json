@@ -1,0 +1,80 @@
+{
+  "name": "lumo-editor-bridge",
+  "publisher": "lumo",
+  "displayName": "Lumo Editor Integration",
+  "description": "Keeps the isolated editor and Lumo file tabs synchronized.",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.88.0"
+  },
+  "main": "./extension.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "keybindings": [
+      { "command": "undo", "key": "ctrl+z", "when": "editorTextFocus && !editorReadonly" },
+      { "command": "redo", "key": "ctrl+shift+z", "when": "editorTextFocus && !editorReadonly" }
+    ],
+    "configurationDefaults": {
+      "files.autoSave": "off",
+      "workbench.experimental.modernUI": false,
+      "workbench.layoutControl.enabled": false
+    },
+    "commands": [
+      {
+        "command": "lumo.editor.addFileToChat",
+        "title": "将文件添加到会话",
+        "category": "Lumo"
+      },
+      {
+        "command": "lumo.editor.addSelectionToChat",
+        "title": "将所选内容添加到会话",
+        "category": "Lumo"
+      },
+      {
+        "command": "lumo.editor.collapseSidebar",
+        "title": "收起侧栏",
+        "category": "Lumo",
+        "icon": "$(chevron-left)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "lumo.editor.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "lumo@1"
+        },
+        {
+          "command": "lumo.editor.addFileToChat",
+          "group": "lumo@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "lumo.editor.collapseSidebar",
+          "when": "view == workbench.view.search || view =~ /^workbench\\.views\\.extensions\\./",
+          "group": "navigation@1000"
+        }
+      ]
+    },
+    "themes": [
+      {
+        "id": "Lumo Light",
+        "label": "Lumo Light",
+        "uiTheme": "vs",
+        "path": "./themes/light.json"
+      },
+      {
+        "id": "Lumo Dark",
+        "label": "Lumo Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/dark.json"
+      }
+    ]
+  }
+}

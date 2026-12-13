@@ -1,33 +1,56 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,readFile,chmod,rm} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-const output=resolve('work/deploy/provider-instances-native');
-const visual=process.env.LUMO_QA_VISUAL==='1';
-const productName=visual?'Lumo Accounts QA':'Lumo';
-const identifier='studio.lumo.qa.provider-accounts';
-const qaRoot=join(homedir(),'.lumo/instances',identifier);
-await rm(qaRoot,{recursive:true,force:true});
-const temp=await mkdtemp(join(tmpdir(),'lumo-provider-accounts-'));
-const project=join(temp,'project');await mkdir(project);
-const external=join(temp,'external');await mkdir(external);
-await writeFile(join(external,'auth.json'),'external-sentinel');
-const command=join(temp,'account peer');
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+const output = resolve("work/deploy/provider-instances-native");
+const visual = process.env.LUMO_QA_VISUAL === "1";
+const productName = visual ? "Lumo Accounts QA" : "Lumo";
+const identifier = "studio.lumo.qa.provider-accounts";
+const qaRoot = join(homedir(), ".lumo/instances", identifier);
+await rm(qaRoot, { recursive: true, force: true });
+const temp = await mkdtemp(join(tmpdir(), "lumo-provider-accounts-"));
+const project = join(temp, "project");
+await mkdir(project);
+const external = join(temp, "external");
+await mkdir(external);
+await writeFile(join(external, "auth.json"), "external-sentinel");
+const command = join(temp, "account peer");
 // A direct executable with spaces verifies that login does not use shell interpolation.
-await writeFile(command,await readFile('apps/desktop/tests/fixtures/account-peer.mjs','utf8'));await chmod(command,0o700);
-const log=join(temp,'account-log.jsonl');
-const agents=['codex','claude'].map(protocol=>({id:protocol,name:protocol==='codex'?'Codex':'Claude Code',command,args:[],protocol,env:{LUMO_QA_ACCOUNT_LOG:log,CODEX_HOME:protocol==='codex'?external:undefined},color:'#777',description:'Local account peer'}));
+await writeFile(command, await readFile("apps/desktop/tests/fixtures/account-peer.mjs", "utf8"));
+await chmod(command, 0o700);
+const log = join(temp, "account-log.jsonl");
+const agents = ["codex", "claude"].map((protocol) => ({
+  id: protocol,
+  name: protocol === "codex" ? "Codex" : "Claude Code",
+  command,
+  args: [],
+  protocol,
+  env: { LUMO_QA_ACCOUNT_LOG: log, CODEX_HOME: protocol === "codex" ? external : undefined },
+  color: "#777",
+  description: "Local account peer",
+}));
 // Drop undefined env values before native deserialization.
-for(const agent of agents)agent.env=Object.fromEntries(Object.entries(agent.env).filter(([,value])=>value!==undefined));
-let finish;const result=new Promise(done=>finish=done);
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let raw='';for await(const chunk of req)raw+=chunk;res.end('ok');if(req.url==='/result')finish(JSON.parse(raw));else console.log('PROGRESS',raw);});
-await new Promise(done=>server.listen(0,'127.0.0.1',done));
-const endpoint=`http://127.0.0.1:${server.address().port}`;
-const source=`
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{initial}from'./lib/hub-defaults';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{ProviderAccounts}from'./components/ProviderAccounts';import{instanceAgent,accountKey}from'./lib/provider-instances';import{discoverModels}from'./lib/agent-models';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+for (const agent of agents)
+  agent.env = Object.fromEntries(
+    Object.entries(agent.env).filter(([, value]) => value !== undefined),
+  );
+let finish;
+const result = new Promise((done) => (finish = done));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  res.end("ok");
+  if (req.url === "/result") finish(JSON.parse(raw));
+  else console.log("PROGRESS", raw);
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const source = `
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{initial}from'./lib/hub-defaults';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{ProviderAccounts}from'./components/ProviderAccounts';import{instanceAgent,accountKey}from'./lib/provider-instances';import{discoverModels}from'./lib/agent-models';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const wait=ms=>new Promise(r=>setTimeout(r,ms)),check=(value,label)=>{if(!value)throw Error(label)},state=()=>useHub.getState();
 const until=async(fn,label)=>{for(let i=0;i<400;i++){if(await fn())return;await wait(35);}throw Error('等待超时：'+label)};
@@ -80,15 +103,114 @@ let closeAccounts,reopenAccounts;function Root(){const[open,setOpen]=React.useSt
  stream.stop();if(${visual})reopenAccounts();await post('/result',{passed:true,uiCreateRenameLogin:true,directLoginPty:true,modelsIsolated:true,tasksIsolated:true,nativeIdsIsolated:true,usageIsolated:true,activeLoginRefused:true,persistedSelection:true,realCliIsolation:actual,engine:'actual macOS WebKit'});
 }catch(error){await post('/result',{passed:false,error:String(error)+' '+String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'provider-account-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName,identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 账号实例原生验收',width:1280,height:900,titleBarStyle:'Overlay',hiddenTitle:true,trafficLightPosition:{x:12,y:26}}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug',...(visual?['--bundles','app']:['--no-bundle']),'--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('Native build '+code)))});
- native=spawn(resolve(visual?'apps/desktop/src-tauri/target/debug/bundle/macos/'+productName+'.app/Contents/MacOS/lumo':'apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native account test timeout')),150000))]).finally(()=>clearTimeout(timer));
- assert.equal(await readFile(join(external,'auth.json'),'utf8'),'external-sentinel','External default credentials were changed');
- const records=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
- assert.ok(records.filter(item=>item.kind==='run').every(item=>item.directory.includes('/instances/'+item.id+'/')),'Run escaped isolated account directories');
- const final={...report,checkedAt:new Date().toISOString()};await writeFile('work/agent-install-research/provider-instances-native-result.json',JSON.stringify(final,null,2));assert.equal(report.passed,true,JSON.stringify(report));console.log('PASS',final);
- if(visual){console.log('VISUAL_READY');await new Promise(done=>setTimeout(done,180000));}
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "provider-account-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName,
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [
+          {
+            label: "main",
+            title: "Lumo 账号实例原生验收",
+            width: 1280,
+            height: 900,
+            titleBarStyle: "Overlay",
+            hiddenTitle: true,
+            trafficLightPosition: { x: 12, y: 26 },
+          },
+        ],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        ...(visual ? ["--bundles", "app"] : ["--no-bundle"]),
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("Native build " + code))));
+  });
+  native = spawn(
+    resolve(
+      visual
+        ? "apps/desktop/src-tauri/target/debug/bundle/macos/" +
+            productName +
+            ".app/Contents/MacOS/lumo"
+        : "apps/desktop/src-tauri/target/debug/lumo",
+    ),
+    [],
+    {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "localhost,127.0.0.1,::1",
+      },
+    },
+  );
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) =>
+        (timer = setTimeout(() => reject(Error("native account test timeout")), 150000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  assert.equal(
+    await readFile(join(external, "auth.json"), "utf8"),
+    "external-sentinel",
+    "External default credentials were changed",
+  );
+  const records = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    records
+      .filter((item) => item.kind === "run")
+      .every((item) => item.directory.includes("/instances/" + item.id + "/")),
+    "Run escaped isolated account directories",
+  );
+  const final = { ...report, checkedAt: new Date().toISOString() };
+  await writeFile(
+    "work/agent-install-research/provider-instances-native-result.json",
+    JSON.stringify(final, null, 2),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  console.log("PASS", final);
+  if (visual) {
+    console.log("VISUAL_READY");
+    await new Promise((done) => setTimeout(done, 180000));
+  }
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+}

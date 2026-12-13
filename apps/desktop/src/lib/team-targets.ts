@@ -1,13 +1,7 @@
 import type { Role } from "./types";
 /** Prefer editor identities; pasted/plain-text mentions remain addressable. */
-export function teamTargets(
-  roles: Pick<Role, "id" | "name">[],
-  mentions: string[],
-  text: string,
-) {
-  const explicit = roles
-    .filter((role) => mentions.includes(role.id))
-    .map((role) => role.id);
+export function teamTargets(roles: Pick<Role, "id" | "name">[], mentions: string[], text: string) {
+  const explicit = roles.filter((role) => mentions.includes(role.id)).map((role) => role.id);
   if (explicit.length) return explicit;
   return roles
     .filter((role) => {

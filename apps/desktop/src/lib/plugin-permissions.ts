@@ -13,6 +13,7 @@ export const permissionNames: Record<string, string> = {
   "execution.projects": "访问并经项目授权修改智能体配置文件",
   "workspace.read": "读取项目文件",
   "composer.write": "填写对话草稿",
+  "tasks.propose": "提交待确认任务到收件箱，不启动执行",
   "design.read": "读取本机设计项目、图层与设计系统",
   "design.write": "创建、修改本机设计项目并导出设计文件",
   "requirements.read": "查看需求文档、评论和处理活动",
@@ -25,12 +26,13 @@ export const permissionNames: Record<string, string> = {
   "knowledge.write": "导入和编辑知识库",
 };
 export function unsupportedPluginPermissions(manifest: Plugin["manifest"]): string[] {
-  return manifest.permissions.filter(p => !contract.permissions.includes(p));
+  return manifest.permissions.filter((p) => !contract.permissions.includes(p));
 }
 
 export function pluginCompatibilityIssue(manifest: Plugin["manifest"]): string | undefined {
   const minimum = manifest.minimumClientVersion;
-  if (minimum && (!valid(minimum) || lt(clientVersion, minimum))) return `需要客户端 ${minimum} 或更高版本，当前为 ${clientVersion}。请先在“应用更新”中更新客户端。`;
+  if (minimum && (!valid(minimum) || lt(clientVersion, minimum)))
+    return `需要客户端 ${minimum} 或更高版本，当前为 ${clientVersion}。请先在“应用更新”中更新客户端。`;
   const unsupported = unsupportedPluginPermissions(manifest);
   if (unsupported.length) return `当前客户端尚不支持 ${unsupported.join("、")}，请先更新客户端。`;
 }

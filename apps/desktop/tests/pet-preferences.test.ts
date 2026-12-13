@@ -12,12 +12,10 @@ vi.mock("../src/lib/bridge", () => ({
   chooseDirectory: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(
-    async (name: string, handler: (event: { payload: unknown }) => void) => {
-      mock.handlers.set(name, handler);
-      return () => mock.handlers.delete(name);
-    },
-  ),
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    mock.handlers.set(name, handler);
+    return () => mock.handlers.delete(name);
+  }),
   emit: vi.fn(async () => {}),
 }));
 import { useHub } from "../src/lib/store";
@@ -47,9 +45,7 @@ it("hiding is saved immediately and does not reopen the pet after restarting", a
   mock.call.mockClear();
   await useHub.getState().init();
   expect(useHub.getState().petEnabled).toBe(false);
-  expect(mock.call.mock.calls.some(([name]) => name === "show_pet")).toBe(
-    false,
-  );
+  expect(mock.call.mock.calls.some(([name]) => name === "show_pet")).toBe(false);
 });
 
 it("explicitly showing is persisted and restored on restart", async () => {

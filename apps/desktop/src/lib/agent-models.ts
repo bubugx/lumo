@@ -21,19 +21,12 @@ type Catalog = { key: string; at: number; items: AgentModel[] };
 // Environment variables may contain credentials. Only a SHA-256 fingerprint
 // may leave memory; snapshots contain the model catalog, never Agent config.
 async function fingerprint(key: string) {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(key),
-  );
-  return Array.from(new Uint8Array(bytes), (v) =>
-    v.toString(16).padStart(2, "0"),
-  ).join("");
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
 }
 function snapshots(): Catalog[] {
   try {
-    const records: unknown = JSON.parse(
-      localStorage.getItem(storageKey) || "[]",
-    );
+    const records: unknown = JSON.parse(localStorage.getItem(storageKey) || "[]");
     return Array.isArray(records)
       ? records
           .filter(
@@ -47,8 +40,7 @@ function snapshots(): Catalog[] {
               Array.isArray(r.items) &&
               r.items.length <= 500 &&
               r.items.every(
-                (m: AgentModel) =>
-                  m && typeof m.id === "string" && typeof m.name === "string",
+                (m: AgentModel) => m && typeof m.id === "string" && typeof m.name === "string",
               ),
           )
           .slice(-32)
@@ -77,10 +69,7 @@ export function restoreModels(key: string): Promise<AgentModel[] | undefined> {
   restored.set(key, task);
   return task;
 }
-async function persist(
-  key: string,
-  catalog: { items: AgentModel[]; at: number },
-) {
+async function persist(key: string, catalog: { items: AgentModel[]; at: number }) {
   const current = generation;
   try {
     const hash = await fingerprint(key);
@@ -88,10 +77,7 @@ async function persist(
     localStorage.setItem(
       storageKey,
       JSON.stringify(
-        [
-          ...snapshots().filter((r) => r.key !== hash),
-          { key: hash, ...catalog },
-        ].slice(-32),
+        [...snapshots().filter((r) => r.key !== hash), { key: hash, ...catalog }].slice(-32),
       ),
     );
   } catch {
@@ -119,8 +105,7 @@ export function discoverModels(agent: Agent, cwd?: string, force = false) {
   const task = restoreModels(key)
     .then(() => {
       const previous = cache.get(key);
-      if (!force && previous && Date.now() - previous.at < 300000)
-        return previous.items;
+      if (!force && previous && Date.now() - previous.at < 300000) return previous.items;
       return call<AgentModel[]>("discover_agent_models", { agent, cwd });
     })
     .then((items) => {

@@ -19,6 +19,31 @@ pub struct Filter {
     pub page: usize,
 }
 impl MemoryStore {
+    pub(super) fn resolve_project_names(&self, value: &mut Value, snapshot: &Value) -> Result<(), String> {
+        let mut query = self.db.prepare("SELECT scope,session_id,project FROM memory_turns ORDER BY created_at DESC").map_err(err)?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))).map_err(err)?;
+        let mut names = std::collections::HashMap::<String, String>::new();
+        for row in rows {
+            let (scope, session, stored) = row.map_err(err)?;
+            let name = project_name(snapshot, &session, &stored);
+            let previous = names.entry(scope).or_insert_with(|| name.clone());
+            if previous == "历史项目（已移除）" { *previous = name; }
+        }
+        for project in value["projects"].as_array_mut().into_iter().flatten() {
+            let name = names.get(project["id"].as_str().unwrap_or("")).cloned()
+                .unwrap_or_else(|| project_name(snapshot, "", project["name"].as_str().unwrap_or("")));
+            project["name"] = json!(name);
+        }
+        let resolve = |turn: &mut Value| {
+            let name = names.get(turn["scope"].as_str().unwrap_or("")).cloned()
+                .unwrap_or_else(|| project_name(snapshot, turn["sessionId"].as_str().unwrap_or(""), turn["project"].as_str().unwrap_or("")));
+            turn["project"] = json!(name);
+        };
+        for turn in value["turns"].as_array_mut().into_iter().flatten() { resolve(turn); }
+        if value["turn"].is_object() { resolve(&mut value["turn"]); }
+        for evidence in value["evidence"].as_array_mut().into_iter().flatten() { resolve(evidence); }
+        Ok(())
+    }
     pub fn overview(&self, filter: &Filter) -> Result<Value, String> {
         let query = format!("%{}%", sanitize(&filter.query, 200));
         let sc = filter.scope.as_deref();
@@ -149,8 +174,14 @@ pub async fn memory_overview(
     filter: Option<Filter>,
 ) -> Result<Value, String> {
     let root = root(&state)?;
+    let file = state.file.clone();
+    let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        MemoryStore::open(&root)?.overview(&filter.unwrap_or_default())
+        let store = MemoryStore::open(&root)?;
+        let snapshot = crate::host_snapshot::load_compact(&file, &host)?;
+        let mut value = store.overview(&filter.unwrap_or_default())?;
+        store.resolve_project_names(&mut value, &snapshot)?;
+        Ok(value)
     })
     .await
     .map_err(err)?
@@ -158,7 +189,15 @@ pub async fn memory_overview(
 #[tauri::command]
 pub async fn memory_detail(state: State<'_, crate::Hub>, id: String) -> Result<Value, String> {
     let root = root(&state)?;
-    tauri::async_runtime::spawn_blocking(move || MemoryStore::open(&root)?.detail(&id))
+    let file = state.file.clone();
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = MemoryStore::open(&root)?;
+        let snapshot = crate::host_snapshot::load_compact(&file, &host)?;
+        let mut value = store.detail(&id)?;
+        store.resolve_project_names(&mut value, &snapshot)?;
+        Ok(value)
+    })
         .await
         .map_err(err)?
 }

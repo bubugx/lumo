@@ -6,8 +6,8 @@ const send = (v) => process.stdout.write(JSON.stringify(v) + "\n");
 const reply = (v, result) => send({ jsonrpc: "2.0", id: v.id, result });
 const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
 let goal = false,
-  timer,
-  turn = "qa-turn";
+  timer;
+const turn = "qa-turn";
 const acp = process.argv[2] === "acp";
 const finish = () => {
   if (goal)
@@ -64,10 +64,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             model: "qa-model",
             displayName: "验收模型",
             isDefault: true,
-            supportedReasoningEfforts: [
-              { reasoningEffort: "low" },
-              { reasoningEffort: "high" },
-            ],
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
             defaultReasoningEffort: "high",
           },
         ],

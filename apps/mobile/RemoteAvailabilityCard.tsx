@@ -1,10 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { View, Text, TextInput, Switch } from "react-native";
-import type {
-  ConnectionState,
-  NativeRemoteTask,
-  RemoteAvailability,
-} from "./connection-types";
+import type { ConnectionState, NativeRemoteTask, RemoteAvailability } from "./connection-types";
 import { connection } from "./connection";
 import { Action, Glass, Pressable } from "./MobileControls";
 import { deviceLayout as d } from "./device-layout";
@@ -67,10 +63,9 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
     setBusy(true);
     setMessage("");
     try {
-      const availability = await connection.request<RemoteAvailability>(
-        "availability_update",
-        { onPower },
-      );
+      const availability = await connection.request<RemoteAvailability>("availability_update", {
+        onPower,
+      });
       connection.update({ availability });
     } catch (e) {
       setMessage(String(e));
@@ -128,11 +123,7 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
         </Text>
         {available ? (
           <>
-            {!connected && (
-              <Text style={d.caption}>
-                以下为上次在线配置，不代表电脑当前状态。
-              </Text>
-            )}
+            {!connected && <Text style={d.caption}>以下为上次在线配置，不代表电脑当前状态。</Text>}
             <View style={[d.row, { minHeight: 38 }]}>
               <Text style={d.label}>接电时保持远程可用</Text>
               <Switch
@@ -145,15 +136,11 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
             <View style={d.metadata}>
               <Text style={d.caption}>
                 任务保护{" "}
-                <Text style={d.label}>
-                  {available.settings.duringTasks ? "开启" : "关闭"}
-                </Text>
+                <Text style={d.label}>{available.settings.duringTasks ? "开启" : "关闭"}</Text>
               </Text>
               <Text style={d.caption}>
                 登录恢复{" "}
-                <Text style={d.label}>
-                  {available.loginRecovery ? "已设置" : "未设置"}
-                </Text>
+                <Text style={d.label}>{available.loginRecovery ? "已设置" : "未设置"}</Text>
               </Text>
             </View>
             {details && (
@@ -161,9 +148,7 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                 关闭窗口后可继续工作；退出应用或注销会断开。接电保护允许熄屏和锁屏，拔下电源后按系统策略运行。重启后需要登录账户，登录恢复请在电脑端设置。
               </Text>
             )}
-            {!!available.error && (
-              <Text style={d.error}>{available.error}</Text>
-            )}
+            {!!available.error && <Text style={d.error}>{available.error}</Text>}
             {!connected && (
               <View style={[d.divider, { gap: 6 }]}>
                 {available.settings.wakeMac ? (
@@ -172,9 +157,7 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                       <Text style={d.label}>通过在线设备唤醒</Text>
                       <Action
                         compact
-                        title={
-                          wakeUntil ? `等待上线 · ${remaining} 秒` : "唤醒电脑"
-                        }
+                        title={wakeUntil ? `等待上线 · ${remaining} 秒` : "唤醒电脑"}
                         disabled={busy || !!wakeUntil || !selectedBridge}
                         onPress={() => void wake()}
                       />
@@ -204,9 +187,7 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
             )}
           </>
         ) : connected ? (
-          <Text style={d.caption}>
-            电脑尚未报告此能力，请更新电脑端并重连。
-          </Text>
+          <Text style={d.caption}>电脑尚未报告此能力，请更新电脑端并重连。</Text>
         ) : null}
         {!!message && (
           <Text accessibilityRole="alert" style={d.caption}>
@@ -273,11 +254,7 @@ export function BackgroundTaskReply({
       </View>
       {!!task.result?.text && (
         <>
-          <Text
-            selectable
-            numberOfLines={expanded ? undefined : 3}
-            style={d.body}
-          >
+          <Text selectable numberOfLines={expanded ? undefined : 3} style={d.body}>
             {task.result.text}
           </Text>
           {task.result.text.length > 120 && (
@@ -293,9 +270,7 @@ export function BackgroundTaskReply({
         </>
       )}
       {task.result?.truncated && (
-        <Text style={d.caption}>
-          结果较长，手机展示摘要；完整结果可在电脑端的对应会话查看。
-        </Text>
+        <Text style={d.caption}>结果较长，手机展示摘要；完整结果可在电脑端的对应会话查看。</Text>
       )}
       {task.approvals.map((approval) => (
         <Approval
@@ -348,47 +323,30 @@ function Approval({
   }[];
   return (
     <View style={d.approval}>
-      <Text style={d.body}>
-        {String(approval.data.title || "这项操作需要你确认")}
-      </Text>
+      <Text style={d.body}>{String(approval.data.title || "这项操作需要你确认")}</Text>
       {!questions.length && (
-        <Text
-          selectable
-          style={[d.code, { overflowWrap: "anywhere" } as object]}
-        >
-          {typeof input.command === "string"
-            ? input.command
-            : JSON.stringify(input, null, 2)}
+        <Text selectable style={[d.code, { overflowWrap: "anywhere" } as object]}>
+          {typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2)}
         </Text>
       )}
       {questions.map((question, index) => {
-        const key =
-          question.id || question.question || question.header || String(index);
+        const key = question.id || question.question || question.header || String(index);
         return (
           <View key={key} style={{ gap: 8 }}>
-            <Text style={d.body}>
-              {question.question || question.header || "请补充信息"}
-            </Text>
+            <Text style={d.body}>{question.question || question.header || "请补充信息"}</Text>
             {question.options?.map((option) => (
               <Choice
                 key={option.label}
-                label={
-                  option.label +
-                  (option.description ? ` · ${option.description}` : "")
-                }
+                label={option.label + (option.description ? ` · ${option.description}` : "")}
                 selected={answers[key] === option.label}
-                onPress={() =>
-                  setAnswers((current) => ({ ...current, [key]: option.label }))
-                }
+                onPress={() => setAnswers((current) => ({ ...current, [key]: option.label }))}
               />
             ))}
             <TextInput
               accessibilityLabel={question.question || "审批回答"}
               placeholder="填写或补充回答"
               value={answers[key] || ""}
-              onChangeText={(value) =>
-                setAnswers((current) => ({ ...current, [key]: value }))
-              }
+              onChangeText={(value) => setAnswers((current) => ({ ...current, [key]: value }))}
               style={inputStyle}
             />
           </View>
@@ -400,25 +358,11 @@ function Approval({
           title={questions.length ? "提交回答" : "允许"}
           disabled={
             busy ||
-            questions.some(
-              (q, i) =>
-                !answers[q.id || q.question || q.header || String(i)]?.trim(),
-            )
+            questions.some((q, i) => !answers[q.id || q.question || q.header || String(i)]?.trim())
           }
-          onPress={() =>
-            onDecision(
-              true,
-              questions.length ? JSON.stringify(answers) : undefined,
-            )
-          }
+          onPress={() => onDecision(true, questions.length ? JSON.stringify(answers) : undefined)}
         />
-        <Action
-          compact
-          title="拒绝"
-          secondary
-          disabled={busy}
-          onPress={() => onDecision(false)}
-        />
+        <Action compact title="拒绝" secondary disabled={busy} onPress={() => onDecision(false)} />
       </View>
     </View>
   );

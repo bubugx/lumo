@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
@@ -6,6 +15,46 @@ import type { Root, RootContent } from "hast";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
+import { Button } from "@lumo/ui";
+import { Check, Copy } from "lucide-react";
+import { useHub } from "../lib/store";
+import { errorText } from "../lib/bridge";
+
+export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">) {
+  const code = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code.current?.textContent || "");
+      setCopied(true);
+    } catch (error) {
+      useHub.getState().notify("复制代码失败：" + errorText(error));
+    }
+  };
+  return (
+    <div className="markdown-code-block">
+      <div className="markdown-code-toolbar">
+        <Button
+          type="button"
+          className="markdown-code-copy"
+          aria-label="复制代码"
+          title={copied ? "已复制" : "复制代码"}
+          onClick={() => void copy()}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+        </Button>
+      </div>
+      <pre className={className} ref={code}>
+        {children}
+      </pre>
+    </div>
+  );
+}
 
 function safeTree(root: Root, remote: boolean): Root {
   const visit = (node: RootContent): RootContent => {
@@ -14,14 +63,24 @@ function safeTree(root: Root, remote: boolean): Root {
     for (const [key, tags] of Object.entries(urlAttributes)) {
       if (!(key in properties) || (tags && !tags.includes(node.tagName))) continue;
       const value = String(properties[key] || "");
-      properties[key] = remote ? /^https?:\/\//i.test(value) ? value : "" : artifactUrlTransform(value);
+      properties[key] = remote
+        ? /^https?:\/\//i.test(value)
+          ? value
+          : ""
+        : artifactUrlTransform(value);
     }
     return { ...node, properties, children: node.children.map(visit) as typeof node.children };
   };
   return { ...root, children: root.children.map(visit) };
 }
 function RemoteLink({ href, children }: { href?: string; children?: React.ReactNode }) {
-  return href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span title="文件保存在执行电脑，请在远程会话中查看">{children}</span>;
+  return href && /^https?:\/\//i.test(href) ? (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ) : (
+    <span title="文件保存在执行电脑，请在远程会话中查看">{children}</span>
+  );
 }
 
 const rendered = new WeakMap<Root, { local?: ReactNode; remote?: ReactNode }>();
@@ -30,39 +89,69 @@ export function renderParsedMarkdown(tree: Root, remote: boolean): ReactNode {
   let cache = rendered.get(tree);
   if (cache?.[key]) return cache[key];
   const content = toJsxRuntime(safeTree(tree, remote), {
-    Fragment, jsx, jsxs, components: { a: remote ? RemoteLink : ArtifactLink }, ignoreInvalidStyle: true, passKeys: true,
+    Fragment,
+    jsx,
+    jsxs,
+    components: { a: remote ? RemoteLink : ArtifactLink, pre: MarkdownCodeBlock },
+    ignoreInvalidStyle: true,
+    passKeys: true,
   });
-  if (!cache) { cache = {}; rendered.set(tree, cache); }
+  if (!cache) {
+    cache = {};
+    rendered.set(tree, cache);
+  }
   cache[key] = content;
   return content;
 }
 
-export const MessageMarkdown = memo(function MessageMarkdown({ text, remote = false, streaming = false }: { text: string; remote?: boolean; streaming?: boolean }) {
+export const MessageMarkdown = memo(function MessageMarkdown({
+  text,
+  remote = false,
+  streaming = false,
+}: {
+  text: string;
+  remote?: boolean;
+  streaming?: boolean;
+}) {
   const container = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const node = container.current;
     if (!node) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    }, { root: node.closest(".conversation-scroll"), rootMargin: "600px 0px" });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { root: node.closest(".conversation-scroll"), rootMargin: "600px 0px" },
+    );
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
   const parsed = useSyncExternalStore(
-    useMemo(() => (listener: () => void) => visible ? markdownCache.subscribe(text, listener) : () => {}, [text, visible]),
+    useMemo(
+      () => (listener: () => void) =>
+        visible ? markdownCache.subscribe(text, listener) : () => {},
+      [text, visible],
+    ),
     () => markdownCache.readLatest(text),
     () => undefined,
   );
-  const content = useMemo(() => parsed ? renderParsedMarkdown(parsed.tree, remote) : null, [parsed, remote]);
+  const content = useMemo(
+    () => (parsed ? renderParsedMarkdown(parsed.tree, remote) : null),
+    [parsed, remote],
+  );
   // Retain the latest parsed revision while the worker catches up. Appending
   // raw table/code tails and replacing them a frame later changes height twice
   // per token. The first unparsed text remains readable if workers are absent.
-  return <div ref={container} className={`markdown${streaming ? " is-streaming" : ""}`}>
-    <Fragment key="formatted">{content}</Fragment>
-    <span key="pending" className="markdown-pending">{content ? "" : text}</span>
-  </div>;
+  return (
+    <div ref={container} className={`markdown${streaming ? " is-streaming" : ""}`}>
+      <Fragment key="formatted">{content}</Fragment>
+      <span key="pending" className="markdown-pending">
+        {content ? "" : text}
+      </span>
+    </div>
+  );
 });

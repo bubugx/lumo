@@ -1,6 +1,6 @@
 {
   "name": "@lumo/desktop",
-  "version": "0.1.65",
+  "version": "0.1.66",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,9 +9,9 @@
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
     "test": "vitest run",
-    "check": "tsc -b",
-    "desktop": "node ../../scripts/desktop.mjs dev",
-    "desktop:build": "node ../../scripts/desktop.mjs build",
+    "check": "tsc -b && tsc -p tsconfig.native.json",
+    "desktop": "node --experimental-strip-types ../../scripts/desktop.mjs dev",
+    "desktop:build": "node --experimental-strip-types ../../scripts/desktop.mjs build",
     "mascot": "bash scripts/build-mascot.sh"
   },
   "dependencies": {
@@ -74,6 +74,7 @@
     "@types/semver": "^7.8.0",
     "@types/three": "^0.180.0",
     "@vitejs/plugin-react": "^4.4.0",
+    "less": "^4.9.1",
     "prettier": "^3.9.10",
     "typescript": "~5.7.2",
     "vite": "^6.3.0",

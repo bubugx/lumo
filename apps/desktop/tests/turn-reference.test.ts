@@ -1,29 +1,15 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../packages/protocol/fixtures/logical-turn-v1.json";
-import {
-  turnDigest,
-  turnMessage,
-  turnReference,
-} from "../src/lib/turn-reference";
+import { turnDigest, turnMessage, turnReference } from "../src/lib/turn-reference";
 import type { Message } from "../src/lib/types";
 
-const messages = [
-  ...fixture.prefix,
-  fixture.user,
-  fixture.assistant,
-] as Message[];
+const messages = [...fixture.prefix, fixture.user, fixture.assistant] as Message[];
 
 describe("native task message boundary", () => {
   it("matches the shared Rust/JS UTF-8 digest including Unicode, CRLF and nullable commands", async () => {
     expect(messages.slice(0, -1).map(turnMessage)).toEqual(fixture.semantic);
     expect(
-      await turnReference(
-        messages,
-        "user",
-        "answer",
-        fixture.reference.nativeKey,
-        "single",
-      ),
+      await turnReference(messages, "user", "answer", fixture.reference.nativeKey, "single"),
     ).toEqual(fixture.reference);
   });
 
@@ -71,11 +57,7 @@ describe("native task message boundary", () => {
         "single",
       ),
     ).toEqual(fixture.reference);
-    expect(
-      await turnReference(messages, "missing", "answer", "key", "single"),
-    ).toBeNull();
-    expect(
-      await turnReference(messages, "answer", "answer", "key", "single"),
-    ).toBeNull();
+    expect(await turnReference(messages, "missing", "answer", "key", "single")).toBeNull();
+    expect(await turnReference(messages, "answer", "answer", "key", "single")).toBeNull();
   });
 });

@@ -1,48 +1,122 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn,execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-import {PNG} from 'pngjs';
-const output=resolve('work/deploy/execution-float-native');
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+import { PNG } from "pngjs";
+const output = resolve("work/deploy/execution-float-native");
 // This identifier is exclusively an isolated automated test instance.
-await rm(join(homedir(),'.lumo/instances/studio.lumo.qa.execution-float'),{recursive:true,force:true});
-const visual=process.env.LUMO_QA_VISUAL==='1';
-const productName=visual?'Lumo Execution QA':'Lumo';
-const visualDuration=Math.min(300000,Math.max(55000,Number(process.env.LUMO_QA_VISUAL_MS)||55000));
-const temp=await mkdtemp(join(tmpdir(),'lumo-execution-float-'));
-const project=join(temp,'project');await mkdir(project);
-await writeFile(join(project,'notes.md'),'# original\n');
-for(const args of [['init'],['config','user.name','QA'],['config','user.email','qa@example.test'],['add','.'],['commit','-m','baseline']])execFileSync('git',args,{cwd:project,stdio:'ignore'});
-await writeFile(join(project,'notes.md'),'# revised\n\nupdated\n');
-await mkdir(join(project,'assets'));
-await writeFile(join(project,'assets/site.css'),'@import "./theme.css"; #preview-proof{color:rgb(12,34,56);background-image:url(/assets/pixel.svg)}');
-await writeFile(join(project,'assets/theme.css'),'#preview-proof{padding:27px}');
-await writeFile(join(project,'assets/pixel.svg'),'<svg xmlns="http://www.w3.org/2000/svg" width="3" height="3"><rect width="3" height="3" fill="red"/></svg>');
-await writeFile(join(project,'assets/value.js'),'export const proof="MODULE_OK";');
-await writeFile(join(project,'assets/site.js'),`import {proof} from '/assets/value.js';window.addEventListener('load',()=>{const style=getComputedStyle(document.querySelector('#preview-proof'));parent.postMessage({htmlPreviewProof:{color:style.color,padding:style.padding,background:style.backgroundImage,module:proof}},'*')});`);
-await writeFile(join(project,'preview.html'),'<link rel="stylesheet" href="/assets/site.css"><h1 id="preview-proof">网页预览验收</h1><script type="module" src="./assets/site.js"></script>');
-let pageClicks=0,pageLoads=0;let viewportReport;
-let finish;const result=new Promise(done=>finish=done);
-const server=createServer(async(req,res)=>{
- res.setHeader('Access-Control-Allow-Origin','*');
- if(req.url==='/metrics'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({pageLoads,viewport:viewportReport}));return;}
- if(req.url==='/page'){pageLoads++;res.setHeader('Content-Type','text/html; charset=utf-8');res.end(`<h1>实时网页</h1><input aria-label="保留内容"><output id="clock"></output><button onclick="this.textContent='误触网页按钮';fetch('/page-click',{method:'POST'})">页面按钮</button><script>const report=()=>fetch('/viewport',{method:'POST',body:JSON.stringify({width:innerWidth,height:innerHeight})});addEventListener('resize',report);report();setInterval(()=>document.querySelector("output").textContent=Date.now(),200)</script>`);return;}
- let data='';for await(const chunk of req)data+=chunk;
- res.end('ok');if(req.url==='/page-click')pageClicks++;if(req.url==='/viewport')viewportReport=JSON.parse(data);
- if(req.url==='/visual-native-restore')setTimeout(async()=>{const report={nativeClickRestored:true,pageClicks,passed:pageClicks===0,checkedAt:new Date().toISOString()};await writeFile('work/agent-install-research/execution-float-visual-result.json',JSON.stringify(report,null,2));console.log('NATIVE_MIRROR_CLICK',report)},500);
- if(req.url==='/progress')console.log('PROGRESS',data);else if(req.url==='/result')finish(JSON.parse(data));
+await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.execution-float"), {
+  recursive: true,
+  force: true,
 });
-await new Promise(done=>server.listen(0,'127.0.0.1',done));
-const endpoint=`http://127.0.0.1:${server.address().port}`;
-const quote=text=>"'"+text.replaceAll("'","'\\''")+"'";
-const command=quote(process.execPath)+" -e "+quote('let n=0;setInterval(()=>console.log("PTY_BACKGROUND_"+(++n)),200)');
-const agent={id:'codex',name:'隔离验收 Agent',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/terminal-peer.mjs')],protocol:'codex',env:{LUMO_QA_BACKGROUND_COMMAND:command,...(process.env.LUMO_QA_COMPUTER==='1'?{LUMO_QA_COMPUTER:'1'}:{})},description:'Local fixture',color:'#777'};
-const pixels=new PNG({width:4,height:3});pixels.data.fill(240);const imageData=PNG.sync.write(pixels).toString("base64");
-const source=`
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{useToolDock}from'./lib/tool-dock';import{openLiveTerminal,openSources,useTerminals,restoreToolTab}from'./lib/tool-resources';import{listen}from'@tauri-apps/api/event';import{getCurrentWindow}from'@tauri-apps/api/window';import{LogicalSize}from'@tauri-apps/api/dpi';import{initializeTheme}from'./lib/theme';import{openArtifact}from'./lib/file-preview';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+const visual = process.env.LUMO_QA_VISUAL === "1";
+const productName = visual ? "Lumo Execution QA" : "Lumo";
+const visualDuration = Math.min(
+  300000,
+  Math.max(55000, Number(process.env.LUMO_QA_VISUAL_MS) || 55000),
+);
+const temp = await mkdtemp(join(tmpdir(), "lumo-execution-float-"));
+const project = join(temp, "project");
+await mkdir(project);
+await writeFile(join(project, "notes.md"), "# original\n");
+for (const args of [
+  ["init"],
+  ["config", "user.name", "QA"],
+  ["config", "user.email", "qa@example.test"],
+  ["add", "."],
+  ["commit", "-m", "baseline"],
+])
+  execFileSync("git", args, { cwd: project, stdio: "ignore" });
+await writeFile(join(project, "notes.md"), "# revised\n\nupdated\n");
+await mkdir(join(project, "assets"));
+await writeFile(
+  join(project, "assets/site.css"),
+  '@import "./theme.less"; #preview-proof{color:rgb(12,34,56);background-image:url(/assets/pixel.svg)}',
+);
+await writeFile(join(project, "assets/theme.css"), "#preview-proof{padding:27px}");
+await writeFile(
+  join(project, "assets/pixel.svg"),
+  '<svg xmlns="http://www.w3.org/2000/svg" width="3" height="3"><rect width="3" height="3" fill="red"/></svg>',
+);
+await writeFile(join(project, "assets/value.js"), 'export const proof="MODULE_OK";');
+await writeFile(
+  join(project, "assets/site.js"),
+  `import {proof} from '/assets/value.js';window.addEventListener('load',()=>{const style=getComputedStyle(document.querySelector('#preview-proof'));parent.postMessage({htmlPreviewProof:{color:style.color,padding:style.padding,background:style.backgroundImage,module:proof}},'*')});`,
+);
+await writeFile(
+  join(project, "preview.html"),
+  '<link rel="stylesheet" href="/assets/site.css"><h1 id="preview-proof">网页预览验收</h1><script type="module" src="./assets/site.js"></script>',
+);
+let pageClicks = 0,
+  pageLoads = 0;
+let viewportReport;
+let finish;
+const result = new Promise((done) => (finish = done));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  if (req.url === "/metrics") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ pageLoads, viewport: viewportReport }));
+    return;
+  }
+  if (req.url === "/page") {
+    pageLoads++;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<h1>实时网页</h1><input aria-label="保留内容"><output id="clock"></output><button onclick="this.textContent='误触网页按钮';fetch('/page-click',{method:'POST'})">页面按钮</button><script>const report=()=>fetch('/viewport',{method:'POST',body:JSON.stringify({width:innerWidth,height:innerHeight})});addEventListener('resize',report);report();setInterval(()=>document.querySelector("output").textContent=Date.now(),200)</script>`,
+    );
+    return;
+  }
+  let data = "";
+  for await (const chunk of req) data += chunk;
+  res.end("ok");
+  if (req.url === "/page-click") pageClicks++;
+  if (req.url === "/viewport") viewportReport = JSON.parse(data);
+  if (req.url === "/visual-native-restore")
+    setTimeout(async () => {
+      const report = {
+        nativeClickRestored: true,
+        pageClicks,
+        passed: pageClicks === 0,
+        checkedAt: new Date().toISOString(),
+      };
+      await writeFile(
+        "work/agent-install-research/execution-float-visual-result.json",
+        JSON.stringify(report, null, 2),
+      );
+      console.log("NATIVE_MIRROR_CLICK", report);
+    }, 500);
+  if (req.url === "/progress") console.log("PROGRESS", data);
+  else if (req.url === "/result") finish(JSON.parse(data));
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
+const command =
+  quote(process.execPath) +
+  " -e " +
+  quote('let n=0;setInterval(()=>console.log("PTY_BACKGROUND_"+(++n)),200)');
+const agent = {
+  id: "codex",
+  name: "隔离验收 Agent",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/terminal-peer.mjs")],
+  protocol: "codex",
+  env: {
+    LUMO_QA_BACKGROUND_COMMAND: command,
+    ...(process.env.LUMO_QA_COMPUTER === "1" ? { LUMO_QA_COMPUTER: "1" } : {}),
+  },
+  description: "Local fixture",
+  color: "#777",
+};
+const pixels = new PNG({ width: 4, height: 3 });
+pixels.data.fill(240);
+const imageData = PNG.sync.write(pixels).toString("base64");
+const source = `
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{useToolDock}from'./lib/tool-dock';import{openLiveTerminal,openSources,useTerminals,restoreToolTab}from'./lib/tool-resources';import{listen}from'@tauri-apps/api/event';import{getCurrentWindow}from'@tauri-apps/api/window';import{LogicalSize}from'@tauri-apps/api/dpi';import{initializeTheme}from'./lib/theme';import{openArtifact}from'./lib/file-preview';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const wait=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,m)=>{if(!v)throw Error(m)};
 const until=async(fn,label)=>{for(let i=0;i<300;i++){if(await fn())return;await wait(40);}throw Error('等待超时：'+label)};
@@ -118,8 +192,8 @@ const state=()=>useHub.getState();
  openLiveTerminal(process);await until(()=>!document.querySelector('.app-tools.is-floating'),'恢复终端');
  check(useToolDock.getState().tabs.length===tabCount,'恢复终端重复创建标签页');check(useToolDock.getState().tabs.find(t=>t.id===useToolDock.getState().activeId).terminalId===process.id,'恢复到了不同进程');
  state().update({tool:null,activityFloatEnabled:true});await wait(150);
- const browser=useToolDock.getState().open('browser',{url:${JSON.stringify(endpoint+'/page')},sessionId:'qa'});restoreToolTab(browser);
- await until(()=>document.querySelector('.tool-pane:not([hidden]) .browser-bar input')?.value===${JSON.stringify(endpoint+'/page')},'打开真实网页');await wait(800);
+ const browser=useToolDock.getState().open('browser',{url:${JSON.stringify(endpoint + "/page")},sessionId:'qa'});restoreToolTab(browser);
+ await until(()=>document.querySelector('.tool-pane:not([hidden]) .browser-bar input')?.value===${JSON.stringify(endpoint + "/page")},'打开真实网页');await wait(800);
  const browserId=browser.id;
  const metrics=()=>fetch(${JSON.stringify(endpoint)}+'/metrics').then(r=>r.json());
  const normal=await metrics();check(normal.pageLoads===1,'网页首次导航发生重复请求：'+JSON.stringify(normal));
@@ -174,7 +248,7 @@ const state=()=>useHub.getState();
  state().update({tool:null});
  await post('/progress',{passed:'浮层、来源、真实 PTY、MCP、文件变更、窗口大小和跨页隐藏检查通过'});
  await call('terminal_close',{id:process.id});await until(()=>![...document.querySelectorAll('.tool-mirror-card .xterm')].some(shown),'终端结束后镜像消失');
- const switchAgents=[{"id":"qa-acp","name":"ACP 历史回放验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve('apps/desktop/tests/fixtures/acp-history-peer.mjs'))}],"protocol":"acp","env":{},"description":"隔离测试","color":"#777"},{"id":"qa-codex","name":"Codex 切换验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve('apps/desktop/tests/fixtures/connection-peer.mjs'))}],"protocol":"codex","env":{},"description":"隔离测试","color":"#777"}];state().update({agents:switchAgents,detections:switchAgents.map(a=>({id:a.id,installed:true}))});
+ const switchAgents=[{"id":"qa-acp","name":"ACP 历史回放验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve("apps/desktop/tests/fixtures/acp-history-peer.mjs"))}],"protocol":"acp","env":{},"description":"隔离测试","color":"#777"},{"id":"qa-codex","name":"Codex 切换验收","command":${JSON.stringify(process.execPath)},"args":[${JSON.stringify(resolve("apps/desktop/tests/fixtures/connection-peer.mjs"))}],"protocol":"codex","env":{},"description":"隔离测试","color":"#777"}];state().update({agents:switchAgents,detections:switchAgents.map(a=>({id:a.id,installed:true}))});
  for(const agentId of ['qa-acp','qa-codex','qa-acp','qa-codex','qa-acp']){
    const prior=state().sessions.find(s=>s.id==='qa').messages;const before=JSON.stringify(prior);
    state().update({sessions:state().sessions.map(s=>s.id==='qa'?{...s,agentId}:s)});
@@ -212,11 +286,95 @@ const state=()=>useHub.getState();
  stream.stop();await post('/result',{passed:true,terminalExitRecovery:true,browserLoadsStable:true,browserMirrorViewportStable:true,officeToolsViaMcp:true,computerAppsViaMcp:true,emptyProjectChat:true,queueReorderNative:true,composerPickersRemainVisible:true,agentSwitchHistoryIsolation:true,agentSwitchTurns:5,executionGate:true,noExecutionList:true,finalChangesOnly:true,htmlLocalStyles:true,htmlRootResources:true,htmlModuleImports:true,engine:'actual macOS WebKit',livePty:true,agentMcp:true,sourceImage:true,fileDiff:true,mirrorsReuseResources:true,pluginMirror:true,terminalStartIdempotent:true,independentToggle:true,responsive:true,compactManualToggle:true,compactPreferencePreserved:true,compactButtonState:true,compactResizePreservesOpening:true,compactToggleNoLayoutShift:true,compactPageReset:true,constrainedWideManualToggle:true,queueNativeIpc:true,noOrphanedMenuOnResize:true,noLayoutShift:true,noCrossPageOverlay:true,durableReplayAfterDisconnect:true});
 }catch(error){try{for(const terminal of await call('terminal_list'))await call('terminal_close',{id:terminal.id});}catch{}await post('/result',{passed:false,error:[String(error),String(error.stack||'')].join(String.fromCharCode(10)),body:document.body.innerText.slice(-5000)});}})();`;
 let native;
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'execution-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName,identifier:'studio.lumo.qa.execution-float',build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 执行浮层原生验收',width:1600,height:940,titleBarStyle:'Overlay',hiddenTitle:true,trafficLightPosition:{x:12,y:26}}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug',...(process.env.LUMO_QA_VISUAL==='1'?['--bundles','app']:['--no-bundle']),'--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=spawn(resolve(visual?`apps/desktop/src-tauri/target/debug/bundle/macos/${productName}.app/Contents/MacOS/lumo`:'apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native test timeout')),120000))]).finally(()=>clearTimeout(timer));
- await writeFile('work/agent-install-research/execution-float-native-result.json',JSON.stringify({...report,checkedAt:new Date().toISOString()},null,2));assert.equal(report.passed,true,JSON.stringify(report));console.log('PASS',report);if(visual){console.log('VISUAL_READY');await new Promise(done=>setTimeout(done,visualDuration));}
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "execution-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName,
+      identifier: "studio.lumo.qa.execution-float",
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [
+          {
+            label: "main",
+            title: "Lumo 执行浮层原生验收",
+            width: 1600,
+            height: 940,
+            titleBarStyle: "Overlay",
+            hiddenTitle: true,
+            trafficLightPosition: { x: 12, y: 26 },
+          },
+        ],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        ...(process.env.LUMO_QA_VISUAL === "1" ? ["--bundles", "app"] : ["--no-bundle"]),
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = spawn(
+    resolve(
+      visual
+        ? `apps/desktop/src-tauri/target/debug/bundle/macos/${productName}.app/Contents/MacOS/lumo`
+        : "apps/desktop/src-tauri/target/debug/lumo",
+    ),
+    [],
+    {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "localhost,127.0.0.1,::1",
+      },
+    },
+  );
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) => (timer = setTimeout(() => reject(Error("native test timeout")), 120000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  await writeFile(
+    "work/agent-install-research/execution-float-native-result.json",
+    JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  console.log("PASS", report);
+  if (visual) {
+    console.log("VISUAL_READY");
+    await new Promise((done) => setTimeout(done, visualDuration));
+  }
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+}

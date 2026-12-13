@@ -1,19 +1,38 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { buildDevPlugins } from "../desktop-dev-plugins.mjs";
+import { pluginPackages } from "../plugin-packages.mjs";
+
+test("desktop versions agree and support every bundled development plugin", async () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const pkg = JSON.parse(await readFile(join(root, "apps/desktop/package.json"), "utf8"));
+  const tauri = JSON.parse(
+    await readFile(join(root, "apps/desktop/src-tauri/tauri.conf.json"), "utf8"),
+  );
+  const cargo = await readFile(join(root, "apps/desktop/src-tauri/Cargo.toml"), "utf8");
+  const { gte } = createRequire(new URL("../../apps/desktop/package.json", import.meta.url))(
+    "semver",
+  );
+  assert.equal(tauri.version, pkg.version);
+  assert.equal(cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1], pkg.version);
+  for (const { manifest } of await pluginPackages(root))
+    if (manifest.minimumClientVersion)
+      assert.ok(
+        gte(pkg.version, manifest.minimumClientVersion),
+        `${manifest.id} requires client ${manifest.minimumClientVersion}, desktop is ${pkg.version}`,
+      );
+});
 
 test("desktop only rebuilds stale plugins and retries failed builds", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lumo-desktop-plugins-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "packages"));
   await writeFile(join(root, "package.json"), '{"private":true}');
-  await writeFile(
-    join(root, "pnpm-workspace.yaml"),
-    "packages:\n  - 'plugins/*'\n",
-  );
+  await writeFile(join(root, "pnpm-workspace.yaml"), "packages:\n  - 'plugins/*'\n");
   await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   const shared = join(root, "packages/shared.js");
   await writeFile(shared, "shared");
@@ -36,10 +55,7 @@ test("desktop only rebuilds stale plugins and retries failed builds", async (t) 
           lumo: { publisherId: "test" },
         }),
       );
-      await writeFile(
-        join(directory, "lumo.plugin.json"),
-        JSON.stringify(manifest),
-      );
+      await writeFile(join(directory, "lumo.plugin.json"), JSON.stringify(manifest));
       await writeFile(join(directory, "source.js"), name);
       await writeFile(
         join(directory, "build.mjs"),
@@ -60,10 +76,7 @@ test("desktop only rebuilds stale plugins and retries failed builds", async (t) 
   const log = t.mock.method(console, "log", () => {});
   const build = () => buildDevPlugins(root, process.env);
   const ready = (cached) =>
-    assert.match(
-      log.mock.calls.at(-1).arguments[0],
-      new RegExp(`\\(${cached}/2 cached\\)`),
-    );
+    assert.match(log.mock.calls.at(-1).arguments[0], new RegExp(`\\(${cached}/2 cached\\)`));
 
   assert.deepEqual(await build(), dirs);
   ready(0);
@@ -79,10 +92,7 @@ test("desktop only rebuilds stale plugins and retries failed builds", async (t) 
   await rm(join(dirs[1], "panel.html"));
   await build();
   ready(1);
-  assert.equal(
-    await readFile(join(dirs[1], "panel.html"), "utf8"),
-    "<div></div>",
-  );
+  assert.equal(await readFile(join(dirs[1], "panel.html"), "utf8"), "<div></div>");
 
   await writeFile(firstSource, "fail");
   await assert.rejects(build, /Local plugin build failed/);

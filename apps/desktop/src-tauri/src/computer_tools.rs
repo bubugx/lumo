@@ -44,7 +44,7 @@ async fn script(request: &Value) -> Result<Value, String> {
                 "-l",
                 "JavaScript",
                 "-e",
-                include_str!("computer_tools/macos.js"),
+                include_str!(concat!(env!("OUT_DIR"), "/computer_tools/macos.js")),
                 &request.to_string(),
             ])
             .kill_on_drop(true)

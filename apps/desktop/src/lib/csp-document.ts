@@ -8,11 +8,12 @@ export function cspDocument(document: Document): Document {
   if (!nonce) return document;
   return new Proxy(document, {
     get(target, key) {
-      if (key === "createElement") return (name: string, options?: ElementCreationOptions) => {
-        const element = target.createElement(name, options);
-        if (name.toLowerCase() === "style") element.setAttribute("nonce", nonce);
-        return element;
-      };
+      if (key === "createElement")
+        return (name: string, options?: ElementCreationOptions) => {
+          const element = target.createElement(name, options);
+          if (name.toLowerCase() === "style") element.setAttribute("nonce", nonce);
+          return element;
+        };
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },

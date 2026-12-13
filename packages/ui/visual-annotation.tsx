@@ -26,7 +26,9 @@ function configureInk(context: CanvasRenderingContext2D, scale: number) {
 }
 
 export function VisualAnnotation({
-  source, onClose, onAttach,
+  source,
+  onClose,
+  onAttach,
 }: {
   source: string;
   onClose: () => void;
@@ -48,13 +50,16 @@ export function VisualAnnotation({
   useLayoutEffect(() => {
     const previous = document.activeElement;
     dialog.current?.focus();
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
   }, []);
 
   useLayoutEffect(() => {
     const box = viewport.current!;
     if (!size.width) return;
-    const resize = () => setScale(Math.min(box.clientWidth / size.width, box.clientHeight / size.height, 1));
+    const resize = () =>
+      setScale(Math.min(box.clientWidth / size.width, box.clientHeight / size.height, 1));
     const observer = new ResizeObserver(resize);
     observer.observe(box);
     resize();
@@ -92,8 +97,14 @@ export function VisualAnnotation({
     if (!stroke || stroke.id !== event.pointerId) return;
     const { bounds, points } = stroke;
     const point = {
-      x: Math.max(0, Math.min(size.width, (event.clientX - bounds.left) * size.width / bounds.width)),
-      y: Math.max(0, Math.min(size.height, (event.clientY - bounds.top) * size.height / bounds.height)),
+      x: Math.max(
+        0,
+        Math.min(size.width, ((event.clientX - bounds.left) * size.width) / bounds.width),
+      ),
+      y: Math.max(
+        0,
+        Math.min(size.height, ((event.clientY - bounds.top) * size.height) / bounds.height),
+      ),
     };
     const previous = points.at(-1);
     if (previous && Math.hypot(point.x - previous.x, point.y - previous.y) * scale < 1.4) return;
@@ -113,7 +124,8 @@ export function VisualAnnotation({
   };
   const attach = async () => {
     const original = image.current;
-    if (submitting.current || current.current || !strokes.current.length || !original || !scale) return;
+    if (submitting.current || current.current || !strokes.current.length || !original || !scale)
+      return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -131,7 +143,10 @@ export function VisualAnnotation({
       configureInk(context, scale);
       for (const stroke of strokes.current) drawStroke(context, stroke);
       const blob = await new Promise<Blob>((resolve, reject) =>
-        output.toBlob(value => value ? resolve(value) : reject(Error("无法生成标注图")), "image/png"),
+        output.toBlob(
+          (value) => (value ? resolve(value) : reject(Error("无法生成标注图"))),
+          "image/png",
+        ),
       );
       await onAttach(blob);
     } catch (error) {
@@ -143,10 +158,15 @@ export function VisualAnnotation({
   };
 
   return (
-    <div ref={dialog} tabIndex={-1} className="lumo-visual-annotation" role="dialog" aria-label="圈画提问"
-      onPointerDown={event => event.stopPropagation()}
-      onWheel={event => event.stopPropagation()}
-      onKeyDown={event => {
+    <div
+      ref={dialog}
+      tabIndex={-1}
+      className="lumo-visual-annotation"
+      role="dialog"
+      aria-label="圈画提问"
+      onPointerDown={(event) => event.stopPropagation()}
+      onWheel={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !submitting.current) {
           event.preventDefault();
@@ -156,25 +176,70 @@ export function VisualAnnotation({
           event.preventDefault();
           undo();
         }
-      }}>
+      }}
+    >
       <div className="lumo-visual-annotation-toolbar">
         <span>圈画要提问的位置</span>
-        <button type="button" title="撤销上一笔" aria-label="撤销上一笔" disabled={!count || busy}
-          onClick={undo}><Undo2 size={15} /></button>
-        <button type="button" className="lumo-visual-annotation-submit" disabled={!count || busy}
-          onClick={() => void attach()}><Check size={15} />{busy ? "正在添加…" : "加入会话"}</button>
-        <button type="button" title="取消 · Esc" aria-label="取消圈画" disabled={busy} onClick={onClose}><X size={16} /></button>
+        <button
+          type="button"
+          title="撤销上一笔"
+          aria-label="撤销上一笔"
+          disabled={!count || busy}
+          onClick={undo}
+        >
+          <Undo2 size={15} />
+        </button>
+        <button
+          type="button"
+          className="lumo-visual-annotation-submit"
+          disabled={!count || busy}
+          onClick={() => void attach()}
+        >
+          <Check size={15} />
+          {busy ? "正在添加…" : "加入会话"}
+        </button>
+        <button
+          type="button"
+          title="取消 · Esc"
+          aria-label="取消圈画"
+          disabled={busy}
+          onClick={onClose}
+        >
+          <X size={16} />
+        </button>
       </div>
-      {error && <div role="alert" className="lumo-visual-annotation-error">{error}</div>}
+      {error && (
+        <div role="alert" className="lumo-visual-annotation-error">
+          {error}
+        </div>
+      )}
       <div className="lumo-visual-annotation-viewport" ref={viewport}>
         {!size.width && !error && <span role="status">正在加载画面…</span>}
-        <div className="lumo-visual-annotation-stage" style={{ width: size.width * scale, height: size.height * scale }} hidden={!scale}>
-          <img ref={image} crossOrigin="anonymous" src={source} draggable={false} alt="待圈画的图片"
-            onLoad={event => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-            onError={() => setError("无法读取画面，请关闭后重试")} />
+        <div
+          className="lumo-visual-annotation-stage"
+          style={{ width: size.width * scale, height: size.height * scale }}
+          hidden={!scale}
+        >
+          <img
+            ref={image}
+            crossOrigin="anonymous"
+            src={source}
+            draggable={false}
+            alt="待圈画的图片"
+            onLoad={(event) =>
+              setSize({
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              })
+            }
+            onError={() => setError("无法读取画面，请关闭后重试")}
+          />
           {scale > 0 && (
-            <canvas ref={canvas} aria-label="圈画区域" className="lumo-visual-annotation-ink"
-              onPointerDown={event => {
+            <canvas
+              ref={canvas}
+              aria-label="圈画区域"
+              className="lumo-visual-annotation-ink"
+              onPointerDown={(event) => {
                 if (submitting.current || current.current || event.button !== 0) return;
                 event.preventDefault();
                 const bounds = event.currentTarget.getBoundingClientRect();
@@ -183,8 +248,11 @@ export function VisualAnnotation({
                 current.current = { id: event.pointerId, bounds, points: [] };
                 addPoint(event);
               }}
-              onPointerMove={addPoint} onPointerUp={event => end(event, true)}
-              onPointerCancel={event => end(event, false)} onLostPointerCapture={event => end(event, false)} />
+              onPointerMove={addPoint}
+              onPointerUp={(event) => end(event, true)}
+              onPointerCancel={(event) => end(event, false)}
+              onLostPointerCapture={(event) => end(event, false)}
+            />
           )}
         </div>
       </div>

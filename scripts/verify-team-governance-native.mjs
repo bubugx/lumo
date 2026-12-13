@@ -1,20 +1,48 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,readFile,rm,cp} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-import {unzipSync,strFromU8} from 'fflate';
-const output=resolve('work/deploy/team-governance-native');
-await rm(join(homedir(),'.lumo/instances/studio.lumo.qa.team-governance'),{recursive:true,force:true});
-const temp=await mkdtemp(join(tmpdir(),'lumo-team-examples-')),project=join(temp,'project'),log=join(temp,'turns.jsonl');
-await mkdir(project);await writeFile(log,'');await cp('docs/user-guide.md',join(project,'source.md'));
-let finish,native;const result=new Promise(r=>finish=r);
-const server=createServer(async(req,res)=>{res.setHeader('Access-Control-Allow-Origin','*');let data='';for await(const chunk of req)data+=chunk;res.end('ok');if(req.url==='/result')finish(JSON.parse(data));else console.log('PROGRESS',data);});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));const endpoint=`http://127.0.0.1:${server.address().port}`;
-const agent={id:'codex',name:'团队示例验收',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/team-governance-peer.mjs')],protocol:'codex',env:{LUMO_QA_TEAM_LOG:log,LUMO_QA_TEAM_PROJECT:project,LUMO_QA_PPT_TEMPLATE:resolve('apps/desktop/tests/fixtures/preview.pptx')},color:'#777'};
-const source=`import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, readFile, rm, cp } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+import { unzipSync, strFromU8 } from "fflate";
+const output = resolve("work/deploy/team-governance-native");
+await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.team-governance"), {
+  recursive: true,
+  force: true,
+});
+const temp = await mkdtemp(join(tmpdir(), "lumo-team-examples-")),
+  project = join(temp, "project"),
+  log = join(temp, "turns.jsonl");
+await mkdir(project);
+await writeFile(log, "");
+await cp("docs/user-guide.md", join(project, "source.md"));
+let finish, native;
+const result = new Promise((r) => (finish = r));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let data = "";
+  for await (const chunk of req) data += chunk;
+  res.end("ok");
+  if (req.url === "/result") finish(JSON.parse(data));
+  else console.log("PROGRESS", data);
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const agent = {
+  id: "codex",
+  name: "团队示例验收",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/team-governance-peer.mjs")],
+  protocol: "codex",
+  env: {
+    LUMO_QA_TEAM_LOG: log,
+    LUMO_QA_TEAM_PROJECT: project,
+    LUMO_QA_PPT_TEMPLATE: resolve("apps/desktop/tests/fixtures/preview.pptx"),
+  },
+  color: "#777",
+};
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const state=()=>useHub.getState(),chat=id=>state().sessions.find(s=>s.id===id),wait=ms=>new Promise(r=>setTimeout(r,ms));
 const check=(v,m)=>{if(!v)throw Error(m)},post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
@@ -63,16 +91,93 @@ const click=label=>{const button=[...document.querySelectorAll('button')].find(b
  await state().save();
  await post('/result',{passed:true,engine:'actual macOS Tauri/WebKit + production scheduler + local deterministic CLI Agents',examples:['presentation','development'],questionSurvivesReload:true,staleResponseRejected:true,realParallelResearchAndDesign:true,independentReview:true,automaticResearchRework:true,managerFinalDelivery:true,perRoleArtifacts:true,confirmedExistingRole:true,confirmedNewRole:true,roleDeclineRespected:true,allDevelopmentStages:true,architectureDeveloperReview:true,actualChromeFeatureTests:true,nonGitProject:true});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-6000),sessions:state().sessions.map(s=>({id:s.id,teamRun:s.teamRun}))});}})();`;
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'governance-example-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName:'Lumo Team Examples QA',identifier:'studio.lumo.qa.team-governance',build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 团队完整协作验收',width:1440,height:940}]}}));
- await new Promise((done,reject)=>{const p=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});p.on('error',reject);p.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('example native acceptance timeout')),180000))]).finally(()=>clearTimeout(timer));
- const turns=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s));
- await writeFile('work/deploy/team-governance-native-result.json',JSON.stringify({...report,turns,checkedAt:new Date().toISOString()},null,2));assert(report.passed,JSON.stringify(report));assert(!turns.some(t=>t.kind==='error'));
- const files=unzipSync(await readFile(join(project,'slides.pptx')));assert.equal(Object.keys(files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).length,3);assert(strFromU8(files['ppt/slides/slide1.xml']).includes('Lumo 团队协作'));
- assert(JSON.parse(await readFile(join(project,'test-report.json'))).passed);assert((await readFile(join(project,'RUN.md'),'utf8')).includes('启动'));
- const ppt=turns.filter(t=>t.example==='presentation');assert(ppt.find(t=>t.kind==='start'&&t.id==='style').at<ppt.find(t=>t.kind==='done'&&t.id==='research').at,'资料和设计没有真实重叠执行');
- await mkdir('work/deploy/team-example-artifacts',{recursive:true});await cp(project,'work/deploy/team-example-artifacts',{recursive:true});console.log('PASS',report);
-}finally{native?.kill();server.close();await rm(temp,{recursive:true,force:true});}
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "governance-example-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName: "Lumo Team Examples QA",
+      identifier: "studio.lumo.qa.team-governance",
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [{ label: "main", title: "Lumo 团队完整协作验收", width: 1440, height: 940 }],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const p = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    p.on("error", reject);
+    p.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) =>
+        (timer = setTimeout(() => reject(Error("example native acceptance timeout")), 180000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  const turns = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((s) => JSON.parse(s));
+  await writeFile(
+    "work/deploy/team-governance-native-result.json",
+    JSON.stringify({ ...report, turns, checkedAt: new Date().toISOString() }, null, 2),
+  );
+  assert(report.passed, JSON.stringify(report));
+  assert(!turns.some((t) => t.kind === "error"));
+  const files = unzipSync(await readFile(join(project, "slides.pptx")));
+  assert.equal(Object.keys(files).filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).length, 3);
+  assert(strFromU8(files["ppt/slides/slide1.xml"]).includes("Lumo 团队协作"));
+  assert(JSON.parse(await readFile(join(project, "test-report.json"))).passed);
+  assert((await readFile(join(project, "RUN.md"), "utf8")).includes("启动"));
+  const ppt = turns.filter((t) => t.example === "presentation");
+  assert(
+    ppt.find((t) => t.kind === "start" && t.id === "style").at <
+      ppt.find((t) => t.kind === "done" && t.id === "research").at,
+    "资料和设计没有真实重叠执行",
+  );
+  await mkdir("work/deploy/team-example-artifacts", { recursive: true });
+  await cp(project, "work/deploy/team-example-artifacts", { recursive: true });
+  console.log("PASS", report);
+} finally {
+  native?.kill();
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+}

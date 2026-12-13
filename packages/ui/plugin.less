@@ -1,0 +1,343 @@
+/* The final component layer for every bundled plugin. Business layouts stay local. */
+:root {
+  --control-height: 32px;
+  --ui-radius: 7px;
+  --plugin-control-height: 32px;
+  --plugin-control-radius: 7px;
+  --plugin-space: 8px;
+  --plugin-motion: var(--motion-enter);
+  --plugin-ease: var(--motion-ease-out);
+}
+:is(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  .lumo-input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  .lumo-select-trigger,
+  .lumo-composite-field
+) {
+  box-sizing: border-box;
+  min-height: var(--plugin-control-height) !important;
+  height: var(--plugin-control-height) !important;
+  max-height: none;
+  padding-block: 4px !important;
+  font-size: 12px;
+  line-height: 20px;
+  border-radius: var(--plugin-control-radius);
+}
+:is(
+  input,
+  textarea,
+  select,
+  [contenteditable="true"],
+  button,
+  [role="combobox"],
+  .lumo-composite-field
+):is(:focus, :focus-visible, :focus-within) {
+  outline: none !important;
+}
+.lumo-composite-field > input.lumo-composite-input,
+.lumo-select-search > input {
+  height: 30px !important;
+  min-height: 0 !important;
+  padding-block: 3px !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  background: transparent !important;
+}
+:is(input, textarea, select, .lumo-select-trigger, .lumo-composite-field):is(
+  :focus,
+  :focus-visible,
+  :focus-within
+) {
+  box-shadow: none !important;
+}
+.lumo-button:is(.secondary, .icon-button, .text-button) {
+  border-color: transparent;
+}
+button:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #2d64cc) 32%, transparent);
+}
+.lumo-button.secondary {
+  border: 1px solid transparent !important;
+  background: var(--soft, #f5f5f7) !important;
+  color: var(--text, #272727) !important;
+}
+.lumo-button.secondary:hover {
+  background: var(--hover, var(--soft, #ececf0)) !important;
+  color: var(--text, #272727) !important;
+}
+.lumo-input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+.lumo-textarea,
+.lumo-composite-field,
+.lumo-select-trigger {
+  border: 1px solid var(--ui-field-border, transparent) !important;
+  background: var(--ui-field-background, var(--soft, #f5f5f7)) !important;
+  color: var(--text, #272727) !important;
+  font-family: inherit;
+  font-size: 12px;
+  border-radius: var(--plugin-control-radius) !important;
+}
+.lumo-input:not(
+  .lumo-composite-input,
+  [type="checkbox"],
+  [type="radio"],
+  [type="range"],
+  [type="color"],
+  [type="file"]
+),
+.lumo-textarea {
+  padding-inline: 9px;
+}
+.lumo-select-trigger {
+  padding: 4px 9px !important;
+  gap: 8px;
+  box-shadow: none;
+}
+.lumo-select-trigger:hover,
+.lumo-select-trigger[data-state="open"] {
+  color: var(--text, #272727);
+  background: var(--ui-field-hover, var(--hover, #ececf0)) !important;
+}
+:is(
+    .lumo-input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="color"],
+      [type="file"],
+      .lumo-composite-input
+    ),
+    .lumo-textarea
+  ):enabled:hover,
+.lumo-composite-field:not(:has(:disabled)):hover {
+  background: var(--ui-field-hover, var(--hover, #ececf0)) !important;
+}
+.lumo-select-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 7px 7px;
+  margin-bottom: 4px;
+  background: var(--surface, #fff);
+  color: var(--text-secondary, #666);
+  border-bottom: 1px solid var(--border, #ddd);
+}
+.lumo-select-option {
+  min-height: 30px;
+  padding: 5px 9px;
+  font:
+    12px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  border: 0 !important;
+  color: var(--text, #272727);
+}
+.lumo-select-option[data-highlighted] {
+  background: var(--soft, #f5f5f7) !important;
+  color: var(--text, #272727) !important;
+}
+.lumo-select-menu {
+  max-height: min(360px, var(--radix-select-content-available-height, 360px));
+  border-radius: 9px;
+}
+.lumo-select-menu {
+  min-width: min(max(300px, var(--radix-select-trigger-width, 0px)), calc(100vw - 24px));
+  width: max-content;
+  max-width: min(560px, calc(100vw - 24px));
+}
+.lumo-select-menu[data-searchable="false"] {
+  min-width: min(max(180px, var(--radix-select-trigger-width, 0px)), calc(100vw - 24px));
+}
+.lumo-select-option-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lumo-select-option-copy > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.lumo-messages {
+  max-width: min(420px, calc(100vw - 32px));
+}
+.lumo-message {
+  align-items: flex-start;
+  padding: 12px 14px;
+  gap: 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.lumo-message-copy {
+  flex: 1;
+  min-width: 0;
+  font-weight: 550;
+}
+.lumo-message-description {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary, #666);
+  font-weight: 400;
+}
+.lumo-message-copy details {
+  margin-top: 7px;
+  font-weight: 400;
+  color: var(--text-secondary, #666);
+}
+.lumo-message-copy summary {
+  cursor: pointer;
+  font-size: 11px;
+}
+.lumo-message-copy pre {
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    11px/1.5 ui-monospace,
+    monospace;
+  margin: 8px 0 0;
+}
+.lumo-message-symbol {
+  margin-top: 1px;
+  flex: none;
+}
+.lumo-message .lumo-message-close {
+  width: 24px;
+  height: 24px;
+  margin-top: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lumo-button-spinner {
+    animation: none;
+  }
+}
+.lumo-empty-art:has(> svg) {
+  width: 48px;
+  height: 48px;
+  color: var(--text-secondary, #777);
+  margin-bottom: 4px;
+}
+.lumo-empty-art:has(> svg)::before {
+  display: none;
+}
+.lumo-empty-art > svg {
+  width: 30px;
+  height: 30px;
+  stroke-width: 1.5;
+}
+.lumo-dialog,
+.lumo-confirm {
+  box-sizing: border-box;
+  border: 0 !important;
+  outline: none !important;
+  padding: 0 !important;
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  color: var(--text, #272727);
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: visible;
+  box-shadow: 0 16px 56px #0003;
+}
+.lumo-dialog::backdrop,
+.lumo-confirm::backdrop {
+  background: #0005;
+  backdrop-filter: none;
+}
+.lumo-dialog-body {
+  padding: 22px;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+}
+.lumo-dialog-body > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.lumo-dialog-body > header > h2,
+.lumo-confirm h2 {
+  font:
+    600 16px/1.4 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  margin: 0;
+}
+.lumo-dialog-close {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary, #666);
+  border-radius: 6px;
+}
+.lumo-dialog-close:hover {
+  background: var(--soft, #f5f5f7);
+  color: var(--text, #272727);
+}
+.lumo-dialog-body > p {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary, #666);
+  overflow-wrap: anywhere;
+}
+.lumo-dialog :is(footer, .dialog-actions, .modal-actions),
+.lumo-confirm footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.lumo-dialog :is(button:not(.lumo-select-option), input, .lumo-select-trigger),
+.lumo-confirm button {
+  font-size: 12px;
+}
+.lumo-dialog footer > button,
+.lumo-dialog .dialog-actions > button,
+.lumo-confirm button {
+  min-height: 32px;
+  border: 0 !important;
+  border-radius: 7px;
+  padding: 5px 12px;
+}
+.lumo-dialog footer > button:not(.primary, .git-primary, .git-danger) {
+  background: var(--soft, #f5f5f7);
+  color: var(--text, #272727);
+}
+.lumo-dialog .git-commit-form {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.lumo-dialog .git-commit-form textarea {
+  min-height: 120px;
+}
+.lumo-confirm {
+  padding: 24px !important;
+}
+.lumo-confirm h2 {
+  margin-bottom: 12px;
+}
+.lumo-confirm p {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary, #666);
+  margin: 0;
+}
+
+@import "./motion.less";

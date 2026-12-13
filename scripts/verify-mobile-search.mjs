@@ -5,23 +5,17 @@ import { chromium, webkit } from "playwright";
 import assert from "node:assert/strict";
 import { verifyMobileSearchNavigation } from "./lib/verify-mobile-search.mjs";
 const root = resolve("apps/mobile/dist"),
-  out = resolve(
-    process.env.LUMO_SEARCH_OUTPUT || "work/mobile-search-20261115",
-  );
+  out = resolve(process.env.LUMO_SEARCH_OUTPUT || "work/mobile-search-20261115");
 await mkdir(out, { recursive: true });
 const server = createServer(async (req, res) => {
   try {
     const pathname = new URL(req.url, "http://localhost").pathname;
-    const path = resolve(
-      root,
-      "." + (pathname === "/" ? "/index.html" : pathname),
-    );
+    const path = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
     if (!path.startsWith(root + "/")) throw Error();
     res.setHeader(
       "Content-Type",
-      { ".html": "text/html", ".js": "text/javascript", ".ttf": "font/ttf" }[
-        extname(path)
-      ] || "application/octet-stream",
+      { ".html": "text/html", ".js": "text/javascript", ".ttf": "font/ttf" }[extname(path)] ||
+        "application/octet-stream",
     );
     res.end(await readFile(path));
   } catch {
@@ -53,10 +47,9 @@ try {
     errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(15000);
-  await page.goto(
-    process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await page.goto(process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`, {
+    waitUntil: "domcontentloaded",
+  });
   await page.getByRole("button", { name: "切换会话", exact: true }).click();
   await page.getByRole("button", { name: "搜索会话", exact: true }).click();
   const result = await verifyMobileSearchNavigation(page);
@@ -81,12 +74,7 @@ try {
   await page.screenshot({ path: out + "/search-return-" + engine + ".png" });
   assert.deepEqual(errors, []);
   await writeFile(
-    out +
-      "/" +
-      (process.env.LUMO_MOBILE_URL ? "public" : "local") +
-      "-" +
-      engine +
-      "-result.json",
+    out + "/" + (process.env.LUMO_MOBILE_URL ? "public" : "local") + "-" + engine + "-result.json",
     JSON.stringify(
       {
         ...result,

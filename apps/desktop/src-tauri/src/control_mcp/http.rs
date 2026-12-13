@@ -7,8 +7,9 @@ mod tests;
 use super::auth;
 use crate::host_store::HostStore;
 use axum::{
+    body::Bytes,
     extract::{DefaultBodyLimit, Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -131,6 +132,7 @@ pub async fn start_with_origin(
         .route("/consent/poll", post(poll))
         .route("/token", post(token))
         .route("/mcp", post(mcp))
+        .route("/v1/task-inbox/items", post(propose_task))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(server.clone(), boundary))
         .with_state(server);
@@ -157,6 +159,16 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         Json(json!({"error":code,"error_description":message})),
     )
         .into_response()
+}
+async fn propose_task(State(s):State<Server>,headers:HeaderMap,uri:axum::http::Uri,body:Bytes)->Response {
+    let args:Value=match serde_json::from_slice(&body){Ok(v)=>v,Err(_)=>return error(StatusCode::BAD_REQUEST,"invalid_request","提案需要 JSON 正文")};
+    let request=json!({"jsonrpc":"2.0","id":"proposal","method":"tools/call","params":{"name":"lumo_propose_task","arguments":args}});
+    let response=mcp(State(s),headers,uri,Bytes::from(request.to_string())).await;
+    if response.status()!=StatusCode::OK{return response;}
+    let bytes=match axum::body::to_bytes(response.into_body(),BODY_LIMIT).await{Ok(v)=>v,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"server_error","无法读取提案回执")};
+    let value:Value=match serde_json::from_slice(&bytes){Ok(v)=>v,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"server_error","提案回执无效")};
+    if !value["error"].is_null() || value["result"]["isError"]==true{return error(StatusCode::BAD_REQUEST,"invalid_request","提案未接纳，请检查授权范围、项目和请求标识");}
+    match value["result"]["content"][0]["text"].as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()){Some(v)=>json(v),None=>error(StatusCode::INTERNAL_SERVER_ERROR,"server_error","提案回执无效")}
 }
 fn oauth_error(e: auth::AuthError) -> Response {
     error(

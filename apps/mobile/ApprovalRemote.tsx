@@ -16,9 +16,7 @@ export function ApprovalRemote({
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const raw = Array.isArray(approval.input?.questions)
-    ? approval.input.questions
-    : [];
+  const raw = Array.isArray(approval.input?.questions) ? approval.input.questions : [];
   const questions = raw.length
     ? raw.map((q: any, i: number) => ({
         id: String(q.id || q.question || q.header || i),
@@ -50,7 +48,9 @@ export function ApprovalRemote({
       <Text style={styles.approvalTitle}>
         {approval.question
           ? "需要你补充信息"
-          : approval.title?.includes("/request") ? "授权 Agent 操作" : approval.title || "需要你的确认"}
+          : approval.title?.includes("/request")
+            ? "授权 Agent 操作"
+            : approval.title || "需要你的确认"}
       </Text>
       {approval.question ? (
         questions.map((q) => (
@@ -61,10 +61,7 @@ export function ApprovalRemote({
                 <Pressable
                   key={o}
                   onPress={() => setAnswers((a) => ({ ...a, [q.id]: o }))}
-                  style={[
-                    styles.choice,
-                    answers[q.id] === o && styles.choiceActive,
-                  ]}
+                  style={[styles.choice, answers[q.id] === o && styles.choiceActive]}
                 >
                   <Text style={styles.choiceText}>{o}</Text>
                 </Pressable>
@@ -72,9 +69,7 @@ export function ApprovalRemote({
             </View>
             <TextInput
               value={answers[q.id] || ""}
-              onChangeText={(text) =>
-                setAnswers((a) => ({ ...a, [q.id]: text }))
-              }
+              onChangeText={(text) => setAnswers((a) => ({ ...a, [q.id]: text }))}
               placeholder="输入你的回答…"
               placeholderTextColor={colors.muted}
               style={styles.linkInput}
@@ -83,11 +78,19 @@ export function ApprovalRemote({
         ))
       ) : (
         <View style={{ gap: 6 }}>
-          {!!approval.description && <Text selectable style={styles.approvalBody}>{approval.description}</Text>}
-          {!!command && <Text selectable style={[styles.approvalBody, { fontFamily: "monospace" }]}>
-            {Array.isArray(command) ? command.join(" ") : command}
-          </Text>}
-          {!approval.description && !command && <Text style={styles.approvalBody}>Agent 未提供操作目标。</Text>}
+          {!!approval.description && (
+            <Text selectable style={styles.approvalBody}>
+              {approval.description}
+            </Text>
+          )}
+          {!!command && (
+            <Text selectable style={[styles.approvalBody, { fontFamily: "monospace" }]}>
+              {Array.isArray(command) ? command.join(" ") : command}
+            </Text>
+          )}
+          {!approval.description && !command && (
+            <Text style={styles.approvalBody}>Agent 未提供操作目标。</Text>
+          )}
         </View>
       )}
       <View style={styles.inlineActions}>
@@ -99,10 +102,7 @@ export function ApprovalRemote({
         />
         <Action
           title={approval.question ? "提交回答" : "允许"}
-          disabled={
-            busy ||
-            (approval.question && questions.some((q) => !answers[q.id]?.trim()))
-          }
+          disabled={busy || (approval.question && questions.some((q) => !answers[q.id]?.trim()))}
           onPress={() => void respond(true)}
         />
       </View>

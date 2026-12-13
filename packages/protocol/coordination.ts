@@ -18,13 +18,7 @@ export interface DeviceAssignment {
 export interface DeviceTask extends DeviceAssignment {
   id: string;
   sessionId?: string;
-  status:
-    | "dispatching"
-    | "running"
-    | "approval"
-    | "completed"
-    | "error"
-    | "uncertain";
+  status: "dispatching" | "running" | "approval" | "completed" | "error" | "uncertain";
   result?: string;
   resultTruncated?: boolean;
   error?: string;
@@ -51,30 +45,14 @@ export interface CoordinationStorage {
   read(): Promise<string | null>;
   write(value: string): Promise<void>;
 }
-const terminal = (task: DeviceTask) =>
-  task.status === "completed" || task.status === "error";
-const tasksOf = (run: CoordinationRun) => [
-  ...run.tasks,
-  ...(run.summary ? [run.summary] : []),
-];
+const terminal = (task: DeviceTask) => task.status === "completed" || task.status === "error";
+const tasksOf = (run: CoordinationRun) => [...run.tasks, ...(run.summary ? [run.summary] : [])];
 const validTask = (task: any): task is DeviceTask =>
   !!task &&
-  [
-    "id",
-    "deviceId",
-    "deviceName",
-    "workspaceId",
-    "agentId",
-    "instruction",
-  ].every((key) => typeof task[key] === "string") &&
-  [
-    "dispatching",
-    "running",
-    "approval",
-    "completed",
-    "error",
-    "uncertain",
-  ].includes(task.status) &&
+  ["id", "deviceId", "deviceName", "workspaceId", "agentId", "instruction"].every(
+    (key) => typeof task[key] === "string",
+  ) &&
+  ["dispatching", "running", "approval", "completed", "error", "uncertain"].includes(task.status) &&
   (task.sessionId === undefined || typeof task.sessionId === "string") &&
   (task.result === undefined || typeof task.result === "string") &&
   (task.error === undefined || typeof task.error === "string");
@@ -139,9 +117,7 @@ export class DeviceCoordinator {
       throw new Error(this.error);
     }
     this.runs = retained;
-    const job = this.writes
-      .catch(() => {})
-      .then(() => this.storage.write(value));
+    const job = this.writes.catch(() => {}).then(() => this.storage.write(value));
     this.writes = job;
     try {
       await job;
@@ -199,9 +175,16 @@ export class DeviceCoordinator {
     }
   }
   private originStarts: Promise<unknown> = Promise.resolve();
-  start(title: string, assignments: DeviceAssignment[], aggregate = true, origin?: DeviceTaskOrigin): Promise<CoordinationRun> {
+  start(
+    title: string,
+    assignments: DeviceAssignment[],
+    aggregate = true,
+    origin?: DeviceTaskOrigin,
+  ): Promise<CoordinationRun> {
     if (!origin) return this.startRun(title, assignments, aggregate);
-    const job = this.originStarts.catch(() => {}).then(() => this.startRun(title, assignments, aggregate, origin));
+    const job = this.originStarts
+      .catch(() => {})
+      .then(() => this.startRun(title, assignments, aggregate, origin));
     this.originStarts = job;
     return job;
   }
@@ -223,8 +206,7 @@ export class DeviceCoordinator {
       throw new Error("每台设备只能分配一项任务，请合并该设备的任务内容");
     for (const a of assignments) {
       const state = this.transport.snapshotFor(a.deviceId);
-      if (state?.status !== "connected")
-        throw new Error(`${a.deviceName} 尚未连接`);
+      if (state?.status !== "connected") throw new Error(`${a.deviceName} 尚未连接`);
       if (!state.snapshot.capabilities?.includes("device_tasks"))
         throw new Error(`${a.deviceName} 需要更新客户端后才能参与设备协作`);
       if (
@@ -250,7 +232,10 @@ export class DeviceCoordinator {
       origin,
     };
     const previous = this.runs;
-    if (previous.length >= 20 && tasksOf(previous[previous.length - 1]).some(task => !terminal(task))) {
+    if (
+      previous.length >= 20 &&
+      tasksOf(previous[previous.length - 1]).some((task) => !terminal(task))
+    ) {
       this.starting = false;
       throw new Error("活跃协作记录已满，请等待任务结束");
     }
@@ -309,8 +294,7 @@ export class DeviceCoordinator {
       task.status = "error";
       task.error = "电脑未找到派发记录，本次任务未确认执行；请重新创建任务。";
     } else {
-      if (typeof result.id !== "string" || !result.id)
-        throw new Error("电脑返回的派发记录无效");
+      if (typeof result.id !== "string" || !result.id) throw new Error("电脑返回的派发记录无效");
       task.sessionId = result.id;
       task.status = "running";
       task.error = undefined;
@@ -342,8 +326,7 @@ export class DeviceCoordinator {
           typeof result?.text !== "string" ||
           result.text.length > 32000 ||
           (result.nextOffset !== null &&
-            (!Number.isSafeInteger(result.nextOffset) ||
-              result.nextOffset <= offset))
+            (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset))
         )
           throw Error();
         text += result.text;
@@ -386,13 +369,9 @@ export class DeviceCoordinator {
         if (!task.sessionId || terminal(task)) continue;
         const state = this.transport.snapshotFor(task.deviceId);
         if (state?.status !== "connected") continue;
-        const session = state.snapshot.sessions.find(
-          (s) => s.id === task.sessionId,
-        );
+        const session = state.snapshot.sessions.find((s) => s.id === task.sessionId);
         if (!session) continue;
-        const reply = [...session.messages]
-          .reverse()
-          .find((m) => m.role === "assistant");
+        const reply = [...session.messages].reverse().find((m) => m.role === "assistant");
         const status = session.deviceTask?.error
           ? "error"
           : session.status === "approval"
@@ -412,8 +391,7 @@ export class DeviceCoordinator {
                 reply?.text?.slice(0, 2000) ||
                 "电脑任务执行失败或已取消"
               : undefined;
-          if (terminal(task) && reply)
-            await this.result(task, reply.text || "");
+          if (terminal(task) && reply) await this.result(task, reply.text || "");
           changed = true;
         }
       }

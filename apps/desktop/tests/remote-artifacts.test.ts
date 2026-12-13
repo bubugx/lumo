@@ -22,22 +22,10 @@ test("authorizes message files, chunks transfers, reuses bounded cache and clear
   const artifacts = new RemoteArtifacts(),
     data = Buffer.alloc(220000, "x").toString("base64");
   mock.call.mockResolvedValue({ data, bytes: 220000 });
-  const first = await artifacts.page(
-    session,
-    "/workspace",
-    "m",
-    "report.csv",
-    0,
-  );
+  const first = await artifacts.page(session, "/workspace", "m", "report.csv", 0);
   expect(first.data.length).toBe(196608);
   expect(first.nextOffset).toBe(196608);
-  const second = await artifacts.page(
-    session,
-    "/workspace",
-    "m",
-    "report.csv",
-    first.nextOffset!,
-  );
+  const second = await artifacts.page(session, "/workspace", "m", "report.csv", first.nextOffset!);
   expect(first.data + second.data).toBe(data);
   expect(second.nextOffset).toBe(null);
   expect(mock.call).toHaveBeenCalledOnce();
@@ -56,18 +44,10 @@ test("rejects forged paths, deleted files, other conversations and invalid offse
     ["m", "report.csv", -1],
     ["m", "report.csv", 0.5],
   ] as const)
-    await expect(
-      artifacts.page(session, "/workspace", id, path, offset),
-    ).rejects.toThrow();
+    await expect(artifacts.page(session, "/workspace", id, path, offset)).rejects.toThrow();
   expect(mock.call).not.toHaveBeenCalled();
   await expect(
-    artifacts.page(
-      { ...session, messages: [] },
-      "/workspace",
-      "m",
-      "report.csv",
-      0,
-    ),
+    artifacts.page({ ...session, messages: [] }, "/workspace", "m", "report.csv", 0),
   ).rejects.toThrow();
 });
 test("failed native reads are retryable rather than poisoning the cache", async () => {
@@ -75,10 +55,8 @@ test("failed native reads are retryable rather than poisoning the cache", async 
   mock.call
     .mockRejectedValueOnce(Error("file unavailable"))
     .mockResolvedValue({ data: "eA==", bytes: 1 });
-  await expect(
-    artifacts.page(session, "/workspace", "m", "report.csv", 0),
-  ).rejects.toThrow("file unavailable");
-  expect(
-    (await artifacts.page(session, "/workspace", "m", "report.csv", 0)).data,
-  ).toBe("eA==");
+  await expect(artifacts.page(session, "/workspace", "m", "report.csv", 0)).rejects.toThrow(
+    "file unavailable",
+  );
+  expect((await artifacts.page(session, "/workspace", "m", "report.csv", 0)).data).toBe("eA==");
 });

@@ -1,9 +1,16 @@
 import { beforeEach, expect, test, vi } from "vitest";
 const hub = vi.hoisted(() => ({ state: {} as any }));
 vi.mock("../src/lib/store", () => ({ useHub: { getState: () => hub.state } }));
-import { openArtifact, useFileRequest } from "../src/lib/file-preview";
+import { initialFileView, openArtifact, useFileRequest } from "../src/lib/file-preview";
 import { usePluginArtifact } from "../src/lib/plugin-artifact";
 import { designQualityInstructions } from "../src/lib/design-quality";
+test("text files start in code while binary documents preview and explicit diffs retain their mode", () => {
+  for (const path of ["index.html", "README.md", "app.ts", "package.json"])
+    expect(initialFileView(path)).toBe("code");
+  for (const path of ["image.png", "report.pdf", "slides.pptx"])
+    expect(initialFileView(path)).toBe("preview");
+  expect(initialFileView("index.html", true)).toBe("diff");
+});
 beforeEach(() => {
   hub.state = {
     activeSession: "s",
@@ -68,9 +75,9 @@ test("ordinary documents and explicit diffs retain file viewer behavior", () => 
 });
 test("design guidance uses scoped role instructions and lists only available design skills", () => {
   expect(designQualityInstructions({ id: "qa-lead", name: "质量负责人" }, [])).toBe("");
-  expect(designQualityInstructions({ id: "design-engineer", name: "界面实现工程师" }, [])).toContain(
-    "交付实现和运行证据",
-  );
+  expect(
+    designQualityInstructions({ id: "design-engineer", name: "界面实现工程师" }, []),
+  ).toContain("交付实现和运行证据");
   const prompt = designQualityInstructions({ id: "visual-reviewer", name: "界面质量工程师" }, [
     { kind: "skill", name: "web-design-engineer", path: "/enabled/SKILL.md" },
     { kind: "skill", name: "Unslop", path: "/enabled/unslop/SKILL.md" },

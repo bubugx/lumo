@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 export function ResizeHandle({
   label,
   value,
@@ -5,6 +7,7 @@ export function ResizeHandle({
   min,
   max,
   reverse = false,
+  orientation = "vertical",
   onCollapse,
 }: {
   label: string;
@@ -13,14 +16,18 @@ export function ResizeHandle({
   min: number;
   max: number;
   reverse?: boolean;
+  orientation?: "vertical" | "horizontal";
   onCollapse?: () => void;
 }) {
+  const cleanup = useRef<(() => void) | undefined>(undefined);
+  const horizontal = orientation === "horizontal";
+  useEffect(() => () => cleanup.current?.(), []);
   return (
     <div
       className="resize-handle"
       role="separator"
       aria-label={label}
-      aria-orientation="vertical"
+      aria-orientation={orientation}
       aria-valuenow={value}
       aria-valuemin={min}
       aria-valuemax={max}
@@ -31,16 +38,14 @@ export function ResizeHandle({
           e.preventDefault();
           onChange(e.key === "Home" ? min : max);
         }
-        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const decrease = horizontal ? "ArrowUp" : "ArrowLeft";
+        const increase = horizontal ? "ArrowDown" : "ArrowRight";
+        if (e.key === decrease || e.key === increase) {
           e.preventDefault();
           onChange(
             Math.max(
               min,
-              Math.min(
-                max,
-                value +
-                  (e.key === "ArrowRight" ? 1 : -1) * (reverse ? -1 : 1) * 16,
-              ),
+              Math.min(max, value + (e.key === increase ? 1 : -1) * (reverse ? -1 : 1) * 16),
             ),
           );
         }
@@ -48,27 +53,71 @@ export function ResizeHandle({
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
-        e.currentTarget.focus();
+        e.currentTarget.blur();
+        cleanup.current?.();
         e.currentTarget.setPointerCapture(e.pointerId);
-        const start = e.clientX;
+        const start = horizontal ? e.clientY : e.clientX;
         const target = e.currentTarget;
+        const pointer = e.pointerId;
+        const shield = document.createElement("div");
+        shield.className = "resize-shield";
+        shield.setAttribute("aria-hidden", "true");
+        document.body.append(shield);
+        let frame = 0;
+        let next = value;
         document.body.classList.add("resizing");
-        const move = (ev: PointerEvent) =>
-          onChange(
-            Math.max(
-              min,
-              Math.min(max, value + (ev.clientX - start) * (reverse ? -1 : 1)),
-            ),
-          );
-        const end = () => {
-          document.body.classList.remove("resizing");
-          target.removeEventListener("pointermove", move);
-          target.removeEventListener("pointerup", end);
-          target.removeEventListener("pointercancel", end);
+        document.body.dataset.resizeAxis = horizontal ? "y" : "x";
+        const move = (ev: PointerEvent) => {
+          if (ev.pointerId !== pointer) return;
+          if (!(ev.buttons & 1)) {
+            end();
+            return;
+          }
+          const position = horizontal ? ev.clientY : ev.clientX;
+          next = Math.max(min, Math.min(max, value + (position - start) * (reverse ? -1 : 1)));
+          if (!frame)
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              onChange(next);
+            });
         };
-        target.addEventListener("pointermove", move);
-        target.addEventListener("pointerup", end);
-        target.addEventListener("pointercancel", end);
+        const end = () => {
+          if (frame) {
+            cancelAnimationFrame(frame);
+            frame = 0;
+            onChange(next);
+          }
+          cleanup.current = undefined;
+          document.body.classList.remove("resizing");
+          delete document.body.dataset.resizeAxis;
+          shield.remove();
+          window.removeEventListener("pointermove", move, true);
+          window.removeEventListener("pointerup", finish, true);
+          window.removeEventListener("pointercancel", finish, true);
+          window.removeEventListener("blur", end);
+          window.removeEventListener("pagehide", end);
+          document.removeEventListener("visibilitychange", hidden);
+          target.removeEventListener("lostpointercapture", end);
+          if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
+        };
+        const finish = (event: PointerEvent) => {
+          if (event.pointerId === pointer) end();
+        };
+        const hidden = () => {
+          if (document.hidden) end();
+        };
+        cleanup.current = () => {
+          cancelAnimationFrame(frame);
+          frame = 0;
+          end();
+        };
+        window.addEventListener("pointermove", move, true);
+        window.addEventListener("pointerup", finish, true);
+        window.addEventListener("pointercancel", finish, true);
+        window.addEventListener("blur", end);
+        window.addEventListener("pagehide", end);
+        document.addEventListener("visibilitychange", hidden);
+        target.addEventListener("lostpointercapture", end);
       }}
     />
   );

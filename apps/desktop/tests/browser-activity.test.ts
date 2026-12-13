@@ -8,15 +8,9 @@ import {
 } from "../src/lib/activity";
 describe("Browser addresses", () => {
   it("accepts domains and local development addresses while preserving explicit protocols", () => {
-    expect(normalizeBrowserUrl(" example.com/docs?q=1 ")).toBe(
-      "https://example.com/docs?q=1",
-    );
-    expect(normalizeBrowserUrl("localhost:1432")).toBe(
-      "http://localhost:1432/",
-    );
-    expect(normalizeBrowserUrl("http://127.0.0.1:1432/a")).toBe(
-      "http://127.0.0.1:1432/a",
-    );
+    expect(normalizeBrowserUrl(" example.com/docs?q=1 ")).toBe("https://example.com/docs?q=1");
+    expect(normalizeBrowserUrl("localhost:1432")).toBe("http://localhost:1432/");
+    expect(normalizeBrowserUrl("http://127.0.0.1:1432/a")).toBe("http://127.0.0.1:1432/a");
     for (const url of [
       "",
       "file://remote/etc/passwd",
@@ -77,9 +71,7 @@ describe("Browser addresses", () => {
       text: JSON.stringify({
         type: "commandExecution",
         command: "sed -n '1,50p' src/App.tsx",
-        commandActions: [
-          { type: "read", name: "App.tsx", path: "src/App.tsx" },
-        ],
+        commandActions: [{ type: "read", name: "App.tsx", path: "src/App.tsx" }],
         aggregatedOutput: "source output",
       }),
     };
@@ -109,10 +101,9 @@ describe("Compact execution descriptions", () => {
         }),
       }),
     ).toMatchObject({ kind: "command", detail: "rg -n TODO src" });
-    expect(
-      activityLabel({ id: "2", type: "tool", text: '{"type":"reasoning"}' })
-        .kind,
-    ).toBe("thought");
+    expect(activityLabel({ id: "2", type: "tool", text: '{"type":"reasoning"}' }).kind).toBe(
+      "thought",
+    );
     expect(
       activityLabel({
         id: "3",

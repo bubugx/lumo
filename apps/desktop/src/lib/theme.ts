@@ -8,16 +8,16 @@ export interface ThemeSettings {
   mode: ThemeMode;
   base: ThemeBase;
   accent: string;
+  motion: "system" | "reduce";
 }
 export const defaultTheme: ThemeSettings = {
   mode: "system",
   base: "system",
   accent: "#7769b2",
+  motion: "system",
 };
 const key = "lumo.appearance";
-export function normalizeTheme(
-  value: Partial<ThemeSettings> | null,
-): ThemeSettings {
+export function normalizeTheme(value: Partial<ThemeSettings> | null): ThemeSettings {
   return {
     mode: ["light", "dark", "system", "custom"].includes(value?.mode || "")
       ? value!.mode!
@@ -25,15 +25,11 @@ export function normalizeTheme(
     base: ["light", "dark", "system"].includes(value?.base || "")
       ? value!.base!
       : defaultTheme.base,
-    accent: /^#[0-9a-f]{6}$/i.test(value?.accent || "")
-      ? value!.accent!
-      : defaultTheme.accent,
+    accent: /^#[0-9a-f]{6}$/i.test(value?.accent || "") ? value!.accent! : defaultTheme.accent,
+    motion: value?.motion === "reduce" ? "reduce" : "system",
   };
 }
-export function resolveTheme(
-  settings: ThemeSettings,
-  darkSystem: boolean,
-): "light" | "dark" {
+export function resolveTheme(settings: ThemeSettings, darkSystem: boolean): "light" | "dark" {
   const base = settings.mode === "custom" ? settings.base : settings.mode;
   return base === "system" ? (darkSystem ? "dark" : "light") : base;
 }
@@ -93,12 +89,10 @@ export function themeColors() {
   return result;
 }
 export function applyTheme(settings: ThemeSettings) {
-  const scheme = resolveTheme(
-    settings,
-    matchMedia("(prefers-color-scheme: dark)").matches,
-  );
+  const scheme = resolveTheme(settings, matchMedia("(prefers-color-scheme: dark)").matches);
   const root = document.documentElement;
   root.dataset.theme = scheme;
+  root.dataset.motion = settings.motion;
   root.dataset.customTheme = String(settings.mode === "custom");
   root.style.colorScheme = scheme;
   root.style.setProperty("--custom-accent", settings.accent);
@@ -110,6 +104,9 @@ export function applyTheme(settings: ThemeSettings) {
 export function initializeTheme() {
   applyTheme(useTheme.getState().settings);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () =>
+    applyTheme(useTheme.getState().settings),
+  );
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () =>
     applyTheme(useTheme.getState().settings),
   );
   const receive = (value: Partial<ThemeSettings> | null) => {
@@ -126,6 +123,5 @@ export function initializeTheme() {
       /* Keep current appearance. */
     }
   });
-  if (desktop)
-    void listen<ThemeSettings>("lumo-theme-changed", (e) => receive(e.payload));
+  if (desktop) void listen<ThemeSettings>("lumo-theme-changed", (e) => receive(e.payload));
 }

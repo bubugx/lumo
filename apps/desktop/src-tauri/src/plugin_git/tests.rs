@@ -249,6 +249,14 @@ async fn real_repository_operations_graph_and_remote_round_trip() {
     )
     .await;
     perform(&cwd, &store, "branchCreate", json!({"branch":"next"})).await;
+    git(&cwd, &["tag", "-a", "cleanup-tag", "-m", "tag cleanup"]);
+    let tag = git(&cwd, &["rev-parse", "refs/tags/cleanup-tag"]);
+    assert!(operations::write(&cwd, "tagDelete", &json!({"tag":"cleanup-tag","sha":"0000000000000000000000000000000000000000"})).await.is_err());
+    assert!(operations::write(&cwd, "tagDelete", &json!({"tag":"cleanup-tag","sha":"1111111111111111111111111111111111111111"})).await.is_err());
+    assert_eq!(git(&cwd, &["rev-parse", "refs/tags/cleanup-tag"]), tag);
+    perform(&cwd, &store, "tagDelete", json!({"tag":"cleanup-tag","sha":tag})).await;
+    assert!(!git(&cwd, &["tag", "--list"]).lines().any(|name| name == "cleanup-tag"));
+    assert!(operations::write(&cwd, "tagDelete", &json!({"tag":"../heads/main","sha":tag})).await.is_err());
     perform(&cwd, &store, "switch", json!({"branch":"next"})).await;
     git(&cwd, &["commit", "--allow-empty", "-m", "fast forward me"]);
     perform(&cwd, &store, "switch", json!({"branch":"main"})).await;
@@ -450,4 +458,38 @@ fn credentials_are_redacted_from_remote_error_urls() {
         command::redact_urls(error),
         "fatal: unable to access 'https://example.test/repo'"
     );
+}
+
+/// Production Git services behind a line transport for interactive UI regression.
+#[tokio::test]
+#[ignore = "interactive UI integration; requires LUMO_GIT_QA_ROOT"]
+async fn fixture_rpc() {
+    use std::io::{BufRead, Write};
+    let root = PathBuf::from(std::env::var("LUMO_GIT_QA_ROOT").expect("QA directory required"));
+    let cwd = root.join("repo");
+    assert!(cwd.join(".git").exists(), "Use an isolated QA repository");
+    let store = HostStore::open(&root.join("data")).unwrap();
+    println!("GIT_QA_READY");
+    std::io::stdout().flush().unwrap();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let action = request["action"].as_str().unwrap();
+        let args = &request["args"];
+        let result = if action == "context" {
+            repository::summary(&cwd).await.map(|repo| json!({"sessionId":"plugin-ui-qa","repository":repo,"repositories":[],"source":"project","canWrite":true,"recording":true,"projects":[]}))
+        } else if action == "write" {
+            let repo = repository::summary(&cwd).await.unwrap();
+            write(&store, &cwd, repo["id"].as_str().unwrap(), "plugin-ui-qa", args).await
+        } else if action == "history" {
+            Ok(json!([]))
+        } else {
+            operations::read(&cwd, action, args).await
+        };
+        let reply = match result {
+            Ok(value) => json!({"id":request["id"],"result":value}),
+            Err(error) => json!({"id":request["id"],"error":error}),
+        };
+        println!("GIT_QA {reply}");
+        std::io::stdout().flush().unwrap();
+    }
 }

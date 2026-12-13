@@ -1,0 +1,547 @@
+//! Proposals are durable before a conversation exists. Acceptance publishes the
+//! conversation and native queue job in the same transaction.
+mod dispatch;
+#[cfg(test)]
+mod tests;
+use crate::host_store::{self, HostStore};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Draft {
+    pub title: String,
+    pub instruction: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub profile_id: String,
+    #[serde(default = "ask")]
+    pub permission_mode: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, String>,
+}
+fn ask() -> String {
+    "ask".into()
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Source {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    #[serde(flatten)]
+    pub draft: Draft,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Draft>,
+    pub id: String,
+    pub revision: u64,
+    pub state: String,
+    pub source: Source,
+    pub project_required: bool,
+    pub required_parameters: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_status: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Proposal {
+    pub idempotency_key: String,
+    pub draft: Draft,
+    #[serde(default)]
+    pub project_required: bool,
+    #[serde(default)]
+    pub required_parameters: Vec<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub items: Vec<Item>,
+    pub total: u64,
+    pub counts: BTreeMap<String, u64>,
+}
+fn error(e: impl std::fmt::Display) -> String {
+    format!("任务收件箱：{e}")
+}
+pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
+    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_inbox(
+      id TEXT PRIMARY KEY,source_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
+      state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
+      UNIQUE(source_id,idempotency_key));
+      CREATE INDEX IF NOT EXISTS task_inbox_state ON task_inbox(state,created_at DESC);").map_err(error)
+}
+fn validate(draft: &Draft) -> Result<(), String> {
+    if draft.title.trim().is_empty()
+        || draft.title.chars().count() > 160
+        || draft.title.chars().any(char::is_control)
+        || draft.instruction.len() > 64 * 1024
+        || draft.note.len() > 16 * 1024
+        || draft.instruction.contains('\0')
+        || draft.note.contains('\0')
+        || !["ask", "auto", "full"].contains(&draft.permission_mode.as_str())
+        || draft.parameters.len() > 20
+        || draft.parameters.iter().any(|(k, v)| {
+            k.is_empty()
+                || k.len() > 120
+                || k.chars().any(char::is_control)
+                || v.len() > 4000
+                || v.contains('\0')
+        })
+    {
+        return Err("任务名称、说明、权限或参数无效".into());
+    }
+    for id in [&draft.workspace_id, &draft.agent_id, &draft.profile_id]
+        .into_iter()
+        .filter(|id| !id.is_empty())
+    {
+        host_store::valid_id(id)?;
+    }
+    Ok(())
+}
+fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
+    let raw: String = db
+        .query_row("SELECT document FROM task_inbox WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(error)?
+        .ok_or("任务不存在，请刷新收件箱")?;
+    let mut item: Item = serde_json::from_str(&raw).map_err(error)?;
+    if item.state == "started" {
+        item.execution_status = db
+            .query_row(
+                "SELECT status FROM host_queue WHERE message_id=?1",
+                [format!("inbox.message.{}", item.id)],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+    }
+    Ok(item)
+}
+fn write_on(db: &rusqlite::Connection, item: &Item) -> Result<(), String> {
+    db.execute(
+        "UPDATE task_inbox SET state=?2,revision=?3,document=?4,updated_at=?5 WHERE id=?1",
+        params![
+            item.id,
+            item.state,
+            item.revision as i64,
+            serde_json::to_string(item).map_err(error)?,
+            item.updated_at as i64
+        ],
+    )
+    .map_err(error)?;
+    Ok(())
+}
+pub(crate) fn submit(
+    store: &HostStore,
+    proposal: Proposal,
+    source: Source,
+) -> Result<Item, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let item = submit_on(&tx, proposal, source)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+pub(crate) fn submit_on(
+    tx: &rusqlite::Transaction<'_>,
+    proposal: Proposal,
+    source: Source,
+) -> Result<Item, String> {
+    validate(&proposal.draft)?;
+    for id in [&proposal.idempotency_key, &source.id, &source.event_id] {
+        host_store::valid_id(id)?;
+    }
+    if ![
+        "manual", "schedule", "channel", "mcp", "agent", "webhook", "plugin",
+    ]
+    .contains(&source.kind.as_str())
+        || source.name.len() > 240
+        || source.evidence.as_ref().is_some_and(|s| s.len() > 16000)
+        || proposal.required_parameters.len() > 20
+        || proposal
+            .required_parameters
+            .iter()
+            .any(|s| s.is_empty() || s.len() > 120 || s.chars().any(char::is_control))
+    {
+        return Err("来源或必填参数无效".into());
+    }
+    let hash = host_store::fingerprint(&json!({"proposal":proposal,"source":source}));
+    let previous: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id,fingerprint FROM task_inbox WHERE source_id=?1 AND idempotency_key=?2",
+            params![source.id, proposal.idempotency_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    if let Some((id, stamp)) = previous {
+        if stamp != hash {
+            return Err("相同请求标识已用于不同内容".into());
+        }
+        return get_on(&tx, &id);
+    }
+    let now = host_store::now();
+    let item = Item {
+        original: Some(proposal.draft.clone()),
+        draft: proposal.draft,
+        id: uuid::Uuid::new_v4().to_string(),
+        revision: 1,
+        state: "pending".into(),
+        source,
+        project_required: proposal.project_required,
+        required_parameters: proposal.required_parameters,
+        created_at: now,
+        updated_at: now,
+        session_id: None,
+        run_id: None,
+        execution_status: None,
+        truncated: false,
+    };
+    tx.execute(
+        "INSERT INTO task_inbox VALUES(?1,?2,?3,?4,'pending',1,?5,?6,?6)",
+        params![
+            item.id,
+            item.source.id,
+            proposal.idempotency_key,
+            hash,
+            serde_json::to_string(&item).map_err(error)?,
+            now as i64
+        ],
+    )
+    .map_err(error)?;
+    Ok(item)
+}
+pub(crate) fn list(
+    store: &HostStore,
+    state: Option<&str>,
+    offset: u64,
+    limit: u64,
+) -> Result<Page, String> {
+    if state.is_some_and(|s| !["pending", "started", "dismissed"].contains(&s))
+        || offset > 100000
+        || !(1..=100).contains(&limit)
+    {
+        return Err("任务查询范围无效".into());
+    }
+    let db = store.connection()?;
+    let mut counts = BTreeMap::from([
+        ("pending".into(), 0),
+        ("started".into(), 0),
+        ("dismissed".into(), 0),
+    ]);
+    let mut q = db
+        .prepare("SELECT state,COUNT(*) FROM task_inbox GROUP BY state")
+        .map_err(error)?;
+    for row in q
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })
+        .map_err(error)?
+    {
+        let (k, v) = row.map_err(error)?;
+        counts.insert(k, v);
+    }
+    let total = state
+        .map(|s| *counts.get(s).unwrap_or(&0))
+        .unwrap_or_else(|| counts.values().sum());
+    let mut q=db.prepare("SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY created_at DESC,id LIMIT ?2 OFFSET ?3").map_err(error)?;
+    let ids = q
+        .query_map(params![state, limit as i64, offset as i64], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let mut items = Vec::new();
+    for id in ids {
+        let mut item = get_on(&db, &id)?;
+        item.original = None;
+        if item.draft.instruction.chars().count() > 500 {
+            item.draft.instruction = item.draft.instruction.chars().take(500).collect();
+            item.truncated = true;
+        }
+        item.source.evidence = item.source.evidence.map(|v| v.chars().take(500).collect());
+        item.draft.note.clear();
+        for value in item.draft.parameters.values_mut() {
+            if value.chars().count() > 200 {
+                *value = value.trim().chars().take(200).collect();
+                item.truncated = true;
+            }
+        }
+        items.push(item);
+    }
+    Ok(Page {
+        items,
+        total,
+        counts,
+    })
+}
+pub(crate) fn update(
+    store: &HostStore,
+    id: &str,
+    revision: u64,
+    action: &str,
+    draft: Option<Draft>,
+) -> Result<Item, String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let mut item = get_on(&tx, id)?;
+    if item.revision != revision {
+        return Err("任务已在其他设备更新，请重新打开后操作".into());
+    }
+    match action {
+        "edit" if item.state == "pending" => {
+            let next = draft.ok_or("缺少任务内容")?;
+            validate(&next)?;
+            item.draft = next;
+        }
+        "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
+        "restore" if item.state == "dismissed" => item.state = "pending".into(),
+        _ => return Err("任务已开始执行或状态已改变，请刷新后操作".into()),
+    }
+    item.revision += 1;
+    item.updated_at = host_store::now();
+    write_on(&tx, &item)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+pub(crate) fn changed(app: &AppHandle) {
+    let _ = app.emit("task-inbox-changed", ());
+}
+pub(crate) fn tools() -> Vec<Value> {
+    vec![
+        json!({"name":"task_inbox_propose","description":"把检查发现或后续建议提交到任务收件箱，等待用户确认后执行，不会启动任务。requestId 对同一发现保持稳定，重试不可改变内容。","inputSchema":{"type":"object","properties":{"requestId":{"type":"string","minLength":1,"maxLength":160},"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","minLength":1,"maxLength":64000},"evidence":{"type":"string","maxLength":16000},"projectRequired":{"type":"boolean"},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"requiredParameters":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":120}}},"required":["requestId","title","instruction"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
+    ]
+}
+pub(crate) async fn propose_from_run(
+    app: &AppHandle,
+    run_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let hub = app.state::<crate::Hub>();
+    let run = hub
+        .runs
+        .lock()
+        .await
+        .get(run_id)
+        .cloned()
+        .ok_or("任务已经结束")?;
+    let source_session = run.request.session_id.clone();
+    let run_id = run_id.to_owned();
+    let args = args.clone();
+    let next = app.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let session = snapshot["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["id"] == source_session)
+            .ok_or("来源会话不存在")?;
+        let schedule = session["scheduleId"].as_str();
+        let request = args["requestId"].as_str().ok_or("缺少请求标识")?;
+        let draft = Draft {
+            title: args["title"].as_str().ok_or("缺少任务名称")?.into(),
+            instruction: args["instruction"].as_str().ok_or("缺少任务说明")?.into(),
+            note: "".into(),
+            workspace_id: session["workspaceId"].as_str().unwrap_or("").into(),
+            agent_id: session["agentId"].as_str().unwrap_or("").into(),
+            profile_id: session["profileId"].as_str().unwrap_or("").into(),
+            permission_mode: "ask".into(),
+            parameters: serde_json::from_value(
+                args.get("parameters").cloned().unwrap_or(json!({})),
+            )
+            .map_err(error)?,
+        };
+        let proposal = Proposal {
+            idempotency_key: request.into(),
+            draft,
+            project_required: args["projectRequired"].as_bool().unwrap_or(false),
+            required_parameters: serde_json::from_value(
+                args.get("requiredParameters").cloned().unwrap_or(json!([])),
+            )
+            .map_err(error)?,
+        };
+        let source = Source {
+            kind: if schedule.is_some() {
+                "schedule"
+            } else {
+                "agent"
+            }
+            .into(),
+            id: format!("run:{run_id}"),
+            name: session["name"]
+                .as_str()
+                .unwrap_or("会话检查")
+                .chars()
+                .take(120)
+                .collect(),
+            event_id: request.into(),
+            session_id: Some(source_session),
+            evidence: args["evidence"].as_str().map(String::from),
+        };
+        submit(&hub.host, proposal, source)
+    })
+    .await
+    .map_err(error)??;
+    changed(app);
+    Ok(json!({"id":item.id,"state":item.state,"message":"已加入任务收件箱，等待用户确认"}))
+}
+#[tauri::command]
+pub async fn task_inbox_list(
+    app: AppHandle,
+    state: Option<String>,
+    offset: Option<u64>,
+    limit: Option<u64>,
+) -> Result<Page, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        list(
+            &store,
+            state.as_deref(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(50),
+        )
+    })
+    .await
+    .map_err(error)?
+}
+#[tauri::command]
+pub async fn task_inbox_get(app: AppHandle, id: String) -> Result<Item, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    tauri::async_runtime::spawn_blocking(move || get_on(&store.connection()?, &id))
+        .await
+        .map_err(error)?
+}
+#[tauri::command]
+pub async fn task_inbox_submit(app: AppHandle, proposal: Proposal) -> Result<Item, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    let source = Source {
+        kind: "manual".into(),
+        id: "manual".into(),
+        name: "手动添加".into(),
+        event_id: proposal.idempotency_key.clone(),
+        session_id: None,
+        evidence: None,
+    };
+    let item = tauri::async_runtime::spawn_blocking(move || submit(&store, proposal, source))
+        .await
+        .map_err(error)??;
+    changed(&app);
+    Ok(item)
+}
+#[tauri::command]
+pub async fn task_inbox_plugin_propose(
+    app: AppHandle,
+    plugin_id: String,
+    proposal: Proposal,
+) -> Result<Item, String> {
+    let next = app.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let plugin = snapshot["plugins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["id"] == plugin_id && p["enabled"] == true)
+            .ok_or("插件已停用")?;
+        if !plugin["manifest"]["permissions"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|p| p == "tasks.propose"))
+        {
+            return Err("插件缺少 tasks.propose 权限".into());
+        }
+        let source = Source {
+            kind: "plugin".into(),
+            id: format!("plugin:{plugin_id}"),
+            name: plugin["manifest"]["name"]
+                .as_str()
+                .unwrap_or(&plugin_id)
+                .chars()
+                .take(120)
+                .collect(),
+            event_id: proposal.idempotency_key.clone(),
+            session_id: None,
+            evidence: None,
+        };
+        submit(&hub.host, proposal, source)
+    })
+    .await
+    .map_err(error)??;
+    changed(&app);
+    Ok(item)
+}
+#[tauri::command]
+pub async fn task_inbox_update(
+    app: AppHandle,
+    id: String,
+    revision: u64,
+    action: String,
+    draft: Option<Draft>,
+) -> Result<Item, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    let item =
+        tauri::async_runtime::spawn_blocking(move || update(&store, &id, revision, &action, draft))
+            .await
+            .map_err(error)??;
+    changed(&app);
+    Ok(item)
+}
+#[tauri::command]
+pub async fn task_inbox_start(
+    app: AppHandle,
+    id: String,
+    revision: u64,
+    draft: Draft,
+) -> Result<Item, String> {
+    let next = app.clone();
+    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        dispatch::start(&hub.host, &hub.file, &id, revision, draft, |session| {
+            crate::managed_directory(&hub, "chats", session)
+        })
+    })
+    .await
+    .map_err(error)??;
+    crate::host_execution::publish(&app, events);
+    if let Some(session) = &item.session_id {
+        crate::host_queue_runtime::start(app.clone(), session.clone());
+    }
+    changed(&app);
+    Ok(item)
+}

@@ -33,10 +33,18 @@ function ProcessItem({
   const [full, setFull] = useState<ToolBlock>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const generation=useRef(0);
-  useEffect(() => {setFull(undefined);++generation.current;setBusy(false);setError("");return()=>{++generation.current;};}, [block.text, block.status, messageStatus]);
+  const generation = useRef(0);
+  useEffect(() => {
+    setFull(undefined);
+    ++generation.current;
+    setBusy(false);
+    setError("");
+    return () => {
+      ++generation.current;
+    };
+  }, [block.text, block.status, messageStatus]);
   const current = full || block,
-    label = {...activityLabel(current), ...(block.summary || {})};
+    label = { ...activityLabel(current), ...(block.summary || {}) };
   const sections = open ? activityDetails(current) : [];
   const expand = async (retry = false) => {
     if (!retry) setOpen(!open);
@@ -49,45 +57,57 @@ function ProcessItem({
       return;
     setBusy(true);
     setError("");
-    const stamp=generation.current;
+    const stamp = generation.current;
     try {
       let offset = 0,
         text = "",
         page;
-      for(let index=0;index<256;index++) {
+      for (let index = 0; index < 256; index++) {
         page = await connection.request<{
           text: string;
           nextOffset: number | null;
         }>("get_message", { sessionId, messageId, blockId: block.id, offset });
-        if(stamp!==generation.current)return;
+        if (stamp !== generation.current) return;
         text += page.text;
-        if(page.nextOffset===null)break;
-        if(!Number.isSafeInteger(page.nextOffset)||page.nextOffset<=offset)throw Error("内容读取中断，请重试");
+        if (page.nextOffset === null) break;
+        if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)
+          throw Error("内容读取中断，请重试");
         offset = page.nextOffset;
-        if(index===255)throw Error("内容较长，请在电脑端查看完整记录");
+        if (index === 255) throw Error("内容较长，请在电脑端查看完整记录");
       }
       setFull({ ...block, text });
     } catch (error) {
-      if(stamp===generation.current)setError((error as Error).message);
+      if (stamp === generation.current) setError((error as Error).message);
     } finally {
-      if(stamp===generation.current)setBusy(false);
+      if (stamp === generation.current) setBusy(false);
     }
   };
   useEffect(() => {
     // Text is conversation content, so hydrate completed replies automatically.
     // Tool detail remains explicitly expandable to avoid fetching process logs.
-    if (!full && !busy && !error && block.type === "text" && messageStatus !== "thinking" && block.status !== "thinking" && block.text.endsWith("…[内容已截取]")) void expand(true);
+    if (
+      !full &&
+      !busy &&
+      !error &&
+      block.type === "text" &&
+      messageStatus !== "thinking" &&
+      block.status !== "thinking" &&
+      block.text.endsWith("…[内容已截取]")
+    )
+      void expand(true);
   }, [sessionId, messageId, block.id, block.text, block.status, messageStatus, full, busy, error]);
   if (block.type === "text")
     return (
       <View>
         <MarkdownMessage text={current.text} assistant={assistant} />
-        {!!error && <Pressable accessibilityRole="button" onPress={() => void expand(true)}><Text style={styles.smallMuted}>{error} · 重试</Text></Pressable>}
+        {!!error && (
+          <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
+            <Text style={styles.smallMuted}>{error} · 重试</Text>
+          </Pressable>
+        )}
         {!full && !error && block.text.endsWith("…[内容已截取]") && (
           <Pressable accessibilityRole="button" onPress={() => void expand()}>
-            <Text style={styles.smallMuted}>
-              {busy ? "读取完整内容…" : "查看完整内容"}
-            </Text>
+            <Text style={styles.smallMuted}>{busy ? "读取完整内容…" : "查看完整内容"}</Text>
           </Pressable>
         )}
       </View>
@@ -107,40 +127,71 @@ function ProcessItem({
         accessibilityState={{ expanded: open }}
         aria-expanded={open}
         onPress={() => void expand()}
-        style={{ minHeight:44, flexDirection:"row", alignItems:"center", gap:8 }}
+        style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
       >
-        {activityRunning(block) ? <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="正在执行"/> : <Ionicons name={activityFailed(block)?"alert-circle-outline":"checkmark-circle-outline"} size={16} color={activityFailed(block)?colors.danger:colors.muted}/>}
-        <Text numberOfLines={1} ellipsizeMode="tail" style={{ flex:1, minWidth:0, color: colors.secondary, fontSize: 13 }}>
+        {activityRunning(block) ? (
+          <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="正在执行" />
+        ) : (
+          <Ionicons
+            name={activityFailed(block) ? "alert-circle-outline" : "checkmark-circle-outline"}
+            size={16}
+            color={activityFailed(block) ? colors.danger : colors.muted}
+          />
+        )}
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={{ flex: 1, minWidth: 0, color: colors.secondary, fontSize: 13 }}
+        >
           {label.label}
           {label.detail ? ` · ${label.detail}` : ""}
         </Text>
-        <Ionicons name={open?"chevron-down":"chevron-forward"} size={16} color={colors.muted}/>
+        <Ionicons name={open ? "chevron-down" : "chevron-forward"} size={16} color={colors.muted} />
       </Pressable>
-      {block.image && <MessageImage sessionId={sessionId} messageId={messageId} reference={block.id}/>}
+      {block.image && (
+        <MessageImage sessionId={sessionId} messageId={messageId} reference={block.id} />
+      )}
       {open && (
         <View accessibilityLabel="执行详情">
-          {busy && <ActivityIndicator color={colors.accent} accessibilityLabel="读取完整内容"/>}
-          {!!error && <Pressable accessibilityRole="button" onPress={()=>void expand(true)}><Text style={styles.smallMuted}>{error} · 重试</Text></Pressable>}
-          {!block.image && sections.map((section, index) => (
-            <View key={index} style={{ marginBottom: 8 }}>
-              <Text style={styles.smallMuted}>{section.label}</Text>
-              {label.kind === "thought" ? (
-                <MarkdownMessage text={section.text} />
-              ) : (
-                <ScrollView horizontal style={{maxHeight:300, backgroundColor:colors.rail,borderRadius:8,padding:10}}><ScrollView nestedScrollEnabled><Text
-                  selectable
-                  style={{
-                    fontFamily: "monospace",
-                    fontSize: 12,
-                    lineHeight: 19,
-                    color: colors.text,
-                  }}
-                >
-                  {section.text}
-                </Text></ScrollView></ScrollView>
-              )}
-            </View>
-          ))}
+          {busy && <ActivityIndicator color={colors.accent} accessibilityLabel="读取完整内容" />}
+          {!!error && (
+            <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
+              <Text style={styles.smallMuted}>{error} · 重试</Text>
+            </Pressable>
+          )}
+          {!block.image &&
+            sections.map((section, index) => (
+              <View key={index} style={{ marginBottom: 8 }}>
+                <Text style={styles.smallMuted}>{section.label}</Text>
+                {label.kind === "thought" ? (
+                  <MarkdownMessage text={section.text} />
+                ) : (
+                  <ScrollView
+                    horizontal
+                    style={{
+                      maxHeight: 300,
+                      backgroundColor: colors.rail,
+                      borderRadius: 8,
+                      padding: 10,
+                    }}
+                  >
+                    <ScrollView nestedScrollEnabled>
+                      <Text
+                        selectable
+                        style={{
+                          fontFamily: "monospace",
+                          fontSize: 12,
+                          lineHeight: 19,
+                          color: colors.text,
+                        }}
+                      >
+                        {section.text}
+                      </Text>
+                    </ScrollView>
+                  </ScrollView>
+                )}
+              </View>
+            ))}
         </View>
       )}
     </View>
@@ -157,31 +208,83 @@ export function MessageContent({
   fallback: string;
 }) {
   return (
-    <ArtifactScope message={message} sessionId={sessionId}><View>
-      {!message.blocks?.length && (message.text.trim() || message.role!=="user") && <MarkdownMessage text={message.text || fallback} assistant={message.role === "assistant"} />}
-      {groupBlocks(message.blocks || []).map((blocks) => blocks[0].type === "text" ? <ProcessItem key={blocks[0].id} block={blocks[0]} sessionId={sessionId} messageId={message.id} assistant={message.role === "assistant"} messageStatus={message.status}/> : <ProcessGroup key={blocks[0].id} blocks={blocks} sessionId={sessionId} messageId={message.id}/>)}
-      <MessageChanges message={message} sessionId={sessionId}/>
-    </View></ArtifactScope>
+    <ArtifactScope message={message} sessionId={sessionId}>
+      <View>
+        {!message.blocks?.length && (message.text.trim() || message.role !== "user") && (
+          <MarkdownMessage
+            text={message.text || fallback}
+            assistant={message.role === "assistant"}
+          />
+        )}
+        {groupBlocks(message.blocks || []).map((blocks) =>
+          blocks[0].type === "text" ? (
+            <ProcessItem
+              key={blocks[0].id}
+              block={blocks[0]}
+              sessionId={sessionId}
+              messageId={message.id}
+              assistant={message.role === "assistant"}
+              messageStatus={message.status}
+            />
+          ) : (
+            <ProcessGroup
+              key={blocks[0].id}
+              blocks={blocks}
+              sessionId={sessionId}
+              messageId={message.id}
+            />
+          ),
+        )}
+        <MessageChanges message={message} sessionId={sessionId} />
+      </View>
+    </ArtifactScope>
   );
 }
 function groupBlocks(blocks: ToolBlock[]) {
   const groups: ToolBlock[][] = [];
   for (const block of blocks) {
-    if (block.type === "text") { if (block.text.trim()) groups.push([block]); }
-    else if (groups.at(-1)?.[0].type !== "text" && groups.length) groups.at(-1)!.push(block);
+    if (block.type === "text") {
+      if (block.text.trim()) groups.push([block]);
+    } else if (groups.at(-1)?.[0].type !== "text" && groups.length) groups.at(-1)!.push(block);
     else groups.push([block]);
   }
   return groups;
 }
-function ProcessGroup({blocks, sessionId, messageId}: {blocks: ToolBlock[]; sessionId:string; messageId:string}) {
+function ProcessGroup({
+  blocks,
+  sessionId,
+  messageId,
+}: {
+  blocks: ToolBlock[];
+  sessionId: string;
+  messageId: string;
+}) {
   const [open, setOpen] = useState(false);
   const running = blocks.some(activityRunning);
-  return <View style={{marginVertical:8}}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`执行过程，共 ${blocks.length} 项`} accessibilityState={{expanded:open}} aria-expanded={open} onPress={()=>setOpen(value=>!value)} style={{minHeight:44,flexDirection:"row",alignItems:"center",gap:8}}>
-      {running ? <ActivityIndicator size="small" color={colors.accent}/> : <Ionicons name="checkmark-circle-outline" size={16} color={colors.muted}/>}
-      <Text style={{color:colors.secondary,flex:1,fontSize:13}}>{running ? "正在执行" : "执行过程"} · {blocks.length} 项</Text>
-      <Ionicons name={open?"chevron-down":"chevron-forward"} size={16} color={colors.muted}/>
-    </Pressable>
-    {open && blocks.map(block=><ProcessItem key={block.id} block={block} sessionId={sessionId} messageId={messageId}/>)}
-  </View>;
+  return (
+    <View style={{ marginVertical: 8 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`执行过程，共 ${blocks.length} 项`}
+        accessibilityState={{ expanded: open }}
+        aria-expanded={open}
+        onPress={() => setOpen((value) => !value)}
+        style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
+      >
+        {running ? (
+          <ActivityIndicator size="small" color={colors.accent} />
+        ) : (
+          <Ionicons name="checkmark-circle-outline" size={16} color={colors.muted} />
+        )}
+        <Text style={{ color: colors.secondary, flex: 1, fontSize: 13 }}>
+          {running ? "正在执行" : "执行过程"} · {blocks.length} 项
+        </Text>
+        <Ionicons name={open ? "chevron-down" : "chevron-forward"} size={16} color={colors.muted} />
+      </Pressable>
+      {open &&
+        blocks.map((block) => (
+          <ProcessItem key={block.id} block={block} sessionId={sessionId} messageId={messageId} />
+        ))}
+    </View>
+  );
 }

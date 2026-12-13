@@ -7,11 +7,16 @@ import { uid, errorText, call, desktop } from "./bridge";
 import { messageArtifacts } from "./message-artifacts";
 import { messageText } from "./message-text";
 import { flushScheduledNotifications } from "./schedule-notifications";
+import { taskInboxOutputInstruction } from "@lumo/protocol/task-center";
 export function nextOccurrence(
   task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes" | "weekdays" | "monthDay">,
   after = Date.now(),
 ): number {
-  if (!Number.isFinite(after) || !["once", "daily", "weekdays", "weekly", "monthly", "interval"].includes(task.frequency)) return NaN;
+  if (
+    !Number.isFinite(after) ||
+    !["once", "daily", "weekdays", "weekly", "monthly", "interval"].includes(task.frequency)
+  )
+    return NaN;
   if (task.frequency === "once") return new Date(task.time).getTime();
   if (task.frequency === "interval")
     return Number.isFinite(task.intervalMinutes) && task.intervalMinutes >= 1
@@ -27,7 +32,12 @@ export function nextOccurrence(
     minutes > 59
   )
     return NaN;
-  if (task.frequency === "weekly" && (!task.weekdays?.length || task.weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6))) return NaN;
+  if (
+    task.frequency === "weekly" &&
+    (!task.weekdays?.length ||
+      task.weekdays.some((day) => !Number.isInteger(day) || day < 0 || day > 6))
+  )
+    return NaN;
   if (task.frequency === "monthly") {
     if (!Number.isInteger(task.monthDay) || task.monthDay! < 1 || task.monthDay! > 31) return NaN;
     // A missing day (e.g. February 31) runs on that month's last day.
@@ -42,14 +52,16 @@ export function nextOccurrence(
   const next = new Date(after);
   next.setHours(hours, minutes, 0, 0);
   if (next.getTime() <= after) next.setDate(next.getDate() + 1);
-  while ((task.frequency === "weekdays" && [0, 6].includes(next.getDay())) || (task.frequency === "weekly" && !task.weekdays!.includes(next.getDay())))
+  while (
+    (task.frequency === "weekdays" && [0, 6].includes(next.getDay())) ||
+    (task.frequency === "weekly" && !task.weekdays!.includes(next.getDay()))
+  )
     next.setDate(next.getDate() + 1);
   return next.getTime();
 }
 const running = new Set<string>();
 type Run = ScheduledTask["runs"][number];
-const terminal = (status: string) =>
-  ["completed", "error", "cancelled"].includes(status);
+const terminal = (status: string) => ["completed", "error", "cancelled"].includes(status);
 // finishedAt comes from the done event; runId and renderer-side errors alone
 // cannot prove native acceptance or termination after an ambiguous IPC failure.
 function scheduledReply(session?: Session) {
@@ -63,12 +75,7 @@ function scheduledReply(session?: Session) {
   });
   return first?.runId
     ? messages
-        .filter(
-          (m) =>
-            m.role === "assistant" &&
-            m.runId === first.runId &&
-            !m.segmentClosed,
-        )
+        .filter((m) => m.role === "assistant" && m.runId === first.runId && !m.segmentClosed)
         .at(-1) || first
     : first;
 }
@@ -86,15 +93,10 @@ export function scheduledRunResult(session?: Session): Run["result"] {
   if (!reply) return undefined;
   const turn = [];
   for (const message of scheduledRunMessages(session)) {
-    if (
-      message.role === "assistant" &&
-      (!reply.runId || message.runId === reply.runId)
-    )
+    if (message.role === "assistant" && (!reply.runId || message.runId === reply.runId))
       turn.push(message);
   }
-  const files = new Map(
-    turn.flatMap(messageArtifacts).map((file) => [file.path, file]),
-  );
+  const files = new Map(turn.flatMap(messageArtifacts).map((file) => [file.path, file]));
   return {
     text: messageText(
       reply.blocks
@@ -110,9 +112,7 @@ function confirmedStatus(session?: Session) {
   // A completed iteration is not the outcome of the goal/loop itself.
   const reply = scheduledReply(session);
   if (session?.execution || reply?.executionId) return undefined;
-  return reply?.finishedAt &&
-    !reply.segmentClosed &&
-    terminal(reply.status || "")
+  return reply?.finishedAt && !reply.segmentClosed && terminal(reply.status || "")
     ? reply.status
     : undefined;
 }
@@ -122,20 +122,15 @@ export function scheduledRunState(
   session?: Session,
 ): Pick<Run, "status" | "dispatchState" | "detail"> {
   // A later manual conversation turn must not rewrite the scheduled result.
-  if (terminal(run.status) && !run.dispatchState)
-    return { status: run.status, detail: run.detail };
-  if (
-    session &&
-    (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued))
-  )
+  if (terminal(run.status) && !run.dispatchState) return { status: run.status, detail: run.detail };
+  if (session && (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued)))
     return {
       status: session.status === "approval" ? "approval" : "thinking",
       dispatchState: run.dispatchState,
       detail: run.detail,
     };
   const status = confirmedStatus(session);
-  if (status)
-    return { status, detail: run.dispatchState ? undefined : run.detail };
+  if (status) return { status, detail: run.dispatchState ? undefined : run.detail };
   return {
     status: run.status,
     dispatchState: run.dispatchState,
@@ -147,9 +142,7 @@ export function isScheduledTaskBusy(id: string) {
   return (
     running.has(id) ||
     s.sessions.some(
-      (t) =>
-        t.scheduleId === id &&
-        (sessionBusy(t) || t.queuedMessages?.some((m) => m.hostQueued)),
+      (t) => t.scheduleId === id && (sessionBusy(t) || t.queuedMessages?.some((m) => m.hostQueued)),
     ) ||
     !!s.schedules
       ?.find((t) => t.id === id)
@@ -163,6 +156,7 @@ export function isScheduledTaskBusy(id: string) {
   );
 }
 const fields = [
+  "outputTarget",
   "notificationChannelIds",
   "name",
   "prompt",
@@ -180,10 +174,7 @@ const fields = [
   "weekdays",
   "monthDay",
 ] as const;
-export async function saveScheduledTask(
-  draft: ScheduledTask,
-  original?: ScheduledTask,
-) {
+export async function saveScheduledTask(draft: ScheduledTask, original?: ScheduledTask) {
   const s = useHub.getState();
   const latest = s.schedules?.find((t) => t.id === draft.id);
   if (original && !latest) throw new Error("计划已删除，请关闭编辑窗口");
@@ -193,25 +184,20 @@ export async function saveScheduledTask(
     permissionMode: normalizePermissionMode((latest || draft).permissionMode),
   };
   for (const field of fields) {
-    const same = (a: unknown, b: unknown) =>
-      JSON.stringify(a) === JSON.stringify(b);
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     if (original && same(draft[field], original[field])) continue;
-    if (
-      original &&
-      !same(latest![field], original[field]) &&
-      !same(latest![field], draft[field])
-    )
+    if (original && !same(latest![field], original[field]) && !same(latest![field], draft[field]))
       throw new Error(`配置 ${field} 已被修改，请重新打开编辑`);
     Object.assign(value, { [field]: draft[field] });
   }
   value.permissionMode = normalizePermissionMode(value.permissionMode);
+  if (value.outputTarget !== undefined && !["result", "task-inbox"].includes(value.outputTarget))
+    throw new Error("输出目标无效，请重新选择");
   if (value.notificationChannelIds !== undefined) {
     if (
       !Array.isArray(value.notificationChannelIds) ||
       value.notificationChannelIds.length > 100 ||
-      value.notificationChannelIds.some(
-        (id) => typeof id !== "string" || !id || id.length > 128,
-      )
+      value.notificationChannelIds.some((id) => typeof id !== "string" || !id || id.length > 128)
     )
       throw new Error("通知渠道配置无效，请重新选择接收渠道");
     value.notificationChannelIds = [...new Set(value.notificationChannelIds)];
@@ -239,7 +225,10 @@ export async function saveScheduledTask(
     value.lastTriggeredAt = undefined;
   }
   s.update({
-    schedules: [...(s.schedules || []).filter((t) => t.id !== value.id), value],
+    schedules: [
+      ...(s.schedules || []).filter((t) => t.id !== value.id),
+      { ...value, updatedAt: Date.now() },
+    ],
   });
   await persistPlan();
 }
@@ -247,9 +236,7 @@ async function persistPlan() {
   try {
     await useHub.getState().save();
   } catch (e) {
-    throw new Error(
-      `保存未确认：${errorText(e)}。请重试保存，勿重复运行任务。`,
-    );
+    throw new Error(`保存未确认：${errorText(e)}。请重试保存，勿重复运行任务。`);
   }
 }
 export async function setScheduledTaskEnabled(id: string, enabled: boolean) {
@@ -261,17 +248,12 @@ export async function setScheduledTaskEnabled(id: string, enabled: boolean) {
     const nextRun =
       task.frequency === "once"
         ? Math.ceil(
-            Math.max(
-              Number.isFinite(task.nextRun) ? task.nextRun : 0,
-              Date.now() + 60000,
-            ) / 60000,
+            Math.max(Number.isFinite(task.nextRun) ? task.nextRun : 0, Date.now() + 60000) / 60000,
           ) * 60000
         : nextOccurrence(task);
     if (!Number.isFinite(new Date(nextRun).getTime()))
       throw new Error("执行时间无效，请先编辑计划");
-    const local = new Date(
-      nextRun - new Date(nextRun).getTimezoneOffset() * 60000,
-    )
+    const local = new Date(nextRun - new Date(nextRun).getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 16);
     value = {
@@ -314,35 +296,27 @@ export async function reconcileScheduledRuns() {
       for (const run of task.runs) {
         if (run.dispatchState !== "unknown" || running.has(task.id)) continue;
         const session = snapshot.sessions.find((t) => t.id === run.sessionId);
-        const executionId =
-          session?.execution?.id || scheduledReply(session)?.executionId;
+        const executionId = session?.execution?.id || scheduledReply(session)?.executionId;
         if (session && executionId) {
           const views = await call<ExecutionView[]>("host_execution_list");
           const view = Array.isArray(views)
-            ? views.find(
-                (v) => v.id === executionId && v.sessionId === session.id,
-              )
+            ? views.find((v) => v.id === executionId && v.sessionId === session.id)
             : undefined;
           const status =
             (view?.lifecycle || view?.execution?.status) === "complete"
               ? "completed"
               : (view?.lifecycle || view?.execution?.status) === "error"
                 ? "error"
-                : ["paused", "cleared"].includes(
-                      view?.lifecycle || view?.execution?.status || "",
-                    )
+                : ["paused", "cleared"].includes(view?.lifecycle || view?.execution?.status || "")
                   ? "cancelled"
                   : (view?.lifecycle || view?.execution?.status) === "blocked"
                     ? "idle"
                     : undefined;
-          const latest = useHub
-            .getState()
-            .sessions.find((t) => t.id === run.sessionId);
+          const latest = useHub.getState().sessions.find((t) => t.id === run.sessionId);
           if (
             status &&
             latest &&
-            (latest.execution?.id || scheduledReply(latest)?.executionId) ===
-              executionId &&
+            (latest.execution?.id || scheduledReply(latest)?.executionId) === executionId &&
             !sessionBusy(latest) &&
             !latest.queuedMessages?.some((m) => m.hostQueued)
           ) {
@@ -356,9 +330,7 @@ export async function reconcileScheduledRuns() {
                 revision: view?.revision,
               },
               detail:
-                status === "completed"
-                  ? undefined
-                  : "持续任务已停止或等待处理，请查看执行详情。",
+                status === "completed" ? undefined : "持续任务已停止或等待处理，请查看执行详情。",
             });
             receiptChanged = true;
           }
@@ -388,9 +360,7 @@ export async function reconcileScheduledRuns() {
                 ? "cancelled"
                 : undefined;
         // Recheck after the native read: do not overwrite a newer live projection.
-        const latest = useHub
-          .getState()
-          .sessions.find((t) => t.id === run.sessionId);
+        const latest = useHub.getState().sessions.find((t) => t.id === run.sessionId);
         if (
           status &&
           receipt?.commandId === runId &&
@@ -458,15 +428,10 @@ export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
   if (running.has(id)) throw new Error("仍在启动中，请稍后核对");
   await refreshScheduledRuns();
   const s = useHub.getState();
-  const run = s.schedules
-    ?.find((t) => t.id === id)
-    ?.runs.find((r) => r.id === runId);
+  const run = s.schedules?.find((t) => t.id === id)?.runs.find((r) => r.id === runId);
   if (!run || run.dispatchState !== "unknown") return;
   const session = s.sessions.find((t) => t.id === run.sessionId);
-  if (
-    session &&
-    (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued))
-  )
+  if (session && (sessionBusy(session) || session.queuedMessages?.some((m) => m.hostQueued)))
     throw new Error("任务仍在执行或排队，请先在执行详情中停止并核对");
   running.add(id);
   try {
@@ -475,11 +440,7 @@ export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
       status: string;
       sealedAt: number;
     }>("host_schedule_seal_unaccepted", { sessionId: run.sessionId });
-    if (
-      proof?.sessionId !== run.sessionId ||
-      proof.status !== "not-started" ||
-      !proof.sealedAt
-    )
+    if (proof?.sessionId !== run.sessionId || proof.status !== "not-started" || !proof.sealedAt)
       throw new Error("宿主未返回有效的封存回执，继续保留待核对");
     updateRun(id, runId, {
       status: "idle",
@@ -503,10 +464,7 @@ export async function runScheduledTask(id: string, manual = false) {
   if (
     !task ||
     isScheduledTaskBusy(id) ||
-    (!manual &&
-      (!task.enabled ||
-        !Number.isFinite(task.nextRun) ||
-        task.nextRun > Date.now()))
+    (!manual && (!task.enabled || !Number.isFinite(task.nextRun) || task.nextRun > Date.now()))
   )
     return;
   running.add(id);
@@ -561,18 +519,18 @@ export async function runScheduledTask(id: string, manual = false) {
     await useHub.getState().save();
     claimed = true;
     sent = true;
-    await useHub.getState().send(task.prompt, [], {
+    const prompt =
+      task.outputTarget === "task-inbox"
+        ? `${task.prompt}\n\n${taskInboxOutputInstruction}`
+        : task.prompt;
+    await useHub.getState().send(prompt, [], {
       sessionId: session.id,
       mentionIds: task.mentionIds,
       commands: task.commands,
     });
     const current = useHub.getState().sessions.find((t) => t.id === session.id);
     const status = confirmedStatus(current);
-    if (
-      current &&
-      (sessionBusy(current) ||
-        current.queuedMessages?.some((m) => m.hostQueued))
-    )
+    if (current && (sessionBusy(current) || current.queuedMessages?.some((m) => m.hostQueued)))
       updateRun(id, run.id, {
         status: current.status === "approval" ? "approval" : "thinking",
       });
@@ -609,8 +567,7 @@ export async function runScheduledTask(id: string, manual = false) {
           }
         : {
             status: !claimed ? "idle" : run.status,
-            dispatchState:
-              !sent || !current?.messages.length ? "not-started" : "unknown",
+            dispatchState: !sent || !current?.messages.length ? "not-started" : "unknown",
             detail: `${!claimed ? "触发保存失败，未启动" : "启动结果待核对"}：${errorText(e)}`,
           },
     );
@@ -638,11 +595,7 @@ export async function runDueSchedules() {
   }
   void flushScheduledNotifications();
   for (const task of useHub.getState().schedules || []) {
-    if (
-      task.enabled &&
-      Number.isFinite(task.nextRun) &&
-      task.nextRun <= Date.now()
-    )
+    if (task.enabled && Number.isFinite(task.nextRun) && task.nextRun <= Date.now())
       void runScheduledTask(task.id);
   }
 }

@@ -5,6 +5,8 @@ use crate::{host_sessions, host_snapshot, host_store};
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 mod execution;
+mod proposals;
+pub use proposals::propose;
 #[cfg(test)]
 pub use execution::Scheduled;
 pub use execution::{stop, submit};

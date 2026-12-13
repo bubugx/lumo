@@ -2,35 +2,24 @@
 // The renderer navigates away before any test task is submitted.
 import { createServer } from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import {
-  mkdir,
-  mkdtemp,
-  writeFile,
-  readFile,
-  rm,
-  copyFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, copyFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { tmpdir, homedir, networkInterfaces } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { build } from "./lib/build-frontend.mjs";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
-import { createApp } from "../apps/server/src/app.mjs";
+import { createApp } from "../apps/server/src/app.ts";
 import { verifyRemoteMobile } from "./lib/verify-remote-availability-mobile.mjs";
-import { pairingLink } from "../packages/protocol/index.js";
+import { pairingLink } from "../packages/protocol/index.ts";
 const output = resolve("work/deploy/remote-availability-native");
 await mkdir(output, { recursive: true });
 const temp = await mkdtemp(join(tmpdir(), "lumo-remote-availability-"));
 const identifier = "studio.lumo.qa.remote-availability";
 const qaRoot = join(homedir(), ".lumo/instances", identifier);
-const launchAgent = join(
-  homedir(),
-  "Library/LaunchAgents",
-  identifier + ".remote.plist",
-);
+const launchAgent = join(homedir(), "Library/LaunchAgents", identifier + ".remote.plist");
 await rm(qaRoot, { recursive: true, force: true });
 const project = join(temp, "project");
 await mkdir(project);
@@ -149,9 +138,7 @@ await build({
   format: "esm",
   outfile: join(output, "phone.mjs"),
 });
-const { DeviceChannel } = await import(
-  pathToFileURL(join(output, "phone.mjs"))
-);
+const { DeviceChannel } = await import(pathToFileURL(join(output, "phone.mjs")));
 const phone = new DeviceChannel(
   {
     name: "隔离手机验收",
@@ -232,26 +219,19 @@ try {
         { cwd: resolve("apps/desktop"), stdio: "inherit" },
       );
       p.on("error", reject);
-      p.on("exit", (c) =>
-        c === 0 ? done() : reject(Error("native build " + c)),
-      );
+      p.on("exit", (c) => (c === 0 ? done() : reject(Error("native build " + c))));
     });
-  await copyFile(
-    resolve("apps/desktop/src-tauri/target/debug/lumo"),
-    join(output, "native-lumo"),
-  );
+  await copyFile(resolve("apps/desktop/src-tauri/target/debug/lumo"), join(output, "native-lumo"));
   native = attach(launch());
   await until(() => ready, "native setup", 90000);
-  await phone.connect(
-    pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key),
-  );
+  await phone.connect(pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key));
   await until(
     () => phone.state.status === "connected" && phone.state.availability,
     "native authenticated handshake",
   );
   pass("真实桌面设置组件经点击启用/关闭电源保护与登录启动项");
   pass("真实加密中继和手机传输类与 Rust 原生握手，桌面主窗口关闭且页面已清空");
-  let status = await until(async () => {
+  const status = await until(async () => {
     const v = await phone.request("availability_status");
     return v.preventingSleep ? v : null;
   }, "OS sleep assertion");
@@ -275,26 +255,18 @@ try {
   const repeated = await phone.request("native_run", args);
   assert.equal(repeated.id, first.id);
   assert(repeated.replayed);
-  await assert.rejects(
-    phone.request("native_run", { ...args, text: "different" }),
-  );
-  let task = await until(
+  await assert.rejects(phone.request("native_run", { ...args, text: "different" }));
+  const task = await until(
     async () => {
       const { tasks } = await phone.request("native_tasks");
-      return tasks.find(
-        (t) =>
-          t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE"),
-      );
+      return tasks.find((t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE"));
     },
     "native CLI completion",
     60000,
   );
   assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 1);
   pass("无界面任务受理、真实子进程执行与结果回传；相同请求仅执行一次");
-  if (
-    process.env.LUMO_REMOTE_DISPLAY_SLEEP === "1" &&
-    process.platform === "darwin"
-  ) {
+  if (process.env.LUMO_REMOTE_DISPLAY_SLEEP === "1" && process.platform === "darwin") {
     const state = () =>
       execFileSync(
         "python3",
@@ -326,16 +298,10 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
       });
       await until(async () => {
         const { tasks } = await phone.request("native_tasks");
-        return tasks.some(
-          (t) =>
-            t.id === work.id && t.result?.text.includes("RECOVERY_COMPLETE"),
-        );
+        return tasks.some((t) => t.id === work.id && t.result?.text.includes("RECOVERY_COMPLETE"));
       }, "display off task");
       assert(JSON.parse(state()).asleep, "display woke before task completed");
-      await writeFile(
-        join(output, "display-power.txt"),
-        before + "\nDISPLAY OFF\n" + off,
-      );
+      await writeFile(join(output, "display-power.txt"), before + "\nDISPLAY OFF\n" + off);
       pass("实际显示器进入关闭状态后发起任务，任务完成时屏幕仍关闭");
     } finally {
       execFileSync("caffeinate", ["-u", "-t", "2"]);
@@ -346,9 +312,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
     console.log("等待隐藏窗口空闲", hiddenWait, "ms");
     const end = Date.now() + hiddenWait;
     while (Date.now() < end)
-      await new Promise((r) =>
-        setTimeout(r, Math.min(15000, end - Date.now())),
-      );
+      await new Promise((r) => setTimeout(r, Math.min(15000, end - Date.now())));
     const after = await phone.request("native_run", {
       ...args,
       requestId: randomUUID(),
@@ -356,10 +320,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
     });
     await until(async () => {
       const { tasks } = await phone.request("native_tasks");
-      return tasks.some(
-        (t) =>
-          t.id === after.id && t.result?.text.includes("RECOVERY_COMPLETE"),
-      );
+      return tasks.some((t) => t.id === after.id && t.result?.text.includes("RECOVERY_COMPLETE"));
     }, "idle native work");
     pass("主窗口隐藏并清空 " + hiddenWait + "ms 后可启动新任务");
   }
@@ -372,9 +333,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
       phone.state.status === "connected",
     "phone reconnect",
   );
-  assert(
-    (await phone.request("native_tasks")).tasks.some((t) => t.id === first.id),
-  );
+  assert((await phone.request("native_tasks")).tasks.some((t) => t.id === first.id));
   pass("真实 WebSocket 断开后恢复，任务回执可查询");
   const ip = Object.values(networkInterfaces())
     .flat()
@@ -408,10 +367,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
     assert.equal(received.length, 102);
     assert.deepEqual([...received.subarray(6, 12)], [2, 17, 34, 51, 68, 85]);
     pass("真实 UDP 接收器收到 102 字节 Magic Packet，未误报设备已唤醒");
-  } else
-    evidence.limitations.push(
-      "没有可用的私有 IPv4 接口，未进行 UDP 发包接收测试",
-    );
+  } else evidence.limitations.push("没有可用的私有 IPv4 接口，未进行 UDP 发包接收测试");
   await assert.rejects(
     phone.request("wake_device", {
       mac: "02:11:22:33:44:55",
@@ -433,9 +389,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
   await until(async () => {
     const { tasks } = await phone.request("native_tasks");
     return tasks.some(
-      (t) =>
-        t.id === hold.id &&
-        !["running", "queued", "approval"].includes(t.status),
+      (t) => t.id === hold.id && !["running", "queued", "approval"].includes(t.status),
     );
   }, "stop task");
   pass("无界面运行中的任务可从手机停止");
@@ -444,16 +398,10 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
   ready = false;
   native = attach(launch());
   await until(() => ready && starts === 2, "host restart", 90000);
-  await until(
-    () => phone.state.status === "connected",
-    "native restore connection",
-    45000,
-  );
+  await until(() => phone.state.status === "connected", "native restore connection", 45000);
   const restored = await phone.request("native_tasks");
   assert(
-    restored.tasks.some(
-      (t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE"),
-    ),
+    restored.tasks.some((t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE")),
   );
   pass("宿主进程重启后原生恢复配对与任务历史，不依赖前端初始化远程连接");
   if (process.env.LUMO_REMOTE_REAL_AGENT === "1") {
@@ -471,19 +419,12 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
       "actual Codex CLI",
       180000,
     );
-    assert(
-      finished.result.text.includes("LUMO_REMOTE_NATIVE_OK"),
-      JSON.stringify(finished),
-    );
+    assert(finished.result.text.includes("LUMO_REMOTE_NATIVE_OK"), JSON.stringify(finished));
     pass("实际 Codex CLI 与模型完成原生远程任务");
-  } else
-    evidence.limitations.push("此轮未启用实际模型调用；子进程为协议验收对端");
+  } else evidence.limitations.push("此轮未启用实际模型调用；子进程为协议验收对端");
   if (process.env.LUMO_REMOTE_MOBILE_UI === "1") {
     phone.setActive(false);
-    await until(
-      () => !phone.socket || phone.socket.readyState === 3,
-      "release phone socket",
-    );
+    await until(() => !phone.socket || phone.socket.readyState === 3, "release phone socket");
     await verifyRemoteMobile({
       link: pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key),
       output,
@@ -500,8 +441,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
     });
     phone.setActive(true);
     await until(
-      () =>
-        phone.state.status === "connected" && phone.socket?.readyState === 1,
+      () => phone.state.status === "connected" && phone.socket?.readyState === 1,
       "restore test phone",
     );
   }
@@ -523,9 +463,6 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
   await rm(launchAgent, { force: true });
   await rm(temp, { recursive: true, force: true });
   evidence.checkedAt = new Date().toISOString();
-  await writeFile(
-    join(output, "result.json"),
-    JSON.stringify(evidence, null, 2),
-  );
+  await writeFile(join(output, "result.json"), JSON.stringify(evidence, null, 2));
 }
 console.log(JSON.stringify(evidence, null, 2));

@@ -22,7 +22,7 @@ pnpm run dev:web
 pnpm run dev:admin
 ```
 
-服务端是 **Node.js + Fastify**，入口 `apps/server/src/index.mjs`，不需要 Python。只开发服务端可以在根目录安装该工作区：
+服务端是 **Node.js + Fastify**，入口 `apps/server/src/index.ts`，不需要 Python。只开发服务端可以在根目录安装该工作区：
 
 ```sh
 pnpm --filter @lumo/server... install --frozen-lockfile --config.node-linker=isolated

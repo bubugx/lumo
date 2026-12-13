@@ -36,11 +36,8 @@ for (const group of ["apps", "packages", "plugins"])
     withFileTypes: true,
   })) {
     const path = resolve(root, group, entry.name);
-    if (!entry.isDirectory() || !existsSync(join(path, "package.json")))
-      continue;
-    const manifest = JSON.parse(
-      await readFile(join(path, "package.json"), "utf8"),
-    );
+    if (!entry.isDirectory() || !existsSync(join(path, "package.json"))) continue;
+    const manifest = JSON.parse(await readFile(join(path, "package.json"), "utf8"));
     workspaces.push({ path, group, manifest });
   }
 const viewer = resolve(root, "plugins/agentplay/viewer");
@@ -58,9 +55,7 @@ const sources = new Map(),
   violations = [],
   edges = new Map();
 for (const w of workspaces)
-  for (const path of await walk(
-    existsSync(join(w.path, "src")) ? join(w.path, "src") : w.path,
-  )) {
+  for (const path of await walk(existsSync(join(w.path, "src")) ? join(w.path, "src") : w.path)) {
     if (owner(path) !== w) continue;
     // Root plugin entries and panels are generated distributions, not architecture sources.
     if (
@@ -75,16 +70,9 @@ function relativeModule(path) {
   const stem = path.replace(/\.(?:m?js|jsx)$/, "");
   return [
     path,
-    ...[
-      ".ts",
-      ".tsx",
-      ".js",
-      ".jsx",
-      ".mjs",
-      "/index.ts",
-      "/index.tsx",
-      "/index.js",
-    ].map((suffix) => path + suffix),
+    ...[".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"].map(
+      (suffix) => path + suffix,
+    ),
     ...[".ts", ".tsx"].map((suffix) => stem + suffix),
   ].find((p) => sources.has(p));
 }
@@ -134,16 +122,13 @@ for (const [path, source] of sources) {
         : specifier.split("/")[0],
     );
     let target;
-    if (specifier.startsWith("."))
-      target = relativeModule(resolve(dirname(path), specifier));
+    if (specifier.startsWith(".")) target = relativeModule(resolve(dirname(path), specifier));
     else if (specifier.startsWith("@/") && w.path === viewer)
       target = relativeModule(resolve(viewer, "src", specifier.slice(2)));
     const targetOwner = target
       ? owner(target)
       : imported ||
-        (specifier.startsWith(".")
-          ? owner(resolve(dirname(path), specifier))
-          : undefined);
+        (specifier.startsWith(".") ? owner(resolve(dirname(path), specifier)) : undefined);
     if (targetOwner && targetOwner !== w) {
       if (
         (w.group === "packages" && targetOwner.group !== "packages") ||
@@ -192,8 +177,7 @@ function connect(path) {
     if (!index.has(next)) {
       connect(next);
       low.set(path, Math.min(low.get(path), low.get(next)));
-    } else if (active.has(next))
-      low.set(path, Math.min(low.get(path), index.get(next)));
+    } else if (active.has(next)) low.set(path, Math.min(low.get(path), index.get(next)));
   }
   if (low.get(path) === index.get(path)) {
     const component = [];

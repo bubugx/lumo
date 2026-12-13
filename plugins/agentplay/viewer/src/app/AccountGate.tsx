@@ -1,10 +1,17 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { EnvelopeSimple, LockSimple } from '@phosphor-icons/react';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogPopup, DialogPortal, DialogTitle, DialogViewport } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { MessageFeedback } from "@lumo/ui";
+import { useRef, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { EnvelopeSimple, LockSimple } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogPopup,
+  DialogPortal,
+  DialogTitle,
+  DialogViewport,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   AccountError,
   fetchAccount,
@@ -13,11 +20,11 @@ import {
   showsWelcome,
   type AccountAction,
   type AccountState,
-} from '@/data/account';
-import { useSessionExplorerStatus } from '@/data/hooks';
-import { researchUrl } from '@/core/entelligence';
+} from "@/data/account";
+import { useSessionExplorerStatus } from "@/data/hooks";
+import { researchUrl } from "@/core/entelligence";
 
-const key = (base: string) => ['account', base] as const;
+const key = (base: string) => ["account", base] as const;
 
 /** The signup state from the local server; off unless `enabled` and the
  * server is on this machine (see `isLocalBase`). */
@@ -44,7 +51,7 @@ function useAccountAction(base: string) {
  * so the first thing they see when it closes is their own data.
  */
 export function WelcomeGate({ base, state }: { base: string; state: AccountState | undefined }) {
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState("");
   const emailRef = useRef<HTMLInputElement>(null);
   const act = useAccountAction(base);
   const status = useSessionExplorerStatus();
@@ -53,16 +60,16 @@ export function WelcomeGate({ base, state }: { base: string; state: AccountState
   const count = status.data?.mapCount ?? 0;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    act.mutate({ action: 'signup', email: email.trim() });
+    act.mutate({ action: "signup", email: email.trim() });
   };
   const busy = act.isPending;
-  const skip = () => act.mutate({ action: 'skip' });
+  const skip = () => act.mutate({ action: "skip" });
 
   return (
     <Dialog
       open
       onOpenChange={(_, { reason }) => {
-        if (reason === 'escape-key' && !busy) skip();
+        if (reason === "escape-key" && !busy) skip();
       }}
     >
       <DialogPortal>
@@ -73,12 +80,14 @@ export function WelcomeGate({ base, state }: { base: string; state: AccountState
           >
             <img src="entelligence-logo.svg" alt="" className="mb-4 size-9" />
             <DialogTitle render={<h1 />} className="ds-text-title-md-semibold text-ds-text-darker">
-              {count > 0 ? `Your ${count} ${count === 1 ? 'session is' : 'sessions are'} ready` : 'Welcome to agentplay'}
+              {count > 0
+                ? `Your ${count} ${count === 1 ? "session is" : "sessions are"} ready`
+                : "Welcome to agentplay"}
             </DialogTitle>
             <p className="mt-1.5 ds-text-body-sm-medium text-ds-text-default">
-              agentplay is the first step toward coding agents that learn from their own mistakes.{' '}
+              agentplay is the first step toward coding agents that learn from their own mistakes.{" "}
               <a
-                href={researchUrl('welcome')}
+                href={researchUrl("welcome")}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-ds-brand-subtle underline underline-offset-2 hover:text-ds-text-darker"
@@ -102,30 +111,32 @@ export function WelcomeGate({ base, state }: { base: string; state: AccountState
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   aria-invalid={act.isError || undefined}
-                  aria-describedby={act.isError ? 'welcome-error' : 'welcome-privacy'}
+                  aria-describedby={act.isError ? "welcome-error" : "welcome-privacy"}
                   disabled={busy}
                 />
                 <Button type="submit" disabled={busy || !email.trim()} className="shrink-0">
-                  {busy ? 'Saving…' : 'Get updates'}
+                  {busy ? "Saving…" : "Get updates"}
                 </Button>
               </div>
               {act.isError ? (
-                <p id="welcome-error" role="alert" className="ds-text-body-xs-medium text-ds-danger-default">
-                  {act.error.message}
-                </p>
+                <MessageFeedback id="welcome-error">{act.error.message}</MessageFeedback>
               ) : null}
             </form>
-            <details id="welcome-privacy" className="mt-3 ds-text-body-xs-medium text-ds-text-subtle">
+            <details
+              id="welcome-privacy"
+              className="mt-3 ds-text-body-xs-medium text-ds-text-subtle"
+            >
               <summary className="flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
                 <LockSimple size={12} className="shrink-0" aria-hidden />
                 <span>
-                  Nothing from your sessions leaves this machine.{' '}
+                  Nothing from your sessions leaves this machine.{" "}
                   <span className="underline underline-offset-2">What&rsquo;s sent?</span>
                 </span>
               </summary>
               <p className="mt-1.5 pl-[18px]">
-                Signing up sends your email, a random install id, the agentplay version and the time. Your sessions,
-                prompts and code never leave this machine. Disconnect any time from the top bar.
+                Signing up sends your email, a random install id, the agentplay version and the
+                time. Your sessions, prompts and code never leave this machine. Disconnect any time
+                from the top bar.
               </p>
             </details>
             <div className="mt-5 flex justify-end">
@@ -152,20 +163,20 @@ export function WelcomeGate({ base, state }: { base: string; state: AccountState
 export function AccountChip({ base, state }: { base: string; state: AccountState | undefined }) {
   const act = useAccountAction(base);
   const qc = useQueryClient();
-  if (state?.enabled && state.status === 'skipped') {
+  if (state?.enabled && state.status === "skipped") {
     return (
       <Button
         variant="ghost"
         size="sm"
         className="h-7 gap-1.5 px-2 text-ds-text-subtle"
-        onClick={() => qc.setQueryData(key(base), { ...state, status: 'none' })}
+        onClick={() => qc.setQueryData(key(base), { ...state, status: "none" })}
       >
         <EnvelopeSimple size={14} aria-hidden />
         Get updates
       </Button>
     );
   }
-  if (state?.status !== 'signed_up' || !state.email) return null;
+  if (state?.status !== "signed_up" || !state.email) return null;
   return (
     <Popover>
       <PopoverTrigger
@@ -178,18 +189,19 @@ export function AccountChip({ base, state }: { base: string; state: AccountState
       />
       <PopoverContent align="end" className="w-72 p-3">
         <p className="ds-text-body-xs-medium text-ds-text-default">
-          Signed up as <span className="ds-text-body-xs-semibold">{state.email}</span>. Disconnecting removes it
-          from this machine and sends Entelligence one request to delete it, with the same details. It is sent once and
-          not retried, so if we can't be reached right then, it may not arrive and the email may stay on our list.
+          Signed up as <span className="ds-text-body-xs-semibold">{state.email}</span>.
+          Disconnecting removes it from this machine and sends Entelligence one request to delete
+          it, with the same details. It is sent once and not retried, so if we can't be reached
+          right then, it may not arrive and the email may stay on our list.
         </p>
         <Button
           variant="outline"
           size="sm"
           className="mt-3 w-full"
           disabled={act.isPending}
-          onClick={() => act.mutate({ action: 'disconnect' })}
+          onClick={() => act.mutate({ action: "disconnect" })}
         >
-          {act.isPending ? 'Disconnecting…' : 'Disconnect'}
+          {act.isPending ? "Disconnecting…" : "Disconnect"}
         </Button>
       </PopoverContent>
     </Popover>

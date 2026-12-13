@@ -48,9 +48,7 @@ export function Pet() {
     desired: [0, 0],
     running: false,
   });
-  const tasks = state.tasks.filter((t) =>
-    ["thinking", "approval"].includes(t.status),
-  );
+  const tasks = state.tasks.filter((t) => ["thinking", "approval"].includes(t.status));
   const count = tasks.length;
   // Reserve space once per gesture. The WebGL surface stays at a fixed size;
   // only its CSS transform changes until the pointer is released.
@@ -79,10 +77,7 @@ export function Pet() {
   useEffect(() => {
     if (state.status !== "completed") return;
     const timer = setTimeout(
-      () =>
-        setState((s) =>
-          s.status === "completed" ? { ...s, status: "idle" } : s,
-        ),
+      () => setState((s) => (s.status === "completed" ? { ...s, status: "idle" } : s)),
       6500,
     );
     return () => clearTimeout(timer);
@@ -328,10 +323,7 @@ export function Pet() {
               start.current &&
               desktop &&
               e.buttons === 1 &&
-              Math.hypot(
-                e.clientX - start.current.x,
-                e.clientY - start.current.y,
-              ) > 5
+              Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 5
             ) {
               start.current = null;
               setDragging(true);
@@ -351,10 +343,7 @@ export function Pet() {
           onDoubleClick={() => open()}
         >
           <div className="pet-render-surface">
-            <Companion
-              status={state.animationStatus || state.status}
-              dragging={dragging}
-            />
+            <Companion status={state.animationStatus || state.status} dragging={dragging} />
           </div>
         </div>
         {count > 0 && (

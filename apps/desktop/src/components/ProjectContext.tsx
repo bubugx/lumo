@@ -6,25 +6,20 @@ import { useHub } from "../lib/store";
 import { openProject } from "../lib/project-apps";
 import { useScopeDismiss } from "../lib/overlay-scope";
 
-export function ProjectContext({
-  project,
-  children,
-}: {
-  project: Workspace;
-  children: ReactNode;
-}) {
+export function ProjectContext({ project, children }: { project: Workspace; children: ReactNode }) {
   const pending = useRef<(() => void) | null>(null);
   const [open, setOpen] = useState(false);
-  useScopeDismiss(() => { pending.current = null; setOpen(false); });
+  useScopeDismiss(() => {
+    pending.current = null;
+    setOpen(false);
+  });
   const action = (fn: () => void) => {
     pending.current = fn;
   };
   const patch = (data: Partial<Workspace>) => {
     const hub = useHub.getState();
     hub.update({
-      workspaces: hub.workspaces.map((w) =>
-        w.id === project.id ? { ...w, ...data } : w,
-      ),
+      workspaces: hub.workspaces.map((w) => (w.id === project.id ? { ...w, ...data } : w)),
     });
   };
   return (
@@ -46,9 +41,7 @@ export function ProjectContext({
           <Context.Item
             className="menu-item session-menu-item"
             onSelect={() =>
-              action(() =>
-                patch({ pinnedAt: project.pinnedAt ? undefined : Date.now() }),
-              )
+              action(() => patch({ pinnedAt: project.pinnedAt ? undefined : Date.now() }))
             }
           >
             {project.pinnedAt ? <PinOff size={15} /> : <Pin size={15} />}
@@ -56,9 +49,7 @@ export function ProjectContext({
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
-            onSelect={() =>
-              action(() => void openProject(project.path, "folder"))
-            }
+            onSelect={() => action(() => void openProject(project.path, "folder"))}
           >
             <FolderOpen size={15} />
             <span>在文件夹中打开</span>
@@ -67,9 +58,7 @@ export function ProjectContext({
             className="menu-item session-menu-item"
             onSelect={() =>
               action(() =>
-                useHub
-                  .getState()
-                  .update({ archiveWorkspaceId: project.id, page: "settings" }),
+                useHub.getState().update({ archiveWorkspaceId: project.id, page: "settings" }),
               )
             }
           >

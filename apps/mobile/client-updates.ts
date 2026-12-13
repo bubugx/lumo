@@ -23,9 +23,7 @@ export function useAndroidUpdate() {
       });
       if (!response.ok) throw new Error();
       const manifest = await response.json();
-      const artifact = manifest.artifacts?.find(
-        (a: any) => a.platform === "android",
-      );
+      const artifact = manifest.artifacts?.find((a: any) => a.platform === "android");
       const url = clientDownloadURL(artifact);
       const newer = (a: string, b: string) => {
         const left = a.split(".").map(Number),

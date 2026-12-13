@@ -21,10 +21,7 @@ export function pluginContributions(plugin: Plugin) {
   return contributions;
 }
 
-export function resolvePluginSurface(
-  plugin: Plugin,
-  requested: "sidebar" | "tool",
-) {
+export function resolvePluginSurface(plugin: Plugin, requested: "sidebar" | "tool") {
   if (!plugin.enabled || !plugin.manifest.panel) return null;
   const contributions = pluginContributions(plugin);
   if (contributions?.[requested]) return requested;

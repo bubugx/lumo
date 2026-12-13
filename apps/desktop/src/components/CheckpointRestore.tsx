@@ -61,10 +61,10 @@ export function CheckpointRestore({
     };
   }, [sessionId, runId]);
   const refresh = async (generation: number) => {
-    const value = await call<CheckpointRestoreView[]>(
-      "task_checkpoint_restores",
-      { sessionId, runId },
-    );
+    const value = await call<CheckpointRestoreView[]>("task_checkpoint_restores", {
+      sessionId,
+      runId,
+    });
     if (epoch.current === generation) setRecords(value);
   };
   const publish = async (id: string) => {
@@ -87,18 +87,17 @@ export function CheckpointRestore({
     try {
       if (action === "restore") {
         await syncHostProjection();
-        const result = await call<CheckpointRestoreView>(
-          "task_checkpoint_restore",
-          { id, sessionId, runId, fingerprint },
-        );
+        const result = await call<CheckpointRestoreView>("task_checkpoint_restore", {
+          id,
+          sessionId,
+          runId,
+          fingerprint,
+        });
         if (result.canPublish) await publish(id);
-        else if (!result.completed)
-          throw new Error(result.detail || "恢复已停止，请检查记录");
+        else if (!result.completed) throw new Error(result.detail || "恢复已停止，请检查记录");
       } else if (action === "publish") await publish(id);
-      else
-        await call("task_checkpoint_resolve", { id, sessionId, runId, action });
-      if (action === "restore" || action === "publish")
-        await syncHostProjection();
+      else await call("task_checkpoint_resolve", { id, sessionId, runId, action });
+      if (action === "restore" || action === "publish") await syncHostProjection();
     } catch (e) {
       if (epoch.current === generation) setError(errorText(e));
       else useHub.getState().notify(errorText(e));
@@ -129,11 +128,7 @@ export function CheckpointRestore({
           disabled={!!busy || loading || !ready || !fingerprint || unresolved}
           onClick={() => setConfirm({ action: "restore" })}
         >
-          {busy === "restore" ? (
-            <Loader2 size={13} className="spin" />
-          ) : (
-            <RotateCcw size={13} />
-          )}
+          {busy === "restore" ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
           恢复到本轮之前
         </UiButton>
       </div>
@@ -150,16 +145,12 @@ export function CheckpointRestore({
               : "正在处理恢复记录…"}
         </p>
       )}
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       {confirm && (
         <div
           className="checkpoint-restore-confirm"
           role="alertdialog"
-          aria-label={
-            confirm.action === "restore" ? "确认联合恢复" : "确认救援补偿"
-          }
+          aria-label={confirm.action === "restore" ? "确认联合恢复" : "确认救援补偿"}
         >
           <p>
             {confirm.action === "restore"
@@ -167,10 +158,7 @@ export function CheckpointRestore({
               : "按持久记录撤销本次尚未发布的文件恢复，回到恢复操作前的状态。遇到后续编辑会停止，不会覆盖你的修改。"}
           </p>
           <div>
-            <UiButton
-              className="checkpoint-check"
-              onClick={() => setConfirm(undefined)}
-            >
+            <UiButton className="checkpoint-check" onClick={() => setConfirm(undefined)}>
               取消
             </UiButton>
             <UiButton
@@ -187,9 +175,7 @@ export function CheckpointRestore({
           {records.map((r) => (
             <li key={r.id}>
               <div>
-                <strong>
-                  {r.completed ? "恢复完成" : phases[r.phase] || "未知恢复阶段"}
-                </strong>
+                <strong>{r.completed ? "恢复完成" : phases[r.phase] || "未知恢复阶段"}</strong>
                 {r.rescueSaved && <span>已保留救援快照</span>}
               </div>
               {r.detail && <p>{r.detail}</p>}
@@ -207,9 +193,7 @@ export function CheckpointRestore({
                   <UiButton
                     className="checkpoint-check"
                     disabled={!!busy}
-                    onClick={() =>
-                      setConfirm({ id: r.id, action: "compensate" })
-                    }
+                    onClick={() => setConfirm({ id: r.id, action: "compensate" })}
                   >
                     救援补偿
                   </UiButton>
@@ -227,16 +211,9 @@ export function CheckpointRestore({
                   <UiButton
                     className="checkpoint-check"
                     disabled={
-                      !!busy ||
-                      !useHub
-                        .getState()
-                        .sessions.some((s) => s.id === r.branchSessionId)
+                      !!busy || !useHub.getState().sessions.some((s) => s.id === r.branchSessionId)
                     }
-                    onClick={() =>
-                      useHub
-                        .getState()
-                        .update({ activeSession: r.branchSessionId! })
-                    }
+                    onClick={() => useHub.getState().update({ activeSession: r.branchSessionId! })}
                   >
                     打开恢复会话
                   </UiButton>

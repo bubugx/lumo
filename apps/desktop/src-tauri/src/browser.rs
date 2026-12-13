@@ -18,6 +18,15 @@ fn mirrors() -> &'static Mutex<HashSet<String>> {
     MIRRORS.get_or_init(Default::default)
 }
 static PICKING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static NAVIGATIONS: OnceLock<Mutex<HashMap<String, (String, bool)>>> = OnceLock::new();
+fn navigations() -> &'static Mutex<HashMap<String, (String, bool)>> {
+    NAVIGATIONS.get_or_init(Default::default)
+}
+pub(crate) fn browser_agent_open_ready(tab: &str, requested: &str) -> bool {
+    let Ok(requested) = http_url(requested) else { return false; };
+    label(Some(tab)).ok().is_some_and(|id| navigations().lock().unwrap().get(&id)
+        .is_some_and(|(url, loading)| url == requested.as_str() && !loading))
+}
 fn picking() -> &'static Mutex<HashSet<String>> {
     PICKING.get_or_init(Default::default)
 }
@@ -63,6 +72,42 @@ async fn on_main_thread(
 fn event(app: &AppHandle, name: &str, tab: &Option<String>, mut data: Value) {
     data["tabId"] = json!(tab);
     let _ = app.emit_to("main", name, data);
+}
+fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String>) -> Result<(), String> {
+    let app = app.clone();
+    let id = view.label().to_string();
+    // This evaluates only in the real main frame; pages receive no native IPC.
+    view.eval_with_callback("JSON.stringify({url:location.href,title:document.title.slice(0,512),loading:document.readyState!=='complete',events:window.__lumoBrowserEvents?.drain()||[]})", move |raw| {
+        if raw.len() > 256 * 1024 { return; }
+        let Ok(Value::String(text)) = serde_json::from_str::<Value>(&raw) else { return; };
+        let Ok(data) = serde_json::from_str::<Value>(&text) else { return; };
+        let Some(url) = data["url"].as_str().filter(|url| http_url(url).is_ok()) else { return; };
+        // A queued evaluation can still see the previous document just after
+        // navigate(). Its complete state must not finish the new request.
+        if data["loading"] == false && navigations().lock().unwrap().get(&id).is_some_and(|(_, loading)| *loading) { return; }
+        event(&app, "browser-state", &tab, json!({"url":url,"title":data["title"],"loading":data["loading"]}));
+        if let Some(events) = data["events"].as_array() {
+            for item in events.iter().take(8) {
+                if item.to_string().len() > 32000 || !item["payload"].is_object() { continue; }
+                match item["type"].as_str() {
+                    Some("lumo-pick") if item["payload"]["url"].as_str() == Some(url) &&
+                        ["selector", "tag", "text", "html"].iter().all(|key| item["payload"][key].is_string()) &&
+                        ["x", "y", "width", "height"].iter().all(|key| item["payload"]["bounds"][key].is_number()) &&
+                        picking().lock().unwrap().remove(&id) => {
+                        event(&app, "browser-element-selected", &tab, item["payload"].clone());
+                        event(&app, "browser-picker", &tab, json!({"active":false}));
+                    }
+                    Some("lumo-cancel") if picking().lock().unwrap().remove(&id) => {
+                        event(&app, "browser-picker", &tab, json!({"active":false}));
+                    }
+                    Some("lumo-route") if item["payload"]["restore"] == true && mirrors().lock().unwrap().contains(&id) => {
+                        event(&app, "browser-state", &tab, json!({"restore":true}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }).map_err(|e| e.to_string())
 }
 pub fn validate_url(url: &str) -> Result<(), String> {
     http_url(url).map(|_| ())
@@ -137,29 +182,25 @@ pub async fn browser_open(
         // Agent notifications and UI attachment can request the same URL.
         // Attaching/resizing is not a reload; explicit reload has its own action.
         if view.url().ok().as_ref() != Some(&url) {
+            navigations().lock().unwrap().insert(view_label.clone(), (url.to_string(), true));
             view.navigate(url).map_err(|e| e.to_string())?;
+        } else {
+            let mut navigation = navigations().lock().unwrap();
+            let loading = navigation.get(&view_label).is_some_and(|(_, loading)| *loading);
+            navigation.insert(view_label.clone(), (url.to_string(), loading));
         }
     } else {
-        let nav_app = app.clone();
         let page_app = app.clone();
         let download_app = app.clone();
-        let nav_tab = tab_id.clone();
         let page_tab = tab_id.clone();
         let download_tab = tab_id.clone();
-        let nav_label = view_label.clone();
         let page_label = view_label.clone();
+        navigations().lock().unwrap().insert(view_label.clone(), (url.to_string(), true));
         let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url)).focused(false)
-  .initialization_script(include_str!("browser-mirror.js")).initialization_script(include_str!("browser-picker.js")).initialization_script(include_str!("browser-tools.js"))
+  .initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-events.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-mirror.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-picker.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-tools.js")))
   .on_download(move|view,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));if let Ok(url)=view.url(){event(&download_app,"browser-state",&download_tab,json!({"url":url.as_str(),"loading":false}));}}false})
-  .on_navigation(move|url|{
-   let payload=|limit|url.query_pairs().find(|(k,_)|k=="payload").and_then(|(_,v)|(v.len()<=limit).then(||serde_json::from_str::<Value>(&v).ok()).flatten());
-   match url.scheme(){
-    "lumo-pick"=>{if picking().lock().unwrap().remove(&nav_label){if let Some(data)=payload(30000){event(&nav_app,"browser-element-selected",&nav_tab,data);}}event(&nav_app,"browser-picker",&nav_tab,json!({"active":false}));false},
-    "lumo-cancel"=>{picking().lock().unwrap().remove(&nav_label);event(&nav_app,"browser-picker",&nav_tab,json!({"active":false}));false},
-    "lumo-route"=>{if let Some(data)=payload(30000){event(&nav_app,"browser-state",&nav_tab,data);}false},
-    "http"|"https"=>true,_=>false}
-  })
-  .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=view.eval("location.href='lumo-route://event?payload='+encodeURIComponent(JSON.stringify({url:location.href,title:document.title,loading:false}))");if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
+  .on_navigation(|url| matches!(url.scheme(), "http" | "https"))
+  .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);if let Some((_,loading))=navigations().lock().unwrap().get_mut(&page_label){*loading=!finished;}event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=sync_browser_state(&page_app,&view,page_tab.clone());if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
         app.get_window("main")
             .ok_or("主窗口不存在")?
             .add_child(
@@ -260,6 +301,7 @@ pub async fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(),
         picking().lock().unwrap().remove(&id);
         mirrors().lock().unwrap().remove(&id);
         viewports().lock().unwrap().remove(&id);
+        navigations().lock().unwrap().remove(&id);
         if let Some(view) = app.get_webview(&id) {
             let _ = view.hide();
             view.close().map_err(|e| e.to_string())?;
@@ -276,6 +318,7 @@ pub fn browser_action(
     let id = label(tab_id.as_deref())?;
     let view = app.get_webview(&id).ok_or("请先打开网页")?;
     let script = match action.as_str() {
+        "sync" => return sync_browser_state(&app, &view, tab_id),
         "back" => "history.back()",
         "forward" => "history.forward()",
         "reload" => return view.reload().map_err(|e| e.to_string()),
@@ -317,5 +360,18 @@ mod tests {
     fn urls_reject_credentials() {
         assert!(http_url("https://user:password@example.com").is_err());
         assert!(http_url("http://127.0.0.1:1430/").is_ok());
+    }
+    #[test]
+    fn agent_open_readiness_tracks_the_request_without_requiring_the_redirect_target_to_match() {
+        let tab = "redirect-readiness-test";
+        let id = label(Some(tab)).unwrap();
+        let requested = "https://example.com/";
+        navigations().lock().unwrap().insert(id.clone(), (requested.into(), true));
+        assert!(!browser_agent_open_ready(tab, requested));
+        navigations().lock().unwrap().get_mut(&id).unwrap().1 = false;
+        assert!(browser_agent_open_ready(tab, "https://example.com"));
+        assert!(!browser_agent_open_ready(tab, "https://example.com/previous"));
+        navigations().lock().unwrap().remove(&id);
+        assert!(!browser_agent_open_ready(tab, requested));
     }
 }

@@ -5,6 +5,7 @@ import {
   Children,
   cloneElement,
   isValidElement,
+  useRef,
   type ReactElement,
   type ReactNode,
   type FormHTMLAttributes,
@@ -21,12 +22,8 @@ function splitContent(children: ReactNode) {
   );
   return (
     <>
-      <div className="modal-body">
-        {items.filter((_, i) => i !== footerIndex)}
-      </div>
-      {footerIndex >= 0 && (
-        <div className="modal-footer">{items[footerIndex]}</div>
-      )}
+      <div className="modal-body">{items.filter((_, i) => i !== footerIndex)}</div>
+      {footerIndex >= 0 && <div className="modal-footer">{items[footerIndex]}</div>}
     </>
   );
 }
@@ -36,9 +33,7 @@ function content(children: ReactNode) {
     items.length === 1 &&
     isValidElement(items[0]) &&
     ["form", "div", "section"].includes(String(items[0].type)) &&
-    Children.toArray(
-      (items[0].props as { children?: ReactNode }).children,
-    ).some(
+    Children.toArray((items[0].props as { children?: ReactNode }).children).some(
       (child) =>
         isValidElement<{ className?: string }>(child) &&
         /(?:modal-actions|memory-actions|session-dialog-actions|client-update-actions)/.test(
@@ -74,33 +69,67 @@ export function Modal({
   children,
   onClose,
   className = "",
+  open = true,
+  overlayClassName = "",
+  preparing = false,
+  onExitComplete,
 }: {
   title: string;
   className?: string;
   children: React.ReactNode;
   onClose: () => void;
+  open?: boolean;
+  overlayClassName?: string;
+  preparing?: boolean;
+  onExitComplete?: () => void;
 }) {
   const drag = useFloatingDrag();
+  const returnFocus = useRef<HTMLElement | null>(null);
   return (
     <Dialog.Root
-      open
+      open={open}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-shade" />
+        <Dialog.Overlay
+          className={`modal-shade ${overlayClassName}`}
+          data-preparing={preparing || undefined}
+        />
         <Dialog.Content
           ref={drag.ref}
           style={drag.style}
           className={`modal ${className}`}
+          data-preparing={preparing || undefined}
+          onOpenAutoFocus={() => {
+            returnFocus.current = document.activeElement as HTMLElement | null;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (returnFocus.current?.isConnected)
+              returnFocus.current.focus({ preventScroll: true });
+            onExitComplete?.();
+          }}
           aria-describedby={undefined}
-          onEscapeKeyDown={event => {
+          onEscapeKeyDown={(event) => {
             // The editor owns the first Escape while its portalled suggestions are open.
             if (document.querySelector("[data-editor-suggestions]")) event.preventDefault();
           }}
-          onPointerDownOutside={event=>{if(event.target instanceof Element && event.target.closest("[data-editor-suggestions]"))event.preventDefault();}}
-          onFocusOutside={event=>{if(event.target instanceof Element && event.target.closest("[data-editor-suggestions]"))event.preventDefault();}}
+          onPointerDownOutside={(event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest("[data-editor-suggestions]")
+            )
+              event.preventDefault();
+          }}
+          onFocusOutside={(event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest("[data-editor-suggestions]")
+            )
+              event.preventDefault();
+          }}
         >
           <div className="modal-header floating-drag-handle" {...drag.handle}>
             <Dialog.Title>{title}</Dialog.Title>

@@ -1,11 +1,11 @@
 import { Button as UiButton } from "@lumo/ui";
-import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { createPortal } from "react-dom";
 import {
   createContext,
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +17,6 @@ import {
   ChevronDown,
   ChevronRight,
   FolderClosed,
-  GripVertical,
   Loader2,
   Pin,
   PinOff,
@@ -43,8 +42,7 @@ function readOrders(): Orders {
     const value = JSON.parse(localStorage.getItem(orderKey) || "{}");
     return Object.fromEntries(
       Object.entries(value).filter(
-        ([, ids]) =>
-          Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+        ([, ids]) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
       ),
     ) as Orders;
   } catch {
@@ -52,17 +50,11 @@ function readOrders(): Orders {
   }
 }
 
-function manualOrder<T>(
-  items: T[],
-  getId: (item: T) => string,
-  order?: string[],
-) {
+function manualOrder<T>(items: T[], getId: (item: T) => string, order?: string[]) {
   if (!order?.length) return items;
   const positions = new Map(order.map((id, index) => [id, index]));
   return [...items].sort(
-    (a, b) =>
-      (positions.get(getId(a)) ?? order.length) -
-      (positions.get(getId(b)) ?? order.length),
+    (a, b) => (positions.get(getId(a)) ?? order.length) - (positions.get(getId(b)) ?? order.length),
   );
 }
 
@@ -99,7 +91,6 @@ function SortableRow({
 }) {
   const { source, target, move } = useContext(SortContext);
   const row = useRef<HTMLDivElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const edge =
     target?.id === id && target.scope === scope
       ? target.after
@@ -116,45 +107,22 @@ function SortableRow({
       data-sort-id={id}
       data-sort-scope={scope}
       data-sort-label={label}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      onKeyDown={(event) => {
+        if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+        if ((event.target as Element).closest("input,textarea,[contenteditable=true]")) return;
+        event.preventDefault();
+        const down = event.key === "ArrowDown";
+        const neighbor = down ? below : above;
+        if (neighbor) move(scope, id, neighbor, down);
+      }}
     >
       {children}
-      <Dropdown.Root open={menuOpen} onOpenChange={setMenuOpen}>
-        <Dropdown.Trigger asChild>
-          <UiButton
-            className="icon-button sidebar-sort-handle"
-            aria-label={`排序 ${label}`}
-            onPointerDown={(event) => {
-              // Keep Radix from opening on pointerdown while a drag is pending.
-              if (event.button === 0) event.preventDefault();
-            }}
-            onClick={() => setMenuOpen(true)}
-            onKeyDown={(event) => {
-              if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key))
-                return;
-              event.preventDefault();
-              const down = event.key === "ArrowDown";
-              const neighbor = down ? below : above;
-              if (neighbor) move(scope, id, neighbor, down);
-            }}
-          >
-            <GripVertical size={13} />
-          </UiButton>
-        </Dropdown.Trigger>
-        <Dropdown.Portal>
-          <Dropdown.Content className="menu-content" align="start" sideOffset={4}>
-            <Dropdown.Item className="menu-item" disabled={!above} onSelect={() => move(scope, id, above, false)}>上移</Dropdown.Item>
-            <Dropdown.Item className="menu-item" disabled={!below} onSelect={() => move(scope, id, below, true)}>下移</Dropdown.Item>
-          </Dropdown.Content>
-        </Dropdown.Portal>
-      </Dropdown.Root>
     </div>
   );
 }
 
-function dropTarget(
-  list: HTMLElement,
-  gesture: SortGesture,
-): SortTarget | null {
+function dropTarget(list: HTMLElement, gesture: SortGesture): SortTarget | null {
   const bounds = list.getBoundingClientRect();
   if (
     gesture.x < bounds.left ||
@@ -177,15 +145,9 @@ function dropTarget(
       return id === gesture.id
         ? null
         : { id, scope, after: gesture.y > rect.top + rect.height / 2 };
-    const gap = Math.min(
-      Math.abs(gesture.y - extent.top),
-      Math.abs(gesture.y - extent.bottom),
-    );
+    const gap = Math.min(Math.abs(gesture.y - extent.top), Math.abs(gesture.y - extent.bottom));
     if (gap < distance) {
-      closest =
-        id === gesture.id
-          ? null
-          : { id, scope, after: gesture.y > extent.bottom };
+      closest = id === gesture.id ? null : { id, scope, after: gesture.y > extent.bottom };
       distance = gap;
     }
   }
@@ -209,6 +171,7 @@ export const SessionList = memo(function SessionList({
   const [showAll, setShowAll] = useState<string[]>([]);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [orders, setOrders] = useState(readOrders);
+  const previousRunningProjects = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<SortGesture | null>(null);
   const dragFrame = useRef(0);
@@ -238,7 +201,7 @@ export const SessionList = memo(function SessionList({
     sessionBusy,
     activity,
   );
-  const manualProjects = [
+  const sortedProjects = [
     ...manualOrder(
       projects.filter(({ workspace }) => workspace.pinnedAt),
       (p) => p.workspace.id,
@@ -250,17 +213,46 @@ export const SessionList = memo(function SessionList({
       orders.projects,
     ),
   ];
-  const runningProjects = new Set(projects.filter(project => project.sessions.some(sessionBusy))
-    .map(project => project.workspace.id));
-  const sortedProjects = [
-    ...manualProjects.filter(project => runningProjects.has(project.workspace.id)),
-    ...manualProjects.filter(project => !runningProjects.has(project.workspace.id)),
-  ];
+  const runningProjects = new Set(
+    projects
+      .filter((project) => project.sessions.some(sessionBusy))
+      .map((project) => project.workspace.id),
+  );
+  const runningProjectKey = JSON.stringify([...runningProjects].sort());
+  useLayoutEffect(() => {
+    const started = new Set(
+      [...runningProjects].filter((id) => !previousRunningProjects.current.has(id)),
+    );
+    previousRunningProjects.current = runningProjects;
+    if (!started.size) return;
+    // Promote once when work starts, including projects with a manual order.
+    // Persist the displayed order so completion and remounts keep it in place.
+    setOrders((current) => {
+      const next = { ...current };
+      for (const scope of ["pinnedProjects", "projects"] as const) {
+        const ordered = manualOrder(
+          projects.filter(({ workspace }) => !!workspace.pinnedAt === (scope === "pinnedProjects")),
+          (project) => project.workspace.id,
+          current[scope],
+        );
+        next[scope] = [
+          ...ordered.filter((project) => started.has(project.workspace.id)),
+          ...ordered.filter((project) => !started.has(project.workspace.id)),
+        ].map((project) => project.workspace.id);
+      }
+      try {
+        localStorage.setItem(orderKey, JSON.stringify(next));
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, [runningProjectKey]);
   const projectOrders = {
-    pinnedProjects: manualProjects
+    pinnedProjects: sortedProjects
       .filter(({ workspace }) => workspace.pinnedAt)
       .map((p) => p.workspace.id),
-    projects: manualProjects
+    projects: sortedProjects
       .filter(({ workspace }) => !workspace.pinnedAt)
       .map((p) => p.workspace.id),
   };
@@ -283,32 +275,20 @@ export const SessionList = memo(function SessionList({
     />
   );
   const orderForScope = (scope: string) => {
-    if (scope === "pinnedProjects" || scope === "projects")
-      return projectOrders[scope];
+    if (scope === "pinnedProjects" || scope === "projects") return projectOrders[scope];
     if (scope === "pinnedChats") return pinned.map((chat) => chat.id);
     if (scope === "recentChats") return recent.map((chat) => chat.id);
     const chats =
-      projects.find((project) => "workspace:" + project.workspace.id === scope)
-        ?.sessions || [];
+      projects.find((project) => "workspace:" + project.workspace.id === scope)?.sessions || [];
     return manualOrder(
       chats.filter((chat) => !chat.pinnedAt),
       (chat) => chat.id,
       orders[scope],
     ).map((chat) => chat.id);
   };
-  const move = (
-    scope: string,
-    sourceId: string,
-    targetId: string,
-    after: boolean,
-  ) => {
+  const move = (scope: string, sourceId: string, targetId: string, after: boolean) => {
     const order = orderForScope(scope);
-    if (
-      sourceId === targetId ||
-      !order.includes(sourceId) ||
-      !order.includes(targetId)
-    )
-      return;
+    if (sourceId === targetId || !order.includes(sourceId) || !order.includes(targetId)) return;
     const next = order.filter((id) => id !== sourceId);
     next.splice(next.indexOf(targetId) + Number(after), 0, sourceId);
     if (next.some((id, index) => id !== order[index])) saveOrder(scope, next);
@@ -331,25 +311,23 @@ export const SessionList = memo(function SessionList({
     const { left, right, top, bottom } = list.getBoundingClientRect();
     const preview = ghost.current;
     if (preview) {
-      const y = Math.max(4, Math.min(current.y - current.offsetY, window.innerHeight - preview.offsetHeight - 4));
+      const y = Math.max(
+        4,
+        Math.min(current.y - current.offsetY, window.innerHeight - preview.offsetHeight - 4),
+      );
       preview.style.transform = `translate3d(0, ${y}px, 0)`;
-      preview.toggleAttribute("data-outside", current.x < left || current.x > right || current.y < top || current.y > bottom);
+      preview.toggleAttribute(
+        "data-outside",
+        current.x < left || current.x > right || current.y < top || current.y > bottom,
+      );
     }
     paintTarget(list, current);
-    if (
-      current.x < left ||
-      current.x > right ||
-      current.y < top ||
-      current.y > bottom
-    )
-      return;
-    const movement =
-      current.y < top + 32 ? -9 : current.y > bottom - 32 ? 9 : 0;
+    if (current.x < left || current.x > right || current.y < top || current.y > bottom) return;
+    const movement = current.y < top + 32 ? -9 : current.y > bottom - 32 ? 9 : 0;
     if (!movement) return;
     const previous = list.scrollTop;
     list.scrollTop += movement;
-    if (list.scrollTop !== previous)
-      dragFrame.current = requestAnimationFrame(updateDrag);
+    if (list.scrollTop !== previous) dragFrame.current = requestAnimationFrame(updateDrag);
   };
   const stopDrag = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
     const current = gesture.current;
@@ -364,8 +342,7 @@ export const SessionList = memo(function SessionList({
       current.x = event.clientX;
       current.y = event.clientY;
       const destination = dropTarget(event.currentTarget, current);
-      if (destination)
-        move(destination.scope, current.id, destination.id, destination.after);
+      if (destination) move(destination.scope, current.id, destination.id, destination.after);
     }
   };
   return (
@@ -376,10 +353,16 @@ export const SessionList = memo(function SessionList({
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           suppressClick.current = false;
-          const dragHandle = (event.target as Element).closest(
-            ".project-heading, .chat-open, .sidebar-sort-handle",
-          );
-          const row = dragHandle?.closest<HTMLElement>(".sidebar-sort-row");
+          const hit = event.target as Element;
+          if (
+            hit.closest(
+              "input,textarea,[contenteditable=true],.session-row-actions,.project-new-chat",
+            )
+          )
+            return;
+          const button = hit.closest("button");
+          if (button && !button.matches(".project-heading,.chat-open")) return;
+          const row = hit.closest<HTMLElement>(".sidebar-sort-row");
           if (!row) return;
           gesture.current = {
             source: row,
@@ -400,11 +383,7 @@ export const SessionList = memo(function SessionList({
             return;
           }
           if (!current.started) {
-            if (
-              Math.hypot(event.clientX - current.x, event.clientY - current.y) <
-              5
-            )
-              return;
+            if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < 5) return;
             event.currentTarget.setPointerCapture(event.pointerId);
             current.started = true;
             suppressClick.current = true;
@@ -412,8 +391,7 @@ export const SessionList = memo(function SessionList({
           }
           current.x = event.clientX;
           current.y = event.clientY;
-          if (!dragFrame.current)
-            dragFrame.current = requestAnimationFrame(updateDrag);
+          if (!dragFrame.current) dragFrame.current = requestAnimationFrame(updateDrag);
         }}
         onPointerUp={(event) => stopDrag(event, true)}
         onPointerCancel={(event) => stopDrag(event, false)}
@@ -455,12 +433,7 @@ export const SessionList = memo(function SessionList({
                 aria-expanded={projectsOpen}
                 onClick={() => setProjectsOpen((v) => !v)}
               >
-                项目{" "}
-                {projectsOpen ? (
-                  <ChevronDown size={13} />
-                ) : (
-                  <ChevronRight size={13} />
-                )}
+                项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </UiButton>
               <UiButton
                 className="icon-button project-add"
@@ -484,11 +457,7 @@ export const SessionList = memo(function SessionList({
                 );
                 const chatOrder = chats.map((t) => t.id);
                 return (
-                  <section
-                    key={w.id}
-                    className="project-group"
-                    aria-label={`${w.name} 的会话`}
-                  >
+                  <section key={w.id} className="project-group" aria-label={`${w.name} 的会话`}>
                     <SortableRow
                       id={w.id}
                       scope={projectScope}
@@ -502,9 +471,7 @@ export const SessionList = memo(function SessionList({
                             aria-expanded={open}
                             onClick={() =>
                               setCollapsed((ids) =>
-                                open
-                                  ? [...ids, w.id]
-                                  : ids.filter((id) => id !== w.id),
+                                open ? [...ids, w.id] : ids.filter((id) => id !== w.id),
                               )
                             }
                           >
@@ -544,9 +511,7 @@ export const SessionList = memo(function SessionList({
                             className="project-show-more"
                             onClick={() =>
                               setShowAll((ids) =>
-                                all
-                                  ? ids.filter((id) => id !== w.id)
-                                  : [...ids, w.id],
+                                all ? ids.filter((id) => id !== w.id) : [...ids, w.id],
                               )
                             }
                           >
@@ -577,22 +542,22 @@ export const SessionList = memo(function SessionList({
           </section>
         )}
       </div>
-      {source && createPortal(
-        <div
-          ref={ghost}
-          className="sidebar-sort-preview"
-          aria-hidden="true"
-          style={{
-            left: source.getBoundingClientRect().left + 18,
-            width: source.offsetWidth - 18,
-            transform: `translate3d(0, ${(gesture.current?.y ?? 0) - (gesture.current?.offsetY ?? 0)}px, 0)`,
-          }}
-        >
-          <GripVertical size={13} />
-          <span>{source.dataset.sortLabel}</span>
-        </div>,
-        document.body,
-      )}
+      {source &&
+        createPortal(
+          <div
+            ref={ghost}
+            className="sidebar-sort-preview"
+            aria-hidden="true"
+            style={{
+              left: source.getBoundingClientRect().left,
+              width: source.offsetWidth,
+              transform: `translate3d(0, ${(gesture.current?.y ?? 0) - (gesture.current?.offsetY ?? 0)}px, 0)`,
+            }}
+          >
+            <span>{source.dataset.sortLabel}</span>
+          </div>,
+          document.body,
+        )}
     </SortContext.Provider>
   );
 });

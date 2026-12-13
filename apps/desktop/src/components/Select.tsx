@@ -1,16 +1,11 @@
 import { Button as UiButton } from "@lumo/ui";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { MoreHorizontal } from "lucide-react";
+import { ToolIconButton } from "./Tooltip";
 import { useOverlayScope } from "../lib/overlay-scope";
-import {
-  Children,
-  isValidElement,
-  useRef,
-  type ReactNode,
-  type ReactElement,
-} from "react";
-export type { SelectOption } from '@lumo/ui/select';
-import { Select as SharedSelect, type SelectOption, type SelectProps } from '@lumo/ui/select';
+import { Children, isValidElement, useRef, type ReactNode, type ReactElement } from "react";
+export type { SelectOption } from "@lumo/ui/select";
+import { Select as SharedSelect, type SelectOption, type SelectProps } from "@lumo/ui/select";
 export function Select(props: SelectProps) {
   const scope = useOverlayScope();
   return <SharedSelect {...props} scopeKey={scope} />;
@@ -77,9 +72,9 @@ export function Menu({
         {isValidElement(trigger) && (trigger.type === "button" || trigger.type === UiButton) ? (
           trigger
         ) : (
-          <UiButton className="icon-button" title={label} aria-label={label}>
+          <ToolIconButton className="icon-button" tooltip={label} tooltipSide="top">
             {trigger || <MoreHorizontal size={17} />}
-          </UiButton>
+          </ToolIconButton>
         )}
       </Dropdown.Trigger>
       <Dropdown.Portal>

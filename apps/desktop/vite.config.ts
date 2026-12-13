@@ -10,7 +10,9 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     // Its browser export uses document.createElement at module scope, which
     // cannot run in a Worker. The standard entry decodes via a static table.
-    alias: { "decode-named-character-reference": require.resolve("decode-named-character-reference") },
+    alias: {
+      "decode-named-character-reference": require.resolve("decode-named-character-reference"),
+    },
   },
   plugins: [
     react(),
@@ -19,15 +21,22 @@ export default defineConfig({
       enforce: "pre",
       transform(source, id) {
         const file = id.split("?")[0].replaceAll("\\", "/");
-        if (!file.endsWith("/monaco-editor/esm/vs/base/browser/domStylesheets.js") &&
-            !file.endsWith("/monaco-editor/esm/vs/base/browser/ui/contextview/contextview.js")) return;
+        if (
+          !file.endsWith("/monaco-editor/esm/vs/base/browser/domStylesheets.js") &&
+          !file.endsWith("/monaco-editor/esm/vs/base/browser/ui/contextview/contextview.js")
+        )
+          return;
         // These are Monaco's dynamic theme and context-menu style factories.
         const marker = "const style = document.createElement('style');";
         if (!source.includes(marker)) throw Error("Monaco style factory changed");
-        return source.replace(marker, marker + `
+        return source.replace(
+          marker,
+          marker +
+            `
           const nonce = document.querySelector('meta[name="lumo-plugin-style-nonce"]')?.content;
           if (nonce) style.nonce = nonce;
-        `);
+        `,
+        );
       },
     },
     {
@@ -35,15 +44,12 @@ export default defineConfig({
       async closeBundle() {
         // The native load_companion command already embeds these exact bytes.
         // Keep the public model for browser preview builds, omit only the duplicate in native bundles.
-        if (
-          process.env.TAURI_ENV_PLATFORM ||
-          process.env.TAURI_ENV_TARGET_TRIPLE
-        )
-          await unlink(
-            resolve(import.meta.dirname, "dist/mascot/lumo.glb"),
-          ).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") throw error;
-          });
+        if (process.env.TAURI_ENV_PLATFORM || process.env.TAURI_ENV_TARGET_TRIPLE)
+          await unlink(resolve(import.meta.dirname, "dist/mascot/lumo.glb")).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error;
+            },
+          );
       },
     },
   ],

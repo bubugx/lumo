@@ -1,0 +1,77 @@
+/* Embedded workbench chrome follows the surrounding file tool; syntax themes remain intact. */
+.monaco-workbench {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+/* Lumo owns the terminal area. Native panel titles must never paint while its grid reserves space. */
+html[data-lumo-fixed-layout] .monaco-workbench .part.panel {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.monaco-workbench .editor-group-watermark .letterpress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  width: 100% !important;
+  max-width: 260px !important;
+  height: 152px;
+  aspect-ratio: auto !important;
+  background-image: none !important;
+  color: var(--vscode-descriptionForeground);
+}
+.monaco-workbench .editor-group-watermark .letterpress::before {
+  content: "";
+  flex: none;
+  width: 52px;
+  height: 52px;
+  opacity: 0.65;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M28 5H13a4 4 0 0 0-4 4v30a4 4 0 0 0 4 4h22a4 4 0 0 0 4-4V16L28 5Z'/%3E%3Cpath d='M27 5v9a3 3 0 0 0 3 3h9M19 24l-5 5 5 5m10-10 5 5-5 5m-3-11-4 13'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M28 5H13a4 4 0 0 0-4 4v30a4 4 0 0 0 4 4h22a4 4 0 0 0 4-4V16L28 5Z'/%3E%3Cpath d='M27 5v9a3 3 0 0 0 3 3h9M19 24l-5 5 5 5m10-10 5 5-5 5m-3-11-4 13'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.monaco-workbench .editor-group-watermark .letterpress::after {
+  content: "文件编辑器\A从文件列表选择文件，开始查看与编辑";
+  white-space: pre-line;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.9;
+}
+.monaco-workbench .monaco-inputbox,
+.monaco-workbench .monaco-findInput {
+  border-radius: 6px;
+}
+.monaco-workbench .monaco-button {
+  border-radius: 6px;
+}
+.monaco-workbench .context-view .monaco-menu .monaco-action-bar.vertical .action-item {
+  margin-inline: 4px;
+  border-radius: 5px;
+}
+.monaco-workbench .sidebar .composite.title {
+  font-size: 12px;
+}
+.monaco-workbench:not(.hc-black):not(.hc-light) .context-view .monaco-menu {
+  border-radius: 9px;
+  box-shadow: 0 8px 28px #00000024;
+  overflow: hidden;
+}
+.monaco-workbench:not(.hc-black):not(.hc-light) .suggest-widget,
+.monaco-workbench:not(.hc-black):not(.hc-light) .monaco-hover {
+  border-radius: 8px;
+  overflow: hidden;
+}
+.monaco-workbench .part.sidebar > .title > .title-label h2 {
+  text-transform: none;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.monaco-workbench .breadcrumbs-control {
+  font-size: 12px;
+}
+.monaco-workbench .part.statusbar {
+  font-size: 11px;
+}

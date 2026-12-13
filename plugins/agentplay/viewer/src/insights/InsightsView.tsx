@@ -1,3 +1,4 @@
+import { MessageFeedback } from "@lumo/ui";
 import { useMemo, useState } from "react";
 import { parseAsStringEnum, useQueryState } from "nuqs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -15,11 +16,7 @@ import { useInsightsStats } from "@/data/hooks";
 import { useSessionMapSource } from "@/data/SourceContext";
 import { useWindowRange } from "@/data/windowRange";
 import { WINDOW_OPTIONS, type WindowKey } from "@/core/windowOptions";
-import {
-  filterOptions,
-  filterSessions,
-  type InsightsFilter,
-} from "@/core/insights";
+import { filterOptions, filterSessions, type InsightsFilter } from "@/core/insights";
 import {
   CompactionPanel,
   FailingCommands,
@@ -63,14 +60,9 @@ function FilterSelect({
       <Select
         value={value ?? ALL}
         items={items}
-        onValueChange={(v: string | null) =>
-          onChange(!v || v === ALL ? null : v)
-        }
+        onValueChange={(v: string | null) => onChange(!v || v === ALL ? null : v)}
       >
-        <SelectTrigger
-          aria-label={label}
-          className="h-8 normal-case tracking-normal"
-        >
+        <SelectTrigger aria-label={label} className="h-8 normal-case tracking-normal">
           <SelectValue />
         </SelectTrigger>
         <SelectContent align="start">
@@ -122,8 +114,8 @@ export function InsightsView({
   if (!source.stats && page === "overview") {
     return (
       <Notice>
-        Insights read the facts the CLI stores for each session, so they are not
-        available for opened map files. Go back to your local sessions, or run{" "}
+        Insights read the facts the CLI stores for each session, so they are not available for
+        opened map files. Go back to your local sessions, or run{" "}
         <code className="font-mono">agentplay</code> to see them.
       </Notice>
     );
@@ -133,20 +125,15 @@ export function InsightsView({
     <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="ds-text-title-md-semibold text-ds-text-darker">
-            Insights
-          </h1>
+          <h1 className="ds-text-title-md-semibold text-ds-text-darker">Insights</h1>
           <p className="ds-text-body-xs-medium text-ds-text-subtle">
-            Patterns across your sessions. Root sessions only; computed on this
-            machine.
+            Patterns across your sessions. Root sessions only; computed on this machine.
           </p>
         </div>
         <ToggleGroup
           value={[page]}
           onValueChange={(v: unknown[]) => {
-            const next = v.find((x): x is Page =>
-              (PAGES as readonly unknown[]).includes(x),
-            );
+            const next = v.find((x): x is Page => (PAGES as readonly unknown[]).includes(x));
             if (next) void setPage(next === "overview" ? null : next);
           }}
           aria-label="Insights pages"
@@ -156,11 +143,7 @@ export function InsightsView({
           <ToggleGroupItem value="health">Run health</ToggleGroupItem>
           <ToggleGroupItem value="autotune">Autotune</ToggleGroupItem>
         </ToggleGroup>
-        <div
-          className="flex flex-wrap items-end gap-2"
-          role="group"
-          aria-label="Filters"
-        >
+        <div className="flex flex-wrap items-end gap-2" role="group" aria-label="Filters">
           <label className="flex min-w-36 flex-col gap-1 ds-text-body-xs-semibold uppercase tracking-wide text-ds-text-subtle">
             Window
             <Select
@@ -227,7 +210,11 @@ export function InsightsView({
       {page !== "overview" ? null : (
         <>
           {stats.isPending ? (
-            <div role="status" aria-label="正在汇总执行统计" className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
+            <div
+              role="status"
+              aria-label="正在汇总执行统计"
+              className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3"
+            >
               {[0, 1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-28 rounded-xl" />
               ))}
@@ -235,8 +222,15 @@ export function InsightsView({
             </div>
           ) : stats.isError ? (
             <Notice>
-              <p role="alert">统计加载未完成，请重试。已有执行记录会保留。</p>
-              <Button variant="outline" size="sm" className="mt-3" onClick={() => void stats.refetch()}>重新加载统计</Button>
+              <MessageFeedback>统计加载未完成，请重试。已有执行记录会保留。</MessageFeedback>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => void stats.refetch()}
+              >
+                重新加载统计
+              </Button>
             </Notice>
           ) : !rows.length ? (
             <Notice>No sessions match this window and these filters.</Notice>

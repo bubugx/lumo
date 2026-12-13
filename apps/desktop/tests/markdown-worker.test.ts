@@ -1,80 +1,164 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { parseMarkdown } from '../src/lib/markdown-parser';
-import { renderParsedMarkdown } from '../src/components/MessageMarkdown';
-import { MarkdownCache } from '../src/lib/markdown-cache';
+import { afterEach, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { parseMarkdown } from "../src/lib/markdown-parser";
+import { renderParsedMarkdown } from "../src/components/MessageMarkdown";
+import { MarkdownCache } from "../src/lib/markdown-cache";
 
-it('keeps GFM, code, safe URLs and literal raw HTML when parsing outside React',()=>{
- const tree=parseMarkdown('**重点**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] 完成\n\n```ts\nconst x = "<script>";\n```\n\n[安全](https://example.com) [危险](javascript:alert) ![危险图](javascript:alert)\n\n<script>alert(1)</script>');
- const html=renderToStaticMarkup(renderParsedMarkdown(tree,false));
- expect(html).toContain('<strong>重点</strong>');expect(html).toContain('<table>');expect(html).toContain('type="checkbox"');expect(html).toContain('language-ts');
- expect(html).not.toContain('href="javascript:');expect(html).not.toContain('src="javascript:');expect(html).not.toContain('<script>');expect(html).toContain('&lt;script&gt;');
- expect(renderParsedMarkdown(tree,false)).toBe(renderParsedMarkdown(tree,false));
- const remote=renderToStaticMarkup(renderParsedMarkdown(parseMarkdown('[本地](report.html) [远程](https://example.com)'),true));
- expect(remote).not.toContain('href="report.html"');expect(remote).toContain('https://example.com');
- expect(renderToStaticMarkup(renderParsedMarkdown(parseMarkdown('服务地址：http://127.0.0.1:1430/'),false))).toContain('href="http://127.0.0.1:1430/"');
+it("keeps GFM, code, safe URLs and literal raw HTML when parsing outside React", () => {
+  const tree = parseMarkdown(
+    '**重点**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] 完成\n\n```ts\nconst x = "<script>";\n```\n\n[安全](https://example.com) [危险](javascript:alert) ![危险图](javascript:alert)\n\n<script>alert(1)</script>',
+  );
+  const html = renderToStaticMarkup(renderParsedMarkdown(tree, false));
+  expect(html).toContain("<strong>重点</strong>");
+  expect(html).toContain("<table>");
+  expect(html).toContain('type="checkbox"');
+  expect(html).toContain("language-ts");
+  expect(html).not.toContain('href="javascript:');
+  expect(html).not.toContain('src="javascript:');
+  expect(html).not.toContain("<script>");
+  expect(html).toContain("&lt;script&gt;");
+  expect(renderParsedMarkdown(tree, false)).toBe(renderParsedMarkdown(tree, false));
+  const remote = renderToStaticMarkup(
+    renderParsedMarkdown(parseMarkdown("[本地](report.html) [远程](https://example.com)"), true),
+  );
+  expect(remote).not.toContain('href="report.html"');
+  expect(remote).toContain("https://example.com");
+  expect(
+    renderToStaticMarkup(
+      renderParsedMarkdown(parseMarkdown("服务地址：http://127.0.0.1:1430/"), false),
+    ),
+  ).toContain('href="http://127.0.0.1:1430/"');
 });
 
-const workers: FakeWorker[]=[];
+it("adds a visible copy action to fenced, unlabelled and indented code while keeping inline code unchanged", () => {
+  const source =
+    '`inline`\n\n```ts\nconst label = "复制代码";\n```\n\n```\nfirst\nsecond\n```\n\n    indented sample\n';
+  const html = renderToStaticMarkup(renderParsedMarkdown(parseMarkdown(source), false));
+  expect(html.match(/aria-label="复制代码"/g)).toHaveLength(3);
+  expect(html).toContain(
+    '<pre><code class="language-ts">const label = &quot;复制代码&quot;;\n</code></pre>',
+  );
+  expect(html).toContain("<pre><code>first\nsecond\n</code></pre>");
+  expect(html).toContain("<p><code>inline</code></p>");
+  const remote = renderToStaticMarkup(
+    renderParsedMarkdown(parseMarkdown("```sh\necho remote\n```"), true),
+  );
+  expect(remote).toContain('aria-label="复制代码"');
+});
+
+const workers: FakeWorker[] = [];
 class FakeWorker {
- onmessage?: (event: {data: unknown})=>void;
- onerror?:()=>void;
- sent: {id:number;text:string}[]=[];
- constructor(){workers.push(this);}
- postMessage(value:{id:number;text:string}) {this.sent.push(value);}
- finish(){const value=this.sent.at(-1)!;this.onmessage?.({data:{id:value.id,tree:parseMarkdown(value.text),bytes:100}});}
- terminate(){}
+  onmessage?: (event: { data: unknown }) => void;
+  onerror?: () => void;
+  sent: { id: number; text: string }[] = [];
+  constructor() {
+    workers.push(this);
+  }
+  postMessage(value: { id: number; text: string }) {
+    this.sent.push(value);
+  }
+  finish() {
+    const value = this.sent.at(-1)!;
+    this.onmessage?.({ data: { id: value.id, tree: parseMarkdown(value.text), bytes: 100 } });
+  }
+  terminate() {}
 }
-afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();workers.length=0;});
-it('defers Markdown publication during conversation scrolling and publishes after scrolling stops',async()=>{
- vi.useFakeTimers({toFake:['setTimeout','clearTimeout','performance']});
- const handlers:Record<string,(event:unknown)=>void>={};
- class ScrollTarget { closest(selector:string){return selector==='.conversation-scroll'?this:null;} }
- vi.stubGlobal('Element',ScrollTarget);
- vi.stubGlobal('window',{addEventListener:(name:string,handler:(event:unknown)=>void)=>{handlers[name]=handler;}});
- vi.stubGlobal('Worker',FakeWorker);
- vi.resetModules();
- const {MarkdownCache:ScrollingCache}=await import('../src/lib/markdown-cache');
- const cache=new ScrollingCache(),notify=vi.fn();
- cache.subscribe('**完整正文**',notify);
- vi.advanceTimersByTime(0);
- handlers.wheel({target:new ScrollTarget()});
- workers[0].finish();
- expect(cache.read('**完整正文**')).toBeUndefined();expect(notify).not.toHaveBeenCalled();
- vi.advanceTimersByTime(100);
- handlers.touchmove({target:new ScrollTarget()});
- vi.advanceTimersByTime(119);
- expect(notify).not.toHaveBeenCalled();
- vi.advanceTimersByTime(1);
- expect(cache.read('**完整正文**')).toBeDefined();expect(notify).toHaveBeenCalledOnce();
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  workers.length = 0;
 });
-it('coalesces obsolete streaming revisions and reuses cached parses across remounts',()=>{
- vi.useFakeTimers();vi.stubGlobal('Worker',FakeWorker);
- const cache=new MarkdownCache();
- const stop=cache.subscribe('old revision',()=>{});stop();
- const notify=vi.fn(),leave=cache.subscribe('latest revision',notify);
- vi.runOnlyPendingTimers();expect(workers[0].sent.map(v=>v.text)).toEqual(['latest revision']);
- workers[0].finish();expect(notify).toHaveBeenCalledOnce();const root=cache.read('latest revision');expect(root).toBeDefined();leave();
- cache.subscribe('latest revision',()=>{});vi.runOnlyPendingTimers();expect(workers[0].sent).toHaveLength(1);expect(cache.read('latest revision')).toBe(root);
+it("defers Markdown publication during conversation scrolling and publishes after scrolling stops", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const handlers: Record<string, (event: unknown) => void> = {};
+  class ScrollTarget {
+    closest(selector: string) {
+      return selector === ".conversation-scroll" ? this : null;
+    }
+  }
+  vi.stubGlobal("Element", ScrollTarget);
+  vi.stubGlobal("window", {
+    addEventListener: (name: string, handler: (event: unknown) => void) => {
+      handlers[name] = handler;
+    },
+  });
+  vi.stubGlobal("Worker", FakeWorker);
+  vi.resetModules();
+  const { MarkdownCache: ScrollingCache } = await import("../src/lib/markdown-cache");
+  const cache = new ScrollingCache(),
+    notify = vi.fn();
+  cache.subscribe("**完整正文**", notify);
+  vi.advanceTimersByTime(0);
+  handlers.wheel({ target: new ScrollTarget() });
+  workers[0].finish();
+  expect(cache.read("**完整正文**")).toBeUndefined();
+  expect(notify).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(100);
+  handlers.touchmove({ target: new ScrollTarget() });
+  vi.advanceTimersByTime(119);
+  expect(notify).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(cache.read("**完整正文**")).toBeDefined();
+  expect(notify).toHaveBeenCalledOnce();
 });
-it('bounds inactive parse history and keeps complete text readable if workers fail',()=>{
- vi.useFakeTimers();vi.stubGlobal('Worker',FakeWorker);const cache=new MarkdownCache(1024,2);
- for(const text of ['one','two','three']) {const leave=cache.subscribe(text,()=>{});vi.runOnlyPendingTimers();workers[0].finish();leave();}
- expect(cache.read('one')).toBeUndefined();expect(cache.read('three')).toBeDefined();
- cache.subscribe('new message',()=>{});vi.runOnlyPendingTimers();workers[0].onerror?.();expect(cache.read('new message')).toBeUndefined();
- cache.subscribe('complete fallback',()=>{});vi.runOnlyPendingTimers();expect(workers).toHaveLength(1);
+it("coalesces obsolete streaming revisions and reuses cached parses across remounts", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("Worker", FakeWorker);
+  const cache = new MarkdownCache();
+  const stop = cache.subscribe("old revision", () => {});
+  stop();
+  const notify = vi.fn(),
+    leave = cache.subscribe("latest revision", notify);
+  vi.runOnlyPendingTimers();
+  expect(workers[0].sent.map((v) => v.text)).toEqual(["latest revision"]);
+  workers[0].finish();
+  expect(notify).toHaveBeenCalledOnce();
+  const root = cache.read("latest revision");
+  expect(root).toBeDefined();
+  leave();
+  cache.subscribe("latest revision", () => {});
+  vi.runOnlyPendingTimers();
+  expect(workers[0].sent).toHaveLength(1);
+  expect(cache.read("latest revision")).toBe(root);
+});
+it("bounds inactive parse history and keeps complete text readable if workers fail", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("Worker", FakeWorker);
+  const cache = new MarkdownCache(1024, 2);
+  for (const text of ["one", "two", "three"]) {
+    const leave = cache.subscribe(text, () => {});
+    vi.runOnlyPendingTimers();
+    workers[0].finish();
+    leave();
+  }
+  expect(cache.read("one")).toBeUndefined();
+  expect(cache.read("three")).toBeDefined();
+  cache.subscribe("new message", () => {});
+  vi.runOnlyPendingTimers();
+  workers[0].onerror?.();
+  expect(cache.read("new message")).toBeUndefined();
+  cache.subscribe("complete fallback", () => {});
+  vi.runOnlyPendingTimers();
+  expect(workers).toHaveLength(1);
 });
 
-it('publishes a completed prefix to the current stream without appending an unformatted table tail',()=>{
- vi.useFakeTimers();vi.stubGlobal('Worker',FakeWorker);
- const cache=new MarkdownCache();const prefix='| 检查项 | 状态 |\n| --- | --- |\n| A | 已验证 |\n';
- const leave=cache.subscribe(prefix,()=>{});vi.runOnlyPendingTimers();leave();
- const notify=vi.fn();cache.subscribe(prefix+'| B | 执行中',notify);
- workers[0].finish();
- expect(notify).toHaveBeenCalledOnce();
- expect(cache.readLatest(prefix+'| B | 执行中')?.text).toBe(prefix);
- expect(cache.readLatest('unrelated')).toBeUndefined();
- vi.runOnlyPendingTimers();workers[0].finish();
- expect(cache.readLatest(prefix+'| B | 执行中')?.text).toBe(prefix+'| B | 执行中');
- workers[0].onerror?.();expect(cache.readLatest(prefix+'| B | 执行中')).toBeUndefined();
+it("publishes a completed prefix to the current stream without appending an unformatted table tail", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("Worker", FakeWorker);
+  const cache = new MarkdownCache();
+  const prefix = "| 检查项 | 状态 |\n| --- | --- |\n| A | 已验证 |\n";
+  const leave = cache.subscribe(prefix, () => {});
+  vi.runOnlyPendingTimers();
+  leave();
+  const notify = vi.fn();
+  cache.subscribe(prefix + "| B | 执行中", notify);
+  workers[0].finish();
+  expect(notify).toHaveBeenCalledOnce();
+  expect(cache.readLatest(prefix + "| B | 执行中")?.text).toBe(prefix);
+  expect(cache.readLatest("unrelated")).toBeUndefined();
+  vi.runOnlyPendingTimers();
+  workers[0].finish();
+  expect(cache.readLatest(prefix + "| B | 执行中")?.text).toBe(prefix + "| B | 执行中");
+  workers[0].onerror?.();
+  expect(cache.readLatest(prefix + "| B | 执行中")).toBeUndefined();
 });

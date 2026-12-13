@@ -1,19 +1,7 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  type KeyboardEvent,
-} from 'react';
-import type { SessionMap, SessionMapEvent } from '@/core/schema';
-import {
-  initialPlayback,
-  playbackClock,
-  playbackReducer,
-  replayKeyAction,
-} from '@/core/playback';
-import { MAP_RADIUS } from '@/core/mapGeometry';
+import { useCallback, useEffect, useMemo, useReducer, useRef, type KeyboardEvent } from "react";
+import type { SessionMap, SessionMapEvent } from "@/core/schema";
+import { initialPlayback, playbackClock, playbackReducer, replayKeyAction } from "@/core/playback";
+import { MAP_RADIUS } from "@/core/mapGeometry";
 import {
   buildTree,
   cumulativeCost,
@@ -28,8 +16,8 @@ import {
   subagentOrdinal,
   type ErrorSource,
   type JumpKind,
-} from '@/core/sessionMapModel';
-import { sessionSignals } from '@/core/sessionSignals';
+} from "@/core/sessionMapModel";
+import { sessionSignals } from "@/core/sessionSignals";
 
 /** Everything the map, timeline and panels derive from the replayed map. */
 export function useMapModel(map: SessionMap) {
@@ -59,10 +47,10 @@ export type MapModel = ReturnType<typeof useMapModel>;
 export function usePlaybackWindow(map: SessionMap) {
   const [pb, dispatch] = useReducer(playbackReducer, map, (m) =>
     playbackReducer(initialPlayback, {
-      type: 'load',
+      type: "load",
       n: m.events.length,
       start: initialPlayhead(m.events),
-    })
+    }),
   );
 
   // Progress survives a speed change but not a pause, seek or step (all of
@@ -83,33 +71,30 @@ export function usePlaybackWindow(map: SessionMap) {
     return () => cancelAnimationFrame(raf);
   }, [pb.playing, pb.speedIdx]);
 
-  const seek = useCallback(
-    (index: number) => dispatch({ type: 'seek', index }),
-    []
-  );
+  const seek = useCallback((index: number) => dispatch({ type: "seek", index }), []);
   const jumpWhere = useCallback(
     (test: (e: SessionMapEvent) => boolean) => {
       const i = findNextWhere(map.events, pb.p, test);
-      if (i != null) dispatch({ type: 'seek', index: i });
+      if (i != null) dispatch({ type: "seek", index: i });
     },
-    [map.events, pb.p]
+    [map.events, pb.p],
   );
   const jump = useCallback(
     (kind: JumpKind) => {
       const i = findNext(map.events, pb.p, kind);
-      if (i != null) dispatch({ type: 'seek', index: i });
+      if (i != null) dispatch({ type: "seek", index: i });
     },
-    [map.events, pb.p]
+    [map.events, pb.p],
   );
   const jumpSource = useCallback(
     (src: ErrorSource) => jumpWhere((e) => e.err && errSource(e) === src),
-    [jumpWhere]
+    [jumpWhere],
   );
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const action = replayKeyAction(e);
     if (!action) return;
-    if (action.type === 'jump') {
+    if (action.type === "jump") {
       jump(action.kind);
       return;
     }

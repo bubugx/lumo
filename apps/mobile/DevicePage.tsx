@@ -50,13 +50,7 @@ export function DevicePage({
             : "在电脑端「设备与协作」生成二维码，扫码后确认。"}
         </Text>
         {state.pairing && state.status !== "connected" && (
-          <Action
-            compact
-            title="重新连接"
-            secondary
-            disabled={busy}
-            onPress={onReconnect}
-          />
+          <Action compact title="重新连接" secondary disabled={busy} onPress={onReconnect} />
         )}
       </View>
       <DeviceList

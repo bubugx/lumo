@@ -1,40 +1,64 @@
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,writeFile,readFile,readdir,rm} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-const output=resolve('work/deploy/host-recovery-native');
-const temp=await mkdtemp(join(tmpdir(),'lumo-host-recovery-'));
-const identifier='studio.lumo.qa.host-recovery-'+Date.now();
-const qaRoot=join(homedir(),'.lumo/instances',identifier);
-await rm(qaRoot,{recursive:true,force:true});
-const project=join(temp,'project');await mkdir(project);
-const runLog=join(temp,'launches.jsonl');
-let phase=1,stageDone,finish;
-const stage=new Promise(r=>stageDone=r),result=new Promise(r=>finish=r);
-const server=createServer(async(req,res)=>{
- res.setHeader('Access-Control-Allow-Origin','*');
- if(req.url==='/phase'){res.end(JSON.stringify({phase}));return;}
- let raw='';for await(const chunk of req)raw+=chunk;
- if(req.url==='/corrupt'){await writeFile(join(qaRoot,'workspace.json'),'{corrupt fixture bytes');res.end('ok');return;}
- res.end('ok');
- if(req.url==='/stage'){console.log('STAGE',raw);stageDone(JSON.parse(raw));}
- if(req.url==='/result')finish(JSON.parse(raw));
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+const output = resolve("work/deploy/host-recovery-native");
+const temp = await mkdtemp(join(tmpdir(), "lumo-host-recovery-"));
+const identifier = "studio.lumo.qa.host-recovery-" + Date.now();
+const qaRoot = join(homedir(), ".lumo/instances", identifier);
+await rm(qaRoot, { recursive: true, force: true });
+const project = join(temp, "project");
+await mkdir(project);
+const runLog = join(temp, "launches.jsonl");
+let phase = 1,
+  stageDone,
+  finish;
+const stage = new Promise((r) => (stageDone = r)),
+  result = new Promise((r) => (finish = r));
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  if (req.url === "/phase") {
+    res.end(JSON.stringify({ phase }));
+    return;
+  }
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  if (req.url === "/corrupt") {
+    await writeFile(join(qaRoot, "workspace.json"), "{corrupt fixture bytes");
+    res.end("ok");
+    return;
+  }
+  res.end("ok");
+  if (req.url === "/stage") {
+    console.log("STAGE", raw);
+    stageDone(JSON.parse(raw));
+  }
+  if (req.url === "/result") finish(JSON.parse(raw));
 });
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const endpoint=`http://127.0.0.1:${server.address().port}`;
-const agent={id:'codex',name:'恢复验收 Agent',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/recovery-peer.mjs')],protocol:'codex',env:{LUMO_QA_RUN_LOG:runLog},description:'Local recovery peer',color:'#777'};
-const source=`
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent,restoreHostSnapshot}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{initial}from'./lib/hub-defaults';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
+const agent = {
+  id: "codex",
+  name: "恢复验收 Agent",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/recovery-peer.mjs")],
+  protocol: "codex",
+  env: { LUMO_QA_RUN_LOG: runLog },
+  description: "Local recovery peer",
+  color: "#777",
+};
+const source = `
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent,restoreHostSnapshot}from'./lib/store';import{createHostStream}from'./lib/host-stream';import{call}from'./lib/bridge';import{initial}from'./lib/hub-defaults';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const wait=ms=>new Promise(r=>setTimeout(r,ms));const check=(value,label)=>{if(!value)throw Error(label)};
 const until=async(fn,label)=>{for(let i=0;i<400;i++){if(await fn())return;await wait(30);}throw Error('等待超时：'+label)};
 const state=()=>useHub.getState();const capture=()=>Object.fromEntries(Object.keys(initial).map(key=>[key,state()[key]]));
 const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});
 (async()=>{try{
- const phase=await(await fetch(${JSON.stringify(endpoint+'/phase')})).json();
+ const phase=await(await fetch(${JSON.stringify(endpoint + "/phase")})).json();
  if(phase.phase===1 && sessionStorage.getItem('qa-reload')==='1'){
   useHub.setState({detect:async()=>{},scan:async()=>{}});
   createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
@@ -95,32 +119,134 @@ const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',b
  sessionStorage.setItem('qa-reload','1');location.reload();
 }catch(error){await post('/result',{passed:false,error:String(error)+' '+String(error.stack||''),body:document.body.innerText.slice(-3000)});}})();`;
 let native;
-const launch=()=>spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
-const timeout=(job,label)=>{let timer;return Promise.race([job,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(label)),90000))]).finally(()=>clearTimeout(timer));};
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true},plugins:[{name:'recovery-native-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 宿主恢复原生验收',width:1280,height:860,titleBarStyle:'Overlay',hiddenTitle:true,trafficLightPosition:{x:12,y:26}}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=launch();
- const first=await timeout(Promise.race([stage,result]),'first native recovery stage timeout');assert.equal(first.ready,true,JSON.stringify(first));
- const duplicate=launch();
- try {
-  const stopped=await timeout(new Promise((done,reject)=>{duplicate.once('error',reject);duplicate.once('exit',done);}), 'duplicate native process did not release');
-  assert.equal(stopped,0,'Duplicate process accessed the running data root');
- } finally { duplicate.kill(); }
- const exited=new Promise(r=>native.once('exit',r));native.kill('SIGKILL');await exited;
- phase=2;native=launch();
- const report=await timeout(result,'restart native recovery timeout');
- const launches=(await readFile(runLog,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
- assert.equal(launches.length,3,'Recovery relaunched a command');
- const backups=(await readdir(qaRoot)).filter(name=>name.includes('recovery-'));
- assert.ok(backups.some(name=>name.includes('recovery-ui-')),'Missing stale UI backup');
- const originals=await Promise.all(backups.map(name=>readFile(join(qaRoot,name),'utf8')));
- assert.ok(originals.includes('{corrupt fixture bytes'),'Corrupt original was overwritten without backup');
- const final={...report,rendererReloadPreservedRun:first.rendererReloadPreservedRun,rendererReloadClosedPlugin:first.rendererReloadClosedPlugin,sameDataRootRejected:true,launchCount:launches.length,backups:backups.length,checkedAt:new Date().toISOString()};
- await writeFile('work/agent-install-research/host-recovery-native-result.json',JSON.stringify(final,null,2));
- assert.equal(report.passed,true,JSON.stringify(report));console.log('PASS',final);
-}finally{
- if(native&&native.exitCode===null){const stopped=new Promise(done=>native.once('exit',done));native.kill();await stopped;}
- server.close();await rm(temp,{recursive:true,force:true});await rm(qaRoot,{recursive:true,force:true});
+const launch = () =>
+  spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+const timeout = (job, label) => {
+  let timer;
+  return Promise.race([
+    job,
+    new Promise((_, reject) => (timer = setTimeout(() => reject(Error(label)), 90000))),
+  ]).finally(() => clearTimeout(timer));
+};
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "recovery-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [
+          {
+            label: "main",
+            title: "Lumo 宿主恢复原生验收",
+            width: 1280,
+            height: 860,
+            titleBarStyle: "Overlay",
+            hiddenTitle: true,
+            trafficLightPosition: { x: 12, y: 26 },
+          },
+        ],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = launch();
+  const first = await timeout(Promise.race([stage, result]), "first native recovery stage timeout");
+  assert.equal(first.ready, true, JSON.stringify(first));
+  const duplicate = launch();
+  try {
+    const stopped = await timeout(
+      new Promise((done, reject) => {
+        duplicate.once("error", reject);
+        duplicate.once("exit", done);
+      }),
+      "duplicate native process did not release",
+    );
+    assert.equal(stopped, 0, "Duplicate process accessed the running data root");
+  } finally {
+    duplicate.kill();
+  }
+  const exited = new Promise((r) => native.once("exit", r));
+  native.kill("SIGKILL");
+  await exited;
+  phase = 2;
+  native = launch();
+  const report = await timeout(result, "restart native recovery timeout");
+  const launches = (await readFile(runLog, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(launches.length, 3, "Recovery relaunched a command");
+  const backups = (await readdir(qaRoot)).filter((name) => name.includes("recovery-"));
+  assert.ok(
+    backups.some((name) => name.includes("recovery-ui-")),
+    "Missing stale UI backup",
+  );
+  const originals = await Promise.all(backups.map((name) => readFile(join(qaRoot, name), "utf8")));
+  assert.ok(
+    originals.includes("{corrupt fixture bytes"),
+    "Corrupt original was overwritten without backup",
+  );
+  const final = {
+    ...report,
+    rendererReloadPreservedRun: first.rendererReloadPreservedRun,
+    rendererReloadClosedPlugin: first.rendererReloadClosedPlugin,
+    sameDataRootRejected: true,
+    launchCount: launches.length,
+    backups: backups.length,
+    checkedAt: new Date().toISOString(),
+  };
+  await writeFile(
+    "work/agent-install-research/host-recovery-native-result.json",
+    JSON.stringify(final, null, 2),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  console.log("PASS", final);
+} finally {
+  if (native && native.exitCode === null) {
+    const stopped = new Promise((done) => native.once("exit", done));
+    native.kill();
+    await stopped;
+  }
+  server.close();
+  await rm(temp, { recursive: true, force: true });
+  await rm(qaRoot, { recursive: true, force: true });
 }

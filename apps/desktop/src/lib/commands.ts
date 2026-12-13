@@ -55,9 +55,6 @@ export function expandCommand(text: string, commands: AgentCommand[]) {
   return (
     content.replace(/\$ARGUMENTS|\$([1-9])\b/g, (token, n) =>
       token === "$ARGUMENTS" ? args : args.split(/\s+/)[Number(n) - 1] || "",
-    ) +
-    (args && !content.includes("$ARGUMENTS") && !/\$[1-9]\b/.test(content)
-      ? `\n\n${args}`
-      : "")
+    ) + (args && !content.includes("$ARGUMENTS") && !/\$[1-9]\b/.test(content) ? `\n\n${args}` : "")
   );
 }

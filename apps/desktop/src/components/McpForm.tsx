@@ -4,11 +4,7 @@ import { ModalForm } from "./Modal";
 import { Plus, Trash2 } from "lucide-react";
 import { JsonEditor } from "./JsonEditor";
 import { Select } from "./Select";
-import {
-  parseMcpDocument,
-  type McpConfig,
-  type McpDocument,
-} from "../lib/mcp-config";
+import { parseMcpDocument, type McpConfig, type McpDocument } from "../lib/mcp-config";
 
 type Pair = [string, string];
 function PairFields({
@@ -31,9 +27,7 @@ function PairFields({
             required={!!val}
             value={key}
             onChange={(e) =>
-              onChange(
-                value.map((p, i) => (i === index ? [e.target.value, p[1]] : p)),
-              )
+              onChange(value.map((p, i) => (i === index ? [e.target.value, p[1]] : p)))
             }
           />
           <UiInput
@@ -41,9 +35,7 @@ function PairFields({
             placeholder="值"
             value={val}
             onChange={(e) =>
-              onChange(
-                value.map((p, i) => (i === index ? [p[0], e.target.value] : p)),
-              )
+              onChange(value.map((p, i) => (i === index ? [p[0], e.target.value] : p)))
             }
           />
           <UiButton
@@ -85,9 +77,7 @@ function ServerFields({
     Object.entries((config.env || {}) as Record<string, string>),
   );
   const [headers, setHeaders] = useState<Pair[]>(
-    Object.entries(
-      (config.headers || config.http_headers || {}) as Record<string, string>,
-    ),
+    Object.entries((config.headers || config.http_headers || {}) as Record<string, string>),
   );
   const [args, setArgs] = useState<string[]>((config.args || []) as string[]);
   const kind = String(config.type || (config.url ? "http" : "stdio"));
@@ -96,9 +86,7 @@ function ServerFields({
     const keys = values.map(([key]) => key.trim()).filter(Boolean);
     if (new Set(keys).size !== keys.length) return null;
     return Object.fromEntries(
-      values
-        .filter(([key]) => key.trim())
-        .map(([key, val]) => [key.trim(), val]),
+      values.filter(([key]) => key.trim()).map(([key, val]) => [key.trim(), val]),
     );
   };
   const [pairError, setPairError] = useState("");
@@ -180,9 +168,7 @@ function ServerFields({
                     placeholder="一个参数"
                     value={arg}
                     onChange={(e) => {
-                      const next = args.map((a, i) =>
-                        i === index ? e.target.value : a,
-                      );
+                      const next = args.map((a, i) => (i === index ? e.target.value : a));
                       setArgs(next);
                       patch({ args: next });
                     }}
@@ -282,9 +268,7 @@ function ServerFields({
             </details>
           </>
         )}
-        {pairError && (
-          <MessageFeedback>{pairError}</MessageFeedback>
-        )}
+        {pairError && <MessageFeedback>{pairError}</MessageFeedback>}
       </section>
     </>
   );
@@ -302,17 +286,12 @@ export function McpForm({
   const [source, setSource] = useState(() => {
     try {
       return JSON.stringify(
-        parseMcpDocument(
-          content ||
-            '{"mcpServers":{"":{"type":"stdio","command":"","args":[]}}}',
-        ),
+        parseMcpDocument(content || '{"mcpServers":{"":{"type":"stdio","command":"","args":[]}}}'),
         null,
         2,
       );
     } catch {
-      return (
-        content || '{"mcpServers":{"":{"type":"stdio","command":"","args":[]}}}'
-      );
+      return content || '{"mcpServers":{"":{"type":"stdio","command":"","args":[]}}}';
     }
   });
   const [document, setDocument] = useState<McpDocument>(() => {
@@ -359,15 +338,10 @@ export function McpForm({
       onSubmit={(event) => {
         event.preventDefault();
         try {
-          const data = parseMcpDocument(
-            jsonMode ? source : JSON.stringify(document),
-          );
+          const data = parseMcpDocument(jsonMode ? source : JSON.stringify(document));
           setError("");
           setBusy(true);
-          void onSave(
-            Object.keys(data.mcpServers)[0],
-            JSON.stringify(data, null, 2),
-          )
+          void onSave(Object.keys(data.mcpServers)[0], JSON.stringify(data, null, 2))
             .catch((e) => setError(String(e)))
             .finally(() => setBusy(false));
         } catch (e) {
@@ -403,9 +377,7 @@ export function McpForm({
           />
         </>
       )}
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       <div className="modal-actions mcp-actions">
         <UiButton
           type="button"
@@ -433,11 +405,7 @@ export function McpForm({
         <UiButton type="button" className="secondary" onClick={onCancel}>
           取消
         </UiButton>
-        <UiButton
-          type="submit"
-          className="primary"
-          disabled={busy || (!jsonMode && !validPairs)}
-        >
+        <UiButton type="submit" className="primary" disabled={busy || (!jsonMode && !validPairs)}>
           {busy ? "保存中…" : "保存"}
         </UiButton>
       </div>

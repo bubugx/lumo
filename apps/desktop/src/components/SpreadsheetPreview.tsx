@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ErrorState } from "@lumo/ui";
 import { Select } from "./Select";
 import { errorText } from "../lib/bridge";
 type Sheet = {
@@ -22,19 +23,13 @@ export default function SpreadsheetPreview({ data }: { data: Uint8Array }) {
       const result = workbook.worksheets.map((sheet) => {
         const rows: Sheet["rows"] = [];
         const columns = Math.min(sheet.columnCount, 100);
-        for (
-          let number = 1;
-          number <= Math.min(sheet.rowCount, 1000);
-          number++
-        ) {
+        for (let number = 1; number <= Math.min(sheet.rowCount, 1000); number++) {
           const row = sheet.getRow(number);
           rows.push({
             number,
             values: Array.from({ length: columns }, (_, i) => {
               const cell = row.getCell(i + 1);
-              return (
-                cell.text || (cell.value === null ? "" : String(cell.value))
-              );
+              return cell.text || (cell.value === null ? "" : String(cell.value));
             }),
           });
         }
@@ -49,12 +44,7 @@ export default function SpreadsheetPreview({ data }: { data: Uint8Array }) {
       alive = false;
     };
   }, [data]);
-  if (error)
-    return (
-      <div className="tool-empty" role="alert">
-        表格预览失败：{error}
-      </div>
-    );
+  if (error) return <ErrorState error={error} title="无法预览表格" />;
   if (!sheets.length)
     return (
       <div className="tool-empty" role="status">
@@ -71,12 +61,16 @@ export default function SpreadsheetPreview({ data }: { data: Uint8Array }) {
   return (
     <section className="spreadsheet-preview" aria-label="电子表格预览">
       <header>
-        {sheets.length > 1 ? <Select
-          label="工作表"
-          value={active}
-          options={sheets.map((s, i) => ({ value: String(i), label: s.name }))}
-          onValueChange={setActive}
-        /> : <strong className="spreadsheet-sheet-name">{sheet.name}</strong>}
+        {sheets.length > 1 ? (
+          <Select
+            label="工作表"
+            value={active}
+            options={sheets.map((s, i) => ({ value: String(i), label: s.name }))}
+            onValueChange={setActive}
+          />
+        ) : (
+          <strong className="spreadsheet-sheet-name">{sheet.name}</strong>
+        )}
         <span>
           {sheet.totalRows} 行 · {sheet.columns} 列
           {sheet.totalRows > 1000 ? " · 预览前 1000 行" : ""}

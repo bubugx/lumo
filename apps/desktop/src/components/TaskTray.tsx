@@ -40,9 +40,7 @@ export function TaskTray({ session }: { session?: Session }) {
   const edit = async (message: Message) => {
     setBusy(message.id);
     try {
-      const extracted = await useHub
-        .getState()
-        .takeQueued(session.id, message.id);
+      const extracted = await useHub.getState().takeQueued(session.id, message.id);
       if (extracted) {
         // Restore to this conversation before delivering the draft; switching
         // conversations during IPC must not silently discard a removed task.
@@ -91,8 +89,9 @@ export function TaskTray({ session }: { session?: Session }) {
               <div>
                 <strong>队列已暂停</strong>
                 <p>
-                  {session.queueDetail === "队列已暂停" ? "当前任务已停止，待执行任务已保留。" : session.queueDetail ||
-                    "待执行任务已保留，检查当前结果后可继续。"}
+                  {session.queueDetail === "队列已暂停"
+                    ? "当前任务已停止，待执行任务已保留。"
+                    : session.queueDetail || "待执行任务已保留，检查当前结果后可继续。"}
                 </p>
               </div>
               <UiButton
@@ -100,11 +99,7 @@ export function TaskTray({ session }: { session?: Session }) {
                 disabled={!!busy || !!queued[0]?.queuePending}
                 onClick={() => void send(queued[0], false)}
               >
-                {busy ? (
-                  <Loader2 size={13} className="spin" />
-                ) : (
-                  <Play size={13} />
-                )}
+                {busy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
                 继续队列
               </UiButton>
             </div>
@@ -154,9 +149,7 @@ export function TaskTray({ session }: { session?: Session }) {
                     disabled={!!busy || !!m.queuePending}
                     onClick={() => void edit(m)}
                   >
-                    {messageBody(m) ||
-                      m.attachments?.map((a) => a.name).join("、") ||
-                      "附件任务"}
+                    {messageBody(m) || m.attachments?.map((a) => a.name).join("、") || "附件任务"}
                   </UiButton>
                   <div className="queue-task-actions">
                     <UiButton
@@ -172,9 +165,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       className="icon-button"
                       type="button"
                       aria-label="下移任务"
-                      disabled={
-                        !!busy || !!m.queuePending || i === queued.length - 1
-                      }
+                      disabled={!!busy || !!m.queuePending || i === queued.length - 1}
                       onClick={() => reorder(m.id, queued[i + 1].id)}
                     >
                       <ChevronDown size={13} />
@@ -204,9 +195,7 @@ export function TaskTray({ session }: { session?: Session }) {
                       type="button"
                       aria-label="移除"
                       disabled={!!busy || !!m.queuePending}
-                      onClick={() =>
-                        void useHub.getState().removeQueued(session.id, m.id)
-                      }
+                      onClick={() => void useHub.getState().removeQueued(session.id, m.id)}
                     >
                       <Trash2 size={13} />
                     </UiButton>

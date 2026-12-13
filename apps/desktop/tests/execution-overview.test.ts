@@ -19,9 +19,7 @@ describe("Execution overview", () => {
     const overview = executionOverview({
       messages: [
         message("one", {
-          fileChanges: [
-            { path: "app.ts", status: "M", additions: 10, deletions: 2 },
-          ],
+          fileChanges: [{ path: "app.ts", status: "M", additions: 10, deletions: 2 }],
         }),
         message("two", {
           fileChanges: [
@@ -73,9 +71,7 @@ describe("Execution overview", () => {
         executionOverview({
           messages: [
             message("large-command", {
-              blocks: [
-                { id: "cmd", type: "tool", status: "completed", text: tool },
-              ],
+              blocks: [{ id: "cmd", type: "tool", status: "completed", text: tool }],
             }),
           ],
         }).files,
@@ -170,8 +166,8 @@ describe("Execution overview", () => {
     restoreToolTab(browser);
     expect(useToolDock.getState().activeId).toBe(browser.id);
     expect(useToolDock.getState().tabs).toHaveLength(count);
-    expect(
-      useToolDock.getState().tabs.find((t) => t.id === shell.id)?.terminalId,
-    ).toBe("actual-pty");
+    expect(useToolDock.getState().tabs.find((t) => t.id === shell.id)?.terminalId).toBe(
+      "actual-pty",
+    );
   });
 });

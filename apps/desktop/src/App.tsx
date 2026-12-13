@@ -1,9 +1,6 @@
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
-import {
-  pluginContributions,
-  resolvePluginSurface,
-} from "./lib/plugin-surfaces";
+import { pluginContributions, resolvePluginSurface } from "./lib/plugin-surfaces";
 import { StartupScreen } from "./components/StartupScreen";
 import { PluginPages } from "./components/PluginPages";
 import { PluginRuntimes } from "./components/PluginRuntimes";
@@ -18,6 +15,7 @@ import {
   Clock3,
   FolderOpen,
   Home,
+  Inbox,
   ListTree,
   MessageCircleQuestion,
   PanelLeft,
@@ -31,29 +29,31 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
-import {
-  ClientUpdateDialog,
-  ClientUpdateEntry,
-} from "./components/ClientUpdates";
+import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
-import { ConversationSearch } from "./components/ConversationSearch";
-const Feedback = lazyView(() =>
-  import("./components/Feedback").then((m) => ({ default: m.Feedback })),
+import { GlobalSearch } from "./components/GlobalSearch";
+import { listenForSearchShortcut } from "./lib/search-shortcut";
+import { openSearchTarget } from "./lib/search-navigation";
+import type { SearchTarget } from "./lib/global-search";
+const Feedback = lazyView(
+  () => import("./components/Feedback").then((m) => ({ default: m.Feedback })),
   null,
 );
 import { Modal } from "./components/Modal";
 const Onboarding = lazyView(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
 );
-const Pet = lazyView(() =>
-  import("./components/Pet").then((m) => ({ default: m.Pet })),
-);
+const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
 import { PluginIcon } from "./components/PluginIcon";
 import { RemoteConsent } from "./components/RemoteSettings";
 import { ResizeHandle } from "./components/ResizeHandle";
 const SchedulesPage = lazyView(() =>
   import("./components/Schedules").then((m) => ({ default: m.SchedulesPage })),
 );
+const TaskInboxPage = lazyView(() =>
+  import("./components/TaskInbox").then((m) => ({ default: m.TaskInboxPage })),
+);
+import { initTaskInbox, useTaskInbox } from "./lib/task-inbox";
 import { SessionDialogs } from "./components/SessionDialogs";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
@@ -62,10 +62,7 @@ import { desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser } from "./lib/browser-navigation";
 import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
 import { deviceCoordinator, devices } from "./lib/devices";
-import {
-  executionFloatVisible,
-  useExecutionFloat,
-} from "./lib/execution-float-state";
+import { executionFloatVisible, useExecutionFloat } from "./lib/execution-float-state";
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
 import { runDueSchedules } from "./lib/schedules";
@@ -79,44 +76,55 @@ function addProject() {
 }
 
 function selectChat(id: string) {
-    const s = useHub.getState();
-    const t = s.sessions.find((t) => t.id === id);
-    if (!t) return;
-    if (t.archivedAt) s.archiveSession(id, false);
-    s.update({
-      activeSession: id,
-      activeWorkspace: t?.workspaceId || "",
-      page: "workbench",
-    });
-    if (s.activeWorkspace !== t.workspaceId) void s.scan();
-  }
+  const s = useHub.getState();
+  const t = s.sessions.find((t) => t.id === id);
+  if (!t) return;
+  if (t.archivedAt) s.archiveSession(id, false);
+  s.update({
+    activeSession: id,
+    activeWorkspace: t?.workspaceId || "",
+    page: "workbench",
+  });
+  if (s.activeWorkspace !== t.workspaceId) void s.scan();
+}
 
 const navigationSessions = createNavigationSelector();
 
 let workbenchStartup: Promise<void> | undefined;
 function startWorkbench() {
-  return (workbenchStartup ??= useHub.getState().init().then(
-    () => {
-      initUsageMetrics();
-      void import("./lib/device-conversation").then(m => m.initDeviceConversations());
-      if (desktop) {
-        void import("./lib/device-tool-bridge").then(m => m.initDeviceToolBridge()).catch(e => useHub.getState().notify(errorText(e)));
-        void devices
-          .restore()
-          .then(() => deviceCoordinator.restore())
-          .catch(() => {});
-      }
-      void initRemote().catch(e => useHub.getState().notify(errorText(e)));
-    },
-    (error) => {
-      workbenchStartup = undefined;
-      throw error;
-    },
-  ));
+  return (workbenchStartup ??= useHub
+    .getState()
+    .init()
+    .then(
+      () => {
+        initUsageMetrics();
+        void import("./lib/device-conversation").then((m) => m.initDeviceConversations());
+        if (desktop) {
+          void import("./lib/device-tool-bridge")
+            .then((m) => m.initDeviceToolBridge())
+            .catch((e) => useHub.getState().notify(errorText(e)));
+          void devices
+            .restore()
+            .then(() => deviceCoordinator.restore())
+            .catch(() => {});
+        }
+        void initRemote().catch((e) => useHub.getState().notify(errorText(e)));
+        void initTaskInbox().catch((e) => useHub.getState().notify(errorText(e)));
+      },
+      (error) => {
+        workbenchStartup = undefined;
+        throw error;
+      },
+    ));
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
-  const [gitDiff, setGitDiff] = useState<{ path: string; original: string; modified: string } | null>(null);
+  const inboxCount = useTaskInbox((state) => state.page.counts.pending);
+  const [gitDiff, setGitDiff] = useState<{
+    path: string;
+    original: string;
+    modified: string;
+  } | null>(null);
   useEffect(() => {
     const open = (event: Event) => setGitDiff((event as CustomEvent).detail);
     window.addEventListener("lumo:git-diff", open);
@@ -124,37 +132,42 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, []);
   const [feedback, setFeedback] = useState(false);
   const feedbackButton = useRef<HTMLButtonElement>(null);
-  const s = useHub(useShallow(state => ({
-    activeSession: state.activeSession,
-    activityFloatEnabled: state.activityFloatEnabled,
-    addWorkspace: state.addWorkspace,
-    archiveSession: state.archiveSession,
-    detecting: state.detecting,
-    newSession: state.newSession,
-    notice: state.notice,
-    notify: state.notify,
-    page: state.page,
-    pluginId: state.pluginId,
-    pluginSurface: state.pluginSurface,
-    plugins: state.plugins,
-    ready: state.ready,
-    scan: state.scan,
-    sessions: navigationSessions(state),
-    sidebarCollapsed: state.sidebarCollapsed,
-    sidebarWidth: state.sidebarWidth,
-    tool: state.tool,
-    toolWidth: state.toolWidth,
-    update: state.update,
-    workspaces: state.workspaces,
-  })));
+  const s = useHub(
+    useShallow((state) => ({
+      activeSession: state.activeSession,
+      activityFloatEnabled: state.activityFloatEnabled,
+      addWorkspace: state.addWorkspace,
+      archiveSession: state.archiveSession,
+      detecting: state.detecting,
+      newSession: state.newSession,
+      notice: state.notice,
+      notify: state.notify,
+      page: state.page,
+      pluginId: state.pluginId,
+      pluginSurface: state.pluginSurface,
+      plugins: state.plugins,
+      ready: state.ready,
+      scan: state.scan,
+      sessions: navigationSessions(state),
+      sidebarCollapsed: state.sidebarCollapsed,
+      sidebarWidth: state.sidebarWidth,
+      tool: state.tool,
+      toolWidth: state.toolWidth,
+      update: state.update,
+      workspaces: state.workspaces,
+    })),
+  );
   const floatState = useExecutionFloat();
   const floatVisible =
     s.sessions.find((t) => t.id === s.activeSession)?.started &&
     executionFloatVisible(floatState, s.activityFloatEnabled !== false);
-  const [search, setSearch] = useState(false);
-  const selectSearchResult = useCallback((id: string) => {
-    selectChat(id);
-    setSearch(false);
+  const [search, setSearch] = useState(0);
+  const openSearch = useCallback(() => {
+    setSearch((value) => value + 1);
+  }, []);
+  const selectSearchResult = useCallback((target: SearchTarget) => {
+    openSearchTarget(target);
+    setSearch(0);
   }, []);
   const [onboarding, setOnboarding] = useState(initialOnboarding);
   const [startupError, setStartupError] = useState("");
@@ -188,10 +201,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       previous.ids[previous.index] === s.activeSession
         ? previous
         : {
-            ids: [
-              ...previous.ids.slice(0, previous.index + 1),
-              s.activeSession,
-            ],
+            ids: [...previous.ids.slice(0, previous.index + 1), s.activeSession],
             index: previous.index + 1,
           },
     );
@@ -220,10 +230,26 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, []);
   // Keep the visible session sidebar outside the tool panel's resize range.
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
-  const navigationWidth = 52 + (sidebarVisible ? (s.sidebarWidth || 260) : 0);
+  const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
   const maxToolWidth = Math.max(240, viewportWidth - navigationWidth);
-  const toolWidth = Math.min(s.toolWidth || 480, maxToolWidth);
+  const [toolMaximized, setToolMaximized] = useState(false);
+  const previousToolWidth = useRef(s.toolWidth || 480);
+  const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
   const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toggleToolMaximize = () => {
+    if (toolsExpanded) {
+      setToolMaximized(false);
+      s.update({
+        toolWidth:
+          previousToolWidth.current < maxToolWidth - 1
+            ? previousToolWidth.current
+            : Math.min(480, Math.floor(maxToolWidth / 2)),
+      });
+    } else {
+      previousToolWidth.current = toolWidth;
+      setToolMaximized(true);
+    }
+  };
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
   useEffect(() => {
@@ -236,12 +262,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           "browser-agent-open",
           ({ payload }) => {
             if (!disposed)
-              openWorkspaceBrowser(
-                payload.url,
-                payload.tabId,
-                payload.sessionId,
-                "agent",
-              );
+              openWorkspaceBrowser(payload.url, payload.tabId, payload.sessionId, "agent");
           },
           { target: "main" },
         ),
@@ -293,7 +314,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     void startWorkbench().catch((e) => {
       if (!disposed) setStartupError(errorText(e) || "读取会话状态失败。");
     });
-    return () => { disposed = true; };
+    return () => {
+      disposed = true;
+    };
   }, [isPet, startupAttempt]);
   useEffect(() => {
     const reopen = () => setOnboarding(true);
@@ -312,10 +335,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             const hub = useHub.getState();
             if (payload === "new") hub.newSession();
             if (payload === "project") void hub.addWorkspace();
-            if (payload === "search") setSearch(true);
+            if (payload === "search") openSearch();
             if (payload === "settings") hub.update({ page: "settings" });
-            if (payload === "updates")
-              void useClientUpdates.getState().check(true);
+            if (payload === "updates") void useClientUpdates.getState().check(true);
             if (payload === "sidebar")
               hub.update({
                 page: "workbench",
@@ -330,7 +352,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               });
             if (payload === "shortcuts")
               hub.notify(
-                "⌘N 新建会话 · ⌘K 搜索会话 · ⌘O 添加项目 · ⌘B 会话列表 · ⌘⇧B 工具面板 · ⌘, 设置",
+                "⌘N 新建会话 · ⌘K / 双击 Shift 全局搜索 · ⌘O 添加项目 · ⌘B 会话列表 · ⌘⇧B 工具面板 · ⌘, 设置",
               );
             if (payload === "help")
               hub.notify(
@@ -356,14 +378,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         e.preventDefault();
         useHub.getState().newSession();
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-        e.preventDefault();
-        setSearch((v) => !v);
-      }
     };
+    const offSearch = listenForSearchShortcut(window, openSearch);
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [s.ready]);
+    return () => {
+      window.removeEventListener("keydown", key);
+      offSearch();
+    };
+  }, [s.ready, openSearch]);
   useEffect(() => {
     if (!s.notice) return;
     const timer = setTimeout(() => s.notify(""), 7000);
@@ -374,9 +396,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     void runDueSchedules();
     let taskTimer: number | undefined;
     const refreshTaskTimer = (state: ReturnType<typeof useHub.getState>) => {
-      const needsTick = state.sessions.some(session =>
-        session.queuedMessages?.[0]?.teamRequested ||
-        (session.execution?.status === "active" && !session.execution.hostManaged),
+      const needsTick = state.sessions.some(
+        (session) =>
+          session.queuedMessages?.[0]?.teamRequested ||
+          (session.execution?.status === "active" && !session.execution.hostManaged),
       );
       if (needsTick && taskTimer === undefined)
         taskTimer = window.setInterval(() => void useHub.getState().tickExecutions(), 1000);
@@ -393,13 +416,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     let offChannels: (() => void) | undefined;
     let disposed = false;
     if (desktop) {
-      void import("./lib/channel-tasks").then(({ watchChannelTasks }) => {
-        if (!disposed) offChannels = watchChannelTasks();
-      }).catch(error => useHub.getState().notify(errorText(error)));
+      void import("./lib/channel-tasks")
+        .then(({ watchChannelTasks }) => {
+          if (!disposed) offChannels = watchChannelTasks();
+        })
+        .catch((error) => useHub.getState().notify(errorText(error)));
       void import("@tauri-apps/api/event")
-        .then(({ listen }) => listen("scheduler-tick", () => void runDueSchedules(), { target: "main" }))
-        .then((fn) => { if (disposed) fn(); else off = fn; })
-        .catch(error => useHub.getState().notify(errorText(error)));
+        .then(({ listen }) =>
+          listen("scheduler-tick", () => void runDueSchedules(), { target: "main" }),
+        )
+        .then((fn) => {
+          if (disposed) fn();
+          else off = fn;
+        })
+        .catch((error) => useHub.getState().notify(errorText(error)));
     }
     return () => {
       disposed = true;
@@ -411,12 +441,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
   if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
-  if (!s.ready) return (
-    <StartupScreen error={startupError} onRetry={() => {
-      setStartupError("");
-      setStartupAttempt((attempt) => attempt + 1);
-    }} />
-  );
+  if (!s.ready)
+    return (
+      <StartupScreen
+        error={startupError}
+        onRetry={() => {
+          setStartupError("");
+          setStartupAttempt((attempt) => attempt + 1);
+        }}
+      />
+    );
 
   return (
     <div
@@ -439,9 +473,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   aria-label="返回上个会话"
                   title="返回上个会话"
                   disabled={
-                    !s.sessions.some(
-                      (t) => t.id === chatHistory.ids[chatHistory.index - 1],
-                    )
+                    !s.sessions.some((t) => t.id === chatHistory.ids[chatHistory.index - 1])
                   }
                   onClick={() => navigateChat(-1)}
                 >
@@ -452,9 +484,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   aria-label="前往下个会话"
                   title="前往下个会话"
                   disabled={
-                    !s.sessions.some(
-                      (t) => t.id === chatHistory.ids[chatHistory.index + 1],
-                    )
+                    !s.sessions.some((t) => t.id === chatHistory.ids[chatHistory.index + 1])
                   }
                   onClick={() => navigateChat(1)}
                 >
@@ -467,19 +497,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 className="icon-button"
                 title={s.sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
                 aria-expanded={!s.sidebarCollapsed}
-                onClick={() =>
-                  s.update({ sidebarCollapsed: !s.sidebarCollapsed })
-                }
+                onClick={() => s.update({ sidebarCollapsed: !s.sidebarCollapsed })}
               >
                 <PanelLeft size={17} />
               </UiButton>
             )}
             {chatPage && s.sidebarCollapsed && (
-              <UiButton
-                className="icon-button"
-                title="新建会话"
-                onClick={() => s.newSession()}
-              >
+              <UiButton className="icon-button" title="新建会话" onClick={() => s.newSession()}>
                 <SquarePen size={17} />
               </UiButton>
             )}
@@ -495,14 +519,21 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage ? (
               <>
                 <FolderOpen size={17} />
-                <span>
-                  {s.sessions.find((t) => t.id === s.activeSession)?.name ||
-                    "新会话"}
-                </span>
+                <span>{s.sessions.find((t) => t.id === s.activeSession)?.name || "新会话"}</span>
               </>
             ) : null}
           </div>
           <div className="header-tools">
+            {!sidebarVisible && (
+              <UiButton
+                className="icon-button global-search-trigger"
+                title="全局搜索（双击 Shift / ⌘K）"
+                aria-label="全局搜索"
+                onClick={openSearch}
+              >
+                <Search size={17} />
+              </UiButton>
+            )}
             <UsageViewer />
             {chatPage && (
               <UiButton
@@ -511,30 +542,26 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 aria-label="执行概览浮窗"
                 aria-pressed={floatVisible}
                 onClick={() => {
-                  if (floatState.compact) {
-                    useExecutionFloat.setState({
-                      manualOpen: !floatState.manualOpen,
-                    });
-                  } else {
-                    s.update({
-                      activityFloatEnabled: s.activityFloatEnabled === false,
-                    });
-                  }
+                  s.update({ activityFloatEnabled: !floatVisible });
+                  useExecutionFloat.setState({
+                    manualOpen: floatState.compact && !floatVisible,
+                  });
                 }}
               >
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && (
+            {chatPage && !s.tool && (
               <UiButton
-                className={`icon-button ${s.tool && chatPage ? "selected" : ""}`}
-                title={s.tool && chatPage ? "收起工具面板" : "展开工具面板"}
-                aria-expanded={!!s.tool && chatPage}
+                className="icon-button"
+                title="展开工具面板"
+                aria-label="展开工具面板"
+                aria-expanded={false}
                 aria-controls="workbench-tools"
                 onClick={() =>
                   s.update({
                     page: "workbench",
-                    tool: s.tool && chatPage ? null : "browser",
+                    tool: "browser",
                     pluginId: "",
                     pluginSurface: "",
                   })
@@ -550,6 +577,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {[
               { page: "workbench" as const, label: "会话", icon: Home },
               { page: "schedules" as const, label: "定时任务", icon: Clock3 },
+              { page: "inbox" as const, label: "任务收件箱", icon: Inbox },
               {
                 page: "tools" as const,
                 label: "工具配置",
@@ -559,8 +587,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 key={item.page}
                 className={s.page === item.page ? "active" : ""}
-                title={item.label}
-                aria-label={item.label}
+                title={
+                  item.page === "inbox" && inboxCount
+                    ? `${item.label} · ${inboxCount} 项待处理`
+                    : item.label
+                }
+                aria-label={
+                  item.page === "inbox" && inboxCount
+                    ? `${item.label} · ${inboxCount} 项待处理`
+                    : item.label
+                }
                 aria-current={s.page === item.page ? "page" : undefined}
                 onClick={() => s.update({ page: item.page })}
               >
@@ -571,18 +607,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 key={`plugin-${p.id}`}
                 className={
-                  s.page === "plugin" &&
-                  s.pluginSurface === "sidebar" &&
-                  s.pluginId === p.id
+                  s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
                     ? "active"
                     : ""
                 }
                 title={p.manifest.contributes!.sidebar!.label}
                 aria-label={p.manifest.contributes!.sidebar!.label}
                 aria-current={
-                  s.page === "plugin" &&
-                  s.pluginSurface === "sidebar" &&
-                  s.pluginId === p.id
+                  s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
                     ? "page"
                     : undefined
                 }
@@ -624,16 +656,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </nav>
           {sidebarVisible && (
             <>
-              <aside
-                className="sidebar"
-                style={{ width: s.sidebarWidth || 260 }}
-              >
-                <div className="sidebar-top" data-tauri-drag-region>
-                  <span className="wordmark">Lumo</span>
+              <aside className="sidebar" style={{ width: s.sidebarWidth || 260 }}>
+                <div className="sidebar-top">
+                  <span className="wordmark" data-tauri-drag-region>
+                    Lumo
+                  </span>
                   <UiButton
-                    className="icon-button"
-                    title="搜索会话"
-                    onClick={() => setSearch(true)}
+                    className="icon-button global-search-trigger"
+                    title="全局搜索（双击 Shift / ⌘K）"
+                    aria-label="全局搜索"
+                    onClick={openSearch}
                   >
                     <Search size={16} />
                   </UiButton>
@@ -668,10 +700,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {(s.page === "settings" || s.page === "tools") && (
               <>
                 <div className="settings-back">
-                  <UiButton
-                    className="plain"
-                    onClick={() => s.update({ page: "workbench" })}
-                  >
+                  <UiButton className="plain" onClick={() => s.update({ page: "workbench" })}>
                     <ChevronLeft size={16} />
                     返回聊天
                   </UiButton>
@@ -680,6 +709,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </>
             )}
             {s.page === "schedules" && <SchedulesPage />}
+            {s.page === "inbox" && <TaskInboxPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             <div className="workbench" hidden={s.page !== "workbench"}>
               <Conversation />
@@ -688,10 +718,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </div>
       </div>
-      <div
-        className={`app-tools ${!s.tool ? "is-floating" : ""}`}
-        hidden={!chatPage}
-      >
+      <div className={`app-tools ${!s.tool ? "is-floating" : ""}`} hidden={!chatPage}>
         <div className="tool-resize-slot">
           <ResizeHandle
             label="调整工具面板宽度"
@@ -699,35 +726,55 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             min={Math.min(320, maxToolWidth)}
             max={maxToolWidth}
             reverse
-            onChange={(toolWidth) => s.update({ toolWidth })}
+            onChange={(toolWidth) => {
+              if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
+              setToolMaximized(false);
+              s.update({ toolWidth });
+            }}
             onCollapse={() => s.update({ tool: null })}
           />
         </div>
-        <div
-          id="workbench-tools"
-          className="tool-slot"
-          style={{ width: toolWidth }}
-        >
+        <div id="workbench-tools" className="tool-slot" style={{ width: toolWidth }}>
           {(s.tool || lastTool.current) && (
             <ToolPanel
               activeTab={s.tool || lastTool.current}
               floating={!s.tool}
+              maximized={toolsExpanded}
+              onToggleMaximize={toggleToolMaximize}
+              onCollapse={() => s.update({ tool: null })}
             />
           )}
         </div>
       </div>
       <MessageNotice content={s.notice} onClose={() => s.notify("")} />
       <SessionDialogs />
-      {gitDiff && <Modal title={gitDiff.path} className="git-monaco-modal" onClose={() => setGitDiff(null)}>
-        <WorkspaceCode path={gitDiff.path} value={gitDiff.modified} original={gitDiff.original}
-          dark={document.documentElement.dataset.theme === "dark"} />
-      </Modal>}
+      {gitDiff && (
+        <Modal title={gitDiff.path} className="git-monaco-modal" onClose={() => setGitDiff(null)}>
+          <WorkspaceCode
+            path={gitDiff.path}
+            value={gitDiff.modified}
+            original={gitDiff.original}
+            dark={document.documentElement.dataset.theme === "dark"}
+          />
+        </Modal>
+      )}
       <ClientUpdateDialog />
-      {feedback && <Feedback onClose={() => {
-        setFeedback(false);
-        requestAnimationFrame(() => feedbackButton.current?.focus());
-      }} />}
-      <ConversationSearch open={search} sessions={s.sessions} onClose={() => setSearch(false)} onSelect={selectSearchResult} />
+      {feedback && (
+        <Feedback
+          onClose={() => {
+            setFeedback(false);
+            requestAnimationFrame(() => feedbackButton.current?.focus());
+          }}
+        />
+      )}
+      {!!search && (
+        <GlobalSearch
+          request={search}
+          sessions={s.sessions}
+          onClose={() => setSearch(0)}
+          onSelect={selectSearchResult}
+        />
+      )}
       <RemoteConsent />
       <RemoteConsent kind="mobile" />
       <PluginRuntimes plugins={s.plugins} />

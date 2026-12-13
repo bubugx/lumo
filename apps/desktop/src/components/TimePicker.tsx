@@ -18,9 +18,7 @@ export function TimePicker({
   label?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [hour, minute] = /^\d{2}:\d{2}$/.test(value)
-    ? value.split(":")
-    : ["09", "00"];
+  const [hour, minute] = /^\d{2}:\d{2}$/.test(value) ? value.split(":") : ["09", "00"];
   return (
     <Popover
       label={`选择${label}`}
@@ -28,11 +26,7 @@ export function TimePicker({
       onOpenChange={setOpen}
       className="time-picker-popover"
       trigger={
-        <UiButton
-          type="button"
-          className="date-time-trigger"
-          aria-label={label}
-        >
+        <UiButton type="button" className="date-time-trigger" aria-label={label}>
           <Clock3 size={15} />
           <span>
             {hour}:{minute}
@@ -58,11 +52,7 @@ export function TimePicker({
         />
       </div>
       <div className="date-time-footer">
-        <UiButton
-          type="button"
-          className="date-time-confirm"
-          onClick={() => setOpen(false)}
-        >
+        <UiButton type="button" className="date-time-confirm" onClick={() => setOpen(false)}>
           确定
         </UiButton>
       </div>

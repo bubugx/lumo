@@ -20,10 +20,7 @@ export function validateHostSnapshot(snapshot: Snapshot): void {
       snapshot.plugins,
     ].every(Array.isArray) ||
     snapshot.sessions.some(
-      (session) =>
-        !session ||
-        typeof session.id !== "string" ||
-        !Array.isArray(session.messages),
+      (session) => !session || typeof session.id !== "string" || !Array.isArray(session.messages),
     )
   )
     throw new Error("宿主恢复快照格式无效，当前会话未被替换");

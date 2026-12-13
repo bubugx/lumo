@@ -5,7 +5,7 @@ export class SessionExplorerError extends Error {
   code: string;
   constructor(message: string, code: string) {
     super(message);
-    this.name = 'SessionExplorerError';
+    this.name = "SessionExplorerError";
     this.code = code;
   }
 }

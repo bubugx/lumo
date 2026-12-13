@@ -1,22 +1,22 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from "react";
 import {
   keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
-} from '@tanstack/react-query';
+} from "@tanstack/react-query";
 import {
   isMapFound,
   type SessionExplorerMapBatch,
   type SessionExplorerMapMeta,
-} from '@/core/schema';
-import { fetchMapWithRetry, mapRequestIds } from '@/core/maps';
-import { SessionExplorerError } from './errors';
-import { useSessionMapSource } from './SourceContext';
+} from "@/core/schema";
+import { fetchMapWithRetry, mapRequestIds } from "@/core/maps";
+import { SessionExplorerError } from "./errors";
+import { useSessionMapSource } from "./SourceContext";
 
 export const sessionExplorerStatusKey = (sourceId: string) =>
-  ['sessionExplorerStatus', sourceId] as const;
+  ["sessionExplorerStatus", sourceId] as const;
 
 /** How often to re-ask while the server is still scanning. */
 const SCANNING_POLL_MS = 2000;
@@ -37,9 +37,10 @@ export function useSessionExplorerStatus() {
     // would be polled every 2s forever. Back off instead of stopping, so a
     // server restarted on the same port is picked up again.
     refetchInterval: (q) => {
-      if ('lumo' in window && source.id.startsWith('http:')) return q.state.status === 'error' ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
+      if ("lumo" in window && source.id.startsWith("http:"))
+        return q.state.status === "error" ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
       if (!q.state.data?.scanning) return false;
-      return q.state.status === 'error' ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
+      return q.state.status === "error" ? SCANNING_ERROR_POLL_MS : SCANNING_POLL_MS;
     },
   });
 }
@@ -49,7 +50,7 @@ const SESSION_EXPLORER_PAGE_SIZE = 50;
 export function useSessionExplorerSessions(
   search: string,
   range: { from?: string; to?: string } = {},
-  enabled = true
+  enabled = true,
 ) {
   const source = useSessionMapSource();
   const queryClient = useQueryClient();
@@ -65,18 +66,12 @@ export function useSessionExplorerSessions(
     lastStamp.current = stamp;
     if (prev != null && prev !== stamp) {
       void queryClient.invalidateQueries({
-        queryKey: ['sessionExplorerSessions', source.id],
+        queryKey: ["sessionExplorerSessions", source.id],
       });
     }
   }, [stamp, queryClient, source.id]);
   return useInfiniteQuery({
-    queryKey: [
-      'sessionExplorerSessions',
-      source.id,
-      search,
-      range.from ?? null,
-      range.to ?? null,
-    ],
+    queryKey: ["sessionExplorerSessions", source.id, search, range.from ?? null, range.to ?? null],
     queryFn: ({ pageParam }) =>
       source.sessions({
         search: search || undefined,
@@ -89,22 +84,18 @@ export function useSessionExplorerSessions(
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
     enabled,
     staleTime: 60 * 1000,
-    refetchInterval: 'lumo' in window && source.id.startsWith('http:') ? 3000 : false,
+    refetchInterval: "lumo" in window && source.id.startsWith("http:") ? 3000 : false,
     // Search is in the key: keep the old list up while a new term loads so
     // the filter input is never unmounted mid-typing.
     placeholderData: keepPreviousData,
   });
 }
 
-export const sessionExplorerMapBatchKey = (
-  sourceId: string,
-  ids: readonly string[]
-) => ['sessionExplorerMapBatch', sourceId, ids.join(',')] as const;
+export const sessionExplorerMapBatchKey = (sourceId: string, ids: readonly string[]) =>
+  ["sessionExplorerMapBatch", sourceId, ids.join(",")] as const;
 
-export const sessionExplorerMapDocKey = (
-  sourceId: string,
-  contentHash: string | null
-) => ['sessionExplorerMap', sourceId, contentHash] as const;
+export const sessionExplorerMapDocKey = (sourceId: string, contentHash: string | null) =>
+  ["sessionExplorerMap", sourceId, contentHash] as const;
 
 /** Map URLs come from the data source (relative server URLs, or demo/file
  * sources). Some sources may issue URLs that expire, so re-resolve often. */
@@ -117,13 +108,10 @@ const MAP_URL_STALE_MS = 60 * 1000;
  * whose URL expired or whose download failed on the network is re-resolved
  * once before the caller shows its inline error.
  */
-export function useSessionExplorerMap(
-  sessionId: string | null,
-  listIds: readonly string[]
-) {
+export function useSessionExplorerMap(sessionId: string | null, listIds: readonly string[]) {
   const source = useSessionMapSource();
   const queryClient = useQueryClient();
-  const batchRoot = ['sessionExplorerMapBatch', source.id] as const;
+  const batchRoot = ["sessionExplorerMapBatch", source.id] as const;
   const unavailable = new Set<string>();
   for (const [, data] of queryClient.getQueriesData<SessionExplorerMapBatch>({
     queryKey: batchRoot,
@@ -137,7 +125,7 @@ export function useSessionExplorerMap(
     queryFn: () => source.maps(ids),
     enabled: ids.length > 0,
     staleTime: MAP_URL_STALE_MS,
-    refetchInterval: 'lumo' in window && source.id.startsWith('http:') ? 3000 : false,
+    refetchInterval: "lumo" in window && source.id.startsWith("http:") ? 3000 : false,
     retry: 1,
     // Learning a neighbour has no map changes the id set; keep the answer
     // we have so the selected map does not flash back to a skeleton.
@@ -157,13 +145,13 @@ export function useSessionExplorerMap(
           const fresh = await source.maps([item.sessionId]);
           const m = fresh.maps.find((x) => x.sessionId === item.sessionId);
           if (!m || !isMapFound(m)) {
-            throw new SessionExplorerError('Session map not found', 'not_found');
+            throw new SessionExplorerError("Session map not found", "not_found");
           }
           return m.url;
         },
-        (url) => source.fetchMap({ ...item, url })
+        (url) => source.fetchMap({ ...item, url }),
       ),
-    [source]
+    [source],
   );
 
   const doc = useQuery({
@@ -198,7 +186,7 @@ export function useSessionExplorerMap(
     isLoading: batch.isLoading || (!!found && doc.isLoading),
     isError: batch.isError || doc.isError || notFound,
     error: notFound
-      ? new SessionExplorerError('sessionMap not found', 'not_found')
+      ? new SessionExplorerError("sessionMap not found", "not_found")
       : (batch.error ?? doc.error ?? null),
     unavailable: unavailable as ReadonlySet<string>,
     retry,
@@ -206,7 +194,7 @@ export function useSessionExplorerMap(
 }
 
 export const promptImagesKey = (sourceId: string, sessionId: string, throughTurn: number) =>
-  ['promptImages', sourceId, sessionId, throughTurn] as const;
+  ["promptImages", sourceId, sessionId, throughTurn] as const;
 
 /**
  * Which images were pasted into each turn of a session. Idle unless the
@@ -230,7 +218,7 @@ export function usePromptImages(sessionId: string, throughTurn: number, enabled:
 }
 
 export const hookDetailKey = (sourceId: string, sessionId: string, uuid: string) =>
-  ['hookDetail', sourceId, sessionId, uuid] as const;
+  ["hookDetail", sourceId, sessionId, uuid] as const;
 
 /**
  * What one failed hook said and ran. Idle unless the source can serve it and
@@ -241,7 +229,7 @@ export function useHookDetail(sessionId: string, uuid: string | undefined) {
   const source = useSessionMapSource();
   const hookDetail = source.hookDetail?.bind(source);
   return useQuery({
-    queryKey: hookDetailKey(source.id, sessionId, uuid ?? ''),
+    queryKey: hookDetailKey(source.id, sessionId, uuid ?? ""),
     queryFn: () => hookDetail!(sessionId, uuid!),
     enabled: !!uuid && !!hookDetail,
     retry: false,
@@ -255,11 +243,12 @@ export function useHookDetail(sessionId: string, uuid: string | undefined) {
 export function useInsightsStats(range: { from?: string; to?: string }, enabled = true) {
   const source = useSessionMapSource();
   const status = useSessionExplorerStatus();
-  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : '';
+  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : "";
   return useQuery({
-    queryKey: ['insightsStats', source.id, range.from ?? '', range.to ?? '', stamp] as const,
+    queryKey: ["insightsStats", source.id, range.from ?? "", range.to ?? "", stamp] as const,
     queryFn: () => {
-      if (!source.stats) throw new SessionExplorerError('Insights need the local store', 'unsupported');
+      if (!source.stats)
+        throw new SessionExplorerError("Insights need the local store", "unsupported");
       return source.stats(range);
     },
     enabled: enabled && !!source.stats,
@@ -274,11 +263,12 @@ export function useHealth(range: { from?: string; to?: string }) {
   const source = useSessionMapSource();
   const status = useSessionExplorerStatus();
   // Same as Insights: a scan adding maps changes the score, so it changes the key.
-  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : '';
+  const stamp = status.data ? `${status.data.mapCount}:${status.data.revision ?? 0}` : "";
   return useQuery({
-    queryKey: ['health', source.id, range.from ?? '', range.to ?? '', stamp] as const,
+    queryKey: ["health", source.id, range.from ?? "", range.to ?? "", stamp] as const,
     queryFn: () => {
-      if (!source.health) throw new SessionExplorerError('Run health needs the local CLI', 'unsupported');
+      if (!source.health)
+        throw new SessionExplorerError("Run health needs the local CLI", "unsupported");
       return source.health(range);
     },
     enabled: !!source.health,
@@ -292,9 +282,10 @@ export function useHealth(range: { from?: string; to?: string }) {
 export function useAutotune() {
   const source = useSessionMapSource();
   return useQuery({
-    queryKey: ['autotune', source.id] as const,
+    queryKey: ["autotune", source.id] as const,
     queryFn: () => {
-      if (!source.autotune) throw new SessionExplorerError('Autotune needs the local CLI', 'unsupported');
+      if (!source.autotune)
+        throw new SessionExplorerError("Autotune needs the local CLI", "unsupported");
       return source.autotune();
     },
     enabled: !!source.autotune,
@@ -308,13 +299,17 @@ export function useWrite() {
   const source = useSessionMapSource();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (v: { path: '/api/fix' | '/api/repos' | '/api/autotune'; body: Record<string, unknown> }) => {
-      if (!source.write) throw new SessionExplorerError('Writing fixes needs the local CLI', 'unsupported');
+    mutationFn: (v: {
+      path: "/api/fix" | "/api/repos" | "/api/autotune";
+      body: Record<string, unknown>;
+    }) => {
+      if (!source.write)
+        throw new SessionExplorerError("Writing fixes needs the local CLI", "unsupported");
       return source.write(v.path, v.body);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['health'] });
-      void queryClient.invalidateQueries({ queryKey: ['autotune'] });
+      void queryClient.invalidateQueries({ queryKey: ["health"] });
+      void queryClient.invalidateQueries({ queryKey: ["autotune"] });
     },
   });
 }

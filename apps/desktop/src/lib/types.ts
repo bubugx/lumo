@@ -9,9 +9,9 @@ export type Page =
   | "plugin"
   | "settings"
   | "tools"
-  | "schedules";
-export type Status =
-  "idle" | "thinking" | "approval" | "completed" | "error" | "cancelled";
+  | "schedules"
+  | "inbox";
+export type Status = "idle" | "thinking" | "approval" | "completed" | "error" | "cancelled";
 export type Protocol = "codex" | "claude" | "acp" | "zcode";
 export interface Agent extends Omit<NativeWire.Agent, "protocol" | "env"> {
   env: Record<string, string>;
@@ -64,10 +64,7 @@ export interface TaskExecution {
   origin?: "user" | "automatic";
   detail?: string;
 }
-export interface Profile extends Omit<
-  NativeWire.Profile,
-  "protocol" | "hasKey"
-> {
+export interface Profile extends Omit<NativeWire.Profile, "protocol" | "hasKey"> {
   protocol: "auto" | "responses" | "anthropic" | "openai";
   hasKey: boolean;
 }
@@ -107,8 +104,7 @@ export interface TeamTask {
   access: "read" | "write";
   paths: string[];
   phase: "plan" | "work" | "review" | "coordinate" | "deliver";
-  status:
-    "pending" | "running" | "completed" | "error" | "cancelled" | "superseded";
+  status: "pending" | "running" | "completed" | "error" | "cancelled" | "superseded";
   messageId?: string;
 }
 export interface TeamRun {
@@ -117,11 +113,13 @@ export interface TeamRun {
   context?: { policy: string; records: number };
   memberIds?: string[];
   governance?: {
-    kind: string; reviewerId: string; reason: string;
+    kind: string;
+    reviewerId: string;
+    reason: string;
     complexity?: "simple" | "standard" | "complex";
     brief?: string;
     interaction?: TeamInteraction | null;
-    artifacts: {path:string;title:string;summary:string;taskId:string;roleId:string}[];
+    artifacts: { path: string; title: string; summary: string; taskId: string; roleId: string }[];
     finalArtifacts: string[];
   };
   timeline?: import("./team-events").TeamFrame[];
@@ -146,8 +144,13 @@ export interface TeamRun {
   detail?: string;
 }
 export interface TeamInteraction {
-  id:string; kind:'question'|'add_role'|'create_role';question:string;options:string[];
-  roleIds:string[];draft?:{name:string;identity:string};requestedBy:string;
+  id: string;
+  kind: "question" | "add_role" | "create_role";
+  question: string;
+  options: string[];
+  roleIds: string[];
+  draft?: { name: string; identity: string };
+  requestedBy: string;
 }
 export interface ToolBlock {
   textReference?: Omit<import("./text-references").TextReference, "id" | "text">;
@@ -181,6 +184,8 @@ export interface SendOptions {
   contextIds?: string[];
 }
 export interface ScheduledTask {
+  outputTarget?: "result" | "task-inbox";
+  updatedAt?: number;
   notificationChannelIds?: string[];
   nativeModel?: string;
   reasoningEffort?: string;
@@ -225,12 +230,25 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  workflowArtifact?: { id: string; name: string; updated: boolean };
+  workflowAuthoring?: {
+    request: string;
+    targetId?: string;
+    history: { role: "user" | "assistant"; content: string }[];
+  };
   queuePending?: boolean;
   queuePreparing?: boolean;
   queuePreparation?: { predecessor?: string; immediate?: boolean };
   teamRequested?: boolean;
   guidanceObjective?: string;
-  deviceExecution?: { deviceId: string; deviceName: string; taskId: string; sessionId?: string; runId: string; userMessageId: string };
+  deviceExecution?: {
+    deviceId: string;
+    deviceName: string;
+    taskId: string;
+    sessionId?: string;
+    runId: string;
+    userMessageId: string;
+  };
   retryOf?: string;
   hostQueued?: boolean;
   queueRevision?: number;
@@ -278,6 +296,7 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  inboxId?: string;
   workflowInProgress?: string;
   removedDeviceTaskIds?: string[];
   deviceTargets?: { deviceId: string; workspaceId: string; agentId: string }[];
@@ -336,7 +355,14 @@ export interface Session {
     id: string;
     pluginId: string;
     label: string;
-    scope: { fileKey: string; nodeId: string; projectId?: string; access?: "read" | "write"; kind?: "plugin"; resourceId?: string };
+    scope: {
+      fileKey: string;
+      nodeId: string;
+      projectId?: string;
+      access?: "read" | "write";
+      kind?: "plugin";
+      resourceId?: string;
+    };
     dataKey: string;
   }[];
   contextIds?: string[];
@@ -368,12 +394,24 @@ export interface Plugin {
     entry?: string;
     contributes?: {
       resourceNavigation?: boolean;
-      composerReferences?: { id: string; label: string; source: "storage" | "requirements" | "design" }[];
+      composerReferences?: {
+        id: string;
+        label: string;
+        source: "storage" | "requirements" | "design";
+      }[];
       sidebar?: PluginContribution;
       tool?: PluginContribution;
       agentTools?: {
         name: string;
-        method: "figma.nodes" | "figma.render" | "storage.get" | "design.document" | "design.edit" | "design.history" | "plugin.command" | `requirements.${string}`;
+        method:
+          | "figma.nodes"
+          | "figma.render"
+          | "storage.get"
+          | "design.document"
+          | "design.edit"
+          | "design.history"
+          | "plugin.command"
+          | `requirements.${string}`;
         command?: string;
         inputSchema?: Record<string, unknown>;
         readOnly?: boolean;

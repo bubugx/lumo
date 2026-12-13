@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHubRuntime } from "../src/lib/hub-runtime";
+import { LUMO_MENTION, lumoGuideInstructions } from "../src/lib/lumo-guide";
 import type { Hub } from "../src/lib/hub-types";
 import type { SingleTurnPreparation } from "@lumo/protocol/native-wire";
 const bridge = vi.hoisted(() => ({ id: 0, native: false, call: vi.fn() }));
@@ -42,11 +43,7 @@ function seeds(): Sample[] {
     description: "UI metadata",
   });
   const config = {
-    agents: [
-      agent("codex", "codex"),
-      agent("claude", "claude"),
-      agent("cursor", "acp"),
-    ],
+    agents: [agent("codex", "codex"), agent("claude", "claude"), agent("cursor", "acp")],
     profiles: [
       {
         id: "model",
@@ -95,13 +92,14 @@ function seeds(): Sample[] {
     change(v);
     return { name, input: v };
   };
-  const resource = (
-    id: string,
-    kind: string,
-    path: string,
-    content: string,
-    enabled = true,
-  ) => ({ id, name: id, kind, path, content, enabled });
+  const resource = (id: string, kind: string, path: string, content: string, enabled = true) => ({
+    id,
+    name: id,
+    kind,
+    path,
+    content,
+    enabled,
+  });
   return [
     make("cold-native"),
     make("resume-history-boundary", (v) => {
@@ -125,8 +123,7 @@ function seeds(): Sample[] {
     make("account-isolation", (v) => {
       v.session.providerInstanceId = config.providerInstances[0].id;
       v.session.nativeIds = {
-        ["codex/instance:" + config.providerInstances[0].id + "//"]:
-          "work-native",
+        ["codex/instance:" + config.providerInstances[0].id + "//"]: "work-native",
       };
     }),
     make("retry-clears-native", (v) => {
@@ -144,10 +141,7 @@ function seeds(): Sample[] {
     }),
     make("file-and-directory", (v) => {
       v.configuration.workspaces[0].filePath = "/fixture/project/index.ts";
-      v.session.messages[0].mentionIds = [
-        "directory:/fixture/project/src",
-        "reviewer",
-      ];
+      v.session.messages[0].mentionIds = ["directory:/fixture/project/src", "reviewer"];
     }),
     make("rules-skills-knowledge-mcp", (v) => {
       v.configuration.resources = [
@@ -169,18 +163,8 @@ function seeds(): Sample[] {
           "/fixture/library/manual.md",
           "---\nlumoRuleMode: manual\n---\n不应出现",
         ),
-        resource(
-          "skill",
-          "skill",
-          "/fixture/library/design/SKILL.md",
-          "按需全文",
-        ),
-        resource(
-          "knowledge",
-          "knowledge",
-          "/fixture/library/知识库",
-          "不能直接注入",
-        ),
+        resource("skill", "skill", "/fixture/library/design/SKILL.md", "按需全文"),
+        resource("knowledge", "knowledge", "/fixture/library/知识库", "不能直接注入"),
         resource(
           "mcp",
           "mcp",
@@ -203,13 +187,7 @@ function seeds(): Sample[] {
           "---\nlumoRuleMode: manual\n---\n显式规则",
           false,
         ),
-        resource(
-          "skill",
-          "skill",
-          "/fixture/library/test/SKILL.md",
-          "显式技能",
-          false,
-        ),
+        resource("skill", "skill", "/fixture/library/test/SKILL.md", "显式技能", false),
         resource("map", "map", "/fixture/project/MAP.md", "项目地图", false),
       ];
     }),
@@ -227,12 +205,11 @@ function seeds(): Sample[] {
     make("history-segments-and-context", (v) => {
       v.session.messages.unshift(
         message("system", "system", "不传系统历史"),
-        message(
-          "a1",
-          "assistant",
-          '结果\n<lumo-team>{"state":"complete"}</lumo-team>',
-          { teamRunId: "team-old", runId: "done", status: "completed" },
-        ),
+        message("a1", "assistant", '结果\n<lumo-team>{"state":"complete"}</lumo-team>', {
+          teamRunId: "team-old",
+          runId: "done",
+          status: "completed",
+        }),
         message("a2", "assistant", "旧分段", {
           runId: "busy",
           segmentClosed: true,
@@ -253,10 +230,7 @@ function seeds(): Sample[] {
         mime: "image/png",
         size: 10,
       };
-      v.session.messages[0].attachments = [
-        a,
-        { ...a, name: "最新截图.png", size: 11 },
-      ];
+      v.session.messages[0].attachments = [a, { ...a, name: "最新截图.png", size: 11 }];
     }),
     make("command-expansion", (v) => {
       v.session.messages[0].blocks[0].text = "/inspect src 安全";
@@ -286,19 +260,14 @@ function normalize(plan: any) {
   const value = JSON.parse(JSON.stringify(plan));
   const request = value.request;
   request.projectFile ??= null;
-  for (const key of ["color", "description", "avatar"])
-    delete request.agent[key];
-  request.mcpServers.sort((a: any, b: any) =>
-    a.name.localeCompare(b.name, "en"),
-  );
+  for (const key of ["color", "description", "avatar"]) delete request.agent[key];
+  request.mcpServers.sort((a: any, b: any) => a.name.localeCompare(b.name, "en"));
   return value;
 }
 async function legacy(input: SingleTurnPreparation) {
   bridge.id = 0;
   const logical = input.session as any;
-  const stored = input.queued
-    ? { ...logical, messages: logical.messages.slice(0, -1) }
-    : logical;
+  const stored = input.queued ? { ...logical, messages: logical.messages.slice(0, -1) } : logical;
   const hub = {
     ...(input.configuration as object),
     sessions: [stored],
@@ -332,12 +301,49 @@ afterEach(() => {
   bridge.call.mockReset();
 });
 describe("versioned native / renderer single-turn preparation parity", () => {
+  it("adds the shared Lumo consultation policy to the selected turn without changing user text", async () => {
+    const sample = seeds()[0];
+    const user = (sample.input.session as any).messages[0];
+    user.mentionIds = [LUMO_MENTION];
+    const selected = (await legacy(sample.input)) as any;
+    expect(selected.request.instructions).toContain(lumoGuideInstructions([LUMO_MENTION]));
+    expect(selected.request.prompt).not.toContain("不代表批准创建");
+    user.mentionIds = [];
+    const ordinary = (await legacy(sample.input)) as any;
+    expect(ordinary.request.instructions).not.toContain("## @lumo 能力指南");
+  });
+  it("does not replay retained history for resumed project commands, while cold starts and retries keep it", async () => {
+    for (const [resumed, retry] of [
+      [true, false],
+      [false, false],
+      [true, true],
+    ]) {
+      const sample = seeds().find((sample) => sample.name === "command-expansion")!;
+      const input = sample.input as any;
+      input.session.messages.unshift(
+        message("prior-user", "user", "HISTORY_MARKER"),
+        message("prior-answer", "assistant", "Prior result", { status: "completed" }),
+      );
+      input.session.messages.at(-1).blocks.push({
+        id: "reference",
+        type: "text",
+        text: "REFERENCED_ACCEPTANCE",
+        textReference: { title: "Reference" },
+      });
+      input.session.nativeIds = resumed ? { "codex//": "native-thread" } : {};
+      input.retry = retry;
+      const plan = (await legacy(input)) as any;
+      expect(plan.request.prompt.includes("HISTORY_MARKER")).toBe(!resumed || retry);
+      expect(plan.request.prompt).toContain("检查 src：src 安全");
+      expect(plan.request.prompt).toContain("REFERENCED_ACCEPTANCE");
+      expect(plan.resumePrompt).toContain("REFERENCED_ACCEPTANCE");
+    }
+  });
   it("keeps production context, model, identity and message boundaries aligned", async () => {
     if (process.env.UPDATE_SINGLE_TURN_FIXTURES === "1") {
       const samples = seeds();
       // Queue preparation appends a pending user: keep it out of stored history.
-      for (const sample of samples)
-        sample.expected = await legacy(sample.input);
+      for (const sample of samples) sample.expected = await legacy(sample.input);
       writeFileSync(
         fixtureUrl,
         JSON.stringify(
@@ -358,7 +364,9 @@ describe("versioned native / renderer single-turn preparation parity", () => {
       expect(plan, sample.name).toEqual(sample.expected);
       expect(plan.request.instructions, sample.name).not.toMatch(/\n{3,}|\n$/);
       if (sample.name === "rules-skills-knowledge-mcp") {
-        expect(plan.request.instructions).toContain("## 项目规则\n\n保持风格\n\n## 用户规则\n\n先测试");
+        expect(plan.request.instructions).toContain(
+          "## 项目规则\n\n保持风格\n\n## 用户规则\n\n先测试",
+        );
         expect(plan.request.instructions).not.toMatch(/RULE\.md|code\.md|empty\.md|lumo_knowledge/);
         expect(plan.request.instructions).toContain("tools_read 调用 knowledge_search");
       }
@@ -380,8 +388,14 @@ describe("versioned native / renderer single-turn preparation parity", () => {
   it("routes heavy histories through binary native preparation with the live user boundary", async () => {
     for (const queued of [false, true]) {
       const samples = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples;
-      const sample = structuredClone(queued ? samples.find((s: Sample) => s.name === "queued-turn") : samples[0]);
-      sample.input.session.messages.unshift(message("heavy", "assistant", "", {blocks:[{id:"log",type:"tool",text:"x".repeat(3*1024*1024)}]}));
+      const sample = structuredClone(
+        queued ? samples.find((s: Sample) => s.name === "queued-turn") : samples[0],
+      );
+      sample.input.session.messages.unshift(
+        message("heavy", "assistant", "", {
+          blocks: [{ id: "log", type: "tool", text: "x".repeat(3 * 1024 * 1024) }],
+        }),
+      );
       bridge.native = true;
       vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
       bridge.call.mockReset();

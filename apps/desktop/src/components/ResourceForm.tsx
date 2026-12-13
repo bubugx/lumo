@@ -1,9 +1,14 @@
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  Textarea as UiTextarea,
+  MessageFeedback,
+} from "@lumo/ui";
 import { Select } from "./Select";
 import { ModalForm } from "./Modal";
 import { useState } from "react";
 import { parse, stringify } from "yaml";
-import {ruleParts,serializeRule,ruleScenes,type RuleMode,type RuleScene} from "../lib/rules";
+import { ruleParts, serializeRule, ruleScenes, type RuleMode, type RuleScene } from "../lib/rules";
 import type { Resource } from "../lib/types";
 
 function skillParts(content: string) {
@@ -31,21 +36,19 @@ export function ResourceForm({
     try {
       return kind === "skill"
         ? skillParts(resource?.content || "")
-        : kind === "rule" ? ruleParts(resource?.content || "") : { metadata: {}, body: resource?.content || "" };
+        : kind === "rule"
+          ? ruleParts(resource?.content || "")
+          : { metadata: {}, body: resource?.content || "" };
     } catch {
       return { metadata: {}, body: resource?.content || "" };
     }
   });
-  const [name, setName] = useState(
-    String(initial.metadata.name || resource?.name || ""),
-  );
-  const [description, setDescription] = useState(
-    String(initial.metadata.description || ""),
-  );
-  const [rule] = useState(()=>ruleParts(resource?.content||''));
-  const [mode,setMode]=useState<RuleMode>(rule.mode);
-  const [scenes,setScenes]=useState<RuleScene[]>(rule.scenes);
-  const [keywords,setKeywords]=useState(rule.keywords);
+  const [name, setName] = useState(String(initial.metadata.name || resource?.name || ""));
+  const [description, setDescription] = useState(String(initial.metadata.description || ""));
+  const [rule] = useState(() => ruleParts(resource?.content || ""));
+  const [mode, setMode] = useState<RuleMode>(rule.mode);
+  const [scenes, setScenes] = useState<RuleScene[]>(rule.scenes);
+  const [keywords, setKeywords] = useState(rule.keywords);
   const [body, setBody] = useState(initial.body);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -59,11 +62,16 @@ export function ResourceForm({
           setError("请填写名称和内容");
           return;
         }
-        if(kind==='rule'&&mode==='scenario'&&!scenes.length&&!keywords.trim()){setError('请选择适用场景或填写匹配关键词');return;}
+        if (kind === "rule" && mode === "scenario" && !scenes.length && !keywords.trim()) {
+          setError("请选择适用场景或填写匹配关键词");
+          return;
+        }
         const content =
           kind === "skill"
             ? `---\n${stringify({ ...initial.metadata, name: name.trim(), description: description.trim() })}---\n\n${body}\n`
-            : kind === "rule" ? serializeRule(body,mode,scenes,keywords,initial.metadata) : body;
+            : kind === "rule"
+              ? serializeRule(body, mode, scenes, keywords, initial.metadata)
+              : body;
         setError("");
         setBusy(true);
         void onSave(name.trim(), content)
@@ -99,10 +107,54 @@ export function ResourceForm({
           />
         </label>
       )}
-      {kind==='rule'&&<>
-       <label>应用方式<Select label="规则应用方式" value={mode} onValueChange={value => setMode(value as RuleMode)} options={[{value:"always",label:"始终遵循"},{value:"manual",label:"按需引用"},{value:"scenario",label:"特定场景"}]} /></label>
-       {mode==='scenario'&&<fieldset><legend>适用场景</legend>{Object.entries(ruleScenes).map(([id,label])=><label key={id} className="rule-scene"><UiInput type="checkbox" checked={scenes.includes(id as RuleScene)} onChange={e=>setScenes(e.target.checked?[...scenes,id as RuleScene]:scenes.filter(s=>s!==id))}/>{label}</label>)}<label>匹配关键词<UiInput aria-label="规则匹配关键词" value={keywords} onChange={e=>setKeywords(e.target.value)} placeholder="多个关键词用逗号分隔"/></label><p className="muted">匹配当前任务、目标及补充消息时自动应用，也可通过 / 主动引用。</p></fieldset>}
-      </>}
+      {kind === "rule" && (
+        <>
+          <label>
+            应用方式
+            <Select
+              label="规则应用方式"
+              value={mode}
+              onValueChange={(value) => setMode(value as RuleMode)}
+              options={[
+                { value: "always", label: "始终遵循" },
+                { value: "manual", label: "按需引用" },
+                { value: "scenario", label: "特定场景" },
+              ]}
+            />
+          </label>
+          {mode === "scenario" && (
+            <fieldset>
+              <legend>适用场景</legend>
+              {Object.entries(ruleScenes).map(([id, label]) => (
+                <label key={id} className="rule-scene">
+                  <UiInput
+                    type="checkbox"
+                    checked={scenes.includes(id as RuleScene)}
+                    onChange={(e) =>
+                      setScenes(
+                        e.target.checked
+                          ? [...scenes, id as RuleScene]
+                          : scenes.filter((s) => s !== id),
+                      )
+                    }
+                  />
+                  {label}
+                </label>
+              ))}
+              <label>
+                匹配关键词
+                <UiInput
+                  aria-label="规则匹配关键词"
+                  value={keywords}
+                  onChange={(e) => setKeywords(e.target.value)}
+                  placeholder="多个关键词用逗号分隔"
+                />
+              </label>
+              <p className="muted">匹配当前任务、目标及补充消息时自动应用，也可通过 / 主动引用。</p>
+            </fieldset>
+          )}
+        </>
+      )}
       <label>
         {kind === "skill" ? "执行指引" : "内容"}
         <UiTextarea
@@ -113,15 +165,11 @@ export function ResourceForm({
           value={body}
           onChange={(e) => setBody(e.target.value)}
           placeholder={
-            kind === "skill"
-              ? "写下 Agent 应遵循的步骤、约束及参考资料…"
-              : "支持 Markdown…"
+            kind === "skill" ? "写下 Agent 应遵循的步骤、约束及参考资料…" : "支持 Markdown…"
           }
         />
       </label>
-      {error && (
-        <MessageFeedback>{error}</MessageFeedback>
-      )}
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       <div className="modal-actions">
         <UiButton type="button" className="secondary" onClick={onCancel}>
           取消

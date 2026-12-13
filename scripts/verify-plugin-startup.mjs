@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build } from "./lib/build-frontend.mjs";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, extname } from "node:path";
@@ -19,9 +19,7 @@ const realPlugins = await Promise.all(
   ["requirements", "knowledge-studio"].map(async (name) => ({
     id: "lumo." + name,
     enabled: true,
-    manifest: JSON.parse(
-      await readFile(`plugins/${name}/lumo.plugin.json`, "utf8"),
-    ),
+    manifest: JSON.parse(await readFile(`plugins/${name}/lumo.plugin.json`, "utf8")),
     panelHtml: await readFile(`plugins/${name}/panel.html`, "utf8"),
     script: await readFile(`plugins/${name}/index.js`, "utf8"),
   })),
@@ -36,7 +34,7 @@ await build({
     loader: "tsx",
     contents: `
 import React from 'react';import {createRoot} from 'react-dom/client';import {create} from 'zustand';
-import {PluginHost} from './apps/desktop/src/components/PluginHost';import './apps/desktop/src/styles.css';import './apps/desktop/src/theme.css';
+import {PluginHost} from './apps/desktop/src/components/PluginHost';import './apps/desktop/src/styles.less';import './apps/desktop/src/theme.less';
 const fixtures=${JSON.stringify([fixture, ...realPlugins])};window.__stats={saves:0,calls:[],requests:[],delay:500,saveDelay:400,failSave:false};
 window.__hub=create(()=>({plugins:fixtures,sessions:[],roles:[],workspaces:[],activeSession:'',activeWorkspace:'',page:'plugin',notify:()=>{},save:async()=>{window.__stats.saves++;await new Promise(r=>setTimeout(r,window.__stats.saveDelay));if(window.__stats.failSave)throw Error('保存暂时不可用');}}));
 window.__choose=(index,script)=>{const plugin={...fixtures[index],...(script?{script}: {})};window.__hub.setState({plugins:[plugin]});createRootOnce.render(<PluginHost key={index+':'+plugin.script.length} plugin={plugin}/>);};
@@ -73,17 +71,13 @@ const createRootOnce=createRoot(document.getElementById('root'));window.__choose
 });
 const server = createServer(async (req, res) => {
   try {
-    let path = resolve(
-      output,
-      "." + new URL(req.url, "http://localhost").pathname,
-    );
+    let path = resolve(output, "." + new URL(req.url, "http://localhost").pathname);
     if (path === output) path += "/index.html";
     if (!path.startsWith(output + "/")) throw Error();
     res.setHeader(
       "Content-Type",
-      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[
-        extname(path)
-      ] || "application/octet-stream",
+      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(path)] ||
+        "application/octet-stream",
     );
     res.end(await readFile(path));
   } catch {
@@ -92,9 +86,7 @@ const server = createServer(async (req, res) => {
   }
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const browser = await (
-  process.env.LUMO_QA_WEBKIT === "1" ? webkit : chromium
-).launch({
+const browser = await (process.env.LUMO_QA_WEBKIT === "1" ? webkit : chromium).launch({
   headless: true,
   ...(process.env.LUMO_QA_WEBKIT === "1" ? {} : { channel: "chrome" }),
 });
@@ -110,25 +102,18 @@ try {
   await page.goto("http://127.0.0.1:" + server.address().port);
   const frame = page.frameLocator("iframe");
   await page.getByText("正在读取插件数据…", { exact: true }).waitFor();
-  assert.equal(
-    await frame.getByRole("heading", { name: "数据已就绪" }).count(),
-    0,
-  );
+  assert.equal(await frame.getByRole("heading", { name: "数据已就绪" }).count(), 0);
   await page.screenshot({ path: resolve(output, "loading-data.png") });
   await frame.getByRole("heading", { name: "数据已就绪" }).waitFor();
   await page.locator(".plugin-runtime-loading").waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(() => window.__stats.saves), 0);
   assert.equal(await page.evaluate(() => window.__stats.calls.length), 3);
-  await frame
-    .locator("body")
-    .evaluate(() => lumo.invoke("storage.get", { key: "later" }));
+  await frame.locator("body").evaluate(() => window.lumo.invoke("storage.get", { key: "later" }));
   assert.equal(await page.evaluate(() => window.__stats.saves), 0);
-  await page.evaluate(() =>
-    window.__hub.setState({ activeSession: "new-session" }),
-  );
+  await page.evaluate(() => window.__hub.setState({ activeSession: "new-session" }));
   await frame
     .locator("body")
-    .evaluate(() => lumo.invoke("storage.get", { key: "new-state" }));
+    .evaluate(() => window.lumo.invoke("storage.get", { key: "new-state" }));
   assert.equal(await page.evaluate(() => window.__stats.saves), 0);
   results.push("插件读取使用原生授权和实时权限检查，不等待全量历史保存");
   await page.evaluate(() => {
@@ -176,10 +161,7 @@ try {
       window.__choose(i);
     }, index);
     await page.getByText("正在读取插件数据…", { exact: true }).waitFor();
-    assert.equal(
-      await page.locator(".plugin-runtime-loading").isVisible(),
-      true,
-    );
+    assert.equal(await page.locator(".plugin-runtime-loading").isVisible(), true);
     await frame
       .getByText(index === 1 ? "验收需求" : "验收知识资料", { exact: true })
       .first()
@@ -197,16 +179,11 @@ try {
     );
     assert.equal(reads.length, index === 1 ? 4 : 3);
     assert.ok(
-      Math.max(...reads.map((r) => r.time)) -
-        Math.min(...reads.map((r) => r.time)) <
-        250,
+      Math.max(...reads.map((r) => r.time)) - Math.min(...reads.map((r) => r.time)) < 250,
       "Initial reads should start in parallel",
     );
     await page.screenshot({
-      path: resolve(
-        output,
-        index === 1 ? "requirements-ready.png" : "knowledge-ready.png",
-      ),
+      path: resolve(output, index === 1 ? "requirements-ready.png" : "knowledge-ready.png"),
     });
     if (index === 1) {
       for (const [width, ratio] of [
@@ -241,8 +218,7 @@ try {
       await page.setViewportSize({ width: 1100, height: 760 });
     }
     results.push(
-      (index === 1 ? "需求空间" : "知识空间") +
-        "真实构建面板首次读取并行，加载提示持续至数据可见",
+      (index === 1 ? "需求空间" : "知识空间") + "真实构建面板首次读取并行，加载提示持续至数据可见",
     );
   }
   assert.deepEqual(errors, []);
@@ -251,8 +227,7 @@ try {
     resolve(output, "report.json"),
     JSON.stringify(
       {
-        adapter:
-          "delayed persistence/IPC; actual PluginHost and plugin bundles",
+        adapter: "delayed persistence/IPC; actual PluginHost and plugin bundles",
         engine: process.env.LUMO_QA_WEBKIT === "1" ? "webkit" : "chromium",
         results,
       },

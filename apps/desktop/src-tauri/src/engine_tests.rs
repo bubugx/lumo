@@ -3,6 +3,8 @@ use crate::model_selection::codex_default_model;
 use tokio::sync::mpsc;
 #[path = "engine_tests/acp_history.rs"]
 mod acp_history;
+#[path = "engine_tests/mcp_approval.rs"]
+mod mcp_approval;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -11,6 +13,35 @@ mod native_context;
 fn pool_test_lock() -> &'static Mutex<()> {
     static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(Default::default)
+}
+
+#[tokio::test]
+async fn native_codex_subagent_notifications_cannot_steal_the_parent_turn_or_its_reply() {
+    let (process, mut events) = peer("codex", "cancel", None).await;
+    timeout(Duration::from_secs(5), async {
+        while process.turn.lock().await.is_empty() { tokio::task::yield_now().await; }
+    }).await.unwrap();
+    while events.try_recv().is_ok() {}
+    let thread = process.thread.lock().await.clone();
+    let turn = process.turn.lock().await.clone();
+    process.incoming(json!({"method":"turn/started","params":{"threadId":"native-child","turn":{"id":"child-turn"}}})).await;
+    process.incoming(json!({"method":"item/agentMessage/delta","params":{"threadId":"native-child","turnId":"child-turn","itemId":"child-reply","delta":"CHILD_REPLY"}})).await;
+    process.incoming(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"native-child","tokenUsage":{"total":{"inputTokens":999,"outputTokens":999}}}})).await;
+    process.incoming(json!({"method":"turn/completed","params":{"threadId":"native-child","turn":{"id":"child-turn","status":"completed"}}})).await;
+    assert_eq!(*process.turn.lock().await, turn);
+    assert!(!*process.done.borrow());
+    assert!(events.try_recv().is_err(), "child output leaked into the parent's transcript or usage");
+    process.incoming(json!({"method":"turn/started","params":{"threadId":thread,"turn":{"id":"stale-parent-turn"}}})).await;
+    assert_eq!(*process.turn.lock().await, turn);
+    process.incoming(json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,"itemId":"parent-reply","delta":"PARENT_FINAL"}})).await;
+    process.incoming(json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"status":"completed"}}})).await;
+    let events = collect(&process, events, true).await;
+    assert!(events.iter().any(|event| event.kind == "text" && event.data["text"] == "PARENT_FINAL"));
+    let done = events.iter().filter(|event| event.kind == "done").collect::<Vec<_>>();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].data["status"], "completed");
+    assert_eq!(done[0].data["nativeBoundary"], json!({"protocol":"codex","threadId":thread,"turnId":turn}));
+    process.connection.close();
 }
 
 #[tokio::test]
@@ -1374,6 +1405,19 @@ async fn all_protocols_stream_approve_deny_and_drain_before_exit() {
                 );
             }
         }
+    }
+}
+#[tokio::test]
+async fn cancelled_rpc_failure_cannot_win_the_terminal_outcome_race() {
+    for protocol in ["codex", "claude", "acp", "zcode"] {
+        let (process, events) = peer(protocol, "cancel", None).await;
+        process.cancel.send_replace(true);
+        process.finish(json!({"status":"error","error":"任务已停止，协议请求已取消"}));
+        let events = collect(&process, events, true).await;
+        let done = events.iter().filter(|event| event.kind == "done").collect::<Vec<_>>();
+        assert_eq!(done.len(), 1, "{protocol}");
+        assert_eq!(done[0].data["status"], "cancelled", "{protocol}");
+        assert!(done[0].data.get("error").is_none(), "{protocol}: {:?}", done[0].data);
     }
 }
 #[tokio::test]

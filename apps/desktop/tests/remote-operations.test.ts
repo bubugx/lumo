@@ -11,8 +11,7 @@ vi.mock("../src/lib/bridge", () => ({
 import { useHub, patchSession } from "../src/lib/store";
 import { dispatchRemote, useRemote, remoteClose } from "../src/lib/remote";
 const seed = useHub.getState();
-const request = (method: string, args = {}) =>
-  dispatchRemote({ type: "request", method, args });
+const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
 beforeEach(async () => {
   mock.call.mockReset();
   await remoteClose(false);
@@ -39,12 +38,25 @@ beforeEach(async () => {
   );
 });
 
-test("scheduled background executions never occupy mobile conversation or history lists", async () => {
-  const { id } = await request("new_session", {agentId:"codex"});
-  const normal = useHub.getState().sessions.find(s => s.id === id)!;
-  useHub.setState({sessions:[{...normal,id:"scheduled-background",scheduleId:"daily",name:"后台日报",status:"thinking"}, normal]});
-  expect((await request("snapshot")).sessions.map((s:any)=>s.id)).toEqual([id]);
-  expect((await request("snapshot",{sessionId:"scheduled-background"})).sessions.some((s:any)=>s.id==="scheduled-background")).toBe(false);
+test("scheduled executions stay out of the default mobile list but can be opened from task history", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const normal = useHub.getState().sessions.find((s) => s.id === id)!;
+  useHub.setState({
+    sessions: [
+      {
+        ...normal,
+        id: "scheduled-background",
+        scheduleId: "daily",
+        name: "后台日报",
+        status: "thinking",
+      },
+      normal,
+    ],
+  });
+  expect((await request("snapshot")).sessions.map((s: any) => s.id)).toEqual([id]);
+  expect(
+    (await request("snapshot", { sessionId: "scheduled-background" })).sessions[0],
+  ).toMatchObject({ id: "scheduled-background", scheduleId: "daily" });
 });
 
 test("approved mobile uploads multiple chunks and sends only desktop-issued attachment references", async () => {
@@ -92,9 +104,7 @@ test("approved mobile uploads multiple chunks and sends only desktop-issued atta
     }),
   ).rejects.toThrow("附件已失效");
   useRemote.setState({ approved: false });
-  await expect(
-    request("upload_begin", { name: "bad", size: 1 }),
-  ).rejects.toThrow("确认连接");
+  await expect(request("upload_begin", { name: "bad", size: 1 })).rejects.toThrow("确认连接");
 });
 
 test("mobile selects only existing accounts for the requested provider without receiving credential directories", async () => {
@@ -109,18 +119,16 @@ test("mobile selects only existing accounts for the requested provider without r
     agentId: "codex",
     providerInstanceId: instance.id,
   });
-  expect(
-    useHub.getState().sessions.find((session) => session.id === id)
-      ?.providerInstanceId,
-  ).toBe(instance.id);
+  expect(useHub.getState().sessions.find((session) => session.id === id)?.providerInstanceId).toBe(
+    instance.id,
+  );
   const snapshot = await request("snapshot");
   expect(snapshot.providerInstances).toEqual([
     { id: instance.id, agentId: "codex", name: "工作账号" },
   ]);
-  expect(
-    snapshot.sessions.find((session: any) => session.id === id)
-      .providerInstanceId,
-  ).toBe(instance.id);
+  expect(snapshot.sessions.find((session: any) => session.id === id).providerInstanceId).toBe(
+    instance.id,
+  );
   const before = useHub.getState().sessions.length;
   await expect(
     request("new_session", {
@@ -129,9 +137,9 @@ test("mobile selects only existing accounts for the requested provider without r
     }),
   ).rejects.toThrow("重新选择账号");
   for (const providerInstanceId of [null, 42, {}, []])
-    await expect(
-      request("new_session", { agentId: "codex", providerInstanceId }),
-    ).rejects.toThrow("重新选择账号");
+    await expect(request("new_session", { agentId: "codex", providerInstanceId })).rejects.toThrow(
+      "重新选择账号",
+    );
   expect(useHub.getState().sessions).toHaveLength(before);
 });
 
@@ -163,18 +171,16 @@ test("session mode, member validation and management persist and reject changes 
     pinnedAt: expect.any(Number),
   });
   patchSession(id, (s) => ({ ...s, status: "thinking" }));
-  await expect(
-    request("manage_session", { sessionId: id, action: "delete" }),
-  ).rejects.toThrow("先停止");
-  await expect(
-    request("configure_session", { sessionId: id, mode: "team" }),
-  ).rejects.toThrow("先停止");
+  await expect(request("manage_session", { sessionId: id, action: "delete" })).rejects.toThrow(
+    "先停止",
+  );
+  await expect(request("configure_session", { sessionId: id, mode: "team" })).rejects.toThrow(
+    "先停止",
+  );
   patchSession(id, (s) => ({ ...s, status: "idle" }));
   await request("manage_session", { sessionId: id, action: "archive" });
   expect((await request("snapshot")).sessions[0].archivedAt).toBeTruthy();
-  await expect(
-    request("send_message", { sessionId: id, text: "no" }),
-  ).rejects.toThrow("恢复归档");
+  await expect(request("send_message", { sessionId: id, text: "no" })).rejects.toThrow("恢复归档");
   await request("manage_session", { sessionId: id, action: "restore" });
   await request("manage_session", { sessionId: id, action: "delete" });
   expect(useHub.getState().sessions).toHaveLength(0);
@@ -236,10 +242,7 @@ test("failed mobile turns restore full text and persisted attachments without ex
     { id: attachment.id, name: attachment.name, size: 12, mime: "text/plain" },
   ]);
   expect(JSON.stringify(original)).not.toContain("/private");
-  expect(
-    (await request("snapshot", { sessionId: id })).sessions[0].messages[0]
-      .failed,
-  ).toBe(true);
+  expect((await request("snapshot", { sessionId: id })).sessions[0].messages[0].failed).toBe(true);
   await request("send_message", {
     sessionId: id,
     sourceMessageId: "failed-user",
@@ -263,9 +266,9 @@ test("failed mobile turns restore full text and persisted attachments without ex
     [],
     expect.objectContaining({ sessionId: id }),
   );
-  await expect(
-    request("get_message", { sessionId: id, messageId: "unknown" }),
-  ).rejects.toThrow("消息不存在");
+  await expect(request("get_message", { sessionId: id, messageId: "unknown" })).rejects.toThrow(
+    "消息不存在",
+  );
   patchSession(id, (s) => ({ ...s, status: "thinking" }));
   await expect(
     request("send_message", {
@@ -291,27 +294,50 @@ test("mobile switches an existing session both ways while retaining its history 
       },
     ],
   }));
-  const configure = (mode: "single" | "team") => request("configure_session", { sessionId: id, mode });
+  const configure = (mode: "single" | "team") =>
+    request("configure_session", { sessionId: id, mode });
   const team = await configure("team");
   expect(team.sessions[0]).toMatchObject({ id, mode: "team", modeLocked: false, messageTotal: 1 });
-  patchSession(id, (s) => ({ ...s, teamRun: {
-    id: "team", userMessageId: "user", coordinatorId: "writer", status: "waiting", tasks: [],
-  } }));
+  patchSession(id, (s) => ({
+    ...s,
+    teamRun: {
+      id: "team",
+      userMessageId: "user",
+      coordinatorId: "writer",
+      status: "waiting",
+      tasks: [],
+    },
+  }));
   await expect(configure("single")).rejects.toThrow("团队待确认");
   patchSession(id, (s) => ({ ...s, teamRun: { ...s.teamRun!, status: "complete" } }));
   const single = await configure("single");
-  expect(single.sessions[0]).toMatchObject({ id, mode: "single", modeLocked: false, messageTotal: 1 });
+  expect(single.sessions[0]).toMatchObject({
+    id,
+    mode: "single",
+    modeLocked: false,
+    messageTotal: 1,
+  });
   expect(single.sessions[0].teamRun).toBeUndefined();
-  expect((await configure("team")).sessions[0].teamRun).toMatchObject({ id: "team", status: "complete" });
+  expect((await configure("team")).sessions[0].teamRun).toMatchObject({
+    id: "team",
+    status: "complete",
+  });
 });
 
 test("mobile cannot switch modes while messages are still queued", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
-  patchSession(id, (s) => ({ ...s, queuedMessages: [{ id: "queued", role: "user", name: "你", time: 1, blocks: [] }] }));
-  await expect(
-    request("configure_session", { sessionId: id, mode: "team" }),
-  ).rejects.toThrow("先处理待发送消息");
-  expect((await request("snapshot")).sessions[0]).toMatchObject({ mode: "single", modeLocked: true, queueCount: 1 });
+  patchSession(id, (s) => ({
+    ...s,
+    queuedMessages: [{ id: "queued", role: "user", name: "你", time: 1, blocks: [] }],
+  }));
+  await expect(request("configure_session", { sessionId: id, mode: "team" })).rejects.toThrow(
+    "先处理待发送消息",
+  );
+  expect((await request("snapshot")).sessions[0]).toMatchObject({
+    mode: "single",
+    modeLocked: true,
+    queueCount: 1,
+  });
 });
 
 test("mobile file projects stay distinct from folders and other files sharing a parent", async () => {
@@ -341,18 +367,11 @@ test("mobile receives ordered tool/thought blocks and can read long assistant ou
   ];
   patchSession(session.id, (s) => ({
     ...s,
-    messages: [
-      { id: "assistant", name: "Codex", role: "assistant", time: 1, blocks },
-    ],
+    messages: [{ id: "assistant", name: "Codex", role: "assistant", time: 1, blocks }],
   }));
   const snapshot = await request("snapshot", { sessionId: session.id });
-  const message = snapshot.sessions.find((s: any) => s.id === session.id)
-    .messages[0];
-  expect(message.blocks.map((b: any) => b.type)).toEqual([
-    "text",
-    "thought",
-    "tool",
-  ]);
+  const message = snapshot.sessions.find((s: any) => s.id === session.id).messages[0];
+  expect(message.blocks.map((b: any) => b.type)).toEqual(["text", "thought", "tool"]);
   expect(message.blocks[2].text).toContain("内容已截取");
   let offset = 0,
     text = "",
@@ -420,9 +439,9 @@ test("mobile execution snapshots keep compact summaries and changes; image pages
   }));
   const running = await request("snapshot", { sessionId: id });
   expect(running.sessions[0].messages[0].fileChanges).toBeUndefined();
-  expect(
-    await request("get_message_changes", { sessionId: id, messageId: "trace" }),
-  ).toMatchObject({ total: 0, changes: [] });
+  expect(await request("get_message_changes", { sessionId: id, messageId: "trace" })).toMatchObject(
+    { total: 0, changes: [] },
+  );
   patchSession(id, (s) => ({
     ...s,
     messages: s.messages.map((m) => ({ ...m, status: "completed" })),
@@ -443,9 +462,7 @@ test("mobile execution snapshots keep compact summaries and changes; image pages
   ).toMatchObject({ total: 70, nextOffset: 60, changes: expect.any(Array) });
   const data = "a".repeat(300000);
   mock.call.mockImplementation(async (c) =>
-    c === "read_message_image"
-      ? { data, mime: "image/png", width: 300, height: 200 }
-      : null,
+    c === "read_message_image" ? { data, mime: "image/png", width: 300, height: 200 } : null,
   );
   const args = {
     sessionId: id,
@@ -462,9 +479,7 @@ test("mobile execution snapshots keep compact summaries and changes; image pages
   });
   expect(first.data + last.data).toBe(data);
   expect(last.nextOffset).toBeNull();
-  expect(
-    mock.call.mock.calls.filter((c) => c[0] === "read_message_image"),
-  ).toHaveLength(1);
+  expect(mock.call.mock.calls.filter((c) => c[0] === "read_message_image")).toHaveLength(1);
   expect(mock.call).toHaveBeenCalledWith("read_message_image", {
     sessionId: id,
     messageId: "trace",
@@ -472,15 +487,13 @@ test("mobile execution snapshots keep compact summaries and changes; image pages
     attachment: false,
     thumbnail: true,
   });
-  await expect(
-    request("get_message_image", { ...args, reference: "/etc/passwd" }),
-  ).rejects.toThrow("当前消息");
-  await expect(
-    request("get_message_image", { ...args, messageId: "missing" }),
-  ).rejects.toThrow("当前消息");
-  await expect(
-    request("get_message_image", { ...args, offset: -1 }),
-  ).rejects.toThrow("范围");
+  await expect(request("get_message_image", { ...args, reference: "/etc/passwd" })).rejects.toThrow(
+    "当前消息",
+  );
+  await expect(request("get_message_image", { ...args, messageId: "missing" })).rejects.toThrow(
+    "当前消息",
+  );
+  await expect(request("get_message_image", { ...args, offset: -1 })).rejects.toThrow("范围");
   useRemote.setState({ approved: false });
   await expect(request("get_message_image", args)).rejects.toThrow("确认连接");
 });
@@ -505,8 +518,11 @@ test("mobile sends during an active single-agent task and receives the same host
     ],
   }));
   await request("send_message", { sessionId: id, text: "继续排队" });
-  expect(useHub.getState().send).toHaveBeenCalledWith("继续排队", [],
-    expect.objectContaining({ sessionId: id, clientMessageId: expect.any(String) }));
+  expect(useHub.getState().send).toHaveBeenCalledWith(
+    "继续排队",
+    [],
+    expect.objectContaining({ sessionId: id, clientMessageId: expect.any(String) }),
+  );
   const snapshot = await request("snapshot", { sessionId: id });
   expect(snapshot.capabilities).toContain("host_queue");
   expect(snapshot.sessions[0].queuedMessages[0]).toEqual({
@@ -641,9 +657,9 @@ test("device tasks persist correlation before execution and replay never launche
   expect(useHub.getState().activeSession).toBe("existing");
   expect(useHub.getState().activeWorkspace).toBe("other");
   expect(useHub.getState().page).toBe("settings");
-  await expect(
-    request("dispatch_device_task", { ...args, text: "冲突任务" }),
-  ).rejects.toThrow("未重复派发");
+  await expect(request("dispatch_device_task", { ...args, text: "冲突任务" })).rejects.toThrow(
+    "未重复派发",
+  );
   release();
   const result = await pending;
   expect(result).toEqual(replay);
@@ -651,21 +667,15 @@ test("device tasks persist correlation before execution and replay never launche
   expect(send).toHaveBeenCalledExactlyOnceWith("检查项目", [], {
     sessionId: result.id,
   });
-  expect(await request("find_device_task", { taskId: args.taskId })).toEqual(
-    result,
-  );
-  expect(
-    await request("find_device_task", { taskId: "missing-task" }),
-  ).toBeNull();
+  expect(await request("find_device_task", { taskId: args.taskId })).toEqual(result);
+  expect(await request("find_device_task", { taskId: "missing-task" })).toBeNull();
   const snapshot = await request("snapshot");
   expect(snapshot.capabilities).toContain("device_tasks");
   expect(snapshot.sessions[0].deviceTask).toEqual({
     id: args.taskId,
     error: undefined,
   });
-  expect(JSON.stringify(snapshot.sessions[0].deviceTask)).not.toContain(
-    "检查项目",
-  );
+  expect(JSON.stringify(snapshot.sessions[0].deviceTask)).not.toContain("检查项目");
 });
 
 test("failed durable device admission never runs and reports the failure for reconciliation", async () => {
@@ -681,13 +691,9 @@ test("failed durable device admission never runs and reports the failure for rec
     workspaceId: "work-a",
     agentId: "codex",
   };
-  await expect(request("dispatch_device_task", args)).rejects.toThrow(
-    "disk full",
-  );
+  await expect(request("dispatch_device_task", args)).rejects.toThrow("disk full");
   expect(useHub.getState().send).not.toHaveBeenCalled();
-  expect(useHub.getState().sessions[0].deviceTask?.error).toContain(
-    "任务没有启动",
-  );
+  expect(useHub.getState().sessions[0].deviceTask?.error).toContain("任务没有启动");
   await request("dispatch_device_task", args);
   expect(useHub.getState().send).not.toHaveBeenCalled();
 });
@@ -728,17 +734,16 @@ test("device results page actual assistant text only and cannot read other conve
     offset: first.nextOffset,
   });
   expect(second).toEqual({ text: text.slice(32000), nextOffset: null });
-  await expect(
-    request("device_task_result", { taskId: "unknown", sessionId: id }),
-  ).rejects.toThrow("不存在");
+  await expect(request("device_task_result", { taskId: "unknown", sessionId: id })).rejects.toThrow(
+    "不存在",
+  );
   await expect(
     request("device_task_result", { taskId: "device-task-result", offset: -1 }),
   ).rejects.toThrow("范围无效");
 });
 
 test("mobile pages to the earliest message while repeated live snapshots preserve prior agent history", async () => {
-  const { mergeHistory } =
-    await import("../../../packages/protocol/message-history");
+  const { mergeHistory } = await import("../../../packages/protocol/message-history");
   const { id } = await request("new_session", { agentId: "codex" });
   patchSession(id, (s) => ({
     ...s,
@@ -763,9 +768,7 @@ test("mobile pages to the earliest message while repeated live snapshots preserv
     state = mergeHistory(state, {
       ...state,
       sessions: state.sessions.map((s: any) =>
-        s.id === id
-          ? { ...s, messages: [...history.messages, ...s.messages] }
-          : s,
+        s.id === id ? { ...s, messages: [...history.messages, ...s.messages] } : s,
       ),
     });
     state = mergeHistory(state, await request("snapshot", { sessionId: id }));
@@ -774,9 +777,9 @@ test("mobile pages to the earliest message while repeated live snapshots preserv
   expect(messages).toHaveLength(103);
   expect(messages[0].id).toBe("history-0");
   expect(new Set(messages.map((m: any) => m.id)).size).toBe(103);
-  await expect(
-    request("message_history", { sessionId: id, before: "absent" }),
-  ).rejects.toThrow("历史消息位置已失效");
+  await expect(request("message_history", { sessionId: id, before: "absent" })).rejects.toThrow(
+    "历史消息位置已失效",
+  );
 });
 
 test("mobile team decisions require the exact pending question and explicit role consent", async () => {
@@ -842,13 +845,7 @@ test("mobile team decisions require the exact pending question and explicit role
     interactionId: "decision",
     approve: false,
   });
-  expect(respond).toHaveBeenLastCalledWith(
-    id,
-    "decision",
-    "",
-    false,
-    undefined,
-  );
+  expect(respond).toHaveBeenLastCalledWith(id, "decision", "", false, undefined);
   await expect(
     request("manage_team", {
       sessionId: id,
@@ -876,87 +873,195 @@ test("mobile team decisions require the exact pending question and explicit role
   );
 });
 
-test('device dispatch retains source conversation identity and rejects reusing it for another origin', async () => {
-  useHub.setState({ workspaces: [{ id:'remote-project',name:'远程项目',path:'/tmp' } as any] });
-  const origin = { sessionId:'origin-session',userMessageId:'origin-message',sessionName:'来源对话',deviceName:'办公室电脑' };
-  const args = { taskId:'device-source-123',text:'远端独立核验',workspaceId:'remote-project',agentId:'codex',origin };
-  const { id } = await request('dispatch_device_task', args);
-  const session = useHub.getState().sessions.find(s => s.id === id)!;
+test("device dispatch retains source conversation identity and rejects reusing it for another origin", async () => {
+  useHub.setState({
+    workspaces: [{ id: "remote-project", name: "远程项目", path: "/tmp" } as any],
+  });
+  const origin = {
+    sessionId: "origin-session",
+    userMessageId: "origin-message",
+    sessionName: "来源对话",
+    deviceName: "办公室电脑",
+  };
+  const args = {
+    taskId: "device-source-123",
+    text: "远端独立核验",
+    workspaceId: "remote-project",
+    agentId: "codex",
+    origin,
+  };
+  const { id } = await request("dispatch_device_task", args);
+  const session = useHub.getState().sessions.find((s) => s.id === id)!;
   expect(session.deviceTask?.origin).toEqual(origin);
-  await expect(request('dispatch_device_task', {...args,origin:{...origin,sessionId:'another-session'}})).rejects.toThrow('未重复派发');
-  await expect(request('dispatch_device_task', {...args,taskId:'invalid-source-123',origin:{...origin,deviceName:42}})).rejects.toThrow('来源会话信息');
+  await expect(
+    request("dispatch_device_task", {
+      ...args,
+      origin: { ...origin, sessionId: "another-session" },
+    }),
+  ).rejects.toThrow("未重复派发");
+  await expect(
+    request("dispatch_device_task", {
+      ...args,
+      taskId: "invalid-source-123",
+      origin: { ...origin, deviceName: 42 },
+    }),
+  ).rejects.toThrow("来源会话信息");
 });
 
 test("mobile keeps every project conversation beyond the former snapshot cap under verbose histories", async () => {
-  const { id } = await request("new_session", {agentId:"codex"});
-  const base = useHub.getState().sessions.find(s => s.id === id)!;
-  useHub.setState({sessions:Array.from({length:140},(_,i)=>({...base,id:i===0?id:'project-chat-'+i,name:'项目会话 '+i,workspaceId:'shared-project',created:i,messages:[{id:'m-'+i,role:'assistant',name:'Agent',time:i,blocks:[{id:'b-'+i,type:'tool',text:'大段执行记录'.repeat(20000)},{id:'reply-'+i,type:'text',text:'当前答复'+i}]}] as any}))});
-  const snapshot=await request("snapshot",{sessionId:id});
+  const { id } = await request("new_session", { agentId: "codex" });
+  const base = useHub.getState().sessions.find((s) => s.id === id)!;
+  useHub.setState({
+    sessions: Array.from({ length: 140 }, (_, i) => ({
+      ...base,
+      id: i === 0 ? id : "project-chat-" + i,
+      name: "项目会话 " + i,
+      workspaceId: "shared-project",
+      created: i,
+      messages: [
+        {
+          id: "m-" + i,
+          role: "assistant",
+          name: "Agent",
+          time: i,
+          blocks: [
+            { id: "b-" + i, type: "tool", text: "大段执行记录".repeat(20000) },
+            { id: "reply-" + i, type: "text", text: "当前答复" + i },
+          ],
+        },
+      ] as any,
+    })),
+  });
+  const snapshot = await request("snapshot", { sessionId: id });
   expect(snapshot.sessions).toHaveLength(140);
-  expect(snapshot.sessions.every((s:any)=>s.workspaceId==='shared-project')).toBe(true);
-  expect(new TextEncoder().encode(JSON.stringify(snapshot)).length).toBeLessThan(384*1024+50);
-  const selected=await request("snapshot",{sessionId:'project-chat-139'});
-  expect(selected.sessions.find((s:any)=>s.id==='project-chat-139').messages.at(-1).text).toBe('当前答复139');
+  expect(snapshot.sessions.every((s: any) => s.workspaceId === "shared-project")).toBe(true);
+  expect(new TextEncoder().encode(JSON.stringify(snapshot)).length).toBeLessThan(384 * 1024 + 50);
+  const selected = await request("snapshot", { sessionId: "project-chat-139" });
+  expect(selected.sessions.find((s: any) => s.id === "project-chat-139").messages.at(-1).text).toBe(
+    "当前答复139",
+  );
 });
 
-test('mobile detail reads the complete archived process record rather than its compact preview', async () => {
-  const session=useHub.getState().newSession()!;
-  const full='完整执行日志'.repeat(18000);
-  const hash='a'.repeat(64);
-  patchSession(session.id,s=>({...s,messages:[{id:'archived',name:'Agent',role:'assistant',time:1,status:'completed',blocks:[{id:'tool',type:'tool',text:'按需读取预览',textSource:hash,textBytes:full.length*3}]}]}));
-  mock.call.mockImplementation(async(command,args)=>command==='read_transcript_text'&&args.hash===hash?full:null);
-  let received='',offset=0;
+test("mobile detail reads the complete archived process record rather than its compact preview", async () => {
+  const session = useHub.getState().newSession()!;
+  const full = "完整执行日志".repeat(18000);
+  const hash = "a".repeat(64);
+  patchSession(session.id, (s) => ({
+    ...s,
+    messages: [
+      {
+        id: "archived",
+        name: "Agent",
+        role: "assistant",
+        time: 1,
+        status: "completed",
+        blocks: [
+          {
+            id: "tool",
+            type: "tool",
+            text: "按需读取预览",
+            textSource: hash,
+            textBytes: full.length * 3,
+          },
+        ],
+      },
+    ],
+  }));
+  mock.call.mockImplementation(async (command, args) =>
+    command === "read_transcript_text" && args.hash === hash ? full : null,
+  );
+  let received = "",
+    offset = 0;
   for (;;) {
-    const page=await request('get_message',{sessionId:session.id,messageId:'archived',blockId:'tool',offset});
-    expect(page.text.length).toBeLessThanOrEqual(32000);received+=page.text;
-    if(page.nextOffset===null)break;offset=page.nextOffset;
+    const page = await request("get_message", {
+      sessionId: session.id,
+      messageId: "archived",
+      blockId: "tool",
+      offset,
+    });
+    expect(page.text.length).toBeLessThanOrEqual(32000);
+    received += page.text;
+    if (page.nextOffset === null) break;
+    offset = page.nextOffset;
   }
   expect(received).toBe(full);
-  expect(mock.call).toHaveBeenCalledWith('read_transcript_text',{hash});
+  expect(mock.call).toHaveBeenCalledWith("read_transcript_text", { hash });
 });
-
 
 test("mobile can change Agent and model mid-run and branch with chat history", async () => {
   useHub.setState({
-    detections: [{ id: "codex", installed: true }, { id: "claude", installed: true }] as any,
+    detections: [
+      { id: "codex", installed: true },
+      { id: "claude", installed: true },
+    ] as any,
   });
-  mock.call.mockImplementation(async command => command === "discover_agent_models"
-    ? [{ id: "claude-model", name: "Claude model", internal: "private" }]
-    : null);
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models"
+      ? [{ id: "claude-model", name: "Claude model", internal: "private" }]
+      : null,
+  );
   const { id } = await request("new_session", { agentId: "codex" });
-  patchSession(id, session => ({
-    ...session, status: "thinking", nativeIds: { old: "old-thread" },
-    messages: [{ id: "previous", role: "user", name: "你", time: 1, blocks: [{ id: "text", type: "text", text: "历史消息" }] }],
+  patchSession(id, (session) => ({
+    ...session,
+    status: "thinking",
+    nativeIds: { old: "old-thread" },
+    messages: [
+      {
+        id: "previous",
+        role: "user",
+        name: "你",
+        time: 1,
+        blocks: [{ id: "text", type: "text", text: "历史消息" }],
+      },
+    ],
   }));
   const choices = await request("agent_models", { sessionId: id, agentId: "claude" });
   expect(choices.native).toEqual([{ id: "claude-model", name: "Claude model" }]);
-  const snapshot = await request("set_session_agent", { sessionId: id, agentId: "claude", nativeModel: "claude-model" });
+  const snapshot = await request("set_session_agent", {
+    sessionId: id,
+    agentId: "claude",
+    nativeModel: "claude-model",
+  });
   expect(snapshot.sessions.find((session: any) => session.id === id)).toMatchObject({
-    status: "thinking", agentId: "claude", nativeModel: "claude-model",
+    status: "thinking",
+    agentId: "claude",
+    nativeModel: "claude-model",
   });
   const fork = await request("fork_session", { sessionId: id });
   expect(fork.id).not.toBe(id);
   expect(fork.snapshot.sessions.find((session: any) => session.id === fork.id)).toMatchObject({
-    status: "idle", agentId: "claude", nativeModel: "claude-model",
+    status: "idle",
+    agentId: "claude",
+    nativeModel: "claude-model",
     messages: [expect.objectContaining({ text: "历史消息" })],
   });
-  expect(useHub.getState().sessions.find(session => session.id === id)).toMatchObject({ status: "thinking", nativeIds: {} });
+  expect(useHub.getState().sessions.find((session) => session.id === id)).toMatchObject({
+    status: "thinking",
+    nativeIds: {},
+  });
 });
 
 test("mobile send waits for queue receipt, reports rejection, and deduplicates retries", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const clientMessageId = crypto.randomUUID();
   const args = { sessionId: id, clientMessageId, text: "继续" };
-  const send = vi.fn()
+  const send = vi
+    .fn()
     .mockRejectedValueOnce(new Error("任务无法入队"))
     .mockImplementationOnce(async () => {
-      await new Promise<void>(resolve => {
+      await new Promise<void>((resolve) => {
         accept = () => {
-          patchSession(id, session => ({
+          patchSession(id, (session) => ({
             ...session,
-            queuedMessages: [{ id: clientMessageId, role: "user", name: "你", time: 1,
-              blocks: [{ id: "content", type: "text", text: args.text }],
-            }],
+            queuedMessages: [
+              {
+                id: clientMessageId,
+                role: "user",
+                name: "你",
+                time: 1,
+                blocks: [{ id: "content", type: "text", text: args.text }],
+              },
+            ],
           }));
           resolve();
         };
@@ -968,12 +1073,16 @@ test("mobile send waits for queue receipt, reports rejection, and deduplicates r
   const pending = request("send_message", args);
   const duplicate = request("send_message", args);
   let received = false;
-  void pending.then(() => { received = true; });
+  void pending.then(() => {
+    received = true;
+  });
   await Promise.resolve();
   expect(received).toBe(false);
   accept();
   await expect(Promise.all([pending, duplicate, request("send_message", args)])).resolves.toEqual([
-    { ok: true }, { ok: true }, { ok: true },
+    { ok: true },
+    { ok: true },
+    { ok: true },
   ]);
   expect(send).toHaveBeenCalledTimes(2);
 });

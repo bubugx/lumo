@@ -23,6 +23,32 @@ fn request(run: &str, cwd: &str) -> RunRequest {
 fn snapshot(text: &str) -> Value {
     json!({"sessions":[{"id":"session","messages":[{"id":"user","role":"user","blocks":[{"type":"text","text":text}]}]}]})
 }
+#[test]
+fn project_names_follow_the_source_workspace_for_worktrees_and_existing_memory() {
+    let fixture = Fixture::new();
+    let mut source = snapshot("检查工作区布局");
+    source["sessions"][0]["workspaceId"] = json!("workspace-lumo");
+    source["workspaces"] = json!([{"id":"workspace-lumo","name":"Lumo"}]);
+    let mut run = request("project-label", "/worktrees/7191fbf0-cb0a-4ba0-ac84-78a123408ab5");
+    prepare(&fixture.0, &mut run, &source).unwrap();
+    let store = fixture.store();
+    assert_eq!(store.turn("project-label").unwrap().unwrap().project, "Lumo");
+    store.db.execute("UPDATE memory_turns SET project='7191fbf0-cb0a-4ba0-ac84-78a123408ab5'", []).unwrap();
+    source["workspaces"][0]["name"] = json!("Lumo 工作台");
+    let mut overview = store.overview(&Filter::default()).unwrap();
+    store.resolve_project_names(&mut overview, &source).unwrap();
+    assert_eq!(overview["projects"][0]["name"], "Lumo 工作台");
+    assert_eq!(overview["turns"][0]["project"], "Lumo 工作台");
+    let mut detail = store.detail("turn:project-label").unwrap();
+    store.resolve_project_names(&mut detail, &source).unwrap();
+    assert_eq!(detail["turn"]["project"], "Lumo 工作台");
+    assert_eq!(store.turn("project-label").unwrap().unwrap().project, "7191fbf0-cb0a-4ba0-ac84-78a123408ab5");
+}
+#[test]
+fn removed_projects_keep_readable_names_and_never_expose_worktree_identifiers() {
+    assert_eq!(project_name(&Value::Null, "gone", "7191fbf0-cb0a-4ba0-ac84-78a123408ab5"), "历史项目（已移除）");
+    assert_eq!(project_name(&Value::Null, "gone", "AgentLens"), "AgentLens");
+}
 fn begin(f: &Fixture, run: &str, cwd: &str, text: &str) -> RunRequest {
     let mut req = request(run, cwd);
     prepare(&f.0, &mut req, &snapshot(text)).unwrap();

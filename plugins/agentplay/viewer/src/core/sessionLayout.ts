@@ -4,12 +4,7 @@
  * task/subagent strip above the timeline. Kept free of React so every rule
  * here is unit-tested (sessionLayout.test.ts).
  */
-import type {
-  SessionExplorerSession,
-  SessionMap,
-  SessionMapEvent,
-  SessionMapPr,
-} from './schema';
+import type { SessionExplorerSession, SessionMap, SessionMapEvent, SessionMapPr } from "./schema";
 import {
   NON_CALL,
   agentLabel,
@@ -31,7 +26,7 @@ import {
   type NodeType,
   type OutputTotals,
   type SessionTree,
-} from './sessionMapModel';
+} from "./sessionMapModel";
 import {
   hasReplayEvents,
   summarizeEvents,
@@ -39,7 +34,7 @@ import {
   type Scope,
   type TaskSummary,
   type TaskWindow,
-} from './sessionScope';
+} from "./sessionScope";
 
 // --- windows -----------------------------------------------------------------
 
@@ -52,7 +47,7 @@ export interface IndexWindow {
 /** First and last index of the events that pass `test`, or null. */
 export function indexWindow(
   events: readonly SessionMapEvent[],
-  test: (e: SessionMapEvent) => boolean
+  test: (e: SessionMapEvent) => boolean,
 ): IndexWindow | null {
   let start = -1;
   let end = -1;
@@ -67,21 +62,18 @@ export function indexWindow(
 /** The [first, last] event window a subagent ran in. */
 export const agentWindow = (
   events: readonly SessionMapEvent[],
-  agentId: string
+  agentId: string,
 ): IndexWindow | null => indexWindow(events, (e) => e.agent === agentId);
 
 /** The [first, last] event window of task `n` (events must be task-stamped). */
 export const taskIndexWindow = (
   events: readonly SessionMapEvent[],
-  n: number
+  n: number,
 ): IndexWindow | null => indexWindow(events, (e) => e.task === n);
 
 /** For every event of `agentId` (in order), its index in `events`: the map
  * from a lensed (subagent-only) replay back onto the whole session. */
-export function lensSourceIndex(
-  events: readonly SessionMapEvent[],
-  agentId: string
-): number[] {
+export function lensSourceIndex(events: readonly SessionMapEvent[], agentId: string): number[] {
   const out: number[] = [];
   events.forEach((e, i) => {
     if (e.agent === agentId) out.push(i);
@@ -114,12 +106,9 @@ export function windowProgress(w: IndexWindow | null, p: number): number {
 // --- tasks -------------------------------------------------------------------
 
 /** The task under the playhead, from the event's task stamp. */
-export function taskAt(
-  events: readonly SessionMapEvent[],
-  p: number
-): number | null {
+export function taskAt(events: readonly SessionMapEvent[], p: number): number | null {
   const t = events[p]?.task;
-  return typeof t === 'number' && t > 0 ? t : null;
+  return typeof t === "number" && t > 0 ? t : null;
 }
 
 /** The task `delta` steps from `n` (clamped to the list); with no current
@@ -127,7 +116,7 @@ export function taskAt(
 export function adjacentTask(
   tasks: readonly TaskWindow[],
   n: number | null,
-  delta: number
+  delta: number,
 ): number | null {
   if (!tasks.length) return null;
   const i = n == null ? -1 : tasks.findIndex((t) => t.n === n);
@@ -140,7 +129,7 @@ export function adjacentTask(
 export function taskSummaries(map: SessionMap): Map<number, TaskSummary> {
   const byTask = new Map<number, SessionMapEvent[]>();
   for (const e of map.events) {
-    if (typeof e.task !== 'number') continue;
+    if (typeof e.task !== "number") continue;
     const list = byTask.get(e.task);
     if (list) list.push(e);
     else byTask.set(e.task, [e]);
@@ -151,41 +140,36 @@ export function taskSummaries(map: SessionMap): Map<number, TaskSummary> {
       n,
       summarizeEvents(
         events,
-        events.map((e) => e.model ?? '')
-      )
+        events.map((e) => e.model ?? ""),
+      ),
     );
   return out;
 }
 
 /** "HH:MM–HH:MM" of a span that starts `startT` ms into the session. */
-export const spanLabel = (
-  sessionStart: string,
-  startT: number,
-  endT: number
-): string =>
+export const spanLabel = (sessionStart: string, startT: number, endT: number): string =>
   `${clockAt(sessionStart, startT).slice(0, 5)}–${clockAt(sessionStart, endT).slice(0, 5)}`;
 
 /** "$1.23", or "cost n/a" when nothing in the span was priced. */
 export const costLabel = (cost: number | null): string =>
-  cost != null && cost > 0 ? fmtUsd(cost) : 'cost n/a';
+  cost != null && cost > 0 ? fmtUsd(cost) : "cost n/a";
 
-const plural = (n: number, one: string, many = `${one}s`) =>
-  `${n} ${n === 1 ? one : many}`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Short "2 commits · 1 PR merged" line of the non-zero outputs. */
 export function outputsLine(o: OutputTotals, prsCreated = 0): string {
   const parts: string[] = [];
-  if (prsCreated) parts.push(plural(prsCreated, 'PR created', 'PRs created'));
-  if (o.prsMerged) parts.push(plural(o.prsMerged, 'PR merged', 'PRs merged'));
+  if (prsCreated) parts.push(plural(prsCreated, "PR created", "PRs created"));
+  if (o.prsMerged) parts.push(plural(o.prsMerged, "PR merged", "PRs merged"));
   if (o.prsClosed) parts.push(`${o.prsClosed} closed unmerged`);
-  if (o.prComments) parts.push(plural(o.prComments, 'PR comment'));
-  if (o.commits) parts.push(plural(o.commits, 'commit'));
-  if (o.ticketsCreated) parts.push(plural(o.ticketsCreated, 'ticket'));
+  if (o.prComments) parts.push(plural(o.prComments, "PR comment"));
+  if (o.commits) parts.push(plural(o.commits, "commit"));
+  if (o.ticketsCreated) parts.push(plural(o.ticketsCreated, "ticket"));
   if (o.ticketsUpdated) parts.push(`${o.ticketsUpdated} ticket updates`);
-  if (o.artifacts) parts.push(plural(o.artifacts, 'artifact'));
+  if (o.artifacts) parts.push(plural(o.artifacts, "artifact"));
   if (o.skillsCreated + o.skillsUpdated)
-    parts.push(plural(o.skillsCreated + o.skillsUpdated, 'skill write'));
-  return parts.join(' · ');
+    parts.push(plural(o.skillsCreated + o.skillsUpdated, "skill write"));
+  return parts.join(" · ");
 }
 
 // --- subagents ---------------------------------------------------------------
@@ -213,37 +197,34 @@ export interface SubagentInfo {
  * window, totals and parent task. `map` is the whole (task-stamped) session
  * map; subagents with no events in it are skipped.
  */
-export function orderedSubagents(
-  map: SessionMap,
-  ordinals: Map<string, number>
-): SubagentInfo[] {
+export function orderedSubagents(map: SessionMap, ordinals: Map<string, number>): SubagentInfo[] {
   const byAgent = new Map<string, number[]>();
   map.events.forEach((e, i) => {
-    if (!e.agent || e.agent === 'main') return;
+    if (!e.agent || e.agent === "main") return;
     const list = byAgent.get(e.agent);
     if (list) list.push(i);
     else byAgent.set(e.agent, [i]);
   });
   const spawnTask = new Map<string, number>();
   for (const e of map.events)
-    if (e.kind === 'subagent' && e.child && typeof e.task === 'number')
+    if (e.kind === "subagent" && e.child && typeof e.task === "number")
       if (!spawnTask.has(e.child)) spawnTask.set(e.child, e.task);
-  const rows: Omit<SubagentInfo, 'index'>[] = [];
+  const rows: Omit<SubagentInfo, "index">[] = [];
   for (const a of map.agents) {
-    if (a.id === 'main') continue;
+    if (a.id === "main") continue;
     const idx = byAgent.get(a.id);
     if (!idx?.length) continue;
     const events = idx.map((i) => map.events[i]);
     const s = summarizeEvents(
       events,
-      events.map((e) => e.model ?? '')
+      events.map((e) => e.model ?? ""),
     );
     const first = events[0];
     const last = events[events.length - 1];
     rows.push({
       id: a.id,
       label: agentLabel(map, a.id, ordinals),
-      type: a.subagentType || 'subagent',
+      type: a.subagentType || "subagent",
       window: { start: idx[0], end: idx[idx.length - 1] },
       startT: first.t,
       endT: last.t,
@@ -251,15 +232,12 @@ export function orderedSubagents(
       requests: s.requests,
       cost: s.cost,
       tokens: s.tokens,
-      parentTask:
-        spawnTask.get(a.id) ??
-        (typeof first.task === 'number' ? first.task : null),
+      parentTask: spawnTask.get(a.id) ?? (typeof first.task === "number" ? first.task : null),
     });
   }
   rows.sort(
     (x, y) =>
-      x.window.start - y.window.start ||
-      (ordinals.get(x.id) ?? 0) - (ordinals.get(y.id) ?? 0)
+      x.window.start - y.window.start || (ordinals.get(x.id) ?? 0) - (ordinals.get(y.id) ?? 0),
   );
   return rows.map((r, i) => ({ ...r, index: i + 1 }));
 }
@@ -269,7 +247,7 @@ export function orderedSubagents(
 export function adjacentSubagent(
   subs: readonly SubagentInfo[],
   id: string,
-  delta: number
+  delta: number,
 ): string | null {
   const i = subs.findIndex((s) => s.id === id);
   if (i < 0) return null;
@@ -296,18 +274,15 @@ export interface TouchedGroup {
  * "Outside repo", "Subagents", ...), each group and its items sorted by
  * touch count. Model nodes are left out: every request lights one.
  */
-export function touchedGroups(
-  tree: SessionTree,
-  refs: NodeRef[][]
-): TouchedGroup[] {
+export function touchedGroups(tree: SessionTree, refs: NodeRef[][]): TouchedGroup[] {
   const st = stateAt(refs, refs.length - 1);
   const groups = new Map<string, TouchedGroup & { total: number }>();
   for (const leaf of tree.leaves) {
-    if (leaf.type === 'model' || leaf.type === 'root') continue;
+    if (leaf.type === "model" || leaf.type === "root") continue;
     const cnt = st.get(leaf.id)?.cnt ?? 0;
     if (!cnt) continue;
     let top = leaf;
-    while (top.parent && top.parent.type !== 'root') top = top.parent;
+    while (top.parent && top.parent.type !== "root") top = top.parent;
     let g = groups.get(top.id);
     if (!g) {
       g = { id: top.id, name: top.name, items: [], total: 0 };
@@ -328,9 +303,9 @@ export function touchedGroups(
 // --- the one-line strip ----------------------------------------------------------
 
 export type StripState =
-  | { kind: 'sub'; id: string; playing: boolean }
+  | { kind: "sub"; id: string; playing: boolean }
   | {
-      kind: 'task';
+      kind: "task";
       n: number;
       playing: boolean;
       /** no task is selected: the strip follows the task under the playhead */
@@ -353,15 +328,12 @@ export function stripState(s: {
   taskCount: number;
 }): StripState {
   const visible = s.collapsed || s.playing;
-  if (s.sub != null)
-    return visible ? { kind: 'sub', id: s.sub, playing: s.playing } : null;
+  if (s.sub != null) return visible ? { kind: "sub", id: s.sub, playing: s.playing } : null;
   if (s.task != null)
-    return visible
-      ? { kind: 'task', n: s.task, playing: s.playing, followsPlayhead: false }
-      : null;
+    return visible ? { kind: "task", n: s.task, playing: s.playing, followsPlayhead: false } : null;
   if (s.playing && s.playheadTask != null && s.taskCount > 1)
     return {
-      kind: 'task',
+      kind: "task",
       n: s.playheadTask,
       playing: true,
       followsPlayhead: true,
@@ -371,54 +343,42 @@ export function stripState(s: {
 
 // --- sidebar -------------------------------------------------------------------
 
-export type SidebarTab = 'tasks' | 'errors' | 'subagents' | 'insights';
-export const SIDEBAR_TABS: readonly SidebarTab[] = [
-  'tasks',
-  'errors',
-  'subagents',
-  'insights',
-];
+export type SidebarTab = "tasks" | "errors" | "subagents" | "insights";
+export const SIDEBAR_TABS: readonly SidebarTab[] = ["tasks", "errors", "subagents", "insights"];
 
 /** Tabs a session's sidebar shows: Tasks only with more than one task,
  * Errors and Subagents only when it has any; Insights always. */
-export function sidebarTabs(
-  taskCount: number,
-  subCount: number,
-  errorCount = 0
-): SidebarTab[] {
+export function sidebarTabs(taskCount: number, subCount: number, errorCount = 0): SidebarTab[] {
   const out: SidebarTab[] = [];
-  if (taskCount > 1) out.push('tasks');
-  if (errorCount > 0) out.push('errors');
-  if (subCount > 0) out.push('subagents');
-  out.push('insights');
+  if (taskCount > 1) out.push("tasks");
+  if (errorCount > 0) out.push("errors");
+  if (subCount > 0) out.push("subagents");
+  out.push("insights");
   return out;
 }
 
 /** The tab to show: the requested one when it is available, else the first. */
 export const resolveSidebarTab = (
   want: SidebarTab | null,
-  available: readonly SidebarTab[]
-): SidebarTab =>
-  want && available.includes(want) ? want : (available[0] ?? 'insights');
+  available: readonly SidebarTab[],
+): SidebarTab => (want && available.includes(want) ? want : (available[0] ?? "insights"));
 
-export const SIDEBAR_COLLAPSED_KEY = 'session-explorer:sidebar-collapsed';
+export const SIDEBAR_COLLAPSED_KEY = "session-explorer:sidebar-collapsed";
 
-type MaybeStorage = Pick<Storage, 'getItem' | 'setItem'> | null | undefined;
+type MaybeStorage = Pick<Storage, "getItem" | "setItem"> | null | undefined;
 
 const defaultStorage = (): MaybeStorage => {
   try {
-    return typeof window === 'undefined' ? null : window.localStorage;
+    return typeof window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
 };
 
 /** Persisted collapsed state; false whenever storage is missing or throws. */
-export function readSidebarCollapsed(
-  storage: MaybeStorage = defaultStorage()
-): boolean {
+export function readSidebarCollapsed(storage: MaybeStorage = defaultStorage()): boolean {
   try {
-    return storage?.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+    return storage?.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
   } catch {
     return false;
   }
@@ -426,10 +386,10 @@ export function readSidebarCollapsed(
 
 export function writeSidebarCollapsed(
   collapsed: boolean,
-  storage: MaybeStorage = defaultStorage()
+  storage: MaybeStorage = defaultStorage(),
 ): void {
   try {
-    storage?.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+    storage?.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
   } catch {
     // private mode / blocked storage: the state just is not remembered
   }
@@ -465,15 +425,13 @@ export function subscribeSidebarCollapsed(listener: () => void): () => void {
   collapsedListeners.add(listener);
   const onStorage = (e: StorageEvent) => {
     if (e.key !== SIDEBAR_COLLAPSED_KEY) return;
-    collapsedMem = e.newValue === '1';
+    collapsedMem = e.newValue === "1";
     listener();
   };
-  if (typeof window !== 'undefined')
-    window.addEventListener('storage', onStorage);
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     collapsedListeners.delete(listener);
-    if (typeof window !== 'undefined')
-      window.removeEventListener('storage', onStorage);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -481,7 +439,7 @@ export function subscribeSidebarCollapsed(listener: () => void): () => void {
 export function taskStripMeta(
   startedAt: string,
   t: TaskWindow,
-  s: TaskSummary | undefined
+  s: TaskSummary | undefined,
 ): string {
   const parts = [
     spanLabel(startedAt, t.startT, t.endT),
@@ -489,9 +447,9 @@ export function taskStripMeta(
     costLabel(s?.cost ?? 0),
     `${s?.calls ?? 0} calls`,
   ];
-  const outs = s ? outputsLine(s.outputs, s.prsCreated) : '';
+  const outs = s ? outputsLine(s.outputs, s.prsCreated) : "";
   if (outs) parts.push(outs);
-  return parts.join(' · ');
+  return parts.join(" · ");
 }
 
 export function subStripMeta(startedAt: string, s: SubagentInfo): string {
@@ -500,7 +458,7 @@ export function subStripMeta(startedAt: string, s: SubagentInfo): string {
     `${s.calls} calls`,
     costLabel(s.cost),
     `${fmtTok(s.tokens)} tokens`,
-  ].join(' · ');
+  ].join(" · ");
 }
 
 /**
@@ -511,7 +469,7 @@ export function subStripMeta(startedAt: string, s: SubagentInfo): string {
 export function spanBarGeometry(
   startT: number,
   endT: number,
-  durationMs: number
+  durationMs: number,
 ): { left: number; width: number } {
   const MIN = 0.015;
   const d = Math.max(1, durationMs);
@@ -539,7 +497,7 @@ export function safeLinkUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
     const { protocol } = new URL(url);
-    return protocol === 'https:' || protocol === 'http:' ? url : null;
+    return protocol === "https:" || protocol === "http:" ? url : null;
   } catch {
     return null;
   }
@@ -550,7 +508,7 @@ export function safeLinkUrl(url: string | null | undefined): string | null {
 export function prMenuItems(prs: readonly SessionMapPr[]): PrMenuItem[] {
   const out = new Map<string, PrMenuItem>();
   for (const pr of prs) {
-    const key = `${pr.provider}:${pr.repo ?? ''}:${pr.number}`;
+    const key = `${pr.provider}:${pr.repo ?? ""}:${pr.number}`;
     if (out.has(key)) continue;
     out.set(key, {
       key,
@@ -564,8 +522,7 @@ export function prMenuItems(prs: readonly SessionMapPr[]): PrMenuItem[] {
 }
 
 /** "1 PR" / "9 PRs": the header's PR popover trigger. */
-export const prCountLabel = (n: number): string =>
-  n === 1 ? '1 PR' : `${n} PRs`;
+export const prCountLabel = (n: number): string => (n === 1 ? "1 PR" : `${n} PRs`);
 
 /** The one-line outcome: every non-zero output, in the order the old chip row
  * used.
@@ -578,28 +535,23 @@ export const prCountLabel = (n: number): string =>
 export function outcomeParts(map: SessionMap): string[] {
   const o = outputTotals(map.events);
   const items: [number, string, string?][] = [
-    [map.totals.prsCreated ?? 0, 'PR created', 'PRs created'],
-    [o.prsMerged, 'PR merged', 'PRs merged'],
-    [o.prsClosed, 'closed unmerged', 'closed unmerged'],
-    [o.prComments, 'PR comment'],
-    [o.commits, 'commit'],
-    [o.ticketsCreated, 'ticket created', 'tickets created'],
-    [o.ticketsUpdated, 'ticket updated', 'tickets updated'],
-    [o.artifacts, 'artifact'],
-    [o.skillsCreated, 'skill created', 'skills created'],
-    [o.skillsUpdated, 'skill updated', 'skills updated'],
-    [o.modelSwitches, 'model switch', 'model switches'],
+    [map.totals.prsCreated ?? 0, "PR created", "PRs created"],
+    [o.prsMerged, "PR merged", "PRs merged"],
+    [o.prsClosed, "closed unmerged", "closed unmerged"],
+    [o.prComments, "PR comment"],
+    [o.commits, "commit"],
+    [o.ticketsCreated, "ticket created", "tickets created"],
+    [o.ticketsUpdated, "ticket updated", "tickets updated"],
+    [o.artifacts, "artifact"],
+    [o.skillsCreated, "skill created", "skills created"],
+    [o.skillsUpdated, "skill updated", "skills updated"],
+    [o.modelSwitches, "model switch", "model switches"],
   ];
-  return items
-    .filter(([n]) => n > 0)
-    .map(([n, one, many]) => plural(n, one, many));
+  return items.filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many));
 }
 
 /** Toolbar trigger text for the task / prompt filter. */
-export function taskFilterLabel(
-  tasks: readonly TaskWindow[],
-  task: number | null
-): string {
+export function taskFilterLabel(tasks: readonly TaskWindow[], task: number | null): string {
   const t = task != null ? tasks.find((x) => x.n === task) : undefined;
   return t ? `${t.n} · ${t.name}` : `All ${taskNoun(tasks).many.toLowerCase()}`;
 }
@@ -617,26 +569,26 @@ export function detailsTitle(s: {
   noun: { one: string };
   scoped: boolean;
 }): string {
-  if (s.inspector) return 'Subagent';
+  if (s.inspector) return "Subagent";
   if (s.selected) return `${s.noun.one} ${s.selected.n} of ${s.taskCount}`;
-  return s.scoped ? 'Filtered session' : 'Whole session';
+  return s.scoped ? "Filtered session" : "Whole session";
 }
 
 /** "1,204 chars · 2 images · 1 URL" for a task's prompt row. */
 export function promptLine(
-  s: Pick<TaskSummary, 'promptChars' | 'promptImages' | 'promptUrls'>
+  s: Pick<TaskSummary, "promptChars" | "promptImages" | "promptUrls">,
 ): string {
-  const plural = (n: number, one: string) => `${n} ${one}${n > 1 ? 's' : ''}`;
+  const plural = (n: number, one: string) => `${n} ${one}${n > 1 ? "s" : ""}`;
   const parts = [`${s.promptChars} chars`];
-  if (s.promptImages) parts.push(plural(s.promptImages, 'image'));
-  if (s.promptUrls) parts.push(plural(s.promptUrls, 'URL'));
-  return parts.join(' · ');
+  if (s.promptImages) parts.push(plural(s.promptImages, "image"));
+  if (s.promptUrls) parts.push(plural(s.promptUrls, "URL"));
+  return parts.join(" · ");
 }
 
 /** The sessions list's day groups (list order kept; a day that reappears
  * later in the list starts a new group, as before). */
 export function groupSessionsByDay(
-  sessions: readonly SessionExplorerSession[]
+  sessions: readonly SessionExplorerSession[],
 ): { day: string; items: SessionExplorerSession[] }[] {
   const groups: { day: string; items: SessionExplorerSession[] }[] = [];
   for (const s of sessions) {
@@ -661,16 +613,13 @@ export interface AgentOption {
 
 /** The Agent picker's rows: the whole session, then every subagent (as
  * `Sub n: type`). Empty when the session ran no subagents. */
-export function agentOptions(
-  map: SessionMap,
-  ordinals: Map<string, number>
-): AgentOption[] {
-  const subs = map.agents.filter((a) => a.id !== 'main');
+export function agentOptions(map: SessionMap, ordinals: Map<string, number>): AgentOption[] {
+  const subs = map.agents.filter((a) => a.id !== "main");
   if (!subs.length) return [];
   return [
     {
-      id: 'main',
-      label: 'All agents',
+      id: "main",
+      label: "All agents",
       calls: map.totals.calls,
       cost: map.totals.costUsd,
     },
@@ -690,11 +639,11 @@ export function agentOptions(
  */
 export function agentOptionsInScope(
   options: readonly AgentOption[],
-  scoped: SessionMap
+  scoped: SessionMap,
 ): AgentOption[] {
   const active = new Set(scoped.events.map((e) => e.agent));
   return options.map((o) => {
-    if (o.id === 'main')
+    if (o.id === "main")
       return {
         ...o,
         calls: scoped.totals.calls,
@@ -715,17 +664,17 @@ export function agentOptionsInScope(
 export function emptyScopeDescription(
   scope: Scope,
   sub: string | null,
-  noun: { one: string }
+  noun: { one: string },
 ): string {
   const names = [
     scope.task != null ? noun.one.toLowerCase() : null,
-    scope.model != null ? 'model' : null,
-    sub ? 'agent' : null,
+    scope.model != null ? "model" : null,
+    sub ? "agent" : null,
   ].filter((n): n is string => n != null);
   const list =
     names.length > 1
-      ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-      : names.join('');
+      ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+      : names.join("");
   return `No events match the selected ${list}. Clear a filter above.`;
 }
 
@@ -733,15 +682,15 @@ export function emptyScopeDescription(
 export function sidebarRailLabel(s: {
   /** the open subagent's label, if any */
   subLabel: string | null;
-  mode: 'list' | 'session';
+  mode: "list" | "session";
   sessionId: string;
   taskCount: number;
   /** what the windows are called (`taskNoun`) */
   noun: { one: string; many: string };
 }): string {
   if (s.subLabel) return `↳ ${s.subLabel}`;
-  if (s.mode !== 'session') return 'Sessions';
-  const shortId = (s.sessionId.split(':').pop() ?? s.sessionId).slice(0, 8);
+  if (s.mode !== "session") return "Sessions";
+  const shortId = (s.sessionId.split(":").pop() ?? s.sessionId).slice(0, 8);
   return `${shortId} · ${s.taskCount} ${(s.taskCount === 1 ? s.noun.one : s.noun.many).toLowerCase()}`;
 }
 
@@ -771,80 +720,80 @@ export function sidebarRailLabel(s: {
  * - tokens:  `llm` requests that carry tokens
  */
 export type Category =
-  | 'prompt'
-  | 'error'
-  | 'delay'
-  | 'out'
-  | 'edit'
-  | 'explore'
-  | 'mcp'
-  | 'skill'
-  | 'tool'
-  | 'model'
-  | 'cost'
-  | 'tokens';
+  | "prompt"
+  | "error"
+  | "delay"
+  | "out"
+  | "edit"
+  | "explore"
+  | "mcp"
+  | "skill"
+  | "tool"
+  | "model"
+  | "cost"
+  | "tokens";
 
 export const CATEGORIES: readonly Category[] = [
-  'prompt',
-  'error',
-  'delay',
-  'out',
-  'edit',
-  'explore',
-  'mcp',
-  'skill',
-  'tool',
-  'model',
-  'cost',
-  'tokens',
+  "prompt",
+  "error",
+  "delay",
+  "out",
+  "edit",
+  "explore",
+  "mcp",
+  "skill",
+  "tool",
+  "model",
+  "cost",
+  "tokens",
 ];
 
 export const CATEGORY_LABEL: Record<Category, string> = {
-  prompt: 'Prompts',
-  error: 'Errors',
-  delay: 'Delays',
-  out: 'Outputs',
-  edit: 'Edits',
-  explore: 'Exploration',
-  mcp: 'MCP',
-  skill: 'Skill',
-  tool: 'Tools',
-  model: 'Model',
-  cost: 'Cost',
-  tokens: 'Tokens',
+  prompt: "Prompts",
+  error: "Errors",
+  delay: "Delays",
+  out: "Outputs",
+  edit: "Edits",
+  explore: "Exploration",
+  mcp: "MCP",
+  skill: "Skill",
+  tool: "Tools",
+  model: "Model",
+  cost: "Cost",
+  tokens: "Tokens",
 };
 
 /** Delays, Outputs and the activity categories are the noisiest, so the
  * dock starts on Prompts + Errors. */
-export const DEFAULT_CATEGORIES: readonly Category[] = ['prompt', 'error'];
+export const DEFAULT_CATEGORIES: readonly Category[] = ["prompt", "error"];
 
-const EXPLORE_KINDS = new Set(['read', 'search']);
-const MODEL_KINDS = new Set(['llm', 'model_switch']);
-const isMcp = (e: SessionMapEvent) => e.kind === 'mcp' || e.cat === 'mcp';
-const isSkill = (e: SessionMapEvent) => e.kind === 'skill' || e.cat === 'skill';
+const EXPLORE_KINDS = new Set(["read", "search"]);
+const MODEL_KINDS = new Set(["llm", "model_switch"]);
+const isMcp = (e: SessionMapEvent) => e.kind === "mcp" || e.cat === "mcp";
+const isSkill = (e: SessionMapEvent) => e.kind === "skill" || e.cat === "skill";
 /** A tool call that no more specific call category claims -- including
  * Outputs: an `exec` that opened a PR is an output, not "another tool". */
 const isOtherTool = (e: SessionMapEvent) =>
   !NON_CALL.has(e.kind) &&
-  e.kind !== 'edit' &&
+  e.kind !== "edit" &&
   !EXPLORE_KINDS.has(e.kind) &&
   !isMcp(e) &&
   !isSkill(e) &&
   !isOutputEvent(e);
 
 const CATEGORY_TEST: Record<Category, (e: SessionMapEvent) => boolean> = {
-  prompt: (e) => e.kind === 'user',
-  error: (e) => !!e.err || e.kind === 'error',
-  delay: (e) => e.kind === 'delay' || e.kind === 'compaction',
+  prompt: (e) => e.kind === "user",
+  error: (e) => !!e.err || e.kind === "error",
+  delay: (e) => e.kind === "delay" || e.kind === "compaction",
   out: isOutputEvent,
-  edit: (e) => e.kind === 'edit',
+  edit: (e) => e.kind === "edit",
   explore: (e) => EXPLORE_KINDS.has(e.kind),
   mcp: (e) => !NON_CALL.has(e.kind) && isMcp(e),
   skill: (e) => !NON_CALL.has(e.kind) && isSkill(e),
   tool: isOtherTool,
   model: (e) => MODEL_KINDS.has(e.kind),
-  cost: (e) => e.kind === 'llm' && (e.cost ?? 0) > 0,
-  tokens: (e) => e.kind === 'llm' && llmTokens(e) > 0,
+  cost: (e) => e.kind === "llm" && (e.cost ?? 0) > 0,
+  tokens: (e) => e.kind === "llm" && llmTokens(e) > 0,
 };
 
 /** Whether `e` belongs to `cat` (an event can be in several). */
@@ -852,10 +801,7 @@ export const categoryMatches = (e: SessionMapEvent, cat: Category): boolean =>
   CATEGORY_TEST[cat](e);
 
 /** Whether `e` belongs to any category in `cats`. */
-export const matchesAnyCategory = (
-  e: SessionMapEvent,
-  cats: Iterable<Category>
-): boolean => {
+export const matchesAnyCategory = (e: SessionMapEvent, cats: Iterable<Category>): boolean => {
   for (const c of cats) if (CATEGORY_TEST[c](e)) return true;
   return false;
 };
@@ -864,34 +810,30 @@ export const matchesAnyCategory = (
  * when none of its selected categories applies. `cost` / `tokens` are
  * measures of a model request, never primary. */
 const PRIMARY_ORDER: readonly Category[] = [
-  'prompt',
-  'delay',
-  'out',
-  'edit',
-  'explore',
-  'mcp',
-  'skill',
-  'model',
-  'tool',
+  "prompt",
+  "delay",
+  "out",
+  "edit",
+  "explore",
+  "mcp",
+  "skill",
+  "model",
+  "tool",
 ];
 
 /** The one category an event is drawn as. A standalone `error` signal is an
  * error; a failed call keeps the category of the call (its error shows
  * through `categoryMatches`). Every event has one (`tool` catches the rest). */
 export function categoryOf(e: SessionMapEvent): Category {
-  if (e.kind === 'error') return 'error';
-  return PRIMARY_ORDER.find((c) => CATEGORY_TEST[c](e)) ?? 'tool';
+  if (e.kind === "error") return "error";
+  return PRIMARY_ORDER.find((c) => CATEGORY_TEST[c](e)) ?? "tool";
 }
 
 /** The category to colour `e` by under a selection: the first selected one
  * it matches (so an errored edit reads red while Errors is on), else its
  * primary category. */
-export function displayCategory(
-  e: SessionMapEvent,
-  selected: ReadonlySet<Category>
-): Category {
-  for (const c of CATEGORIES)
-    if (selected.has(c) && CATEGORY_TEST[c](e)) return c;
+export function displayCategory(e: SessionMapEvent, selected: ReadonlySet<Category>): Category {
+  for (const c of CATEGORIES) if (selected.has(c) && CATEGORY_TEST[c](e)) return c;
   return categoryOf(e);
 }
 
@@ -900,7 +842,7 @@ export function displayCategory(
 export function categoryIndices(
   events: readonly SessionMapEvent[],
   cat: Category,
-  allow?: (i: number) => boolean
+  allow?: (i: number) => boolean,
 ): number[] {
   const out: number[] = [];
   events.forEach((e, i) => {
@@ -910,10 +852,7 @@ export function categoryIndices(
 }
 
 /** Toggle one category (the selection may become empty). */
-export function toggleCategory(
-  selected: ReadonlySet<Category>,
-  c: Category
-): Set<Category> {
+export function toggleCategory(selected: ReadonlySet<Category>, c: Category): Set<Category> {
   const next = new Set(selected);
   if (next.has(c)) next.delete(c);
   else next.add(c);
@@ -927,11 +866,10 @@ export function toggleCategory(
 export function pickHistory(
   history: readonly Category[],
   prev: ReadonlySet<Category>,
-  next: ReadonlySet<Category>
+  next: ReadonlySet<Category>,
 ): Category[] {
   const out = history.filter((c) => next.has(c));
-  for (const c of CATEGORIES)
-    if (next.has(c) && !prev.has(c) && !out.includes(c)) out.push(c);
+  for (const c of CATEGORIES) if (next.has(c) && !prev.has(c) && !out.includes(c)) out.push(c);
   return out;
 }
 
@@ -941,7 +879,7 @@ export function pickHistory(
 export function lastPicked(
   history: readonly Category[],
   selected: ReadonlySet<Category>,
-  eligible?: readonly Category[]
+  eligible?: readonly Category[],
 ): Category | null {
   const pickedSet = new Set(history);
   const order = [
@@ -959,8 +897,7 @@ export const ALL_CATEGORIES: ReadonlySet<Category> = new Set(CATEGORIES);
 
 /** The selection is exactly the default one. */
 export const isDefaultCategories = (s: ReadonlySet<Category>): boolean =>
-  s.size === DEFAULT_CATEGORIES.length &&
-  DEFAULT_CATEGORIES.every((c) => s.has(c));
+  s.size === DEFAULT_CATEGORIES.length && DEFAULT_CATEGORIES.every((c) => s.has(c));
 
 /** The selection narrows the map / Activity feed: anything but the default,
  * every category, or none of them (all three render unfiltered -- an empty
@@ -971,9 +908,9 @@ export const narrowsView = (s: ReadonlySet<Category>): boolean =>
 
 /** Which measure sizes the LLM marks on the Events bar: Cost wins when both
  * Cost and Tokens are selected. */
-export function sizeMetric(s: ReadonlySet<Category>): 'cost' | 'tokens' | null {
-  if (s.has('cost')) return 'cost';
-  if (s.has('tokens')) return 'tokens';
+export function sizeMetric(s: ReadonlySet<Category>): "cost" | "tokens" | null {
+  if (s.has("cost")) return "cost";
+  if (s.has("tokens")) return "tokens";
   return null;
 }
 
@@ -985,8 +922,7 @@ export function magnitude(v: number, max: number, floor = 0.12): number {
   return Math.max(floor, Math.min(1, Math.sqrt(v / max)));
 }
 
-const isCategory = (v: string): v is Category =>
-  (CATEGORIES as readonly string[]).includes(v);
+const isCategory = (v: string): v is Category => (CATEGORIES as readonly string[]).includes(v);
 
 /**
  * The chip selection from the URL: `ev` (a comma list of categories, `none`
@@ -994,9 +930,9 @@ const isCategory = (v: string): v is Category =>
  * never thrown on.
  */
 export function parseCategories(ev: string | null | undefined): Set<Category> {
-  if (ev === 'none') return new Set();
-  const keys = (ev ?? '')
-    .split(',')
+  if (ev === "none") return new Set();
+  const keys = (ev ?? "")
+    .split(",")
     .map((k) => k.trim())
     .filter(isCategory);
   if (keys.length) return new Set(CATEGORIES.filter((c) => keys.includes(c)));
@@ -1006,8 +942,8 @@ export function parseCategories(ev: string | null | undefined): Set<Category> {
 /** The `ev` URL value for a selection: null (no param) for the default. */
 export function serializeCategories(s: ReadonlySet<Category>): string | null {
   if (isDefaultCategories(s)) return null;
-  if (!s.size) return 'none';
-  return CATEGORIES.filter((c) => s.has(c)).join(',');
+  if (!s.size) return "none";
+  return CATEGORIES.filter((c) => s.has(c)).join(",");
 }
 
 /**
@@ -1021,7 +957,7 @@ export function mapFocus(
   tree: SessionTree,
   refs: readonly NodeRef[][],
   events: readonly SessionMapEvent[],
-  selected: ReadonlySet<Category>
+  selected: ReadonlySet<Category>,
 ): Set<string> | null {
   if (!narrowsView(selected)) return null;
   const ids: string[] = [];
@@ -1053,7 +989,7 @@ export function pathFocus(
   tree: SessionTree,
   refs: readonly NodeRef[][],
   events: readonly SessionMapEvent[],
-  seqs: readonly number[]
+  seqs: readonly number[],
 ): Set<string> | null {
   const want = new Set(seqs);
   const ids: string[] = [];
@@ -1080,7 +1016,7 @@ export function pathFocus(
  */
 export const mapChipSelection = (
   selected: ReadonlySet<Category>,
-  pathLit: boolean
+  pathLit: boolean,
 ): ReadonlySet<Category> => (pathLit ? ALL_CATEGORIES : selected);
 
 /** `refs`, with every event that doesn't match the selection blanked out.
@@ -1100,15 +1036,11 @@ export const mapChipSelection = (
  * light or get its label. Selected through some other category (e.g. an
  * errored LLM matched via Errors), the model stays passive: it wasn't
  * what the user asked to see, just incidental to the event that was. */
-const MODEL_CATEGORIES: ReadonlySet<Category> = new Set([
-  'model',
-  'cost',
-  'tokens',
-]);
+const MODEL_CATEGORIES: ReadonlySet<Category> = new Set(["model", "cost", "tokens"]);
 export function activeRefs(
   refs: NodeRef[][],
   events: readonly SessionMapEvent[],
-  selected: ReadonlySet<Category>
+  selected: ReadonlySet<Category>,
 ): NodeRef[][] {
   if (!narrowsView(selected)) return refs;
   const promotePassive = [...MODEL_CATEGORIES].some((c) => selected.has(c));
@@ -1131,7 +1063,7 @@ export function stepEvent(
   list: readonly number[],
   pinned: number | null,
   p: number,
-  dir: 1 | -1
+  dir: 1 | -1,
 ): number | null {
   if (!list.length) return null;
   const k = pinned == null ? -1 : list.indexOf(pinned);
@@ -1142,10 +1074,7 @@ export function stepEvent(
 }
 
 /** "k/N" when the pinned event is in `list`, else null. */
-export function stepPosition(
-  list: readonly number[],
-  pinned: number | null
-): string | null {
+export function stepPosition(list: readonly number[], pinned: number | null): string | null {
   const k = pinned == null ? -1 : list.indexOf(pinned);
   return k >= 0 ? `${k + 1}/${list.length}` : null;
 }
@@ -1154,7 +1083,7 @@ export function stepPosition(
  * order they started, labelled "n · type". */
 export function subagentLanes(
   subs: readonly SubagentInfo[],
-  events: readonly SessionMapEvent[]
+  events: readonly SessionMapEvent[],
 ): { id: string; label: string }[] {
   const present = new Set(events.map((e) => e.agent));
   return subs
@@ -1162,7 +1091,7 @@ export function subagentLanes(
     .map((s) => ({ id: s.id, label: `${s.index} · ${s.type}` }));
 }
 
-export const DOCK_HEIGHT_KEY = 'session-explorer:timeline-height';
+export const DOCK_HEIGHT_KEY = "session-explorer:timeline-height";
 /** The dock never gets shorter than this (header + a few lanes)... */
 export const DOCK_MIN_HEIGHT = 140;
 /** ...nor, when dragged, taller than this share of the explorer. */
@@ -1179,37 +1108,25 @@ export function clampDockHeight(h: number, containerH: number): number {
  * whatever a dragged `floor` had already reserved. The explorer extends by
  * exactly this below the fold, so turning on Subagents / Context scrolls the
  * page instead of shrinking the map. */
-export function dockOverflow(
-  dockH: number,
-  optionalH: number,
-  floor: number | null
-): number {
-  return Math.max(
-    0,
-    Math.round(dockH - Math.max(floor ?? 0, dockH - optionalH))
-  );
+export function dockOverflow(dockH: number, optionalH: number, floor: number | null): number {
+  return Math.max(0, Math.round(dockH - Math.max(floor ?? 0, dockH - optionalH)));
 }
 
 /** The persisted dock height, or null (content height) when it is unset,
  * unparseable, or storage is missing or throws. */
-export function readDockHeight(
-  storage: MaybeStorage = defaultStorage()
-): number | null {
+export function readDockHeight(storage: MaybeStorage = defaultStorage()): number | null {
   try {
-    const v = Number(storage?.getItem(DOCK_HEIGHT_KEY) ?? '');
+    const v = Number(storage?.getItem(DOCK_HEIGHT_KEY) ?? "");
     return Number.isFinite(v) && v >= DOCK_MIN_HEIGHT ? Math.round(v) : null;
   } catch {
     return null;
   }
 }
 
-export function writeDockHeight(
-  h: number | null,
-  storage: MaybeStorage = defaultStorage()
-): void {
+export function writeDockHeight(h: number | null, storage: MaybeStorage = defaultStorage()): void {
   try {
     // '' (reset) reads back as null: content height
-    storage?.setItem(DOCK_HEIGHT_KEY, h == null ? '' : String(Math.round(h)));
+    storage?.setItem(DOCK_HEIGHT_KEY, h == null ? "" : String(Math.round(h)));
   } catch {
     // private mode / blocked storage: the height just is not remembered
   }
@@ -1245,12 +1162,10 @@ export function subscribeDockHeight(listener: () => void): () => void {
     dockMem = readDockHeight();
     listener();
   };
-  if (typeof window !== 'undefined')
-    window.addEventListener('storage', onStorage);
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     dockListeners.delete(listener);
-    if (typeof window !== 'undefined')
-      window.removeEventListener('storage', onStorage);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -1296,7 +1211,7 @@ export interface ErrorGroup {
 const errorLabelOf = (e: SessionMapEvent): string => {
   const hookTitle = hookErrorTitle(e);
   if (hookTitle) return hookTitle;
-  if (e.kind === 'mcp') return [e.server, e.tool].filter(Boolean).join('.') || 'mcp';
+  if (e.kind === "mcp") return [e.server, e.tool].filter(Boolean).join(".") || "mcp";
   return e.verb || e.tool || e.kind;
 };
 
@@ -1304,7 +1219,7 @@ const errorLabelOf = (e: SessionMapEvent): string => {
  * outside a repo into a coarse bucket ("outside-repo", "/tmp (scratch)");
  * repeating that on every row crowds out the detail that does vary. */
 const errorTargetOf = (e: SessionMapEvent): string | undefined => {
-  const t = e.targets?.find((x) => x.label && x.scope !== 'outside');
+  const t = e.targets?.find((x) => x.label && x.scope !== "outside");
   return t?.label ?? undefined;
 };
 
@@ -1312,14 +1227,14 @@ const errorTargetOf = (e: SessionMapEvent): string | undefined => {
  * a per-call fix addresses, and they can outnumber tool failures, so they
  * must not bury the ones the harness can act on. */
 const PROVIDER_CLASSES = new Set([
-  'api_error',
-  'rate_limit',
-  'model_unavailable',
-  'server_error',
-  'overloaded',
-  'spend_limit',
-  'usage_limit',
-  'auth',
+  "api_error",
+  "rate_limit",
+  "model_unavailable",
+  "server_error",
+  "overloaded",
+  "spend_limit",
+  "usage_limit",
+  "auth",
 ]);
 
 /** How a failure is grouped and named.
@@ -1332,9 +1247,9 @@ function errorGroupOf(e: SessionMapEvent): { key: string; label: string } {
   // A hook failure is named for its hook: "Stop hook blocked" is a different
   // problem from "PostToolUse:Bash hook error".
   const hookTitle = hookErrorTitle(e);
-  if (hookTitle) return { key: `${cls}/${e.hook ?? ''}`, label: hookTitle };
-  if (cls && cls !== 'other') return { key: cls, label: errClassLabel(cls) };
-  const cat = typeof e.cat === 'string' ? e.cat : e.kind;
+  if (hookTitle) return { key: `${cls}/${e.hook ?? ""}`, label: hookTitle };
+  if (cls && cls !== "other") return { key: cls, label: errClassLabel(cls) };
+  const cat = typeof e.cat === "string" ? e.cat : e.kind;
   return { key: `cat:${cat}`, label: `${catLabel(cat)} failed` };
 }
 
@@ -1352,7 +1267,7 @@ export function sessionErrors(map: SessionMap): {
   const all: SessionError[] = [];
   const labelOfKey = new Map<string, string>();
   map.events.forEach((e, index) => {
-    if (!e.err && e.kind !== 'error') return;
+    if (!e.err && e.kind !== "error") return;
     const group = errorGroupOf(e);
     labelOfKey.set(group.key, group.label);
     all.push({
@@ -1361,11 +1276,11 @@ export function sessionErrors(map: SessionMap): {
       t: e.t ?? 0,
       label: errorLabelOf(e),
       errClass: group.key,
-      exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
-      durMs: typeof e.dur === 'number' ? e.dur : undefined,
+      exitCode: typeof e.exitCode === "number" ? e.exitCode : undefined,
+      durMs: typeof e.dur === "number" ? e.dur : undefined,
       target: errorTargetOf(e),
-      task: typeof e.task === 'number' ? e.task : undefined,
-      agent: e.agent ?? 'main',
+      task: typeof e.task === "number" ? e.task : undefined,
+      agent: e.agent ?? "main",
     });
   });
 
@@ -1383,12 +1298,12 @@ export function sessionErrors(map: SessionMap): {
     let worstRun = 1;
     let worstRunLabel: string | undefined;
     let run = 0;
-    let runLabel = '';
+    let runLabel = "";
     for (const err of all) {
       if (err.errClass === errClass && err.label === runLabel) run += 1;
       else {
         run = err.errClass === errClass ? 1 : 0;
-        runLabel = err.errClass === errClass ? err.label : '';
+        runLabel = err.errClass === errClass ? err.label : "";
       }
       if (run > worstRun) {
         worstRun = run;
@@ -1410,7 +1325,7 @@ export function sessionErrors(map: SessionMap): {
     (a, b) =>
       Number(a.provider) - Number(b.provider) ||
       b.worstRun - a.worstRun ||
-      b.errors.length - a.errors.length
+      b.errors.length - a.errors.length,
   );
   return { groups, total: all.length };
 }
@@ -1430,7 +1345,7 @@ export interface TaskErrors {
 function errorEventsBySessionSeq(map: SessionMap): SessionMapEvent[] {
   const out: SessionMapEvent[] = [];
   map.events.forEach((e, index) => {
-    if (!e.err && e.kind !== 'error') return;
+    if (!e.err && e.kind !== "error") return;
     out.push({ ...e, seq: srcSeqOf(e) ?? index });
   });
   return out;
@@ -1448,8 +1363,7 @@ export function wholeSessionErrors(map: SessionMap): {
 
 /** What clicking an Errors row does: seek the player, or re-scope first. */
 export type ErrorClickAction =
-  | { kind: 'seek'; index: number }
-  | { kind: 'jump'; task: number | null; seq: number };
+  { kind: "seek"; index: number } | { kind: "jump"; task: number | null; seq: number };
 
 /**
  * The list covers the whole session, the player may not. An error the current
@@ -1458,12 +1372,12 @@ export type ErrorClickAction =
  * task when it has none, and lands on it there.
  */
 export function errorClickAction(
-  err: Pick<SessionError, 'seq' | 'task'>,
-  scopedMap: SessionMap
+  err: Pick<SessionError, "seq" | "task">,
+  scopedMap: SessionMap,
 ): ErrorClickAction {
   const index = scopedMap.events.findIndex((e, i) => (srcSeqOf(e) ?? i) === err.seq);
-  if (index >= 0) return { kind: 'seek', index };
-  return { kind: 'jump', task: err.task ?? null, seq: err.seq };
+  if (index >= 0) return { kind: "seek", index };
+  return { kind: "jump", task: err.task ?? null, seq: err.seq };
 }
 
 /** Per task, how many errors it had and where its Errors list starts. Over the
@@ -1472,7 +1386,7 @@ export function errorClickAction(
 export function taskErrors(map: SessionMap): Map<number, TaskErrors> {
   const byTask = new Map<number, SessionMapEvent[]>();
   for (const ev of errorEventsBySessionSeq(map)) {
-    if (typeof ev.task !== 'number') continue;
+    if (typeof ev.task !== "number") continue;
     const list = byTask.get(ev.task);
     if (list) list.push(ev);
     else byTask.set(ev.task, [ev]);

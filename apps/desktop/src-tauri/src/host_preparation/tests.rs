@@ -53,6 +53,24 @@ fn input() -> SingleTurnPreparation {
     serde_json::from_value(fixture()["samples"][0]["input"].clone()).unwrap()
 }
 #[test]
+fn resumed_project_command_does_not_repeat_history_but_cold_and_retry_commands_keep_it() {
+    for (resumed, retry) in [(true, false), (false, false), (true, true)] {
+        let mut input: SingleTurnPreparation = serde_json::from_value(fixture()["samples"].as_array().unwrap()
+            .iter().find(|case| case["name"] == "command-expansion").unwrap()["input"].clone()).unwrap();
+        let messages = input.session["messages"].as_array_mut().unwrap();
+        messages.insert(0, json!({"id":"prior-user","role":"user","name":"用户","blocks":[{"id":"prior-text","type":"text","text":"HISTORY_MARKER"}]}));
+        messages.insert(1, json!({"id":"prior-answer","role":"assistant","name":"Agent","status":"completed","blocks":[{"id":"result","type":"text","text":"Prior result"}]}));
+        messages.last_mut().unwrap()["blocks"].as_array_mut().unwrap().push(json!({"id":"reference","type":"text","text":"REFERENCED_ACCEPTANCE","textReference":{"title":"Reference"}}));
+        input.session["nativeIds"] = if resumed { json!({"codex//":"native-thread"}) } else { json!({}) };
+        input.retry = retry;
+        let plan = prepare(input).unwrap();
+        assert_eq!(plan.request.prompt.contains("HISTORY_MARKER"), !resumed || retry);
+        assert!(plan.request.prompt.contains("检查 src：src 安全"));
+        assert!(plan.request.prompt.contains("REFERENCED_ACCEPTANCE"));
+        assert!(plan.resume_prompt.contains("REFERENCED_ACCEPTANCE"));
+    }
+}
+#[test]
 fn addressed_role_owns_single_turn_and_keeps_referenced_content() {
     let mut input = input();
     input.queued = true;
@@ -244,4 +262,21 @@ fn selected_design_reference_is_in_instructions_not_visible_user_text() {
     assert!(plan.request.instructions.contains("选中标题"));
     assert!(!plan.request.instructions.contains("other-node"));
     assert!(!plan.request.prompt.contains("唯一 commandId"));
+}
+
+#[test]
+fn lumo_reference_requests_read_only_guidance_only_for_the_current_turn() {
+    let mut request = input();
+    let user = request.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
+    user["mentionIds"] = json!(["lumo:guide"]);
+    let plan = prepare(request.clone()).unwrap();
+    assert!(plan.request.instructions.contains("tools_load({module:\"lumo\""));
+    assert!(plan.request.instructions.contains("lumo_guide"));
+    assert!(plan.request.instructions.contains("不代表批准创建"));
+    assert!(!plan.request.prompt.contains("不代表批准创建"));
+    request.session["messages"].as_array_mut().unwrap().push(json!({
+        "id":"next-user","role":"user","name":"用户",
+        "blocks":[{"id":"next-text","type":"text","text":"另一个普通问题"}]
+    }));
+    assert!(!prepare(request).unwrap().request.instructions.contains("## @lumo 能力指南"));
 }

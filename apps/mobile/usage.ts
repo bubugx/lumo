@@ -19,9 +19,7 @@ function init() {
     const enabled = (await AsyncStorage.getItem(enabledKey)) !== "false";
     let initial: UsageQueue | undefined;
     try {
-      initial =
-        JSON.parse((await AsyncStorage.getItem(queueKey)) || "null") ||
-        undefined;
+      initial = JSON.parse((await AsyncStorage.getItem(queueKey)) || "null") || undefined;
     } catch {}
     let installationId = await AsyncStorage.getItem("lumo.installation");
     if (!installationId) {
@@ -36,8 +34,7 @@ function init() {
         const platform =
           Platform.OS === "web"
             ? /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-              (/Macintosh/.test(navigator.userAgent) &&
-                navigator.maxTouchPoints > 1)
+              (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
               ? "ios"
               : /Android/.test(navigator.userAgent)
                 ? "android"
@@ -61,8 +58,7 @@ function init() {
               metrics,
             }),
           });
-          if (!response.ok)
-            throw new Error(`统计同步失败（${response.status}）`);
+          if (!response.ok) throw new Error(`统计同步失败（${response.status}）`);
         } finally {
           clearTimeout(timeout);
         }
@@ -89,8 +85,7 @@ function init() {
     AppState.addEventListener("change", (state) => {
       if (state === "active") void reporter?.flush();
     });
-    if (Platform.OS === "web")
-      window.addEventListener("online", () => void reporter?.flush());
+    if (Platform.OS === "web") window.addEventListener("online", () => void reporter?.flush());
   })().catch(() => {
     start = undefined;
     publish({

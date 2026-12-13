@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from "zod";
 
 /**
  * Session Explorer API boundary.
@@ -14,9 +14,9 @@ import { z } from 'zod';
  * this renderer can draw.
  */
 
-export const SESSION_MAP_SCHEMA_V1 = 'agentplay/v1';
+export const SESSION_MAP_SCHEMA_V1 = "agentplay/v1";
 /** The same v1 document under its original name; readers accept both. */
-export const SESSION_MAP_SCHEMA_V1_LEGACY = 'entelligence.session-map/v1';
+export const SESSION_MAP_SCHEMA_V1_LEGACY = "entelligence.session-map/v1";
 
 export const sessionExplorerStatusSchema = z
   .object({
@@ -37,14 +37,10 @@ export type SessionExplorerStatus = z.infer<typeof sessionExplorerStatusSchema>;
 const sessionRepoNameSchema = z
   .union([
     z.string(),
-    z
-      .object({ name: z.string().optional(), remote: z.string().optional() })
-      .passthrough(),
+    z.object({ name: z.string().optional(), remote: z.string().optional() }).passthrough(),
   ])
-  .transform((repo) =>
-    (typeof repo === 'string' ? repo : (repo.name ?? repo.remote ?? '')).trim()
-  )
-  .catch('');
+  .transform((repo) => (typeof repo === "string" ? repo : (repo.name ?? repo.remote ?? "")).trim())
+  .catch("");
 
 export const sessionExplorerSessionSchema = z
   .object({
@@ -53,7 +49,7 @@ export const sessionExplorerSessionSchema = z
     startedAt: z.string(),
     endedAt: z.string().nullable().default(null),
     durationMs: z.number().default(0),
-    agentTool: z.string().default('claude-code'),
+    agentTool: z.string().default("claude-code"),
     models: z.array(z.string()).default([]),
     repos: z
       .array(sessionRepoNameSchema)
@@ -72,10 +68,7 @@ export const sessionExplorerSessionSchema = z
     bytesGz: z.number().nullable().default(0),
     updatedAt: z.string().nullable().default(null),
     // optional signal summary (render when present)
-    errorsBySource: z
-      .record(z.string(), z.number())
-      .optional()
-      .catch(undefined),
+    errorsBySource: z.record(z.string(), z.number()).optional().catch(undefined),
     retries: z.number().optional().catch(undefined),
     delays: z.number().optional().catch(undefined),
     maxContext: z.number().optional().catch(undefined),
@@ -94,7 +87,7 @@ export const sessionExplorerSessionSchema = z
             url: z.string().optional(),
             state: z.string().optional(),
           })
-          .passthrough()
+          .passthrough(),
       )
       .optional()
       .catch(undefined),
@@ -111,7 +104,7 @@ export const sessionExplorerSessionSchema = z
               touch: z.string(),
               seq: z.number().nullable().default(0),
               n: z.number().default(1),
-            })
+            }),
           )
           .default([]),
       })
@@ -119,9 +112,7 @@ export const sessionExplorerSessionSchema = z
       .catch(undefined),
   })
   .passthrough();
-export type SessionExplorerSession = z.infer<
-  typeof sessionExplorerSessionSchema
->;
+export type SessionExplorerSession = z.infer<typeof sessionExplorerSessionSchema>;
 
 export const sessionExplorerSessionsSchema = z
   .object({
@@ -138,9 +129,7 @@ export const sessionExplorerSessionsSchema = z
       .catch(undefined),
   })
   .passthrough();
-export type SessionExplorerSessionsPage = z.infer<
-  typeof sessionExplorerSessionsSchema
->;
+export type SessionExplorerSessionsPage = z.infer<typeof sessionExplorerSessionsSchema>;
 
 /** One map entry in the batch answer: where to fetch it and its hash. */
 export const sessionExplorerMapMetaSchema = z
@@ -152,13 +141,11 @@ export const sessionExplorerMapMetaSchema = z
     bytesGz: z.number().nullable().default(0),
   })
   .passthrough();
-export type SessionExplorerMapMeta = z.infer<
-  typeof sessionExplorerMapMetaSchema
->;
+export type SessionExplorerMapMeta = z.infer<typeof sessionExplorerMapMetaSchema>;
 
 /** An id the server has no map for (unknown or removed row). */
 export const sessionExplorerMapMissingSchema = z
-  .object({ sessionId: z.string(), status: z.literal('not_found') })
+  .object({ sessionId: z.string(), status: z.literal("not_found") })
   .passthrough();
 
 /** `map/?session_id=A&session_id=B…` (1-20 ids). */
@@ -167,16 +154,12 @@ export const sessionExplorerMapBatchSchema = z
     success: z.boolean().optional(),
     expiresIn: z.number().default(300),
     maps: z
-      .array(
-        z.union([sessionExplorerMapMetaSchema, sessionExplorerMapMissingSchema])
-      )
+      .array(z.union([sessionExplorerMapMetaSchema, sessionExplorerMapMissingSchema]))
       .default([]),
   })
   .passthrough();
-export type SessionExplorerMapBatch = z.infer<
-  typeof sessionExplorerMapBatchSchema
->;
-export type SessionExplorerMapItem = SessionExplorerMapBatch['maps'][number];
+export type SessionExplorerMapBatch = z.infer<typeof sessionExplorerMapBatchSchema>;
+export type SessionExplorerMapItem = SessionExplorerMapBatch["maps"][number];
 
 /** `GET /api/prompt-images`: the images pasted into each user turn. `turn` is
  * 1-based over the session's main-agent user events (see `promptImageTurns`). */
@@ -194,14 +177,14 @@ export const promptImagesResponseSchema = z
                   .object({
                     i: z.number().int(),
                     pasteId: z.number().nullable().catch(null).default(null),
-                    mediaType: z.string().catch('').default(''),
+                    mediaType: z.string().catch("").default(""),
                     available: z.boolean().catch(false).default(false),
                   })
-                  .passthrough()
+                  .passthrough(),
               )
               .default([]),
           })
-          .passthrough()
+          .passthrough(),
       )
       .default([]),
   })
@@ -219,19 +202,17 @@ export const hookDetailResponseSchema = z
   .passthrough();
 export type HookDetailResponse = z.infer<typeof hookDetailResponseSchema>;
 
-export const isMapFound = (
-  item: SessionExplorerMapItem
-): item is SessionExplorerMapMeta =>
-  'url' in item && typeof item.url === 'string';
+export const isMapFound = (item: SessionExplorerMapItem): item is SessionExplorerMapMeta =>
+  "url" in item && typeof item.url === "string";
 
 // --- map document ---------------------------------------------------------
 
-const touchSchema = z.enum(['hit', 'read', 'edit']).catch('hit');
+const touchSchema = z.enum(["hit", "read", "edit"]).catch("hit");
 
 /** `targets[].op` / `files[].op`: closed vocabulary, but optional and
  * `.catch(undefined)` since most tool events touch no file at all. */
 const fileOpSchema = z
-  .enum(['create', 'modify', 'delete', 'rename-from', 'rename-to'])
+  .enum(["create", "modify", "delete", "rename-from", "rename-to"])
   .optional()
   .catch(undefined);
 
@@ -271,7 +252,7 @@ export const sessionMapEventSchema = z
     seq: optNum,
     t: z.number().default(0),
     kind: z.string(),
-    agent: z.string().default('main'),
+    agent: z.string().default("main"),
     err: z.boolean().default(false),
     tool: optStr,
     verb: optStr,
@@ -364,14 +345,11 @@ export const sessionMapTaskSchema = z
 
 export const sessionMapSchema = z
   .object({
-    schema: z.union([
-      z.literal(SESSION_MAP_SCHEMA_V1),
-      z.literal(SESSION_MAP_SCHEMA_V1_LEGACY),
-    ]),
+    schema: z.union([z.literal(SESSION_MAP_SCHEMA_V1), z.literal(SESSION_MAP_SCHEMA_V1_LEGACY)]),
     session: z
       .object({
         id: z.string(),
-        agentTool: z.string().default('claude-code'),
+        agentTool: z.string().default("claude-code"),
         cliVersion: optStr,
         timingApproximate: z.boolean().optional(),
         startedAt: z.string(),
@@ -414,11 +392,7 @@ export const sessionMapSchema = z
       })
       .passthrough(),
     repos: z
-      .array(
-        z
-          .object({ id: z.string(), name: z.string(), remote: optStr })
-          .passthrough()
-      )
+      .array(z.object({ id: z.string(), name: z.string(), remote: optStr }).passthrough())
       .default([]),
     files: z
       .array(
@@ -435,7 +409,7 @@ export const sessionMapSchema = z
             // not read this for its own scope (see fileCoverage/recomputeTotals)
             op: fileOpSchema,
           })
-          .passthrough()
+          .passthrough(),
       )
       .default([]),
     // Confirmed PR/MRs; `seq` points at the creating event.
@@ -452,7 +426,7 @@ export const sessionMapSchema = z
             seq: z.number(),
             state: optStr,
           })
-          .passthrough()
+          .passthrough(),
       )
       .default([]),
     agents: z
@@ -461,7 +435,7 @@ export const sessionMapSchema = z
           .object({
             id: z.string(),
             parent: z.string().nullable().default(null),
-            kind: z.string().default('main'),
+            kind: z.string().default("main"),
             subagentType: optStr,
             launchSeq: optNum,
             start: z.number().default(0),
@@ -472,7 +446,7 @@ export const sessionMapSchema = z
             cost: z.number().nullable().default(0),
             outcome: optStr,
           })
-          .passthrough()
+          .passthrough(),
       )
       .default([]),
     events: z.array(sessionMapEventSchema).default([]),
@@ -483,10 +457,10 @@ export const sessionMapSchema = z
   .passthrough();
 
 export type SessionMap = z.infer<typeof sessionMapSchema>;
-export type SessionMapEvent = SessionMap['events'][number];
-export type SessionMapTarget = NonNullable<SessionMapEvent['targets']>[number];
-export type SessionMapFile = SessionMap['files'][number];
-export type SessionMapAgent = SessionMap['agents'][number];
-export type SessionMapPr = SessionMap['prs'][number];
+export type SessionMapEvent = SessionMap["events"][number];
+export type SessionMapTarget = NonNullable<SessionMapEvent["targets"]>[number];
+export type SessionMapFile = SessionMap["files"][number];
+export type SessionMapAgent = SessionMap["agents"][number];
+export type SessionMapPr = SessionMap["prs"][number];
 export type SessionMapTask = z.infer<typeof sessionMapTaskSchema>;
-export type FileOp = NonNullable<SessionMapFile['op']>;
+export type FileOp = NonNullable<SessionMapFile["op"]>;

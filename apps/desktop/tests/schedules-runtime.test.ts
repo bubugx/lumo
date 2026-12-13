@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, Session } from "../src/lib/types";
 // Delivery has separate transport/recovery tests. Keep schedule lifecycle failure
 // injection independent from network side effects and asynchronous receipt saves.
-vi.mock("../src/lib/schedule-notifications", () => ({ flushScheduledNotifications: vi.fn(async () => {}) }));
+vi.mock("../src/lib/schedule-notifications", () => ({
+  flushScheduledNotifications: vi.fn(async () => {}),
+}));
 const fixture = vi.hoisted(() => ({
   state: {} as any,
   sequence: 0,
@@ -94,6 +96,25 @@ beforeEach(() => {
   };
 });
 describe("schedule permission and trigger contract", () => {
+  it("routes selected check output through the proposal tool instructions while preserving the saved prompt", async () => {
+    fixture.state.schedules = [plan({ outputTarget: "task-inbox" })];
+    await runScheduledTask("plan");
+    const prompt = fixture.state.send.mock.calls[0][0];
+    expect(prompt).toContain("inspect");
+    expect(prompt).toContain("本计划的输出目标是任务收件箱");
+    expect(prompt).toContain("task_inbox_propose");
+    expect(prompt).toContain("没有发现可执行工作时不提交任务");
+    expect(task().prompt).toBe("inspect");
+    expect(task().outputTarget).toBe("task-inbox");
+    expect(session().scheduleId).toBe("plan");
+  });
+  it("keeps ordinary schedule prompts unchanged and rejects an invalid output target", async () => {
+    await runScheduledTask("plan");
+    expect(fixture.state.send.mock.calls[0][0]).toBe("inspect");
+    await expect(
+      saveScheduledTask(plan({ id: "other", outputTarget: "webhook" as any })),
+    ).rejects.toThrow("输出目标无效");
+  });
   it("runs in an isolated background context without changing the open conversation and persists delivery", async () => {
     fixture.state.activeSession = "personal-chat";
     fixture.state.page = "schedules";
@@ -120,9 +141,7 @@ describe("schedule permission and trigger contract", () => {
   it("legacy terminal records backfill delivery once, and later conversation turns cannot replace it", async () => {
     await runScheduledTask("plan");
     delete task().runs[0].result;
-    session().messages[0].blocks = [
-      { id: "final", type: "text", text: "定时任务原始交付" },
-    ];
+    session().messages[0].blocks = [{ id: "final", type: "text", text: "定时任务原始交付" }];
     session().messages.push(
       { id: "manual", role: "user", name: "你", blocks: [], time: 3 },
       {
@@ -265,10 +284,7 @@ describe("field merge and lifecycle", () => {
   it("ordinary editing keeps due nextRun; cadence editing alone recalculates", async () => {
     fixture.state.schedules = [plan({ frequency: "interval" })];
     const original = structuredClone(task());
-    await saveScheduledTask(
-      { ...original, prompt: "new", time: "unused" },
-      original,
-    );
+    await saveScheduledTask({ ...original, prompt: "new", time: "unused" }, original);
     expect(task().nextRun).toBe(1);
     const current = structuredClone(task());
     await saveScheduledTask({ ...current, intervalMinutes: 10 }, current);
@@ -277,23 +293,21 @@ describe("field merge and lifecycle", () => {
   it("rejects same-field conflict, preserves other concurrent edits, and never resurrects a deleted plan", async () => {
     const original = structuredClone(task());
     fixture.state.schedules[0].prompt = "concurrent";
-    await expect(
-      saveScheduledTask({ ...original, prompt: "mine" }, original),
-    ).rejects.toThrow("已被修改");
+    await expect(saveScheduledTask({ ...original, prompt: "mine" }, original)).rejects.toThrow(
+      "已被修改",
+    );
     await saveScheduledTask({ ...original, name: "new name" }, original);
     expect(task().prompt).toBe("concurrent");
     await deleteScheduledTask("plan");
-    await expect(
-      saveScheduledTask({ ...original, name: "ghost" }, original),
-    ).rejects.toThrow("已删除");
+    await expect(saveScheduledTask({ ...original, name: "ghost" }, original)).rejects.toThrow(
+      "已删除",
+    );
   });
   it("failed edit save can retry after memory already changed", async () => {
     const original = structuredClone(task()),
       draft = { ...original, name: "new" };
     fixture.state.save.mockRejectedValueOnce(new Error("disk"));
-    await expect(saveScheduledTask(draft, original)).rejects.toThrow(
-      "保存未确认",
-    );
+    await expect(saveScheduledTask(draft, original)).rejects.toThrow("保存未确认");
     await saveScheduledTask(draft, original);
     expect(fixture.state.save).toHaveBeenCalledTimes(2);
     expect(task().name).toBe("new");
@@ -302,18 +316,13 @@ describe("field merge and lifecycle", () => {
     fixture.state.schedules = [plan({ enabled: false, lastTriggeredAt: 2 })];
     await setScheduledTaskEnabled("plan", true);
     expect(task().nextRun).toBeGreaterThan(Date.now());
-    expect(
-      Math.abs(new Date(task().time).getTime() - task().nextRun),
-    ).toBeLessThan(60000);
+    expect(Math.abs(new Date(task().time).getTime() - task().nextRun)).toBeLessThan(60000);
     expect(task().lastTriggeredAt).toBeUndefined();
   });
-  it.each([0, -1, Infinity, NaN])(
-    "rejects invalid interval %s",
-    async (intervalMinutes) => {
-      const draft = plan({ frequency: "interval", intervalMinutes });
-      await expect(saveScheduledTask(draft, task())).rejects.toThrow();
-    },
-  );
+  it.each([0, -1, Infinity, NaN])("rejects invalid interval %s", async (intervalMinutes) => {
+    const draft = plan({ frequency: "interval", intervalMinutes });
+    await expect(saveScheduledTask(draft, task())).rejects.toThrow();
+  });
   it("deletion keeps sessions and can retry failed disk persistence", async () => {
     await runScheduledTask("plan");
     const history = structuredClone(session());
@@ -354,10 +363,7 @@ describe("synchronous exclusion and sustained work", () => {
         scheduleId: "plan",
         status: "idle",
         messages: [],
-        execution:
-          kind === "goal" || kind === "loop"
-            ? { kind, status: "active" }
-            : undefined,
+        execution: kind === "goal" || kind === "loop" ? { kind, status: "active" } : undefined,
         queuedMessages: kind === "queue" ? [{ hostQueued: true }] : [],
       } as unknown as Session;
       if (kind === "approval" || kind === "thinking") old.status = kind;
@@ -498,9 +504,7 @@ it.each(["active", "paused", "error", "complete", "blocked"])(
       },
     ];
     await reconcileScheduledRuns();
-    expect(task().runs[0].dispatchState).toBe(
-      status === "active" ? "unknown" : undefined,
-    );
+    expect(task().runs[0].dispatchState).toBe(status === "active" ? "unknown" : undefined);
     expect(task().runs[0].status).toBe(
       (
         {
@@ -567,14 +571,12 @@ it("absent receipt cannot release a claim until host atomically seals delayed di
     }),
   );
   await runScheduledTask("plan");
-  await expect(
-    resolveUnacceptedScheduledRun("plan", task().runs[0].id),
-  ).rejects.toThrow("有效的封存回执");
+  await expect(resolveUnacceptedScheduledRun("plan", task().runs[0].id)).rejects.toThrow(
+    "有效的封存回执",
+  );
   expect(isScheduledTaskBusy("plan")).toBe(true);
   fixture.seal = { sessionId: "wrong", status: "not-started", sealedAt: 1 };
-  await expect(
-    resolveUnacceptedScheduledRun("plan", task().runs[0].id),
-  ).rejects.toThrow();
+  await expect(resolveUnacceptedScheduledRun("plan", task().runs[0].id)).rejects.toThrow();
   fixture.seal = {
     sessionId: session().id,
     status: "not-started",
@@ -695,10 +697,7 @@ it("saves a fixed native model without moving the schedule, then uses it in the 
     reasoningEffort: "high",
   });
   const fixed = structuredClone(task());
-  await saveScheduledTask(
-    { ...fixed, nativeModel: undefined, reasoningEffort: undefined },
-    fixed,
-  );
+  await saveScheduledTask({ ...fixed, nativeModel: undefined, reasoningEffort: undefined }, fixed);
   await runScheduledTask("plan", true);
   expect(session().nativeModel).toBeUndefined();
   expect(session().reasoningEffort).toBeUndefined();

@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.65"
+version = "0.1.66"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -63,7 +63,8 @@ portable-pty = { path = "vendor/portable-pty" }
 core-foundation = "0.10"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-core-graphics", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "NSColor", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-quartz-core", "objc2-core-graphics", "block2"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [target.'cfg(windows)'.dependencies]

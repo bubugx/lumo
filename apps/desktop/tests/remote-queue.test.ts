@@ -34,20 +34,17 @@ const actions = () => ({
 it("allows mobile queue operations during an active task and returns full editable text", async () => {
   const a = actions();
   const args = { messageId: "q", revision: 2 };
-  expect(
-    await manageRemoteQueue(session, { ...args, action: "read" }, a),
-  ).toEqual({ ok: true, text: "实际完整任务内容" });
+  expect(await manageRemoteQueue(session, { ...args, action: "read" }, a)).toEqual({
+    ok: true,
+    text: "实际完整任务内容",
+  });
   await manageRemoteQueue(
     session,
     { ...args, action: "lease", owner: "mobile:editor", editing: true },
     a,
   );
   expect(a.lease).toHaveBeenCalledWith("q", "mobile:editor", true);
-  await manageRemoteQueue(
-    session,
-    { ...args, action: "edit", text: "新内容" },
-    a,
-  );
+  await manageRemoteQueue(session, { ...args, action: "edit", text: "新内容" }, a);
   expect(a.edit).toHaveBeenCalledWith("q", "新内容");
   await manageRemoteQueue(session, { ...args, action: "send" }, a);
   expect(a.send).toHaveBeenCalledWith("q");
@@ -90,18 +87,10 @@ it("releases a mobile editor after deletion and surfaces rejected writes instead
   ).toEqual({ ok: true });
   a.edit.mockResolvedValueOnce(false);
   await expect(
-    manageRemoteQueue(
-      session,
-      { messageId: "q", revision: 2, action: "edit", text: "new" },
-      a,
-    ),
+    manageRemoteQueue(session, { messageId: "q", revision: 2, action: "edit", text: "new" }, a),
   ).rejects.toThrow("尚未保存");
   a.send.mockRejectedValueOnce(Error("native revision changed"));
   await expect(
-    manageRemoteQueue(
-      session,
-      { messageId: "q", revision: 2, action: "send" },
-      a,
-    ),
+    manageRemoteQueue(session, { messageId: "q", revision: 2, action: "send" }, a),
   ).rejects.toThrow("native revision changed");
 });

@@ -13,13 +13,14 @@ type AskMode = "text" | "confirm" | "choice" | "multiple";
 type WorkflowChoice = { id: string; label: string; next?: string };
 
 function nodePorts(node: WorkflowNode): WorkflowPort[] {
-  if (node.askMode === "choice") return node.choices!.map<WorkflowPort>(option => `choice:${option.id}`);
+  if (node.askMode === "choice")
+    return node.choices!.map<WorkflowPort>((option) => `choice:${option.id}`);
   return node.kind === "review" || node.askMode === "confirm" ? ["pass", "fail"] : ["next"];
 }
 
 function destinations(node: WorkflowNode, port: WorkflowPort) {
   if (port !== "next" && port !== "pass" && port !== "fail")
-    return [node.choices!.find(option => `choice:${option.id}` === port)!.next!];
+    return [node.choices!.find((option) => `choice:${option.id}` === port)!.next!];
   return node.routes?.[port] ?? [node[port]];
 }
 
@@ -58,12 +59,21 @@ export type WorkflowQuestion = {
 };
 export type WorkflowAnswer = { text: string; approved?: boolean; choiceIds?: string[] };
 
-export function selectedWorkflowChoices(mode: AskMode | undefined, choices: WorkflowQuestion["choices"], ids: unknown) {
+export function selectedWorkflowChoices(
+  mode: AskMode | undefined,
+  choices: WorkflowQuestion["choices"],
+  ids: unknown,
+) {
   if (mode !== "choice" && mode !== "multiple") return [];
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 4 ||
-      (mode === "choice" && ids.length !== 1) || new Set(ids).size !== ids.length)
+  if (
+    !Array.isArray(ids) ||
+    ids.length < 1 ||
+    ids.length > 4 ||
+    (mode === "choice" && ids.length !== 1) ||
+    new Set(ids).size !== ids.length
+  )
     throw Error("请选择有效的工作流选项");
-  const selected = choices?.filter(option => ids.includes(option.id)) || [];
+  const selected = choices?.filter((option) => ids.includes(option.id)) || [];
   if (selected.length !== ids.length) throw Error("请选择有效的工作流选项");
   return selected;
 }
@@ -99,7 +109,7 @@ function reference(value: unknown, field: string, required = false) {
 
 function resourceIds(value: unknown, field: string) {
   if (!Array.isArray(value) || value.length > 50) throw Error(`${field}最多绑定 50 项资源`);
-  return [...new Set(value.map(id => string(id, field, 250, true)))];
+  return [...new Set(value.map((id) => string(id, field, 250, true)))];
 }
 
 function number(value: unknown, min: number, max: number, field: string) {
@@ -119,16 +129,20 @@ export function parseWorkflow(value: unknown): Workflow {
     const name = string(node.name, `第 ${index + 1} 个节点的名称`, 80, true);
     const field = `节点「${name}」的`;
     const kind = node.kind as WorkflowNode["kind"];
-    if (!["task", "role", "workflow", "tool", "review", "custom", "ask"].includes(kind)) throw Error(`${field}类型无效`);
+    if (!["task", "role", "workflow", "tool", "review", "custom", "ask"].includes(kind))
+      throw Error(`${field}类型无效`);
     const mode = node.askMode as AskMode;
-    const askMode = kind === "ask" && (["text", "confirm", "choice", "multiple"] as const).includes(mode) ? mode : undefined;
+    const askMode =
+      kind === "ask" && (["text", "confirm", "choice", "multiple"] as const).includes(mode)
+        ? mode
+        : undefined;
     if (kind === "ask" && !askMode) throw Error(field + "询问方式无效");
     const decisions = kind === "review" || askMode === "confirm";
     let choices: WorkflowChoice[] | undefined;
     if (askMode === "choice" || askMode === "multiple") {
       if (!Array.isArray(node.choices) || node.choices.length < 2 || node.choices.length > 4)
         throw Error(field + "选项数量必须为 2 至 4 个");
-      choices = node.choices.map(value => {
+      choices = node.choices.map((value) => {
         const option = fields(value);
         return {
           id: reference(option.id, field + "选项标识", true),
@@ -136,20 +150,26 @@ export function parseWorkflow(value: unknown): Workflow {
           ...(askMode === "choice" ? { next: reference(option.next, field + "选项路线") } : {}),
         };
       });
-      if (new Set(choices.map(option => option.id)).size !== choices.length ||
-          new Set(choices.map(option => option.label)).size !== choices.length)
+      if (
+        new Set(choices.map((option) => option.id)).size !== choices.length ||
+        new Set(choices.map((option) => option.label)).size !== choices.length
+      )
         throw Error(field + "选项标识和名称不能重复");
     }
     const roleId = string(node.roleId, field + "角色", 250, kind === "role");
     const agentId = string(node.agentId, field + " Agent", 250);
-    const selection = kind !== "workflow" && kind !== "ask" && node.model !== undefined ? fields(node.model) : undefined;
+    const selection =
+      kind !== "workflow" && kind !== "ask" && node.model !== undefined
+        ? fields(node.model)
+        : undefined;
     const model = selection && {
       agentId: string(selection.agentId, field + "模型所属 Agent", 250, true),
       id: string(selection.id, field + "执行模型", 250, true),
     };
     if (model && (agentId ? model.agentId !== agentId : !roleId))
       throw Error(`${field}执行模型需要绑定到所选 Agent 或角色`);
-    const childId = kind === "workflow" ? reference(node.childId, field + "子工作流", true) : undefined;
+    const childId =
+      kind === "workflow" ? reference(node.childId, field + "子工作流", true) : undefined;
     if (childId && childId === data.id) throw Error(`${field}子工作流不能引用自身`);
     const toolFields = kind === "tool" ? fields(node.tool) : undefined;
     const tool = toolFields && {
@@ -160,13 +180,17 @@ export function parseWorkflow(value: unknown): Workflow {
     const routes: WorkflowNode["routes"] = {};
     if (node.routes !== undefined) {
       const raw = fields(node.routes);
-      const ports = decisions ? ["pass", "fail"] as const : askMode === "choice" ? [] : ["next"] as const;
+      const ports = decisions
+        ? (["pass", "fail"] as const)
+        : askMode === "choice"
+          ? []
+          : (["next"] as const);
       for (const port of ports) {
         if (raw[port] === undefined) continue;
         const values = raw[port];
         if (!Array.isArray(values) || values.length < 2 || values.length > 40)
           throw Error(field + "并发连线数量无效");
-        const ids = values.map(id => reference(id, field + "并发连线", true));
+        const ids = values.map((id) => reference(id, field + "并发连线", true));
         if (new Set(ids).size !== ids.length) throw Error(field + "并发连线重复");
         routes[port] = ids;
       }
@@ -177,7 +201,12 @@ export function parseWorkflow(value: unknown): Workflow {
       kind,
       ...(askMode ? { askMode } : {}),
       ...(choices ? { choices } : {}),
-      prompt: string(node.prompt, field + (kind === "review" ? "审核标准" : kind === "ask" ? "提问内容" : "任务指令"), 8000, kind !== "workflow"),
+      prompt: string(
+        node.prompt,
+        field + (kind === "review" ? "审核标准" : kind === "ask" ? "提问内容" : "任务指令"),
+        8000,
+        kind !== "workflow",
+      ),
       roleId,
       agentId,
       model,
@@ -189,22 +218,28 @@ export function parseWorkflow(value: unknown): Workflow {
       outputKey: reference(node.outputKey ?? "", field + "输出变量"),
       shareKey: reference(node.shareKey ?? "", field + "共享变量"),
       ...(Object.keys(routes).length ? { routes } : {}),
-      next: decisions || askMode === "choice" ? "" : routes.next?.[0] ?? reference(node.next, field + "下一步"),
-      pass: decisions ? routes.pass?.[0] ?? reference(node.pass, field + "通过分支") : "",
-      fail: decisions ? routes.fail?.[0] ?? reference(node.fail, field + "未通过分支") : "",
+      next:
+        decisions || askMode === "choice"
+          ? ""
+          : (routes.next?.[0] ?? reference(node.next, field + "下一步")),
+      pass: decisions ? (routes.pass?.[0] ?? reference(node.pass, field + "通过分支")) : "",
+      fail: decisions ? (routes.fail?.[0] ?? reference(node.fail, field + "未通过分支")) : "",
       x: number(node.x, -16000, 16000, field + "横坐标"),
       y: number(node.y, -16000, 16000, field + "纵坐标"),
     };
   });
   const start = reference(data.start, "入口节点", true);
-  const byId = new Map(nodes.map(node => [node.id, node]));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   if (byId.size !== nodes.length) throw Error("工作流包含重复的节点标识");
   if (!byId.has(start)) throw Error("请选择有效的入口节点");
-  const outputKeys = nodes.flatMap(node => node.outputKey ? [node.outputKey] : []);
-  if (new Set(outputKeys).size !== outputKeys.length) throw Error("同一工作流的节点输出变量名不能重复");
-  const targets = (node: WorkflowNode) => nodePorts(node).flatMap(port => destinations(node, port));
+  const outputKeys = nodes.flatMap((node) => (node.outputKey ? [node.outputKey] : []));
+  if (new Set(outputKeys).size !== outputKeys.length)
+    throw Error("同一工作流的节点输出变量名不能重复");
+  const targets = (node: WorkflowNode) =>
+    nodePorts(node).flatMap((port) => destinations(node, port));
   for (const node of nodes)
-    if (targets(node).some(id => id && !byId.has(id))) throw Error(`节点「${node.name}」连到了不存在的节点`);
+    if (targets(node).some((id) => id && !byId.has(id)))
+      throw Error(`节点「${node.name}」连到了不存在的节点`);
 
   const visited = new Set<string>();
   const pending = [start];
@@ -214,13 +249,14 @@ export function parseWorkflow(value: unknown): Workflow {
     if (visited.has(id)) continue;
     visited.add(id);
     const node = byId.get(id)!;
-    if (nodePorts(node).some(port => port !== "fail" && destinations(node, port).includes(""))) canFinish = true;
+    if (nodePorts(node).some((port) => port !== "fail" && destinations(node, port).includes("")))
+      canFinish = true;
     pending.push(...targets(node).filter(Boolean));
   }
-  const unreachable = nodes.find(node => !visited.has(node.id));
+  const unreachable = nodes.find((node) => !visited.has(node.id));
   if (unreachable) throw Error(`入口无法到达「${unreachable.name}」，请检查连线`);
   if (!canFinish) throw Error("至少需要一条从入口到达「完成工作流」的路线");
-  if (nodes.some(node => node.routes)) {
+  if (nodes.some((node) => node.routes)) {
     const checking = new Set<string>();
     const checked = new Set<string>();
     function checkCycles(id: string) {
@@ -234,7 +270,11 @@ export function parseWorkflow(value: unknown): Workflow {
     checkCycles(start);
   }
   return {
-    version: nodes.some(node => node.choices) ? 4 : nodes.some(node => node.routes) ? 3 : data.version,
+    version: nodes.some((node) => node.choices)
+      ? 4
+      : nodes.some((node) => node.routes)
+        ? 3
+        : data.version,
     id: reference(data.id, "工作流标识", true),
     name: string(data.name, "工作流名称", 80, true),
     description: string(data.description, "工作流说明", 300),
@@ -246,17 +286,22 @@ export function parseWorkflow(value: unknown): Workflow {
 }
 
 export function workflowEnabled(state: Pick<Hub, "plugins">) {
-  return state.plugins.some(plugin => plugin.id === WORKFLOW_PLUGIN && plugin.enabled &&
-    plugin.manifest.permissions.includes("storage"));
+  return state.plugins.some(
+    (plugin) =>
+      plugin.id === WORKFLOW_PLUGIN &&
+      plugin.enabled &&
+      plugin.manifest.permissions.includes("storage"),
+  );
 }
 
 export function workflowResources(state: Hub, session?: Pick<Session, "workspaceId">) {
-  const path = state.workspaces.find(workspace =>
-    workspace.id === (session ? session.workspaceId : state.activeWorkspace)
+  const path = state.workspaces.find(
+    (workspace) => workspace.id === (session ? session.workspaceId : state.activeWorkspace),
   )?.path;
-  return state.resources.filter(resource =>
-    (path && resource.path.startsWith(path + "/")) ||
-    (state.libraryRoot && resource.path.startsWith(state.libraryRoot + "/"))
+  return state.resources.filter(
+    (resource) =>
+      (path && resource.path.startsWith(path + "/")) ||
+      (state.libraryRoot && resource.path.startsWith(state.libraryRoot + "/")),
   );
 }
 
@@ -271,10 +316,16 @@ function database<T>(call: Call, action: string, args: Record<string, unknown>) 
 
 export async function listWorkflows(call: Call): Promise<Workflow[]> {
   const result: Workflow[] = [];
-  for (let offset = 0; ; ) {
-    const page = await database<{ items: { key: string; value?: unknown }[]; total: number }>(call, "list", {
-      includeValues: true, offset, limit: 20,
-    });
+  for (let offset = 0; ;) {
+    const page = await database<{ items: { key: string; value?: unknown }[]; total: number }>(
+      call,
+      "list",
+      {
+        includeValues: true,
+        offset,
+        limit: 20,
+      },
+    );
     for (const item of page.items) {
       try {
         const workflow = parseWorkflow(item.value);
@@ -299,14 +350,16 @@ export async function readWorkflow(call: Call, id: string) {
 
 export async function saveWorkflow(call: Call, value: unknown) {
   const workflow = parseWorkflow(value);
-  await workflowLibrary(workflow, id => readWorkflow(call, id));
+  await workflowLibrary(workflow, (id) => readWorkflow(call, id));
   await database(call, "set", { key: workflow.id, value: workflow });
   return workflow;
 }
 
 export async function deleteWorkflow(call: Call, id: unknown) {
   const key = reference(id, "工作流标识", true);
-  const parent = (await listWorkflows(call)).find(workflow => workflow.nodes.some(node => node.childId === key));
+  const parent = (await listWorkflows(call)).find((workflow) =>
+    workflow.nodes.some((node) => node.childId === key),
+  );
   if (parent) throw Error(`请先移除「${parent.name}」中对此子工作流的引用`);
   return database(call, "delete", { key });
 }
@@ -319,7 +372,9 @@ export interface WorkflowBinding {
 }
 
 export function workflowAgent(
-  override: string, role?: Role, session?: Pick<Session, "agentId" | "providerInstanceId">,
+  override: string,
+  role?: Role,
+  session?: Pick<Session, "agentId" | "providerInstanceId">,
 ) {
   const inherited = role ?? session;
   const agentId = override || inherited?.agentId || "";
@@ -329,41 +384,66 @@ export function workflowAgent(
   };
 }
 
-export function bindWorkflow(workflow: Workflow, state: Hub, session: Pick<Session, "workspaceId" | "agentId" | "providerInstanceId">,
-  inherited: string[] = [], allowUnavailableInheritedAgent = false) {
+export function bindWorkflow(
+  workflow: Workflow,
+  state: Hub,
+  session: Pick<Session, "workspaceId" | "agentId" | "providerInstanceId">,
+  inherited: string[] = [],
+  allowUnavailableInheritedAgent = false,
+) {
   const resources = workflowResources(state, session);
-  return new Map(workflow.nodes.map(node => {
-    const fail = (reason: string): never => {
-      throw Error(`节点「${node.name}」${reason}`);
-    };
-    const role = state.roles.find(item => item.id === node.roleId);
-    if (node.roleId && !role) fail("绑定的角色已移除");
-    const agent = workflowAgent(node.agentId, role, session);
-    const { agentId } = agent;
-    if (node.model && node.model.agentId !== agentId)
-      fail("配置的模型不属于当前执行 Agent，请重新选择模型");
-    if (node.kind !== "workflow" && node.kind !== "ask" &&
-        (!allowUnavailableInheritedAgent || node.agentId || node.roleId) && (!state.agents.some(agent => agent.id === agentId) ||
-        !state.detections.some(detection => detection.id === agentId && detection.installed)))
-      fail("绑定的 Agent 不可用，请检查 Agent 配置");
-    const bindings = [
-      ["skill", node.skillIds],
-      ["mcp", [...node.mcpIds, ...(node.tool ? [node.tool.resourceId] : [])]],
-      ["knowledge", [...workflow.knowledgeIds, ...node.knowledgeIds]],
-    ] as const;
-    for (const [kind, ids] of bindings)
-      if (ids.some(id => !resources.some(resource => resource.id === id && resource.kind === kind)))
-        fail(`有 ${{ skill: "Skill", mcp: "MCP", knowledge: "知识库" }[kind]} 绑定不在当前项目或全局资源库中`);
-    if (node.tool) {
-      const config = resources.find(item => item.id === node.tool!.resourceId)!;
-      try {
-        if (!Object.hasOwn(parseMcpDocument(config.content).mcpServers, node.tool.server)) throw Error();
-      } catch { fail("指定的 MCP 服务不在所选配置中"); }
-    }
-    return [node.id, {
-      ...agent, role, resourceIds: [...new Set([...inherited, ...bindings.flatMap(([, ids]) => ids)])],
-    } satisfies WorkflowBinding] as const;
-  }));
+  return new Map(
+    workflow.nodes.map((node) => {
+      const fail = (reason: string): never => {
+        throw Error(`节点「${node.name}」${reason}`);
+      };
+      const role = state.roles.find((item) => item.id === node.roleId);
+      if (node.roleId && !role) fail("绑定的角色已移除");
+      const agent = workflowAgent(node.agentId, role, session);
+      const { agentId } = agent;
+      if (node.model && node.model.agentId !== agentId)
+        fail("配置的模型不属于当前执行 Agent，请重新选择模型");
+      if (
+        node.kind !== "workflow" &&
+        node.kind !== "ask" &&
+        (!allowUnavailableInheritedAgent || node.agentId || node.roleId) &&
+        (!state.agents.some((agent) => agent.id === agentId) ||
+          !state.detections.some((detection) => detection.id === agentId && detection.installed))
+      )
+        fail("绑定的 Agent 不可用，请检查 Agent 配置");
+      const bindings = [
+        ["skill", node.skillIds],
+        ["mcp", [...node.mcpIds, ...(node.tool ? [node.tool.resourceId] : [])]],
+        ["knowledge", [...workflow.knowledgeIds, ...node.knowledgeIds]],
+      ] as const;
+      for (const [kind, ids] of bindings)
+        if (
+          ids.some(
+            (id) => !resources.some((resource) => resource.id === id && resource.kind === kind),
+          )
+        )
+          fail(
+            `有 ${{ skill: "Skill", mcp: "MCP", knowledge: "知识库" }[kind]} 绑定不在当前项目或全局资源库中`,
+          );
+      if (node.tool) {
+        const config = resources.find((item) => item.id === node.tool!.resourceId)!;
+        try {
+          if (!Object.hasOwn(parseMcpDocument(config.content).mcpServers, node.tool.server))
+            throw Error();
+        } catch {
+          fail("指定的 MCP 服务不在所选配置中");
+        }
+      }
+      return [
+        node.id,
+        {
+          ...agent,
+          role,
+          resourceIds: [...new Set([...inherited, ...bindings.flatMap(([, ids]) => ids)])],
+        } satisfies WorkflowBinding,
+      ] as const;
+    }),
+  );
 }
 
 export interface WorkflowVisit {
@@ -380,18 +460,21 @@ export interface WorkflowVisit {
 
 export function workflowToolOutput(tool: NonNullable<WorkflowNode["tool"]>, messages: Message[]) {
   const qualified = `mcp__${tool.server}__${tool.name}`;
-  const blocks = messages.flatMap(message => message.blocks);
+  const blocks = messages.flatMap((message) => message.blocks);
   for (const block of blocks.reverse()) {
     if (block.type !== "tool") continue;
     try {
       const data = JSON.parse(block.text);
-      const codex = data.type === "mcpToolCall" && data.server === tool.server && data.tool === tool.name;
+      const codex =
+        data.type === "mcpToolCall" && data.server === tool.server && data.tool === tool.name;
       const named = [data.name, data.title, data.rawInput?.name].includes(qualified);
       if ((!codex && !named) || String(data.status).toLowerCase() !== "completed") continue;
       const result = data.result ?? data.output ?? data.rawOutput ?? data.content;
       if (result == null || result.isError || result.is_error) continue;
       return typeof result === "string" ? result : JSON.stringify(result);
-    } catch { /* Tool display can contain provider-specific text. */ }
+    } catch {
+      /* Tool display can contain provider-specific text. */
+    }
   }
   throw Error(`未收到 MCP 工具「${tool.name}」的成功回执`);
 }
@@ -405,7 +488,7 @@ export async function workflowLibrary(root: Workflow, read: (id: string) => Prom
     if (++visits > 400) throw Error("子工作流引用过多");
     for (const node of workflow.nodes) {
       if (!node.childId) continue;
-      const child = definitions.get(node.childId) || await read(node.childId);
+      const child = definitions.get(node.childId) || (await read(node.childId));
       definitions.set(child.id, child);
       await load(child, [...ancestors, workflow.id]);
     }
@@ -415,13 +498,24 @@ export async function workflowLibrary(root: Workflow, read: (id: string) => Prom
 }
 
 type Output = NonNullable<WorkflowVisit["previous"]>;
-type Decision = (node: WorkflowNode, passed: boolean, next?: WorkflowNode, path?: string, choice?: string) => void;
+type Decision = (
+  node: WorkflowNode,
+  passed: boolean,
+  next?: WorkflowNode,
+  path?: string,
+  choice?: string,
+) => void;
 
 export async function runWorkflowGraph(
   root: Workflow,
   definitions: Map<string, Workflow>,
   input: string,
-  execute: (visit: WorkflowVisit, workflow: Workflow, input: string, inheritedFrom: { workflow: Workflow; node: WorkflowNode }[]) => Promise<string>,
+  execute: (
+    visit: WorkflowVisit,
+    workflow: Workflow,
+    input: string,
+    inheritedFrom: { workflow: Workflow; node: WorkflowNode }[],
+  ) => Promise<string>,
   decision: Decision,
   stopped: () => boolean,
   childStarted?: (node: WorkflowNode, child: Workflow) => void,
@@ -431,10 +525,12 @@ export async function runWorkflowGraph(
   let steps = 0;
   const shared = new Map<string, string>();
   async function drive(
-    workflow: Workflow, input: string, path: string,
+    workflow: Workflow,
+    input: string,
+    path: string,
     inheritedFrom: { workflow: Workflow; node: WorkflowNode }[],
   ): Promise<string | null> {
-    const nodes = new Map(workflow.nodes.map(node => [node.id, node]));
+    const nodes = new Map(workflow.nodes.map((node) => [node.id, node]));
     const attempts = new Map<string, number>();
     const outputs = new Map<string, string>();
     const named = new Map<string, string>();
@@ -442,19 +538,35 @@ export async function runWorkflowGraph(
     async function runNode(node: WorkflowNode, previous?: Output, review?: string) {
       if (stopped()) return null;
       const number = ++localSteps;
-      if (number > workflow.maxSteps) throw Error(`工作流「${workflow.name}」已达到 ${workflow.maxSteps} 步运行上限`);
+      if (number > workflow.maxSteps)
+        throw Error(`工作流「${workflow.name}」已达到 ${workflow.maxSteps} 步运行上限`);
       if (++steps > root.maxSteps) throw Error(`已达到 ${root.maxSteps} 步运行上限`);
       const attempt = (attempts.get(node.id) || 0) + 1;
       attempts.set(node.id, attempt);
-      const prompt = node.prompt.replace(/\{\{\s*(input|previous|outputs\.[a-z0-9_-]+|context\.[a-z0-9_-]+)\s*\}\}/g, (_, token: string) => {
-        if (token === "input") return input.slice(-16000);
-        if (token === "previous") return previous?.output || "（暂无上一步输出）";
-        const [scope, key] = token.split(".");
-        return (scope === "outputs" ? named : shared).get(key) ?? `（${token} 尚无值）`;
-      }).slice(0, 100000);
+      const prompt = node.prompt
+        .replace(
+          /\{\{\s*(input|previous|outputs\.[a-z0-9_-]+|context\.[a-z0-9_-]+)\s*\}\}/g,
+          (_, token: string) => {
+            if (token === "input") return input.slice(-16000);
+            if (token === "previous") return previous?.output || "（暂无上一步输出）";
+            const [scope, key] = token.split(".");
+            return (scope === "outputs" ? named : shared).get(key) ?? `（${token} 尚无值）`;
+          },
+        )
+        .slice(0, 100000);
       const visit = {
-        node, number, attempt, previous, review, priorOutput: outputs.get(node.id),
-        prompt, path, shared: Array.from(shared, ([key, value]) => `${key}: ${value.slice(-4000)}`).reverse().join("\n\n").slice(0, 24000),
+        node,
+        number,
+        attempt,
+        previous,
+        review,
+        priorOutput: outputs.get(node.id),
+        prompt,
+        path,
+        shared: Array.from(shared, ([key, value]) => `${key}: ${value.slice(-4000)}`)
+          .reverse()
+          .join("\n\n")
+          .slice(0, 24000),
       };
       let output: string | null;
       let approved: boolean | undefined;
@@ -470,7 +582,10 @@ export async function runWorkflowGraph(
         if (!child) throw Error(`节点「${node.name}」引用的子工作流无法读取`);
         childStarted?.(node, child);
         const childInput = prompt.trim() || previous?.output || input;
-        output = await drive(child, childInput, path ? `${path} / ${child.name}` : child.name, [...inheritedFrom, { workflow, node }]);
+        output = await drive(child, childInput, path ? `${path} / ${child.name}` : child.name, [
+          ...inheritedFrom,
+          { workflow, node },
+        ]);
       } else output = await execute(visit, workflow, input, inheritedFrom);
       if (stopped() || output === null) return null;
       let value = output.slice(-16000);
@@ -495,9 +610,12 @@ export async function runWorkflowGraph(
         port = passed ? "pass" : "fail";
         const next = destinations(node, port);
         for (const id of next) decision(node, passed, nodes.get(id), path);
-        if (!passed && next.includes("")) throw Error(node.kind === "review"
-          ? `审核「${node.name}」未通过`
-          : `用户拒绝了「${node.name}」，工作流已停止`);
+        if (!passed && next.includes(""))
+          throw Error(
+            node.kind === "review"
+              ? `审核「${node.name}」未通过`
+              : `用户拒绝了「${node.name}」，工作流已停止`,
+          );
       }
       outputs.set(node.id, value);
       if (node.outputKey) named.set(node.outputKey, value);
@@ -505,7 +623,7 @@ export async function runWorkflowGraph(
       return { value, targets: destinations(node, port).filter(Boolean) };
     }
 
-    if (!workflow.nodes.some(node => node.routes)) {
+    if (!workflow.nodes.some((node) => node.routes)) {
       let previous: Output | undefined;
       let finalOutput = "";
       let review: string | undefined;
@@ -530,7 +648,11 @@ export async function runWorkflowGraph(
     type VisitResult = NonNullable<Awaited<ReturnType<typeof runNode>>>;
     const parents = new Map<string, WorkflowNode[]>();
     for (const node of workflow.nodes) {
-      for (const id of new Set(nodePorts(node).flatMap(port => destinations(node, port)).filter(Boolean))) {
+      for (const id of new Set(
+        nodePorts(node)
+          .flatMap((port) => destinations(node, port))
+          .filter(Boolean),
+      )) {
         const incoming = parents.get(id) ?? [];
         incoming.push(node);
         parents.set(id, incoming);
@@ -541,40 +663,55 @@ export async function runWorkflowGraph(
     const schedule = (node: WorkflowNode): Promise<VisitResult | null> => {
       const existing = jobs.get(node.id);
       if (existing) return existing;
-      const job = Promise.resolve().then(async () => {
-        const incoming = parents.get(node.id) ?? [];
-        const results = await Promise.all(incoming.map(schedule));
-        const inputs = incoming.flatMap((parent, index) => {
-          const result = results[index];
-          return result?.targets.includes(node.id) ? [{ parent, value: result.value }] : [];
+      const job = Promise.resolve()
+        .then(async () => {
+          const incoming = parents.get(node.id) ?? [];
+          const results = await Promise.all(incoming.map(schedule));
+          const inputs = incoming.flatMap((parent, index) => {
+            const result = results[index];
+            return result?.targets.includes(node.id) ? [{ parent, value: result.value }] : [];
+          });
+          if (failure || stopped() || (node.id !== workflow.start && !inputs.length)) return null;
+          const previous =
+            inputs.length === 1
+              ? { name: inputs[0].parent.name, output: inputs[0].value }
+              : inputs.length > 1
+                ? {
+                    name: "并发分支",
+                    output: inputs
+                      .map((input) => {
+                        const allowance =
+                          Math.floor(16_000 / inputs.length) - input.parent.name.length - 5;
+                        return `【${input.parent.name}】\n${input.value.slice(-allowance)}`;
+                      })
+                      .join("\n\n"),
+                  }
+                : undefined;
+          const review = inputs
+            .filter((input) => input.parent.kind === "review")
+            .map((input) => input.value)
+            .join("\n\n");
+          return runNode(node, previous, review || undefined);
+        })
+        .catch((error) => {
+          if (!failure) {
+            failure = { error };
+            branchFailed?.();
+          }
+          return null;
         });
-        if (failure || stopped() || (node.id !== workflow.start && !inputs.length)) return null;
-        const previous = inputs.length === 1
-          ? { name: inputs[0].parent.name, output: inputs[0].value }
-          : inputs.length > 1 ? {
-            name: "并发分支",
-            output: inputs.map(input => {
-              const allowance = Math.floor(16_000 / inputs.length) - input.parent.name.length - 5;
-              return `【${input.parent.name}】\n${input.value.slice(-allowance)}`;
-            }).join("\n\n"),
-          } : undefined;
-        const review = inputs.filter(input => input.parent.kind === "review").map(input => input.value).join("\n\n");
-        return runNode(node, previous, review || undefined);
-      }).catch(error => {
-        if (!failure) {
-          failure = { error };
-          branchFailed?.();
-        }
-        return null;
-      });
       jobs.set(node.id, job);
       return job;
     };
     const results = await Promise.all(workflow.nodes.map(schedule));
     if (failure) throw failure.error;
     if (stopped()) return null;
-    return results.filter(result => result && !result.targets.length).map(result => result!.value)
-      .filter(Boolean).join("\n\n").slice(-16000);
+    return results
+      .filter((result) => result && !result.targets.length)
+      .map((result) => result!.value)
+      .filter(Boolean)
+      .join("\n\n")
+      .slice(-16000);
   }
   const output = await drive(root, input, "", []);
   return output === null ? null : { steps, output, shared };
@@ -586,5 +723,16 @@ export async function executeWorkflow(
   decision: Decision,
   stopped: () => boolean,
 ) {
-  return (await runWorkflowGraph(workflow, new Map(), "", execute, (node, passed, next) => decision(node, passed, next), stopped))?.steps ?? null;
+  return (
+    (
+      await runWorkflowGraph(
+        workflow,
+        new Map(),
+        "",
+        execute,
+        (node, passed, next) => decision(node, passed, next),
+        stopped,
+      )
+    )?.steps ?? null
+  );
 }

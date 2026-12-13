@@ -5,7 +5,7 @@ import { Button as UiButton } from "@lumo/ui";
  * a subagent is open) the helper's card and what it touched. Collapses to a
  * 40px rail. Also the one-line task/subagent strip above the timeline.
  */
-import type { ReactNode } from 'react';
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   CaretDoubleLeft,
@@ -14,17 +14,13 @@ import {
   CaretRight,
   ImageSquare,
   X,
-} from '@phosphor-icons/react';
-import type { SessionExplorerSession } from '@/core/schema';
-import { Badge } from '@/components/ui/badge';
-import { cn } from '@/lib/utils';
-import { agentToolLabel } from './SessionList';
-import { clockAt, dayLabel, fmtDur, fmtTok } from '@/core/sessionMapModel';
-import {
-  taskNoun,
-  type TaskSummary,
-  type TaskWindow,
-} from '@/core/sessionScope';
+} from "@phosphor-icons/react";
+import type { SessionExplorerSession } from "@/core/schema";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+import { agentToolLabel } from "./SessionList";
+import { clockAt, dayLabel, fmtDur, fmtTok } from "@/core/sessionMapModel";
+import { taskNoun, type TaskSummary, type TaskWindow } from "@/core/sessionScope";
 import {
   costLabel,
   outputsLine,
@@ -37,25 +33,23 @@ import {
   type SubagentInfo,
   type TaskErrors,
   type TouchedGroup,
-} from '@/core/sessionLayout';
-import { TOUCH_COLOR } from '@/core/eventColors';
+} from "@/core/sessionLayout";
+import { TOUCH_COLOR } from "@/core/eventColors";
 
 const SIDEBAR_TAB_LABEL: Record<SidebarTab, string> = {
-  errors: 'Errors',
-  tasks: 'Tasks',
-  subagents: 'Subagents',
-  insights: 'Insights',
+  errors: "Errors",
+  tasks: "Tasks",
+  subagents: "Subagents",
+  insights: "Insights",
 };
 
 const iconBtn =
-  'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ds-text-subtle transition-colors hover:bg-ds-gray-subtlest hover:text-ds-text-default';
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ds-text-subtle transition-colors hover:bg-ds-gray-subtlest hover:text-ds-text-default";
 
 /** The frame every sidebar mode renders in: the explorer's full height, with
  * one region inside it scrolling (never the page). */
 export function SidebarFrame({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">{children}</div>
-  );
+  return <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">{children}</div>;
 }
 
 export function CollapseButton({ onCollapse }: { onCollapse: () => void }) {
@@ -73,13 +67,7 @@ export function CollapseButton({ onCollapse }: { onCollapse: () => void }) {
 }
 
 /** The collapsed sidebar: a 40px rail with vertical text; click expands. */
-export function SidebarRail({
-  label,
-  onExpand,
-}: {
-  label: string;
-  onExpand: () => void;
-}) {
+export function SidebarRail({ label, onExpand }: { label: string; onExpand: () => void }) {
   return (
     <UiButton
       type="button"
@@ -106,12 +94,8 @@ export function SessionListHeader({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="ds-text-body-sm-semibold text-ds-text-darker">
-        Sessions
-      </span>
-      <span className="ds-text-body-xs-medium text-ds-text-subtle tabular-nums">
-        {count}
-      </span>
+      <span className="ds-text-body-sm-semibold text-ds-text-darker">Sessions</span>
+      <span className="ds-text-body-xs-medium text-ds-text-subtle tabular-nums">{count}</span>
       <span className="flex-1" />
       <CollapseButton onCollapse={onCollapse} />
     </div>
@@ -153,7 +137,7 @@ function ActionChip({
 }: {
   onClick?: () => void;
   title: string;
-  variant: 'outline' | 'error';
+  variant: "outline" | "error";
   children: ReactNode;
 }) {
   const chip = <Badge variant={variant}>{children}</Badge>;
@@ -197,9 +181,7 @@ function SessionChips({
 }) {
   return (
     <span className="flex flex-wrap gap-1">
-      {row ? (
-        <Badge variant="secondary">{agentToolLabel(row.agentTool)}</Badge>
-      ) : null}
+      {row ? <Badge variant="secondary">{agentToolLabel(row.agentTool)}</Badge> : null}
       {taskCount > 1 ? (
         <Badge variant="outline">
           {taskCount} {noun.many.toLowerCase()}
@@ -209,27 +191,23 @@ function SessionChips({
         <ActionChip
           variant="outline"
           title="Show outputs on the timeline"
-          onClick={onFocusCategory && (() => onFocusCategory('out'))}
+          onClick={onFocusCategory && (() => onFocusCategory("out"))}
         >
-          {prCount} PR{prCount > 1 ? 's' : ''}
+          {prCount} PR{prCount > 1 ? "s" : ""}
         </ActionChip>
       ) : null}
       {subCount ? (
-        <ActionChip
-          variant="outline"
-          title="Show the subagents"
-          onClick={onShowSubagents}
-        >
-          {subCount} subagent{subCount > 1 ? 's' : ''}
+        <ActionChip variant="outline" title="Show the subagents" onClick={onShowSubagents}>
+          {subCount} subagent{subCount > 1 ? "s" : ""}
         </ActionChip>
       ) : null}
       {errors ? (
         <ActionChip
           variant="error"
           title="Show errors on the timeline"
-          onClick={onFocusCategory && (() => onFocusCategory('error'))}
+          onClick={onFocusCategory && (() => onFocusCategory("error"))}
         >
-          {errors} error{errors > 1 ? 's' : ''}
+          {errors} error{errors > 1 ? "s" : ""}
         </ActionChip>
       ) : null}
     </span>
@@ -237,7 +215,7 @@ function SessionChips({
 }
 
 const card =
-  'flex flex-col gap-1 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-3';
+  "flex flex-col gap-1 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-3";
 
 export interface SessionSidebarProps {
   row: SessionExplorerSession | null;
@@ -292,18 +270,12 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const noun = taskNoun(tasks);
   return (
     <SidebarFrame>
-      <BackRow
-        label="All sessions"
-        onBack={props.onShowList}
-        onCollapse={props.onCollapse}
-      />
+      <BackRow label="All sessions" onBack={props.onShowList} onCollapse={props.onCollapse} />
       <div className={card}>
-        <span className="line-clamp-3 ds-text-body-sm-semibold text-ds-text-darker">
-          {title}
-        </span>
+        <span className="line-clamp-3 ds-text-body-sm-semibold text-ds-text-darker">{title}</span>
         <span className="ds-text-body-xs-medium text-ds-text-subtle">
-          {dayLabel(startedAt)} · {clockAt(startedAt, 0).slice(0, 5)} UTC ·{' '}
-          {fmtDur(durationMs)} · {costLabel(costUsd)}
+          {dayLabel(startedAt)} · {clockAt(startedAt, 0).slice(0, 5)} UTC · {fmtDur(durationMs)} ·{" "}
+          {costLabel(costUsd)}
         </span>
         <SessionChips
           row={row}
@@ -313,9 +285,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
           subCount={subs.length}
           errors={props.errors}
           onFocusCategory={props.onFocusCategory}
-          onShowSubagents={
-            tabs.includes('subagents') ? () => onTab('subagents') : undefined
-          }
+          onShowSubagents={tabs.includes("subagents") ? () => onTab("subagents") : undefined}
         />
       </div>
       <div
@@ -336,22 +306,16 @@ export function SessionSidebar(props: SessionSidebarProps) {
               // Sized to its label (then sharing the slack), not a fixed quarter:
               // "Subagents 13" is wider than "Insights". `min-w-0` lets a label
               // truncate instead of widening the bar past the sidebar.
-              'flex min-w-0 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 py-1 ds-text-body-xs-medium transition-colors',
+              "flex min-w-0 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 py-1 ds-text-body-xs-medium transition-colors",
               tab === t
-                ? 'bg-ds-brand-lightest text-ds-brand-default'
-                : 'text-ds-text-subtle hover:text-ds-text-default'
+                ? "bg-ds-brand-lightest text-ds-brand-default"
+                : "text-ds-text-subtle hover:text-ds-text-default",
             )}
           >
-            <span className="truncate">
-              {t === 'tasks' ? noun.many : SIDEBAR_TAB_LABEL[t]}
-            </span>
-            {t === 'tasks' || t === 'subagents' || t === 'errors' ? (
+            <span className="truncate">{t === "tasks" ? noun.many : SIDEBAR_TAB_LABEL[t]}</span>
+            {t === "tasks" || t === "subagents" || t === "errors" ? (
               <span className="shrink-0 font-mono tabular-nums text-ds-text-subtler">
-                {t === 'tasks'
-                  ? tasks.length
-                  : t === 'errors'
-                    ? props.errors
-                    : subs.length}
+                {t === "tasks" ? tasks.length : t === "errors" ? props.errors : subs.length}
               </span>
             ) : null}
           </UiButton>
@@ -363,7 +327,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         aria-labelledby={`se-sidebar-tab-${tab}`}
         className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto"
       >
-        {tab === 'tasks' ? (
+        {tab === "tasks" ? (
           <TaskList
             tasks={tasks}
             sums={props.taskSums}
@@ -375,7 +339,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
             onJumpToErrors={props.onJumpToTaskErrors}
           />
         ) : null}
-        {tab === 'errors' ? (
+        {tab === "errors" ? (
           <ErrorList
             groups={props.errorGroups ?? []}
             noun={noun}
@@ -384,7 +348,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
             onSelectError={props.onSelectError}
           />
         ) : null}
-        {tab === 'subagents' ? (
+        {tab === "subagents" ? (
           <SubagentList
             subs={subs}
             tasks={tasks}
@@ -393,7 +357,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
             onOpen={props.onOpenSub}
           />
         ) : null}
-        {tab === 'insights' ? props.insights : null}
+        {tab === "insights" ? props.insights : null}
       </div>
     </SidebarFrame>
   );
@@ -401,10 +365,10 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
 const rowBtn = (active: boolean) =>
   cn(
-    'flex w-full items-start gap-2 rounded-lg border p-2 text-left transition-colors',
+    "flex w-full items-start gap-2 rounded-lg border p-2 text-left transition-colors",
     active
-      ? 'border-ds-brand-subtler bg-ds-brand-lightest'
-      : 'border-transparent hover:bg-ds-gray-subtlest'
+      ? "border-ds-brand-subtler bg-ds-brand-lightest"
+      : "border-transparent hover:bg-ds-gray-subtlest",
   );
 
 /** Every failure in the session, grouped by class, worst group first.
@@ -430,25 +394,19 @@ function ErrorList({
 }) {
   if (!groups.length)
     return (
-      <p className="p-2 ds-text-body-xs-medium text-ds-text-subtle">
-        No errors in this session.
-      </p>
+      <p className="p-2 ds-text-body-xs-medium text-ds-text-subtle">No errors in this session.</p>
     );
   return (
     <>
       {groups.map((g) => (
         <section key={g.errClass} className="flex flex-col gap-1">
           <header className="flex items-baseline gap-1.5 px-2 pt-1.5">
-            <span className="ds-text-body-xs-semibold text-ds-text-darker">
-              {g.label}
-            </span>
+            <span className="ds-text-body-xs-semibold text-ds-text-darker">{g.label}</span>
             <span className="font-mono tabular-nums ds-text-body-xs-medium text-ds-text-subtler">
               {g.errors.length}
             </span>
             {g.provider ? (
-              <span className="ds-text-body-xs-medium text-ds-text-subtler">
-                provider-side
-              </span>
+              <span className="ds-text-body-xs-medium text-ds-text-subtler">provider-side</span>
             ) : null}
             {g.worstRun > 2 && g.worstRunLabel ? (
               <Badge variant="error">
@@ -461,7 +419,7 @@ function ErrorList({
               key={`${e.index}`}
               type="button"
               aria-label={`${g.label}: ${e.label} at event ${e.seq}`}
-              title={`${e.label} · ${g.label}${e.exitCode != null ? ` · exit ${e.exitCode}` : ''}`}
+              title={`${e.label} · ${g.label}${e.exitCode != null ? ` · exit ${e.exitCode}` : ""}`}
               onClick={() => onSelectError?.(e)}
               disabled={!onSelectError}
               className={rowBtn(playheadSeq === e.seq)}
@@ -479,13 +437,11 @@ function ErrorList({
                 <span className="truncate ds-text-body-xs-medium text-ds-text-subtler">
                   {[
                     e.durMs ? `took ${fmtDur(e.durMs)}` : null,
-                    e.task != null
-                      ? `${noun.one.toLowerCase()} ${e.task}`
-                      : null,
+                    e.task != null ? `${noun.one.toLowerCase()} ${e.task}` : null,
                     e.target,
                   ]
                     .filter(Boolean)
-                    .join(' · ')}
+                    .join(" · ")}
                 </span>
               </span>
             </UiButton>
@@ -517,10 +473,7 @@ function TaskList({
 }) {
   const noun = taskNoun(tasks);
   return (
-    <ul
-      className="flex flex-col gap-0.5"
-      aria-label={`${noun.many} in this session`}
-    >
+    <ul className="flex flex-col gap-0.5" aria-label={`${noun.many} in this session`}>
       <li>
         <UiButton
           type="button"
@@ -543,16 +496,16 @@ function TaskList({
       </li>
       {tasks.map((t) => {
         const s = sums.get(t.n);
-        const outs = s ? outputsLine(s.outputs, s.prsCreated) : '';
+        const outs = s ? outputsLine(s.outputs, s.prsCreated) : "";
         const errs = errors?.get(t.n);
         const imgs = s?.promptImages ?? 0;
-        const imgsText = `${imgs} ${imgs === 1 ? 'image' : 'images'}`;
+        const imgsText = `${imgs} ${imgs === 1 ? "image" : "images"}`;
         return (
           <li key={t.n} className="relative">
             <UiButton
               type="button"
               aria-pressed={task === t.n}
-              aria-label={`${noun.one} ${t.n}: ${t.name}${imgs ? `, ${imgsText}` : ''}`}
+              aria-label={`${noun.one} ${t.n}: ${t.name}${imgs ? `, ${imgsText}` : ""}`}
               title={`${t.n} · ${t.name}`}
               onClick={() => onSelect(task === t.n ? null : t.n)}
               className={rowBtn(task === t.n)}
@@ -565,14 +518,11 @@ function TaskList({
                   {t.name}
                 </span>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                  {spanLabel(startedAt, t.startT, t.endT)} ·{' '}
-                  {fmtDur(t.endT - t.startT)} · {costLabel(s?.cost ?? 0)} ·{' '}
-                  {s?.calls ?? 0} calls
+                  {spanLabel(startedAt, t.startT, t.endT)} · {fmtDur(t.endT - t.startT)} ·{" "}
+                  {costLabel(s?.cost ?? 0)} · {s?.calls ?? 0} calls
                 </span>
                 {outs ? (
-                  <span className="ds-text-body-xs-medium text-ds-text-subtler">
-                    {outs}
-                  </span>
+                  <span className="ds-text-body-xs-medium text-ds-text-subtler">{outs}</span>
                 ) : null}
                 {/* Room for the tags, which sit over this corner: a button
                     can't hold another button. */}
@@ -587,12 +537,12 @@ function TaskList({
                     type="button"
                     onClick={() => onJumpToErrors?.(t.n, errs.firstSeq)}
                     disabled={!onJumpToErrors}
-                    aria-label={`${noun.one} ${t.n}: ${errs.count} ${errs.count === 1 ? 'error' : 'errors'}. Show them`}
+                    aria-label={`${noun.one} ${t.n}: ${errs.count} ${errs.count === 1 ? "error" : "errors"}. Show them`}
                     title={`Show this ${noun.one.toLowerCase()}'s errors`}
                     className="pointer-events-auto rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ds-brand-subtle"
                   >
                     <Badge variant="error">
-                      {errs.count} {errs.count === 1 ? 'error' : 'errors'}
+                      {errs.count} {errs.count === 1 ? "error" : "errors"}
                     </Badge>
                   </UiButton>
                 ) : null}
@@ -653,10 +603,7 @@ function SubagentList({
 }) {
   const noun = taskNoun(tasks);
   return (
-    <ul
-      className="flex flex-col gap-0.5"
-      aria-label="Subagents in this session"
-    >
+    <ul className="flex flex-col gap-0.5" aria-label="Subagents in this session">
       {subs.map((s) => {
         const parent = taskName(tasks, s.parentTask);
         return (
@@ -672,20 +619,15 @@ function SubagentList({
                   {s.label}
                 </span>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                  {spanLabel(startedAt, s.startT, s.endT)} · {s.calls} calls ·{' '}
-                  {costLabel(s.cost)}
+                  {spanLabel(startedAt, s.startT, s.endT)} · {s.calls} calls · {costLabel(s.cost)}
                 </span>
                 {s.parentTask != null && tasks.length > 1 ? (
                   <span className="truncate ds-text-body-xs-medium text-ds-text-subtler">
                     in {noun.one.toLowerCase()} {s.parentTask}
-                    {parent ? ` · ${parent}` : ''}
+                    {parent ? ` · ${parent}` : ""}
                   </span>
                 ) : null}
-                <SpanBar
-                  startT={s.startT}
-                  endT={s.endT}
-                  durationMs={durationMs}
-                />
+                <SpanBar startT={s.startT} endT={s.endT} durationMs={durationMs} />
               </span>
             </UiButton>
           </li>
@@ -707,16 +649,16 @@ export function SubagentFacts({
 }) {
   const parent = taskName(tasks, sub.parentTask);
   const rows: [string, string][] = [
-    ['When', spanLabel(startedAt, sub.startT, sub.endT)],
-    ['Steps', `${sub.window.start + 1}–${sub.window.end + 1}`],
-    ['Calls', `${sub.calls} · ${sub.requests} requests`],
-    ['Cost', costLabel(sub.cost)],
-    ['Tokens', fmtTok(sub.tokens)],
+    ["When", spanLabel(startedAt, sub.startT, sub.endT)],
+    ["Steps", `${sub.window.start + 1}–${sub.window.end + 1}`],
+    ["Calls", `${sub.calls} · ${sub.requests} requests`],
+    ["Cost", costLabel(sub.cost)],
+    ["Tokens", fmtTok(sub.tokens)],
   ];
   if (sub.parentTask != null)
     rows.push([
-      'Spawned in',
-      `${taskNoun(tasks).one.toLowerCase()} ${sub.parentTask}${parent ? ` · ${parent}` : ''}`,
+      "Spawned in",
+      `${taskNoun(tasks).one.toLowerCase()} ${sub.parentTask}${parent ? ` · ${parent}` : ""}`,
     ]);
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ds-text-body-xs-medium">
@@ -746,14 +688,12 @@ export function SubagentInspector({
         <span className="font-mono ds-text-body-xs-medium uppercase tracking-wide text-ds-text-subtler">
           {sub.type}
         </span>
-        <span className="ds-text-body-sm-semibold text-ds-text-darker">
-          {sub.label}
-        </span>
+        <span className="ds-text-body-sm-semibold text-ds-text-darker">{sub.label}</span>
       </div>
       <SubagentFacts sub={sub} tasks={tasks} startedAt={startedAt} />
       <p className="ds-text-body-xs-medium text-ds-text-subtle">
-        Map and timeline show only this helper&apos;s work. Play replays its
-        window; ‹ › in the strip step through helpers.
+        Map and timeline show only this helper&apos;s work. Play replays its window; ‹ › in the
+        strip step through helpers.
       </p>
     </div>
   );
@@ -787,13 +727,11 @@ export function SubagentSidebar({
   return (
     <SidebarFrame>
       <BackRow label="Main session" onBack={onBack} onCollapse={onCollapse} />
-      <div className={cn(card, 'border-ds-brand-subtler bg-ds-brand-lightest')}>
+      <div className={cn(card, "border-ds-brand-subtler bg-ds-brand-lightest")}>
         <span className="font-mono ds-text-body-xs-medium text-ds-text-subtle">
           Subagent {sub.index} of {total} · {sub.type}
         </span>
-        <span className="ds-text-body-sm-semibold text-ds-text-darker">
-          {sub.label}
-        </span>
+        <span className="ds-text-body-sm-semibold text-ds-text-darker">{sub.label}</span>
         <SubagentFacts sub={sub} tasks={tasks} startedAt={startedAt} />
         <div className="mt-1 flex gap-1.5">
           <UiButton
@@ -824,29 +762,20 @@ export function SubagentSidebar({
           groups.map((g) => (
             <section key={g.id} aria-label={g.name}>
               <div className="mb-1 ds-text-body-xs-semibold text-ds-text-default">
-                {g.name}{' '}
-                <span className="text-ds-text-subtler">{g.items.length}</span>
+                {g.name} <span className="text-ds-text-subtler">{g.items.length}</span>
               </div>
               <ul className="flex flex-col gap-0.5">
                 {g.items.map((it) => (
-                  <li
-                    key={it.id}
-                    className="flex items-center gap-2 ds-text-body-xs-medium"
-                  >
+                  <li key={it.id} className="flex items-center gap-2 ds-text-body-xs-medium">
                     <span
                       aria-hidden
                       className="size-2 shrink-0 rounded-full"
                       style={{
                         background:
-                          it.type === 'file' || it.type === 'dir'
-                            ? TOUCH_COLOR[2]
-                            : TOUCH_COLOR[1],
+                          it.type === "file" || it.type === "dir" ? TOUCH_COLOR[2] : TOUCH_COLOR[1],
                       }}
                     />
-                    <span
-                      className="min-w-0 flex-1 truncate text-ds-text-default"
-                      title={it.name}
-                    >
+                    <span className="min-w-0 flex-1 truncate text-ds-text-default" title={it.name}>
                       {it.name}
                     </span>
                     <span className="shrink-0 font-mono tabular-nums text-ds-text-subtle">
@@ -940,7 +869,7 @@ export function ScopeStrip({
           disabled={!canPrev}
           aria-label={prevLabel}
           title={prevLabel}
-          className={cn(iconBtn, 'size-6 disabled:opacity-40')}
+          className={cn(iconBtn, "size-6 disabled:opacity-40")}
         >
           <CaretLeft size={12} />
         </UiButton>
@@ -950,7 +879,7 @@ export function ScopeStrip({
           disabled={!canNext}
           aria-label={nextLabel}
           title={nextLabel}
-          className={cn(iconBtn, 'size-6 disabled:opacity-40')}
+          className={cn(iconBtn, "size-6 disabled:opacity-40")}
         >
           <CaretRight size={12} />
         </UiButton>
@@ -960,7 +889,7 @@ export function ScopeStrip({
             onClick={onClear}
             aria-label={clearLabel}
             title={clearLabel}
-            className={cn(iconBtn, 'size-6')}
+            className={cn(iconBtn, "size-6")}
           >
             <X size={12} />
           </UiButton>

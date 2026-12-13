@@ -1,19 +1,13 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 const root = resolve(import.meta.dirname, "..");
-const [
-  beforePath,
-  afterPath,
-  outputPath = "work/deploy/bundle-comparison.json",
-] = process.argv.slice(2).filter((arg) => arg !== "--");
+const [beforePath, afterPath, outputPath = "work/deploy/bundle-comparison.json"] = process.argv
+  .slice(2)
+  .filter((arg) => arg !== "--");
 if (!beforePath || !afterPath)
-  throw Error(
-    "用法: pnpm bundle:compare <before.json> <after.json> [output.json]",
-  );
+  throw Error("用法: pnpm bundle:compare <before.json> <after.json> [output.json]");
 const [before, after] = await Promise.all(
-  [beforePath, afterPath].map((path) =>
-    readFile(resolve(root, path), "utf8").then(JSON.parse),
-  ),
+  [beforePath, afterPath].map((path) => readFile(resolve(root, path), "utf8").then(JSON.parse)),
 );
 const rows = [];
 function add(name, a, b) {
@@ -32,11 +26,7 @@ for (const name of Object.keys(after.frontends || {})) {
     before.frontends?.[name]?.initialBytes,
     after.frontends[name].initialBytes,
   );
-  add(
-    `${name} all assets`,
-    before.frontends?.[name]?.totalBytes,
-    after.frontends[name].totalBytes,
-  );
+  add(`${name} all assets`, before.frontends?.[name]?.totalBytes, after.frontends[name].totalBytes);
 }
 for (const name of Object.keys(after.plugins || {})) {
   add(
@@ -51,11 +41,7 @@ for (const name of Object.keys(after.plugins || {})) {
   );
 }
 for (const platform of Object.keys(after.native || {}))
-  add(
-    `${platform} native`,
-    before.native?.[platform]?.bytes,
-    after.native[platform].bytes,
-  );
+  add(`${platform} native`, before.native?.[platform]?.bytes, after.native[platform].bytes);
 const output = resolve(root, outputPath);
 await mkdir(dirname(output), { recursive: true });
 await writeFile(

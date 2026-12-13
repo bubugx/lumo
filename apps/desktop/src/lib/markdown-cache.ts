@@ -1,11 +1,20 @@
 import type { Root } from "hast";
 
 type Parsed = { text: string; tree: Root };
-type Entry = { id: number; text: string; tree?: Root; parsed?: Parsed; failed?: boolean; bytes: number; listeners: Set<() => void> };
+type Entry = {
+  id: number;
+  text: string;
+  tree?: Root;
+  parsed?: Parsed;
+  failed?: boolean;
+  bytes: number;
+  listeners: Set<() => void>;
+};
 let scrollingUntil = 0;
 if (typeof window !== "undefined") {
   const scrolling = (event: Event) => {
-    if (event.target instanceof Element && event.target.closest(".conversation-scroll")) scrollingUntil = performance.now() + 120;
+    if (event.target instanceof Element && event.target.closest(".conversation-scroll"))
+      scrollingUntil = performance.now() + 120;
   };
   window.addEventListener("wheel", scrolling, { passive: true, capture: true });
   window.addEventListener("touchmove", scrolling, { passive: true, capture: true });
@@ -20,7 +29,10 @@ export class MarkdownCache {
   private active?: Entry;
   private timer?: ReturnType<typeof setTimeout>;
   private unavailable = false;
-  constructor(private limit = 12 * 1024 * 1024, private maxEntries = 128) {}
+  constructor(
+    private limit = 12 * 1024 * 1024,
+    private maxEntries = 128,
+  ) {}
   read = (text: string) => this.entries.get(text)?.tree;
   readLatest = (text: string): Parsed | undefined => {
     if (this.unavailable || this.entries.get(text)?.failed) return undefined;
@@ -28,7 +40,12 @@ export class MarkdownCache {
     if (exact) return exact;
     let latest: Parsed | undefined;
     for (const entry of this.entries.values())
-      if (entry.parsed && (!latest || entry.text.length > latest.text.length) && text.startsWith(entry.text)) latest = entry.parsed;
+      if (
+        entry.parsed &&
+        (!latest || entry.text.length > latest.text.length) &&
+        text.startsWith(entry.text)
+      )
+        latest = entry.parsed;
     return latest;
   };
   subscribe(text: string, listener: () => void) {
@@ -42,7 +59,10 @@ export class MarkdownCache {
     }
     entry.listeners.add(listener);
     this.schedule();
-    return () => { entry.listeners.delete(listener); this.trim(); };
+    return () => {
+      entry.listeners.delete(listener);
+      this.trim();
+    };
   }
   private trim() {
     let bytes = 0;
@@ -61,16 +81,25 @@ export class MarkdownCache {
   private schedule() {
     if (this.timer || this.active || this.unavailable) return;
     // Let the selected conversation and plain text paint before starting work.
-    this.timer = setTimeout(() => { this.timer = undefined; this.pump(); }, 0);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.pump();
+    }, 0);
   }
   private pump() {
     if (this.active || this.unavailable) return;
-    const entry = [...this.entries.values()].reverse().find(e => e.listeners.size && !e.tree && !e.failed);
+    const entry = [...this.entries.values()]
+      .reverse()
+      .find((e) => e.listeners.size && !e.tree && !e.failed);
     if (!entry) return;
     try {
       if (!this.worker) {
-        this.worker = new Worker(new URL("./markdown.worker.ts", import.meta.url), { type: "module" });
-        this.worker.onmessage = ({ data }: MessageEvent<{ id: number; tree?: Root; failed?: boolean; bytes?: number }>) => {
+        this.worker = new Worker(new URL("./markdown.worker.ts", import.meta.url), {
+          type: "module",
+        });
+        this.worker.onmessage = ({
+          data,
+        }: MessageEvent<{ id: number; tree?: Root; failed?: boolean; bytes?: number }>) => {
           const current = this.active;
           if (!current || current.id !== data.id) return;
           const publish = () => {
@@ -79,7 +108,10 @@ export class MarkdownCache {
             // Replacing a large paragraph/table tree during a fling forces layout
             // on the same frames that should be moving the viewport.
             const remaining = scrollingUntil - performance.now();
-            if (remaining > 0) { setTimeout(publish, remaining); return; }
+            if (remaining > 0) {
+              setTimeout(publish, remaining);
+              return;
+            }
             this.active = undefined;
             current.tree = data.tree;
             if (data.tree) current.parsed = { text: current.text, tree: data.tree };
@@ -88,9 +120,14 @@ export class MarkdownCache {
             for (const listener of current.listeners) listener();
             // A parse can finish after another token has arrived. Wake the
             // current revision too, so continuous output never starves rendering.
-            if (current.tree) for (const entry of this.entries.values())
-              if (entry !== current && entry.listeners.size && entry.text.startsWith(current.text))
-                for (const listener of entry.listeners) listener();
+            if (current.tree)
+              for (const entry of this.entries.values())
+                if (
+                  entry !== current &&
+                  entry.listeners.size &&
+                  entry.text.startsWith(current.text)
+                )
+                  for (const listener of entry.listeners) listener();
             this.trim();
             this.schedule();
           };
@@ -100,7 +137,9 @@ export class MarkdownCache {
       }
       this.active = entry;
       this.worker.postMessage({ id: entry.id, text: entry.text });
-    } catch { this.fail(); }
+    } catch {
+      this.fail();
+    }
   }
   private fail() {
     this.unavailable = true;

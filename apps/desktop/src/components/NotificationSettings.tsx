@@ -1,13 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import {
-  Bell,
-  CheckCircle2,
-  Loader2,
-  Pencil,
-  Plus,
-  Send,
-  Trash2,
-} from "lucide-react";
+import { Bell, CheckCircle2, Loader2, Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { Button, Input, MessageFeedback } from "@lumo/ui";
 import { call, errorText, uid } from "../lib/bridge";
 import {
@@ -23,7 +15,7 @@ import {
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { ChannelControlSettings } from "./ChannelControlSettings";
-import "./NotificationSettings.css";
+import "./NotificationSettings.less";
 
 export function NotificationSettings({
   compact = false,
@@ -72,9 +64,7 @@ export function NotificationSettings({
     onChange?.();
   };
   return (
-    <section
-      className={`notification-settings ${compact ? "notification-settings-compact" : ""}`}
-    >
+    <section className={`notification-settings ${compact ? "notification-settings-compact" : ""}`}>
       <div className="settings-heading">
         <div>
           {!compact && <h1>消息通知</h1>}
@@ -117,11 +107,7 @@ export function NotificationSettings({
             })
           }
         >
-          {pending === "system" ? (
-            <Loader2 size={14} className="spin" />
-          ) : (
-            <Send size={14} />
-          )}
+          {pending === "system" ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
           测试系统通知
         </Button>
       </div>
@@ -141,10 +127,7 @@ export function NotificationSettings({
         <div className="notification-empty">
           <Bell size={24} />
           <strong>添加你的第一个通知渠道</strong>
-          <p>
-            支持微信、飞书、企微、钉钉、Slack、Telegram、QQ、ntfy 和自定义
-            Webhook。
-          </p>
+          <p>支持微信、飞书、企微、钉钉、Slack、Telegram、QQ、ntfy 和自定义 Webhook。</p>
         </div>
       ) : (
         <div className="notification-channels">
@@ -156,9 +139,7 @@ export function NotificationSettings({
                   {notificationProvider(channel.kind)?.name || channel.kind} ·{" "}
                   {channel.enabled ? "已启用" : "已停用"}
                   {channel.config.controlEnabled === "true" ? " · 任务控制已开启" : ""}
-                  {channel.kind === "qq" && !channel.config.targetId
-                    ? " · 待识别接收对象"
-                    : ""}
+                  {channel.kind === "qq" && !channel.config.targetId ? " · 待识别接收对象" : ""}
                   {channel.kind === "wechat"
                     ? channel.config.connectionError
                       ? " · 登录已失效"
@@ -177,9 +158,7 @@ export function NotificationSettings({
                   onClick={() =>
                     void perform(channel.id, async () => {
                       await testNotificationChannel(channel.id);
-                      setSuccess(
-                        `「${channel.name}」测试消息发送成功，请在接收端确认。`,
-                      );
+                      setSuccess(`「${channel.name}」测试消息发送成功，请在接收端确认。`);
                     })
                   }
                 >
@@ -254,11 +233,7 @@ export function NotificationSettings({
             」及本机保存的凭据。已绑定此渠道的任务会显示发送失败，并通过系统通知提醒；请重新选择接收渠道。
           </p>
           <div className="form-actions">
-            <Button
-              className="secondary"
-              disabled={!!pending}
-              onClick={() => setDeleting(null)}
-            >
+            <Button className="secondary" disabled={!!pending} onClick={() => setDeleting(null)}>
               取消
             </Button>
             <Button
@@ -327,9 +302,7 @@ function ChannelForm({
           if (status.status === "confirmed" && status.channel) {
             setValue(status.channel);
             setQr(null);
-            setResult(
-              "微信已连接。请在微信 ClawBot 中发送一条消息，完成通知接收绑定。",
-            );
+            setResult("微信已连接。请在微信 ClawBot 中发送一条消息，完成通知接收绑定。");
             await persisted.current();
             return;
           }
@@ -339,9 +312,7 @@ function ChannelForm({
             return;
           }
           setResult(
-            status.status === "scaned"
-              ? "已扫码，请在手机微信确认连接。"
-              : "等待微信扫码…",
+            status.status === "scaned" ? "已扫码，请在手机微信确认连接。" : "等待微信扫码…",
           );
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
@@ -373,8 +344,7 @@ function ChannelForm({
           if (
             active &&
             current &&
-            (current.configuredSecrets.includes("contextToken") ||
-              current.config.connectionError)
+            (current.configuredSecrets.includes("contextToken") || current.config.connectionError)
           ) {
             setValue(current);
             setResult(
@@ -394,13 +364,7 @@ function ChannelForm({
       active = false;
       clearInterval(timer);
     };
-  }, [
-    value.kind,
-    value.id,
-    hasWechatToken,
-    hasWechatContext,
-    value.config.connectionError,
-  ]);
+  }, [value.kind, value.id, hasWechatToken, hasWechatContext, value.config.connectionError]);
   const provider = notificationProvider(value.kind)!;
   const patchConfig = (key: string, data: string) =>
     setValue((v) => ({ ...v, config: { ...v.config, [key]: data } }));
@@ -480,9 +444,7 @@ function ChannelForm({
                   required={!field.optional && !saved}
                   disabled={pending || clear.includes(field.key)}
                   value={value.config[field.key] || ""}
-                  placeholder={
-                    saved ? "已保存，留空保留；填写可替换" : field.placeholder
-                  }
+                  placeholder={saved ? "已保存，留空保留；填写可替换" : field.placeholder}
                   onChange={(e) => patchConfig(field.key, e.target.value)}
                 />
               </label>
@@ -494,9 +456,7 @@ function ChannelForm({
                     disabled={pending}
                     onChange={(e) =>
                       setClear((v) =>
-                        e.target.checked
-                          ? [...v, field.key]
-                          : v.filter((k) => k !== field.key),
+                        e.target.checked ? [...v, field.key] : v.filter((k) => k !== field.key),
                       )
                     }
                   />
@@ -554,20 +514,10 @@ function ChannelForm({
                 }
               }}
             >
-              {pending ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <Bell size={14} />
-              )}
+              {pending ? <Loader2 size={14} className="spin" /> : <Bell size={14} />}
               微信扫码连接
             </Button>
-            {qr && (
-              <img
-                className="notification-wechat-qr"
-                src={qr.image}
-                alt="微信连接二维码"
-              />
-            )}
+            {qr && <img className="notification-wechat-qr" src={qr.image} alt="微信连接二维码" />}
           </div>
         )}
         {(value.kind === "qq" || value.kind === "qq-onebot") && (
@@ -580,9 +530,7 @@ function ChannelForm({
               options={[
                 { value: "user", label: "私聊" },
                 { value: "group", label: "群聊" },
-                ...(value.kind === "qq"
-                  ? [{ value: "channel", label: "QQ 频道" }]
-                  : []),
+                ...(value.kind === "qq" ? [{ value: "channel", label: "QQ 频道" }] : []),
               ]}
               onValueChange={(type) => patchConfig("targetType", type)}
             />
@@ -595,9 +543,7 @@ function ChannelForm({
                 type="checkbox"
                 checked={value.config.sandbox === "true"}
                 disabled={pending}
-                onChange={(e) =>
-                  patchConfig("sandbox", String(e.target.checked))
-                }
+                onChange={(e) => patchConfig("sandbox", String(e.target.checked))}
               />
               使用 QQ 沙箱环境
             </label>
@@ -625,15 +571,12 @@ function ChannelForm({
                     setValue(saved);
                     setClear([]);
                     await persisted.current();
-                    const updated = await call<NotificationChannel>(
-                      "notification_qq_recipient",
-                      { channelId: saved.id },
-                    );
+                    const updated = await call<NotificationChannel>("notification_qq_recipient", {
+                      channelId: saved.id,
+                    });
                     setValue(updated);
                     await persisted.current();
-                    setResult(
-                      "接收对象已识别并保存。现在可以保存并发送测试通知。",
-                    );
+                    setResult("接收对象已识别并保存。现在可以保存并发送测试通知。");
                   } catch (e) {
                     setResult("");
                     setError(errorText(e));
@@ -642,11 +585,7 @@ function ChannelForm({
                   }
                 }}
               >
-                {pending ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <Bell size={14} />
-                )}
+                {pending ? <Loader2 size={14} className="spin" /> : <Bell size={14} />}
                 识别接收对象
               </Button>
             </div>
@@ -660,12 +599,7 @@ function ChannelForm({
         )}
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="form-actions">
-          <Button
-            type="button"
-            className="secondary"
-            disabled={pending}
-            onClick={onClose}
-          >
+          <Button type="button" className="secondary" disabled={pending} onClick={onClose}>
             取消
           </Button>
           <Button type="submit" className="primary" disabled={pending}>

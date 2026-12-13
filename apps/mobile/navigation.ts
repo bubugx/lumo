@@ -6,14 +6,16 @@ const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
   const [hash, query = ""] = location.hash.slice(1).split("?");
-  if (hash === "/device" || hash === "/settings" || hash === "/search")
+  if (hash === "/tasks" || hash === "/device" || hash === "/settings" || hash === "/search")
     return {
       tab:
-        hash === "/search"
-          ? "search"
-          : hash === "/settings"
-            ? "settings"
-            : "device",
+        hash === "/tasks"
+          ? "tasks"
+          : hash === "/search"
+            ? "search"
+            : hash === "/settings"
+              ? "settings"
+              : "device",
       sessionId: new URLSearchParams(query).get("chat") || "",
     };
   if (hash.startsWith("/chat/")) {
@@ -29,7 +31,10 @@ function readRoute(): Route {
   };
 }
 const key = (route: Route) =>
-  route.tab === "device" || route.tab === "settings" || route.tab === "search"
+  route.tab === "tasks" ||
+  route.tab === "device" ||
+  route.tab === "settings" ||
+  route.tab === "search"
     ? `/${route.tab}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
     : route.sessionId
       ? `/chat/${encodeURIComponent(route.sessionId)}`
@@ -62,14 +67,12 @@ export function useMobileNavigation() {
     if (Platform.OS === "web") {
       if (key(history.state?.route || home) !== key(route))
         history.pushState({ lumoMobile: true, route }, "", "#" + key(route));
-    } else if (key(stack.current.at(-1) || home) !== key(route))
-      stack.current.push(route);
+    } else if (key(stack.current.at(-1) || home) !== key(route)) stack.current.push(route);
   }, [route]);
   return {
     ...route,
     setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab })),
-    setSessionId: (sessionId: string) =>
-      setRoute((previous) => ({ ...previous, sessionId })),
+    setSessionId: (sessionId: string) => setRoute((previous) => ({ ...previous, sessionId })),
     back: () => {
       if (Platform.OS === "web") history.back();
       else {

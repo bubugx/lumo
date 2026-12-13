@@ -28,7 +28,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const endpoint = "http://127.0.0.1:" + server.address().port;
-const source = `import React from'react';import{createRoot}from'react-dom/client';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{runScheduledTask,runDueSchedules}from'./lib/schedules';import{flushScheduledNotifications}from'./lib/schedule-notifications';import{NotificationSettings}from'./components/NotificationSettings';import'./styles.css';import'./theme.css';
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{runScheduledTask,runDueSchedules}from'./lib/schedules';import{flushScheduledNotifications}from'./lib/schedule-notifications';import{NotificationSettings}from'./components/NotificationSettings';import'./styles.less';import'./theme.less';
 (async()=>{const report=body=>fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify(body)});const checks=[];const check=(v,m)=>{if(!v)throw Error(m);checks.push(m)};try{
 const id=crypto.randomUUID();const channel={id,name:'原生测试 Webhook',kind:'webhook',enabled:true,config:{webhookUrl:${JSON.stringify(endpoint + "/webhook")},token:'synthetic-notification-token'},configuredSecrets:[]};
 const saved=await call('notification_channel_save',{channel});check(!JSON.stringify(saved).includes('synthetic-notification-token')&&!JSON.stringify(saved).includes('/webhook'),'native channel responses redact credentials');
@@ -108,25 +108,13 @@ try {
   const result = await Promise.race([
     done,
     new Promise(
-      (_, j) =>
-        (timer = setTimeout(
-          () => j(Error("Native notification QA timeout")),
-          60000,
-        )),
+      (_, j) => (timer = setTimeout(() => j(Error("Native notification QA timeout")), 60000)),
     ),
   ]).finally(() => clearTimeout(timer));
   assert.equal(result.passed, true, JSON.stringify(result));
-  assert.equal(
-    received.filter((r) => r.path === "/webhook").length,
-    4,
-    JSON.stringify(received),
-  );
+  assert.equal(received.filter((r) => r.path === "/webhook").length, 4, JSON.stringify(received));
   assert.equal(received.filter((r) => r.path === "/fail").length, 1);
-  assert(
-    received.every(
-      (r) => r.authorization === "Bearer synthetic-notification-token",
-    ),
-  );
+  assert(received.every((r) => r.authorization === "Bearer synthetic-notification-token"));
   assert(received.some((r) => r.body.text === "原生定时任务的真实最终结果"));
   await writeFile(
     resolve(output, "result.json"),

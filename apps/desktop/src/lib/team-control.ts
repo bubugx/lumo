@@ -13,8 +13,7 @@ function controlRanges(text: string): [number, number][] {
     ranges.push([match.index, stop]);
     pattern.lastIndex = stop;
   }
-  const fences =
-    /```(?:json)?\s*\n?\s*\{\s*"(?:workflow|requirements|tasks|state)"\s*:/g;
+  const fences = /```(?:json)?\s*\n?\s*\{\s*"(?:workflow|requirements|tasks|state)"\s*:/g;
   while ((match = fences.exec(text))) {
     const end = text.indexOf("```", fences.lastIndex);
     const stop = end < 0 ? text.length : end + 3;

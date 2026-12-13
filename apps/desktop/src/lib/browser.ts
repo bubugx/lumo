@@ -9,23 +9,20 @@ export function normalizeBrowserUrl(input: string): string {
   }
   if (/^file:/i.test(value)) {
     const file = new URL(value);
-    if ((file.hostname && file.hostname !== "localhost") || !file.pathname || file.username || file.password) throw Error("请输入本机文件地址");
+    if (
+      (file.hostname && file.hostname !== "localhost") ||
+      !file.pathname ||
+      file.username ||
+      file.password
+    )
+      throw Error("请输入本机文件地址");
     return file.href;
   }
-  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?=[:/]|$)/i.test(
-    value,
-  );
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?=[:/]|$)/i.test(value);
   const url = new URL(
-    /^[a-z][a-z\d+.-]*:\/\//i.test(value)
-      ? value
-      : `${local ? "http" : "https"}://${value}`,
+    /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `${local ? "http" : "https"}://${value}`,
   );
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    !url.hostname ||
-    url.username ||
-    url.password
-  )
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password)
     throw Error("请输入有效的 HTTP(S) 地址");
   return url.href;
 }

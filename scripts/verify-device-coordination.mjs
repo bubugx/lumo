@@ -1,4 +1,4 @@
-import { build as bundle } from "esbuild";
+import { build as bundle } from "./lib/build-frontend.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import WebSocket from "ws";
 import assert from "node:assert/strict";
-import { createApp } from "../apps/server/src/app.mjs";
+import { createApp } from "../apps/server/src/app.ts";
 import {
   pairingLink,
   pairingCode,
@@ -84,9 +84,7 @@ export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,cu
     ],
   });
   const runtime = await import(pathToFileURL(entry));
-  const pair = (
-      await api.inject({ method: "POST", url: "/v1/pairings" })
-    ).json(),
+  const pair = (await api.inject({ method: "POST", url: "/v1/pairings" })).json(),
     key = encode64(randomBytes(32));
   const socket = new WebSocket(origin.replace("http", "ws") + "/v1/relay");
   await new Promise((done, reject) => {
@@ -122,12 +120,13 @@ export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,cu
     return { ...result, device: { id: name, name } };
   };
   runtime.useHub.subscribe(() => {
-    if(runtime.useRemote.getState().approved)void snapshot().then((result) => send({ type: "snapshot", result }));
+    if (runtime.useRemote.getState().approved)
+      void snapshot().then((result) => send({ type: "snapshot", result }));
   });
-  item.approve = async (allowed=true) => {
-    runtime.useRemote.setState({approved:allowed,pending:false});
-    send({type:'consent',allowed});
-    if(allowed)send({type:'snapshot',result:await snapshot()});
+  item.approve = async (allowed = true) => {
+    runtime.useRemote.setState({ approved: allowed, pending: false });
+    send({ type: "consent", allowed });
+    if (allowed) send({ type: "snapshot", result: await snapshot() });
   };
   socket.on("message", (raw) => {
     const envelope = JSON.parse(raw);
@@ -135,16 +134,15 @@ export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,cu
     const request = decryptPacket(key, pair.room, envelope.payload);
     void (async () => {
       if (request.type === "hello") {
-        item.helloReceived=true;
-        runtime.useRemote.setState({pending:!runtime.useRemote.getState().approved});
-        if(item.autoApprove || runtime.useRemote.getState().approved)await item.approve();
+        item.helloReceived = true;
+        runtime.useRemote.setState({ pending: !runtime.useRemote.getState().approved });
+        if (item.autoApprove || runtime.useRemote.getState().approved) await item.approve();
         return;
       }
       if (request.type !== "request") return;
       try {
         let result = await runtime.dispatchRemote(request);
-        if (request.method === "snapshot")
-          result = { ...result, device: { id: name, name } };
+        if (request.method === "snapshot") result = { ...result, device: { id: name, name } };
         if (request.method === "dispatch_device_task" && item.lost) {
           item.lost = false;
           throw Error("测试：电脑已接收，但确认回包丢失");
@@ -170,8 +168,8 @@ export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,cu
 try {
   await host("工作电脑", 0);
   await host("家用电脑", 1);
-  const receiverPair=(await api.inject({method:"POST",url:"/v1/pairings"})).json();
-  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import{useHub}from'./lib/store';import{initDeviceConversations,handleDeviceTool}from'./lib/device-conversation';import{Conversation}from'./components/Conversation';import'./styles.css';import'./theme.css';
+  const receiverPair = (await api.inject({ method: "POST", url: "/v1/pairings" })).json();
+  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import{useHub}from'./lib/store';import{initDeviceConversations,handleDeviceTool}from'./lib/device-conversation';import{Conversation}from'./components/Conversation';import'./styles.less';import'./theme.less';
 const memory=new Map();window.__deviceInvoke=async(command,args)=>{if(command==='remote_pair')return ${JSON.stringify(receiverPair)};if(['remote_connect','remote_send','remote_credentials','remote_disconnect','remote_revoke'].includes(command))return null;if(command==='device_controller_storage'){if(args.action==='read')return memory.get(args.key)||null;if(args.action==='write')memory.set(args.key,args.value);else memory.delete(args.key);return null;}throw Error('Unexpected native call '+command)};
 window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversations,handleDeviceTool};const root=createRoot(document.getElementById('root'));window.showDeviceConversation=()=>root.render(<main style={{height:'100vh',display:'flex',flexDirection:'column'}}><Conversation/></main>);root.render(<main style={{padding:24,maxWidth:1000,margin:'0 auto'}}><DevicesSettings/><RemoteConsent/></main>);`;
   await build({
@@ -196,9 +194,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
   server = createServer(async (req, res) => {
     try {
       res.setHeader("Access-Control-Allow-Origin", "*");
-      const pathname = decodeURIComponent(
-        new URL(req.url, "http://localhost").pathname,
-      );
+      const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
       if (pathname === "/native/progress") {
         let raw = "";
         for await (const chunk of req) raw += chunk;
@@ -231,9 +227,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
           : output;
       const file = join(
         root,
-        pathname.startsWith("/mobile") || pathname === "/"
-          ? "index.html"
-          : pathname,
+        pathname.startsWith("/mobile") || pathname === "/" ? "index.html" : pathname,
       );
       if (!file.startsWith(root + "/")) throw Error();
       res.setHeader(
@@ -260,75 +254,66 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.getByRole('tab',{name:'多电脑协作',exact:true}).click();
-    await page.locator('.device-local-pairing > summary').click();
-    await page.getByRole('button',{name:'生成配对串',exact:true}).click();
-    const code=await page.getByRole('textbox',{name:'这台电脑的配对串'}).inputValue();
-    assert.equal(parsePairingLink(code).room,receiverPair.room);
-    assert.equal(await page.locator('.remote-pair-card img').count(),0);
-    await page.evaluate(()=>window.deviceQa.useRemote.setState({pending:true,peer:'调度电脑',approved:false}));
-    await page.getByRole('alertdialog',{name:'确认设备连接'}).waitFor();
-    await page.getByRole('button',{name:'允许连接',exact:true}).click();
-    await page.waitForFunction(()=>window.deviceQa.useRemote.getState().approved);
-    await page.locator('.device-local-pairing > summary').click();
+    await page.getByRole("tab", { name: "多电脑协作", exact: true }).click();
+    await page.locator(".device-local-pairing > summary").click();
+    await page.getByRole("button", { name: "生成配对串", exact: true }).click();
+    const code = await page.getByRole("textbox", { name: "这台电脑的配对串" }).inputValue();
+    assert.equal(parsePairingLink(code).room, receiverPair.room);
+    assert.equal(await page.locator(".remote-pair-card img").count(), 0);
+    await page.evaluate(() =>
+      window.deviceQa.useRemote.setState({ pending: true, peer: "调度电脑", approved: false }),
+    );
+    await page.getByRole("alertdialog", { name: "确认设备连接" }).waitFor();
+    await page.getByRole("button", { name: "允许连接", exact: true }).click();
+    await page.waitForFunction(() => window.deviceQa.useRemote.getState().approved);
+    await page.locator(".device-local-pairing > summary").click();
     for (const computer of hosts) {
       await page.getByRole("button", { name: "添加电脑", exact: true }).click();
-      await page
-        .getByRole("textbox", { name: "电脑配对串" })
-        .fill(computer.code);
+      await page.getByRole("textbox", { name: "电脑配对串" }).fill(computer.code);
       await page.getByRole("button", { name: "连接电脑", exact: true }).click();
       await page.getByRole("dialog").waitFor({ state: "hidden" });
-      await wait(()=>computer.helloReceived);
-      assert.equal(computer.runtime.useRemote.getState().approved,false);
-      await assert.rejects(computer.runtime.dispatchRemote({type:'request',method:'snapshot'}),/确认连接/);
-      assert.equal(await page.evaluate(()=>window.deviceQa.devices.state.status),'waiting');
-      assert.equal((await page.evaluate(()=>window.deviceQa.devices.state.snapshot.workspaces)).length,0);
+      await wait(() => computer.helloReceived);
+      assert.equal(computer.runtime.useRemote.getState().approved, false);
+      await assert.rejects(
+        computer.runtime.dispatchRemote({ type: "request", method: "snapshot" }),
+        /确认连接/,
+      );
+      assert.equal(await page.evaluate(() => window.deviceQa.devices.state.status), "waiting");
+      assert.equal(
+        (await page.evaluate(() => window.deviceQa.devices.state.snapshot.workspaces)).length,
+        0,
+      );
       await computer.approve();
       await page.getByText(computer.name, { exact: true }).waitFor();
     }
     await page.waitForFunction(() =>
-      window.deviceQa.devices.state.devices.every(
-        (d) => d.status === "connected",
-      ),
+      window.deviceQa.devices.state.devices.every((d) => d.status === "connected"),
     );
     for (const computer of hosts) {
-      const card = page
-        .locator(".device-card")
-        .filter({ hasText: computer.name });
+      const card = page.locator(".device-card").filter({ hasText: computer.name });
       await card.getByRole("checkbox").check();
       await card
         .getByRole("textbox", { name: `${computer.name} 的任务` })
         .fill(`在${computer.name}核验项目`);
     }
-    await page
-      .getByRole("textbox", { name: "协作任务名称" })
-      .fill("跨设备核验");
+    await page.getByRole("textbox", { name: "协作任务名称" }).fill("跨设备核验");
     await page.getByRole("button", { name: "开始协作", exact: true }).click();
-    await page
-      .getByRole("button", { name: "核对派发结果", exact: true })
-      .waitFor();
+    await page.getByRole("button", { name: "核对派发结果", exact: true }).waitFor();
     await wait(() => hosts.every((h) => h.runtime.sentCount() === 1));
     for (const h of hosts) {
       assert.equal(h.runtime.useHub.getState().page, "settings");
       assert.equal(h.runtime.useHub.getState().activeSession, "local-task");
     }
-    await page
-      .getByRole("button", { name: "核对派发结果", exact: true })
-      .click();
+    await page.getByRole("button", { name: "核对派发结果", exact: true }).click();
     await page
       .getByRole("button", { name: "核对派发结果", exact: true })
       .waitFor({ state: "hidden" });
     assert.equal(hosts[0].runtime.sentCount(), 1);
     hosts[1].runtime.ask();
-    await page
-      .getByRole("button", { name: "查看会话与审批", exact: true })
-      .click();
+    await page.getByRole("button", { name: "查看会话与审批", exact: true }).click();
     await page.getByText("执行测试命令", { exact: true }).waitFor();
     await page.getByRole("button", { name: "允许", exact: true }).click();
-    await wait(
-      () =>
-        hosts[1].runtime.useHub.getState().sessions[0].status === "thinking",
-    );
+    await wait(() => hosts[1].runtime.useHub.getState().sessions[0].status === "thinking");
     await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
     hosts[0].runtime.finish("error");
     await page
@@ -342,24 +327,16 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await wait(() => hosts[1].runtime.sentCount() === 2);
     hosts[1].runtime.finish();
     await page.waitForFunction(
-      () =>
-        window.deviceQa.deviceCoordinator.runs[0]?.summary?.status ===
-        "completed",
+      () => window.deviceQa.deviceCoordinator.runs[0]?.summary?.status === "completed",
     );
-    const run = await page.evaluate(
-      () => window.deviceQa.deviceCoordinator.runs[0],
-    );
+    const run = await page.evaluate(() => window.deviceQa.deviceCoordinator.runs[0]);
     assert.equal(run.tasks[0].status, "error");
     assert.equal(run.tasks[1].status, "completed");
     assert.ok(run.tasks[1].result.length > 4000);
     assert.equal(run.tasks[1].resultTruncated, false);
     assert.match(run.summary.instruction, /执行失败/);
     assert.equal(run.summary.status, "completed");
-    await page
-      .locator(".device-run-task details")
-      .last()
-      .locator("summary")
-      .click();
+    await page.locator(".device-run-task details").last().locator("summary").click();
     const shots = resolve("work/deploy/screenshots");
     await mkdir(shots, { recursive: true });
     await page.screenshot({
@@ -372,14 +349,8 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     await page.getByText("办公室", { exact: true }).waitFor();
     await page.setViewportSize({ width: 480, height: 900 });
-    await page.evaluate(
-      () => (document.documentElement.dataset.theme = "dark"),
-    );
-    assert(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth,
-      ),
-    );
+    await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({
       path: join(shots, "device-coordination-narrow-dark.png"),
       fullPage: true,
@@ -407,9 +378,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
           "lumo.devices.v1",
           JSON.stringify({ activeDeviceId: records[0].id, devices: records }),
         );
-        records.forEach((r, i) =>
-          localStorage.setItem("lumo.device." + r.id, links[i]),
-        );
+        records.forEach((r, i) => localStorage.setItem("lumo.device." + r.id, links[i]));
       },
       { records, links: hosts.map((h) => h.link) },
     );
@@ -423,7 +392,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await mobile.goto("http://127.0.0.1:" + server.address().port + "/mobile/");
     const composer = mobile.getByRole("textbox", { name: "任务消息", exact: true });
     await composer.waitFor();
-    const counts = hosts.map(h => h.runtime.sentCount());
+    const counts = hosts.map((h) => h.runtime.sentCount());
     for (const host of hosts) {
       await mobile.getByRole("button", { name: "提及电脑", exact: true }).click();
       const suggestion = mobile.getByRole("button", { name: "@" + host.name, exact: true });
@@ -436,7 +405,9 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await mobile.getByRole("button", { name: "发送消息", exact: true }).click();
     await wait(() => hosts.every((host, i) => host.runtime.sentCount() === counts[i] + 1));
     for (const host of hosts) {
-      const task = host.runtime.useHub.getState().sessions.find(s => s.deviceTask?.origin?.deviceName === "手机");
+      const task = host.runtime.useHub
+        .getState()
+        .sessions.find((s) => s.deviceTask?.origin?.deviceName === "手机");
       assert.equal(task?.deviceTask?.text, instruction);
       host.runtime.finish("completed", host.name + "已完成构建检查");
       await mobile.getByText(host.name + "已完成构建检查", { exact: true }).waitFor();
@@ -445,65 +416,145 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await mobile.reload();
     for (const host of hosts)
       await mobile.getByText(host.name + "已完成构建检查", { exact: true }).waitFor();
-    assert.deepEqual(hosts.map(host => host.runtime.sentCount()), counts.map(count => count + 1));
+    assert.deepEqual(
+      hosts.map((host) => host.runtime.sentCount()),
+      counts.map((count) => count + 1),
+    );
     await mobile.getByRole("button", { name: "打开执行会话", exact: true }).last().click();
     await mobile.getByText(instruction, { exact: true }).waitFor();
-    console.log("PASS mobile chat addresses two computers in one send, receives both results, and restores them after reload");
+    console.log(
+      "PASS mobile chat addresses two computers in one send, receives both results, and restores them after reload",
+    );
     assert.deepEqual(mobileErrors, []);
     await mobileContext.close();
     if (process.env.LUMO_CONVERSATION_DEVICES_QA) {
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.evaluate(() => {
-        document.documentElement.dataset.theme = 'light';
-        const {devices, useHub, initDeviceConversations} = window.deviceQa;
+        document.documentElement.dataset.theme = "light";
+        const { devices, useHub, initDeviceConversations } = window.deviceQa;
         devices.setActive(true);
-        useHub.setState({ sessions: [], activeSession: '', activeWorkspace: 'local-project', page: 'chat', workspaces: [{id:'local-project',name:'家用电脑 项目',path:'/fixture'}], detections: [{id:'codex',installed:true}], save: async()=>{} });
-        const session = useHub.getState().newSession('single','local-project');
-        useHub.setState({ sessions: [{...session, agentId:'codex'}], activeSession: session.id });
+        useHub.setState({
+          sessions: [],
+          activeSession: "",
+          activeWorkspace: "local-project",
+          page: "chat",
+          workspaces: [{ id: "local-project", name: "家用电脑 项目", path: "/fixture" }],
+          detections: [{ id: "codex", installed: true }],
+          save: async () => {},
+        });
+        const session = useHub.getState().newSession("single", "local-project");
+        useHub.setState({
+          sessions: [{ ...session, agentId: "codex" }],
+          activeSession: session.id,
+        });
         initDeviceConversations();
         window.showDeviceConversation();
       });
-      await page.waitForFunction(() => window.deviceQa.devices.state.devices.every(d => d.status === 'connected'));
+      await page.waitForFunction(() =>
+        window.deviceQa.devices.state.devices.every((d) => d.status === "connected"),
+      );
       const firstCount = hosts[1].runtime.sentCount();
-      const editor = page.getByRole('textbox', {name:'任务输入',exact:true});
-      await editor.fill('@家用');
-      await page.getByRole('option', {name:/家用电脑.*派发到电脑/}).click();
-      await editor.press('End');
-      await editor.pressSequentially(' 在目标电脑检查构建并回传结果');
-      await page.getByRole('button', {name:'发送任务',exact:true}).click();
+      const editor = page.getByRole("textbox", { name: "任务输入", exact: true });
+      await editor.fill("@家用");
+      await page.getByRole("option", { name: /家用电脑.*派发到电脑/ }).click();
+      await editor.press("End");
+      await editor.pressSequentially(" 在目标电脑检查构建并回传结果");
+      await page.getByRole("button", { name: "发送任务", exact: true }).click();
       await wait(() => hosts[1].runtime.sentCount() === firstCount + 1);
-      const remoteSession = hosts[1].runtime.useHub.getState().sessions.find(s => s.deviceTask?.origin);
+      const remoteSession = hosts[1].runtime.useHub
+        .getState()
+        .sessions.find((s) => s.deviceTask?.origin);
       assert.ok(remoteSession.deviceTask.origin.sessionId);
-      assert.equal(remoteSession.deviceTask.origin.sessionName.includes('检查构建'), true);
-      assert.equal(hosts[1].runtime.useHub.getState().activeSession, 'local-task');
-      hosts[1].runtime.finish('completed','家用电脑已完成构建检查。结果：构建通过，关键测试通过；执行产物保留在家用电脑项目中。');
-      await page.waitForFunction(() => window.deviceQa.useHub.getState().sessions[0].messages.some(m => m.deviceExecution && m.status === 'completed'));
-      await page.locator('.message-device-badge').first().waitFor();
-      await page.getByRole('button', {name:/协作电脑/}).click();
-      await page.getByRole('checkbox').check();
-      await page.keyboard.press('Escape');
+      assert.equal(remoteSession.deviceTask.origin.sessionName.includes("检查构建"), true);
+      assert.equal(hosts[1].runtime.useHub.getState().activeSession, "local-task");
+      hosts[1].runtime.finish(
+        "completed",
+        "家用电脑已完成构建检查。结果：构建通过，关键测试通过；执行产物保留在家用电脑项目中。",
+      );
+      await page.waitForFunction(() =>
+        window.deviceQa.useHub
+          .getState()
+          .sessions[0].messages.some((m) => m.deviceExecution && m.status === "completed"),
+      );
+      await page.locator(".message-device-badge").first().waitFor();
+      await page.getByRole("button", { name: /协作电脑/ }).click();
+      await page.getByRole("checkbox").check();
+      await page.keyboard.press("Escape");
       const toolRun = await page.evaluate(async () => {
-        const {useHub, handleDeviceTool, devices} = window.deviceQa;
+        const { useHub, handleDeviceTool, devices } = window.deviceQa;
         const sessionId = useHub.getState().activeSession;
-        const listed = await handleDeviceTool(sessionId, 'device_list', {});
-        if (listed.length !== 1) throw Error('configured target missing');
-        return handleDeviceTool(sessionId, 'device_dispatch', {deviceId:devices.state.devices[0].id,instruction:'协调者分配的独立测试子任务'});
+        const listed = await handleDeviceTool(sessionId, "device_list", {});
+        if (listed.length !== 1) throw Error("configured target missing");
+        return handleDeviceTool(sessionId, "device_dispatch", {
+          deviceId: devices.state.devices[0].id,
+          instruction: "协调者分配的独立测试子任务",
+        });
       });
       await wait(() => hosts[1].runtime.sentCount() === firstCount + 2);
-      hosts[1].runtime.finish('completed','家用电脑完整结果：独立测试子任务已完成，未发现新增失败。');
-      await page.waitForFunction(taskId => window.deviceQa.deviceCoordinator.runs.flatMap(r=>r.tasks).find(t=>t.id===taskId)?.status==='completed', toolRun.tasks[0].id);
-      const returned = await page.evaluate(async taskId => window.deviceQa.handleDeviceTool(window.deviceQa.useHub.getState().activeSession,'device_wait',{taskId}), toolRun.tasks[0].id);
+      hosts[1].runtime.finish(
+        "completed",
+        "家用电脑完整结果：独立测试子任务已完成，未发现新增失败。",
+      );
+      await page.waitForFunction(
+        (taskId) =>
+          window.deviceQa.deviceCoordinator.runs
+            .flatMap((r) => r.tasks)
+            .find((t) => t.id === taskId)?.status === "completed",
+        toolRun.tasks[0].id,
+      );
+      const returned = await page.evaluate(
+        async (taskId) =>
+          window.deviceQa.handleDeviceTool(
+            window.deviceQa.useHub.getState().activeSession,
+            "device_wait",
+            { taskId },
+          ),
+        toolRun.tasks[0].id,
+      );
       assert.match(returned.task.result, /完整结果/);
       await page.evaluate(() => {
-        const hub=window.deviceQa.useHub.getState();
-        hub.update({sessions:hub.sessions.map(s=>s.id===hub.activeSession?{...s,messages:[...s.messages,{id:'local-reply-fixture',role:'assistant',name:'Codex',time:Date.now(),status:'completed',blocks:[{id:'local-text',type:'text',text:'本机回复示例：已收到协作结果，可以继续当前任务。'}]}]}:s)});
+        const hub = window.deviceQa.useHub.getState();
+        hub.update({
+          sessions: hub.sessions.map((s) =>
+            s.id === hub.activeSession
+              ? {
+                  ...s,
+                  messages: [
+                    ...s.messages,
+                    {
+                      id: "local-reply-fixture",
+                      role: "assistant",
+                      name: "Codex",
+                      time: Date.now(),
+                      status: "completed",
+                      blocks: [
+                        {
+                          id: "local-text",
+                          type: "text",
+                          text: "本机回复示例：已收到协作结果，可以继续当前任务。",
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : s,
+          ),
+        });
       });
-      assert.equal(await page.locator('#message-local-reply-fixture .message-device-badge').count(),0);
-      assert.equal(await page.locator('.message-device-badge').count(),2);
-      await page.locator('.conversation-scroll').evaluate(n=>n.scrollTop=0);
-      await page.screenshot({path:join(shots,'device-conversation-results.png'), fullPage:true});
+      assert.equal(
+        await page.locator("#message-local-reply-fixture .message-device-badge").count(),
+        0,
+      );
+      assert.equal(await page.locator(".message-device-badge").count(), 2);
+      await page.locator(".conversation-scroll").evaluate((n) => (n.scrollTop = 0));
+      await page.screenshot({
+        path: join(shots, "device-conversation-results.png"),
+        fullPage: true,
+      });
       assert.deepEqual(errors, []);
-      console.log('PASS conversation @ dispatch, remote source session, device badge, configured agent tool dispatch/wait, result return over encrypted relay');
+      console.log(
+        "PASS conversation @ dispatch, remote source session, device badge, configured agent tool dispatch/wait, result return over encrypted relay",
+      );
     }
   }
   if (nativeOnly || process.argv.includes("--native")) {
@@ -513,7 +564,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       });
     const nativeOutput = resolve("work/deploy/device-coordination-native");
     const url = "http://127.0.0.1:" + server.address().port;
-    const nativeSource = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{call}from'./lib/bridge';import{coordinationStorage}from'./lib/device-storage';import'./styles.css';import'./theme.css';
+    const nativeSource = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{call}from'./lib/bridge';import{coordinationStorage}from'./lib/device-storage';import'./styles.less';import'./theme.less';
 createRoot(document.getElementById('root')).render(<main style={{padding:32}}><DevicesSettings/></main>);
 let stage='restore';const diagnostic=setInterval(()=>{void fetch(${JSON.stringify(url + "/native/progress")},{method:'POST',body:JSON.stringify({stage,runs:deviceCoordinator.runs.map(r=>({tasks:r.tasks.map(t=>({status:t.status,error:t.error})),summary:r.summary?.status})),error:deviceCoordinator.error})});},5000);
 const wait=async predicate=>{const until=Date.now()+20000;while(!predicate()){if(Date.now()>until)throw Error('native controller timeout');await new Promise(r=>setTimeout(r,30));}};
@@ -539,8 +590,7 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
           name: "native-device-entry",
           enforce: "pre",
           transform(code, id) {
-            if (id === resolve("apps/desktop/src/main.tsx"))
-              return nativeSource;
+            if (id === resolve("apps/desktop/src/main.tsx")) return nativeSource;
           },
         },
       ],
@@ -584,9 +634,7 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
         { cwd: resolve("apps/desktop"), stdio: "inherit" },
       );
       child.on("error", reject);
-      child.on("exit", (code) =>
-        code === 0 ? done() : reject(Error("native build " + code)),
-      );
+      child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
     });
     native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
       stdio: "inherit",
@@ -594,32 +642,20 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
         ...process.env,
         // WebKitGTK otherwise forwards loopback QA callbacks through the VM's
         // download proxy. This changes only the isolated acceptance process.
-        NO_PROXY: [process.env.NO_PROXY, "localhost", "127.0.0.1", "::1"]
-          .filter(Boolean)
-          .join(","),
-        no_proxy: [process.env.no_proxy, "localhost", "127.0.0.1", "::1"]
-          .filter(Boolean)
-          .join(","),
+        NO_PROXY: [process.env.NO_PROXY, "localhost", "127.0.0.1", "::1"].filter(Boolean).join(","),
+        no_proxy: [process.env.no_proxy, "localhost", "127.0.0.1", "::1"].filter(Boolean).join(","),
       },
     });
     let timer;
     const nativeReport = await Promise.race([
       nativeResult,
       new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(Error("native controller acceptance timed out")),
-          90000,
-        );
+        timer = setTimeout(() => reject(Error("native controller acceptance timed out")), 90000);
       }),
     ]).finally(() => clearTimeout(timer));
     await writeFile(
-      process.env.LUMO_QA_DEVICE_RESULT ||
-        "work/deploy/device-coordination-native-result.json",
-      JSON.stringify(
-        { ...nativeReport, checkedAt: new Date().toISOString() },
-        null,
-        2,
-      ),
+      process.env.LUMO_QA_DEVICE_RESULT || "work/deploy/device-coordination-native-result.json",
+      JSON.stringify({ ...nativeReport, checkedAt: new Date().toISOString() }, null, 2),
     );
     assert.equal(nativeReport.passed, true, JSON.stringify(nativeReport));
     console.log("PASS actual native multi-device controller", nativeReport);
@@ -646,13 +682,17 @@ await fetch(${JSON.stringify(url + "/native/result")},{method:'POST',body:JSON.s
         "one message in the production mobile composer dispatches to two mentioned computers and displays both results",
         "mobile reload restores coordination without resend",
         "mobile task opens exact target device conversation",
-        ...(process.env.LUMO_CONVERSATION_DEVICES_QA ? ["conversation @ suggestion selection and send button dispatch", "source identity persists on executing computer without stealing active session", "agent device_list/dispatch/wait returns actual remote results", "only remote collaboration messages show a device badge; local reply has none"] : []),
+        ...(process.env.LUMO_CONVERSATION_DEVICES_QA
+          ? [
+              "conversation @ suggestion selection and send button dispatch",
+              "source identity persists on executing computer without stealing active session",
+              "agent device_list/dispatch/wait returns actual remote results",
+              "only remote collaboration messages show a device badge; local reply has none",
+            ]
+          : []),
       ],
     };
-    await writeFile(
-      "work/deploy/device-coordination-result.json",
-      JSON.stringify(result, null, 2),
-    );
+    await writeFile("work/deploy/device-coordination-result.json", JSON.stringify(result, null, 2));
     console.log("PASS", JSON.stringify(result));
   }
 } finally {

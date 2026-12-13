@@ -13,8 +13,20 @@ it("refreshes once more when terminal state changes during the initial read", as
   const unlisten = vi.fn();
   mocks.listen.mockResolvedValue(unlisten);
   let finish!: (items: TerminalResource[]) => void;
-  const resource = { id: "shell", cwd: "/project", title: "Shell", sessionId: "s", running: false, startedAt: 1 };
-  mocks.call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const resource = {
+    id: "shell",
+    cwd: "/project",
+    title: "Shell",
+    sessionId: "s",
+    running: false,
+    startedAt: 1,
+  };
+  mocks.call.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
   mocks.call.mockResolvedValue([resource]);
   const stop = watchTerminals();
   let stopped = false;

@@ -1,9 +1,6 @@
 import { expect, test } from "vitest";
 import type { Plugin } from "../src/lib/types";
-import {
-  pluginContributions,
-  resolvePluginSurface,
-} from "../src/lib/plugin-surfaces";
+import { pluginContributions, resolvePluginSurface } from "../src/lib/plugin-surfaces";
 
 const plugin = (id: string): Plugin => ({
   id,
@@ -44,10 +41,7 @@ test("disabled and background plugins expose no interactive surface", () => {
   const p = plugin("third.party");
   expect(resolvePluginSurface({ ...p, enabled: false }, "tool")).toBeNull();
   expect(
-    resolvePluginSurface(
-      { ...p, manifest: { ...p.manifest, panel: undefined } },
-      "tool",
-    ),
+    resolvePluginSurface({ ...p, manifest: { ...p.manifest, panel: undefined } }, "tool"),
   ).toBeNull();
 });
 

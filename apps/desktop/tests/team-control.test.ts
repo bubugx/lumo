@@ -35,20 +35,13 @@ describe("team output and invocation", () => {
     expect(requestsTeam("@team 请完成开发")).toBe(true);
     expect(requestsTeam("请 @team 完成开发")).toBe(true);
     expect(requestsTeam("引用", ["team:auto"])).toBe(true);
-    for (const text of [
-      "mail@team.org",
-      "@teammate",
-      "`@team` 示例",
-      "```text\n@team\n```",
-    ])
+    for (const text of ["mail@team.org", "@teammate", "`@team` 示例", "```text\n@team\n```"])
       expect(requestsTeam(text)).toBe(false);
   });
 });
 it("releases earlier save callers while newer streaming snapshots continue saving", async () => {
   const writes: (() => void)[] = [];
-  const flush = createSaveCoordinator(
-    () => new Promise<void>((resolve) => writes.push(resolve)),
-  );
+  const flush = createSaveCoordinator(() => new Promise<void>((resolve) => writes.push(resolve)));
   let firstDone = false,
     secondDone = false;
   const first = flush().then(() => {
@@ -76,7 +69,9 @@ it("batches replayable output without postponing edits or explicit saves", async
     let cursor = 0;
     const snapshots: number[] = [];
     const onError = vi.fn();
-    const save = createScheduledSave(async () => { snapshots.push(cursor); }, onError);
+    const save = createScheduledSave(async () => {
+      snapshots.push(cursor);
+    }, onError);
     for (let event = 1; event <= 10; event++) {
       cursor = event;
       save.schedule(true);

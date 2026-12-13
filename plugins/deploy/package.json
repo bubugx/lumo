@@ -1,6 +1,6 @@
 {
   "name": "@lumo-app/deploy",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "连接服务器、管理部署环境与集群，让部署工程师执行部署和服务运维。",
   "type": "module",
   "license": "MIT",
@@ -17,7 +17,7 @@
       "apiVersion": 1,
       "id": "lumo.deploy",
       "name": "部署空间",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "description": "连接服务器、管理部署环境与集群，让部署工程师执行部署和服务运维。",
       "permissions": [
         "deploy.read",
@@ -319,10 +319,10 @@
     }
   },
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node --experimental-strip-types build.mjs",
     "prepack": "pnpm run build",
-    "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/model.js"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --project tsconfig.json"
   },
   "devDependencies": {
     "@lumo/ui": "workspace:*",

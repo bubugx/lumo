@@ -1,10 +1,11 @@
 import { buildPlugin } from "@lumo/plugin-build";
 await buildPlugin({
   root: new URL(".", import.meta.url),
-  entry: "src/app.jsx",
+  entry: "src/app.tsx",
   styles: [
-    "../../packages/ui/style.css",
-    "src/style.css",
-    "../../packages/document-editor/src/style.css",
+    "../../packages/ui/style.less",
+    "src/style.less",
+    "../../packages/document-editor/src/style.less",
+    "src/redesign.less",
   ],
 });

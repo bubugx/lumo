@@ -310,9 +310,7 @@
             "userMessageId": "u1",
             "assistantMessageId": "assistant-new",
             "nativeKey": "codex///model:gpt-fixture/full",
-            "beforeIds": [
-              "prior"
-            ],
+            "beforeIds": ["prior"],
             "historyDigest": "cf71edabafc0a41bcd663a038ab9bdf3b4e240145b12fac4e5329d1a2d5f1fc9",
             "userDigest": "631af8d5cc91a42d3d27327e9731ee3d6197e6b369882445857133b6478e8ba5"
           },
@@ -331,9 +329,7 @@
           "status": "thinking"
         },
         "resumePrompt": "修复界面 API 并测试",
-        "contextRuns": [
-          "old"
-        ]
+        "contextRuns": ["old"]
       }
     },
     {
@@ -965,9 +961,7 @@
             "userMessageId": "u1",
             "assistantMessageId": "assistant-new",
             "nativeKey": "codex//",
-            "beforeIds": [
-              "previous"
-            ],
+            "beforeIds": ["previous"],
             "historyDigest": "573e6c819424e31257a33746c33deae543013b4aa7fe3a783b74aa8b9753e00b",
             "userDigest": "631af8d5cc91a42d3d27327e9731ee3d6197e6b369882445857133b6478e8ba5"
           },
@@ -986,9 +980,7 @@
           "status": "thinking"
         },
         "resumePrompt": "修复界面 API 并测试",
-        "contextRuns": [
-          "previous-run"
-        ]
+        "contextRuns": ["previous-run"]
       }
     },
     {
@@ -1080,10 +1072,7 @@
                 }
               ],
               "time": 1,
-              "mentionIds": [
-                "directory:/fixture/project/src",
-                "reviewer"
-              ]
+              "mentionIds": ["directory:/fixture/project/src", "reviewer"]
             }
           ],
           "nativeIds": {},
@@ -1354,9 +1343,7 @@
               "command": "fixture"
             }
           ],
-          "knowledgePaths": [
-            "/fixture/library/知识库"
-          ],
+          "knowledgePaths": ["/fixture/library/知识库"],
           "attachments": [],
           "permissionMode": "auto",
           "action": null,
@@ -1503,13 +1490,8 @@
                 }
               ],
               "time": 1,
-              "contextIds": [
-                "manual",
-                "skill"
-              ],
-              "mentionIds": [
-                "resource:map"
-              ]
+              "contextIds": ["manual", "skill"],
+              "mentionIds": ["resource:map"]
             }
           ],
           "nativeIds": {},
@@ -1949,13 +1931,7 @@
             "userMessageId": "u1",
             "assistantMessageId": "assistant-new",
             "nativeKey": "codex//",
-            "beforeIds": [
-              "system",
-              "a1",
-              "a2",
-              "a3",
-              "a4"
-            ],
+            "beforeIds": ["system", "a1", "a2", "a3", "a4"],
             "historyDigest": "60012a7d0e8412f0083b4f3200b6ff48c96cdee11c3cdb050bf25cbde96a71ab",
             "userDigest": "631af8d5cc91a42d3d27327e9731ee3d6197e6b369882445857133b6478e8ba5"
           },
@@ -1974,10 +1950,7 @@
           "status": "thinking"
         },
         "resumePrompt": "修复界面 API 并测试",
-        "contextRuns": [
-          "done",
-          "error"
-        ]
+        "contextRuns": ["done", "error"]
       }
     },
     {

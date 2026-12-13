@@ -13,14 +13,10 @@ import {
 } from "lucide-react";
 import { Popover } from "./Popover";
 import { Select } from "./Select";
-import "../model-picker.css";
+import { shouldShowSelectSearch } from "@lumo/ui/select";
+import "../model-picker.less";
 import { desktop, errorText } from "../lib/bridge";
-import {
-  cachedModels,
-  discoverModels,
-  modelCacheKey,
-  restoreModels,
-} from "../lib/agent-models";
+import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../lib/agent-models";
 import { useHub } from "../lib/store";
 import { instanceAgent } from "../lib/provider-instances";
 import type { Agent, AgentModel, Session } from "../lib/types";
@@ -70,9 +66,7 @@ export function ModelPicker({
   }
   const key = agent ? modelCacheKey(agent, cwd) : "";
   const installedKey = JSON.stringify(
-    s.agents.filter((a) =>
-      s.detections.some((d) => d.id === a.id && d.installed),
-    ),
+    s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
   );
   useEffect(() => {
     if (!desktop) return;
@@ -147,27 +141,21 @@ export function ModelPicker({
   // CLI descriptions may be English; keep presentation local while sending
   // the original advertised identifiers back to the CLI.
   const effortLabel = (id: string) => effortLabels[id] || "自定义";
-  const hasEffort =
-    agent?.protocol === "codex" && !session?.profileId && efforts.length > 0;
+  const hasEffort = agent?.protocol === "codex" && !session?.profileId && efforts.length > 0;
   const compactEffort = variant === "compact" && hasEffort;
-  const currentEffort =
-    session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
+  const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
   const effortIndex = Math.max(
     0,
     efforts.findIndex((e) => e.reasoningEffort === currentEffort),
   );
-  const depthName = session?.reasoningEffort
-    ? effortLabel(session.reasoningEffort)
-    : "自动";
+  const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
   const modelName = session?.profileId
     ? s.profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
     : selectedModel?.name || session?.nativeModel || "跟随 CLI 默认";
   const options = [
     {
       value: "",
-      label: defaultModel
-        ? `自动 · ${defaultModel.name}`
-        : "自动（跟随 Agent 默认）",
+      label: defaultModel ? `自动 · ${defaultModel.name}` : "自动（跟随 Agent 默认）",
       group: agent?.name || "Agent 模型",
     },
     ...models.map((model) => ({
@@ -175,8 +163,7 @@ export function ModelPicker({
       label: model.name,
       group: agent?.name || "Agent 模型",
     })),
-    ...(session?.nativeModel &&
-    !models.some((model) => model.id === session.nativeModel)
+    ...(session?.nativeModel && !models.some((model) => model.id === session.nativeModel)
       ? [
           {
             value: `native:${session.nativeModel}`,
@@ -191,8 +178,9 @@ export function ModelPicker({
       group: "自定义模型",
     })),
   ];
-  const visibleOptions = options.filter((option) =>
-    option.label.toLowerCase().includes(query.toLowerCase()),
+  const searchable = shouldShowSelectSearch(options.length);
+  const visibleOptions = options.filter(
+    (option) => !searchable || option.label.toLowerCase().includes(query.toLowerCase()),
   );
   const selectModel = (value: string) => {
     patch({
@@ -205,15 +193,9 @@ export function ModelPicker({
     setQuery("");
   };
   return (
-    <div
-      className={`model-picker model-picker--${variant}`}
-      role="group"
-      aria-label="模型配置"
-    >
+    <div className={`model-picker model-picker--${variant}`} role="group" aria-label="模型配置">
       <div className="model-control">
-        {variant === "form" && (
-          <span className="model-control-label">模型</span>
-        )}
+        {variant === "form" && <span className="model-control-label">模型</span>}
         <Popover
           label={compactEffort ? "思考深度与模型" : "选择模型"}
           className="model-settings-popover"
@@ -233,11 +215,7 @@ export function ModelPicker({
               className="model-settings-trigger"
               disabled={disabled}
               aria-label={compactEffort ? "选择思考深度" : "选择模型"}
-              title={
-                session?.nativeModel || session?.profileId
-                  ? modelName
-                  : `自动 · ${modelName}`
-              }
+              title={session?.nativeModel || session?.profileId ? modelName : `自动 · ${modelName}`}
             >
               <span>
                 {compactEffort
@@ -314,8 +292,7 @@ export function ModelPicker({
                   disabled={disabled || efforts.length < 2}
                   onChange={(event) =>
                     patch({
-                      reasoningEffort:
-                        efforts[Number(event.target.value)].reasoningEffort,
+                      reasoningEffort: efforts[Number(event.target.value)].reasoningEffort,
                     })
                   }
                 />
@@ -344,27 +321,22 @@ export function ModelPicker({
                     disabled={disabled || loading}
                     onClick={() => setRefresh((n) => n + 1)}
                   >
-                    <RefreshCw
-                      size={14}
-                      className={loading ? "model-refresh-spinning" : ""}
-                    />
+                    <RefreshCw size={14} className={loading ? "model-refresh-spinning" : ""} />
                   </UiButton>
                 )}
               </div>
-              <UiInput
-                autoFocus
-                className="model-search"
-                aria-label="搜索模型"
-                placeholder="搜索模型"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
+              {searchable && (
+                <UiInput
+                  autoFocus
+                  className="model-search"
+                  aria-label="搜索模型"
+                  placeholder="搜索模型"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              )}
               {error && <MessageFeedback>{errorText(error)}</MessageFeedback>}
-              <div
-                className="model-options"
-                role="listbox"
-                aria-label="模型列表"
-              >
+              <div className="model-options" role="listbox" aria-label="模型列表">
                 {visibleOptions.map((option, index) => (
                   <div key={option.value}>
                     {option.group !== visibleOptions[index - 1]?.group && (
@@ -376,12 +348,10 @@ export function ModelPicker({
                       aria-selected={value === option.value}
                       disabled={
                         disabled ||
-                        (option.value.startsWith("custom:") &&
-                          agent?.protocol === "acp")
+                        (option.value.startsWith("custom:") && agent?.protocol === "acp")
                       }
                       title={
-                        option.value.startsWith("custom:") &&
-                        agent?.protocol === "acp"
+                        option.value.startsWith("custom:") && agent?.protocol === "acp"
                           ? "当前 ACP 接口仅支持 Agent 账号内的模型；自定义接口请使用 Codex 或 Claude Code"
                           : undefined
                       }
@@ -394,14 +364,11 @@ export function ModelPicker({
                 ))}
                 {agent?.protocol === "acp" && s.profiles.length > 0 && (
                   <p className="model-empty">
-                    当前 Agent 的 ACP
-                    接口仅支持其账号内的模型。自定义模型接口可通过 Codex 或
-                    Claude Code 使用。
+                    当前 Agent 的 ACP 接口仅支持其账号内的模型。自定义模型接口可通过 Codex 或 Claude
+                    Code 使用。
                   </p>
                 )}
-                {!visibleOptions.length && (
-                  <p className="model-empty">未找到模型</p>
-                )}
+                {!visibleOptions.length && <p className="model-empty">未找到模型</p>}
               </div>
             </div>
           )}
@@ -409,9 +376,7 @@ export function ModelPicker({
       </div>
       {hasEffort && variant === "form" && (
         <div className="model-control">
-          {variant === "form" && (
-            <span className="model-control-label">思考深度</span>
-          )}
+          {variant === "form" && <span className="model-control-label">思考深度</span>}
           <Select
             label="选择思考深度"
             disabled={disabled}
@@ -430,9 +395,7 @@ export function ModelPicker({
                     : `思考 · ${effortLabel(e.reasoningEffort)}`,
               })),
               ...(session?.reasoningEffort &&
-              !efforts.some(
-                (e) => e.reasoningEffort === session.reasoningEffort,
-              )
+              !efforts.some((e) => e.reasoningEffort === session.reasoningEffort)
                 ? [
                     {
                       value: session.reasoningEffort,

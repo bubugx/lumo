@@ -1,0 +1,78 @@
+[
+  {
+    "id": "opening",
+    "duration": 4,
+    "label": "LUMO / WHAT'S NEXT",
+    "voice": "Lumo，能力再进阶。让工作继续向前。",
+    "captions": ["Lumo，能力再进阶", "让工作继续向前。"]
+  },
+  {
+    "id": "editor",
+    "duration": 6.6,
+    "label": "01 / CODE IN PLACE",
+    "voice": "内置文件查看器，也能直接编码。打开项目，修改并保存代码，对照 Agent 的结果继续调整。",
+    "captions": [
+      "内置文件查看器，也能直接编码",
+      "打开项目，修改并保存代码",
+      "对照 Agent 的结果继续调整。"
+    ]
+  },
+  {
+    "id": "extensions",
+    "duration": 4.8,
+    "label": "01 / EXTEND YOUR EDITOR",
+    "voice": "安装和管理 VS Code 扩展，按项目补齐语言支持与开发工具。",
+    "captions": ["安装和管理 VS Code 扩展", "按项目补齐语言支持与开发工具。"]
+  },
+  {
+    "id": "workflow",
+    "duration": 6.8,
+    "label": "02 / MAKE WORK REPEATABLE",
+    "voice": "用对话或画布编排工作流。把角色、工具和审查连起来，明确每一步的输入、输出与顺序。",
+    "captions": [
+      "用对话或画布编排工作流",
+      "把角色、工具和审查连起来",
+      "明确每一步的输入、输出与顺序。"
+    ]
+  },
+  {
+    "id": "reuse",
+    "duration": 6.5,
+    "label": "02 / SAVE. REUSE. RUN.",
+    "voice": "从会话整理流程，保存后统一管理；在对话中引用运行，让执行与复核有章可循。",
+    "captions": ["从会话整理流程，保存后统一管理", "在对话中引用运行", "让执行与复核有章可循。"]
+  },
+  {
+    "id": "sources",
+    "duration": 5.5,
+    "label": "03 / ONE TASK INBOX",
+    "voice": "手动待办、定时检查、Agent 提案、聊天与外部接口，统一汇入任务收件箱。",
+    "captions": ["手动待办、定时检查、Agent 提案", "聊天与外部接口", "统一汇入任务收件箱。"]
+  },
+  {
+    "id": "execute",
+    "duration": 8.1,
+    "label": "03 / REVIEW TO EXECUTION",
+    "voice": "核对来源，补充项目、执行器和说明，确认后快速发起。跟进状态，回到执行会话查看结果，手机上也能处理。",
+    "captions": [
+      "核对来源，补充项目、执行器和说明",
+      "确认后快速发起",
+      "跟进状态，回到执行会话查看结果",
+      "手机上也能处理。"
+    ]
+  },
+  {
+    "id": "together",
+    "duration": 3.8,
+    "label": "ONE CONTINUOUS WORKSPACE",
+    "voice": "任务有入口，执行有流程，代码有落点。",
+    "captions": ["任务有入口，执行有流程，代码有落点。"]
+  },
+  {
+    "id": "closing",
+    "duration": 3.9,
+    "label": "MAKE IT REAL / LUMO",
+    "voice": "Lumo，少一点切换，多一点创造。",
+    "captions": ["Lumo，少一点切换，多一点创造。"]
+  }
+]

@@ -149,14 +149,19 @@ impl Previews {
         let relative = file.strip_prefix(&project).map_err(|e|e.to_string())?.to_string_lossy();
         let mut url = reqwest::Url::parse(&format!("http://127.0.0.1:{port}")).map_err(|e|e.to_string())?;
         url.set_path(&format!("{base}{relative}"));
-        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(1)).build().map_err(|e|e.to_string())?;
+        // The preview is loopback-only; probing it through an environment proxy can never reach this child.
+        let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(1)).build().map_err(|e|e.to_string())?;
         let mut ready = false;
-        for _ in 0..100 {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while tokio::time::Instant::now() < deadline {
             if let Some(status) = child.try_wait().map_err(|e|e.to_string())? {
                 return Err(format!("Vite 源码预览启动失败（{status}），请检查项目依赖与 vite.config"));
             }
             if let Ok(response) = client.get(url.clone()).send().await {
                 if response.status().is_success() { ready = true; break; }
+                if response.status().is_server_error() {
+                    return Err("源码页面编译失败，请检查项目依赖与 vite.config 后重试".into());
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
@@ -379,6 +384,19 @@ fn rooted_resources(text: &str, base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn vite_compile_errors_fail_promptly_instead_of_leaving_the_viewer_loading() {
+        let root=std::env::temp_dir().join(format!("lumo-vite-error-{}",uuid::Uuid::new_v4()));
+        let cli=root.join("node_modules/vite/bin/vite.js");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli,"const http=require('node:http');http.createServer((req,res)=>{res.writeHead(500);res.end('compile failed')}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');").unwrap();
+        let file=root.join("index.html");std::fs::write(&file,"<html></html>").unwrap();
+        let previews=Previews::default();
+        let result=tokio::time::timeout(std::time::Duration::from_secs(3),previews.open_vite(root.clone(),&file)).await.expect("HTTP 500 must fail without waiting for the startup deadline");
+        assert!(result.unwrap_err().contains("编译失败"));
+        assert!(previews.0.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn root_paths_keep_relative_and_external_resources_intact() {
         let src = r#"<link href="/assets/site.css"><script src="./app.js"></script><img src="https://example.com/a"><img src="//example.com/b"><style>x{background:url(/images/a.svg)} y{background:url('../b.png')}</style><script>import('/app.js');fetch('/data.json')</script>"#;

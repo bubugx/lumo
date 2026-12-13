@@ -16,13 +16,7 @@ import { styles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 type Item = NonNullable<MobileSession["queuedMessages"]>[number];
 type Editor = { item: Item; owner: string; text: string };
-export function TaskQueue({
-  session,
-  connected,
-}: {
-  session?: MobileSession;
-  connected: boolean;
-}) {
+export function TaskQueue({ session, connected }: { session?: MobileSession; connected: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -121,11 +115,7 @@ export function TaskQueue({
   const act = async (action: string, item: Item) => {
     setBusy(true);
     try {
-      await request(
-        action,
-        item,
-        action === "edit" ? { text: editor?.text } : {},
-      );
+      await request(action, item, action === "edit" ? { text: editor?.text } : {});
       if (action === "edit") setEditor(null);
     } catch (error) {
       warn((error as Error).message);
@@ -167,10 +157,7 @@ export function TaskQueue({
           </Text>
         )}
         {expanded && (
-          <ScrollView
-            style={{ maxHeight: 180 }}
-            keyboardShouldPersistTaps="handled"
-          >
+          <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
             {items.map((item, index) => (
               <View
                 key={item.id}
@@ -184,17 +171,13 @@ export function TaskQueue({
                 <Text style={styles.smallMuted}>{index + 1}</Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    "编辑待执行任务：" + item.text.slice(0, 60)
-                  }
+                  accessibilityLabel={"编辑待执行任务：" + item.text.slice(0, 60)}
                   disabled={busy || !connected}
                   onPress={() => void begin(item)}
                   style={{ flex: 1, paddingHorizontal: 6, paddingVertical: 8 }}
                 >
                   <Text numberOfLines={2} style={styles.contextText}>
-                    {item.text ||
-                      item.attachments?.map((a) => a.name).join("、") ||
-                      "附件任务"}
+                    {item.text || item.attachments?.map((a) => a.name).join("、") || "附件任务"}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -213,18 +196,13 @@ export function TaskQueue({
                   onPress={() => void act("remove", item)}
                   style={styles.iconButton}
                 >
-                  <Ionicons
-                    name="trash-outline"
-                    size={18}
-                    color={colors.muted}
-                  />
+                  <Ionicons name="trash-outline" size={18} color={colors.muted} />
                 </Pressable>
               </View>
             ))}
             {(session.queueCount || 0) > items.length && (
               <Text style={styles.smallMuted}>
-                还有 {(session.queueCount || 0) - items.length}{" "}
-                个任务，可在客户端查看
+                还有 {(session.queueCount || 0) - items.length} 个任务，可在客户端查看
               </Text>
             )}
           </ScrollView>
@@ -253,9 +231,7 @@ export function TaskQueue({
               multiline
               value={editor?.text || ""}
               maxLength={100000}
-              onChangeText={(text) =>
-                setEditor((e) => (e ? { ...e, text } : e))
-              }
+              onChangeText={(text) => setEditor((e) => (e ? { ...e, text } : e))}
               accessibilityLabel="待执行任务内容"
               style={[
                 styles.composerInput,
@@ -269,18 +245,11 @@ export function TaskQueue({
               </Text>
             )}
             <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-              <Action
-                secondary
-                title="取消"
-                disabled={busy}
-                onPress={() => setEditor(null)}
-              />
+              <Action secondary title="取消" disabled={busy} onPress={() => setEditor(null)} />
               <Action
                 title="保存任务"
                 disabled={
-                  busy ||
-                  !connected ||
-                  (!editor?.text.trim() && !editor?.item.attachments?.length)
+                  busy || !connected || (!editor?.text.trim() && !editor?.item.attachments?.length)
                 }
                 onPress={() => {
                   if (editor) void act("edit", editor.item);

@@ -9,10 +9,7 @@ type Summary = {
   deletions: number;
   hasLineCounts: boolean;
 };
-const messageCache = new WeakMap<
-  Message,
-  { files: OutputFile[]; sources: SourceFile[] }
->();
+const messageCache = new WeakMap<Message, { files: OutputFile[]; sources: SourceFile[] }>();
 const overviewCache = new WeakMap<Message[], Summary>();
 
 /** The latest record of each path wins. Repeated turns must not inflate line totals. */
@@ -25,8 +22,7 @@ export function executionOverview(session?: Pick<Session, "messages">) {
     const cached = messageCache.get(message);
     if (cached) {
       for (const file of cached.files) outputs.set(file.path, file);
-      for (const file of cached.sources)
-        if (!sources.has(file.id)) sources.set(file.id, file);
+      for (const file of cached.sources) if (!sources.has(file.id)) sources.set(file.id, file);
       continue;
     }
     const localFiles = new Map<string, OutputFile>();
@@ -44,32 +40,22 @@ export function executionOverview(session?: Pick<Session, "messages">) {
           // Unicode-escaped key must occur in valid JSON; reject the other
           // records before allocating their potentially huge command output.
           // Escaped/unknown formats still take the complete JSON parser path.
-          if (!block.text.includes('"changes"') && !block.text.includes("\\u"))
-            continue;
+          if (!block.text.includes('"changes"') && !block.text.includes("\\u")) continue;
           try {
             const data = JSON.parse(block.text);
-            if (data.type !== "fileChange" || !Array.isArray(data.changes))
-              continue;
+            if (data.type !== "fileChange" || !Array.isArray(data.changes)) continue;
             for (const change of data.changes) {
               if (typeof change.path !== "string" || !change.path) continue;
-              const kind =
-                typeof change.kind === "object"
-                  ? change.kind?.type
-                  : change.kind;
-              const lines =
-                typeof change.diff === "string"
-                  ? change.diff.split("\n")
-                  : undefined;
+              const kind = typeof change.kind === "object" ? change.kind?.type : change.kind;
+              const lines = typeof change.diff === "string" ? change.diff.split("\n") : undefined;
               localFiles.set(change.path, {
                 path: change.path,
                 status: kind === "add" ? "A" : kind === "delete" ? "D" : "M",
                 additions: lines?.filter(
-                  (line: string) =>
-                    line.startsWith("+") && !line.startsWith("+++"),
+                  (line: string) => line.startsWith("+") && !line.startsWith("+++"),
                 ).length,
                 deletions: lines?.filter(
-                  (line: string) =>
-                    line.startsWith("-") && !line.startsWith("---"),
+                  (line: string) => line.startsWith("-") && !line.startsWith("---"),
                 ).length,
               });
             }
@@ -77,8 +63,7 @@ export function executionOverview(session?: Pick<Session, "messages">) {
             /* A partial tool event is not yet an output file. */
           }
         }
-      for (const file of message.fileChanges || [])
-        localFiles.set(file.path, file);
+      for (const file of message.fileChanges || []) localFiles.set(file.path, file);
     }
     if (message.role === "user")
       for (const file of message.attachments || [])
@@ -90,8 +75,7 @@ export function executionOverview(session?: Pick<Session, "messages">) {
     const local = { files: [...localFiles.values()], sources: localSources };
     messageCache.set(message, local);
     for (const file of local.files) outputs.set(file.path, file);
-    for (const file of local.sources)
-      if (!sources.has(file.id)) sources.set(file.id, file);
+    for (const file of local.sources) if (!sources.has(file.id)) sources.set(file.id, file);
   }
   const files = [...outputs.values()];
   const result = {
@@ -99,9 +83,7 @@ export function executionOverview(session?: Pick<Session, "messages">) {
     sources: [...sources.values()].reverse(),
     additions: files.reduce((sum, file) => sum + (file.additions || 0), 0),
     deletions: files.reduce((sum, file) => sum + (file.deletions || 0), 0),
-    hasLineCounts: files.some(
-      (file) => file.additions != null || file.deletions != null,
-    ),
+    hasLineCounts: files.some((file) => file.additions != null || file.deletions != null),
   };
   if (session) overviewCache.set(session.messages, result);
   return result;

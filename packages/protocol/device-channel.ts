@@ -1,11 +1,6 @@
-import { mergeHistory } from './message-history';
+import { mergeHistory } from "./message-history";
 import type { Snapshot, ConnectionState } from "./remote-types";
-import {
-  parsePairingLink,
-  encryptPacket,
-  decryptPacket,
-  type RemoteMessage,
-} from "./index.js";
+import { parsePairingLink, encryptPacket, decryptPacket, type RemoteMessage } from "./index.ts";
 export const emptySnapshot: Snapshot = {
   sessions: [],
   agents: [],
@@ -59,15 +54,13 @@ export class DeviceChannel {
     this.heartbeat = undefined;
   }
   private retryLater() {
-    if (this.stopped || !this.active || this.retry || !this.state.pairing)
-      return;
+    if (this.stopped || !this.active || this.retry || !this.state.pairing) return;
     this.retry = setTimeout(
       () => {
         this.retry = undefined;
         void this.connect().catch(() => this.retryLater());
       },
-      Math.min(20000, 750 * 2 ** Math.min(this.attempt++, 5)) +
-        Math.random() * 300,
+      Math.min(20000, 750 * 2 ** Math.min(this.attempt++, 5)) + Math.random() * 300,
     );
   }
   setActive(active: boolean) {
@@ -97,7 +90,13 @@ export class DeviceChannel {
     };
   };
   update(p: Partial<ConnectionState>) {
-    this.state = { ...this.state, ...p, ...(p.snapshot && p.snapshot !== emptySnapshot ? { snapshot: mergeHistory(this.state.snapshot, p.snapshot) } : {}) };
+    this.state = {
+      ...this.state,
+      ...p,
+      ...(p.snapshot && p.snapshot !== emptySnapshot
+        ? { snapshot: mergeHistory(this.state.snapshot, p.snapshot) }
+        : {}),
+    };
     for (const fn of this.listeners) fn(this.state);
   }
   async restore() {
@@ -148,10 +147,17 @@ export class DeviceChannel {
           return;
         }
         if (socket.readyState === 1) {
-          try { socket.send(JSON.stringify({ type: "ping" })); }
-          catch { this.recover(socket); return; }
+          try {
+            socket.send(JSON.stringify({ type: "ping" }));
+          } catch {
+            this.recover(socket);
+            return;
+          }
         }
-        if (this.state.status === "connected" && this.state.snapshot.capabilities?.includes("desktop_ping"))
+        if (
+          this.state.status === "connected" &&
+          this.state.snapshot.capabilities?.includes("desktop_ping")
+        )
           this.probe(socket);
       }, 20000);
       socket.send(
@@ -185,14 +191,11 @@ export class DeviceChannel {
         }
         if (data.type !== "packet") return;
         if (this.seen.has(data.payload.nonce)) return;
-        const message = decryptPacket(
-          pairing.key,
-          pairing.room,
-          data.payload,
-        ) as RemoteMessage & { allowed?: boolean };
+        const message = decryptPacket(pairing.key, pairing.room, data.payload) as RemoteMessage & {
+          allowed?: boolean;
+        };
         this.seen.add(data.payload.nonce);
-        if (this.seen.size > 2000)
-          this.seen.delete(this.seen.values().next().value!);
+        if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value!);
         if (message.type === "consent") {
           this.update({
             status: message.allowed ? "connected" : "offline",
@@ -203,12 +206,17 @@ export class DeviceChannel {
             this.clearTimers();
             socket.close();
           }
-          if (message.allowed) void this.request("availability_status").then(availability => {
-            if (this.socket === socket && availability?.settings) this.update({ availability });
-          }).catch(() => {});
+          if (message.allowed)
+            void this.request("availability_status")
+              .then((availability) => {
+                if (this.socket === socket && availability?.settings) this.update({ availability });
+              })
+              .catch(() => {});
         }
         if ((message as { type: string }).type === "host_status") {
-          const availability = (message as unknown as { availability: ConnectionState["availability"] }).availability;
+          const availability = (
+            message as unknown as { availability: ConnectionState["availability"] }
+          ).availability;
           if (availability?.settings) this.update({ availability, status: "connected", error: "" });
         }
         if (message.type === "snapshot")
@@ -222,9 +230,8 @@ export class DeviceChannel {
           if (p) {
             clearTimeout(p.timer);
             this.pending.delete(message.id);
-            message.error
-              ? p.reject(new Error(message.error))
-              : p.resolve(message.result);
+            if (message.error) p.reject(new Error(message.error));
+            else p.resolve(message.result);
           }
         }
       } catch {
@@ -232,8 +239,7 @@ export class DeviceChannel {
       }
     };
     socket.onerror = () => {
-      if (this.socket === socket)
-        this.update({ error: "无法连接服务，请检查网络与服务地址。" });
+      if (this.socket === socket) this.update({ error: "无法连接服务，请检查网络与服务地址。" });
     };
     socket.onclose = (event) => {
       clearTimeout(openTimeout);
@@ -241,10 +247,7 @@ export class DeviceChannel {
         this.clearTimers();
         this.socket = undefined;
         this.rejectPending("桌面连接已断开");
-        const permanent =
-          event.code === 1008 ||
-          event.code === 4001 ||
-          event.reason === "revoked";
+        const permanent = event.code === 1008 || event.code === 4001 || event.reason === "revoked";
         if (permanent) this.stopped = true;
         this.update({
           status: "offline",
@@ -282,18 +285,19 @@ export class DeviceChannel {
     const ping = this.state.snapshot.capabilities?.includes("desktop_ping");
     const check = ping
       ? this.request("desktop_ping", {}, 8000)
-      : this.request<Snapshot>("snapshot", {}, 8000).then(snapshot => {
+      : this.request<Snapshot>("snapshot", {}, 8000).then((snapshot) => {
           if (this.socket === socket) this.update({ snapshot });
         });
-    void check.catch(() => this.recover(socket)).finally(() => {
-      this.probing = false;
-    });
+    void check
+      .catch(() => this.recover(socket))
+      .finally(() => {
+        this.probing = false;
+      });
   }
 
   send(value: unknown) {
     const { pairing } = this.state;
-    if (!pairing || this.socket?.readyState !== 1)
-      throw new Error("桌面连接不可用");
+    if (!pairing || this.socket?.readyState !== 1) throw new Error("桌面连接不可用");
     this.socket.send(
       JSON.stringify({
         type: "packet",
@@ -308,8 +312,7 @@ export class DeviceChannel {
     args: Record<string, unknown> = {},
     timeout = 30000,
   ): Promise<T> {
-    if (this.state.status !== "connected")
-      return Promise.reject(new Error("请等待桌面确认连接"));
+    if (this.state.status !== "connected") return Promise.reject(new Error("请等待桌面确认连接"));
     const id = this.runtime.uuid();
     const socket = this.socket;
     return new Promise((resolve, reject) => {

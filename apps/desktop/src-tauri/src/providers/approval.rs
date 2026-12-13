@@ -1,5 +1,14 @@
 //! Protocol response encoders; shared authorization ownership stays in Process.
 use super::*;
+pub(super) fn mcp_confirmation(params: &Value) -> bool {
+    let schema = &params["requestedSchema"];
+    matches!(params["mode"].as_str(), Some("form" | "openai/form" | "openaiForm"))
+        && schema["type"] == "object"
+        && schema["properties"].as_object().is_some_and(|properties| properties.is_empty())
+        && schema.get("required").is_none_or(|required| required.as_array().is_some_and(|required| required.is_empty()))
+        && ["allOf", "anyOf", "oneOf", "$ref", "not", "if", "then", "else", "dependentRequired", "dependentSchemas"]
+            .iter().all(|keyword| schema.get(*keyword).is_none())
+}
 pub(super) fn claude_response(
     record: &Value,
     allow: bool,
@@ -60,7 +69,10 @@ pub(super) fn rpc_response(
 
     let p = &record["params"];
     let method = record["method"].as_str().unwrap_or("");
-    let result = if method == "interaction/requestPermission" {
+    let result = if method == "mcpServer/elicitation/request" {
+        // Accept only this confirmation; never echo persistent-grant metadata.
+        json!({"action":if allow{"accept"}else{"decline"},"content":if allow{json!({})}else{Value::Null},"_meta":null})
+    } else if method == "interaction/requestPermission" {
         json!({"decision":if allow{"allow"}else{"deny"},"reason":"用户选择"})
     } else if method == "interaction/requestUserInput" {
         let mut answers = serde_json::Map::new();

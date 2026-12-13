@@ -42,15 +42,9 @@ const turns = Array.from({ length: 6 }, (_, i) => ({
   userText: "请修复登录缓存并验证移动端的使用流程 " + i,
   assistantText: "已修复缓存过期逻辑，并完成登录、注销与重复登录测试。",
   summary:
-    i % 2 === 0
-      ? "整理经验：登录时刷新 TTL；移动端待核验。"
-      : "本地摘录：登录缓存过期测试通过。",
+    i % 2 === 0 ? "整理经验：登录时刷新 TTL；移动端待核验。" : "本地摘录：登录缓存过期测试通过。",
   summaryMethod: i % 2 === 0 ? "agent" : "extractive",
-  tools: JSON.stringify([
-    { name: "读取文件" },
-    { name: "编辑文件" },
-    { name: "终端测试" },
-  ]),
+  tools: JSON.stringify([{ name: "读取文件" }, { name: "编辑文件" }, { name: "终端测试" }]),
   status: "succeeded",
   createdAt: 1794310000000,
   analyzed: true,
@@ -90,10 +84,7 @@ await build({
       name: "memory-ui-fixture",
       enforce: "pre",
       resolveId(source, importer) {
-        if (
-          /(?:^|\/)bridge$/.test(source) &&
-          importer?.includes("/apps/desktop/src/")
-        )
+        if (/(?:^|\/)bridge$/.test(source) && importer?.includes("/apps/desktop/src/"))
           return "\0memory-bridge";
         if (source === "@tauri-apps/api/event") return "\0memory-events";
       },
@@ -105,17 +96,14 @@ await build({
       },
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx"))
-          return `import React from'react';import{createRoot}from'react-dom/client';import{MemorySettings}from'./components/MemorySettings';import'./styles.css';import'./theme.css';createRoot(document.getElementById('root')).render(<main style={{height:'100%',overflow:'auto',padding:32}}><MemorySettings/></main>);`;
+          return `import React from'react';import{createRoot}from'react-dom/client';import{MemorySettings}from'./components/MemorySettings';import'./styles.less';import'./theme.less';createRoot(document.getElementById('root')).render(<main style={{height:'100%',overflow:'auto',padding:32}}><MemorySettings/></main>);`;
       },
     },
   ],
 });
 const server = createServer(async (req, res) => {
   try {
-    const path = resolve(
-      output,
-      "." + decodeURIComponent((req.url || "/").split("?")[0]),
-    );
+    const path = resolve(output, "." + decodeURIComponent((req.url || "/").split("?")[0]));
     if (!path.startsWith(output + "/") && path !== output) throw Error("path");
     const file = path === output ? join(output, "index.html") : path;
     res.setHeader(
@@ -151,12 +139,8 @@ try {
   await page.getByRole("button", { name: "取消固定", exact: true }).waitFor();
   checks.push("graph_evidence_and_pin");
   await page.locator(".memory-node.turn").first().click();
-  await page
-    .getByText("整理经验：登录时刷新 TTL；移动端待核验。", { exact: true })
-    .waitFor();
-  await page
-    .getByText("Agent 整理的历史经验，已关联实际完成回执。", { exact: false })
-    .waitFor();
+  await page.getByText("整理经验：登录时刷新 TTL；移动端待核验。", { exact: true }).waitFor();
+  await page.getByText("Agent 整理的历史经验，已关联实际完成回执。", { exact: false }).waitFor();
   await page.getByText("6 个已整理摘要", { exact: true }).waitFor();
   checks.push("consolidated_summary_and_provenance");
   await page.locator(".memory-node.fact").first().click();
@@ -193,11 +177,7 @@ try {
   await page.setViewportSize({ width: 1050, height: 760 });
   await page.locator(".memory-node.fact").first().click();
   await page.locator(".memory-detail").waitFor();
-  assert(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  );
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({
     path: "work/deploy/screenshots/memory-graph-compact.png",
     fullPage: true,
@@ -210,10 +190,7 @@ try {
     errors,
     checkedAt: new Date().toISOString(),
   };
-  await writeFile(
-    "work/deploy/memory-ui-result.json",
-    JSON.stringify(report, null, 2),
-  );
+  await writeFile("work/deploy/memory-ui-result.json", JSON.stringify(report, null, 2));
   console.log(report);
 } finally {
   await browser.close();

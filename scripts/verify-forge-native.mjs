@@ -14,8 +14,12 @@ const project = join(temp, "River Search");
 const remote = join(temp, "river.git");
 const manual = join(temp, "River Mirror");
 const packaged = join(temp, "plugin");
-await Promise.all([output, project, packaged].map(path => mkdir(path, { recursive: true })));
-const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "commit.gpgSign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+await Promise.all([output, project, packaged].map((path) => mkdir(path, { recursive: true })));
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-C", cwd, "-c", "commit.gpgSign=false", ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 git(project, "init", "-b", "main");
 git(project, "config", "user.name", "River Search Team");
 git(project, "config", "user.email", "qa@example.test");
@@ -25,38 +29,75 @@ await writeFile(join(project, "src/index.js"), "export const version = 1;\n");
 git(project, "add", ".");
 git(project, "commit", "-m", "Initialize the search index service");
 git(project, "switch", "-c", "feature/batch-index");
-await writeFile(join(project, "src/index.js"), "export const version = 2;\nexport const batchSize = 100;\n");
+await writeFile(
+  join(project, "src/index.js"),
+  "export const version = 2;\nexport const batchSize = 100;\n",
+);
 git(project, "commit", "-am", "Batch documents before updating the index");
 git(project, "switch", "main");
-await writeFile(join(project, "README.md"), "# River Search\n\nLocal text indexing service.\n\nRun Node.js 22 or later.\n");
+await writeFile(
+  join(project, "README.md"),
+  "# River Search\n\nLocal text indexing service.\n\nRun Node.js 22 or later.\n",
+);
 git(project, "commit", "-am", "Document the local runtime");
 git(project, "merge", "--no-ff", "feature/batch-index", "-m", "Merge batch indexing");
 git(temp, "init", "--bare", "-b", "main", remote);
 git(project, "remote", "add", "origin", remote);
 git(project, "push", "-u", "origin", "main");
 git(temp, "clone", remote, manual);
-git(manual, "-c", "user.name=River Peer", "-c", "user.email=peer@example.test", "commit", "--allow-empty", "-m", "Advance the upstream");
+git(
+  manual,
+  "-c",
+  "user.name=River Peer",
+  "-c",
+  "user.email=peer@example.test",
+  "commit",
+  "--allow-empty",
+  "-m",
+  "Advance the upstream",
+);
 git(manual, "push");
-for (let index = 0; index < 24; index++) git(project, "branch", `sample/ref-${String(index).padStart(2, "0")}`);
-await writeFile(join(project, "src/index.js"), "export const version = 2;\nexport const batchSize = 250;\n");
+for (let index = 0; index < 24; index++)
+  git(project, "branch", `sample/ref-${String(index).padStart(2, "0")}`);
+await writeFile(
+  join(project, "src/index.js"),
+  "export const version = 2;\nexport const batchSize = 250;\n",
+);
 await writeFile(join(project, "notes.md"), "Review sample documents before release.\n");
 const group = join(temp, "Repository Group");
 const childA = join(group, "apps", "alpha");
 const childB = join(group, "beta");
 const nested = join(project, "nested", "tool");
-for (const [path, branch] of [[childA,"alpha"], [childB,"beta"], [nested,"nested"]]) {
+for (const [path, branch] of [
+  [childA, "alpha"],
+  [childB, "beta"],
+  [nested, "nested"],
+]) {
   await mkdir(path, { recursive: true });
   git(path, "init", "-b", branch);
-  git(path, "-c", "user.name=QA", "-c", "user.email=qa@example.test", "commit", "--allow-empty", "-m", branch);
+  git(
+    path,
+    "-c",
+    "user.name=QA",
+    "-c",
+    "user.email=qa@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    branch,
+  );
 }
 await writeFile(join(project, ".git", "info", "exclude"), "/nested/\n");
 await writeFile(join(childB, "child.txt"), "A separate repository\n");
-const scrollFiles = Array.from({ length: 36 }, (_, i) => join(project, `scroll-sample-${String(i).padStart(2, "0")}.txt`));
+const scrollFiles = Array.from({ length: 36 }, (_, i) =>
+  join(project, `scroll-sample-${String(i).padStart(2, "0")}.txt`),
+);
 const originalReadme = await readFile(join(project, "README.md"));
 
 const plugin = join(repo, "plugins/git-workspace");
-for (const name of ["lumo.plugin.json", "panel.html", "icon.svg"]) await copyFile(join(plugin, name), join(packaged, name));
-const automation = (String.raw`
+for (const name of ["lumo.plugin.json", "panel.html", "icon.svg"])
+  await copyFile(join(plugin, name), join(packaged, name));
+const automation = String.raw`
 ;(async () => {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const until = async (fn, detail, attempts = 400) => {
@@ -358,11 +399,16 @@ const automation = (String.raw`
     await lumo.invoke("qa.done", { passed: false, error: String(error), stack: String(error.stack || ""), body: document.body.innerText });
   }
 })();
-`).replaceAll("LIVE_GITHUB", String(process.env.LUMO_GIT_QA_SKIP_LIVE !== "1"));
-await writeFile(join(packaged, "index.js"), await readFile(join(plugin, "index.js"), "utf8") + automation);
+`.replaceAll("LIVE_GITHUB", String(process.env.LUMO_GIT_QA_SKIP_LIVE !== "1"));
+await writeFile(
+  join(packaged, "index.js"),
+  (await readFile(join(plugin, "index.js"), "utf8")) + automation,
+);
 
 let finish;
-const result = new Promise(resolve => { finish = resolve; });
+const result = new Promise((resolve) => {
+  finish = resolve;
+});
 const server = createServer(async (request, response) => {
   if (request.url.startsWith("/slow.git/")) return;
   response.setHeader("Access-Control-Allow-Origin", "*");
@@ -370,30 +416,48 @@ const server = createServer(async (request, response) => {
   for await (const part of request) raw += part;
   if (request.url === "/done") finish(JSON.parse(raw));
   else if (request.url === "/pause-remote") {
-    git(project, "remote", "add", "slow-qa", "http://127.0.0.1:" + server.address().port + "/slow.git");
-  }
-  else if (request.url === "/add-scroll-fixture") {
-    await Promise.all(scrollFiles.map(path => writeFile(path, "Additional index sample\n")));
-    await writeFile(join(project, "README.md"), [
-      "# River Search", "short", "long:" + "0123456789".repeat(48),
-      ...scrollFiles.map((_, i) => "index sample " + i), "",
-    ].join("\n"));
-  }
-  else if (request.url === "/remove-scroll-fixture") {
-    await Promise.all(scrollFiles.map(path => rm(path)));
+    git(
+      project,
+      "remote",
+      "add",
+      "slow-qa",
+      "http://127.0.0.1:" + server.address().port + "/slow.git",
+    );
+  } else if (request.url === "/add-scroll-fixture") {
+    await Promise.all(scrollFiles.map((path) => writeFile(path, "Additional index sample\n")));
+    await writeFile(
+      join(project, "README.md"),
+      [
+        "# River Search",
+        "short",
+        "long:" + "0123456789".repeat(48),
+        ...scrollFiles.map((_, i) => "index sample " + i),
+        "",
+      ].join("\n"),
+    );
+  } else if (request.url === "/remove-scroll-fixture") {
+    await Promise.all(scrollFiles.map((path) => rm(path)));
     await writeFile(join(project, "README.md"), originalReadme);
-  }
-  else {
+  } else {
     const report = JSON.parse(raw);
     console.log(raw);
     if (report.step === "plugin-error") finish({ passed: false, error: report.error });
-    if (process.env.LUMO_GIT_QA_SCREENSHOTS === "1" && ["worktree-scroll", "graph", "dark", "hosting"].includes(report.step)) {
-      try { execFileSync("screencapture", ["-x", join(output, report.step + ".png")], { timeout: 5000 }); } catch { /* screen recording depends on host permissions */ }
+    if (
+      process.env.LUMO_GIT_QA_SCREENSHOTS === "1" &&
+      ["worktree-scroll", "graph", "dark", "hosting"].includes(report.step)
+    ) {
+      try {
+        execFileSync("screencapture", ["-x", join(output, report.step + ".png")], {
+          timeout: 5000,
+        });
+      } catch {
+        /* screen recording depends on host permissions */
+      }
     }
   }
   response.end("ok");
 });
-await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const endpoint = "http://127.0.0.1:" + server.address().port;
 
 const source = `
@@ -405,10 +469,10 @@ import { call } from "./lib/bridge";
 import { applyTheme, initializeTheme } from "./lib/theme";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
-import "./styles.css";
-import "./theme.css";
-import "./onboarding.css";
-import "./quick-starts.css";
+import "./styles.less";
+import "./theme.less";
+import "./onboarding.less";
+import "./quick-starts.less";
 
 const id = "lumo.git-workspace", session = "git-qa";
 const cwd = ${JSON.stringify(project)};
@@ -487,47 +551,96 @@ initializeTheme();
 let native, timer;
 try {
   await build({
-    root: join(repo, "apps/desktop"), configFile: join(repo, "apps/desktop/vite.config.ts"),
+    root: join(repo, "apps/desktop"),
+    configFile: join(repo, "apps/desktop/vite.config.ts"),
     build: { outDir: join(output, "app"), emptyOutDir: true, reportCompressedSize: false },
-    plugins: [{
-      name: "git-workspace-qa-entry", enforce: "pre",
-      transform(code, id) {
-        if (id === join(repo, "apps/desktop/src/main.tsx")) return source;
-        if (id === join(repo, "apps/desktop/src/App.tsx")) return code.replace("void initClientUpdates()", "void 0");
-        if (id === join(repo, "apps/desktop/src/components/PluginHost.tsx")) return code.replace(
-          'setLoadError(String(data.error || "插件执行失败"));',
-          `setLoadError(String(data.error || "插件执行失败"));
+    plugins: [
+      {
+        name: "git-workspace-qa-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === join(repo, "apps/desktop/src/main.tsx")) return source;
+          if (id === join(repo, "apps/desktop/src/App.tsx"))
+            return code.replace("void initClientUpdates()", "void 0");
+          if (id === join(repo, "apps/desktop/src/components/PluginHost.tsx"))
+            return code.replace(
+              'setLoadError(String(data.error || "插件执行失败"));',
+              `setLoadError(String(data.error || "插件执行失败"));
           void fetch(${JSON.stringify(endpoint + "/progress")}, {method:"POST",body:JSON.stringify({step:"plugin-error",error:data.error})});`,
-        );
-        if (id === join(repo, "apps/desktop/src/lib/plugins/dispatcher.ts")) return code.replace(
-          "    const requestStartedAt = performance.now();",
-          '    if (method.startsWith("qa.")) return (window as any).__gitQA(method, args);\n    const requestStartedAt = performance.now();',
-        );
+            );
+          if (id === join(repo, "apps/desktop/src/lib/plugins/dispatcher.ts"))
+            return code.replace(
+              "    const requestStartedAt = performance.now();",
+              '    if (method.startsWith("qa.")) return (window as any).__gitQA(method, args);\n    const requestStartedAt = performance.now();',
+            );
+        },
       },
-    }],
+    ],
   });
   const config = join(output, "tauri.qa.json");
   const identifier = "studio.lumo.qa.git-" + Date.now();
-  await writeFile(config, JSON.stringify({
-    identifier, productName: "Lumo Git QA", build: { beforeBuildCommand: "", frontendDist: join(output, "app") },
-    bundle: { active: false, createUpdaterArtifacts: false },
-    app: { windows: [{ label: "main", title: "Lumo · Git 验收", width: 1400, height: 860, minWidth: 900, minHeight: 650 }] },
-  }));
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier,
+      productName: "Lumo Git QA",
+      build: { beforeBuildCommand: "", frontendDist: join(output, "app") },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [
+          {
+            label: "main",
+            title: "Lumo · Git 验收",
+            width: 1400,
+            height: 860,
+            minWidth: 900,
+            minHeight: 650,
+          },
+        ],
+      },
+    }),
+  );
   await new Promise((done, reject) => {
-    const child = spawn(process.execPath, [join(repo, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--debug", "--no-bundle", "--config", config], {
-      cwd: join(repo, "apps/desktop"), stdio: "inherit", env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
-    });
+    const child = spawn(
+      process.execPath,
+      [
+        join(repo, "node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      {
+        cwd: join(repo, "apps/desktop"),
+        stdio: "inherit",
+        env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
+      },
+    );
     child.on("error", reject);
-    child.on("exit", code => code === 0 ? done() : reject(Error("Native build failed " + code)));
+    child.on("exit", (code) =>
+      code === 0 ? done() : reject(Error("Native build failed " + code)),
+    );
   });
   const binary = join(output, "native-lumo");
   await copyFile(join(repo, "apps/desktop/src-tauri/target/debug/lumo"), binary);
-  native = spawn(binary, [], { stdio: "inherit", env: { ...process.env, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1" } });
-  const report = await Promise.race([result, new Promise(done => { timer = setTimeout(() => done({ passed: false, error: "native UI timeout" }), 160000); })]);
+  native = spawn(binary, [], {
+    stdio: "inherit",
+    env: { ...process.env, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1" },
+  });
+  const report = await Promise.race([
+    result,
+    new Promise((done) => {
+      timer = setTimeout(() => done({ passed: false, error: "native UI timeout" }), 160000);
+    }),
+  ]);
   await writeFile(join(output, "result.json"), JSON.stringify(report, null, 2));
   assert.equal(report.passed, true, JSON.stringify(report));
   assert.equal(git(remote, "rev-parse", "main"), git(project, "rev-parse", "main"));
-  assert.match(git(project, "log", "-2", "--format=%s"), /Agent: record index verification\nTune batch size/);
+  assert.match(
+    git(project, "log", "-2", "--format=%s"),
+    /Agent: record index verification\nTune batch size/,
+  );
   assert.equal(git(project, "status", "--short"), "?? notes.md");
   assert.equal(git(childB, "diff", "--cached", "--name-only"), "child.txt");
   assert.equal(git(childA, "status", "--short"), "");

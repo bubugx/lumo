@@ -1,4 +1,4 @@
-import { windowDays, type WindowKey } from './windowOptions';
+import { windowDays, type WindowKey } from "./windowOptions";
 
 /** Days from the 1st of `now`'s UTC month through `now`, inclusive of today.
  * UTC, not local, to match `from`/`to` below and the server's UTC `sessionDate`.
@@ -23,10 +23,9 @@ function daysThisMonth(now: Date): number {
  */
 export function sessionWindowRange(
   windowKey: WindowKey,
-  now: Date
+  now: Date,
 ): { from?: string; to?: string } {
-  const days =
-    windowKey === 'mtd' ? daysThisMonth(now) : windowDays(windowKey);
+  const days = windowKey === "mtd" ? daysThisMonth(now) : windowDays(windowKey);
   if (days == null) return {};
   const iso = (d: Date) => d.toISOString().slice(0, 10);
   const from = new Date(now.getTime());

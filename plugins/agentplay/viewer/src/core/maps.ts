@@ -6,7 +6,7 @@
  *    failure (a defensive retry for sources whose URLs can expire;
  *    a local server's relative URLs never do).
  */
-import type { SessionMap } from './schema';
+import type { SessionMap } from "./schema";
 
 /** How many sessions after the selected one to resolve and prefetch. */
 export const MAP_PREFETCH_AHEAD = 2;
@@ -20,7 +20,7 @@ export function mapRequestIds(
   listIds: readonly string[],
   selectedId: string,
   unavailable: ReadonlySet<string> = new Set(),
-  ahead = MAP_PREFETCH_AHEAD
+  ahead = MAP_PREFETCH_AHEAD,
 ): string[] {
   const out = [selectedId];
   const start = listIds.indexOf(selectedId);
@@ -38,9 +38,9 @@ export function isUrlFailure(err: unknown): boolean {
   if (err instanceof TypeError) return true;
   return (
     !!err &&
-    typeof err === 'object' &&
-    'code' in err &&
-    (err as { code: unknown }).code === 'expired'
+    typeof err === "object" &&
+    "code" in err &&
+    (err as { code: unknown }).code === "expired"
   );
 }
 
@@ -52,7 +52,7 @@ export function isUrlFailure(err: unknown): boolean {
 export async function fetchMapWithRetry(
   url: string,
   freshUrl: () => Promise<string>,
-  fetchDoc: (url: string) => Promise<SessionMap>
+  fetchDoc: (url: string) => Promise<SessionMap>,
 ): Promise<SessionMap> {
   try {
     return await fetchDoc(url);

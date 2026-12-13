@@ -13,15 +13,8 @@ const quietCommands = new Set([
   "notification_control_pending",
   "notification_control_status",
 ]);
-const pollingCommands = new Set([
-  "host_event_replay",
-  "terminal_list",
-  "project_git_branch",
-]);
-export async function call<T>(
-  command: string,
-  args?: Record<string, unknown>,
-): Promise<T> {
+const pollingCommands = new Set(["host_event_replay", "terminal_list", "project_git_branch"]);
+export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (desktop) {
     const started = performance.now();
     try {
@@ -30,11 +23,11 @@ export async function call<T>(
           ? await loadWorkspaceSnapshot<T>(args)
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
-          : command === "save_state"
-            ? await saveWorkspaceSnapshot<T>(args?.snapshot)
-            : command === "host_prepare_single_fast"
-              ? await invoke<T>(command, await encodeSnapshot(args?.input))
-              : await invoke<T>(command, args);
+            : command === "save_state"
+              ? await saveWorkspaceSnapshot<T>(args?.snapshot)
+              : command === "host_prepare_single_fast"
+                ? await invoke<T>(command, await encodeSnapshot(args?.input))
+                : await invoke<T>(command, args);
       const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&
@@ -61,14 +54,15 @@ export async function call<T>(
       installed: false,
     })) as T;
   if (command === "library_directory") return "" as T;
-  throw new Error(
-    "请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。",
-  );
+  throw new Error("请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。");
 }
 
 function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
   const { onPreview, ...request } = args || {};
-  const preview = typeof onPreview === "function" ? new Channel<StartupPreview>(onPreview as (preview: StartupPreview) => void) : undefined;
+  const preview =
+    typeof onPreview === "function"
+      ? new Channel<StartupPreview>(onPreview as (preview: StartupPreview) => void)
+      : undefined;
   return invoke<ArrayBuffer | number[]>("load_state_fast", {
     ...request,
     onPreview: preview,
@@ -96,12 +90,9 @@ function decodeWorkspaceSnapshot<T>(bytes: ArrayBuffer | number[]): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export async function chooseDirectory(
-  title = "选择工作区",
-): Promise<string | null> {
+export async function chooseDirectory(title = "选择工作区"): Promise<string | null> {
   if (!desktop) throw new Error("请在桌面应用中选择本地目录");
-  return (await open({ title, directory: true, multiple: false })) as
-    string | null;
+  return (await open({ title, directory: true, multiple: false })) as string | null;
 }
 export async function chooseFile(): Promise<string | null> {
   if (!desktop) throw new Error("请在桌面应用中选择本地文件");

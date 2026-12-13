@@ -13,9 +13,7 @@ test("deployment API is normalized and legacy per-user overrides are ignored", (
   expect(serviceAddress()).toBe("https://api.lumo.example");
   expect(getItem).not.toHaveBeenCalled();
   expect(() => assertCurrentService("https://api.lumo.example/")).not.toThrow();
-  expect(() => assertCurrentService("https://legacy.example")).toThrow(
-    "重新连接手机",
-  );
+  expect(() => assertCurrentService("https://legacy.example")).toThrow("重新连接手机");
 });
 
 test("local development defaults to the bundled service configuration", () => {

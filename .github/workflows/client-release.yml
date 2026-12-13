@@ -44,7 +44,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Prepare Rust
@@ -60,7 +60,7 @@ jobs:
         if: matrix.platform == 'android'
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
       - uses: android-actions/setup-android@v3
         if: matrix.platform == 'android'
         with:
@@ -108,7 +108,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
@@ -125,7 +125,7 @@ jobs:
             mv "work/downloaded/client-$platform" "work/release-builds/$platform"
           done
           tag="v$(node -p 'require("./apps/desktop/package.json").version')"
-          node scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
+          node --experimental-strip-types scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
           if [[ "$MODE" == publish && "$(gh repo view "$GITHUB_REPOSITORY" --json visibility -q .visibility)" != PUBLIC ]]; then
             echo "::error::Public downloads require a public repository. Use draft to keep the artifacts private."
             exit 1

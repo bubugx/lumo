@@ -3,7 +3,7 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 const worker = await build({
   absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
-  entryPoints: ["src/import-worker.js"],
+  entryPoints: ["src/import-worker.ts"],
   bundle: true,
   write: false,
   format: "iife",
@@ -13,8 +13,8 @@ const worker = await build({
 });
 await buildPlugin({
   root: new URL(".", import.meta.url),
-  entry: "src/studio.jsx",
-  styles: ["../../packages/ui/style.css"],
+  entry: "src/studio.tsx",
+  styles: ["../../packages/ui/style.less", "src/style.less", "src/redesign.less"],
   template: "src/panel.html",
   define: {
     __DESIGN_IMPORT_WORKER__: JSON.stringify(worker.outputFiles[0].text),

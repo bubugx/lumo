@@ -1,43 +1,60 @@
-import { build } from 'vite';
-import { createServer } from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
-import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import assert from 'node:assert/strict';
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
 
-const identifier = 'studio.lumo.qa.session-publication';
-const root = join(homedir(), '.lumo/instances', identifier);
-const output = resolve('work/deploy/session-publication-native');
+const identifier = "studio.lumo.qa.session-publication";
+const root = join(homedir(), ".lumo/instances", identifier);
+const output = resolve("work/deploy/session-publication-native");
 await rm(root, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-const nativeRoot = resolve('apps/desktop/src-tauri');
-const artifacts = execFileSync('cargo', ['test', '--lib', '--no-run', '--message-format=json'],
-  { cwd: nativeRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-const testBinary = artifacts.trim().split('\n').map(line => JSON.parse(line))
-  .findLast(row => row.reason === 'compiler-artifact' && row.profile.test && row.executable)?.executable;
-assert.ok(testBinary, 'missing current Rust test executable');
-const seed = stage => execFileSync(testBinary,
-  ['--exact', 'host_sessions::tests::native_publication_fixture', '--ignored', '--nocapture'],
-  { env: { ...process.env, LUMO_SESSION_NATIVE_STAGE: stage }, encoding: 'utf8' });
-seed('seed');
-const stale = JSON.parse(await readFile(join(root, 'workspace.json'), 'utf8'));
+const nativeRoot = resolve("apps/desktop/src-tauri");
+const artifacts = execFileSync("cargo", ["test", "--lib", "--no-run", "--message-format=json"], {
+  cwd: nativeRoot,
+  encoding: "utf8",
+  maxBuffer: 8 * 1024 * 1024,
+});
+const testBinary = artifacts
+  .trim()
+  .split("\n")
+  .map((line) => JSON.parse(line))
+  .findLast(
+    (row) => row.reason === "compiler-artifact" && row.profile.test && row.executable,
+  )?.executable;
+assert.ok(testBinary, "missing current Rust test executable");
+const seed = (stage) =>
+  execFileSync(
+    testBinary,
+    ["--exact", "host_sessions::tests::native_publication_fixture", "--ignored", "--nocapture"],
+    { env: { ...process.env, LUMO_SESSION_NATIVE_STAGE: stage }, encoding: "utf8" },
+  );
+seed("seed");
+const stale = JSON.parse(await readFile(join(root, "workspace.json"), "utf8"));
 assert.equal(stale.hostSessionRevision, 0);
 let finish;
-const result = new Promise(done => finish = done);
+const result = new Promise((done) => (finish = done));
 const server = createServer(async (request, response) => {
-  response.setHeader('Access-Control-Allow-Origin', '*');
-  let body = '';
+  response.setHeader("Access-Control-Allow-Origin", "*");
+  let body = "";
   for await (const chunk of request) body += chunk;
-  if (request.url === '/next') {
-    try { seed('next'); response.end('ok'); } catch (error) { response.statusCode = 500; response.end(String(error)); }
+  if (request.url === "/next") {
+    try {
+      seed("next");
+      response.end("ok");
+    } catch (error) {
+      response.statusCode = 500;
+      response.end(String(error));
+    }
     return;
   }
-  response.end('ok');
-  if (request.url === '/result') finish(JSON.parse(body));
-  else console.log('PROGRESS', body);
+  response.end("ok");
+  if (request.url === "/result") finish(JSON.parse(body));
+  else console.log("PROGRESS", body);
 });
-await new Promise(done => server.listen(0, '127.0.0.1', done));
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}`;
 const source = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
@@ -45,7 +62,7 @@ import {App} from './App'; import {useHub} from './lib/store';
 import {initial} from './lib/hub-defaults'; import {call} from './lib/bridge';
 import {projectHostSessions} from './lib/host-sessions'; import {createHostStream} from './lib/host-stream';
 import {initializeTheme} from './lib/theme';
-import './styles.css'; import './theme.css'; import './pet.css'; import './onboarding.css'; import './quick-starts.css';
+import './styles.less'; import './theme.less'; import './pet.less'; import './onboarding.less'; import './quick-starts.less';
 localStorage.setItem('lumo.telemetry','false'); initializeTheme();
 const state=()=>useHub.getState(),wait=ms=>new Promise(done=>setTimeout(done,ms));
 const check=(value,message)=>{if(!value)throw Error(message)};
@@ -93,20 +110,64 @@ const until=async(fn,label)=>{for(let n=0;n<300;n++){if(fn())return;await wait(3
 }catch(error){stream?.stop();await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-4000)});}})();`;
 let native;
 try {
-  await build({ root: resolve('apps/desktop'), configFile: resolve('apps/desktop/vite.config.ts'),
-    build: { outDir: output, emptyOutDir: true }, plugins: [{ name: 'session-publication-native-entry', enforce: 'pre',
-      transform(code, id) { if (id === resolve('apps/desktop/src/main.tsx')) return source; } }] });
-  const config = join(output, 'tauri.qa.json');
-  await writeFile(config, JSON.stringify({ identifier, build: { beforeBuildCommand: '', frontendDist: output },
-    bundle: { active: false, createUpdaterArtifacts: false }, app: { windows: [{ label: 'main', title: 'Lumo 会话持久发布验收', width: 1180, height: 820 }] } }));
-  await new Promise((done, reject) => {
-    const child = spawn(process.execPath, [resolve('node_modules/@tauri-apps/cli/tauri.js'), 'build', '--debug', '--no-bundle', '--config', config], { cwd: resolve('apps/desktop'), stdio: 'inherit' });
-    child.on('error', reject); child.on('exit', code => code === 0 ? done() : reject(Error('native build ' + code)));
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true },
+    plugins: [
+      {
+        name: "session-publication-native-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
   });
-  native = spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'), [], { stdio: 'inherit' });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: {
+        windows: [{ label: "main", title: "Lumo 会话持久发布验收", width: 1180, height: 820 }],
+      },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], { stdio: "inherit" });
   let timeout;
-  const report = await Promise.race([result, new Promise((_, reject) => timeout = setTimeout(() => reject(Error('native publication timeout')), 60000))]).finally(() => clearTimeout(timeout));
-  await writeFile('work/agent-install-research/session-publication-native-result.json', JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2));
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) =>
+        (timeout = setTimeout(() => reject(Error("native publication timeout")), 60000)),
+    ),
+  ]).finally(() => clearTimeout(timeout));
+  await writeFile(
+    "work/agent-install-research/session-publication-native-result.json",
+    JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
+  );
   assert.equal(report.passed, true, JSON.stringify(report));
-  console.log('PASS', report);
-} finally { native?.kill(); server.close(); }
+  console.log("PASS", report);
+} finally {
+  native?.kill();
+  server.close();
+}

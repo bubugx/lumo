@@ -147,6 +147,9 @@ fn description(name: &str, description: &str, properties: Value, required: &[&st
 impl http::Tools for HostTools {
     fn list(&self, context: &auth::Context) -> Value {
         let mut tools = Vec::new();
+        if self.write.is_some() && context.grant.scopes.iter().any(|s|s=="lumo:propose") {
+            let mut tool=description("lumo_propose_task","在已授权项目中提出待确认任务。只进入任务收件箱，不创建会话或启动执行；用户补充执行器后确认。requestId 重试时保持一致。",json!({"requestId":{"type":"string","maxLength":160},"projectId":{"type":"string"},"title":{"type":"string","maxLength":160},"instruction":{"type":"string","maxLength":64000},"evidence":{"type":"string","maxLength":16000}}),&["requestId","projectId","title","instruction"]);tool["annotations"]["readOnlyHint"]=json!(false);tools.push(tool);
+        }
         if context.grant.scopes.iter().any(|s| s == "lumo:read") {
             tools.extend([
                 description("lumo_projects","列出本机批准的项目。",json!({}),&[]),
@@ -180,7 +183,7 @@ impl http::Tools for HostTools {
     fn call(&self, context: &auth::Context, name: &str, args: Value) -> Result<Value, String> {
         if matches!(
             name,
-            "lumo_create_thread" | "lumo_execute_thread" | "lumo_stop_task"
+            "lumo_create_thread" | "lumo_execute_thread" | "lumo_stop_task" | "lumo_propose_task"
         ) {
             return self.write.as_ref().ok_or("写入接口尚未开放")?(context, name, args);
         }

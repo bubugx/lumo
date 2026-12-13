@@ -1,0 +1,8 @@
+{
+  "id": "lumo:guide",
+  "name": "lumo",
+  "kind": "lumo",
+  "description": "能力指南 · 了解 Lumo 能做什么，为当前任务规划实现方式",
+  "keywords": "Lumo 客户端 能力 指南 帮助 使用 方案 工作台 capabilities guide help",
+  "instructions": "## @lumo 能力指南\n用户希望结合 Lumo 的实际能力分析当前需求。先调用 tools_search({query:\"lumo\"})，加载 tools_load({module:\"lumo\",tools:[\"lumo_guide\"]})，再用 tools_read({module:\"lumo\",tool:\"lumo_guide\",arguments:{question:本次用户的具体问题}}) 查询客户端能力指南。根据返回的可用模块、使用条件和场景步骤，说明推荐使用哪些能力、如何组合、用户在客户端如何操作、Agent 可以执行哪些步骤，以及如何验证结果。需要细节时继续搜索并加载相关模块。区分当前可发现的工具、尚需授权的资源和只能由用户操作的客户端功能；不要虚构已安装插件、已配置资源或执行结果。@lumo 本身只请求能力咨询，不代表批准创建、修改、派发或执行任务；仅在用户另外明确要求实施时执行相应操作。工具连接不可用时如实说明，依据已知信息提供建议并标明未核实之处。"
+}

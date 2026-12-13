@@ -26,13 +26,10 @@ describe("provider account identity", () => {
       instanceId: first.id,
     });
     expect(
-      instanceAgent({ ...codex, instanceId: first.id }, [], undefined)
-        .instanceId,
+      instanceAgent({ ...codex, instanceId: first.id }, [], undefined).instanceId,
     ).toBeUndefined();
     expect(() => instanceAgent(codex, [], first.id)).toThrow("重新选择账号");
-    expect(() =>
-      instanceAgent(codex, [{ ...first, agentId: "claude" }], first.id),
-    ).toThrow();
+    expect(() => instanceAgent(codex, [{ ...first, agentId: "claude" }], first.id)).toThrow();
     expect(
       validInstances({
         agents: AGENTS,
@@ -47,9 +44,7 @@ describe("provider account identity", () => {
   });
   it("keeps native session, quota and usage identities separate even when CLIs return the same thread ID", () => {
     expect(accountKey("codex")).toBe("codex");
-    expect(accountKey("codex", first.id)).not.toBe(
-      accountKey("codex", second.id),
-    );
+    expect(accountKey("codex", first.id)).not.toBe(accountKey("codex", second.id));
     const sample = {
       scope: "thread",
       scopeId: "same-thread",
@@ -58,24 +53,30 @@ describe("provider account identity", () => {
     };
     let ledger = recordUsage({}, "codex", "", sample, 1);
     ledger = recordUsage(ledger, "codex", "", sample, 2, first.id);
-    ledger = recordUsage(
-      ledger,
-      "codex",
-      "",
-      { ...sample, totalTokens: 20 },
-      3,
-      second.id,
-    );
+    ledger = recordUsage(ledger, "codex", "", { ...sample, totalTokens: 20 }, 3, second.id);
     ledger = recordUsage(ledger, "codex", "", sample, 4, first.id);
     expect(Object.values(ledger)).toHaveLength(3);
-    expect(
-      Object.values(ledger).find((r) => r.providerInstanceId === second.id)
-        ?.totalTokens,
-    ).toBe(20);
+    expect(Object.values(ledger).find((r) => r.providerInstanceId === second.id)?.totalTokens).toBe(
+      20,
+    );
   });
-  it("invalidates only the reauthenticated instance and preserves other accounts' restore identities",()=>{
-    const session={id:"s",agentId:"codex",providerInstanceId:first.id,nativeModel:"old-model",nativeIds:{"codex//":"default",[accountKey("codex",first.id)+"//"]:"work",[accountKey("codex",second.id)+"//"]:"private"}} as any;
-    const [next]=invalidateInstanceSessions([session],"codex",first.id);
-    expect(next.nativeIds).toEqual({"codex//":"default",[accountKey("codex",second.id)+"//"]:"private"});expect(next.nativeModel).toBeUndefined();
+  it("invalidates only the reauthenticated instance and preserves other accounts' restore identities", () => {
+    const session = {
+      id: "s",
+      agentId: "codex",
+      providerInstanceId: first.id,
+      nativeModel: "old-model",
+      nativeIds: {
+        "codex//": "default",
+        [accountKey("codex", first.id) + "//"]: "work",
+        [accountKey("codex", second.id) + "//"]: "private",
+      },
+    } as any;
+    const [next] = invalidateInstanceSessions([session], "codex", first.id);
+    expect(next.nativeIds).toEqual({
+      "codex//": "default",
+      [accountKey("codex", second.id) + "//"]: "private",
+    });
+    expect(next.nativeModel).toBeUndefined();
   });
 });

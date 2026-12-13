@@ -14,8 +14,7 @@
         background: #fff;
         color: #29292d;
         font-family:
-          -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
-          sans-serif;
+          -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
       }
       body {
         position: relative;
@@ -146,18 +145,14 @@
         <path d="M2 14h54M46 4l10 10-10 10" />
       </svg>
       <p class="instruction">将 Lumo 拖入「应用程序」</p>
-      <img
-        class="preview-icon app-icon"
-        src="../icons/icon.png"
-        alt="Lumo"
-      /><img class="preview-icon folder-icon" alt="应用程序" /><span
-        class="preview-name app-name"
-        >Lumo</span
+      <img class="preview-icon app-icon" src="../icons/icon.png" alt="Lumo" /><img
+        class="preview-icon folder-icon"
+        alt="应用程序"
+      /><span class="preview-name app-name">Lumo</span
       ><span class="preview-name folder-name">应用程序</span>
     </div>
     <script>
-      const variant =
-        new URLSearchParams(location.search).get("variant") || "mac";
+      const variant = new URLSearchParams(location.search).get("variant") || "mac";
       document.body.className = variant;
       if (variant !== "mac") document.querySelector(".mac-only").remove();
     </script>

@@ -64,15 +64,7 @@ it("does not recreate a deleted session or overwrite edits when an acknowledged 
 it("rejects missing mutations, malformed versions and identity collisions without changing input", () => {
   const { snapshot, event } = fixture();
   const before = structuredClone(snapshot);
-  for (const revision of [
-    0,
-    -1,
-    0.5,
-    2,
-    Number.MAX_SAFE_INTEGER + 1,
-    "1",
-    undefined,
-  ])
+  for (const revision of [0, -1, 0.5, 2, Number.MAX_SAFE_INTEGER + 1, "1", undefined])
     expect(() =>
       projectHostSessions(snapshot, {
         ...event,
@@ -97,7 +89,5 @@ it("rejects missing mutations, malformed versions and identity collisions withou
     ).toThrow();
   expect(snapshot).toEqual(before);
   for (const hostSessionRevision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
-    expect(() =>
-      validateHostSnapshot({ ...snapshot, hostSessionRevision }),
-    ).toThrow();
+    expect(() => validateHostSnapshot({ ...snapshot, hostSessionRevision })).toThrow();
 });

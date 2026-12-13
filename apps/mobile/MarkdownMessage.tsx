@@ -13,13 +13,7 @@ function inline(tokens: Token[] = []): React.ReactNode {
       return (
         <Text
           key={i}
-          style={
-            t.type === "strong"
-              ? styles.strong
-              : t.type === "em"
-                ? styles.em
-                : styles.del
-          }
+          style={t.type === "strong" ? styles.strong : t.type === "em" ? styles.em : styles.del}
         >
           {inline(token.tokens)}
         </Text>
@@ -60,9 +54,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
                       : "☐"
                     : "•"}
               </Text>
-              <View style={styles.listBody}>
-                {blocks(item.tokens, depth + 1)}
-              </View>
+              <View style={styles.listBody}>{blocks(item.tokens, depth + 1)}</View>
             </View>
           ))}
         </View>
@@ -89,11 +81,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
             {[token.header, ...token.rows].map((row: any[], r: number) => (
               <View key={r} style={styles.tableRow}>
                 {row.map((cell, k) => (
-                  <Text
-                    key={k}
-                    selectable
-                    style={[styles.cell, r === 0 && styles.strong]}
-                  >
+                  <Text key={k} selectable style={[styles.cell, r === 0 && styles.strong]}>
                     {inline(cell.tokens)}
                   </Text>
                 ))}
@@ -120,8 +108,17 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
     );
   });
 }
-export function MarkdownMessage({ text, assistant = false }: { text: string; assistant?: boolean }) {
-  const tokens = useMemo(() => lexer(assistant ? visibleAssistantText(text) : text), [text, assistant]);
+export function MarkdownMessage({
+  text,
+  assistant = false,
+}: {
+  text: string;
+  assistant?: boolean;
+}) {
+  const tokens = useMemo(
+    () => lexer(assistant ? visibleAssistantText(text) : text),
+    [text, assistant],
+  );
   return <View style={styles.root}>{blocks(tokens)}</View>;
 }
 const styles = StyleSheet.create({

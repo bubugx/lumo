@@ -7,11 +7,7 @@ export function WorkspaceCode(props: ComponentProps<typeof Editor>) {
   return (
     <Suspense
       fallback={
-        <div
-          className="panel-loading"
-          role="status"
-          aria-label="正在加载代码查看器"
-        >
+        <div className="panel-loading" role="status" aria-label="正在加载代码查看器">
           <Loader2 className="spin" size={18} />
         </div>
       }

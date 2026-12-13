@@ -1,161 +1,645 @@
 // Real isolated macOS/Linux App + native IPC + loopback OAuth/MCP. No IPC fixtures.
-import {build} from 'vite';
-import {createServer} from 'node:http';
-import {spawn,execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdtemp,mkdir,writeFile,readFile,rm,realpath} from 'node:fs/promises';
-import {tmpdir,homedir} from 'node:os';
-import {resolve,join} from 'node:path';
-import assert from 'node:assert/strict';
-import {Client as McpClient} from '@modelcontextprotocol/sdk/client/index.js';
-import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import {auth as sdkAuth} from '@modelcontextprotocol/sdk/client/auth.js';
-const publicOrigin=process.env.LUMO_QA_CONTROL_ORIGIN||'';
-const resultPath=process.env.LUMO_QA_CONTROL_RESULT||'work/agent-install-research/control-mcp-native-result.json';
-const output=resolve('work/deploy/control-mcp-native'),identifier='studio.lumo.qa.control-mcp';
-await rm(join(homedir(),'.lumo/instances',identifier),{recursive:true,force:true});
-const temp=await realpath(await mkdtemp(join(tmpdir(),'lumo-control-native-')));
-const project=join(temp,'project');await mkdir(project);await writeFile(join(project,'readme.md'),'# 原生 MCP 验收\n');
-const log=join(temp,'turns.jsonl');await writeFile(log,'');
-const agent={id:'codex',name:'编程助手',protocol:'codex',command:process.execPath,args:[resolve('apps/desktop/tests/fixtures/queue-peer.mjs')],env:{LUMO_QA_QUEUE_LOG:log,LUMO_QA_QUEUE_PROJECT:project,LUMO_QA_QUEUE_INIT_DELAY:'3000',API_KEY:'SECRET_NATIVE_KEY'}};
-let finish;const result=new Promise(done=>finish=done);
-let pending,tokens,resource,clientId,cli,cliAuthUrl,cliOutput='',cliExited,cliActiveClientId;
-let recoveryTokens,recoveryPending,recoveryClientId,recoveryReport,boot='initial',restarts=0;
-let sdkProvider,sdkAuthorization,sdkPending,sdkVerifier,sdkTokens;
-const verifier='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~';
-const cliName='lumo_control_qa_'+Date.now();
-function cliConfig(client){
- const args=['-c','mcp_servers={}'];
- const settings={['mcp_servers.'+cliName]:{url:resource,oauth:{client_id:client},oauth_resource:resource},mcp_oauth_callback_port:54321,mcp_oauth_callback_url:'http://127.0.0.1:54321/callback?existing=1'};
- for(const[k,v]of Object.entries(settings)){
-  const toml=v&&typeof v==='object'?'{'+Object.entries(v).map(([key,val])=>key+' = '+(val&&typeof val==='object'?'{'+Object.entries(val).map(([k,v])=>k+' = '+JSON.stringify(v)).join(', ')+'}':JSON.stringify(val))).join(', ')+'}':JSON.stringify(v);args.push('-c',k+'='+toml);
- }
- return args;
-}
-function startCli(client){
- cliActiveClientId=client;
- const args=[...cliConfig(client),'mcp','login',cliName,'--no-browser','--scopes','lumo:read,lumo:create,lumo:execute'];
- cliOutput='';cli=spawn('codex',args,{stdio:['pipe','pipe','pipe'],env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- cliExited=new Promise((done,reject)=>{cli.on('error',reject);cli.on('exit',done)});
- cli.stdout.on('data',part=>cliOutput+=part);cli.stderr.on('data',part=>cliOutput+=part);
- return new Promise((done,reject)=>{const began=Date.now();const timer=setInterval(()=>{const match=cliOutput.match(/https?:\/\/[^\s]+\/authorize\?[^\s]+/);if(match){clearInterval(timer);cliAuthUrl=match[0];done(new URL(cliAuthUrl).searchParams.get('redirect_uri'));}else if(cli.exitCode!==null||Date.now()-began>20000){clearInterval(timer);reject(Error('CLI login did not produce URL: '+cliOutput.slice(-1200)));}},40)});
-}
-async function checkCliTools(client){
- const child=spawn('codex',[...cliConfig(client),'app-server','--stdio'],{stdio:['pipe','pipe','pipe'],env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
- const pending=new Map();let counter=0,buffer='',stderr='';
- child.stderr.on('data',p=>stderr=(stderr+p).slice(-2000));
- child.stdout.on('data',part=>{buffer+=part;while(buffer.includes('\n')){const end=buffer.indexOf('\n'),line=buffer.slice(0,end);buffer=buffer.slice(end+1);let value;try{value=JSON.parse(line)}catch{continue}if(value.id!==undefined&&pending.has(value.id)){pending.get(value.id)(value);pending.delete(value.id)}}});
- const rpc=async(method,params)=>{const id=++counter;let timer;const response=new Promise((done,reject)=>{pending.set(id,done);timer=setTimeout(()=>{pending.delete(id);reject(Error('Codex RPC timeout '+method+' '+stderr))},20000)});child.stdin.write(JSON.stringify({id,method,params})+'\n');const value=await response.finally(()=>clearTimeout(timer));if(value.error)throw Error(method+': '+JSON.stringify(value.error));return value.result;};
- try{
-  await rpc('initialize',{clientInfo:{name:'lumo_control_qa',version:'1'},capabilities:{experimentalApi:true}});child.stdin.write(JSON.stringify({method:'initialized'})+'\n');
-  const thread=await rpc('thread/start',{cwd:project,ephemeral:true,approvalPolicy:'untrusted',sandbox:'read-only'});
-  const status=await rpc('mcpServerStatus/list',{serverName:cliName,threadId:thread.thread.id,detail:'toolsAndAuthOnly'});
-  const server=status.data.find(s=>s.name===cliName);assert.ok(server,JSON.stringify(status));assert.equal(server.authStatus,'oAuth');assert.ok(server.tools.lumo_projects,JSON.stringify(server));
-  const result=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_projects',arguments:{}});assert.equal(result.isError,false);assert.equal(result.structuredContent.projects[0].id,'p');
-  assert.ok(server.tools.lumo_create_thread,JSON.stringify(server));
-  const createArgs={requestId:'real-codex-create',projectId:'p',agentId:'codex',name:'真实 CLI 创建'};
-  const created=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_create_thread',arguments:createArgs});assert.equal(created.isError,false,JSON.stringify(created));assert.equal(created.structuredContent.threadExists,true);
-  const retry=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_create_thread',arguments:createArgs});assert.deepEqual(retry.structuredContent,created.structuredContent);
-  const read=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_thread',arguments:{threadId:created.structuredContent.threadId}});assert.equal(read.structuredContent.thread.name,'真实 CLI 创建');
-  assert.ok(server.tools.lumo_execute_thread,JSON.stringify(server));
-  const executeArgs={requestId:'real-codex-execute',threadId:created.structuredContent.threadId,text:'TASK_G'};
-  const executed=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_execute_thread',arguments:executeArgs});assert.equal(executed.isError,false,JSON.stringify(executed));assert.equal(executed.structuredContent.status,'queued');
-  const taskArgs={threadId:created.structuredContent.threadId,commandId:executed.structuredContent.commandId};
-  let completed=false;const deadline=Date.now()+15000;
-  while(Date.now()<deadline){const task=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_task',arguments:taskArgs});assert.equal(task.isError,false,JSON.stringify(task));if(task.structuredContent.status==='succeeded'){completed=true;break;}await new Promise(done=>setTimeout(done,250));}
-  assert.ok(completed,'Real Codex delegation did not complete');
-  const executeRetry=await rpc('mcpServer/tool/call',{threadId:thread.thread.id,server:cliName,tool:'lumo_execute_thread',arguments:executeArgs});assert.equal(executeRetry.isError,false,JSON.stringify(executeRetry));assert.equal(executeRetry.structuredContent.commandId,executed.structuredContent.commandId);
-  return {realCodexToolDiscovery:true,realCodexToolCall:true,realCodexCreate:true,realCodexCreateRetry:true,realCodexDelegation:true,realCodexTaskQuery:true,realCodexExecuteRetry:true};
- }finally{child.kill();}
-}
-async function checkSdkTools(){
- const client=new McpClient({name:'lumo-independent-sdk-qa',version:'1'});
- try{
-  await client.connect(new StreamableHTTPClientTransport(new URL(resource),{authProvider:sdkProvider}));
-  const tools=await client.listTools();assert.ok(tools.tools.some(t=>t.name==='lumo_execute_thread'));
-  const projects=await client.callTool({name:'lumo_projects',arguments:{}});assert.equal(projects.isError,false);assert.equal(projects.structuredContent.projects[0].id,'p');
-  const created=await client.callTool({name:'lumo_create_thread',arguments:{requestId:'sdk-create',projectId:'p',agentId:'codex',name:'独立 SDK 委派'}});assert.equal(created.isError,false);
-  const args={requestId:'sdk-task',threadId:created.structuredContent.threadId,text:'TASK_G'};
-  const task=await client.callTool({name:'lumo_execute_thread',arguments:args});assert.equal(task.isError,false);
-  let done=false;const deadline=Date.now()+15000;
-  while(Date.now()<deadline){const state=await client.callTool({name:'lumo_task',arguments:{threadId:args.threadId,commandId:task.structuredContent.commandId}});assert.equal(state.isError,false);if(state.structuredContent.status==='succeeded'){done=true;break}await new Promise(done=>setTimeout(done,250));}
-  assert.ok(done,'SDK task did not complete');
-  const retry=await client.callTool({name:'lumo_execute_thread',arguments:args});assert.equal(retry.structuredContent.commandId,task.structuredContent.commandId);
-  return {independentSdkOAuth:true,independentSdkDiscovery:true,independentSdkDelegation:true,independentSdkTaskQuery:true,independentSdkIdempotence:true};
- }finally{await client.close();sdkTokens=undefined;sdkVerifier=undefined;}
-}
-const callback='http://127.0.0.1:54321/callback?existing=1';
-const challenge=createHash('sha256').update(verifier).digest('base64url');
-const server=createServer(async(req,res)=>{
- res.setHeader('Access-Control-Allow-Origin','*');let raw='';for await(const chunk of req)raw+=chunk;
- try{
-  const body=raw?JSON.parse(raw):{};let value;
-  if(req.url==='/result'){res.end('ok');finish(body);return;}
-  if(req.url==='/boot'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({boot,...(recoveryReport||{})}));return;}
-  if(req.url==='/restart'){
-   recoveryReport=body;boot='recovery';restarts++;res.end('ok');
-   native.once('exit',()=>{native=launchNative()});native.kill('SIGKILL');return;
+import { build } from "vite";
+import { createServer } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { auth as sdkAuth } from "@modelcontextprotocol/sdk/client/auth.js";
+const publicOrigin = process.env.LUMO_QA_CONTROL_ORIGIN || "";
+const resultPath =
+  process.env.LUMO_QA_CONTROL_RESULT ||
+  "work/agent-install-research/control-mcp-native-result.json";
+const output = resolve("work/deploy/control-mcp-native"),
+  identifier = "studio.lumo.qa.control-mcp";
+await rm(join(homedir(), ".lumo/instances", identifier), { recursive: true, force: true });
+const temp = await realpath(await mkdtemp(join(tmpdir(), "lumo-control-native-")));
+const project = join(temp, "project");
+await mkdir(project);
+await writeFile(join(project, "readme.md"), "# 原生 MCP 验收\n");
+const log = join(temp, "turns.jsonl");
+await writeFile(log, "");
+const agent = {
+  id: "codex",
+  name: "编程助手",
+  protocol: "codex",
+  command: process.execPath,
+  args: [resolve("apps/desktop/tests/fixtures/queue-peer.mjs")],
+  env: {
+    LUMO_QA_QUEUE_LOG: log,
+    LUMO_QA_QUEUE_PROJECT: project,
+    LUMO_QA_QUEUE_INIT_DELAY: "3000",
+    API_KEY: "SECRET_NATIVE_KEY",
+  },
+};
+let finish;
+const result = new Promise((done) => (finish = done));
+let pending,
+  tokens,
+  resource,
+  clientId,
+  cli,
+  cliAuthUrl,
+  cliOutput = "",
+  cliExited,
+  cliActiveClientId;
+let recoveryTokens,
+  recoveryPending,
+  recoveryClientId,
+  recoveryReport,
+  boot = "initial",
+  restarts = 0;
+let sdkProvider, sdkAuthorization, sdkPending, sdkVerifier, sdkTokens;
+const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+const cliName = "lumo_control_qa_" + Date.now();
+function cliConfig(client) {
+  const args = ["-c", "mcp_servers={}"];
+  const settings = {
+    ["mcp_servers." + cliName]: {
+      url: resource,
+      oauth: { client_id: client },
+      oauth_resource: resource,
+    },
+    mcp_oauth_callback_port: 54321,
+    mcp_oauth_callback_url: "http://127.0.0.1:54321/callback?existing=1",
+  };
+  for (const [k, v] of Object.entries(settings)) {
+    const toml =
+      v && typeof v === "object"
+        ? "{" +
+          Object.entries(v)
+            .map(
+              ([key, val]) =>
+                key +
+                " = " +
+                (val && typeof val === "object"
+                  ? "{" +
+                    Object.entries(val)
+                      .map(([k, v]) => k + " = " + JSON.stringify(v))
+                      .join(", ") +
+                    "}"
+                  : JSON.stringify(val)),
+            )
+            .join(", ") +
+          "}"
+        : JSON.stringify(v);
+    args.push("-c", k + "=" + toml);
   }
-  if(req.url==='/progress'){
-   console.log('PROGRESS',raw);
-   if(body.visualReady && native?.pid && process.platform==='darwin'){
-    const code=`#import <Foundation/Foundation.h>\n#import <CoreGraphics/CoreGraphics.h>\nint main(){@autoreleasepool{NSArray *rows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,kCGNullWindowID));for(NSDictionary *w in rows){NSDictionary *b=w[(id)kCGWindowBounds];if([w[(id)kCGWindowOwnerPID] intValue]==${native.pid}&&[w[(id)kCGWindowLayer] intValue]==0&&[b[@"Width"] intValue]>=650&&[b[@"Height"] intValue]>=600){printf("%d",[w[(id)kCGWindowNumber] intValue]);break;}}}return 0;}`;
-    try{const helper=join(temp,'qa-window-id');execFileSync('clang',['-x','objective-c','-fobjc-arc','-framework','Foundation','-framework','CoreGraphics','-o',helper,'-'],{input:code,timeout:20000});const id=execFileSync(helper,[],{encoding:'utf8',timeout:10000}).trim();assert.ok(/^\d+$/.test(id));execFileSync('screencapture',['-x','-l',id,resolve('work/deploy/screenshots/control-mcp-native-dark.png')],{timeout:10000});console.log('QA_WINDOW_CAPTURED');}catch(error){console.log('QA_WINDOW_CAPTURE_UNAVAILABLE',String(error));}
-   }
-   res.end('ok');return;
+  return args;
+}
+function startCli(client) {
+  cliActiveClientId = client;
+  const args = [
+    ...cliConfig(client),
+    "mcp",
+    "login",
+    cliName,
+    "--no-browser",
+    "--scopes",
+    "lumo:read,lumo:create,lumo:execute",
+  ];
+  cliOutput = "";
+  cli = spawn("codex", args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  cliExited = new Promise((done, reject) => {
+    cli.on("error", reject);
+    cli.on("exit", done);
+  });
+  cli.stdout.on("data", (part) => (cliOutput += part));
+  cli.stderr.on("data", (part) => (cliOutput += part));
+  return new Promise((done, reject) => {
+    const began = Date.now();
+    const timer = setInterval(() => {
+      const match = cliOutput.match(/https?:\/\/[^\s]+\/authorize\?[^\s]+/);
+      if (match) {
+        clearInterval(timer);
+        cliAuthUrl = match[0];
+        done(new URL(cliAuthUrl).searchParams.get("redirect_uri"));
+      } else if (cli.exitCode !== null || Date.now() - began > 20000) {
+        clearInterval(timer);
+        reject(Error("CLI login did not produce URL: " + cliOutput.slice(-1200)));
+      }
+    }, 40);
+  });
+}
+async function checkCliTools(client) {
+  const child = spawn("codex", [...cliConfig(client), "app-server", "--stdio"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+  const pending = new Map();
+  let counter = 0,
+    buffer = "",
+    stderr = "";
+  child.stderr.on("data", (p) => (stderr = (stderr + p).slice(-2000)));
+  child.stdout.on("data", (part) => {
+    buffer += part;
+    while (buffer.includes("\n")) {
+      const end = buffer.indexOf("\n"),
+        line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      let value;
+      try {
+        value = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (value.id !== undefined && pending.has(value.id)) {
+        pending.get(value.id)(value);
+        pending.delete(value.id);
+      }
+    }
+  });
+  const rpc = async (method, params) => {
+    const id = ++counter;
+    let timer;
+    const response = new Promise((done, reject) => {
+      pending.set(id, done);
+      timer = setTimeout(() => {
+        pending.delete(id);
+        reject(Error("Codex RPC timeout " + method + " " + stderr));
+      }, 20000);
+    });
+    child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+    const value = await response.finally(() => clearTimeout(timer));
+    if (value.error) throw Error(method + ": " + JSON.stringify(value.error));
+    return value.result;
+  };
+  try {
+    await rpc("initialize", {
+      clientInfo: { name: "lumo_control_qa", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
+    const thread = await rpc("thread/start", {
+      cwd: project,
+      ephemeral: true,
+      approvalPolicy: "untrusted",
+      sandbox: "read-only",
+    });
+    const status = await rpc("mcpServerStatus/list", {
+      serverName: cliName,
+      threadId: thread.thread.id,
+      detail: "toolsAndAuthOnly",
+    });
+    const server = status.data.find((s) => s.name === cliName);
+    assert.ok(server, JSON.stringify(status));
+    assert.equal(server.authStatus, "oAuth");
+    assert.ok(server.tools.lumo_projects, JSON.stringify(server));
+    const result = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_projects",
+      arguments: {},
+    });
+    assert.equal(result.isError, false);
+    assert.equal(result.structuredContent.projects[0].id, "p");
+    assert.ok(server.tools.lumo_create_thread, JSON.stringify(server));
+    const createArgs = {
+      requestId: "real-codex-create",
+      projectId: "p",
+      agentId: "codex",
+      name: "真实 CLI 创建",
+    };
+    const created = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_create_thread",
+      arguments: createArgs,
+    });
+    assert.equal(created.isError, false, JSON.stringify(created));
+    assert.equal(created.structuredContent.threadExists, true);
+    const retry = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_create_thread",
+      arguments: createArgs,
+    });
+    assert.deepEqual(retry.structuredContent, created.structuredContent);
+    const read = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_thread",
+      arguments: { threadId: created.structuredContent.threadId },
+    });
+    assert.equal(read.structuredContent.thread.name, "真实 CLI 创建");
+    assert.ok(server.tools.lumo_execute_thread, JSON.stringify(server));
+    const executeArgs = {
+      requestId: "real-codex-execute",
+      threadId: created.structuredContent.threadId,
+      text: "TASK_G",
+    };
+    const executed = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_execute_thread",
+      arguments: executeArgs,
+    });
+    assert.equal(executed.isError, false, JSON.stringify(executed));
+    assert.equal(executed.structuredContent.status, "queued");
+    const taskArgs = {
+      threadId: created.structuredContent.threadId,
+      commandId: executed.structuredContent.commandId,
+    };
+    let completed = false;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const task = await rpc("mcpServer/tool/call", {
+        threadId: thread.thread.id,
+        server: cliName,
+        tool: "lumo_task",
+        arguments: taskArgs,
+      });
+      assert.equal(task.isError, false, JSON.stringify(task));
+      if (task.structuredContent.status === "succeeded") {
+        completed = true;
+        break;
+      }
+      await new Promise((done) => setTimeout(done, 250));
+    }
+    assert.ok(completed, "Real Codex delegation did not complete");
+    const executeRetry = await rpc("mcpServer/tool/call", {
+      threadId: thread.thread.id,
+      server: cliName,
+      tool: "lumo_execute_thread",
+      arguments: executeArgs,
+    });
+    assert.equal(executeRetry.isError, false, JSON.stringify(executeRetry));
+    assert.equal(executeRetry.structuredContent.commandId, executed.structuredContent.commandId);
+    return {
+      realCodexToolDiscovery: true,
+      realCodexToolCall: true,
+      realCodexCreate: true,
+      realCodexCreateRetry: true,
+      realCodexDelegation: true,
+      realCodexTaskQuery: true,
+      realCodexExecuteRetry: true,
+    };
+  } finally {
+    child.kill();
   }
-  if(req.url==='/authorize'){
-   resource=body.resource;clientId=body.clientId;
-   const url=new URL('/authorize',resource);for(const[k,v]of Object.entries({response_type:'code',client_id:clientId,redirect_uri:callback,resource,scope:'lumo:read lumo:files lumo:create lumo:execute',state:'native-state-#-中',code_challenge:challenge,code_challenge_method:'S256'}))url.searchParams.set(k,v);
-   const response=await fetch(url);assert.equal(response.status,200);const html=await response.text();
-   pending=JSON.parse(html.split('const c=')[1].split(';let stopped')[0]);value={requested:true};
-  }else if(req.url==='/exchange'){
-   const response=await fetch(new URL('/consent/poll',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({id:pending.id,secret:pending.pollSecret})});
-   const polled=await response.json();assert.equal(polled.status,'redirect');const url=new URL(polled.url);assert.equal(url.searchParams.get('state'),'native-state-#-中');
-   if(body.denied){assert.equal(url.searchParams.get('error'),'access_denied');value={denied:true};}
-   else {assert.ok(url.searchParams.get('code'));const r=await fetch(new URL('/token',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:clientId,redirect_uri:callback,resource,code:url.searchParams.get('code'),code_verifier:verifier})});assert.equal(r.status,200);tokens=await r.json();assert.ok(tokens.access_token);value={authorized:true};}
-  }else if(req.url==='/cli-start'){
-   value={callback:await startCli(body.clientId)};
-  }else if(req.url==='/cli-authorize'){
-   const response=await fetch(cliAuthUrl);const html=await response.text();assert.equal(response.status,200,html);pending=JSON.parse(html.split('const c=')[1].split(';let stopped')[0]);value={requested:true};
-  }else if(req.url==='/cli-finish'){
-   const response=await fetch(new URL('/consent/poll',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({id:pending.id,secret:pending.pollSecret})});const result=await response.json();assert.equal(result.status,'redirect');cli.stdin.write(result.url+'\n');
-   let timer;const code=await Promise.race([cliExited,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('CLI completion timeout: '+cliOutput.slice(-1000))),20000))]).finally(()=>clearTimeout(timer));assert.equal(code,0,cliOutput);value={realCodexOAuth:true};
-  }else if(req.url==='/cli-tools'){
-   value=await checkCliTools(body.clientId);
-  }else if(req.url==='/sdk-start'){
-   sdkProvider={redirectUrl:callback,clientMetadata:{client_name:'独立 SDK 验收',redirect_uris:[callback],grant_types:['authorization_code','refresh_token'],response_types:['code'],token_endpoint_auth_method:'none',scope:'lumo:read lumo:create lumo:execute'},clientInformation:()=>({client_id:body.clientId,issuer:new URL(resource).origin}),tokens:()=>sdkTokens,saveTokens:tokens=>sdkTokens=tokens,state:()=> 'sdk-state-'+cliName,redirectToAuthorization:url=>sdkAuthorization=url,saveCodeVerifier:value=>sdkVerifier=value,codeVerifier:()=>sdkVerifier};
-   assert.equal(await sdkAuth(sdkProvider,{serverUrl:resource}),'REDIRECT');
-   const response=await fetch(sdkAuthorization);assert.equal(response.status,200);const html=await response.text();sdkPending=JSON.parse(html.split('const c=')[1].split(';let stopped')[0]);value={id:sdkPending.id};
-  }else if(req.url==='/sdk-finish'){
-   const response=await fetch(new URL('/consent/poll',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({id:sdkPending.id,secret:sdkPending.pollSecret})});const polled=await response.json();assert.equal(polled.status,'redirect');const url=new URL(polled.url);assert.equal(url.searchParams.get('state'),await sdkProvider.state());assert.ok(url.searchParams.get('code'));
-   assert.equal(await sdkAuth(sdkProvider,{serverUrl:resource,authorizationCode:url.searchParams.get('code')}),'AUTHORIZED');
-   value=await checkSdkTools();
-  }else if(req.url==='/recovery-auth'){
-   recoveryClientId=body.clientId;
-   const url=new URL('/authorize',resource);for(const[k,v]of Object.entries({response_type:'code',client_id:recoveryClientId,redirect_uri:callback,resource,scope:'lumo:read lumo:create lumo:execute',state:'recovery-state',code_challenge:challenge,code_challenge_method:'S256'}))url.searchParams.set(k,v);
-   const response=await fetch(url);assert.equal(response.status,200);const html=await response.text();recoveryPending=JSON.parse(html.split('const c=')[1].split(';let stopped')[0]);value={id:recoveryPending.id};
-  }else if(req.url==='/recovery-exchange'){
-   const polled=await fetch(new URL('/consent/poll',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({id:recoveryPending.id,secret:recoveryPending.pollSecret})});
-   const result=await polled.json();assert.equal(result.status,'redirect');const url=new URL(result.url);
-   const exchanged=await fetch(new URL('/token',resource),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:recoveryClientId,redirect_uri:callback,resource,code:url.searchParams.get('code'),code_verifier:verifier})});
-   assert.equal(exchanged.status,200);recoveryTokens=await exchanged.json();value={authorized:true};
-  }else if(req.url==='/wire'){
-   const rows=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
-   const alive=pid=>{try{process.kill(pid,0);return true}catch{return false}};
-   value={turns:rows.filter(r=>r.kind==='turn').map(r=>({task:r.task,pid:r.pid})),initialized:rows.filter(r=>r.kind==='initialize').length,alivePids:[...new Set(rows.map(r=>r.pid))].filter(alive)};
-  }else if(req.url==='/rpc'||req.url==='/recovery-rpc'){
-   const access=(req.url==='/recovery-rpc'?recoveryTokens:tokens).access_token;
-   const response=await fetch(resource,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify(body)});value={status:response.status,body:await response.json()};
-  }else throw Error('unknown test action');
-  res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));
- }catch(error){res.statusCode=500;res.end(JSON.stringify({error:String(error)}));}
+}
+async function checkSdkTools() {
+  const client = new McpClient({ name: "lumo-independent-sdk-qa", version: "1" });
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(resource), { authProvider: sdkProvider }),
+    );
+    const tools = await client.listTools();
+    assert.ok(tools.tools.some((t) => t.name === "lumo_execute_thread"));
+    const projects = await client.callTool({ name: "lumo_projects", arguments: {} });
+    assert.equal(projects.isError, false);
+    assert.equal(projects.structuredContent.projects[0].id, "p");
+    const created = await client.callTool({
+      name: "lumo_create_thread",
+      arguments: {
+        requestId: "sdk-create",
+        projectId: "p",
+        agentId: "codex",
+        name: "独立 SDK 委派",
+      },
+    });
+    assert.equal(created.isError, false);
+    const args = {
+      requestId: "sdk-task",
+      threadId: created.structuredContent.threadId,
+      text: "TASK_G",
+    };
+    const task = await client.callTool({ name: "lumo_execute_thread", arguments: args });
+    assert.equal(task.isError, false);
+    let done = false;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const state = await client.callTool({
+        name: "lumo_task",
+        arguments: { threadId: args.threadId, commandId: task.structuredContent.commandId },
+      });
+      assert.equal(state.isError, false);
+      if (state.structuredContent.status === "succeeded") {
+        done = true;
+        break;
+      }
+      await new Promise((done) => setTimeout(done, 250));
+    }
+    assert.ok(done, "SDK task did not complete");
+    const retry = await client.callTool({ name: "lumo_execute_thread", arguments: args });
+    assert.equal(retry.structuredContent.commandId, task.structuredContent.commandId);
+    return {
+      independentSdkOAuth: true,
+      independentSdkDiscovery: true,
+      independentSdkDelegation: true,
+      independentSdkTaskQuery: true,
+      independentSdkIdempotence: true,
+    };
+  } finally {
+    await client.close();
+    sdkTokens = undefined;
+    sdkVerifier = undefined;
+  }
+}
+const callback = "http://127.0.0.1:54321/callback?existing=1";
+const challenge = createHash("sha256").update(verifier).digest("base64url");
+const server = createServer(async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  try {
+    const body = raw ? JSON.parse(raw) : {};
+    let value;
+    if (req.url === "/result") {
+      res.end("ok");
+      finish(body);
+      return;
+    }
+    if (req.url === "/boot") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ boot, ...(recoveryReport || {}) }));
+      return;
+    }
+    if (req.url === "/restart") {
+      recoveryReport = body;
+      boot = "recovery";
+      restarts++;
+      res.end("ok");
+      native.once("exit", () => {
+        native = launchNative();
+      });
+      native.kill("SIGKILL");
+      return;
+    }
+    if (req.url === "/progress") {
+      console.log("PROGRESS", raw);
+      if (body.visualReady && native?.pid && process.platform === "darwin") {
+        const code = `#import <Foundation/Foundation.h>\n#import <CoreGraphics/CoreGraphics.h>\nint main(){@autoreleasepool{NSArray *rows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,kCGNullWindowID));for(NSDictionary *w in rows){NSDictionary *b=w[(id)kCGWindowBounds];if([w[(id)kCGWindowOwnerPID] intValue]==${native.pid}&&[w[(id)kCGWindowLayer] intValue]==0&&[b[@"Width"] intValue]>=650&&[b[@"Height"] intValue]>=600){printf("%d",[w[(id)kCGWindowNumber] intValue]);break;}}}return 0;}`;
+        try {
+          const helper = join(temp, "qa-window-id");
+          execFileSync(
+            "clang",
+            [
+              "-x",
+              "objective-c",
+              "-fobjc-arc",
+              "-framework",
+              "Foundation",
+              "-framework",
+              "CoreGraphics",
+              "-o",
+              helper,
+              "-",
+            ],
+            { input: code, timeout: 20000 },
+          );
+          const id = execFileSync(helper, [], { encoding: "utf8", timeout: 10000 }).trim();
+          assert.ok(/^\d+$/.test(id));
+          execFileSync(
+            "screencapture",
+            ["-x", "-l", id, resolve("work/deploy/screenshots/control-mcp-native-dark.png")],
+            { timeout: 10000 },
+          );
+          console.log("QA_WINDOW_CAPTURED");
+        } catch (error) {
+          console.log("QA_WINDOW_CAPTURE_UNAVAILABLE", String(error));
+        }
+      }
+      res.end("ok");
+      return;
+    }
+    if (req.url === "/authorize") {
+      resource = body.resource;
+      clientId = body.clientId;
+      const url = new URL("/authorize", resource);
+      for (const [k, v] of Object.entries({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: callback,
+        resource,
+        scope: "lumo:read lumo:files lumo:create lumo:execute",
+        state: "native-state-#-中",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }))
+        url.searchParams.set(k, v);
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      pending = JSON.parse(html.split("const c=")[1].split(";let stopped")[0]);
+      value = { requested: true };
+    } else if (req.url === "/exchange") {
+      const response = await fetch(new URL("/consent/poll", resource), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ id: pending.id, secret: pending.pollSecret }),
+      });
+      const polled = await response.json();
+      assert.equal(polled.status, "redirect");
+      const url = new URL(polled.url);
+      assert.equal(url.searchParams.get("state"), "native-state-#-中");
+      if (body.denied) {
+        assert.equal(url.searchParams.get("error"), "access_denied");
+        value = { denied: true };
+      } else {
+        assert.ok(url.searchParams.get("code"));
+        const r = await fetch(new URL("/token", resource), {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            client_id: clientId,
+            redirect_uri: callback,
+            resource,
+            code: url.searchParams.get("code"),
+            code_verifier: verifier,
+          }),
+        });
+        assert.equal(r.status, 200);
+        tokens = await r.json();
+        assert.ok(tokens.access_token);
+        value = { authorized: true };
+      }
+    } else if (req.url === "/cli-start") {
+      value = { callback: await startCli(body.clientId) };
+    } else if (req.url === "/cli-authorize") {
+      const response = await fetch(cliAuthUrl);
+      const html = await response.text();
+      assert.equal(response.status, 200, html);
+      pending = JSON.parse(html.split("const c=")[1].split(";let stopped")[0]);
+      value = { requested: true };
+    } else if (req.url === "/cli-finish") {
+      const response = await fetch(new URL("/consent/poll", resource), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ id: pending.id, secret: pending.pollSecret }),
+      });
+      const result = await response.json();
+      assert.equal(result.status, "redirect");
+      cli.stdin.write(result.url + "\n");
+      let timer;
+      const code = await Promise.race([
+        cliExited,
+        new Promise(
+          (_, reject) =>
+            (timer = setTimeout(
+              () => reject(Error("CLI completion timeout: " + cliOutput.slice(-1000))),
+              20000,
+            )),
+        ),
+      ]).finally(() => clearTimeout(timer));
+      assert.equal(code, 0, cliOutput);
+      value = { realCodexOAuth: true };
+    } else if (req.url === "/cli-tools") {
+      value = await checkCliTools(body.clientId);
+    } else if (req.url === "/sdk-start") {
+      sdkProvider = {
+        redirectUrl: callback,
+        clientMetadata: {
+          client_name: "独立 SDK 验收",
+          redirect_uris: [callback],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+          scope: "lumo:read lumo:create lumo:execute",
+        },
+        clientInformation: () => ({ client_id: body.clientId, issuer: new URL(resource).origin }),
+        tokens: () => sdkTokens,
+        saveTokens: (tokens) => (sdkTokens = tokens),
+        state: () => "sdk-state-" + cliName,
+        redirectToAuthorization: (url) => (sdkAuthorization = url),
+        saveCodeVerifier: (value) => (sdkVerifier = value),
+        codeVerifier: () => sdkVerifier,
+      };
+      assert.equal(await sdkAuth(sdkProvider, { serverUrl: resource }), "REDIRECT");
+      const response = await fetch(sdkAuthorization);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      sdkPending = JSON.parse(html.split("const c=")[1].split(";let stopped")[0]);
+      value = { id: sdkPending.id };
+    } else if (req.url === "/sdk-finish") {
+      const response = await fetch(new URL("/consent/poll", resource), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ id: sdkPending.id, secret: sdkPending.pollSecret }),
+      });
+      const polled = await response.json();
+      assert.equal(polled.status, "redirect");
+      const url = new URL(polled.url);
+      assert.equal(url.searchParams.get("state"), await sdkProvider.state());
+      assert.ok(url.searchParams.get("code"));
+      assert.equal(
+        await sdkAuth(sdkProvider, {
+          serverUrl: resource,
+          authorizationCode: url.searchParams.get("code"),
+        }),
+        "AUTHORIZED",
+      );
+      value = await checkSdkTools();
+    } else if (req.url === "/recovery-auth") {
+      recoveryClientId = body.clientId;
+      const url = new URL("/authorize", resource);
+      for (const [k, v] of Object.entries({
+        response_type: "code",
+        client_id: recoveryClientId,
+        redirect_uri: callback,
+        resource,
+        scope: "lumo:read lumo:create lumo:execute",
+        state: "recovery-state",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }))
+        url.searchParams.set(k, v);
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      recoveryPending = JSON.parse(html.split("const c=")[1].split(";let stopped")[0]);
+      value = { id: recoveryPending.id };
+    } else if (req.url === "/recovery-exchange") {
+      const polled = await fetch(new URL("/consent/poll", resource), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ id: recoveryPending.id, secret: recoveryPending.pollSecret }),
+      });
+      const result = await polled.json();
+      assert.equal(result.status, "redirect");
+      const url = new URL(result.url);
+      const exchanged = await fetch(new URL("/token", resource), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: recoveryClientId,
+          redirect_uri: callback,
+          resource,
+          code: url.searchParams.get("code"),
+          code_verifier: verifier,
+        }),
+      });
+      assert.equal(exchanged.status, 200);
+      recoveryTokens = await exchanged.json();
+      value = { authorized: true };
+    } else if (req.url === "/wire") {
+      const rows = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const alive = (pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      value = {
+        turns: rows.filter((r) => r.kind === "turn").map((r) => ({ task: r.task, pid: r.pid })),
+        initialized: rows.filter((r) => r.kind === "initialize").length,
+        alivePids: [...new Set(rows.map((r) => r.pid))].filter(alive),
+      };
+    } else if (req.url === "/rpc" || req.url === "/recovery-rpc") {
+      const access = (req.url === "/recovery-rpc" ? recoveryTokens : tokens).access_token;
+      const response = await fetch(resource, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer " + access,
+          "MCP-Protocol-Version": "2025-11-25",
+        },
+        body: JSON.stringify(body),
+      });
+      value = { status: response.status, body: await response.json() };
+    } else throw Error("unknown test action");
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(value));
+  } catch (error) {
+    res.statusCode = 500;
+    res.end(JSON.stringify({ error: String(error) }));
+  }
 });
-await new Promise(done=>server.listen(0,'127.0.0.1',done));const endpoint=`http://127.0.0.1:${server.address().port}`;
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const endpoint = `http://127.0.0.1:${server.address().port}`;
 // Reserve a free fixed port; native start validates the port and owns listener.
-const reserve=createServer();await new Promise(done=>reserve.listen(Number(process.env.LUMO_QA_CONTROL_PORT)||0,'127.0.0.1',done));const port=reserve.address().port;await new Promise(done=>reserve.close(done));
-const source=`
-import React from'react';import{createRoot}from'react-dom/client';import{ControlMcpSettings}from'../../../scripts/fixtures/ControlMcpLab';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{projectHostSessions}from'./lib/host-sessions';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import{getCurrentWindow}from'@tauri-apps/api/window';import{LogicalSize}from'@tauri-apps/api/dpi';import'./styles.css';import'./theme.css';
+const reserve = createServer();
+await new Promise((done) =>
+  reserve.listen(Number(process.env.LUMO_QA_CONTROL_PORT) || 0, "127.0.0.1", done),
+);
+const port = reserve.address().port;
+await new Promise((done) => reserve.close(done));
+const source = `
+import React from'react';import{createRoot}from'react-dom/client';import{ControlMcpSettings}from'../../../scripts/fixtures/ControlMcpLab';import{useHub}from'./lib/store';import{call}from'./lib/bridge';import{projectHostSessions}from'./lib/host-sessions';import{listen}from'@tauri-apps/api/event';import{initializeTheme}from'./lib/theme';import{getCurrentWindow}from'@tauri-apps/api/window';import{LogicalSize}from'@tauri-apps/api/dpi';import'./styles.less';import'./theme.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const wait=ms=>new Promise(done=>setTimeout(done,ms)),check=(v,m)=>{if(!v)throw Error(m)};
 const until=async(fn,label,interval=40)=>{const deadline=Date.now()+16000;while(Date.now()<deadline){const r=await fn();if(r)return r;await wait(interval)}throw Error('等待超时：'+label)};
@@ -186,7 +670,7 @@ const enter=(node,value)=>{Object.getOwnPropertyDescriptor(node instanceof HTMLT
  enter(document.querySelector('[aria-label="本机接口端口"]'),String(${port}));
  enter(document.querySelector('[aria-label="外部 HTTPS 入口"]'),${JSON.stringify(publicOrigin)});await wait(40);click('开启接口');
  await until(()=>button('关闭接口')&&!button('关闭接口').disabled,'开启本机接口');
- ${publicOrigin ? `check((await call('control_mcp_status')).resource===${JSON.stringify(publicOrigin+'/mcp')},'公开资源地址不匹配');click('检查 HTTPS 入口');await until(()=>document.body.textContent.includes('证书与入口检查通过'),'真实 HTTPS 证书及实例检查');` : ''}
+ ${publicOrigin ? `check((await call('control_mcp_status')).resource===${JSON.stringify(publicOrigin + "/mcp")},'公开资源地址不匹配');click('检查 HTTPS 入口');await until(()=>document.body.textContent.includes('证书与入口检查通过'),'真实 HTTPS 证书及实例检查');` : ""}
  click('登记客户端');await until(()=>document.querySelector('[role="dialog"]'),'登记弹窗');
  enter(document.querySelector('[aria-label="外部客户端名称"]'),'原生验收客户端');enter(document.querySelector('[aria-label="外部客户端回调地址"]'),'https://*.invalid/callback');await wait(40);document.querySelector('.control-dialog').requestSubmit();
  await until(()=>document.querySelector('[role="dialog"] [role="alert"]'),'错误回调在弹窗内显示');await wait(3200);check(document.querySelector('[role="dialog"] [role="alert"]'),'轮询清除了操作错误');
@@ -254,7 +738,7 @@ const enter=(node,value)=>{Object.getOwnPropertyDescriptor(node instanceof HTMLT
  enter(document.querySelector('[aria-label="搜索客户端、授权或项目"]'),'不存在');await wait(60);check(document.body.textContent.includes('没有匹配的客户端'),'搜索失效');enter(document.querySelector('[aria-label="搜索客户端、授权或项目"]'),'');await wait(60);
  click('登记客户端');await until(()=>document.querySelector('[role="dialog"]'),'切页测试');useHub.setState({page:'workbench'});await until(()=>!document.querySelector('[role="dialog"]'),'切页关闭授权弹窗');useHub.setState({page:'settings'});
  document.documentElement.dataset.theme='dark';await getCurrentWindow().setSize(new LogicalSize(700,760));await wait(150);check(document.querySelector('.control-mcp-settings').scrollWidth<=document.querySelector('.control-mcp-settings').clientWidth+1,'窄窗口横向溢出');
- ${process.env.LUMO_QA_VISUAL==='1'?"await call('focus_main');await wait(250);await post('/progress',{visualReady:true});await wait(1000);":""}
+ ${process.env.LUMO_QA_VISUAL === "1" ? "await call('focus_main');await wait(250);await post('/progress',{visualReady:true});await wait(1000);" : ""}
  click('关闭接口');await until(()=>button('开启接口')&&!button('开启接口').disabled,'关闭监听');
  const report={passed:true,nativeIpc:true,realLoopbackOAuth:${!publicOrigin},realHttpsOAuth:${!!publicOrigin},httpsEndpointVerification:${!!publicOrigin},exactCallback:true,localConsent:true,denial:true,pkceExchange:true,realCodexOAuth:true,...cliTools,nativeCreate:true,createPersists:true,createEventProjection:true,preservedTranscriptCursor:true,createRetry:true,deletedThreadNotResurrected:true,createRevocation:true,projectRead:true,threadRead:true,fileRead:true,noConfigSecrets:true,revocation:true,cancelConfirmation:true,callbackEditing:true,search:true,crossPageDialog:true,narrowDarkLayout:true,registrationErrorPersists:true,disabledByDefault:true,explicitShutdown:true,externalExecution:true,executionIdempotence:true,backgroundDispatchOnSettings:true,queuedTaskQuery:true,queuedStop:true,runningStop:true,actualChildExit:true,revocationDuringInitialization:true};
  // Keep the OAuth client/tokens in the independent HTTP process, then kill
@@ -273,12 +757,101 @@ const enter=(node,value)=>{Object.getOwnPropertyDescriptor(node instanceof HTMLT
  await post('/restart',{report:{...report,...sdkTools},threadId:recoveryThread.threadId,commandId:crashRun.commandId,queuedCommandId:crashQueued.commandId,holdCount,taskArgs,clientId:recoveryClient.id});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
-const launchNative=()=>spawn(resolve('apps/desktop/src-tauri/target/debug/lumo'),[],{stdio:'inherit',env:{...process.env,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'}});
-try{
- await build({root:resolve('apps/desktop'),configFile:resolve('apps/desktop/vite.config.ts'),build:{outDir:output,emptyOutDir:true,minify:false,reportCompressedSize:false},plugins:[{name:'control-qa-entry',enforce:'pre',transform(code,id){if(id===resolve('apps/desktop/src/main.tsx'))return source;}}]});
- const config=join(output,'tauri.qa.json');await writeFile(config,JSON.stringify({productName:'Lumo External Access QA',identifier,build:{beforeBuildCommand:'',frontendDist:output},bundle:{active:false,createUpdaterArtifacts:false},app:{windows:[{label:'main',title:'Lumo 外部访问验收',width:1000,height:900}]}}));
- await new Promise((done,reject)=>{const child=spawn(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--debug','--no-bundle','--config',config],{cwd:resolve('apps/desktop'),stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?done():reject(Error('native build '+code)));});
- native=launchNative();
- let timer;const report=await Promise.race([result,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('native control MCP timeout')),120000))]).finally(()=>clearTimeout(timer));
- await writeFile(resultPath,JSON.stringify({...report,engine:`actual ${process.platform} ${process.arch} App/WebKit/native IPC/Codex CLI/MCP SDK`,transport:publicOrigin?'public HTTPS':'loopback HTTP',checkedAt:new Date().toISOString()},null,2));assert.equal(report.passed,true,JSON.stringify(report));assert.equal(restarts,1);console.log('PASS',report);
-}finally{cli?.kill();native?.kill();server.close();if(cliActiveClientId){await new Promise((done,reject)=>{const clean=spawn('codex',[...cliConfig(cliActiveClientId),'mcp','logout',cliName],{stdio:['ignore','pipe','pipe']});let output='';clean.stdout.on('data',p=>output+=p);clean.stderr.on('data',p=>output+=p);clean.once('error',reject);clean.once('exit',code=>code===0?(console.log('CLI_QA_CREDENTIALS_REMOVED'),done()):reject(Error('QA credential cleanup failed: '+output)));});}await rm(temp,{recursive:true,force:true});}
+const launchNative = () =>
+  spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+  });
+try {
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    build: { outDir: output, emptyOutDir: true, minify: false, reportCompressedSize: false },
+    plugins: [
+      {
+        name: "control-qa-entry",
+        enforce: "pre",
+        transform(code, id) {
+          if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        },
+      },
+    ],
+  });
+  const config = join(output, "tauri.qa.json");
+  await writeFile(
+    config,
+    JSON.stringify({
+      productName: "Lumo External Access QA",
+      identifier,
+      build: { beforeBuildCommand: "", frontendDist: output },
+      bundle: { active: false, createUpdaterArtifacts: false },
+      app: { windows: [{ label: "main", title: "Lumo 外部访问验收", width: 1000, height: 900 }] },
+    }),
+  );
+  await new Promise((done, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        "--debug",
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    );
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
+  });
+  native = launchNative();
+  let timer;
+  const report = await Promise.race([
+    result,
+    new Promise(
+      (_, reject) =>
+        (timer = setTimeout(() => reject(Error("native control MCP timeout")), 120000)),
+    ),
+  ]).finally(() => clearTimeout(timer));
+  await writeFile(
+    resultPath,
+    JSON.stringify(
+      {
+        ...report,
+        engine: `actual ${process.platform} ${process.arch} App/WebKit/native IPC/Codex CLI/MCP SDK`,
+        transport: publicOrigin ? "public HTTPS" : "loopback HTTP",
+        checkedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  );
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.equal(restarts, 1);
+  console.log("PASS", report);
+} finally {
+  cli?.kill();
+  native?.kill();
+  server.close();
+  if (cliActiveClientId) {
+    await new Promise((done, reject) => {
+      const clean = spawn("codex", [...cliConfig(cliActiveClientId), "mcp", "logout", cliName], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      clean.stdout.on("data", (p) => (output += p));
+      clean.stderr.on("data", (p) => (output += p));
+      clean.once("error", reject);
+      clean.once("exit", (code) =>
+        code === 0
+          ? (console.log("CLI_QA_CREDENTIALS_REMOVED"), done())
+          : reject(Error("QA credential cleanup failed: " + output)),
+      );
+    });
+  }
+  await rm(temp, { recursive: true, force: true });
+}

@@ -1,14 +1,7 @@
 import { Button as UiButton, Textarea as UiTextarea } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import {
-  Link2,
-  RefreshCw,
-  ShieldCheck,
-  Monitor,
-  Unplug,
-  Copy,
-} from "lucide-react";
+import { Link2, RefreshCw, ShieldCheck, Monitor, Unplug, Copy } from "lucide-react";
 import { pairingLink, pairingCode } from "@lumo/protocol";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -21,19 +14,9 @@ import {
   useUsageStatus,
   flushUsageMetrics,
 } from "../lib/usage";
-export function RemoteSettings({
-  kind = "desktop",
-}: {
-  kind?: "desktop" | "mobile";
-}) {
-  const {
-    useRemote,
-    remoteStart,
-    remoteClose,
-    rememberRemote,
-    restoreRemote,
-    newRemoteKey,
-  } = kind === "mobile" ? mobileRemote : desktopRemote;
+export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobile" }) {
+  const { useRemote, remoteStart, remoteClose, rememberRemote, restoreRemote, newRemoteKey } =
+    kind === "mobile" ? mobileRemote : desktopRemote;
   const state = useRemote();
   const server = serviceAddress();
   const [busy, setBusy] = useState(false);
@@ -88,10 +71,7 @@ export function RemoteSettings({
     setBusy(true);
     try {
       if (state.config) await remoteClose();
-      const response = await call<Omit<RemoteConfig, "key" | "server">>(
-        "remote_pair",
-        { server },
-      );
+      const response = await call<Omit<RemoteConfig, "key" | "server">>("remote_pair", { server });
       const config = { ...response, server, key: newRemoteKey() };
       await remoteStart(config);
       void rememberRemote(config).catch(() => {
@@ -115,11 +95,7 @@ export function RemoteSettings({
               : "生成配对串，在调度电脑上添加，最后在这台电脑确认连接。"}
           </p>
         </div>
-        <UiButton
-          className="primary"
-          disabled={busy}
-          onClick={() => void start()}
-        >
+        <UiButton className="primary" disabled={busy} onClick={() => void start()}>
           <Link2 size={14} />
           {busy
             ? "正在生成…"
@@ -163,14 +139,10 @@ export function RemoteSettings({
             {kind === "desktop" && (
               <>
                 <p>
-                  将配对串粘贴到调度电脑的「设备与协作 →
-                  添加电脑」，发起连接后，在这台电脑上确认。
+                  将配对串粘贴到调度电脑的「设备与协作 → 添加电脑」，发起连接后，在这台电脑上确认。
                   配对成功后可分配任务并汇总结果，重启或网络中断后自动恢复。重新生成或解除配对会使原配对信息失效。
                 </p>
-                <label
-                  className="computer-pairing-label"
-                  htmlFor="computer-pairing-code"
-                >
+                <label className="computer-pairing-label" htmlFor="computer-pairing-code">
                   这台电脑的配对串
                 </label>
                 <UiTextarea
@@ -213,11 +185,7 @@ export function RemoteSettings({
               {state.status === "disconnected" && (
                 <UiButton
                   className="secondary"
-                  onClick={() =>
-                    void remoteStart(state.config!).catch((e) =>
-                      notify(errorText(e)),
-                    )
-                  }
+                  onClick={() => void remoteStart(state.config!).catch((e) => notify(errorText(e)))}
                 >
                   <RefreshCw size={13} />
                   重新连接
@@ -225,9 +193,7 @@ export function RemoteSettings({
               )}
               <UiButton
                 className="secondary"
-                onClick={() =>
-                  void remoteClose().catch((e) => notify(errorText(e)))
-                }
+                onClick={() => void remoteClose().catch((e) => notify(errorText(e)))}
               >
                 <Unplug size={13} />
                 解除配对
@@ -239,8 +205,8 @@ export function RemoteSettings({
       <div className="remote-privacy">
         <ShieldCheck size={17} />
         <p>
-          控制消息使用 AES-256-GCM 端到端加密。服务仅转发密文；设备操作受当前
-          Agent 审批机制约束，新建会话使用逐项审批。
+          控制消息使用 AES-256-GCM 端到端加密。服务仅转发密文；设备操作受当前 Agent
+          审批机制约束，新建会话使用逐项审批。
         </p>
       </div>
       {kind === "mobile" && <MobileDownloadEntry />}
@@ -288,21 +254,12 @@ export function RemoteSettings({
     </section>
   );
 }
-export function RemoteConsent({
-  kind = "desktop",
-}: {
-  kind?: "desktop" | "mobile";
-}) {
-  const { useRemote, approveRemote } =
-    kind === "mobile" ? mobileRemote : desktopRemote;
+export function RemoteConsent({ kind = "desktop" }: { kind?: "desktop" | "mobile" }) {
+  const { useRemote, approveRemote } = kind === "mobile" ? mobileRemote : desktopRemote;
   const state = useRemote();
   if (!state.pending) return null;
   return (
-    <div
-      className="remote-consent"
-      role="alertdialog"
-      aria-label="确认设备连接"
-    >
+    <div className="remote-consent" role="alertdialog" aria-label="确认设备连接">
       <Monitor size={21} />
       <div>
         <strong>允许「{state.peer}」连接这台电脑？</strong>
@@ -376,28 +333,15 @@ function MobileDownloadEntry() {
             );
           }}
         >
-          {platform === "android"
-            ? "打开安卓应用下载页面"
-            : "打开苹果网页版入口"}
+          {platform === "android" ? "打开安卓应用下载页面" : "打开苹果网页版入口"}
         </a>
-        <small>
-          此二维码用于获取移动端；绑定这台电脑请使用上方的手机配对二维码。
-        </small>
+        <small>此二维码用于获取移动端；绑定这台电脑请使用上方的手机配对二维码。</small>
       </div>
       <div className="mobile-download-qr">
         {qr ? (
-          <img
-            src={qr}
-            alt={
-              platform === "android" ? "扫码下载安卓应用" : "扫码打开苹果网页版"
-            }
-          />
+          <img src={qr} alt={platform === "android" ? "扫码下载安卓应用" : "扫码打开苹果网页版"} />
         ) : (
-          <span
-            role="status"
-            className="loading-spinner"
-            aria-label="正在生成入口二维码"
-          />
+          <span role="status" className="loading-spinner" aria-label="正在生成入口二维码" />
         )}
         <small>{platform === "android" ? "安卓应用下载" : "苹果网页版"}</small>
       </div>

@@ -21,7 +21,7 @@ pub fn initialize(store: &HostStore) -> Result<()> {
     store::schema(store)
 }
 
-pub const SCOPES: [&str; 4] = ["lumo:read", "lumo:create", "lumo:execute", "lumo:files"];
+pub const SCOPES: [&str; 5] = ["lumo:read", "lumo:create", "lumo:execute", "lumo:files", "lumo:propose"];
 const PENDING_MS: u64 = 10 * 60 * 1000;
 const CODE_MS: u64 = 2 * 60 * 1000;
 const ACCESS_MS: u64 = 5 * 60 * 1000;

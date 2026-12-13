@@ -10,33 +10,21 @@ import { useHub } from "../lib/store";
 import { uid, errorText } from "../lib/bridge";
 import type { Role, Session, TeamInteraction as Request } from "../lib/types";
 import { Select } from "./Select";
-import {
-  QuestionAnswerFields,
-  composeQuestionAnswer,
-} from "./QuestionAnswerFields";
+import { QuestionAnswerFields, composeQuestionAnswer } from "./QuestionAnswerFields";
 import { conversationTeamRun } from "../lib/team-governance";
 
 export function TeamInteraction({ session }: { session?: Session }) {
   const run = conversationTeamRun(session);
-  const request =
-    run?.status === "waiting" ? run.governance?.interaction : undefined;
+  const request = run?.status === "waiting" ? run.governance?.interaction : undefined;
   return session && request ? (
     <Decision key={request.id} session={session} request={request} />
   ) : null;
 }
-function Decision({
-  session,
-  request,
-}: {
-  session: Session;
-  request: Request;
-}) {
+function Decision({ session, request }: { session: Session; request: Request }) {
   const roles = useHub((s) => s.roles),
     agents = useHub((s) => s.agents),
     detections = useHub((s) => s.detections);
-  const installed = agents.filter((a) =>
-    detections.some((d) => d.id === a.id && d.installed),
-  );
+  const installed = agents.filter((a) => detections.some((d) => d.id === a.id && d.installed));
   const [choice, setChoice] = useState("");
   const [answer, setAnswer] = useState(""),
     [selected, setSelected] = useState(request.roleIds[0] || "");
@@ -87,22 +75,13 @@ function Decision({
     <section className="team-decision" aria-label="团队需要你的确认">
       <header className="decision-header">
         <span className="decision-icon" aria-hidden="true">
-          {question ? (
-            <MessageCircleQuestion size={18} />
-          ) : (
-            <UserPlus size={18} />
-          )}
+          {question ? <MessageCircleQuestion size={18} /> : <UserPlus size={18} />}
         </span>
         <div className="decision-heading">
           <strong>{question ? "需要你确认" : "补充团队角色"}</strong>
-          <span>
-            {roles.find((r) => r.id === request.requestedBy)?.name ||
-              "团队管理者"}
-          </span>
+          <span>{roles.find((r) => r.id === request.requestedBy)?.name || "团队管理者"}</span>
         </div>
-        <span className="decision-status">
-          {question ? "等待回答" : "等待确认"}
-        </span>
+        <span className="decision-status">{question ? "等待回答" : "等待确认"}</span>
       </header>
       <div className="decision-body">
         <p className="decision-question">{request.question}</p>
@@ -176,11 +155,7 @@ function Decision({
           {question ? "提交后团队将继续执行" : "确认后更新团队分工"}
         </span>
         {!question && (
-          <UiButton
-            className="secondary"
-            disabled={busy}
-            onClick={() => void submit(false)}
-          >
+          <UiButton className="secondary" disabled={busy} onClick={() => void submit(false)}>
             暂不加入，调整方案
           </UiButton>
         )}

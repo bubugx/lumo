@@ -1,40 +1,244 @@
 import { PagedFilePreview } from "./PagedFilePreview";
-import { Button as UiButton, Input as UiInput } from "@lumo/ui";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ErrorState, MessageFeedback, Button as UiButton, Input as UiInput } from "@lumo/ui";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   ChevronDown,
   ChevronRight,
-  File,
   Folder,
+  Blocks,
+  LoaderCircle,
+  Search,
+  PanelsTopLeft,
   Save,
   Terminal,
   X,
 } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { sessionBusy } from "../lib/sessions";
 import { syncPluginState } from "../lib/plugin-state-sync";
-import { previewKind, type CheckpointFilePreview } from "../lib/file-preview";
+import { initialFileView, previewKind, type CheckpointFilePreview } from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { RevealFileButton } from "./RevealFileButton";
 import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 import { RefreshButton } from "./RefreshButton";
-import { TerminalPane } from "./TerminalPane";
+import { TerminalWorkspace } from "./TerminalWorkspace";
 import { ToolIconButton } from "./Tooltip";
-import "../file-workbench.css";
+import { FileToolbar, FileToolbarHeader, FileToolbarProvider } from "./FileWorkbenchToolbar";
+import {
+  readFileWorkbenchLayout,
+  saveFileWorkbenchLayout,
+  type FileWorkbenchLayout,
+} from "../lib/file-workbench-layout";
+import { FileWorkbenchLayoutEditor } from "./FileWorkbenchLayout";
+import { FileTypeIcon } from "./FileTypeIcon";
+import "../file-workbench.less";
 import { useToolDock, type FileTab, type ToolTab } from "../lib/tool-dock";
+
+import {
+  editorAction,
+  editorExtensionsEnabled,
+  extensionEditorFile,
+  setEditorExtensionsEnabled,
+  type ExtensionEditorState,
+  type CodeLocationReader,
+} from "../lib/editor-extensions";
+const ExtensionWorkbench = lazy(() =>
+  import("./ExtensionWorkbench").then((module) => ({ default: module.ExtensionWorkbench })),
+);
 
 type Entry = { name: string; path: string; directory: boolean };
 type Changed = { path: string; status: string };
-export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visible?: boolean; tab: ToolTab }) {
+export function FileWorkbench({
+  cwd,
+  visible = true,
+  tab,
+}: {
+  cwd: string;
+  visible?: boolean;
+  tab: ToolTab;
+}) {
+  const [layout, setLayout] = useState(readFileWorkbenchLayout);
+  const changeLayout = (patch: Partial<FileWorkbenchLayout>) =>
+    setLayout((previous) => {
+      const next = { ...previous, ...patch };
+      saveFileWorkbenchLayout(next);
+      return next;
+    });
+  const [editingLayout, setEditingLayout] = useState(false);
+  const layoutToggle = useRef<HTMLButtonElement>(null);
+  const layoutButton = (
+    <ToolIconButton
+      ref={layoutToggle}
+      className="icon-button"
+      tooltip="调整查看器布局"
+      aria-pressed={editingLayout}
+      onClick={() => setEditingLayout((value) => !value)}
+    >
+      <PanelsTopLeft size={15} />
+    </ToolIconButton>
+  );
+  const [extensionRetry, setExtensionRetry] = useState(0);
+  const [extensionState, setExtensionState] = useState<ExtensionEditorState>();
+  const [connectedHost, setConnectedHost] = useState<{ id: string; document: string }>();
+  const shownHost = useRef<string>(undefined);
+  const [basicBlocked, setBasicBlocked] = useState(false);
+  const basicBlocks = useRef(new Set<string>());
+  const basicDrafts = useRef(new Set<string>());
+  const [unsavedBasic, setUnsavedBasic] = useState(false);
+  const locations = useRef(new Map<string, CodeLocationReader>());
+  const [interacting, setInteracting] = useState(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pointerHeld = useRef(false);
+  const composing = useRef(false);
+  const reportBasicBlock = useCallback((id: string, blocked: boolean, dirty: boolean) => {
+    if (blocked) basicBlocks.current.add(id);
+    else basicBlocks.current.delete(id);
+    setBasicBlocked(basicBlocks.current.size > 0);
+    if (dirty) basicDrafts.current.add(id);
+    else basicDrafts.current.delete(id);
+    setUnsavedBasic(basicDrafts.current.size > 0);
+  }, []);
+  const reportLocation = useCallback((path: string, read: CodeLocationReader | undefined) => {
+    if (read) locations.current.set(path, read);
+    else locations.current.delete(path);
+  }, []);
+  const getLocation = useCallback((path: string) => {
+    const location = locations.current.get(path)?.();
+    if (
+      !location ||
+      (!location.focused &&
+        location.line === 1 &&
+        location.column === 1 &&
+        location.anchorLine === 1 &&
+        location.anchorColumn === 1 &&
+        location.topLine === 1)
+    )
+      return undefined;
+    return { ...location, focused: location.focused && document.hasFocus() };
+  }, []);
+  const idle = () => {
+    clearTimeout(idleTimer.current);
+    if (!pointerHeld.current && !composing.current)
+      idleTimer.current = setTimeout(() => setInteracting(false), 400);
+  };
+  useEffect(() => {
+    const release = () => {
+      if (!pointerHeld.current) return;
+      pointerHeld.current = false;
+      idle();
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      clearTimeout(idleTimer.current);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+    };
+  }, []);
+  const [toolsPanel, setToolsPanel] = useState<"extensions" | "search">();
+  const [panelLayout, setPanelLayout] = useState<{
+    panel?: "extensions" | "search";
+    pending: boolean;
+    keepFiles: boolean;
+  }>({ pending: false, keepFiles: false });
+  const reportPanelLayout = useCallback(
+    (panel: "extensions" | "search" | undefined, pending: boolean) => {
+      setPanelLayout((previous) => {
+        const keepFiles = pending && (previous.keepFiles || !previous.panel);
+        return previous.panel === panel &&
+          previous.pending === pending &&
+          previous.keepFiles === keepFiles
+          ? previous
+          : { panel, pending, keepFiles };
+      });
+    },
+    [],
+  );
+  const [extensionEnabled, setExtensionEnabled] = useState(
+    () => desktop && editorExtensionsEnabled(cwd),
+  );
+  const [extensionStarted, setExtensionStarted] = useState(
+    () => desktop && visible && editorExtensionsEnabled(cwd),
+  );
+  useEffect(() => {
+    let valid = true;
+    if (desktop)
+      void call<{ installed: boolean }>("editor_extensions_status")
+        .then((status) => {
+          if (valid && status.installed) {
+            setEditorExtensionsEnabled(cwd, true);
+            setExtensionEnabled(true);
+          }
+        })
+        .catch(() => {});
+    return () => {
+      valid = false;
+    };
+  }, [cwd]);
+  useEffect(() => {
+    if (extensionEnabled && visible) setExtensionStarted(true);
+  }, [extensionEnabled, visible]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [filesWidth, setFilesWidth] = useState(230);
   const [terminalId, setTerminalId] = useState<string>();
   const [terminalVisible, setTerminalVisible] = useState(false);
+  const editorArea = useRef<HTMLDivElement>(null);
+  const [editorAreaHeight, setEditorAreaHeight] = useState(window.innerHeight);
+  const [preferredTerminalHeight, setPreferredTerminalHeight] = useState<number>();
+  const terminalMaxHeight = Math.max(0, editorAreaHeight - Math.min(120, editorAreaHeight / 2));
+  const terminalMinHeight = Math.min(100, terminalMaxHeight);
+  const terminalHeight = Math.min(
+    terminalMaxHeight,
+    Math.max(
+      terminalMinHeight,
+      preferredTerminalHeight ?? Math.min(300, Math.max(132, window.innerHeight * 0.3)),
+    ),
+  );
+  useLayoutEffect(() => {
+    const node = editorArea.current;
+    if (!node) return;
+    const measure = () => {
+      if (node.clientHeight > 0) setEditorAreaHeight(node.clientHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const terminalRegion = useId();
   const terminalToggle = useRef<HTMLButtonElement>(null);
   const sessionId = tab.sessionId;
+  const busy = useHub((state) => {
+    const workspaceIds = new Set(
+      state.workspaces
+        .filter((workspace) => workspace.path === cwd)
+        .map((workspace) => workspace.id),
+    );
+    return state.sessions.some(
+      (session) =>
+        !session.archivedAt &&
+        sessionBusy(session) &&
+        (session.id === sessionId || workspaceIds.has(session.workspaceId)),
+    );
+  });
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [tree, setTree] = useState<Record<string, Entry[]>>({});
   const [expanded, setExpanded] = useState(new Set<string>());
   const [changes, setChanges] = useState<Changed[]>([]);
@@ -46,24 +250,172 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
   useEffect(() => {
     let active = true;
     setSearchResults([]);
-    if (!filter.trim() || list !== "files" || !cwd) { setSearching(false); return; }
+    if (!filter.trim() || list !== "files" || !cwd) {
+      setSearching(false);
+      return;
+    }
     setSearching(true);
     const timer = setTimeout(() => {
       void call<Entry[]>("search_workspace_files", { cwd, query: filter.trim() })
-        .then(entries => { if (active) { setSearchResults(entries); setListError(""); } })
-        .catch(e => { if (active) setListError(errorText(e)); })
-        .finally(() => { if (active) setSearching(false); });
+        .then((entries) => {
+          if (active) {
+            setSearchResults(entries);
+            setListError("");
+          }
+        })
+        .catch((e) => {
+          if (active) setListError(errorText(e));
+        })
+        .finally(() => {
+          if (active) setSearching(false);
+        });
     }, 180);
-    return () => { active = false; clearTimeout(timer); };
-  }, [cwd, filter, list]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [cwd, filter, list, refreshVersion]);
 
   const [listError, setListError] = useState("");
   const files = tab.files ?? [];
-  const active = files.find(file => file.id === tab.activeFileId);
+  const active = files.find((file) => file.id === tab.activeFileId);
+  const [fileActivation, setFileActivation] = useState(0);
+  const documentKey = JSON.stringify([active?.id, active?.diff, active?.view, fileActivation]);
   const selected = active?.path ?? "";
+  const extensionWanted =
+    extensionEnabled &&
+    (!!toolsPanel ||
+      !!panelLayout.panel ||
+      panelLayout.pending ||
+      (!!active && active.view !== "preview" && extensionEditorFile(active.path, active.diff)));
+  const extensionActive =
+    extensionWanted &&
+    connectedHost?.id === extensionState?.id &&
+    (connectedHost?.document === documentKey ||
+      (!!active && !!connectedHost && shownHost.current === connectedHost.id));
+  useLayoutEffect(() => {
+    // Once the native editor owns the view, navigate in place without another handoff.
+    shownHost.current = extensionActive ? connectedHost?.id : undefined;
+  }, [extensionActive, connectedHost?.id]);
+  const backgroundExtensions = extensionEnabled && !extensionActive;
+  const retainPreview = !!toolsPanel || !!panelLayout.panel || panelLayout.pending;
+  const nativeSidebar = extensionActive && !!panelLayout.panel;
+  const fixedNativeLayout = desktop && /Mac/.test(navigator.platform);
+  const nativeDock = useMemo(
+    () =>
+      fixedNativeLayout
+        ? {
+            side: layout.files,
+            width: filesCollapsed && !nativeSidebar ? 0 : filesWidth,
+            visible: nativeSidebar,
+            collapsed: filesCollapsed && !nativeSidebar,
+            terminal: terminalVisible ? layout.terminal : undefined,
+            terminalHeight,
+          }
+        : undefined,
+    [
+      fixedNativeLayout,
+      layout.files,
+      layout.terminal,
+      filesWidth,
+      filesCollapsed,
+      nativeSidebar,
+      terminalVisible,
+      terminalHeight,
+    ],
+  );
+  const nativeTerminal = useMemo(
+    () =>
+      /Mac/.test(navigator.platform) &&
+      nativeSidebar &&
+      terminalVisible &&
+      layout.terminal === "bottom"
+        ? { height: terminalHeight, sidebar: filesWidth }
+        : undefined,
+    [nativeSidebar, terminalVisible, layout.terminal, terminalHeight, filesWidth],
+  );
+  const activity = () => {
+    if (!backgroundExtensions) return;
+    setInteracting(true);
+    idle();
+  };
+  const restartExtensions = () => {
+    if (extensionState?.phase === "ready" && (unsavedBasic || extensionState.dirty?.length)) {
+      useHub.getState().notify("请先保存修改，再重新连接扩展");
+      return;
+    }
+    const close = extensionState?.id
+      ? call("editor_extensions_close", { id: extensionState.id })
+      : Promise.resolve();
+    void close
+      .catch(() => {})
+      .then(() => {
+        setConnectedHost(undefined);
+        setExtensionRetry((value) => value + 1);
+        setExtensionEnabled(true);
+        setExtensionStarted(true);
+      });
+  };
+  const startExtensions = () => {
+    if (["stopped", "unresponsive", "paused"].includes(extensionState?.phase || ""))
+      restartExtensions();
+    setExtensionEnabled(true);
+    setExtensionStarted(true);
+  };
+  useEffect(() => {
+    if (extensionState?.phase === "ready") setEditorExtensionsEnabled(cwd, true);
+  }, [cwd, extensionState?.phase]);
+  const togglePanel = (panel: "extensions" | "search") => {
+    if (toolsPanel === panel && !extensionState?.message) setToolsPanel(undefined);
+    else {
+      startExtensions();
+      setToolsPanel(panel);
+    }
+  };
+  const extensionButton =
+    desktop && cwd ? (
+      <ToolIconButton
+        className="icon-button"
+        aria-label="安装和管理 VS Code 扩展"
+        aria-pressed={toolsPanel === "extensions"}
+        tooltip={
+          toolsPanel === "extensions" && !extensionActive
+            ? extensionState?.message || "正在连接 VS Code 扩展管理，文件可继续编辑"
+            : toolsPanel === "extensions"
+              ? "收起扩展管理"
+              : "安装和管理 VS Code 扩展"
+        }
+        onClick={() => togglePanel("extensions")}
+      >
+        {toolsPanel === "extensions" && !extensionActive && !extensionState?.message ? (
+          <LoaderCircle size={15} className="spin" />
+        ) : (
+          <Blocks size={15} />
+        )}
+      </ToolIconButton>
+    ) : null;
+  const searchButton =
+    desktop && cwd ? (
+      <ToolIconButton
+        className="icon-button"
+        aria-label="搜索项目内容"
+        aria-pressed={toolsPanel === "search"}
+        tooltip={
+          toolsPanel === "search" && !extensionActive
+            ? extensionState?.message || "正在连接 VS Code 项目搜索，文件可继续编辑"
+            : toolsPanel === "search"
+              ? "收起项目搜索"
+              : "搜索项目内容"
+        }
+        onClick={() => togglePanel("search")}
+      >
+        <Search size={15} />
+      </ToolIconButton>
+    ) : null;
   const fileTabs = useRef<HTMLDivElement>(null);
   const open = (path: string, diff = false) => {
     useToolDock.getState().openFile({ cwd, sessionId, path, diff });
+    if (active?.path === path && extensionActive) setFileActivation((value) => value + 1);
     if (diff) setList("changes");
   };
   useLayoutEffect(() => {
@@ -72,9 +424,10 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
     if (!visible || !strip || !selectedTab) return;
     const viewport = strip.getBoundingClientRect();
     const item = selectedTab.getBoundingClientRect();
-    const offset = item.left < viewport.left || item.width > viewport.width
-      ? item.left - viewport.left
-      : Math.max(0, item.right - viewport.right);
+    const offset =
+      item.left < viewport.left || item.width > viewport.width
+        ? item.left - viewport.left
+        : Math.max(0, item.right - viewport.right);
     if (offset) strip.scrollLeft += offset;
   }, [active?.id, visible]);
   useLayoutEffect(() => {
@@ -102,30 +455,54 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
     setTree((t) => ({ ...t, [path]: entries }));
   }
   const refreshing = useRef<Promise<void> | null>(null);
+  const refreshPending = useRef(false);
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
   function refresh() {
     if (!visible || !cwd) return;
-    if (refreshing.current) return refreshing.current;
+    if (refreshing.current) {
+      refreshPending.current = true;
+      return refreshing.current;
+    }
+    setRefreshVersion((version) => version + 1);
     setListError("");
-    const git = call<{ files: Changed[]; branch: string }>("git_changes", { cwd })
-      .then(result => {
+    const git = call<{ files: Changed[]; branch: string }>("git_changes", { cwd }).then(
+      (result) => {
         setChanges(result.files);
         setBranch(result.branch || "");
-      });
+      },
+    );
     refreshing.current = Promise.allSettled([git, ...["", ...expanded].map(directory)])
-      .then(results => {
-        const failed = results.find(result => result.status === "rejected");
+      .then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
         if (failed) setListError(errorText(failed.reason));
       })
-      .finally(() => { refreshing.current = null; });
+      .finally(() => {
+        refreshing.current = null;
+        if (refreshPending.current) {
+          refreshPending.current = false;
+          void latestRefresh.current();
+        }
+      });
     return refreshing.current;
   }
   useEffect(() => {
-    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    const refreshVisible = () => {
+      if (!document.hidden) void refresh();
+    };
     const changed = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: string; cwd?: string }>).detail;
-      if (!detail?.sessionId || detail.sessionId === sessionId || detail.cwd === cwd) refreshVisible();
+      if (
+        !detail ||
+        (!detail.sessionId && !detail.cwd) ||
+        detail.sessionId === sessionId ||
+        detail.cwd === cwd
+      )
+        refreshVisible();
     };
-    const timer = visible ? setInterval(refreshVisible, 30000) : undefined;
+    // Host-managed runs and non-Git workspaces do not always emit a file event.
+    // Poll while this project is busy and synchronize once more when it finishes.
+    const timer = visible ? setInterval(refreshVisible, busy ? 4000 : 30000) : undefined;
     if (visible) {
       refreshVisible();
       window.addEventListener("lumo:files-changed", changed);
@@ -138,12 +515,31 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
       window.removeEventListener("focus", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [cwd, expanded, sessionId, visible]);
+  }, [cwd, expanded, sessionId, visible, busy]);
   const matches = (entry: Entry) =>
-    !filter ||
-    entry.directory ||
-    entry.path.toLowerCase().includes(filter.toLowerCase());
-  const changedPaths=useMemo(()=>new Map(changes.map(c=>[c.path,c])),[changes]);
+    !filter || entry.directory || entry.path.toLowerCase().includes(filter.toLowerCase());
+  const changedPaths = useMemo(() => new Map(changes.map((c) => [c.path, c])), [changes]);
+  const activeHasChanges =
+    !!active && (changedPaths.has(active.path) || !!active.dirty || !!active.diffRunId);
+  const selectFile = (file: FileTab) => {
+    useToolDock.getState().selectFile(tab.id, file.id);
+    // Selecting the current tab must also bring it back from native extension details.
+    if (file.id === active?.id && extensionActive) {
+      if (file.reveal)
+        useToolDock.getState().patch(tab.id, {
+          files: files.map((item) => (item.id === file.id ? { ...item, reveal: undefined } : item)),
+        });
+      setFileActivation((value) => value + 1);
+    }
+  };
+  const changeView = (file: FileTab, view: "code" | "diff" | "preview") => {
+    useToolDock.getState().patch(tab.id, {
+      files: files.map((item) =>
+        item.id === file.id ? { ...item, view, diff: view === "diff", reveal: undefined } : item,
+      ),
+    });
+    if (view === "code" && extensionActive) setFileActivation((value) => value + 1);
+  };
   const renderTree = (path: string, depth = 0): React.ReactNode =>
     (tree[path] || []).filter(matches).map((entry) => (
       <div key={entry.path}>
@@ -161,9 +557,8 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
               void directory(entry.path).catch((e) => setListError(errorText(e)));
             setExpanded((previous) => {
               const next = new Set(previous);
-              next.has(entry.path)
-                ? next.delete(entry.path)
-                : next.add(entry.path);
+              if (next.has(entry.path)) next.delete(entry.path);
+              else next.add(entry.path);
               return next;
             });
           }}
@@ -177,174 +572,494 @@ export function FileWorkbench({ cwd, visible = true, tab }: { cwd: string; visib
           ) : (
             <span className="file-indent" />
           )}
-          {entry.directory ? <Folder size={14} /> : <File size={14} />}
+          <FileTypeIcon
+            path={entry.path}
+            directory={entry.directory}
+            expanded={expanded.has(entry.path)}
+          />
           <span>{entry.name}</span>
           {changedPaths.get(entry.path) && (
-            <b className="file-status">
-              {changedPaths.get(entry.path)!.status}
-            </b>
+            <b className="file-status">{changedPaths.get(entry.path)!.status}</b>
           )}
         </UiButton>
-        {entry.directory &&
-          expanded.has(entry.path) &&
-          renderTree(entry.path, depth + 1)}
+        {entry.directory && expanded.has(entry.path) && renderTree(entry.path, depth + 1)}
       </div>
     ));
-  const terminalButton = desktop && cwd ? <ToolIconButton ref={terminalToggle} className="icon-button" tooltip={terminalVisible ? "收起项目终端" : "打开项目终端"}
-            aria-expanded={terminalVisible} aria-controls={terminalId ? terminalRegion : undefined}
-            onClick={() => {
-              if (!terminalId) setTerminalId(crypto.randomUUID());
-              setTerminalVisible(value => !value);
-            }}>
-            <Terminal size={15} aria-hidden="true" />
-          </ToolIconButton> : null;
+  const terminalButton =
+    desktop && cwd ? (
+      <ToolIconButton
+        ref={terminalToggle}
+        className="icon-button"
+        tooltip={terminalVisible ? "收起项目终端" : "打开项目终端"}
+        aria-expanded={terminalVisible}
+        aria-controls={terminalId ? terminalRegion : undefined}
+        onClick={() => {
+          if (!terminalId) setTerminalId(crypto.randomUUID());
+          setTerminalVisible((value) => !value);
+        }}
+      >
+        <Terminal size={15} aria-hidden="true" />
+      </ToolIconButton>
+    ) : null;
   return (
-    <div className="file-workbench">
-      <section className="workspace-viewer" aria-label="文件查看器" data-native-tools={desktop || undefined}>
-        {files.length > 0 && (
-          <div ref={fileTabs} className="workspace-file-tabs" role="tablist" aria-label="已打开文件"
-            onKeyDown={event => {
-              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || (event.target as HTMLElement).getAttribute("role") !== "tab") return;
-              event.preventDefault();
-              const index = files.findIndex(file => file.id === active?.id);
-              const next = event.key === "Home" ? 0 : event.key === "End" ? files.length - 1
-                : (index + (event.key === "ArrowRight" ? 1 : -1) + files.length) % files.length;
-              useToolDock.getState().selectFile(tab.id, files[next].id);
-              document.getElementById("file-tab-" + files[next].id)?.focus({ preventScroll: true });
-            }}>
-            {files.map(file => {
-              const name = file.path.split(/[\\/]/).pop();
-              const current = file.id === active?.id;
-              return <div className="workspace-file-tab" key={file.id} data-selected={current}>
-                <UiButton role="tab" id={"file-tab-" + file.id} aria-controls={"file-pane-" + file.id}
-                  aria-selected={current} tabIndex={current ? 0 : -1} title={file.path}
-                  onClick={() => useToolDock.getState().selectFile(tab.id, file.id)}>
-                  <File size={13} aria-hidden="true" /><span>{name}{file.diffRunId ? " · 执行前后" : ""}{file.dirty ? " ·" : ""}</span>
-                </UiButton>
-                <ToolIconButton className="workspace-file-tab-close" tooltip={`关闭标签页：${name}`} onClick={() => {
-                  if (file.dirty && !window.confirm("此文件有未保存修改，确定关闭标签页？")) return;
-                  useToolDock.getState().closeFile(tab.id, file.id);
-                  const next = useToolDock.getState().tabs.find(viewer => viewer.id === tab.id)?.activeFileId;
-                  if (next) document.getElementById("file-tab-" + next)?.focus({ preventScroll: true });
-                }}><X size={13} aria-hidden="true" /></ToolIconButton>
-              </div>;
-            })}
-          </div>
-        )}
-        {files.map(file => (
-          <FileEditor key={file.id} file={file} viewerId={tab.id} cwd={cwd} sessionId={sessionId}
-            active={file.id === active?.id} visible={visible && file.id === active?.id}
-            refresh={refresh} terminalButton={file.id === active?.id ? terminalButton : null} />
-        ))}
-        {!active && <>
-          <FileToolbar terminal={terminalButton} refresh={<RefreshButton title="刷新文件与变更" onRefresh={refresh} />} />
-          <div className="tool-empty workspace-file-empty"><Folder size={30} /><strong>选择文件查看</strong>
-            <span>从右侧文件列表打开代码、差异或任务产物</span></div>
-        </>}
-        {terminalId && (
-          <section id={terminalRegion} className="workspace-inline-terminal" aria-label="项目终端" hidden={!terminalVisible}>
-            <header>
-              <span>项目终端</span>
-              <ToolIconButton className="icon-button" tooltip="收起项目终端" tooltipSide="top" onClick={() => {
-                setTerminalVisible(false);
-                terminalToggle.current?.focus();
-              }}>
-                <ChevronDown size={15} aria-hidden="true" />
-              </ToolIconButton>
-            </header>
-            <div className="workspace-inline-terminal-body">
-              <TerminalPane cwd={cwd} sessionId={sessionId} terminalId={terminalId} visible={visible && terminalVisible} closeOnUnmount />
-            </div>
-          </section>
-        )}
-      </section>
-      {!filesCollapsed && <ResizeHandle label="调整项目文件列表宽度" value={filesWidth} min={140} max={480} reverse onChange={setFilesWidth} onCollapse={() => setFilesCollapsed(true)}/>}
-      <aside className={`workspace-file-sidebar ${filesCollapsed ? "is-collapsed" : ""}`} style={{width:filesCollapsed ? 34 : filesWidth}} aria-label="项目文件列表">
-        <ToolIconButton className="workspace-files-toggle" tooltip={filesCollapsed ? "展开文件列表" : "折叠文件列表"} aria-expanded={!filesCollapsed} onClick={() => setFilesCollapsed(v => !v)}>{filesCollapsed ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}</ToolIconButton>
-        {!filesCollapsed && <>
-        <div
-          className="workspace-list-modes"
-          role="group"
-          aria-label="文件列表范围"
-        >
-          <UiButton
-            aria-pressed={list === "files"}
-            onClick={() => setList("files")}
-          >
-            文件
-          </UiButton>
-          <UiButton
-            aria-pressed={list === "changes"}
-            onClick={() => setList("changes")}
-          >
-            变更 {changes.length}
-          </UiButton>
-        </div>
-        <UiInput
-          aria-label="筛选文件"
-          placeholder="筛选文件…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+    <div
+      className="file-workbench"
+      data-files-side={layout.files}
+      onKeyDownCapture={activity}
+      onWheelCapture={activity}
+      onPointerDownCapture={() => {
+        if (backgroundExtensions) {
+          pointerHeld.current = true;
+          activity();
+        }
+      }}
+      onCompositionStartCapture={() => {
+        composing.current = true;
+        activity();
+      }}
+      onCompositionEndCapture={() => {
+        composing.current = false;
+        idle();
+      }}
+    >
+      {editingLayout && (
+        <FileWorkbenchLayoutEditor
+          layout={layout}
+          onChange={changeLayout}
+          onClose={() => {
+            setEditingLayout(false);
+            layoutToggle.current?.focus();
+          }}
         />
-        <div className="workspace-file-tree">
-          {listError && <p className="workspace-list-empty">{listError}</p>}
-          {list === "files"
-            ? filter.trim() ? <>
-                {searching && <p className="workspace-list-empty" role="status">正在搜索…</p>}
-                {!searching && !searchResults.length && !listError && <p className="workspace-list-empty">没有匹配的文件</p>}
-                {searchResults.map(entry => <UiButton key={entry.path} className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`} title={entry.path} onClick={() => open(entry.path)}><File size={14} /><span>{entry.path}</span></UiButton>)}
-              </> : renderTree("")
-            : changes
-                .filter((file) =>
-                  file.path.toLowerCase().includes(filter.toLowerCase()),
+      )}
+
+      <FileToolbarProvider>
+        <header className="workspace-file-header">
+          {files.length > 0 && (
+            <div
+              ref={fileTabs}
+              className="workspace-file-tabs"
+              role="tablist"
+              aria-label="已打开文件"
+              onKeyDown={(event) => {
+                if (
+                  !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) ||
+                  (event.target as HTMLElement).getAttribute("role") !== "tab"
                 )
-                .map((file) => (
-                  <UiButton
-                    key={file.path}
-                    className={`workspace-file-row status-${file.status} ${selected === file.path ? "selected" : ""}`}
-                    title={file.path}
-                    onClick={() => open(file.path, true)}
-                  >
-                    <File size={14} />
-                    <span>{file.path}</span>
-                    <b className="file-status">{file.status}</b>
-                  </UiButton>
-                ))}
-          {list === "changes" && !changes.length && (
-            <p className="workspace-list-empty">没有文件变更</p>
+                  return;
+                event.preventDefault();
+                const index = files.findIndex((file) => file.id === active?.id);
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? files.length - 1
+                      : (index + (event.key === "ArrowRight" ? 1 : -1) + files.length) %
+                        files.length;
+                selectFile(files[next]);
+                document
+                  .getElementById("file-tab-" + files[next].id)
+                  ?.focus({ preventScroll: true });
+              }}
+            >
+              {files.map((file) => {
+                const name = file.path.split(/[\\/]/).pop();
+                const current = file.id === active?.id;
+                return (
+                  <div className="workspace-file-tab" key={file.id} data-selected={current}>
+                    <UiButton
+                      role="tab"
+                      id={"file-tab-" + file.id}
+                      aria-controls={"file-pane-" + file.id}
+                      aria-selected={current}
+                      tabIndex={current ? 0 : -1}
+                      title={file.path}
+                      onClick={() => selectFile(file)}
+                    >
+                      <FileTypeIcon path={file.path} />
+                      <span>
+                        {name}
+                        {file.diffRunId ? " · 执行前后" : ""}
+                      </span>
+                    </UiButton>
+                    <ToolIconButton
+                      className="workspace-file-tab-close"
+                      data-dirty={file.dirty || undefined}
+                      tooltip={`关闭标签页：${name}`}
+                      onClick={async () => {
+                        if (file.dirty && !window.confirm("此文件有未保存修改，确定关闭标签页？"))
+                          return;
+                        if (
+                          extensionEnabled &&
+                          extensionState?.phase === "ready" &&
+                          extensionStarted &&
+                          extensionEditorFile(file.path)
+                        ) {
+                          try {
+                            if (
+                              !(
+                                await editorAction<{ closed: boolean }>(tab.id, "close", {
+                                  path: file.path,
+                                  discard: !!file.dirty,
+                                })
+                              ).closed
+                            )
+                              return;
+                          } catch (error) {
+                            useHub.getState().notify(errorText(error));
+                            return;
+                          }
+                        }
+                        useToolDock.getState().closeFile(tab.id, file.id);
+                        const next = useToolDock
+                          .getState()
+                          .tabs.find((viewer) => viewer.id === tab.id)?.activeFileId;
+                        if (next)
+                          document
+                            .getElementById("file-tab-" + next)
+                            ?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {file.dirty && (
+                        <i
+                          className="workspace-file-dirty"
+                          role="img"
+                          aria-label="有未保存的修改"
+                        />
+                      )}
+                      <X className="workspace-file-close-icon" size={13} aria-hidden="true" />
+                    </ToolIconButton>
+                  </div>
+                );
+              })}
+            </div>
           )}
+          <div className="workspace-toolbar-slot">
+            <FileToolbarHeader />
+          </div>
+        </header>
+        <div className="workspace-file-body" data-native-dock={fixedNativeLayout || undefined}>
+          <div
+            ref={editorArea}
+            className="workspace-editor-area"
+            data-terminal-position={layout.terminal}
+            data-native-sidebar={(!fixedNativeLayout && nativeSidebar) || undefined}
+            style={{ "--native-sidebar-width": `${filesWidth}px` } as CSSProperties}
+          >
+            <section
+              className="workspace-viewer"
+              aria-label="文件查看器"
+              aria-busy={
+                (extensionActive &&
+                  (connectedHost?.document !== documentKey ||
+                    panelLayout.pending ||
+                    toolsPanel !== panelLayout.panel)) ||
+                undefined
+              }
+              data-native-tools={desktop || undefined}
+              data-terminal-cutout={!!nativeTerminal || undefined}
+            >
+              {(!extensionActive ||
+                (retainPreview &&
+                  !!active &&
+                  (active.view === "preview" || !extensionEditorFile(active.path, active.diff)))) &&
+                files.map((file) => (
+                  <FileEditor
+                    key={file.id}
+                    file={file}
+                    viewerId={tab.id}
+                    cwd={cwd}
+                    sessionId={sessionId}
+                    active={!extensionActive && file.id === active?.id}
+                    visible={visible && !extensionActive && file.id === active?.id}
+                    refresh={refresh}
+                    refreshVersion={refreshVersion}
+                    terminalButton={file.id === active?.id ? terminalButton : null}
+                    extensionButton={extensionButton}
+                    searchButton={searchButton}
+                    nativeDirty={!!extensionState?.dirty?.includes(file.path)}
+                    knownChanges={changedPaths.has(file.path)}
+                    retainPreview={retainPreview && file.id === active?.id}
+                    onBasicBlock={reportBasicBlock}
+                    onLocationReady={reportLocation}
+                  />
+                ))}
+              {extensionEnabled && extensionStarted && (
+                <Suspense fallback={null}>
+                  <ExtensionWorkbench
+                    key={extensionRetry}
+                    cwd={cwd}
+                    tab={tab}
+                    visible={visible}
+                    active={extensionWanted}
+                    shown={extensionActive}
+                    allowActivation={
+                      !unsavedBasic && !interacting && (!!toolsPanel || !basicBlocked)
+                    }
+                    panel={toolsPanel}
+                    documentKey={documentKey}
+                    onPanelChange={setToolsPanel}
+                    onPanelLayout={reportPanelLayout}
+                    sidebarWidth={filesWidth}
+                    onSidebarWidth={setFilesWidth}
+                    trackSidebar={
+                      fixedNativeLayout || (terminalVisible && layout.terminal === "bottom")
+                    }
+                    terminal={nativeTerminal}
+                    dock={nativeDock}
+                    getLocation={getLocation}
+                    onStateChange={setExtensionState}
+                    onPrepared={setConnectedHost}
+                    toolbar={
+                      <FileToolbar
+                        modes={
+                          active && (
+                            <>
+                              {(activeHasChanges || previewKind(active.path) !== "code") && (
+                                <UiButton
+                                  aria-pressed={!active.diff}
+                                  onClick={() => changeView(active, "code")}
+                                >
+                                  代码
+                                </UiButton>
+                              )}
+                              {activeHasChanges && (
+                                <UiButton
+                                  aria-pressed={!!active.diff}
+                                  onClick={() => changeView(active, "diff")}
+                                >
+                                  差异
+                                </UiButton>
+                              )}
+                              {previewKind(active.path) !== "code" && (
+                                <UiButton
+                                  disabled={active.dirty}
+                                  onClick={() => changeView(active, "preview")}
+                                >
+                                  预览
+                                </UiButton>
+                              )}
+                            </>
+                          )
+                        }
+                        extensions={extensionButton}
+                        search={searchButton}
+                        reveal={active && <RevealFileButton cwd={cwd} path={active.path} />}
+                        terminal={terminalButton}
+                        reference={
+                          active &&
+                          sessionId && (
+                            <FileReferenceButton target={{ cwd, path: active.path, sessionId }} />
+                          )
+                        }
+                        refresh={<RefreshButton title="刷新文件与变更" onRefresh={refresh} />}
+                        save={
+                          <ToolIconButton
+                            className="icon-button"
+                            tooltip="保存全部文件"
+                            disabled={!files.some((file) => file.dirty)}
+                            onClick={() =>
+                              void editorAction(tab.id, "save").catch((error) =>
+                                useHub.getState().notify(errorText(error)),
+                              )
+                            }
+                          >
+                            <Save size={15} />
+                          </ToolIconButton>
+                        }
+                        empty={!active}
+                      />
+                    }
+                    onFallback={() => {
+                      reportPanelLayout(undefined, false);
+                      setConnectedHost(undefined);
+                      setExtensionStarted(false);
+                      void refresh();
+                    }}
+                  />
+                </Suspense>
+              )}
+              {!active && !extensionActive && (
+                <>
+                  <FileToolbar
+                    empty
+                    terminal={terminalButton}
+                    extensions={extensionButton}
+                    search={searchButton}
+                    refresh={<RefreshButton title="刷新文件与变更" onRefresh={refresh} />}
+                  />
+                  <div className="tool-empty workspace-file-empty">
+                    <Folder size={30} />
+                    <strong>选择文件查看</strong>
+                    <span>从文件列表打开代码、差异或任务产物</span>
+                  </div>
+                </>
+              )}
+            </section>
+            {terminalId && (
+              <section
+                id={terminalRegion}
+                className="workspace-inline-terminal"
+                aria-label="项目终端"
+                hidden={!terminalVisible}
+                style={layout.terminal === "bottom" ? { height: terminalHeight } : undefined}
+              >
+                {terminalVisible && layout.terminal === "bottom" && (
+                  <ResizeHandle
+                    label="调整项目终端高度"
+                    orientation="horizontal"
+                    value={terminalHeight}
+                    min={terminalMinHeight}
+                    max={terminalMaxHeight}
+                    reverse
+                    onChange={setPreferredTerminalHeight}
+                  />
+                )}
+                <div className="workspace-inline-terminal-body">
+                  <TerminalWorkspace
+                    cwd={cwd}
+                    sessionId={sessionId}
+                    terminalId={terminalId}
+                    visible={visible && terminalVisible}
+                    heading="项目终端"
+                    onCollapse={() => {
+                      setTerminalVisible(false);
+                      terminalToggle.current?.focus();
+                    }}
+                  />
+                </div>
+              </section>
+            )}
+          </div>
+          {!filesCollapsed && (fixedNativeLayout || !nativeSidebar) && (
+            <ResizeHandle
+              label="调整项目文件列表宽度"
+              value={filesWidth}
+              min={170}
+              max={480}
+              reverse={layout.files === "right"}
+              onChange={setFilesWidth}
+              onCollapse={() => setFilesCollapsed(true)}
+            />
+          )}
+          <aside
+            className={`workspace-file-sidebar ${filesCollapsed ? "is-collapsed" : ""}`}
+            hidden={!fixedNativeLayout && nativeSidebar && !panelLayout.keepFiles}
+            data-native-placeholder={(fixedNativeLayout && nativeSidebar) || undefined}
+            data-panel-overlay={(nativeSidebar && panelLayout.keepFiles) || undefined}
+            style={{ width: filesCollapsed && !nativeSidebar ? 34 : filesWidth }}
+            aria-label="项目文件列表"
+          >
+            <div className="workspace-file-sidebar-header">
+              {!filesCollapsed && (
+                <div className="workspace-list-modes" role="group" aria-label="文件列表范围">
+                  <UiButton aria-pressed={list === "files"} onClick={() => setList("files")}>
+                    文件
+                  </UiButton>
+                  <UiButton aria-pressed={list === "changes"} onClick={() => setList("changes")}>
+                    变更 {changes.length}
+                  </UiButton>
+                </div>
+              )}
+              {!filesCollapsed && layoutButton}
+              <ToolIconButton
+                className="workspace-files-toggle"
+                tooltip={filesCollapsed ? "展开文件列表" : "折叠文件列表"}
+                aria-expanded={!filesCollapsed}
+                onClick={() => setFilesCollapsed((v) => !v)}
+              >
+                {filesCollapsed ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </ToolIconButton>
+            </div>
+            {!filesCollapsed && (
+              <>
+                <UiInput
+                  aria-label="筛选文件"
+                  placeholder="筛选文件…"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                <div className="workspace-file-tree">
+                  {listError && (
+                    <>
+                      <MessageFeedback>{listError}</MessageFeedback>
+                      <p className="workspace-list-empty">暂时无法读取目录，请刷新重试。</p>
+                    </>
+                  )}
+                  {list === "files" ? (
+                    filter.trim() ? (
+                      <>
+                        {searching && (
+                          <p className="workspace-list-empty" role="status">
+                            正在搜索…
+                          </p>
+                        )}
+                        {!searching && !searchResults.length && !listError && (
+                          <p className="workspace-list-empty">没有匹配的文件</p>
+                        )}
+                        {searchResults.map((entry) => (
+                          <UiButton
+                            key={entry.path}
+                            className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
+                            title={entry.path}
+                            onClick={() => open(entry.path)}
+                          >
+                            <FileTypeIcon path={entry.path} directory={entry.directory} />
+                            <span>{entry.path}</span>
+                          </UiButton>
+                        ))}
+                      </>
+                    ) : (
+                      renderTree("")
+                    )
+                  ) : (
+                    changes
+                      .filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()))
+                      .map((file) => (
+                        <UiButton
+                          key={file.path}
+                          className={`workspace-file-row status-${file.status} ${selected === file.path ? "selected" : ""}`}
+                          title={file.path}
+                          onClick={() => open(file.path, true)}
+                        >
+                          <FileTypeIcon path={file.path} />
+                          <span>{file.path}</span>
+                          <b className="file-status">{file.status}</b>
+                        </UiButton>
+                      ))
+                  )}
+                  {list === "changes" && !changes.length && (
+                    <p className="workspace-list-empty">没有文件变更</p>
+                  )}
+                </div>
+                {branch && <div className="workspace-branch">{branch}</div>}
+              </>
+            )}
+          </aside>
         </div>
-        {branch && <div className="workspace-branch">{branch}</div>}
-        </>}
-      </aside>
+      </FileToolbarProvider>
     </div>
   );
 }
 
-
-function FileToolbar({ modes, reveal, terminal, reference, save, refresh }: {
-  modes?: ReactNode;
-  reveal?: ReactNode;
-  terminal: ReactNode;
-  reference?: ReactNode;
-  save?: ReactNode;
-  refresh: ReactNode;
-}) {
-  return (
-    <div className="workspace-viewer-header">
-      <div className="workspace-view-modes" role={modes ? "group" : undefined} aria-label={modes ? "文件显示方式" : undefined}>{modes}</div>
-      {desktop && <>
-        <div className="workspace-viewer-action">{reveal}</div>
-        <div className="workspace-viewer-action">{terminal}</div>
-      </>}
-      <div className="workspace-viewer-action">{reference}</div>
-      <div className="workspace-viewer-action">{save}</div>
-      <div className="workspace-viewer-action">{refresh}</div>
-    </div>
-  );
-}
-
-function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, terminalButton }: {
+function FileEditor({
+  file,
+  viewerId,
+  cwd,
+  sessionId,
+  active,
+  visible,
+  refresh,
+  refreshVersion,
+  terminalButton,
+  extensionButton,
+  searchButton,
+  nativeDirty,
+  knownChanges,
+  retainPreview,
+  onBasicBlock,
+  onLocationReady,
+}: {
   file: FileTab;
   viewerId: string;
   cwd: string;
@@ -352,10 +1067,20 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
   active: boolean;
   visible: boolean;
   refresh: () => void | Promise<void>;
+  refreshVersion: number;
   terminalButton: ReactNode;
+  extensionButton?: ReactNode;
+  searchButton?: ReactNode;
+  nativeDirty: boolean;
+  knownChanges: boolean;
+  retainPreview: boolean;
+  onBasicBlock: (id: string, blocked: boolean, dirty: boolean) => void;
+  onLocationReady: (path: string, read: CodeLocationReader | undefined) => void;
 }) {
   const selected = file.path;
-  const permission = useHub(s => s.sessions.find(item => item.id === sessionId)?.permissionMode);
+  const permission = useHub(
+    (s) => s.sessions.find((item) => item.id === sessionId)?.permissionMode,
+  );
   const [editable, setEditable] = useState(false);
   const [paged, setPaged] = useState(false);
   const [content, setContent] = useState("");
@@ -363,61 +1088,112 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
   const [original, setOriginal] = useState("");
   const [diffError, setDiffError] = useState("");
   const [checkpointDiff, setCheckpointDiff] = useState<CheckpointFilePreview>();
-  const [view, setView] = useState<"code" | "diff" | "preview">(() =>
-    file.diff ? "diff" : previewKind(selected) === "code" ? "code" : "preview");
+  const [view, setView] = useState<"code" | "diff" | "preview">(
+    () => file.view || initialFileView(selected, file.diff),
+  );
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
-  const [dark, setDark] = useState(
-    document.documentElement.dataset.theme === "dark",
-  );
+  const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");
   const revision = useRef(0);
   const dirty = content !== saved;
-  const latestContent = useRef(content);
-  latestContent.current = content;
+  const latest = useRef({ content, dirty, saving });
+  latest.current = { content, dirty, saving };
+  const lastAutoRefresh = useRef(-1);
+  const assetStamp = useRef("");
   const kind = previewKind(selected);
   const text = ["code", "markdown", "html"].includes(kind);
   const previewable = kind !== "code";
+  const hasChanges = loading
+    ? knownChanges || !!file.diff || !!file.diffRunId
+    : checkpointDiff
+      ? checkpointDiff.binary || (checkpointDiff.before ?? "") !== (checkpointDiff.after ?? "")
+      : !paged && !diffError && content !== original;
   const showingCheckpoint = view === "diff" && !!checkpointDiff;
   const fileReference = selected && sessionId ? { cwd, path: selected, sessionId } : undefined;
+  const changeView = useCallback(
+    (view: "code" | "diff" | "preview") => {
+      setView(view);
+      const viewer = useToolDock.getState().tabs.find((tab) => tab.id === viewerId);
+      useToolDock.getState().patch(viewerId, {
+        files: viewer?.files?.map((item) =>
+          item.id === file.id ? { ...item, view, diff: view === "diff" } : item,
+        ),
+      });
+    },
+    [viewerId, file.id],
+  );
 
   async function readText(path: string) {
     const [working, base] = await Promise.allSettled([
       call<string>("read_preview_file", { cwd, path }),
       call<string | null>("git_file_original", { cwd, path }),
     ]);
-    if (working.status === "rejected" && (base.status !== "fulfilled" || base.value == null)) {
-      throw working.reason;
+    if (working.status === "rejected") {
+      if (base.status !== "fulfilled" || base.value == null) throw working.reason;
+      const exists = await call<number>("read_preview_size", { cwd, path }).then(
+        () => true,
+        () => false,
+      );
+      if (exists) throw working.reason;
     }
     return {
       value: working.status === "fulfilled" ? working.value : "",
-      original: base.status === "fulfilled" ? base.value ?? "" : "",
+      original: base.status === "fulfilled" ? (base.value ?? "") : "",
       diffError: base.status === "rejected" ? errorText(base.reason) : "",
       removed: working.status === "rejected",
     };
   }
-  async function reloadFile() {
+  async function readAssetStamp() {
+    const page = await call<{ bytes: number; revision?: string }>("read_preview_page", {
+      cwd,
+      path: selected,
+      offset: 0,
+      workspaceOnly: false,
+      text: false,
+    });
+    return JSON.stringify([page.revision, page.bytes]);
+  }
+  async function reloadFile(silent = false) {
     if (!selected || saving) return;
-    if (dirty && !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？")) return;
+    if (
+      dirty &&
+      (silent || !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？"))
+    )
+      return;
     const current = ++revision.current;
+    let changed = false;
     if (text && !paged) {
       const next = await readText(selected);
       if (revision.current !== current) return;
+      // A user may start editing or saving while the filesystem read is pending.
+      if (
+        silent &&
+        (latest.current.dirty || latest.current.saving || latest.current.content !== content)
+      )
+        return;
+      changed = next.value !== content;
       setSaved(next.value);
-      if (latestContent.current === content) setContent(next.value);
+      if (latest.current.content === content) setContent(next.value);
       setOriginal(next.original);
       setDiffError(next.diffError);
       if (next.removed) setView("diff");
+    } else {
+      const stamp = await readAssetStamp();
+      if (revision.current !== current) return;
+      changed = stamp !== assetStamp.current;
+      assetStamp.current = stamp;
     }
     setError("");
-    setPreviewVersion(version => version + 1);
+    if (!silent || changed) setPreviewVersion((version) => version + 1);
   }
   useEffect(() => {
     const path = selected;
     const diffRunId = file.diffRunId;
     async function load() {
       const current = ++revision.current;
+      lastAutoRefresh.current = refreshVersion;
       setLoading(true);
       setError("");
       const isText = text;
@@ -426,7 +1202,11 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
           const [size, snapshot] = await Promise.all([
             call<number>("read_preview_size", { cwd, path }).catch(() => 0),
             diffRunId && sessionId
-              ? call<CheckpointFilePreview>("task_checkpoint_file", { sessionId, runId: diffRunId, path }).catch(() => undefined)
+              ? call<CheckpointFilePreview>("task_checkpoint_file", {
+                  sessionId,
+                  runId: diffRunId,
+                  path,
+                }).catch(() => undefined)
               : undefined,
           ]);
           if (revision.current !== current) return;
@@ -435,6 +1215,7 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
           }
           if (size > (kind === "html" ? 3.5 : 4) * 1024 * 1024) {
             setPaged(true);
+            assetStamp.current = await readAssetStamp();
             return;
           }
           const next = await readText(path);
@@ -444,7 +1225,7 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
           setOriginal(next.original);
           setDiffError(next.diffError);
           if (next.removed) setView("diff");
-        }
+        } else assetStamp.current = await readAssetStamp();
       } catch (e) {
         if (revision.current === current) setError(errorText(e));
       } finally {
@@ -452,103 +1233,160 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
       }
     }
     void load();
-    return () => { revision.current++; };
+    return () => {
+      revision.current++;
+    };
   }, [cwd, selected, file.diffRunId, sessionId, kind, text]);
   useEffect(() => {
-    if (text) setView(file.diff ? "diff" : previewKind(selected) === "code" ? "code" : "preview");
-  }, [file.diff, selected, text]);
+    if (!visible) {
+      lastAutoRefresh.current = -1;
+      return;
+    }
+    if (loading || saving || dirty || lastAutoRefresh.current === refreshVersion) return;
+    lastAutoRefresh.current = refreshVersion;
+    // Keep the editor mounted and its current contents visible during reads.
+    // A transient read failure is retried by the next refresh.
+    void reloadFile(true).catch(() => {});
+  }, [refreshVersion, visible, loading, saving, dirty]);
+  useEffect(() => {
+    if (text) setView(file.view || initialFileView(selected, file.diff));
+  }, [file.diff, file.view, selected, text]);
+  useEffect(() => {
+    if (text && !loading && !error && !paged && !diffError && !hasChanges && view === "diff")
+      changeView("code");
+  }, [text, loading, error, paged, diffError, hasChanges, view, changeView]);
   useLayoutEffect(() => {
-    useToolDock.getState().markFileDirty(viewerId, file.id, dirty);
-  }, [viewerId, file.id, dirty]);
+    onBasicBlock(
+      file.id,
+      dirty || (active && (loading || saving || paged || view !== "code")),
+      dirty,
+    );
+    useToolDock.getState().markFileDirty(viewerId, file.id, dirty || nativeDirty);
+  }, [viewerId, file.id, dirty, nativeDirty, active, loading, saving, paged, view, onBasicBlock]);
+  useEffect(() => () => onBasicBlock(file.id, false, false), [file.id, onBasicBlock]);
   useEffect(() => {
     const theme = () => setDark(document.documentElement.dataset.theme === "dark");
     window.addEventListener("lumo:theme-change", theme);
     return () => window.removeEventListener("lumo:theme-change", theme);
   }, []);
-  useEffect(()=>{
-    let active=true;
+  useEffect(() => {
+    let active = true;
     setEditable(false);
-    if(selected && text) void (sessionId ? syncPluginState(useHub.getState()) : Promise.resolve())
-      .then(()=>call<{editable:boolean}>("file_preview_access",{cwd,path:selected,sessionId}))
-      .then(result=>{if(active)setEditable(result.editable);})
-      .catch(()=>{});
-    return()=>{active=false;};
-  },[cwd,selected,sessionId,permission,text]);
+    if (selected && text)
+      void (sessionId ? syncPluginState(useHub.getState()) : Promise.resolve())
+        .then(() =>
+          call<{ editable: boolean }>("file_preview_access", { cwd, path: selected, sessionId }),
+        )
+        .then((result) => {
+          if (active) setEditable(result.editable);
+        })
+        .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [cwd, selected, sessionId, permission, text]);
   return (
     <div className="workspace-file-editor" hidden={!active}>
-      <FileToolbar
-          modes={<>
-              {text && !paged && (
+      {active && (
+        <FileToolbar
+          extensions={extensionButton}
+          search={searchButton}
+          modes={
+            <>
+              {text && (hasChanges || previewable) && (
                 <UiButton
+                  disabled={paged}
                   aria-pressed={view === "code"}
-                  onClick={() => setView("code")}
+                  onClick={() => changeView("code")}
                 >
                   代码
                 </UiButton>
               )}
-              {text && (!paged || checkpointDiff) && (
+              {text && hasChanges && (
                 <UiButton
+                  disabled={paged && !checkpointDiff}
                   aria-pressed={view === "diff"}
-                  onClick={() => setView("diff")}
+                  onClick={() => changeView("diff")}
                 >
                   差异
                 </UiButton>
               )}
-              {previewable && !paged && (
+              {previewable && (
                 <UiButton
+                  disabled={paged}
                   aria-pressed={view === "preview"}
-                  onClick={() => setView("preview")}
+                  onClick={() => changeView("preview")}
                 >
                   预览
                 </UiButton>
               )}
-          </>}
-          reveal={<RevealFileButton cwd={cwd} path={selected} />}
+            </>
+          }
+          reveal={
+            desktop && cwd && selected ? <RevealFileButton cwd={cwd} path={selected} /> : undefined
+          }
           terminal={terminalButton}
-          reference={!loading && !error && !showingCheckpoint && <FileReferenceButton target={fileReference} />}
-          save={text && !paged && (
-            <ToolIconButton
-              className="icon-button"
-              aria-label="保存文件"
-              tooltip={editable ? "保存文件" : "只读文件"}
-              disabled={!editable || !dirty || saving}
-              onClick={async () => {
-                const path = selected,
-                  value = content;
-                setSaving(true);
-                try {
-                  if (sessionId) await syncPluginState(useHub.getState());
-                  await call("write_workspace_file", {
-                    sessionId,
-                    cwd,
-                    path,
-                    content: value,
-                  });
-                  setSaved(value);
-                  useHub.getState().notify("文件已保存");
-                  void refresh();
-                } catch (e) {
-                  useHub.getState().notify(errorText(e));
-                } finally {
-                  setSaving(false);
-                }
-              }}
-            >
-              <Save size={14} aria-hidden="true" />
-            </ToolIconButton>
-          )}
-          refresh={<RefreshButton
-            title="刷新文件与变更"
-            disabled={loading || saving}
-            onRefresh={() => Promise.all([refresh(), reloadFile()])}
-          />}
-      />
-      <div className="workspace-file-pane" id={"file-pane-" + file.id} role="tabpanel" aria-labelledby={"file-tab-" + file.id}>
+          reference={
+            fileReference && (
+              <FileReferenceButton
+                target={fileReference}
+                disabled={loading || !!error || showingCheckpoint}
+              />
+            )
+          }
+          save={
+            text && (
+              <ToolIconButton
+                className="icon-button"
+                aria-label="保存文件"
+                tooltip={editable ? "保存文件" : "只读文件"}
+                disabled={loading || paged || !editable || !dirty || saving}
+                onClick={async () => {
+                  const path = selected,
+                    value = content;
+                  revision.current++;
+                  setSaving(true);
+                  try {
+                    if (sessionId) await syncPluginState(useHub.getState());
+                    await call("write_workspace_file", {
+                      sessionId,
+                      cwd,
+                      path,
+                      content: value,
+                    });
+                    setSaved(value);
+                    useHub.getState().notify("文件已保存");
+                    void refresh();
+                  } catch (e) {
+                    useHub.getState().notify(errorText(e));
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                <Save size={14} aria-hidden="true" />
+              </ToolIconButton>
+            )
+          }
+          refresh={
+            <RefreshButton
+              title="刷新文件与变更"
+              disabled={loading || saving}
+              onRefresh={() => Promise.all([refresh(), reloadFile(false)])}
+            />
+          }
+        />
+      )}
+      <div
+        className="workspace-file-pane"
+        id={"file-pane-" + file.id}
+        role="tabpanel"
+        aria-labelledby={"file-tab-" + file.id}
+      >
         {/* Editable code stays mounted to retain Monaco's undo history. */}
-        {!visible && !dirty && (view !== "code" || !editable) ? null : error && !showingCheckpoint ? (
-          <div className="tool-empty" role="alert">
-            {error}
-          </div>
+        {!visible && !dirty && !retainPreview && (view !== "code" || !editable) ? null : error &&
+          !showingCheckpoint ? (
+          <ErrorState error={error} title="无法打开文件" />
         ) : loading ? (
           <div className="tool-empty" role="status">
             正在打开文件…
@@ -556,22 +1394,44 @@ function FileEditor({ file, viewerId, cwd, sessionId, active, visible, refresh, 
         ) : showingCheckpoint && checkpointDiff.binary ? (
           <div className="tool-empty">{checkpointDiff.reason || "此文件没有可显示的文本差异"}</div>
         ) : view === "diff" && !showingCheckpoint && diffError ? (
-          <div className="tool-empty" role="alert">{diffError}</div>
+          <ErrorState error={diffError} title="无法读取文件差异" />
         ) : paged && !showingCheckpoint ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <PagedFilePreview cwd={cwd} path={selected} key={previewVersion} />
           </FileReferenceMenu>
         ) : view === "preview" ? (
           <FileReferenceMenu target={fileReference} key={selected}>
-            <ArtifactPreview cwd={cwd} path={selected} content={content} revision={previewVersion}
-              fileReferenceEnabled={!!fileReference} imageSessionId={sessionId} />
+            <ArtifactPreview
+              cwd={cwd}
+              path={selected}
+              content={content}
+              revision={previewVersion}
+              fileReferenceEnabled={!!fileReference}
+              imageSessionId={sessionId}
+            />
           </FileReferenceMenu>
         ) : (
           <WorkspaceCode
+            reveal={file.reveal}
+            onLocationReady={(read) => onLocationReady(selected, read)}
             path={selected}
-            value={showingCheckpoint ? checkpointDiff.after ?? "" : content}
-            original={showingCheckpoint ? checkpointDiff.before ?? "" : view === "diff" ? original : undefined}
-            onChange={view === "code" && editable ? setContent : undefined}
+            value={showingCheckpoint ? (checkpointDiff.after ?? "") : content}
+            original={
+              showingCheckpoint
+                ? (checkpointDiff.before ?? "")
+                : view === "diff"
+                  ? original
+                  : undefined
+            }
+            onChange={
+              view === "code" && editable
+                ? (value) => {
+                    // Monaco can emit an edit before React commits the next render.
+                    latest.current = { ...latest.current, content: value, dirty: value !== saved };
+                    setContent(value);
+                  }
+                : undefined
+            }
             dark={dark}
             fileReference={showingCheckpoint ? undefined : fileReference}
           />

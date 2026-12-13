@@ -37,6 +37,43 @@ can preview the UI in a browser with `pnpm run dev`. Use the desktop app to
 verify agent processes, the terminal, and local file operations.
 [Local development](docs/local-development.md)
 
+## TypeScript and formatting
+
+Write application, shared package, plugin, and test code in `.ts` / `.tsx`.
+JavaScript is reserved for build, maintenance, platform configuration, and test
+fixture executables. Plugin `index.js` / `panel.html` files are generated assets;
+edit their TypeScript sources instead. Native browser, macOS, and editor scripts
+are also authored in TypeScript and compiled when Cargo builds the desktop app.
+
+Author browser and shared styles in `.less`; Vite and `@lumo/plugin-build`
+compile them to CSS. Keep theme values as CSS custom properties so runtime theme
+switching continues to work. Native editor runtime CSS, third-party styles, and
+React Native TypeScript styles use their platform formats. Frontend QA bundles
+use `scripts/lib/build-frontend.mjs` to compile the same Less sources.
+
+Plugin manifests and the npm `files` list must point at the generated `index.js`
+and `panel.html`, even when their source files are TypeScript or Less.
+
+Use the repository ESLint, Prettier, and EditorConfig settings. Source files should
+stay readable; production bundlers may optimize generated output. Generated assets,
+vendor code, and dependency directories are excluded from formatting and linting.
+
+```sh
+pnpm run lint          # ESLint, including the TypeScript source-file rule
+pnpm run lint:fix      # Apply safe ESLint fixes
+pnpm run format       # Format source and configuration files
+pnpm run format:check # Verify formatting without writing
+pnpm run check        # Lint, formatting, contracts, architecture, workspace types
+pnpm test
+```
+
+Newly migrated workspaces share `tsconfig.base.json` and run real TypeScript
+checks, including their tests. Desktop, Mobile, and AgentPlay Viewer retain their
+existing strict settings; the migrated dynamic plugin boundaries can be tightened
+incrementally. On Node.js 22.13–22.17, add `--experimental-strip-types` when running
+a maintenance script directly if it imports TypeScript; package scripts already
+include the required flag.
+
 ## Open an issue or pull request
 
 - Search existing issues before filing a report. Include expected and actual

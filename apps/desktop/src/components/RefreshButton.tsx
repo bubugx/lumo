@@ -29,26 +29,35 @@ export function RefreshButton({
     ...props,
     className: `refresh-button ${className}`,
     "aria-busy": !!busy,
-    disabled: disabled || busy,
+    disabled,
+    "aria-disabled": !!(disabled || busy),
     onClick: async () => {
-      if (inProgress.current) return;
+      if (inProgress.current || loading || disabled) return;
       inProgress.current = true;
       setRunning(true);
       try {
-        const feedback = new Promise(resolve => setTimeout(resolve, 560));
-        const [result] = await Promise.allSettled([Promise.resolve().then(onRefresh), feedback]);
-        if (result.status === "rejected") useHub.getState().notify(errorText(result.reason));
+        await onRefresh();
+      } catch (error) {
+        useHub.getState().notify(errorText(error));
       } finally {
         inProgress.current = false;
         setRunning(false);
       }
     },
   };
-  const icon = <>
-      <span className="refresh-button-icon" aria-hidden="true"><RefreshCw size={size} /></span>
+  const icon = (
+    <>
+      <span className="refresh-button-icon" aria-hidden="true">
+        <RefreshCw size={size} />
+      </span>
       {children}
-  </>;
-  return title
-    ? <ToolIconButton {...buttonProps} tooltip={title} tooltipSide={tooltipSide}>{icon}</ToolIconButton>
-    : <Button {...buttonProps}>{icon}</Button>;
+    </>
+  );
+  return title ? (
+    <ToolIconButton {...buttonProps} tooltip={title} tooltipSide={tooltipSide}>
+      {icon}
+    </ToolIconButton>
+  ) : (
+    <Button {...buttonProps}>{icon}</Button>
+  );
 }

@@ -12,9 +12,8 @@ export function matchConversation(query: string) {
       const text = part.toLowerCase();
       if (text.includes(term)) return true;
       if (overlap && (tail + text.slice(0, overlap)).includes(term)) return true;
-      if (overlap) tail = text.length >= overlap
-        ? text.slice(-overlap)
-        : (tail + text).slice(-overlap);
+      if (overlap)
+        tail = text.length >= overlap ? text.slice(-overlap) : (tail + text).slice(-overlap);
       return false;
     };
 

@@ -1,0 +1,288 @@
+.settings-content.management-catalog {
+  padding: 24px 28px 32px;
+}
+.management-catalog > .settings-page-body {
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
+}
+.management-catalog .settings-heading {
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.management-catalog .settings-heading h1 {
+  font-size: 20px;
+  line-height: 28px;
+  margin-bottom: 4px;
+}
+.management-catalog .settings-heading p {
+  line-height: 18px;
+}
+.management-catalog .settings-heading > .lumo-button,
+.management-catalog .settings-heading .heading-actions > .lumo-button {
+  flex: none;
+}
+.management-catalog .lumo-button:is(.primary, .secondary),
+.management-catalog .select-trigger {
+  height: 32px;
+  min-height: 32px;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 20px;
+  border-color: transparent;
+}
+.management-catalog .lumo-button.secondary {
+  background: var(--soft);
+  color: var(--text-secondary);
+}
+.management-catalog .lumo-button.secondary:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.management-catalog .management-search {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 9px;
+  gap: 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+}
+.management-catalog .management-search {
+  width: 100%;
+}
+.management-catalog .management-search input {
+  height: 30px;
+  min-height: 30px;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+.management-catalog .management-search > .icon-button {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  flex: none;
+}
+.management-catalog .role-catalog-filters {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.management-catalog .role-catalog-filters > .select-trigger {
+  flex-basis: 180px;
+  background: var(--soft);
+}
+.management-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.management-toolbar .management-search {
+  flex: 1;
+  margin: 0;
+}
+.management-result-count {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.management-catalog .setting-row {
+  min-height: 60px;
+  gap: 12px;
+  padding: 10px 8px;
+  border-bottom-color: color-mix(in srgb, var(--border) 75%, transparent);
+}
+.management-catalog .setting-row:hover {
+  background: var(--hover);
+}
+.management-catalog .setting-row > button {
+  flex: none;
+}
+.management-catalog .setting-row strong {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 18px;
+}
+.management-catalog .setting-row p {
+  margin-top: 3px;
+  line-height: 17px;
+}
+.management-catalog .setting-row p.resource-origin {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.management-catalog .resource-item {
+  margin: 0;
+}
+.management-resource-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--text-secondary);
+}
+.management-catalog .mcp-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+}
+.management-catalog .mcp-card {
+  width: 100%;
+  max-width: 520px;
+  border-radius: 9px;
+  gap: 8px;
+  border-color: color-mix(in srgb, var(--border) 80%, transparent);
+}
+.management-catalog .mcp-card-header strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.management-catalog .mcp-card-header {
+  gap: 8px;
+}
+.management-catalog .mcp-card-header .management-resource-icon {
+  width: 28px;
+  height: 28px;
+}
+.management-catalog .lumo-empty {
+  min-height: 220px;
+}
+.management-catalog .import-source-row {
+  max-width: none;
+  gap: 8px;
+}
+.management-catalog .import-source-row > .select-trigger {
+  min-width: 0;
+  flex: 1;
+  background: var(--soft);
+}
+.management-catalog .import-source-row > .icon-button {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  flex: none;
+  border-radius: 7px;
+  background: var(--soft);
+}
+.management-catalog .import-source-path {
+  margin: 8px 0 16px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+.management-catalog .import-tabs {
+  margin-top: 16px;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+.management-catalog .import-tabs button {
+  height: 32px;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-weight: 500;
+}
+.management-catalog .import-tabs button[aria-selected="true"] {
+  background: var(--selection);
+  color: var(--selection-text, var(--text));
+}
+.management-catalog .import-selection-bar {
+  gap: 8px;
+  min-height: 28px;
+  margin: 8px 0;
+  font-size: 11px;
+}
+.management-catalog .import-items {
+  max-height: min(420px, 50dvh);
+  border-radius: 9px;
+}
+.management-catalog .import-item {
+  min-height: 56px;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.management-catalog .import-item input {
+  width: 16px;
+  height: 16px;
+}
+.management-catalog .import-item > span {
+  flex: 1;
+}
+.management-catalog .import-item strong {
+  font-size: 12px;
+  line-height: 18px;
+}
+.management-catalog .import-item small {
+  max-width: 100%;
+  font-size: 11px;
+}
+.management-catalog .import-footer {
+  position: static;
+  margin-top: 14px;
+  padding: 12px 0 0;
+  gap: 16px;
+}
+.management-catalog .import-footer > small {
+  max-width: 360px;
+  font-size: 11px;
+}
+.management-catalog .knowledge-search {
+  height: 32px;
+  min-height: 32px;
+  margin: 12px 0 16px;
+  gap: 8px;
+  padding: 0 0 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+}
+.management-catalog .knowledge-search input {
+  height: 30px;
+  min-height: 30px;
+  padding-block: 4px;
+  font-size: 12px;
+}
+@media (max-width: 900px) {
+  .settings-content.management-catalog {
+    padding-inline: 20px;
+  }
+  .management-catalog .setting-row {
+    gap: 8px;
+  }
+  .management-catalog .setting-row > button.secondary {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 600px) {
+  .settings-content.management-catalog {
+    padding-inline: 12px;
+  }
+  .management-catalog .settings-heading {
+    align-items: flex-start;
+  }
+  .management-catalog .settings-heading > div:first-child {
+    flex-basis: 100%;
+  }
+  .management-catalog .role-catalog-filters > .select-trigger {
+    flex-grow: 1;
+  }
+  .management-catalog .setting-row {
+    flex-wrap: wrap;
+  }
+  .management-catalog .setting-row > div {
+    flex-basis: calc(100% - 46px);
+  }
+  .management-catalog .setting-row > button:first-of-type {
+    margin-left: auto;
+  }
+}

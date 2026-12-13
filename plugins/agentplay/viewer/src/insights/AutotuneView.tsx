@@ -1,4 +1,5 @@
 import { Empty } from "@lumo/ui";
+import { ChartLine as Activity } from "@phosphor-icons/react";
 import { Checkbox } from "@lumo/ui";
 import { Check } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
@@ -28,8 +29,7 @@ export function AutotuneView() {
   if (q.isError || !q.data) {
     return (
       <p className="ds-text-body-sm-medium text-ds-text-default">
-        Autotune could not be loaded. Update the CLI if it is older than this
-        viewer.
+        Autotune could not be loaded. Update the CLI if it is older than this viewer.
       </p>
     );
   }
@@ -71,16 +71,12 @@ function Summary({ s }: { s: AutotuneStatus }) {
             : "Off. Allow writes to a repo and turn it on below."}
         </p>
       </div>
-      <Badge variant={on.length ? "success" : "secondary"}>
-        {on.length ? "On" : "Off"}
-      </Badge>
+      <Badge variant={on.length ? "success" : "secondary"}>{on.length ? "On" : "Off"}</Badge>
       <Button
         variant="outline"
         size="sm"
         disabled={!on.length || write.isPending}
-        onClick={() =>
-          write.mutate({ path: "/api/autotune", body: { action: "run" } })
-        }
+        onClick={() => write.mutate({ path: "/api/autotune", body: { action: "run" } })}
       >
         Run now
       </Button>
@@ -110,9 +106,7 @@ function Repos({ s }: { s: AutotuneStatus }) {
             >
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="ds-text-body-sm-semibold text-ds-text-darker">
-                    {r.name}
-                  </div>
+                  <div className="ds-text-body-sm-semibold text-ds-text-darker">{r.name}</div>
                   <div className="truncate font-mono text-xs text-ds-text-subtle">
                     {r.root ?? "no checkout on this machine"}
                   </div>
@@ -152,9 +146,7 @@ function Repos({ s }: { s: AutotuneStatus }) {
                     Allow writes
                   </Button>
                 ) : (
-                  <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                    Copy-only
-                  </span>
+                  <span className="ds-text-body-xs-medium text-ds-text-subtle">Copy-only</span>
                 )}
               </div>
               {r.granted ? (
@@ -201,7 +193,12 @@ function Repos({ s }: { s: AutotuneStatus }) {
           ))}
         </ul>
       ) : (
-        <Empty size="compact" title="No repos yet" description="Build your sessions with the CLI first." />
+        <Empty
+          image={<Activity />}
+          size="compact"
+          title="No repos yet"
+          description="Build your sessions with the CLI first."
+        />
       )}
     </Panel>
   );
@@ -242,11 +239,7 @@ function Waiting({ s }: { s: AutotuneStatus }) {
     <Panel
       title="Pending Approval"
       question="Changes that grant access or run code. Autotune never makes these on its own."
-      action={
-        s.pending.length ? (
-          <Badge variant="warning">{s.pending.length} waiting</Badge>
-        ) : null
-      }
+      action={s.pending.length ? <Badge variant="warning">{s.pending.length} waiting</Badge> : null}
     >
       <WriteError write={write} />
       {s.pending.length ? (
@@ -257,27 +250,20 @@ function Waiting({ s }: { s: AutotuneStatus }) {
               className="flex flex-col gap-2 rounded-lg border border-ds-border-subtlest p-3"
             >
               <div className="flex flex-wrap items-baseline gap-2">
-                <span className="ds-text-body-sm-semibold text-ds-text-darker">
-                  {p.title}
-                </span>
+                <span className="ds-text-body-sm-semibold text-ds-text-darker">{p.title}</span>
                 {p.points ? (
                   <span className="ds-text-body-xs-semibold text-ds-success-darker">
                     +{p.points.toFixed(1)} pts
                   </span>
                 ) : null}
               </div>
-              <p className="ds-text-body-xs-medium text-ds-text-default">
-                {p.pattern}
-              </p>
+              <p className="ds-text-body-xs-medium text-ds-text-default">{p.pattern}</p>
               <div className="rounded-md border border-ds-border-subtlest font-mono text-xs">
                 <div className="bg-ds-gray-subtlest px-2 py-1 text-ds-text-default">
                   {p.action.file}
                 </div>
                 <div className="bg-ds-success-subtlest px-2 py-1 text-ds-success-darker">
-                  +{" "}
-                  {p.action.entry ??
-                    p.action.command ??
-                    (p.action.lines ?? []).join(" ")}
+                  + {p.action.entry ?? p.action.command ?? (p.action.lines ?? []).join(" ")}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -327,9 +313,7 @@ function Waiting({ s }: { s: AutotuneStatus }) {
           ))}
         </ul>
       ) : (
-        <p className="ds-text-body-xs-medium text-ds-text-subtle">
-          Nothing waiting.
-        </p>
+        <p className="ds-text-body-xs-medium text-ds-text-subtle">Nothing waiting.</p>
       )}
     </Panel>
   );
@@ -338,8 +322,7 @@ function Waiting({ s }: { s: AutotuneStatus }) {
 const fmtMetric = (e: AppliedEffect, v: number | null) => {
   if (v == null) return "–";
   const name = e.metric?.name;
-  if (name === "verified_share" || name === "fail_rate")
-    return `${Math.round(v * 100)}%`;
+  if (name === "verified_share" || name === "fail_rate") return `${Math.round(v * 100)}%`;
   if (name === "out_bytes") return `${Math.round(v / 4000)}k tokens/run`;
   return v.toFixed(2);
 };
@@ -421,7 +404,7 @@ function Log({ s }: { s: AutotuneStatus }) {
           })}
         </ol>
       ) : (
-        <Empty size="compact" title="No changes yet" />
+        <Empty image={<Activity />} size="compact" title="No changes yet" />
       )}
     </Panel>
   );

@@ -39,8 +39,8 @@ function Actions({
   const M = context ? Context : Dropdown;
   const s = useHub.getState();
   const apps = useProjectApps();
-  const busy = useHub(state => {
-    const current = state.sessions.find(item => item.id === session.id);
+  const busy = useHub((state) => {
+    const current = state.sessions.find((item) => item.id === session.id);
     return !!current && sessionBusy(current);
   });
   return (
@@ -67,7 +67,21 @@ function Actions({
         <PinIcon pinned={!!session.pinnedAt} />
         <span>{session.pinnedAt ? "取消固定" : "固定会话"}</span>
       </M.Item>
-      <M.Item className="menu-item session-menu-item" onSelect={() => action(() => window.dispatchEvent(new CustomEvent("lumo:session-dialog", { detail: { kind: "deployment", id: session.id } })))}><Server size={15}/><span>查看部署环境</span></M.Item>
+      <M.Item
+        className="menu-item session-menu-item"
+        onSelect={() =>
+          action(() =>
+            window.dispatchEvent(
+              new CustomEvent("lumo:session-dialog", {
+                detail: { kind: "deployment", id: session.id },
+              }),
+            ),
+          )
+        }
+      >
+        <Server size={15} />
+        <span>查看部署环境</span>
+      </M.Item>
       {project && (
         <M.Sub>
           <M.SubTrigger className="menu-item session-menu-item">
@@ -91,22 +105,14 @@ function Actions({
                 <M.Item
                   className="menu-item session-menu-item"
                   key={app.id}
-                  onSelect={() =>
-                    action(() => void openProject(project.path, app.id))
-                  }
+                  onSelect={() => action(() => void openProject(project.path, app.id))}
                 >
-                  {app.kind === "terminal" ? (
-                    <Terminal size={15} />
-                  ) : (
-                    <Code2 size={15} />
-                  )}
+                  {app.kind === "terminal" ? <Terminal size={15} /> : <Code2 size={15} />}
                   <span>{app.name}</span>
                 </M.Item>
               ))}
               {!apps.loading && !apps.apps.length && (
-                <div className="project-menu-hint">
-                  {apps.error || "未检测到可用应用"}
-                </div>
+                <div className="project-menu-hint">{apps.error || "未检测到可用应用"}</div>
               )}
             </M.SubContent>
           </M.Portal>
@@ -123,15 +129,9 @@ function Actions({
       <M.Separator className="menu-separator" />
       <M.Item
         className="menu-item session-menu-item"
-        onSelect={() =>
-          action(() => s.archiveSession(session.id, !session.archivedAt))
-        }
+        onSelect={() => action(() => s.archiveSession(session.id, !session.archivedAt))}
       >
-        {session.archivedAt ? (
-          <ArchiveRestore size={15} />
-        ) : (
-          <Archive size={15} />
-        )}
+        {session.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}
         <span>{session.archivedAt ? "恢复会话" : "归档会话"}</span>
       </M.Item>
       <M.Item
@@ -168,7 +168,10 @@ export function SessionContext({
   const pending = useRef<(() => void) | null>(null);
   const pointer = useRef({ x: -1, y: -1 });
   const [open, setOpen] = useState(false);
-  useScopeDismiss(() => { pending.current = null; setOpen(false); });
+  useScopeDismiss(() => {
+    pending.current = null;
+    setOpen(false);
+  });
   return (
     <Context.Root
       open={open}

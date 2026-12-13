@@ -15,9 +15,7 @@ type Upload = {
 export class RemoteUploads {
   private pending = new Map<string, Upload>();
   private ready = new Map<string, Attachment>();
-  constructor(
-    private save: (name: string, data: string) => Promise<Attachment>,
-  ) {}
+  constructor(private save: (name: string, data: string) => Promise<Attachment>) {}
   reset() {
     this.pending.clear();
     this.ready.clear();
@@ -29,17 +27,13 @@ export class RemoteUploads {
       typeof name !== "string" ||
       !name.trim() ||
       name.length > 255 ||
+      // eslint-disable-next-line no-control-regex -- Reject control characters at the input boundary.
       /[/\\\x00-\x1f]/.test(name) ||
       name === "." ||
       name === ".."
     )
       throw new Error("文件名无效");
-    if (
-      typeof size !== "number" ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      size > MAX_FILE
-    )
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > MAX_FILE)
       throw new Error("单个附件不能超过 20 MB");
     if (this.pending.size >= 2 || this.ready.size + this.pending.size >= 12)
       throw new Error("每次最多选择 12 个附件");
@@ -92,8 +86,7 @@ export class RemoteUploads {
     upload.finishing = true;
     try {
       const file = await this.save(upload.name, upload.parts.join(""));
-      if (this.pending.get(id) !== upload)
-        throw new Error("连接已重置，请重新选择文件");
+      if (this.pending.get(id) !== upload) throw new Error("连接已重置，请重新选择文件");
       this.ready.set(id, file);
       return { id, name: file.name, size: file.size, mime: file.mime };
     } finally {

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import {
   CircleCheck,
   CirclePause,
-  Infinity,
+  Infinity as InfinityIcon,
   Pause,
   Play,
   Target,
@@ -40,7 +40,7 @@ export function ExecutionBar({ session }: { session?: Session }) {
         ? CirclePause
         : task.kind === "goal"
           ? Target
-          : Infinity;
+          : InfinityIcon;
   return (
     <div
       className={`execution-mode-bar ${task.status}`}
@@ -49,26 +49,18 @@ export function ExecutionBar({ session }: { session?: Session }) {
       <Popover
         label="持续任务详情"
         trigger={
-          <UiButton
-            type="button"
-            className="execution-mode-summary"
-            title={task.objective}
-          >
+          <UiButton type="button" className="execution-mode-summary" title={task.objective}>
             <Icon size={15} />
             <strong>{labels[task.status]}</strong>
             <span>{task.objective}</span>
           </UiButton>
         }
       >
-        <div className="popover-heading">
-          {task.kind === "goal" ? "当前目标" : "循环任务"}
-        </div>
+        <div className="popover-heading">{task.kind === "goal" ? "当前目标" : "循环任务"}</div>
         <p className="execution-objective">{task.objective}</p>
         <p className="popover-footnote">
           已执行 {task.iterations} 次 · 耗时 {duration(executionElapsed(task))}
-          {task.tokensUsed
-            ? ` · 用量 ${task.tokensUsed.toLocaleString()}`
-            : ""}
+          {task.tokensUsed ? ` · 用量 ${task.tokensUsed.toLocaleString()}` : ""}
         </p>
         {task.detail && <p className="popover-footnote">{task.detail}</p>}
       </Popover>
@@ -82,16 +74,11 @@ export function ExecutionBar({ session }: { session?: Session }) {
           type="button"
           className="icon-button"
           title={task.status === "active" ? "暂停任务" : "继续任务"}
-          aria-label={
-            task.status === "active" ? "暂停持续任务" : "继续持续任务"
-          }
+          aria-label={task.status === "active" ? "暂停持续任务" : "继续持续任务"}
           onClick={() =>
             void useHub
               .getState()
-              .controlExecution(
-                session.id,
-                task.status === "active" ? "pause" : "resume",
-              )
+              .controlExecution(session.id, task.status === "active" ? "pause" : "resume")
           }
         >
           {task.status === "active" ? <Pause size={13} /> : <Play size={13} />}
@@ -102,9 +89,7 @@ export function ExecutionBar({ session }: { session?: Session }) {
         className="icon-button"
         title="结束并移除持续任务"
         aria-label="结束持续任务"
-        onClick={() =>
-          void useHub.getState().controlExecution(session.id, "clear")
-        }
+        onClick={() => void useHub.getState().controlExecution(session.id, "clear")}
       >
         <X size={14} />
       </UiButton>
@@ -123,17 +108,12 @@ export function ExecutionForm({
   const [objective, setObjective] = useState("");
   const [interval, setIntervalValue] = useState(5);
   return (
-    <Modal
-      title={kind === "goal" ? "设定一个目标" : "创建循环任务"}
-      onClose={onClose}
-    >
+    <Modal title={kind === "goal" ? "设定一个目标" : "创建循环任务"} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           if (objective.trim())
-            onStart(
-              `/${kind} ${kind === "loop" ? `${interval}m ` : ""}${objective.trim()}`,
-            );
+            onStart(`/${kind} ${kind === "loop" ? `${interval}m ` : ""}${objective.trim()}`);
         }}
       >
         <label>
@@ -173,11 +153,7 @@ export function ExecutionForm({
           <UiButton type="button" className="secondary" onClick={onClose}>
             取消
           </UiButton>
-          <UiButton
-            type="submit"
-            className="primary"
-            disabled={!objective.trim()}
-          >
+          <UiButton type="submit" className="primary" disabled={!objective.trim()}>
             开始{kind === "goal" ? "目标" : "循环"}
           </UiButton>
         </div>

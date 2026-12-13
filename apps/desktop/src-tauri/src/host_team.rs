@@ -915,6 +915,11 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .join("\n\n");
     // Keep the complete newest requirement, not a tail that loses its opening.
     let latest = value.guidance.last().map(guidance_text).unwrap_or_default();
+    if let Some(guide) = value.guidance.last().and_then(crate::tool_catalog::lumo::message_instructions) {
+        if !request.instructions.contains(&guide) {
+            request.instructions.push_str(&format!("\n\n{guide}"));
+        }
+    }
     let mut sections = vec![
         context::objective(&value, &task),
         context::orientation(&value, &task),
@@ -2427,6 +2432,18 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("tools_search"));
+    }
+    #[test]
+    fn lumo_guidance_reaches_members_prepared_before_the_reference_was_sent() {
+        let f = Fixture::new();
+        submit(&f.store, spec()).unwrap();
+        let user = json!({"id":"lumo-guide","role":"user","blocks":[{"type":"text","text":"先分析 Lumo 有哪些可用能力"}],"mentionIds":["lumo:guide"]});
+        let (view, _) = control(&f.store, "lumo-guide-command", "team", "session", "guide", Some(user.clone())).unwrap();
+        assert_eq!(view.guidance.last(), Some(&user));
+        let next = launch(&f);
+        assert!(next.request.instructions.contains("## @lumo 能力指南"));
+        assert!(next.request.instructions.contains("不代表批准创建"));
+        assert!(!view.guidance.last().unwrap()["blocks"][0]["text"].as_str().unwrap().contains("tools_search"));
     }
     #[test]
     fn guidance_supersedes_pending_and_discards_old_directives_without_losing_results() {

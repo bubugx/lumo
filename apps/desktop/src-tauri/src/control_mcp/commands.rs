@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
 pub struct Control {
-    running: tokio::sync::Mutex<Option<http::Running>>,
+    pub(super) running: tokio::sync::Mutex<Option<http::Running>>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,10 +22,10 @@ pub struct Status {
     available_scopes: Vec<&'static str>,
 }
 #[cfg(unix)]
-pub(super) const AVAILABLE_SCOPES: [&str; 4] =
-    ["lumo:read", "lumo:files", "lumo:create", "lumo:execute"];
+pub(super) const AVAILABLE_SCOPES: [&str; 5] =
+    ["lumo:read", "lumo:files", "lumo:create", "lumo:execute", "lumo:propose"];
 #[cfg(not(unix))]
-pub(super) const AVAILABLE_SCOPES: [&str; 3] = ["lumo:read", "lumo:create", "lumo:execute"];
+pub(super) const AVAILABLE_SCOPES: [&str; 4] = ["lumo:read", "lumo:create", "lumo:execute", "lumo:propose"];
 pub fn initialize(store: &crate::host_store::HostStore) -> Result<(), String> {
     auth::initialize(store).map_err(|e| e.error_description)?;
     tools::writes::initialize(store)
@@ -35,7 +35,7 @@ fn source(app: &AppHandle) -> Result<serde_json::Value, String> {
     let _lock = hub.save_lock.blocking_lock();
     host_snapshot::load(&hub.file, &hub.host)
 }
-fn projects(snapshot: &serde_json::Value) -> Vec<auth::Project> {
+pub(super) fn projects(snapshot: &serde_json::Value) -> Vec<auth::Project> {
     snapshot["workspaces"]
         .as_array()
         .into_iter()
@@ -140,6 +140,10 @@ pub async fn control_mcp_toggle(
         snapshot: Arc::new(move || source(&source_app)),
         private_roots,
         write: Some(Arc::new(move |context, name, args| {
+            if name == "lumo_propose_task" {
+                let result={let hub=write_app.state::<Hub>();let _lock=hub.save_lock.blocking_lock();tools::writes::propose(&hub.host,&hub.file,context,args)?};
+                crate::task_inbox::changed(&write_app);return Ok(result);
+            }
             if name == "lumo_create_thread" {
                 let created = {
                     let hub = write_app.state::<Hub>();

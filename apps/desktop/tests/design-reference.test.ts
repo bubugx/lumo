@@ -16,11 +16,7 @@ test("only explicitly mentioned design grants become agent instructions", () => 
       },
     ],
   } as Session;
-  const text = designReferenceInstructions(session, [
-    "design:selected",
-    "design:missing",
-    "role",
-  ]);
+  const text = designReferenceInstructions(session, ["design:selected", "design:missing", "role"]);
   expect(text).toContain('"reference":"selected"');
   expect(text).toContain('"nodeId":"node"');
   expect(text).toContain("design_document");

@@ -322,6 +322,19 @@ struct Writing {
     sandbox: Sandbox,
     file: PathBuf,
 }
+
+#[test]
+fn proposals_require_their_own_scope_and_never_start_an_execution(){
+    let s=Writing::new("lumo:propose");let store=&s.sandbox.tools.store;
+    crate::host_queue::schema(store).unwrap();crate::task_inbox::schema(store).unwrap();
+    let args=json!({"requestId":"proposal-one","projectId":"a","title":"外部检查发现","instruction":"修复并验证","evidence":"检查日志"});
+    let first=writes::propose(store,&s.file,&s.sandbox.context,args.clone()).unwrap();
+    assert_eq!(first["state"],"pending");assert_eq!(first,writes::propose(store,&s.file,&s.sandbox.context,args.clone()).unwrap());
+    let mut outside=args.clone();outside["projectId"]=json!("outside");assert!(writes::propose(store,&s.file,&s.sandbox.context,outside).is_err());
+    assert_eq!(store.connection().unwrap().query_row("SELECT COUNT(*) FROM host_queue",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(store.connection().unwrap().query_row("SELECT COUNT(*) FROM task_inbox",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    let denied=Writing::new("lumo:read");crate::task_inbox::schema(&denied.sandbox.tools.store).unwrap();assert!(writes::propose(&denied.sandbox.tools.store,&denied.file,&denied.sandbox.context,args).is_err());
+}
 impl Writing {
     fn new(scopes: &str) -> Self {
         let sandbox = Sandbox::new(scopes);

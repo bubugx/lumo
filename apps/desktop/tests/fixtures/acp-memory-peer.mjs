@@ -41,9 +41,7 @@ function connect(server) {
         reject(Error("MCP timeout"));
       }, 10000);
       pending.set(key, { resolve, reject, timer });
-      child.stdin.write(
-        JSON.stringify({ jsonrpc: "2.0", id: key, method, params }) + "\n",
-      );
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: key, method, params }) + "\n");
     });
   return { rpc, close: () => child.kill() };
 }
@@ -53,10 +51,7 @@ async function run(params) {
     .map((block) => block.text)
     .join("\n");
   const sourceRunId = prompt.match(/sourceRunId=([^；\s]+)/)?.[1];
-  assert.ok(
-    sourceRunId,
-    "current source identity missing from actual Agent input",
-  );
+  assert.ok(sourceRunId, "current source identity missing from actual Agent input");
   const connection = connect(sessions.get(params.sessionId));
   try {
     await connection.rpc("initialize", {
@@ -81,18 +76,9 @@ async function run(params) {
     let output;
     if (prompt.includes("FOLLOWUP_MEMORY_PROBE")) {
       // The new session has no previous conversation: both arrive through recall.
-      const memory =
-        prompt
-          .split("<lumo-memory-data>")[1]
-          ?.split("</lumo-memory-data>")[0] || "";
-      assert.ok(
-        memory.includes("中文"),
-        "preference absent from provider prompt",
-      );
-      assert.ok(
-        memory.includes("TTL"),
-        "consolidated experience absent from provider prompt",
-      );
+      const memory = prompt.split("<lumo-memory-data>")[1]?.split("</lumo-memory-data>")[0] || "";
+      assert.ok(memory.includes("中文"), "preference absent from provider prompt");
+      assert.ok(memory.includes("TTL"), "consolidated experience absent from provider prompt");
       const results = await call("memory_search", { query: "Redis 缓存" });
       const scene = results.scenes.find((s) => s.summary.includes("TTL"));
       assert.ok(scene, "experience not searchable");
@@ -110,11 +96,9 @@ async function run(params) {
       assert.equal(stored.state, "candidate");
       await call("memory_summarize", {
         sourceRunId,
-        summary:
-          "Redis 登录缓存经验：每次登录刷新 TTL；本机过期测试通过，移动端尚未验收。",
+        summary: "Redis 登录缓存经验：每次登录刷新 TTL；本机过期测试通过，移动端尚未验收。",
       });
-      output =
-        "CURRENT_REPLY：已验证 Redis 登录缓存；每次登录刷新 TTL，移动端尚未验收。";
+      output = "CURRENT_REPLY：已验证 Redis 登录缓存；每次登录刷新 TTL，移动端尚未验收。";
     }
     send({
       jsonrpc: "2.0",
@@ -140,17 +124,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (message.method === "initialize")
       result = { protocolVersion: 1, agentCapabilities: { loadSession: true } };
     else if (["session/new", "session/load"].includes(message.method)) {
-      const sessionId =
-        message.params.sessionId ||
-        `memory-thread-${process.pid}-${++sequence}`;
-      const server = message.params.mcpServers.find(
-        (s) => s.name === "lumo_tools",
-      );
+      const sessionId = message.params.sessionId || `memory-thread-${process.pid}-${++sequence}`;
+      const server = message.params.mcpServers.find((s) => s.name === "lumo_tools");
       assert.ok(server, "deferred tool gateway missing");
       sessions.set(sessionId, server);
       result = { sessionId };
-    } else if (message.method === "session/prompt")
-      result = await run(message.params);
+    } else if (message.method === "session/prompt") result = await run(message.params);
     send({ jsonrpc: "2.0", id: message.id, result });
   } catch (error) {
     send({

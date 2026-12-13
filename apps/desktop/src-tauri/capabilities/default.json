@@ -2,10 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Lumo workspace and companion windows",
-  "windows": [
-    "main",
-    "pet"
-  ],
+  "windows": ["main", "pet"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

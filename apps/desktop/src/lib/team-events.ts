@@ -19,10 +19,7 @@ export function recordTeamFrames(
 ): TeamFrame[] {
   const frames = previous?.id === next.id ? previous.timeline || [] : [];
   const changed = next.tasks.filter((task) => {
-    const old =
-      previous?.id === next.id
-        ? previous.tasks.find((t) => t.id === task.id)
-        : undefined;
+    const old = previous?.id === next.id ? previous.tasks.find((t) => t.id === task.id) : undefined;
     return (
       !old ||
       old.status !== task.status ||

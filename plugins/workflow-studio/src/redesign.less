@@ -1,0 +1,391 @@
+:root {
+  color-scheme: light;
+  --brand: var(--accent, #555);
+  --on-brand: var(--on-accent, #fff);
+  --wash: color-mix(in srgb, var(--brand) 9%, var(--paper));
+  --link-selected: var(--brand);
+  --ui-focus: var(--brand);
+  --failed: #a23b32;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --failed: #f2a296;
+}
+html,
+body,
+#root {
+  height: 100%;
+  min-height: 0;
+}
+.editor-shell {
+  --failed: #a23b32;
+  container: workflow-editor / inline-size;
+  height: 100%;
+  font:
+    13px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+}
+:root[data-theme="dark"] .editor-shell {
+  --failed: #f2a296;
+}
+.editor-header {
+  min-height: 56px;
+  padding: 9px 18px;
+  background: var(--soft-panel);
+  gap: 12px;
+}
+.editor-title {
+  min-width: 0;
+  flex: 1;
+}
+.editor-title #workflow-name {
+  font-size: 14px;
+  font-weight: 600;
+  max-width: 350px;
+}
+.editor-actions {
+  gap: 7px;
+}
+.editor-actions .lumo-button {
+  font-size: 12px;
+  min-height: 30px;
+}
+.save-state {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.editor-grid {
+  --sidebar-width: 340px;
+}
+.inspector {
+  background: var(--paper);
+}
+.inspector-header {
+  padding: 18px 20px 14px;
+}
+.inspector-header h2 {
+  font-size: 15px;
+}
+.inspector-header p {
+  font-size: 11px;
+}
+.inspector-tabs {
+  margin-inline: 16px;
+  background: var(--soft-panel);
+  border-radius: 7px;
+  border-bottom: 0;
+  padding: 3px;
+  gap: 3px;
+}
+.inspector-tabs .lumo-button {
+  flex: 1;
+  min-height: 27px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+.inspector-tabs .lumo-button[aria-pressed="true"] {
+  background: var(--paper);
+  box-shadow: 0 1px 3px #00000014;
+  color: var(--text);
+}
+.inspector-scroll {
+  padding: 0;
+}
+.inspector-fields {
+  padding: 14px 16px;
+  gap: 14px;
+}
+.inspector-fields > .field {
+  margin-top: 0;
+}
+.inspector-fields .field > span {
+  font-size: 12px;
+}
+.execution-settings {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  padding: 10px 0 0;
+  margin: 0;
+}
+.execution-settings > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.execution-settings > summary::-webkit-details-marker {
+  display: none;
+}
+.execution-settings > summary > svg {
+  flex: none;
+}
+.execution-settings[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.execution-settings > summary span {
+  font-weight: 400;
+  color: var(--subtle);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.execution-settings[open] > summary {
+  margin-bottom: 10px;
+}
+.editor-actions .editor-panel-toggle[aria-controls="workflow-assistant-panel"] {
+  background: var(--accent-soft, var(--soft));
+  border: 1px solid var(--border) !important;
+  border-radius: 7px;
+  min-height: 32px;
+  padding: 5px 10px;
+}
+.editor-actions .editor-panel-toggle[aria-controls="workflow-assistant-panel"]:hover {
+  background: var(--hover);
+}
+.editor-actions
+  .editor-panel-toggle[aria-controls="workflow-assistant-panel"][aria-pressed="true"] {
+  background: var(--selection, var(--accent-soft));
+  color: var(--text);
+}
+.graph-toolbar {
+  background: var(--paper);
+  min-height: 48px;
+  padding: 8px 14px;
+  gap: 8px;
+}
+.graph-toolbar .lumo-button {
+  min-height: 30px;
+  font-size: 12px;
+}
+.canvas-footer {
+  font-size: 11px;
+  background: var(--paper);
+  min-height: 34px;
+}
+.canvas-card .node {
+  border-radius: 10px !important;
+  border-color: var(--node-border) !important;
+  background: var(--node-surface);
+  box-shadow: 0 2px 5px #15243508;
+}
+#root .canvas-card .node:hover {
+  border-color: var(--link-selected) !important;
+}
+#root .canvas-card .node[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--link-selected) 9%, var(--node-surface));
+  border-color: var(--link-selected) !important;
+  box-shadow: 0 0 0 1px var(--link-selected) !important;
+}
+.editor-shell {
+  --node-surface: var(--paper);
+  --node-border: #8a8a8a;
+  --edge: #737373;
+  --link-selected: var(--link, #3f6484);
+}
+:root[data-theme="dark"] .editor-shell {
+  --canvas-tone: color-mix(in srgb, var(--paper) 88%, #000);
+  --node-surface: color-mix(in srgb, var(--paper) 96%, #fff);
+  --node-border: #7a7a7a;
+  --edge: #b0b0b0;
+}
+.port::after,
+.input-port::after {
+  border-color: var(--edge);
+}
+.port[aria-pressed="true"]::after {
+  border-color: var(--link-selected);
+}
+.graph {
+  position: relative;
+  background: var(--soft-panel);
+}
+.workflow-surface-tabs,
+.workflow-canvas-back {
+  display: none !important;
+}
+.workflow-issues {
+  position: absolute;
+  right: 16px;
+  bottom: 44px;
+  z-index: 8;
+  max-width: min(340px, calc(100% - 32px));
+  font-size: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px #14243512;
+}
+.workflow-issues > summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  color: var(--failed);
+  list-style-position: inside;
+}
+.workflow-issues > div {
+  max-height: 240px;
+  overflow: auto;
+  padding: 4px 8px 8px;
+  border-top: 1px solid var(--line);
+}
+.workflow-issues .lumo-button {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  width: 100%;
+  padding: 8px;
+  border-radius: 5px;
+  background: transparent;
+}
+.workflow-issues .lumo-button span,
+.workflow-issues .lumo-button small {
+  display: block;
+}
+.workflow-issues .lumo-button small {
+  font-size: 11px;
+  color: var(--subtle);
+  margin-top: 3px;
+}
+.workflow-issues .lumo-button:hover {
+  background: var(--soft-panel);
+}
+.editor-shell ::selection {
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
+}
+@container workflow-editor (max-width:860px) {
+  .editor-header {
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .editor-title {
+    min-width: 180px;
+  }
+  .editor-title #workflow-name {
+    font-size: 13px;
+  }
+  .editor-actions {
+    margin-left: auto;
+  }
+  .editor-actions .editor-panel-toggle {
+    display: none;
+  }
+  .editor-actions .save-state {
+    display: none;
+  }
+  .workflow-surface-tabs {
+    display: flex !important;
+    gap: 3px;
+    padding: 7px 12px;
+    background: var(--soft-panel);
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .workflow-surface-tabs > .lumo-button {
+    flex: 1;
+    min-height: 30px;
+    background: transparent;
+    font-size: 12px;
+    border-radius: 6px;
+  }
+  .workflow-surface-tabs > .lumo-button[aria-pressed="true"] {
+    background: var(--paper);
+    box-shadow: 0 1px 3px #00000012;
+  }
+  .editor-grid {
+    display: block;
+    flex: 1;
+    min-height: 0;
+  }
+  .editor-grid > .sidebar-resize {
+    display: none;
+  }
+  .editor-grid > .graph {
+    height: 100%;
+    width: 100%;
+  }
+  .editor-grid > .inspector {
+    display: none;
+    height: 100%;
+    width: 100%;
+    max-width: none;
+  }
+  .editor-shell[data-surface="inspector"] .editor-grid > .graph {
+    display: none;
+  }
+  .editor-shell[data-surface="inspector"] .editor-grid > .inspector {
+    display: flex;
+  }
+  .workflow-canvas-back {
+    display: flex !important;
+    justify-content: flex-start !important;
+    padding: 10px 18px !important;
+    min-height: 42px !important;
+    flex: none;
+    color: var(--brand) !important;
+    background: var(--paper) !important;
+    border-bottom: 1px solid var(--line) !important;
+    font-size: 12px;
+  }
+  .workflow-canvas-back span {
+    color: var(--subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .graph-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 7px 10px;
+  }
+  .graph-toolbar .tool-group {
+    flex: none;
+  }
+  .canvas-footer .canvas-hint {
+    display: none;
+  }
+  .inspector-scroll {
+    padding: 0;
+  }
+  .inspector-header {
+    padding-top: 14px;
+  }
+}
+@container workflow-editor (max-width:430px) {
+  .editor-title .header-divider {
+    display: none;
+  }
+  .editor-title .back span {
+    display: none;
+  }
+  .editor-title {
+    min-width: 0;
+  }
+  .editor-title #workflow-name {
+    max-width: 180px;
+  }
+  .editor-actions .lumo-button {
+    font-size: 11px;
+  }
+  .canvas-footer {
+    padding-inline: 10px;
+  }
+  .graph-status {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-shell * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

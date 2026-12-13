@@ -1,7 +1,7 @@
-import { Pause, Play, SkipBack } from '@phosphor-icons/react';
-import { Button } from '@/components/ui/button';
-import { SPEEDS, type PlaybackState } from '@/core/playback';
-import { fmtDur } from '@/core/sessionMapModel';
+import { Pause, Play, SkipBack } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { SPEEDS, type PlaybackState } from "@/core/playback";
+import { fmtDur } from "@/core/sessionMapModel";
 
 interface Props {
   state: PlaybackState;
@@ -41,15 +41,11 @@ export function PlaybackControls({
         size="sm"
         onClick={onToggle}
         disabled={state.n < 2}
-        aria-label={state.playing ? 'Pause (Space)' : 'Play (Space)'}
+        aria-label={state.playing ? "Pause (Space)" : "Play (Space)"}
         className="min-w-[76px]"
       >
-        {state.playing ? (
-          <Pause size={14} weight="fill" />
-        ) : (
-          <Play size={14} weight="fill" />
-        )}
-        {state.playing ? 'Pause' : 'Play'}
+        {state.playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}
+        {state.playing ? "Pause" : "Play"}
       </Button>
       <Button
         variant="outline"
@@ -64,10 +60,8 @@ export function PlaybackControls({
         className="font-mono ds-text-body-xs-medium text-ds-text-subtle tabular-nums"
         title={`${fmtDur(elapsedMs)} of ${fmtDur(durationMs)}`}
       >
-        {state.n
-          ? `${(state.p + 1).toLocaleString()}/${state.n.toLocaleString()}`
-          : '0/0'}{' '}
-        · {clock}
+        {state.n ? `${(state.p + 1).toLocaleString()}/${state.n.toLocaleString()}` : "0/0"} ·{" "}
+        {clock}
       </span>
     </div>
   );

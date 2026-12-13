@@ -12,8 +12,17 @@ export function openSessionDelivery(resource: SessionDelivery, sessionId: string
   const session = hub.sessions.find((s) => s.id === sessionId);
   if (!session) throw Error("会话已移除");
   usePluginResourceFocus.setState((s) => ({
-    sessionId, pluginId: resource.pluginId, key: resource.key, revision: s.revision + 1,
+    sessionId,
+    pluginId: resource.pluginId,
+    key: resource.key,
+    revision: s.revision + 1,
   }));
-  hub.update({ activeSession: sessionId, activeWorkspace: session.workspaceId || "", pluginId: plugin.id, pluginSurface: surface,
-    page: surface === "tool" ? "workbench" : "plugin", tool: "files" });
+  hub.update({
+    activeSession: sessionId,
+    activeWorkspace: session.workspaceId || "",
+    pluginId: plugin.id,
+    pluginSurface: surface,
+    page: surface === "tool" ? "workbench" : "plugin",
+    tool: "files",
+  });
 }

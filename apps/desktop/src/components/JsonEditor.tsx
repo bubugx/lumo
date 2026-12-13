@@ -1,4 +1,4 @@
-import { Button as UiButton } from "@lumo/ui";
+import { Button as UiButton, message } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { json, jsonParseLinter } from "@codemirror/lang-json";
@@ -58,8 +58,9 @@ export function JsonEditor({
             background: "var(--hover)",
           },
           ".cm-cursor": { borderLeftColor: "var(--text)" },
-          "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection":
-            { background: "var(--selection)" },
+          "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
+            background: "var(--selection)",
+          },
         }),
       ],
     });
@@ -83,7 +84,13 @@ export function JsonEditor({
     }
   }, [value]);
   return (
-    <div className="json-editor">
+    <div
+      className="json-editor"
+      onBlurCapture={(event) => {
+        if (error && !event.currentTarget.contains(event.relatedTarget as Node | null))
+          message(error, "error");
+      }}
+    >
       <div className="json-editor-toolbar">
         <span>{label}</span>
         <UiButton
@@ -95,11 +102,8 @@ export function JsonEditor({
         </UiButton>
       </div>
       <div ref={host} />
-      <div
-        className={`json-editor-status ${error ? "invalid" : ""}`}
-        role="status"
-      >
-        {error || "JSON 格式有效"}
+      <div className="json-editor-status" role="status">
+        {error ? "JSON 格式待修正" : "JSON 格式有效"}
       </div>
     </div>
   );

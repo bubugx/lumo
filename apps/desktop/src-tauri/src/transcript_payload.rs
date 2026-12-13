@@ -84,6 +84,21 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 fn preview(value: &Value, depth: usize) -> Value {
+    if value["type"] == "collabAgentToolCall" {
+        // Keep every child identity and status available to the session summary.
+        let mut summary = value.clone();
+        if let Some(prompt) = value["prompt"].as_str() {
+            summary["prompt"] = json!(short(prompt, 500));
+        }
+        if let Some(states) = summary["agentsStates"].as_object_mut() {
+            for state in states.values_mut() {
+                if let Some(message) = state["message"].as_str() {
+                    state["message"] = json!(short(message, 180));
+                }
+            }
+        }
+        return summary;
+    }
     match value {
         Value::String(s) => json!(short(s, if depth < 2 { 500 } else { 180 })),
         Value::Array(a) => Value::Array(a.iter().take(8).map(|v| preview(v, depth + 1)).collect()),
@@ -257,6 +272,28 @@ pub async fn transcript_digests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compacted_subagent_records_keep_all_child_identities_and_statuses() {
+        let root = std::env::temp_dir().join(format!("lumo-subagents-{}", uuid::Uuid::new_v4()));
+        let ids: Vec<_> = (0..45).map(|i| format!("child-{i}")).collect();
+        let states: serde_json::Map<String, Value> = ids.iter().map(|id| (
+            id.clone(), json!({"status":"completed","message":"完整结果".repeat(1000)})
+        )).collect();
+        let original = json!({"status":"completed","blocks":[{"id":"wait","type":"tool","text":json!({
+            "type":"collabAgentToolCall","tool":"wait","receiverThreadIds":ids,
+            "agentsStates":states,"prompt":"完整任务".repeat(1000)
+        }).to_string()}]});
+        let mut compacted = original.clone();
+        compact_message(&root, &mut compacted).unwrap();
+        let data: Value = serde_json::from_str(compacted["blocks"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data["receiverThreadIds"], json!(ids));
+        assert_eq!(data["agentsStates"].as_object().unwrap().len(), 45);
+        for id in &ids { assert_eq!(data["agentsStates"][id]["status"], "completed"); }
+        assert!(compacted["blocks"][0]["textSource"].is_string());
+        expand_message(&root, &mut compacted).unwrap();
+        assert_eq!(compacted, original);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn corrupt_existing_payload_never_replaces_the_original_message() {
         let root =

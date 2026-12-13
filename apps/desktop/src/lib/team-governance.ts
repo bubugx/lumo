@@ -4,13 +4,12 @@ import type { Role, Session } from "./types";
 /** A saved workflow must belong to an actual request in this conversation. */
 export function conversationTeamRun(session?: Session) {
   const run = session?.mode === "team" ? session.teamRun : undefined;
-  return run && session?.messages.some(m => m.id === run.userMessageId && m.role === "user")
-    ? run : undefined;
+  return run && session?.messages.some((m) => m.id === run.userMessageId && m.role === "user")
+    ? run
+    : undefined;
 }
 
-export function teamTaskKind(
-  text: string,
-): "presentation" | "development" | "general" {
+export function teamTaskKind(text: string): "presentation" | "development" | "general" {
   if (/\bpptx?\b|演示文稿|幻灯片/i.test(text)) return "presentation";
   if (
     /开发(?:一个|一套|.{0,12}(?:功能|系统|应用|页面))|(?:实现|制作).{0,16}(?:应用|网站|前端|后端)|build.{0,20}(?:app|website)/i.test(
@@ -23,9 +22,7 @@ export function teamTaskKind(
 export function asksForTeamwork(text: string) {
   if (requestsTeam(text)) return true;
   if (
-    /直接(?:回答|回复)|仅(?:由|让).{0,10}(?:回答|回复)|不要.{0,8}(?:其他角色|其他成员)/.test(
-      text,
-    )
+    /直接(?:回答|回复)|仅(?:由|让).{0,10}(?:回答|回复)|不要.{0,8}(?:其他角色|其他成员)/.test(text)
   )
     return false;
   return /(?:组织|带领|协调|安排|分配).{0,16}(?:团队|成员|大家|角色|分工)|(?:团队|大家|各位|所有成员).{0,10}(?:协作|一起|共同).{0,8}(?:完成|执行|开发|制作)|(?:团队|各位|所有成员).{0,6}(?:参与执行|进行分工)|(?:一起|协作).{0,10}(?:完成|执行|开发|制作)/.test(
@@ -40,9 +37,7 @@ export function nominateTeam(roles: Role[]) {
     const name = r.name.toLowerCase(),
       identity = r.identity.toLowerCase();
     return (
-      (/负责人|项目经理|团队管理|统筹|协调|lead|coordinator/.test(name)
-        ? 100
-        : 0) +
+      (/负责人|项目经理|团队管理|统筹|协调|lead|coordinator/.test(name) ? 100 : 0) +
       (/产品经理|产品负责人|product manager/.test(name) ? 80 : 0) +
       (/分配任务|管理团队|协调团队|任务规划|项目管理/.test(identity) ? 30 : 0) +
       (/架构|architect/.test(name) ? 20 : 0)

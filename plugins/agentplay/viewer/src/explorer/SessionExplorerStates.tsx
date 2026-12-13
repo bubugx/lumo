@@ -1,9 +1,10 @@
-import { ArrowClockwise, WarningCircle } from '@phosphor-icons/react';
-import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState } from "@lumo/ui";
+import { ArrowClockwise } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
-const CARD = 'rounded-xl border border-ds-border-subtlest bg-ds-surface-white';
-const FILL = 'bg-ds-gray-subtlest';
+const CARD = "rounded-xl border border-ds-border-subtlest bg-ds-surface-white";
+const FILL = "bg-ds-gray-subtlest";
 
 /** Main column placeholder: header, map card, timeline card. */
 export function MapSkeleton() {
@@ -80,31 +81,17 @@ export function InlineError({
   onRetry?: () => void;
 }) {
   return (
-    <div
-      role="alert"
-      className={`${CARD} flex min-h-[220px] flex-col items-center justify-center gap-3 p-6 text-center`}
+    <ErrorState
+      error={`${title}: ${description}`}
+      title={title}
+      description="Try again or reopen this view."
     >
-      <div className="flex size-10 items-center justify-center rounded-lg bg-ds-danger-subtlest">
-        <WarningCircle
-          size={22}
-          weight="duotone"
-          className="text-ds-danger-default"
-        />
-      </div>
-      <div className="flex max-w-[360px] flex-col gap-1">
-        <span className="ds-text-body-xs-semibold text-ds-text-darker">
-          {title}
-        </span>
-        <span className="ds-text-body-xs-medium text-ds-text-subtle">
-          {description}
-        </span>
-      </div>
-      {onRetry ? (
-        <Button variant="outline" size="sm" onClick={onRetry}>
+      {onRetry && (
+        <Button variant="secondary" size="sm" onClick={onRetry}>
           <ArrowClockwise size={14} />
           Try again
         </Button>
-      ) : null}
-    </div>
+      )}
+    </ErrorState>
   );
 }

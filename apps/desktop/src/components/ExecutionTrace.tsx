@@ -18,9 +18,10 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MarkdownCodeBlock } from "./MessageMarkdown";
 import type { Message, ToolBlock } from "../lib/types";
-import {agentHealthLabel} from '../lib/agent-health';
-import {ToolImage,toolImagePath} from "./ToolImage";
+import { agentHealthLabel } from "../lib/agent-health";
+import { ToolImage, toolImagePath } from "./ToolImage";
 import {
   activityDetails,
   activityFailed,
@@ -28,101 +29,111 @@ import {
   activityRunning,
   isToolActivity,
 } from "../lib/activity";
+const markdownComponents = { pre: MarkdownCodeBlock };
 
-export const ExecutionTrace = memo(function ExecutionTrace({
-  blocks,
-  message,
-  active = true,
-  sessionId,
-}: {
-  blocks: ToolBlock[];
-  message: Message;
-  active?: boolean;
-  sessionId: string;
-}) {
-  const working = active && ["thinking", "approval"].includes(message.status || "");
-  const [open, setOpen] = useState(false);
-  const visible = blocks.filter(
-    (b) =>
-      b.type === "text" ||
-      activityLabel(b).kind !== "thought" ||
-      activityDetails(b).length > 0,
-  );
-  const calls = visible.filter(isToolActivity).length;
-  const duration = Math.max(
-    1,
-    Math.round(((message.finishedAt || Date.now()) - message.time) / 1000),
-  );
-  const failed = message.status === "error" || visible.some(activityFailed);
-  const current = visible.filter((b) => b.type !== "text").at(-1);
-  const currentLabel = current ? activityLabel(current) : undefined;
-  const label = working
-    ? message.status === "approval"
-      ? "等待你的确认"
-      : agentHealthLabel(message) || "正在工作"
-    : message.status === "cancelled"
-      ? "已停止"
-      : failed
-        ? "执行记录"
-        : "已完成";
-  const health = working ? message.agentHealth : undefined;
-  if (!visible.length && !health) return null;
-  return (
-    <div className={`execution-summary ${working ? "working" : ""}`}>
-      <UiButton
-        type="button"
-        className="process-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {working ? (
-          <Loader2 size={13} className="spin" />
-        ) : failed ? (
-          <CircleAlert size={13} />
-        ) : (
-          <Check size={13} />
-        )}
-        <span>
-          {label}
-          {calls > 0 && ` · ${calls} 项操作`}
-          {!working && message.finishedAt && ` · ${duration} 秒`}
-        </span>
-        <ChevronRight size={12} className={open ? "rotated" : ""} />
-      </UiButton>
-      {working && !open && currentLabel && !agentHealthLabel(message) && (
-        <span className="execution-current">
-          {currentLabel.kind === "log"
-            ? message.agentReadyAt
-              ? "等待模型响应…"
-              : "正在连接 Agent…"
-            : [currentLabel.label, currentLabel.detail]
-                .filter(Boolean)
-                .join(" ")}
-        </span>
-      )}
-      {open && (
-        <div className="execution-details" aria-label="执行过程">
-          {visible.map((b) =>
-            b.type === "text" ? (
-              <div className="markdown process-comment" key={b.id}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {b.text}
-                </ReactMarkdown>
-              </div>
-            ) : (
-              <ExecutionItem
-                key={b.id}
-                block={b}
-                sessionId={sessionId}
-                running={working && activityRunning(b)}
-              />
-            ),
+export const ExecutionTrace = memo(
+  function ExecutionTrace({
+    blocks,
+    message,
+    active = true,
+    sessionId,
+  }: {
+    blocks: ToolBlock[];
+    message: Message;
+    active?: boolean;
+    sessionId: string;
+  }) {
+    const working = active && ["thinking", "approval"].includes(message.status || "");
+    const [open, setOpen] = useState(false);
+    const visible = blocks.filter(
+      (b) =>
+        b.type === "text" || activityLabel(b).kind !== "thought" || activityDetails(b).length > 0,
+    );
+    const calls = visible.filter(isToolActivity).length;
+    const duration = Math.max(
+      1,
+      Math.round(((message.finishedAt || Date.now()) - message.time) / 1000),
+    );
+    const failed = message.status === "error" || visible.some(activityFailed);
+    const current = visible.filter((b) => b.type !== "text").at(-1);
+    const currentLabel = current ? activityLabel(current) : undefined;
+    const label = working
+      ? message.status === "approval"
+        ? "等待你的确认"
+        : agentHealthLabel(message) || "正在工作"
+      : message.status === "cancelled"
+        ? "已停止"
+        : failed
+          ? "执行记录"
+          : "已完成";
+    const health = working ? message.agentHealth : undefined;
+    if (!visible.length && !health) return null;
+    return (
+      <div className={`execution-summary ${working ? "working" : ""}`}>
+        <UiButton
+          type="button"
+          className="process-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {working ? (
+            <Loader2 size={13} className="spin" />
+          ) : failed ? (
+            <CircleAlert size={13} />
+          ) : (
+            <Check size={13} />
           )}
-        </div>
-      )}
-    </div>
-  );
-},(before,after)=>before.active===after.active&&before.sessionId===after.sessionId&&before.message.status===after.message.status&&before.message.agentHealth===after.message.agentHealth&&before.message.agentConfiguration===after.message.agentConfiguration&&before.message.agentReadyAt===after.message.agentReadyAt&&before.message.time===after.message.time&&before.message.finishedAt===after.message.finishedAt&&before.blocks.length===after.blocks.length&&before.blocks.every((b,i)=>b===after.blocks[i]));
+          <span>
+            {label}
+            {calls > 0 && ` · ${calls} 项操作`}
+            {!working && message.finishedAt && ` · ${duration} 秒`}
+          </span>
+          <ChevronRight size={12} className={open ? "rotated" : ""} />
+        </UiButton>
+        {working && !open && currentLabel && !agentHealthLabel(message) && (
+          <span className="execution-current">
+            {currentLabel.kind === "log"
+              ? message.agentReadyAt
+                ? "等待模型响应…"
+                : "正在连接 Agent…"
+              : [currentLabel.label, currentLabel.detail].filter(Boolean).join(" ")}
+          </span>
+        )}
+        {open && (
+          <div className="execution-details" aria-label="执行过程">
+            {visible.map((b) =>
+              b.type === "text" ? (
+                <div className="markdown process-comment" key={b.id}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                    {b.text}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <ExecutionItem
+                  key={b.id}
+                  block={b}
+                  sessionId={sessionId}
+                  running={working && activityRunning(b)}
+                />
+              ),
+            )}
+          </div>
+        )}
+      </div>
+    );
+  },
+  (before, after) =>
+    before.active === after.active &&
+    before.sessionId === after.sessionId &&
+    before.message.status === after.message.status &&
+    before.message.agentHealth === after.message.agentHealth &&
+    before.message.agentConfiguration === after.message.agentConfiguration &&
+    before.message.agentReadyAt === after.message.agentReadyAt &&
+    before.message.time === after.message.time &&
+    before.message.finishedAt === after.message.finishedAt &&
+    before.blocks.length === after.blocks.length &&
+    before.blocks.every((b, i) => b === after.blocks[i]),
+);
 
 function ExecutionItem({
   block,
@@ -133,20 +144,39 @@ function ExecutionItem({
   running: boolean;
   sessionId: string;
 }) {
-  const [open,setOpen]=useState(false);
+  const [open, setOpen] = useState(false);
   const [full, setFull] = useState<ToolBlock>();
   const [readError, setReadError] = useState("");
   useEffect(() => {
     let live = true;
-    setFull(undefined); setReadError("");
-    if (open && block.textSource) void readTranscriptBlock(block).then(value => { if (live) setFull(value); }).catch(error => { if (live) setReadError(String(error)); });
-    return () => { live = false; };
+    setFull(undefined);
+    setReadError("");
+    if (open && block.textSource)
+      void readTranscriptBlock(block)
+        .then((value) => {
+          if (live) setFull(value);
+        })
+        .catch((error) => {
+          if (live) setReadError(String(error));
+        });
+    return () => {
+      live = false;
+    };
   }, [open, block]);
   const imagePath = toolImagePath(block);
   const { label, detail, kind } = activityLabel(block);
   const sections = activityDetails(full || block),
     failed = activityFailed(block);
-  if (imagePath) return <div className="execution-item image"><div className="execution-line"><Images size={14}/><span>已查看 1 张图像</span></div><ToolImage path={imagePath} sessionId={sessionId}/></div>;
+  if (imagePath)
+    return (
+      <div className="execution-item image">
+        <div className="execution-line">
+          <Images size={14} />
+          <span>已查看 1 张图像</span>
+        </div>
+        <ToolImage path={imagePath} sessionId={sessionId} />
+      </div>
+    );
   const Icon = {
     thought: Sparkles,
     log: Terminal,
@@ -170,9 +200,7 @@ function ExecutionItem({
       <span className="execution-item-label">{label}</span>
       {detail && <span className="execution-item-detail">{detail}</span>}
       {failed && <span className="execution-item-state">失败</span>}
-      {!!sections.length && (
-        <ChevronRight size={11} className="execution-chevron" />
-      )}
+      {!!sections.length && <ChevronRight size={11} className="execution-chevron" />}
     </>
   );
   if (!sections.length)
@@ -182,27 +210,30 @@ function ExecutionItem({
       </div>
     );
   return (
-    <details onToggle={e=>setOpen(e.currentTarget.open)} className={`execution-item ${kind} ${failed ? "failed" : ""}`}>
-      <summary title={[label, detail].filter(Boolean).join(" ")}>
-        {summary}
-      </summary>
-      {open&&<div className="execution-output">
-        {block.textSource && !full && <p role="status">{readError || "正在读取完整执行记录…"}</p>}
-        {sections.map((s, i) => (
-          <section key={i}>
-            <div className="execution-output-label">{s.label}</div>
-            {kind === "thought" ? (
-              <div className="markdown">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {s.text}
-                </ReactMarkdown>
-              </div>
-            ) : (
-              <pre>{s.text}</pre>
-            )}
-          </section>
-        ))}
-      </div>}
+    <details
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className={`execution-item ${kind} ${failed ? "failed" : ""}`}
+    >
+      <summary title={[label, detail].filter(Boolean).join(" ")}>{summary}</summary>
+      {open && (
+        <div className="execution-output">
+          {block.textSource && !full && <p role="status">{readError || "正在读取完整执行记录…"}</p>}
+          {sections.map((s, i) => (
+            <section key={i}>
+              <div className="execution-output-label">{s.label}</div>
+              {kind === "thought" ? (
+                <div className="markdown">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                    {s.text}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <MarkdownCodeBlock>{s.text}</MarkdownCodeBlock>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
     </details>
   );
 }

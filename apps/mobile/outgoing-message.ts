@@ -16,18 +16,25 @@ export function isOnDesktop(turn: OutgoingMessage, session?: MobileSession) {
   const matches = (item: { id: string; text: string; attachments?: MobileAttachment[] }) => {
     if (item.id === turn.id) return true;
     // Older peers assign their own ID and truncate text in the snapshot.
-    return turn.initialIds !== undefined && !turn.initialIds.includes(item.id) &&
+    return (
+      turn.initialIds !== undefined &&
+      !turn.initialIds.includes(item.id) &&
       turn.text.trim().startsWith(item.text.trim()) &&
       (!!item.text.trim() || !!item.attachments?.length) &&
       (item.attachments?.length ?? 0) === turn.attachments.length &&
-      turn.attachments.every(file => item.attachments?.some(attachment => attachment.id === file.id));
+      turn.attachments.every((file) =>
+        item.attachments?.some((attachment) => attachment.id === file.id),
+      )
+    );
   };
-  return session.messages.some(item => item.role === "user" && matches(item)) ||
-    !!session.queuedMessages?.some(matches);
+  return (
+    session.messages.some((item) => item.role === "user" && matches(item)) ||
+    !!session.queuedMessages?.some(matches)
+  );
 }
 
 export function outgoingByAnchor(messages: MobileSession["messages"], turns: OutgoingMessage[]) {
-  const ids = new Set(messages.map(message => message.id));
+  const ids = new Set(messages.map((message) => message.id));
   const rows = new Map<string, OutgoingMessage[]>();
   for (const turn of turns) {
     const anchor = turn.afterId && ids.has(turn.afterId) ? turn.afterId : "";

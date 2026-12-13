@@ -1,12 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("../src/lib/bridge", () => ({ desktop: true, call: vi.fn(), errorText: (e: unknown) => String(e) }));
+vi.mock("../src/lib/bridge", () => ({
+  desktop: true,
+  call: vi.fn(),
+  errorText: (e: unknown) => String(e),
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 import { call } from "../src/lib/bridge";
 import { useClientUpdates } from "../src/lib/client-updates";
-const available = { phase: "available" as const, currentVersion: "0.1.0", version: "0.1.1", notes: "更新说明", downloaded: 0 };
+const available = {
+  phase: "available" as const,
+  currentVersion: "0.1.0",
+  version: "0.1.1",
+  notes: "更新说明",
+  downloaded: 0,
+};
 beforeEach(() => {
   vi.clearAllMocks();
-  useClientUpdates.setState({ status: { phase: "idle", currentVersion: "0.1.0", downloaded: 0 }, opened: false });
+  useClientUpdates.setState({
+    status: { phase: "idle", currentVersion: "0.1.0", downloaded: 0 },
+    opened: false,
+  });
 });
 describe("client update workflow", () => {
   it("startup check prompts for available release without downloading or installing", async () => {
@@ -21,21 +34,32 @@ describe("client update workflow", () => {
   it("download errors remain retryable and duplicate downloads cannot run concurrently", async () => {
     useClientUpdates.setState({ status: available });
     let reject!: (error: Error) => void;
-    vi.mocked(call).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    vi.mocked(call).mockReturnValueOnce(
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+    );
     const attempt = useClientUpdates.getState().download();
     await useClientUpdates.getState().download();
     expect(call).toHaveBeenCalledTimes(1);
-    reject(new Error("signature rejected"));await attempt;
+    reject(new Error("signature rejected"));
+    await attempt;
     expect(useClientUpdates.getState().status.phase).toBe("error");
     expect(useClientUpdates.getState().status.version).toBe("0.1.1");
-    vi.mocked(call).mockResolvedValueOnce({ ...available, phase: "ready", downloaded: 100, total: 100 });
+    vi.mocked(call).mockResolvedValueOnce({
+      ...available,
+      phase: "ready",
+      downloaded: 100,
+      total: 100,
+    });
     await useClientUpdates.getState().download();
     expect(useClientUpdates.getState().status.phase).toBe("ready");
     expect(call).not.toHaveBeenCalledWith("client_update_install");
   });
   it("install requires a downloaded release and failed install preserves ready state for retry", async () => {
     useClientUpdates.setState({ status: available });
-    await useClientUpdates.getState().install();expect(call).not.toHaveBeenCalled();
+    await useClientUpdates.getState().install();
+    expect(call).not.toHaveBeenCalled();
     useClientUpdates.setState({ status: { ...available, phase: "ready" }, opened: true });
     vi.mocked(call).mockImplementationOnce(async () => {
       useClientUpdates.getState().close();

@@ -1,13 +1,22 @@
-import {spawn} from 'node:child_process';
-import {createInterface} from 'node:readline';
-import {mkdtemp,writeFile,rm,mkdir,readdir,access} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {homedir} from 'node:os';
-import assert from 'node:assert/strict';
-const out=resolve('work/deploy/client-storage-qa');await mkdir(out,{recursive:true});
-const root=await mkdtemp(resolve(out,'private-'));
-const run=(cmd,args)=>new Promise((r,j)=>{const p=spawn(cmd,args,{stdio:['ignore','pipe','pipe']});let o='',e='';p.stdout.on('data',b=>o+=b);p.stderr.on('data',b=>e+=b);p.on('exit',c=>c===0?r(o):j(Error(e||o)));});
-const prepare=String.raw`
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { mkdtemp, writeFile, rm, mkdir, readdir, access } from "node:fs/promises";
+import { resolve } from "node:path";
+import { homedir } from "node:os";
+import assert from "node:assert/strict";
+const out = resolve("work/deploy/client-storage-qa");
+await mkdir(out, { recursive: true });
+const root = await mkdtemp(resolve(out, "private-"));
+const run = (cmd, args) =>
+  new Promise((r, j) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let o = "",
+      e = "";
+    p.stdout.on("data", (b) => (o += b));
+    p.stderr.on("data", (b) => (e += b));
+    p.on("exit", (c) => (c === 0 ? r(o) : j(Error(e || o))));
+  });
+const prepare = String.raw`
 import sqlite3,pathlib,sys,json,hashlib,shutil,os
 src=pathlib.Path.home()/'.lumo'; dst=pathlib.Path(sys.argv[1]); os.chmod(dst,0o700)
 def digest(rows):
@@ -43,17 +52,76 @@ for p in plugins.iterdir() if plugins.is_dir() else []:
 (dst/'expected.json').write_text(json.dumps({'tables':expect,'kv':kv}));print(json.dumps({'legacyTables':len(expect),'legacyRecords':sum(x['count'] for x in expect),'pluginSettings':len(kv)}))
 `;
 let before;
-const native=spawn('cargo',['test','--manifest-path','apps/desktop/src-tauri/Cargo.toml','--lib','requirements::tests::fixture_rpc','--','--exact','--ignored','--nocapture'],{env:{...process.env,LUMO_REQUIREMENTS_QA_ROOT:root},stdio:['pipe','pipe','pipe']});
-let readyR,readyJ;const ready=new Promise((r,j)=>{readyR=r;readyJ=j;});const pending=new Map();let log='';native.stderr.on('data',b=>log+=b);native.on('exit',c=>{if(c)readyJ(Error(log));});createInterface({input:native.stdout}).on('line',l=>{if(l.includes('REQUIREMENTS_QA_READY'))readyR();const i=l.indexOf('REQUIREMENTS_QA {');if(i<0)return;const m=JSON.parse(l.slice(i+16)),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.j(Error(m.error)):p.r(m.result);}});
-const rpc=(action,args={})=>new Promise((r,j)=>{const id=Date.now()+':'+Math.random();pending.set(id,{r,j});native.stdin.write(JSON.stringify({id,action,args})+'\n');});
-try{await ready;
-const relatives=['host-runtime/host.sqlite','design.sqlite','knowledge/index.sqlite','memory/memory.sqlite'];
-for(const p of await readdir(resolve(homedir(),'.lumo/plugins'),{withFileTypes:true}))if(p.isDirectory())relatives.push('plugins/'+p.name+'/data/requirements.sqlite');
-for(const relative of relatives){const source=resolve(homedir(),'.lumo',relative);if(await access(source).then(()=>true,()=>false))await rpc('backup',{source,destination:resolve(root,relative)});}
-before=JSON.parse(await run('python3',['-c',prepare,root]));
-const installed=process.env.LUMO_VERIFY_INSTALLED_STORAGE==='1';
-if(!installed){await rpc('initialize');await rpc('initialize');}
-const verify=String.raw`
+const native = spawn(
+  "cargo",
+  [
+    "test",
+    "--manifest-path",
+    "apps/desktop/src-tauri/Cargo.toml",
+    "--lib",
+    "requirements::tests::fixture_rpc",
+    "--",
+    "--exact",
+    "--ignored",
+    "--nocapture",
+  ],
+  { env: { ...process.env, LUMO_REQUIREMENTS_QA_ROOT: root }, stdio: ["pipe", "pipe", "pipe"] },
+);
+let readyR, readyJ;
+const ready = new Promise((r, j) => {
+  readyR = r;
+  readyJ = j;
+});
+const pending = new Map();
+let log = "";
+native.stderr.on("data", (b) => (log += b));
+native.on("exit", (c) => {
+  if (c) readyJ(Error(log));
+});
+createInterface({ input: native.stdout }).on("line", (l) => {
+  if (l.includes("REQUIREMENTS_QA_READY")) readyR();
+  const i = l.indexOf("REQUIREMENTS_QA {");
+  if (i < 0) return;
+  const m = JSON.parse(l.slice(i + 16)),
+    p = pending.get(m.id);
+  if (p) {
+    pending.delete(m.id);
+    void (m.error ? p.j(Error(m.error)) : p.r(m.result));
+  }
+});
+const rpc = (action, args = {}) =>
+  new Promise((r, j) => {
+    const id = Date.now() + ":" + Math.random();
+    pending.set(id, { r, j });
+    native.stdin.write(JSON.stringify({ id, action, args }) + "\n");
+  });
+try {
+  await ready;
+  const relatives = [
+    "host-runtime/host.sqlite",
+    "design.sqlite",
+    "knowledge/index.sqlite",
+    "memory/memory.sqlite",
+  ];
+  for (const p of await readdir(resolve(homedir(), ".lumo/plugins"), { withFileTypes: true }))
+    if (p.isDirectory()) relatives.push("plugins/" + p.name + "/data/requirements.sqlite");
+  for (const relative of relatives) {
+    const source = resolve(homedir(), ".lumo", relative);
+    if (
+      await access(source).then(
+        () => true,
+        () => false,
+      )
+    )
+      await rpc("backup", { source, destination: resolve(root, relative) });
+  }
+  before = JSON.parse(await run("python3", ["-c", prepare, root]));
+  const installed = process.env.LUMO_VERIFY_INSTALLED_STORAGE === "1";
+  if (!installed) {
+    await rpc("initialize");
+    await rpc("initialize");
+  }
+  const verify = String.raw`
 import sqlite3,pathlib,sys,json,hashlib
 root=pathlib.Path(sys.argv[1]);expected=json.loads((root/'expected.json').read_text());db=sqlite3.connect(root/'host-runtime/host.sqlite')
 def digest(rows):
@@ -72,7 +140,25 @@ snapshots=[pathlib.Path(backup) for source,backup in db.execute('SELECT source,b
 assert all(p.is_file() for p in snapshots),'migration snapshot missing'
 print(json.dumps({'passed':True,'verifiedTables':len(expected['tables']),'verifiedPluginRecords':len(expected['kv']),'migrationReceipts':db.execute('SELECT COUNT(*) FROM client_migrations').fetchone()[0],'backupSnapshots':len(snapshots),'integrity':'ok','foreignKeys':'ok','repeatedStartup':'no duplicate imports'}))
 `;
-const after=JSON.parse(await run('python3',['-c',verify,root]));assert.equal(after.passed,true);
-if(installed)delete after.repeatedStartup;
-const report={...before,...after,mode:installed?'Verify migrated installed client':'Migration rehearsal',checkedAt:new Date().toISOString(),dataSource:'Read-only online backups of the locally installed client. Source files and user values are never modified or logged.'};await writeFile(resolve(out,installed?'installed-result.json':'result.json'),JSON.stringify(report,null,2));console.log(report);
-}finally{native.stdin.end();await new Promise(r=>native.once('exit',r));await writeFile(resolve(out,'native.log'),log);await rm(root,{recursive:true,force:true});}
+  const after = JSON.parse(await run("python3", ["-c", verify, root]));
+  assert.equal(after.passed, true);
+  if (installed) delete after.repeatedStartup;
+  const report = {
+    ...before,
+    ...after,
+    mode: installed ? "Verify migrated installed client" : "Migration rehearsal",
+    checkedAt: new Date().toISOString(),
+    dataSource:
+      "Read-only online backups of the locally installed client. Source files and user values are never modified or logged.",
+  };
+  await writeFile(
+    resolve(out, installed ? "installed-result.json" : "result.json"),
+    JSON.stringify(report, null, 2),
+  );
+  console.log(report);
+} finally {
+  native.stdin.end();
+  await new Promise((r) => native.once("exit", r));
+  await writeFile(resolve(out, "native.log"), log);
+  await rm(root, { recursive: true, force: true });
+}

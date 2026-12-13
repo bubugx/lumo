@@ -1,9 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  createHostStream,
-  type StoredHostEvent,
-  type HostReplay,
-} from "../src/lib/host-stream";
+import { createHostStream, type StoredHostEvent, type HostReplay } from "../src/lib/host-stream";
 
 const event = (sequence: number, text = String(sequence)): StoredHostEvent => ({
   sequence,
@@ -22,11 +18,7 @@ const delivery = (e: StoredHostEvent) => ({
     data: e.data,
   },
 });
-const page = (
-  events: StoredHostEvent[],
-  cursor = 0,
-  hasMore = false,
-): HostReplay => ({
+const page = (events: StoredHostEvent[], cursor = 0, hasMore = false): HostReplay => ({
   events,
   nextCursor: events.at(-1)?.sequence || cursor,
   hasMore,
@@ -40,13 +32,20 @@ it("backs off at rest and catches a missing final live event when work starts", 
     let delay = 30000;
     const durable: StoredHostEvent[] = [];
     const replay = vi.fn(async (from: number) =>
-      page(durable.filter(record => record.sequence > from), from),
+      page(
+        durable.filter((record) => record.sequence > from),
+        from,
+      ),
     );
     const stream = createHostStream({
       cursor: () => cursor,
       replay,
-      apply: record => { cursor = record.sequence; },
-      error: error => { throw error; },
+      apply: (record) => {
+        cursor = record.sequence;
+      },
+      error: (error) => {
+        throw error;
+      },
     });
     stream.startPolling(() => delay);
     await vi.advanceTimersByTimeAsync(15000);
@@ -75,7 +74,14 @@ it("preserves immediate polling and the fixed interval for numeric callers", asy
   vi.useFakeTimers();
   try {
     const replay = vi.fn(async () => page([]));
-    const stream = createHostStream({ cursor: () => 0, replay, apply: () => {}, error: error => { throw error; } });
+    const stream = createHostStream({
+      cursor: () => 0,
+      replay,
+      apply: () => {},
+      error: (error) => {
+        throw error;
+      },
+    });
     stream.startPolling(80);
     expect(replay).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(79);
@@ -93,12 +99,21 @@ it("uses live output instead of polling and promptly recovers a missing final ev
   try {
     let cursor = 0;
     const records: StoredHostEvent[] = [];
-    const replay = vi.fn(async (from: number) => page(records.filter(record => record.sequence > from), from));
+    const replay = vi.fn(async (from: number) =>
+      page(
+        records.filter((record) => record.sequence > from),
+        from,
+      ),
+    );
     const stream = createHostStream({
       cursor: () => cursor,
       replay,
-      apply: record => { cursor = record.sequence; },
-      error: error => { throw error; },
+      apply: (record) => {
+        cursor = record.sequence;
+      },
+      error: (error) => {
+        throw error;
+      },
     });
     stream.startPolling(() => 1500);
     for (let sequence = 1; sequence <= 60; sequence++) {

@@ -24,8 +24,7 @@ export function projectHostSessions(
       hostSessionRevision: previous,
       hostEventCursor: event.sequence,
     };
-  if (revision !== previous + 1)
-    throw new Error("宿主会话变更缺失，请重新同步会话");
+  if (revision !== previous + 1) throw new Error("宿主会话变更缺失，请重新同步会话");
   const mutation = event.data.mutation as
     { create?: unknown; invalidateNative?: unknown } | undefined;
   if (
@@ -39,12 +38,10 @@ export function projectHostSessions(
     typeof id === "string" &&
     id.length > 0 &&
     new TextEncoder().encode(id).length <= 200 &&
+    // eslint-disable-next-line no-control-regex -- Reject control characters at the input boundary.
     !/[\u0000-\u001f\u007f-\u009f]/u.test(id);
   const ids = new Set(snapshot.sessions.map((s) => s.id));
-  if (
-    ids.size !== snapshot.sessions.length ||
-    snapshot.sessions.some((s) => !validId(s.id))
-  )
+  if (ids.size !== snapshot.sessions.length || snapshot.sessions.some((s) => !validId(s.id)))
     throw new Error("本地会话列表存在重复或无效标识");
   const invalidated = new Set<string>();
   for (const id of mutation.invalidateNative) {
@@ -54,12 +51,7 @@ export function projectHostSessions(
   }
   for (const value of mutation.create) {
     const session = value as Session | null;
-    if (
-      !session ||
-      !validId(session.id) ||
-      !Array.isArray(session.messages) ||
-      ids.has(session.id)
-    )
+    if (!session || !validId(session.id) || !Array.isArray(session.messages) || ids.has(session.id))
       throw new Error("新会话无效或标识已存在，原会话未被覆盖");
     ids.add(session.id);
   }

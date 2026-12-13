@@ -8,20 +8,32 @@ import {
   modelCacheKey,
   invalidateModelCatalogs,
 } from "../src/lib/agent-models";
-it("isolates account catalogs and discards in-flight caches after an explicit login change",async()=>{
-  invalidateModelCatalogs();mock.call.mockClear();
-  const agent={id:"account-agent",command:"cli",args:[],env:{},protocol:"codex"} as unknown as Agent;
-  const first={...agent,instanceId:"first"},second={...agent,instanceId:"second"};
+it("isolates account catalogs and discards in-flight caches after an explicit login change", async () => {
+  invalidateModelCatalogs();
+  mock.call.mockClear();
+  const agent = {
+    id: "account-agent",
+    command: "cli",
+    args: [],
+    env: {},
+    protocol: "codex",
+  } as unknown as Agent;
+  const first = { ...agent, instanceId: "first" },
+    second = { ...agent, instanceId: "second" };
   expect(modelCacheKey(first)).not.toBe(modelCacheKey(second));
-  let resolve!:(items:unknown)=>void;
-  mock.call.mockImplementationOnce(()=>new Promise(done=>resolve=done));
-  const old=discoverModels(first);
-  await vi.waitFor(()=>expect(mock.call).toHaveBeenCalledTimes(1));
-  invalidateModelCatalogs();mock.call.mockResolvedValueOnce([{id:"fresh",name:"新账号模型"}]);
-  const fresh=discoverModels(first);await fresh;
-  resolve([{id:"stale",name:"旧账号模型"}]);await old;
-  expect(cachedModels(modelCacheKey(first))).toEqual([{id:"fresh",name:"新账号模型"}]);
-  mock.call.mockClear();invalidateModelCatalogs();
+  let resolve!: (items: unknown) => void;
+  mock.call.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+  const old = discoverModels(first);
+  await vi.waitFor(() => expect(mock.call).toHaveBeenCalledTimes(1));
+  invalidateModelCatalogs();
+  mock.call.mockResolvedValueOnce([{ id: "fresh", name: "新账号模型" }]);
+  const fresh = discoverModels(first);
+  await fresh;
+  resolve([{ id: "stale", name: "旧账号模型" }]);
+  await old;
+  expect(cachedModels(modelCacheKey(first))).toEqual([{ id: "fresh", name: "新账号模型" }]);
+  mock.call.mockClear();
+  invalidateModelCatalogs();
 });
 it("shares in-flight discovery and cached catalogs while isolating command, environment and cwd", async () => {
   const agent = {
@@ -61,7 +73,13 @@ it("restores a catalog after a module restart without persisting Agent credentia
     setItem: (key: string, value: string) => storage.set(key, value),
   });
   try {
-    const agent = { id: "persisted-agent", command: "cli", args: [], env: { API_KEY: "private-test-credential" }, protocol: "acp" } as unknown as Agent;
+    const agent = {
+      id: "persisted-agent",
+      command: "cli",
+      args: [],
+      env: { API_KEY: "private-test-credential" },
+      protocol: "acp",
+    } as unknown as Agent;
     const models = [{ id: "catalog-model", name: "模型", isDefault: true }];
     mock.call.mockClear();
     mock.call.mockResolvedValue(models);
@@ -72,21 +90,31 @@ it("restores a catalog after a module restart without persisting Agent credentia
     expect(saved).not.toContain("/test-project");
     vi.resetModules();
     const reloaded = await import("../src/lib/agent-models");
-    expect(await reloaded.restoreModels(reloaded.modelCacheKey(agent, "/test-project"))).toEqual(models);
+    expect(await reloaded.restoreModels(reloaded.modelCacheKey(agent, "/test-project"))).toEqual(
+      models,
+    );
     expect(await reloaded.discoverModels(agent, "/test-project")).toEqual(models);
     expect(mock.call).toHaveBeenCalledTimes(1);
     // Explicit refresh and a changed credential never reuse a fresh snapshot.
     await reloaded.discoverModels(agent, "/test-project", true);
     await reloaded.discoverModels({ ...agent, env: { API_KEY: "changed" } }, "/test-project");
     expect(mock.call).toHaveBeenCalledTimes(3);
-  } finally { vi.unstubAllGlobals(); }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 it("shows an older saved catalog while a fresh discovery is pending, and keeps it after a failure", async () => {
   vi.resetModules();
-  const agent = { id: "stale-agent", command: "cli", args: [], env: {}, protocol: "acp" } as unknown as Agent;
+  const agent = {
+    id: "stale-agent",
+    command: "cli",
+    args: [],
+    env: {},
+    protocol: "acp",
+  } as unknown as Agent;
   const key = modelCacheKey(agent, "/stale");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-  const hash = Array.from(new Uint8Array(bytes), v => v.toString(16).padStart(2, "0")).join("");
+  const hash = Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
   const models = [{ id: "older-model", name: "已有模型" }];
   const storage = JSON.stringify([{ key: hash, at: Date.now() - 600000, items: models }]);
   vi.stubGlobal("localStorage", { getItem: () => storage, setItem: vi.fn() });
@@ -99,7 +127,9 @@ it("shows an older saved catalog while a fresh discovery is pending, and keeps i
     expect(reloaded.cachedModels(key)).toEqual(models);
     mock.call.mockResolvedValueOnce([{ id: "new", name: "已刷新" }]);
     expect(await reloaded.discoverModels(agent, "/stale")).toEqual([{ id: "new", name: "已刷新" }]);
-  } finally { vi.unstubAllGlobals(); }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 it("failed discovery can retry and does not poison the pending map", async () => {
   const agent = {
@@ -116,7 +146,11 @@ it("failed discovery can retry and does not poison the pending map", async () =>
 });
 it("reuses Cursor's account catalog across projects without mixing credentials or explicit refreshes", async () => {
   const agent = {
-    id: "cursor", command: "cursor-agent", args: ["acp"], env: {}, protocol: "acp",
+    id: "cursor",
+    command: "cursor-agent",
+    args: ["acp"],
+    env: {},
+    protocol: "acp",
   } as unknown as Agent;
   mock.call.mockClear();
   const models = [{ id: "auto", name: "Auto", isDefault: true }];

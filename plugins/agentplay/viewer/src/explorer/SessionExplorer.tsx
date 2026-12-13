@@ -1,4 +1,5 @@
-import { srcSeqOf } from '@/core/sessionMapModel';
+import { isReducedMotion } from "@lumo/ui/motion";
+import { srcSeqOf } from "@/core/sessionMapModel";
 import {
   useCallback,
   useEffect,
@@ -7,55 +8,48 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
-} from 'react';
-import { CalendarBlankIcon, MapTrifold } from '@phosphor-icons/react';
+} from "react";
+import { CalendarBlankIcon, MapTrifold } from "@phosphor-icons/react";
 import {
   parseAsInteger,
   parseAsString,
   parseAsStringEnum,
   useQueryState,
   useQueryStates,
-} from 'nuqs';
-import type {
-  SessionExplorerSession,
-  SessionMap,
-} from '@/core/schema';
-import { SessionExplorerError } from '@/data/errors';
-import { dedupeSessions } from '@/data/parse';
+} from "nuqs";
+import type { SessionExplorerSession, SessionMap } from "@/core/schema";
+import { SessionExplorerError } from "@/data/errors";
+import { dedupeSessions } from "@/data/parse";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select';
-import { EmptyState } from '@/components/EmptyState';
-import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { cn } from '@/lib/utils';
-import { useDebounce } from '@/hooks/useDebounce';
+} from "@/components/ui/select";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { cn } from "@/lib/utils";
+import { useDebounce } from "@/hooks/useDebounce";
 import {
   useSessionExplorerMap,
   useSessionExplorerSessions,
   useSessionExplorerStatus,
-} from '@/data/hooks';
-import { WINDOW_OPTIONS, type WindowKey } from '@/core/windowOptions';
-import { ExplorerToolbar } from './ExplorerToolbar';
-import { ExplorerSidebar, MapPane, type SidebarCtl } from './MapPlayerParts';
-import { SessionHeader } from './SessionHeader';
-import { SessionList } from './SessionList';
+} from "@/data/hooks";
+import { WINDOW_OPTIONS, type WindowKey } from "@/core/windowOptions";
+import { ExplorerToolbar } from "./ExplorerToolbar";
+import { ExplorerSidebar, MapPane, type SidebarCtl } from "./MapPlayerParts";
+import { SessionHeader } from "./SessionHeader";
+import { SessionList } from "./SessionList";
 import {
   InlineError,
   MapSkeleton,
   SessionExplorerSkeleton,
   SidePanelsSkeleton,
-} from './SessionExplorerStates';
-import {
-  SessionListHeader,
-  SidebarRail,
-  SubagentInspector,
-} from './SessionSidebar';
-import { InsightsPanel, SidePanels } from './SidePanels';
-import { TimelineDock } from './TimelineDock';
+} from "./SessionExplorerStates";
+import { SessionListHeader, SidebarRail, SubagentInspector } from "./SessionSidebar";
+import { InsightsPanel, SidePanels } from "./SidePanels";
+import { TimelineDock } from "./TimelineDock";
 import {
   SIDEBAR_TABS,
   agentOptions,
@@ -67,8 +61,8 @@ import {
   setSidebarCollapsed,
   subscribeSidebarCollapsed,
   type SidebarTab,
-} from '@/core/sessionLayout';
-import type { TreeNode } from '@/core/sessionMapModel';
+} from "@/core/sessionLayout";
+import type { TreeNode } from "@/core/sessionMapModel";
 import {
   CLEAR_SCOPE_PARAMS,
   SCOPE_PARAMS,
@@ -77,11 +71,11 @@ import {
   modelUsage,
   scopedModelUsage,
   taskNoun,
-} from '@/core/sessionScope';
-import { useWindowRange } from '@/data/windowRange';
-import { useEventCategories } from './useEventCategories';
-import { useExplorerScope, type ExplorerScope } from './useExplorerScope';
-import { useMapModel, usePlaybackWindow } from './usePlaybackWindow';
+} from "@/core/sessionScope";
+import { useWindowRange } from "@/data/windowRange";
+import { useEventCategories } from "./useEventCategories";
+import { useExplorerScope, type ExplorerScope } from "./useExplorerScope";
+import { useMapModel, usePlaybackWindow } from "./usePlaybackWindow";
 
 interface Props {
   /** the window selector's value; the list follows it */
@@ -96,20 +90,17 @@ interface Props {
 /** The sessions in the window (search-filtered), the effective selection,
  * and its map. */
 function useExplorerSessions(windowKey: WindowKey) {
-  const [search, setSearch] = useQueryState(
-    'sq',
-    parseAsString.withDefault('')
-  );
-  const [selected, setSelected] = useQueryState('session', parseAsString);
+  const [search, setSearch] = useQueryState("sq", parseAsString.withDefault(""));
+  const [selected, setSelected] = useQueryState("session", parseAsString);
   const debouncedSearch = useDebounce(search.trim(), 300);
   const range = useWindowRange(windowKey);
   const list = useSessionExplorerSessions(debouncedSearch, range);
   const sessions = useMemo<SessionExplorerSession[]>(
     () =>
       dedupeSessions(list.data?.pages.flatMap((pg) => pg.sessions) ?? []).filter(
-        (s) => s.calls > 0
+        (s) => s.calls > 0,
       ),
-    [list.data]
+    [list.data],
   );
   const listIds = useMemo(() => sessions.map((s) => s.sessionId), [sessions]);
   const selectedId = selected || sessions[0]?.sessionId || null;
@@ -147,15 +138,8 @@ function WindowSelect({
         if (v) onChange(v as WindowKey);
       }}
     >
-      <SelectTrigger
-        aria-label="Select time window"
-        className="h-8 w-full gap-2"
-      >
-        <CalendarBlankIcon
-          size={14}
-          className="shrink-0 text-ds-text-subtle"
-          weight="duotone"
-        />
+      <SelectTrigger aria-label="Select time window" className="h-8 w-full gap-2">
+        <CalendarBlankIcon size={14} className="shrink-0 text-ds-text-subtle" weight="duotone" />
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="start">
@@ -175,21 +159,17 @@ function WindowSelect({
  * height it is given (a flex parent): the map row takes what the docked
  * timeline leaves, and only the inner regions scroll.
  */
-export function SessionExplorer({
-  windowKey,
-  onWindowChange,
-  emptyAction,
-}: Props) {
+export function SessionExplorer({ windowKey, onWindowChange, emptyAction }: Props) {
   const data = useExplorerSessions(windowKey);
   const { list, sessions, selectedId } = data;
   const scanning = !!useSessionExplorerStatus().data?.scanning;
   const [, setScopeParams] = useQueryStates(SCOPE_PARAMS);
   // A search chip opens its session at the matching event (`useSeekParam`).
-  const [, setJumpAt] = useQueryState('at', parseAsInteger);
+  const [, setJumpAt] = useQueryState("at", parseAsInteger);
   // One sidebar: the list until a session is picked (or one is linked), then
   // only that session; "All sessions" flips back without touching the URL.
-  const [sidebarMode, setSidebarMode] = useState<'list' | 'session'>(() =>
-    data.selected ? 'session' : 'list'
+  const [sidebarMode, setSidebarMode] = useState<"list" | "session">(() =>
+    data.selected ? "session" : "list",
   );
   // An external store (localStorage-backed, every access guarded) so the
   // first client render already has the persisted value; SSR renders
@@ -197,7 +177,7 @@ export function SessionExplorer({
   const collapsed = useSyncExternalStore(
     subscribeSidebarCollapsed,
     getSidebarCollapsed,
-    getSidebarCollapsedServer
+    getSidebarCollapsedServer,
   );
   const setCollapsed = setSidebarCollapsed;
 
@@ -208,7 +188,7 @@ export function SessionExplorer({
       </div>
     );
   if (list.isError && !list.data) {
-    console.error('session explorer: session list failed', list.error);
+    console.error("session explorer: session list failed", list.error);
     return (
       <div className="flex flex-col gap-3">
         <InlineError
@@ -224,12 +204,7 @@ export function SessionExplorer({
   ) : null;
 
   const showLinked = !!data.selected && !scanning;
-  if (
-    !sessions.length &&
-    !data.debouncedSearch &&
-    !list.hasNextPage &&
-    !showLinked
-  ) {
+  if (!sessions.length && !data.debouncedSearch && !list.hasNextPage && !showLinked) {
     // The window select lives in the sidebar, which this state replaces, so
     // it is rendered here too -- otherwise "try a longer window" would have
     // no control to act on.
@@ -271,7 +246,7 @@ export function SessionExplorer({
       onOpen={(id) => {
         void setScopeParams(CLEAR_SCOPE_PARAMS);
         void data.setSelected(id);
-        setSidebarMode('session');
+        setSidebarMode("session");
       }}
       search={data.search}
       onSearch={(v) => void data.setSearch(v || null)}
@@ -286,19 +261,17 @@ export function SessionExplorer({
         void setJumpAt(seq);
       }}
       searchNote={
-        list.data?.pages[0]?.searchNote?.code === 'arguments' ? (
-          <p role="note" className="rounded-md bg-ds-warning-subtlest px-2 py-1.5 ds-text-body-xs-medium text-ds-warning-darker">
-            Command arguments are never stored, so they can&rsquo;t be searched. Showing sessions that ran{' '}
-            <code className="font-mono">{list.data.pages[0].searchNote.command}</code>.
+        list.data?.pages[0]?.searchNote?.code === "arguments" ? (
+          <p
+            role="note"
+            className="rounded-md bg-ds-warning-subtlest px-2 py-1.5 ds-text-body-xs-medium text-ds-warning-darker"
+          >
+            Command arguments are never stored, so they can&rsquo;t be searched. Showing sessions
+            that ran <code className="font-mono">{list.data.pages[0].searchNote.command}</code>.
           </p>
         ) : null
       }
-      header={
-        <SessionListHeader
-          count={sessions.length}
-          onCollapse={() => setCollapsed(true)}
-        />
-      }
+      header={<SessionListHeader count={sessions.length} onCollapse={() => setCollapsed(true)} />}
       toolbar={windowSelect}
     />
   );
@@ -306,18 +279,16 @@ export function SessionExplorer({
     mode: sidebarMode,
     collapsed,
     setCollapsed,
-    showList: () => setSidebarMode('list'),
-    showSession: () => setSidebarMode('session'),
+    showList: () => setSidebarMode("list"),
+    showSession: () => setSidebarMode("session"),
     list: listNode,
   };
 
   return (
     <div
       className={cn(
-        'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4',
-        collapsed
-          ? 'grid-cols-[40px_minmax(0,1fr)]'
-          : 'grid-cols-[300px_minmax(0,1fr)]'
+        "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-4",
+        collapsed ? "grid-cols-[40px_minmax(0,1fr)]" : "grid-cols-[300px_minmax(0,1fr)]",
       )}
     >
       <ExplorerBody
@@ -333,10 +304,7 @@ export function SessionExplorer({
 /** The sidebar column's slot: the explorer's full height, scrolling inside. */
 function SidebarSlot({ children }: { children: ReactNode }) {
   return (
-    <aside
-      aria-label="Session explorer sidebar"
-      className="h-full min-h-0 min-w-0"
-    >
+    <aside aria-label="Session explorer sidebar" className="h-full min-h-0 min-w-0">
       {children}
     </aside>
   );
@@ -358,10 +326,7 @@ function ExplorerBody({
   const listSidebar = (
     <SidebarSlot>
       {sidebar.collapsed ? (
-        <SidebarRail
-          label="Sessions"
-          onExpand={() => sidebar.setCollapsed(false)}
-        />
+        <SidebarRail label="Sessions" onExpand={() => sidebar.setCollapsed(false)} />
       ) : (
         sidebar.list
       )}
@@ -379,13 +344,13 @@ function ExplorerBody({
           <EmptyState
             title="Pick a session"
             description="Choose a session on the left to replay its map."
-          />
+          />,
         )}
       </>
     );
   }
   if (mapQuery.isError) {
-    console.error('session explorer: map failed', mapQuery.error);
+    console.error("session explorer: map failed", mapQuery.error);
     const copy = mapErrorCopy(mapQuery.error);
     return (
       <>
@@ -395,7 +360,7 @@ function ExplorerBody({
             title={copy.title}
             description={copy.description}
             onRetry={copy.retry ? () => void mapQuery.retry() : undefined}
-          />
+          />,
         )}
       </>
     );
@@ -408,7 +373,7 @@ function ExplorerBody({
           <div className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_300px] items-start gap-4 overflow-hidden">
             <MapSkeleton />
             <SidePanelsSkeleton />
-          </div>
+          </div>,
         )}
       </>
     );
@@ -423,17 +388,12 @@ function ExplorerBody({
             <InlineError
               title="This session could not be displayed."
               description="Pick another session from the list."
-            />
+            />,
           )}
         </>
       }
     >
-      <MapPlayer
-        sessionId={selectedId}
-        map={mapQuery.data}
-        row={row}
-        sidebar={sidebar}
-      />
+      <MapPlayer sessionId={selectedId} map={mapQuery.data} row={row} sidebar={sidebar} />
     </ErrorBoundary>
   );
 }
@@ -443,26 +403,25 @@ function mapErrorCopy(error: unknown): {
   description: string;
   retry: boolean;
 } {
-  const code = error instanceof SessionExplorerError ? error.code : '';
-  if (code === 'not_found') {
+  const code = error instanceof SessionExplorerError ? error.code : "";
+  if (code === "not_found") {
     return {
-      title: 'Map not available',
-      description:
-        'This session has no stored map. Pick another session from the list.',
+      title: "Map not available",
+      description: "This session has no stored map. Pick another session from the list.",
       retry: false,
     };
   }
-  if (code === 'unsupported_schema') {
+  if (code === "unsupported_schema") {
     return {
-      title: 'This session map needs a newer page',
+      title: "This session map needs a newer page",
       description:
-        'It was recorded in a format this page cannot draw yet. Refresh the page to pick up the latest version.',
+        "It was recorded in a format this page cannot draw yet. Refresh the page to pick up the latest version.",
       retry: false,
     };
   }
   return {
-    title: 'Could not load this session map',
-    description: 'Something went wrong fetching the map. Try again.',
+    title: "Could not load this session map",
+    description: "Something went wrong fetching the map. Try again.",
     retry: true,
   };
 }
@@ -485,21 +444,14 @@ function MapPlayer({
   sidebar: SidebarCtl;
 }) {
   const x = useExplorerScope(sessionId, map);
-  return (
-    <MapPlayerBody
-      key={x.key}
-      x={x}
-      row={row}
-      sidebar={sidebar}
-    />
-  );
+  return <MapPlayerBody key={x.key} x={x} row={row} sidebar={sidebar} />;
 }
 
 /** `?at=<seq>`: a deep link to one event (e.g. from an error row or a badge).
  * Seeks the replay to the event carrying that `seq` (or that index when no
  * event carries it), then drops the param so a later seek is not undone. */
 function useSeekParam(map: SessionMap, seek: (index: number) => void) {
-  const [at, setAt] = useQueryState('at', parseAsInteger);
+  const [at, setAt] = useQueryState("at", parseAsInteger);
   useEffect(() => {
     if (at == null) return;
     const n = map.events.length;
@@ -516,8 +468,8 @@ function useSeekParam(map: SessionMap, seek: (index: number) => void) {
 /** URL-backed sidebar tab. */
 function useSideTab() {
   const [sideTab, setSideTab] = useQueryState(
-    'stab',
-    parseAsStringEnum<SidebarTab>([...SIDEBAR_TABS])
+    "stab",
+    parseAsStringEnum<SidebarTab>([...SIDEBAR_TABS]),
   );
   return { sideTab, setSideTab };
 }
@@ -526,34 +478,32 @@ function useSideTab() {
 function useScopeActions(x: ExplorerScope) {
   const { setScope, lens, fullMap, setLens } = x;
   const selectTask = useCallback(
-    (n: number) =>
-      setScope((s0) => ({ ...s0, task: s0.task === n ? null : n })),
-    [setScope]
+    (n: number) => setScope((s0) => ({ ...s0, task: s0.task === n ? null : n })),
+    [setScope],
   );
   const selectModel = useCallback(
-    (m: string) =>
-      setScope((s0) => ({ ...s0, model: s0.model === m ? null : m })),
-    [setScope]
+    (m: string) => setScope((s0) => ({ ...s0, model: s0.model === m ? null : m })),
+    [setScope],
   );
   const onNodeAction = useCallback(
     (node: TreeNode): boolean => {
-      if (node.type === 'model') {
+      if (node.type === "model") {
         selectModel(node.name);
         return true;
       }
-      if (node.type !== 'agent' || lens !== 'main') return false;
-      const id = node.id.slice('agent:'.length);
+      if (node.type !== "agent" || lens !== "main") return false;
+      const id = node.id.slice("agent:".length);
       if (!fullMap.agents.some((a) => a.id === id)) return false;
       setLens(id);
       return true;
     },
-    [selectModel, lens, fullMap.agents, setLens]
+    [selectModel, lens, fullMap.agents, setLens],
   );
   return { selectTask, selectModel, onNodeAction };
 }
 
 const REPLAY_LABEL =
-  'Session replay. Space plays or pauses, arrow keys step, Shift steps 10, Home and End jump to the first and last event, E jumps to the next edit, X to the next error, D to the next delay, O to the next output, R to the next retry.';
+  "Session replay. Space plays or pauses, arrow keys step, Shift steps 10, Home and End jump to the first and last event, E jumps to the next edit, X to the next error, D to the next delay, O to the next output, R to the next retry.";
 
 /**
  * The fit-viewport replay: sidebar | (header with the filters on its line,
@@ -577,17 +527,12 @@ function MapPlayerBody({
   // Both pickers count inside the other filters: the Agent rows inside the
   // prompt/model scope, the Model rows inside the prompt.
   const agents = useMemo(
-    () =>
-      agentOptionsInScope(agentOptions(x.fullMap, x.ordinals), x.scopedMap),
-    [x.fullMap, x.ordinals, x.scopedMap]
+    () => agentOptionsInScope(agentOptions(x.fullMap, x.ordinals), x.scopedMap),
+    [x.fullMap, x.ordinals, x.scopedMap],
   );
   const pickerModels = useMemo(
-    () =>
-      scopedModelUsage(
-        x.models,
-        deriveScopeDoc(x.fullMap, { task: scope.task, model: null })
-      ),
-    [x.models, x.fullMap, scope.task]
+    () => scopedModelUsage(x.models, deriveScopeDoc(x.fullMap, { task: scope.task, model: null })),
+    [x.models, x.fullMap, scope.task],
   );
   const model = useMapModel(map);
   const playback = usePlaybackWindow(map);
@@ -599,14 +544,14 @@ function MapPlayerBody({
   // survives the re-scope where an index would not. The model filter and the
   // agent lens are cleared so they can't hide the error being jumped to (the
   // Errors tab lists every agent's errors).
-  const [, setAt] = useQueryState('at', parseAsInteger);
+  const [, setAt] = useQueryState("at", parseAsInteger);
   const jumpToTaskErrors = useCallback(
     (task: number | null, seq: number) => {
       x.setScope((s0) => ({ ...s0, task, model: null }), { clearLens: true });
-      void url.setSideTab('errors');
+      void url.setSideTab("errors");
       void setAt(seq);
     },
-    [x, url, setAt]
+    [x, url, setAt],
   );
   const subInfo = sub ? (x.subs.find((s) => s.id === sub) ?? null) : null;
   const hasEvents = hasReplayEvents(map);
@@ -628,7 +573,10 @@ function MapPlayerBody({
     // A lane was just turned on or expanded: scroll it into view. Not on
     // the first measurement, so opening a session never jumps the page.
     if (prev != null && dockExtra > prev)
-      columnRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+      columnRef.current?.scrollIntoView({
+        block: "end",
+        behavior: isReducedMotion() ? "instant" : "smooth",
+      });
   }, [dockExtra]);
 
   const insights = hasEvents ? (
@@ -644,9 +592,7 @@ function MapPlayerBody({
       onSelectModel={selectModel}
     />
   ) : (
-    <p className="ds-text-body-xs-medium text-ds-text-subtle">
-      Nothing in this scope.
-    </p>
+    <p className="ds-text-body-xs-medium text-ds-text-subtle">Nothing in this scope.</p>
   );
 
   return (
@@ -670,20 +616,22 @@ function MapPlayerBody({
       <div
         ref={columnRef}
         className="flex min-h-0 min-w-0 flex-col gap-3 outline-none"
-        style={
-          dockExtra ? { height: `calc(100% + ${dockExtra}px)` } : undefined
-        }
+        style={dockExtra ? { height: `calc(100% + ${dockExtra}px)` } : undefined}
         onKeyDown={playback.onKeyDown}
         role="region"
         tabIndex={-1}
         aria-label={REPLAY_LABEL}
       >
-        {map.session.timingApproximate && <p className="text-xs text-ds-text-subtle">来自 Lumo 已有消息记录；历史工具时序为近似值，未记录的用量保持未知。</p>}
+        {map.session.timingApproximate && (
+          <p className="text-xs text-ds-text-subtle">
+            来自 Lumo 已有消息记录；历史工具时序为近似值，未记录的用量保持未知。
+          </p>
+        )}
         <SessionHeader
           map={map}
           row={row}
           lensLabel={x.lensLabel}
-          onExitLens={() => x.setLens('main')}
+          onExitLens={() => x.setLens("main")}
           filters={
             <ExplorerToolbar
               tasks={x.tasks}

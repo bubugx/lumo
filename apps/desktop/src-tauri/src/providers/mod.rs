@@ -168,7 +168,13 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
                 | "item/permissions/requestApproval"
                 | "item/tool/requestUserInput"
                 | "session/request_permission"
+                | "mcpServer/elicitation/request"
         ) {
+            if method == "mcpServer/elicitation/request" && !approval::mcp_confirmation(params) {
+                p.emit("notice", json!({"message":"此 MCP 请求需要表单、外部登录或身份验证，当前客户端无法完成；已取消，请在服务原生界面处理后重试。","server":params["serverName"]}));
+                let _ = p.reply(v["id"].clone(), json!({"action":"cancel","content":null,"_meta":null})).await;
+                return true;
+            }
             let id = v["id"].to_string();
             p.approvals.lock().await.insert(id.clone(), v.clone());
             if *p.permission_mode.lock().await == PermissionMode::Full
@@ -181,7 +187,7 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
             if let Some(fields) = input.as_object_mut() {
                 fields.insert("approvalMethod".into(), json!(method));
             }
-            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"}));
+            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).or(params["message"].as_str()).or(params["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"}));
         } else {
             let _=p.write(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Lumo does not implement this client capability"}})).await;
         }

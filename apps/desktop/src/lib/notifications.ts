@@ -67,10 +67,7 @@ export const notificationProviders: {
     kind: "feishu",
     name: "飞书 / Lark",
     help: "在群设置中添加自定义机器人，复制 Webhook。启用签名校验时填写签名密钥；机器人设置了关键词时，请让任务名称包含关键词。",
-    fields: [
-      webhook,
-      { key: "secret", label: "签名密钥", secret: true, optional: true },
-    ],
+    fields: [webhook, { key: "secret", label: "签名密钥", secret: true, optional: true }],
   },
   {
     kind: "wecom",
@@ -169,8 +166,7 @@ export const notificationProviders: {
 ];
 export const notificationProvider = (kind: string) =>
   notificationProviders.find((p) => p.kind === kind);
-export const listNotificationChannels = () =>
-  call<NotificationChannel[]>("notification_channels");
+export const listNotificationChannels = () => call<NotificationChannel[]>("notification_channels");
 export const saveNotificationChannel = (channel: NotificationChannel) =>
   call<NotificationChannel>("notification_channel_save", { channel });
 export const deleteNotificationChannel = (id: string) =>

@@ -89,9 +89,7 @@ export function ArchivedSessions() {
             <Trash2 size={14} />
             删除所选
           </UiButton>
-          {chosen.length !== deletable.length && (
-            <small>执行中的会话将保留</small>
-          )}
+          {chosen.length !== deletable.length && <small>执行中的会话将保留</small>}
         </div>
       )}
       {list.map((t) => (
@@ -102,9 +100,7 @@ export function ArchivedSessions() {
             checked={selected.includes(t.id)}
             onChange={(e) =>
               setSelected((ids) =>
-                e.target.checked
-                  ? [...ids, t.id]
-                  : ids.filter((id) => id !== t.id),
+                e.target.checked ? [...ids, t.id] : ids.filter((id) => id !== t.id),
               )
             }
           />
@@ -112,36 +108,31 @@ export function ArchivedSessions() {
           <div>
             <strong>{t.name}</strong>
             <p>
-              {s.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                "未关联项目"}{" "}
-              · {new Date(t.archivedAt!).toLocaleDateString("zh-CN")}
+              {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"} ·{" "}
+              {new Date(t.archivedAt!).toLocaleDateString("zh-CN")}
               {sessionBusy(t) && " · 任务执行中"}
             </p>
           </div>
-          {sessionBusy(t) && (
-            <Loader2 size={15} className="spin" aria-label="任务执行中" />
-          )}
-          <UiButton
-            className="secondary"
-            onClick={() => s.archiveSession(t.id, false)}
-          >
+          {sessionBusy(t) && <Loader2 size={15} className="spin" aria-label="任务执行中" />}
+          <UiButton className="secondary" onClick={() => s.archiveSession(t.id, false)}>
             <ArchiveRestore size={14} />
             恢复
           </UiButton>
-          <SessionMore
-            session={t}
-            project={s.workspaces.find((w) => w.id === t.workspaceId)}
-          />
+          <SessionMore session={t} project={s.workspaces.find((w) => w.id === t.workspaceId)} />
         </article>
       ))}
       {!list.length && (
-        <Empty title={query || s.archiveWorkspaceId ? "没有匹配的归档会话" : "暂无归档会话"} description={query || s.archiveWorkspaceId ? "试试调整筛选条件。" : "归档后的会话会保留在这里。"} />
+        <Empty
+          title={query || s.archiveWorkspaceId ? "没有匹配的归档会话" : "暂无归档会话"}
+          description={
+            query || s.archiveWorkspaceId ? "试试调整筛选条件。" : "归档后的会话会保留在这里。"
+          }
+        />
       )}
       {deleting && (
         <Modal title="永久删除所选会话" onClose={() => setDeleting(false)}>
           <p>
-            将永久删除所选的 {deletable.length}{" "}
-            个已归档会话及其记录，无法撤销。项目文件会保留。
+            将永久删除所选的 {deletable.length} 个已归档会话及其记录，无法撤销。项目文件会保留。
           </p>
           <div className="modal-actions">
             <UiButton className="secondary" onClick={() => setDeleting(false)}>

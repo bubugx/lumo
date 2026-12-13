@@ -17,4 +17,4 @@ ENV NODE_ENV=production LUMO_SERVER_HOST=0.0.0.0 PORT=4545 LUMO_SERVER_DB=/data/
 USER node
 EXPOSE 4545
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s CMD node -e "fetch('http://127.0.0.1:4545/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["node", "apps/server/src/index.mjs"]
+CMD ["node", "--experimental-strip-types", "apps/server/src/index.ts"]

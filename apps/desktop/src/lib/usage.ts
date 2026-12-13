@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { call, desktop, uid } from "./bridge";
 import { serviceAddress } from "./service";
-import { UsageReporter, type UsageQueue, type UsageStatus } from "@lumo/usage";
+import { UsageReporter, type UsageQueue, type UsageStatus, type FeatureMetric } from "@lumo/usage";
 export { UsageReporter } from "@lumo/usage";
 export type { UsageMetrics } from "@lumo/usage";
 export const useUsageStatus = create<UsageStatus>(() => ({
@@ -9,16 +9,18 @@ export const useUsageStatus = create<UsageStatus>(() => ({
   phase: "disabled",
 }));
 export const usageMetricsEnabled = () => {
-  try { return localStorage.getItem("lumo.telemetry") !== "false"; } catch { return false; }
+  try {
+    return localStorage.getItem("lumo.telemetry") !== "false";
+  } catch {
+    return false;
+  }
 };
 let reporter: UsageReporter | undefined;
 export function initUsageMetrics() {
   if (!desktop || reporter) return;
   let initial: UsageQueue | undefined;
   try {
-    initial =
-      JSON.parse(localStorage.getItem("lumo.telemetry.queue") || "null") ||
-      undefined;
+    initial = JSON.parse(localStorage.getItem("lumo.telemetry.queue") || "null") || undefined;
   } catch {}
   reporter = new UsageReporter(
     async (metrics, batchId) => {
@@ -44,8 +46,7 @@ export function initUsageMetrics() {
       initial,
       id: uid,
       persist: (queue) => {
-        if (queue)
-          localStorage.setItem("lumo.telemetry.queue", JSON.stringify(queue));
+        if (queue) localStorage.setItem("lumo.telemetry.queue", JSON.stringify(queue));
         else localStorage.removeItem("lumo.telemetry.queue");
       },
       status: (status) => useUsageStatus.setState(status),
@@ -67,4 +68,7 @@ export function flushUsageMetrics() {
 }
 export function recordAgentOutcome(status: string) {
   reporter?.record(status);
+}
+export function recordFeatureUsage(metric: FeatureMetric) {
+  reporter?.recordFeature(metric);
 }

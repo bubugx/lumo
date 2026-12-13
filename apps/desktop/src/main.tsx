@@ -1,11 +1,11 @@
 import { Button as UiButton } from "@lumo/ui";
 import { createRoot } from "react-dom/client";
 import { startupPhase } from "./lib/startup";
-import "./styles.css";
-import "./pet.css";
-import "./theme.css";
-import "./onboarding.css";
-import "./quick-starts.css";
+import "./styles.less";
+import "./pet.less";
+import "./theme.less";
+import "./onboarding.less";
+import "./quick-starts.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
 import { prepareOnboarding } from "./lib/onboarding";
@@ -47,4 +47,4 @@ async function start() {
 }
 void start();
 
-import "@lumo/ui/style.css";
+import "@lumo/ui/style.less";

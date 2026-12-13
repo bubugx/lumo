@@ -6,9 +6,9 @@ import type {
   SessionExplorerSessionsPage,
   SessionExplorerStatus,
   SessionMap,
-} from '@/core/schema';
-import type { InsightsStats } from '@/core/insights';
-import type { AutotuneStatus, FixPreview, HealthReport } from '@/core/health';
+} from "@/core/schema";
+import type { InsightsStats } from "@/core/insights";
+import type { AutotuneStatus, FixPreview, HealthReport } from "@/core/health";
 
 export interface SessionsParams {
   /** inclusive UTC `YYYY-MM-DD` */
@@ -61,11 +61,20 @@ export interface SessionMapSource {
   /** Optional, local server only: Run health and its fixes for the range. */
   health?(range: { from?: string; to?: string }): Promise<HealthReport>;
   /** Optional, local server only: a fix action's file before and after. */
-  fixPreview?(p: { fix: string; i: number; file?: string; from?: string; to?: string }): Promise<FixPreview>;
+  fixPreview?(p: {
+    fix: string;
+    i: number;
+    file?: string;
+    from?: string;
+    to?: string;
+  }): Promise<FixPreview>;
   /** Optional, local server only: Autotune's settings, queue and log. */
   autotune?(): Promise<AutotuneStatus>;
   /** Optional, local server only: a write (`/api/fix`, `/api/repos`, `/api/autotune`). */
-  write?(path: '/api/fix' | '/api/repos' | '/api/autotune', body: Record<string, unknown>): Promise<unknown>;
+  write?(
+    path: "/api/fix" | "/api/repos" | "/api/autotune",
+    body: Record<string, unknown>,
+  ): Promise<unknown>;
 }
 
 /** Max ids per `maps()` call. */

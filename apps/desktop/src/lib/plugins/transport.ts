@@ -65,12 +65,9 @@ export class NativePluginTransport {
     receive: (message: PluginMessage) => void,
     bounds: PluginBounds = { x: 0, y: 0, width: 1, height: 1 },
   ): Promise<void> {
-    this.unlisten = await listen<PluginMessage>(
-      `plugin-surface-${this.instance}`,
-      (event) => {
-        if (!this.stopped) receive(event.payload);
-      },
-    );
+    this.unlisten = await listen<PluginMessage>(`plugin-surface-${this.instance}`, (event) => {
+      if (!this.stopped) receive(event.payload);
+    });
     if (this.stopped) {
       this.unlisten();
       return;
@@ -97,12 +94,7 @@ export class NativePluginTransport {
     }).catch(() => {});
   }
 
-  async layout(
-    bounds: PluginBounds,
-    visible: boolean,
-    zoom: number,
-    radius = 0,
-  ): Promise<void> {
+  async layout(bounds: PluginBounds, visible: boolean, zoom: number, radius = 0): Promise<void> {
     const revision = ++this.layoutRevision;
     if (!this.opened) await this.opening;
     if (!this.stopped && revision === this.layoutRevision)
@@ -143,20 +135,13 @@ export class NativePluginTransport {
 /** Browser preview only: dedicated MessagePort, without a process guarantee. */
 export class PreviewPluginTransport {
   private port?: MessagePort;
-  private events = new EventCoalescer((message) =>
-    this.port?.postMessage(message),
-  );
-  connect(
-    frame: HTMLIFrameElement,
-    receive: (message: PluginMessage) => void,
-  ): void {
+  private events = new EventCoalescer((message) => this.port?.postMessage(message));
+  connect(frame: HTMLIFrameElement, receive: (message: PluginMessage) => void): void {
     this.port?.close();
     const channel = new MessageChannel();
     this.port = channel.port1;
     this.port.onmessage = (event) => receive(event.data);
-    frame.contentWindow?.postMessage({ event: "runtime.connect" }, "*", [
-      channel.port2,
-    ]);
+    frame.contentWindow?.postMessage({ event: "runtime.connect" }, "*", [channel.port2]);
   }
   send(message: PluginMessage): void {
     this.events.send(message);

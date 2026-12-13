@@ -41,8 +41,7 @@ const steps = [
         工作就在手边。
       </>
     ),
-    description:
-      "在同一个窗口查看变更、使用终端与浏览网页。项目随时添加，也可以从空白开始。",
+    description: "在同一个窗口查看变更、使用终端与浏览网页。项目随时添加，也可以从空白开始。",
     state: "running",
   },
   {
@@ -111,10 +110,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <div
                 className={`onboarding-companion ${step === 1 || step === 2 ? "scene-hidden" : ""}`}
               >
-                <Companion
-                  status={data.state as CompanionState}
-                  interactive={false}
-                />
+                <Companion status={data.state as CompanionState} interactive={false} />
               </div>
               {step === 0 && (
                 <div className="welcome-capabilities">
@@ -161,13 +157,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
             <div className="onboarding-content" key={step}>
               <div className="onboarding-copy">
                 <span className="onboarding-eyebrow">{data.eyebrow}</span>
-                <Dialog.Title className="onboarding-title">
-                  {data.title}
-                </Dialog.Title>
-                <Dialog.Description
-                  id="onboarding-description"
-                  className="onboarding-description"
-                >
+                <Dialog.Title className="onboarding-title">{data.title}</Dialog.Title>
+                <Dialog.Description id="onboarding-description" className="onboarding-description">
                   {data.description}
                 </Dialog.Description>
                 {step === 0 && (
@@ -212,9 +203,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                       <ArrowRight size={13} />
                       <span>测试检查</span>
                     </div>
-                    <p>
-                      为角色指定身份、Agent、模型和头像，建立适合你的协作方式。
-                    </p>
+                    <p>为角色指定身份、Agent、模型和头像，建立适合你的协作方式。</p>
                   </div>
                 )}
                 {step === 3 && <AgentImport />}
@@ -222,11 +211,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
             </div>
           </div>
           <footer className="onboarding-footer">
-            <div
-              className="onboarding-steps"
-              role="group"
-              aria-label="引导步骤"
-            >
+            <div className="onboarding-steps" role="group" aria-label="引导步骤">
               {steps.map((_, i) => (
                 <UiButton
                   key={i}
@@ -239,10 +224,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
             </div>
             <div className="onboarding-actions">
               {step > 0 && (
-                <UiButton
-                  className="secondary"
-                  onClick={() => setStep((s) => s - 1)}
-                >
+                <UiButton className="secondary" onClick={() => setStep((s) => s - 1)}>
                   <ArrowLeft size={15} />
                   上一步
                 </UiButton>
@@ -251,11 +233,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 className="primary"
                 onClick={() => (step === 3 ? onClose() : setStep((s) => s + 1))}
               >
-                {step === 3
-                  ? "开始使用 Lumo"
-                  : step === 0
-                    ? "认识 Lumo"
-                    : "继续"}
+                {step === 3 ? "开始使用 Lumo" : step === 0 ? "认识 Lumo" : "继续"}
                 <ArrowRight size={15} />
               </UiButton>
             </div>
@@ -338,18 +316,10 @@ function TeamScene() {
           className="team-connections"
         />
         <circle className="team-orbit-dot" r="4">
-          <animateMotion
-            dur="4s"
-            repeatCount="indefinite"
-            path="M90 65L210 160L335 80"
-          />
+          <animateMotion dur="4s" repeatCount="indefinite" path="M90 65L210 160L335 80" />
         </circle>
         <circle className="team-orbit-dot second" r="4">
-          <animateMotion
-            dur="5s"
-            repeatCount="indefinite"
-            path="M320 265L210 160L95 255"
-          />
+          <animateMotion dur="5s" repeatCount="indefinite" path="M320 265L210 160L95 255" />
         </circle>
       </svg>
       <div className="team-hub">

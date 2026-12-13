@@ -301,6 +301,78 @@ pub async fn notification_control_pending(
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn notification_control_propose(
+    app: AppHandle,
+    id: String,
+) -> Result<crate::task_inbox::Item, String> {
+    let next = app.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        propose(
+            &next.state::<Notifications>(),
+            &next.state::<crate::Hub>().host,
+            &id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::task_inbox::changed(&app);
+    Ok(item)
+}
+fn propose(
+    notifications: &Notifications,
+    store: &crate::host_store::HostStore,
+    id: &str,
+) -> Result<crate::task_inbox::Item, String> {
+    let (incoming, _) = load(notifications, id)?;
+    let channel = current_channel(notifications, &incoming)?;
+    let rest = incoming
+        .text
+        .trim()
+        .strip_prefix("/propose")
+        .ok_or("请使用 /propose 任务内容")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return Err("请使用 /propose 任务内容".into());
+    }
+    let text = rest.trim();
+    if text.is_empty() {
+        return Err("任务内容不能为空".into());
+    }
+    let proposal = crate::task_inbox::Proposal {
+        idempotency_key: incoming.id.clone(),
+        draft: crate::task_inbox::Draft {
+            title: text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect(),
+            instruction: text.into(),
+            note: "".into(),
+            workspace_id: channel.get("controlWorkspaceId").into(),
+            agent_id: channel.get("controlAgentId").into(),
+            profile_id: "".into(),
+            permission_mode: "ask".into(),
+            parameters: Default::default(),
+        },
+        project_required: true,
+        required_parameters: vec![],
+    };
+    let source = crate::task_inbox::Source {
+        kind: "channel".into(),
+        id: format!("channel:{}", channel.id),
+        name: channel.name,
+        event_id: incoming.id.clone(),
+        session_id: None,
+        evidence: Some(format!("发送者：{} · 已授权聊天请求", incoming.sender)),
+    };
+    let item = crate::task_inbox::submit(store, proposal, source)?;
+    // Commit first so a crash before claiming is recovered by the same key.
+    claim(notifications, id, &format!("proposal:{}", item.id))?;
+    Ok(item)
+}
+
 fn pending(state: &Notifications) -> Result<Vec<Incoming>, String> {
     if !state.root.join("notifications/control/inbox.sqlite").try_exists().map_err(|_| "任务收件箱不可用")? {
         return Ok(Vec::new());

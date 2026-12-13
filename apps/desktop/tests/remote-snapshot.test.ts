@@ -10,12 +10,10 @@ test("large Chinese histories fit an encrypted relay frame and keep the selected
   }));
   const latest = sessions[4].messages.at(-1)!.text;
   const result = limitSnapshot({ sessions }, "4");
-  expect(
-    new TextEncoder().encode(JSON.stringify(result)).length,
-  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
-  expect(result.sessions.find((s) => s.id === "4")!.messages.at(-1)!.text).toBe(
-    latest,
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
   );
+  expect(result.sessions.find((s) => s.id === "4")!.messages.at(-1)!.text).toBe(latest);
   expect(result.truncated).toBe(true);
 });
 
@@ -60,17 +58,15 @@ test("execution details stay within encrypted frame budget without losing block 
     ],
   };
   const result = limitSnapshot(value, "current");
-  expect(
-    new TextEncoder().encode(JSON.stringify(result)).length,
-  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
   expect(result.sessions[0].messages[0].blocks.map((b) => b.id)).toEqual(
     Array.from({ length: 120 }, (_, i) => `call-${i}`),
   );
-  expect(
-    result.sessions[0].messages[0].blocks.some((b) =>
-      b.text.endsWith("…[内容已截取]"),
-    ),
-  ).toBe(true);
+  expect(result.sessions[0].messages[0].blocks.some((b) => b.text.endsWith("…[内容已截取]"))).toBe(
+    true,
+  );
 });
 
 test("queued task previews fit the encrypted snapshot without dropping identity or revision", () => {
@@ -88,12 +84,12 @@ test("queued task previews fit the encrypted snapshot without dropping identity 
     ],
   };
   const result = limitSnapshot(value, "current");
-  expect(
-    new TextEncoder().encode(JSON.stringify(result)).length,
-  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
-  expect(
-    result.sessions[0].queuedMessages.map((m) => [m.id, m.revision]),
-  ).toEqual(Array.from({ length: 50 }, (_, i) => [`queued-${i}`, i]));
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
+  expect(result.sessions[0].queuedMessages.map((m) => [m.id, m.revision])).toEqual(
+    Array.from({ length: 50 }, (_, i) => [`queued-${i}`, i]),
+  );
 });
 
 test("byte accounting handles JSON escapes, surrogate boundaries and oversized catalog strings", () => {
@@ -107,24 +103,18 @@ test("byte accounting handles JSON escapes, surrogate boundaries and oversized c
       ...Array.from({ length: 40 }, (_, i) => ({
         id: `other-${i}`,
         metadata: "x".repeat(10000),
-        messages: [
-          { text: "history" },
-          { text, blocks: [{ id: `block-${i}`, text }] },
-        ],
+        messages: [{ text: "history" }, { text, blocks: [{ id: `block-${i}`, text }] }],
       })),
       {
         id: "current",
-        messages: [
-          { text: "older" },
-          { text, approval, blocks: [{ id: "selected", text }] },
-        ],
+        messages: [{ text: "older" }, { text, approval, blocks: [{ id: "selected", text }] }],
       },
     ],
   };
   const result = limitSnapshot(value, "current");
-  expect(
-    new TextEncoder().encode(JSON.stringify(result)).length,
-  ).toBeLessThanOrEqual(SNAPSHOT_BYTES + 30);
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
   const selected = result.sessions.find((s) => s.id === "current")!;
   expect(result.sessions.length).toBe(41);
   expect(selected.messages).toHaveLength(1);
@@ -133,18 +123,36 @@ test("byte accounting handles JSON escapes, surrogate boundaries and oversized c
   expect(result.truncated).toBe(true);
 });
 
-test('verbose tool output does not collapse the selected conversation to a single message',()=>{
- const messages=Array.from({length:25},(_,i)=>({text:'Turn '+i,blocks:[{id:'tool-'+i,text:'大段工具结果'.repeat(5000)}]}));
- const result=limitSnapshot({sessions:[{id:'selected',messages}]},'selected');
- expect(result.sessions[0].messages).toHaveLength(25);
- expect(result.sessions[0].messages.map(m=>m.text)).toEqual(Array.from({length:25},(_,i)=>'Turn '+i));
- expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(SNAPSHOT_BYTES+30);
+test("verbose tool output does not collapse the selected conversation to a single message", () => {
+  const messages = Array.from({ length: 25 }, (_, i) => ({
+    text: "Turn " + i,
+    blocks: [{ id: "tool-" + i, text: "大段工具结果".repeat(5000) }],
+  }));
+  const result = limitSnapshot({ sessions: [{ id: "selected", messages }] }, "selected");
+  expect(result.sessions[0].messages).toHaveLength(25);
+  expect(result.sessions[0].messages.map((m) => m.text)).toEqual(
+    Array.from({ length: 25 }, (_, i) => "Turn " + i),
+  );
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
 });
 
-test('a single reply with many short tool summaries fits without losing tool identities',()=>{
- const messages=[{text:'working',blocks:Array.from({length:900},(_,i)=>({id:'b-'+i,text:'输出'.repeat(260),summary:{label:'运行工具',detail:'冗长命令参数'.repeat(100)}}))}];
- const result=limitSnapshot({sessions:[{id:'current',messages}]},'current');
- expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(SNAPSHOT_BYTES+30);
- expect(result.sessions[0].messages[0].blocks).toHaveLength(900);
- expect(result.sessions[0].messages[0].blocks.at(-1)?.id).toBe('b-899');
+test("a single reply with many short tool summaries fits without losing tool identities", () => {
+  const messages = [
+    {
+      text: "working",
+      blocks: Array.from({ length: 900 }, (_, i) => ({
+        id: "b-" + i,
+        text: "输出".repeat(260),
+        summary: { label: "运行工具", detail: "冗长命令参数".repeat(100) },
+      })),
+    },
+  ];
+  const result = limitSnapshot({ sessions: [{ id: "current", messages }] }, "current");
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
+  expect(result.sessions[0].messages[0].blocks).toHaveLength(900);
+  expect(result.sessions[0].messages[0].blocks.at(-1)?.id).toBe("b-899");
 });

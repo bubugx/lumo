@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "main": "index.js",
-  "types": "index.d.ts"
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json"
+  }
 }

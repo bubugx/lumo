@@ -27,7 +27,11 @@ export function Popover({
   tooltip?: string;
 }) {
   const scope = useScopeDismiss(() => onOpenChange?.(false));
-  const button = <RPopover.Trigger asChild>{trigger || <UiButton aria-label={label}>选择</UiButton>}</RPopover.Trigger>;
+  const button = (
+    <RPopover.Trigger asChild>
+      {trigger || <UiButton aria-label={label}>选择</UiButton>}
+    </RPopover.Trigger>
+  );
   return (
     <RPopover.Root key={scope} open={open} onOpenChange={onOpenChange}>
       {tooltip ? <Tooltip label={tooltip}>{button}</Tooltip> : button}

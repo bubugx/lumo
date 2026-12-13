@@ -1,14 +1,7 @@
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn, execFileSync } from "node:child_process";
-import {
-  mkdir,
-  mkdtemp,
-  writeFile,
-  readFile,
-  rm,
-  realpath,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, realpath } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -84,11 +77,7 @@ const query = (sql) =>
   JSON.parse(
     execFileSync(
       "sqlite3",
-      [
-        "-json",
-        pathToFileURL(database).href + "?mode=rw",
-        "PRAGMA query_only=ON; " + sql,
-      ],
+      ["-json", pathToFileURL(database).href + "?mode=rw", "PRAGMA query_only=ON; " + sql],
       { encoding: "utf8" },
     ) || "[]",
   );
@@ -100,8 +89,7 @@ const server = createServer(async (req, res) => {
   let data = "";
   for await (const c of req) data += c;
   try {
-    if (req.url === "/second-index")
-      secondIndex = await readFile(join(project, ".git/index"));
+    if (req.url === "/second-index") secondIndex = await readFile(join(project, ".git/index"));
     if (req.url === "/stage") {
       res.end(
         JSON.stringify({
@@ -114,22 +102,17 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === "/pause-seed") await writeFile(pause, "pause");
     if (req.url === "/crash-seed") {
-      const rows = query("SELECT document FROM task_checkpoint_seeds").map(
-        (r) => JSON.parse(r.document),
+      const rows = query("SELECT document FROM task_checkpoint_seeds").map((r) =>
+        JSON.parse(r.document),
       );
       assert.equal(rows.length, 1);
       seedRun = rows[0].run_id;
       restartSession = rows[0].session_id;
       assert.equal(
-        query(
-          "SELECT status FROM host_commands WHERE command_id='" + seedRun + "'",
-        )[0].status,
+        query("SELECT status FROM host_commands WHERE command_id='" + seedRun + "'")[0].status,
         "running",
       );
-      const calls = (await readFile(log, "utf8"))
-        .trim()
-        .split("\n")
-        .map(JSON.parse);
+      const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
       assert.equal(calls.filter((c) => c.kind === "turn").length, 1);
       assert.equal(calls.filter((c) => c.kind === "unacknowledged").length, 1);
       res.end("ok");
@@ -145,10 +128,7 @@ const server = createServer(async (req, res) => {
       ).map((r) => JSON.parse(r.document));
       assert.equal(pending.length, 1);
       restartSession = pending[0].session_id;
-      assert.equal(
-        await readFile(join(project, "notes.md"), "utf8"),
-        "# 用户恢复之后的编辑\n",
-      );
+      assert.equal(await readFile(join(project, "notes.md"), "utf8"), "# 用户恢复之后的编辑\n");
       res.end("ok");
       native.once("exit", () => {
         native = launchNative();
@@ -161,41 +141,23 @@ const server = createServer(async (req, res) => {
         await readFile(join(project, "notes.md"), "utf8"),
         "# Agent 更新\n\n执行后的内容\n",
       );
-      assert.equal(
-        await readFile(join(project, "created.txt"), "utf8"),
-        "created\n",
-      );
+      assert.equal(await readFile(join(project, "created.txt"), "utf8"), "created\n");
       await assert.rejects(readFile(join(project, "deleted.txt")), {
         code: "ENOENT",
       });
       assert.ok(secondIndex);
-      assert.deepEqual(
-        await readFile(join(project, ".git/index")),
-        secondIndex,
+      assert.deepEqual(await readFile(join(project, ".git/index")), secondIndex);
+      const restored = query("SELECT document FROM task_checkpoint_restores").map((r) =>
+        JSON.parse(r.document),
       );
-      const restored = query(
-        "SELECT document FROM task_checkpoint_restores",
-      ).map((r) => JSON.parse(r.document));
       assert.equal(restored.length, 2);
       assert.equal(restored.filter((r) => r.compensated).length, 1);
     }
     if (req.url === "/verify-restored") {
-      assert.deepEqual(
-        await readFile(join(project, "notes.md")),
-        Buffer.from("# 用户未暂存\r\n"),
-      );
-      assert.deepEqual(
-        await readFile(join(project, ".git/index")),
-        originalIndex,
-      );
-      assert.deepEqual(
-        await readFile(join(project, "original.bin")),
-        Buffer.from([0, 1, 255]),
-      );
-      assert.equal(
-        await readFile(join(project, "deleted.txt"), "utf8"),
-        "keep before\n",
-      );
+      assert.deepEqual(await readFile(join(project, "notes.md")), Buffer.from("# 用户未暂存\r\n"));
+      assert.deepEqual(await readFile(join(project, ".git/index")), originalIndex);
+      assert.deepEqual(await readFile(join(project, "original.bin")), Buffer.from([0, 1, 255]));
+      assert.equal(await readFile(join(project, "deleted.txt"), "utf8"), "keep before\n");
       await assert.rejects(readFile(join(project, "created.txt")), {
         code: "ENOENT",
       });
@@ -203,23 +165,17 @@ const server = createServer(async (req, res) => {
         execFileSync("git", ["rev-parse", "HEAD"], { cwd: project }).toString(),
         originalHead,
       );
-      const intents = query(
-        "SELECT document FROM task_checkpoint_restores",
-      ).map((r) => JSON.parse(r.document));
+      const intents = query("SELECT document FROM task_checkpoint_restores").map((r) =>
+        JSON.parse(r.document),
+      );
       assert.equal(intents.length, 1);
       assert.equal(intents[0].phase, "published");
       assert.equal(intents[0].completed, true);
-      const ledger = query(
-        "SELECT ledger FROM task_checkpoint_activities LIMIT 1",
-      )[0].ledger;
+      const ledger = query("SELECT ledger FROM task_checkpoint_activities LIMIT 1")[0].ledger;
       const active = JSON.parse(
         execFileSync(
           "sqlite3",
-          [
-            "-json",
-            ledger,
-            "PRAGMA query_only=ON; SELECT * FROM restores WHERE active=1",
-          ],
+          ["-json", ledger, "PRAGMA query_only=ON; SELECT * FROM restores WHERE active=1"],
           { encoding: "utf8" },
         ) || "[]",
       );
@@ -227,10 +183,7 @@ const server = createServer(async (req, res) => {
       await writeFile(join(project, "notes.md"), "# 用户恢复之后的编辑\n");
     }
     if (req.url === "/verify-later")
-      assert.equal(
-        await readFile(join(project, "notes.md"), "utf8"),
-        "# 用户恢复之后的编辑\n",
-      );
+      assert.equal(await readFile(join(project, "notes.md"), "utf8"), "# 用户恢复之后的编辑\n");
     res.end("ok");
   } catch (error) {
     console.error("CHECK FAILED", req.url, error);
@@ -273,7 +226,7 @@ const initialMessages = seedScenario
     ]
   : [];
 const source = `
-import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,syncHostProjection}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.css';import'./theme.css';import'./pet.css';import'./onboarding.css';import'./quick-starts.css';
+import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,syncHostProjection}from'./lib/store';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const state=()=>useHub.getState(),wait=ms=>new Promise(r=>setTimeout(r,ms));
 const check=(v,m)=>{if(!v)throw Error(m)};
@@ -434,20 +387,14 @@ try {
       { cwd: resolve("apps/desktop"), stdio: "inherit" },
     );
     child.on("error", reject);
-    child.on("exit", (code) =>
-      code === 0 ? done() : reject(Error("native build " + code)),
-    );
+    child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
   });
   native = launchNative();
   let timer;
   const report = await Promise.race([
     result,
     new Promise(
-      (_, reject) =>
-        (timer = setTimeout(
-          () => reject(Error("native restore timeout")),
-          90000,
-        )),
+      (_, reject) => (timer = setTimeout(() => reject(Error("native restore timeout")), 90000)),
     ),
   ]).finally(() => clearTimeout(timer));
   await writeFile(
@@ -457,11 +404,7 @@ try {
     JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
-  const calls = (await readFile(log, "utf8"))
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map(JSON.parse);
+  const calls = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
   assert.equal(
     calls.filter((c) => c.kind === "turn").length,
     2,
@@ -489,8 +432,8 @@ try {
       "original dispatch evidence lost",
     );
   }
-  const status = query("SELECT document FROM task_checkpoint_restores").map(
-    (r) => JSON.parse(r.document),
+  const status = query("SELECT document FROM task_checkpoint_restores").map((r) =>
+    JSON.parse(r.document),
   )[0];
   assert.equal(status.fork.goalDetached, true);
   assert.ok(status.rescue.reference);
@@ -500,16 +443,11 @@ try {
   native?.kill();
   server.close();
   try {
-    const ledger = query(
-      "SELECT ledger FROM task_checkpoint_activities LIMIT 1",
-    )[0]?.ledger;
+    const ledger = query("SELECT ledger FROM task_checkpoint_activities LIMIT 1")[0]?.ledger;
     const base = join(homedir(), ".lumo/worktree-runtime");
     if (ledger) {
       assert.ok(ledger.startsWith(base + "/"));
-      assert.match(
-        ledger.slice(base.length),
-        /^\/[a-f0-9]{64}\/activity\.sqlite$/,
-      );
+      assert.match(ledger.slice(base.length), /^\/[a-f0-9]{64}\/activity\.sqlite$/);
       await rm(dirname(ledger), { recursive: true, force: true });
     }
   } catch {}

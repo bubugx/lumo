@@ -1,9 +1,5 @@
 import type { Message, Session } from "./types";
-import type {
-  PreparedQueueTurn,
-  QueueEntry,
-  QueueSnapshot,
-} from "./host-queue";
+import type { PreparedQueueTurn, QueueEntry, QueueSnapshot } from "./host-queue";
 
 /** Resumes an interrupted migration by reading native truth before creating any
  * new run IDs. The local message is removed only by a committed host entry. */
@@ -19,11 +15,7 @@ export async function migrateLegacyQueue(options: {
   apply: (entry: QueueEntry) => void;
 }) {
   let session = options.session();
-  if (
-    !session ||
-    session.mode !== "single" ||
-    !session.queuedMessages?.some((m) => !m.hostQueued)
-  )
+  if (!session || session.mode !== "single" || !session.queuedMessages?.some((m) => !m.hostQueued))
     return;
   options.hydrate(await options.refresh());
   session = options.session();

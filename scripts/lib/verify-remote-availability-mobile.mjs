@@ -5,20 +5,11 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 // Production Expo export connected to the actual native host, no RPC adapters.
-export async function verifyRemoteMobile({
-  link,
-  output,
-  pass,
-  stopHost,
-  startHost,
-}) {
+export async function verifyRemoteMobile({ link, output, pass, stopHost, startHost }) {
   const root = resolve("apps/mobile/dist");
   const server = createServer(async (req, res) => {
     try {
-      let path = resolve(
-        root,
-        "." + new URL(req.url, "http://localhost").pathname,
-      );
+      let path = resolve(root, "." + new URL(req.url, "http://localhost").pathname);
       if (path !== root && !path.startsWith(root + "/")) throw Error("path");
       if (path === root) path = join(root, "index.html");
       res.setHeader(
@@ -57,8 +48,8 @@ export async function verifyRemoteMobile({
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const ui = `http://127.0.0.1:${server.address().port}/`;
-    const button = (name) => page.getByRole("button", {name, exact: true});
-    const composer = page.getByRole("textbox", {name: "任务消息", exact: true});
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
     const openAvailability = async () => {
       await button("更多").click();
       await button("远程可用性").click();
@@ -68,27 +59,29 @@ export async function verifyRemoteMobile({
       await button("会话模式").click();
       await button("后台执行").click();
       await button("选择项目").click();
-      await page.getByRole("dialog", {name: "选择面板", exact: true})
-        .getByText("隔离验收项目", {exact: true}).click();
+      await page
+        .getByRole("dialog", { name: "选择面板", exact: true })
+        .getByText("隔离验收项目", { exact: true })
+        .click();
       await composer.fill(text);
       await button("发送消息").click();
-      await page.getByText(text, {exact: true}).waitFor();
+      await page.getByText(text, { exact: true }).waitFor();
     };
     await page.goto(ui);
     await submit("从手机页面提交的后台工作");
-    await page.getByText("RECOVERY_COMPLETE", {exact: true}).first().waitFor();
-    await page.screenshot({path: join(output, "mobile-background-conversation.png")});
+    await page.getByText("RECOVERY_COMPLETE", { exact: true }).first().waitFor();
+    await page.screenshot({ path: join(output, "mobile-background-conversation.png") });
     pass("手机生产页面从会话发送后台任务，通过真实中继显示完成结果");
 
     await submit("APPROVE_REMOTE");
-    await page.getByText("echo REMOTE_APPROVAL", {exact: true}).first().waitFor();
+    await page.getByText("echo REMOTE_APPROVAL", { exact: true }).first().waitFor();
     await button("允许").last().click();
-    await page.getByText("REMOTE_APPROVAL_ACCEPTED", {exact: true}).first().waitFor();
+    await page.getByText("REMOTE_APPROVAL_ACCEPTED", { exact: true }).first().waitFor();
 
     await submit("ASK_REMOTE");
-    await page.getByLabel("选择这次任务的执行方式", {exact: true}).fill("仅验证");
+    await page.getByLabel("选择这次任务的执行方式", { exact: true }).fill("仅验证");
     await button("提交回答").last().click();
-    await page.getByText("REMOTE_ANSWER:仅验证", {exact: true}).first().waitFor();
+    await page.getByText("REMOTE_ANSWER:仅验证", { exact: true }).first().waitFor();
     const taskUrl = page.url();
     pass("手机会话展示审批命令和问题，真实子进程收到允许决定与回答");
     await page.goto(ui);
@@ -99,21 +92,15 @@ export async function verifyRemoteMobile({
     });
     await toggle.click();
     await page.waitForFunction(() => {
-      const el = document.querySelector(
-        'input[aria-label="接电时保持远程可用"]',
-      );
+      const el = document.querySelector('input[aria-label="接电时保持远程可用"]');
       return el && !el.checked && !el.disabled;
     });
     await toggle.click();
     await page.waitForFunction(() => {
-      const el = document.querySelector(
-        'input[aria-label="接电时保持远程可用"]',
-      );
+      const el = document.querySelector('input[aria-label="接电时保持远程可用"]');
       return el && el.checked && !el.disabled;
     });
-    await page
-      .getByText("后台运行中 · 可以熄屏和锁屏", { exact: true })
-      .waitFor();
+    await page.getByText("后台运行中 · 可以熄屏和锁屏", { exact: true }).waitFor();
     pass("手机开关可修改真实电脑的电源保护配置");
     for (const [width, height] of [
       [375, 667],
@@ -121,13 +108,9 @@ export async function verifyRemoteMobile({
       [852, 393],
     ]) {
       await page.setViewportSize({ width, height });
-      await page
-        .getByText("离开电脑后工作", { exact: true })
-        .scrollIntoViewIfNeeded();
+      await page.getByText("离开电脑后工作", { exact: true }).scrollIntoViewIfNeeded();
       assert(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth + 1,
-        ),
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
         "horizontal page overflow",
       );
       await page.screenshot({
@@ -137,23 +120,13 @@ export async function verifyRemoteMobile({
     }
     pass("手机页面在小屏、大屏和横屏均可操作且无页面水平溢出");
     await stopHost();
-    await page
-      .getByText("以下为上次在线配置，不代表电脑当前状态。", { exact: true })
-      .waitFor();
+    await page.getByText("以下为上次在线配置，不代表电脑当前状态。", { exact: true }).waitFor();
     assert(await toggle.isDisabled());
-    assert(
-      await page
-        .getByRole("button", { name: "唤醒电脑", exact: true })
-        .isDisabled(),
-    );
+    assert(await page.getByRole("button", { name: "唤醒电脑", exact: true }).isDisabled());
     await page.reload();
     await openAvailability();
-    await page
-      .getByText("以下为上次在线配置，不代表电脑当前状态。", { exact: true })
-      .waitFor();
-    await page
-      .getByText("离开电脑后工作", { exact: true })
-      .scrollIntoViewIfNeeded();
+    await page.getByText("以下为上次在线配置，不代表电脑当前状态。", { exact: true }).waitFor();
+    await page.getByText("离开电脑后工作", { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({
       path: join(output, "mobile-offline.png"),
       fullPage: true,
@@ -161,7 +134,10 @@ export async function verifyRemoteMobile({
     pass("手机离线和刷新后保留设备配置，并明确禁用无桥接器的唤醒");
     await startHost();
     await page.goto(taskUrl);
-    await page.getByText("REMOTE_ANSWER:仅验证", { exact: true }).first().waitFor({ timeout: 60000 });
+    await page
+      .getByText("REMOTE_ANSWER:仅验证", { exact: true })
+      .first()
+      .waitFor({ timeout: 60000 });
     assert.deepEqual(errors, []);
     pass("手机页面在电脑重启后自动恢复连接和原生任务历史，无 JS 页面异常");
   } finally {

@@ -1,9 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  recordUsage,
-  summarizeUsage,
-  quotaWindows,
-} from "../src/lib/agent-usage";
+import { recordUsage, summarizeUsage, quotaWindows } from "../src/lib/agent-usage";
 describe("reported usage ledger", () => {
   it("does not turn unavailable, partial or invalid subscription buckets into a remaining balance", () => {
     expect(quotaWindows()).toEqual([]);
@@ -89,11 +85,9 @@ describe("reported usage ledger", () => {
       total: 10,
       cost: 0.02,
     });
-    expect(
-      summarizeUsage(
-        Object.values(records).filter((r) => r.agentId === "cursor"),
-      ).known,
-    ).toBe(false);
+    expect(summarizeUsage(Object.values(records).filter((r) => r.agentId === "cursor")).known).toBe(
+      false,
+    );
   });
   it("retains ledger independently from conversation deletion and rejects malformed counters", () => {
     const records = recordUsage({}, "codex", "", {

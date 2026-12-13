@@ -31,17 +31,26 @@ const directive = (tasks: TeamTask[] = [], state = "complete") =>
   `<lumo-team>${JSON.stringify({ state, tasks })}</lumo-team>`;
 it("reports only fully emitted objects from the latest control draft without exposing instructions", () => {
   const first = '<lumo-team>{"tasks":[{"id":"old"}]}</lumo-team>';
-  const current = '<lumo-team>{"requirements":[{"id":"r","taskIds":["a"]}],"tasks":[{"id":"a","instruction":"PRIVATE } \\\" text","paths":[]},{"id":"b"';
-  expect(teamControlProgress(first + current)).toEqual({tasks:1,requirements:1,closed:false});
-  expect(JSON.stringify(teamControlProgress(first + current))).not.toContain('PRIVATE');
-  expect(teamControlProgress('安排还在准备中')).toBeUndefined();
-  expect(teamControlProgress(first+'<lumo-team>{')).toEqual({tasks:0,requirements:0,closed:false});
+  const current =
+    '<lumo-team>{"requirements":[{"id":"r","taskIds":["a"]}],"tasks":[{"id":"a","instruction":"PRIVATE } \\" text","paths":[]},{"id":"b"';
+  expect(teamControlProgress(first + current)).toEqual({
+    tasks: 1,
+    requirements: 1,
+    closed: false,
+  });
+  expect(JSON.stringify(teamControlProgress(first + current))).not.toContain("PRIVATE");
+  expect(teamControlProgress("安排还在准备中")).toBeUndefined();
+  expect(teamControlProgress(first + "<lumo-team>{")).toEqual({
+    tasks: 0,
+    requirements: 0,
+    closed: false,
+  });
 });
 it("accepts corrected final allocations without retrying abandoned drafts", () => {
-  const run = {tasks:[]} as unknown as TeamRun;
-  const text = '<lumo-team>{"tasks":[{\n' + directive([task('a')], 'continue');
-  expect(teamDirective(text, run, roles).tasks.map(t=>t.id)).toEqual(['a']);
-  expect(()=>teamDirective(directive([task('a')])+'<lumo-team>{',run,roles)).toThrow();
+  const run = { tasks: [] } as unknown as TeamRun;
+  const text = '<lumo-team>{"tasks":[{\n' + directive([task("a")], "continue");
+  expect(teamDirective(text, run, roles).tasks.map((t) => t.id)).toEqual(["a"]);
+  expect(() => teamDirective(directive([task("a")]) + "<lumo-team>{", run, roles)).toThrow();
 });
 function harness(initial: TeamTask[] = []) {
   let run: TeamRun = {
@@ -51,22 +60,16 @@ function harness(initial: TeamTask[] = []) {
     status: "active",
     tasks: initial,
   };
-  const pending = new Map<
-    string,
-    (result: { status: Status; text: string }) => void
-  >();
+  const pending = new Map<string, (result: { status: Status; text: string }) => void>();
   const started: string[] = [];
   const instructions: string[] = [];
   const execute = vi.fn((t: TeamTask, prompt: string) => {
     started.push(t.id);
     instructions.push(prompt);
-    return new Promise<{ status: Status; text: string }>((resolve) =>
-      pending.set(t.id, resolve),
-    );
+    return new Promise<{ status: Status; text: string }>((resolve) => pending.set(t.id, resolve));
   });
   const cancel = vi.fn(async () => {
-    for (const resolve of pending.values())
-      resolve({ status: "cancelled", text: "" });
+    for (const resolve of pending.values()) resolve({ status: "cancelled", text: "" });
     pending.clear();
   });
   const start = () =>
@@ -80,18 +83,13 @@ function harness(initial: TeamTask[] = []) {
       execute,
       cancel,
     });
-  const finish = (
-    id: string,
-    text = directive(),
-    status: Status = "completed",
-  ) => {
+  const finish = (id: string, text = directive(), status: Status = "completed") => {
     const resolve = pending.get(id);
     expect(resolve).toBeDefined();
     pending.delete(id);
     resolve!({ status, text });
   };
-  const waitStarted = (id: string) =>
-    vi.waitFor(() => expect(started).toContain(id));
+  const waitStarted = (id: string) => vi.waitFor(() => expect(started).toContain(id));
   return {
     get run() {
       return run;
@@ -116,47 +114,32 @@ describe("team control protocol", () => {
   });
   it("rejects unknown members, cycles, reused ids and escaping file scopes", () => {
     const h = harness();
-    expect(() =>
-      teamDirective(directive([task("outsider")]), h.run, roles),
-    ).toThrow("成员");
+    expect(() => teamDirective(directive([task("outsider")]), h.run, roles)).toThrow("成员");
     expect(() =>
       teamDirective(
-        directive([
-          task("a", { dependsOn: ["b"] }),
-          task("b", { dependsOn: ["a"] }),
-        ]),
+        directive([task("a", { dependsOn: ["b"] }), task("b", { dependsOn: ["a"] })]),
         h.run,
         roles,
       ),
     ).toThrow("循环");
     expect(() =>
-      teamDirective(
-        directive([task("a", { dependsOn: ["missing"] })]),
-        h.run,
-        roles,
-      ),
+      teamDirective(directive([task("a", { dependsOn: ["missing"] })]), h.run, roles),
     ).toThrow("不存在");
     for (const path of ["../secret", "/tmp", "C:\\secret", "..\\secret"])
-      expect(() =>
-        teamDirective(directive([task("a", { paths: [path] })]), h.run, roles),
-      ).toThrow("相对");
-    expect(() =>
-      teamDirective(directive([task("a"), task("a")]), h.run, roles),
-    ).toThrow("重复");
+      expect(() => teamDirective(directive([task("a", { paths: [path] })]), h.run, roles)).toThrow(
+        "相对",
+      );
+    expect(() => teamDirective(directive([task("a"), task("a")]), h.run, roles)).toThrow("重复");
     h.run = { ...h.run, tasks: [task("a")] };
-    expect(teamDirective(directive([task("a")]), h.run, roles).tasks).toEqual(
-      [],
+    expect(teamDirective(directive([task("a")]), h.run, roles).tasks).toEqual([]);
+    expect(() => teamDirective(directive([task("a", { paths: ["src"] })]), h.run, roles)).toThrow(
+      "重复",
     );
-    expect(() =>
-      teamDirective(directive([task("a", { paths: ["src"] })]), h.run, roles),
-    ).toThrow("重复");
   });
   it("serializes the same role and overlapping writes, permitting independent file ranges", () => {
     expect(teamTasksConflict(task("a"), task("x", { roleId: "a" }))).toBe(true);
     expect(teamTasksConflict(task("a"), task("b"))).toBe(false);
-    expect(teamTasksConflict(task("a", { access: "write" }), task("b"))).toBe(
-      true,
-    );
+    expect(teamTasksConflict(task("a", { access: "write" }), task("b"))).toBe(true);
     expect(
       teamTasksConflict(
         task("a", { access: "write", paths: ["src/api"] }),
@@ -173,12 +156,7 @@ describe("team control protocol", () => {
 });
 describe("team scheduler", () => {
   it("runs up to three independent tasks and starts dependants as soon as ready", async () => {
-    const h = harness([
-      task("a"),
-      task("b"),
-      task("c"),
-      task("d", { dependsOn: ["a"] }),
-    ]);
+    const h = harness([task("a"), task("b"), task("c"), task("d", { dependsOn: ["a"] })]);
     const job = h.start();
     expect(h.started).toEqual(["a", "b", "c"]);
     h.finish("a");
@@ -216,10 +194,7 @@ describe("team scheduler", () => {
     await h.waitStarted("b");
     h.finish("b");
     await h.waitStarted("lumo-3");
-    h.finish(
-      "lumo-3",
-      directive([task("fix", { roleId: "a", dependsOn: ["b"] })], "continue"),
-    );
+    h.finish("lumo-3", directive([task("fix", { roleId: "a", dependsOn: ["b"] })], "continue"));
     await h.waitStarted("fix");
     h.finish("fix");
     await h.waitStarted("lumo-5");
@@ -249,9 +224,7 @@ describe("team scheduler", () => {
       ...h.run,
       revision: 1,
       tasks: [
-        ...h.run.tasks.map((t) =>
-          t.id === "b" ? { ...t, status: "superseded" as const } : t,
-        ),
+        ...h.run.tasks.map((t) => (t.id === "b" ? { ...t, status: "superseded" as const } : t)),
         task("new", {
           roleId: "lead",
           phase: "plan",
@@ -286,25 +259,36 @@ describe("team scheduler", () => {
 
 describe("quota exhaustion and correctness boundaries", () => {
   it("halts peers and dependent tasks on quota exhaustion, retaining completed work without automatic reassignment", async () => {
-    const h=harness([task("a"),task("b"),task("c"),task("d",{dependsOn:["c"]})]);
-    const job=h.start();h.finish("a");
-    await vi.waitFor(()=>expect(h.run.tasks.find(t=>t.id==="a")?.status).toBe("completed"));
-    h.finish("c","insufficient_quota: account token allowance exhausted","error");await job;
-    expect(h.run.status).toBe("error");expect(h.cancel).toHaveBeenCalledOnce();
-    expect(h.run.tasks.find(t=>t.id==="a")?.status).toBe("completed");
-    expect(h.run.tasks.find(t=>t.id==="c")?.status).toBe("error");
-    expect(h.started).not.toContain("d");expect(h.started.filter(id=>id==="c")).toHaveLength(1);
+    const h = harness([task("a"), task("b"), task("c"), task("d", { dependsOn: ["c"] })]);
+    const job = h.start();
+    h.finish("a");
+    await vi.waitFor(() => expect(h.run.tasks.find((t) => t.id === "a")?.status).toBe("completed"));
+    h.finish("c", "insufficient_quota: account token allowance exhausted", "error");
+    await job;
+    expect(h.run.status).toBe("error");
+    expect(h.cancel).toHaveBeenCalledOnce();
+    expect(h.run.tasks.find((t) => t.id === "a")?.status).toBe("completed");
+    expect(h.run.tasks.find((t) => t.id === "c")?.status).toBe("error");
+    expect(h.started).not.toContain("d");
+    expect(h.started.filter((id) => id === "c")).toHaveLength(1);
     expect(h.pending.size).toBe(0);
   });
   it("cannot semantically reject a false result when every reviewer incorrectly approves it", async () => {
-    const h=harness([task("a")]);const job=h.start();
-    h.finish("a","2 + 2 = 5. No evidence checked."+directive());
-    await h.waitStarted("lumo-1");h.finish("lumo-1","Approved without checking."+directive());
-    await job;expect(h.run.status).toBe("complete");
+    const h = harness([task("a")]);
+    const job = h.start();
+    h.finish("a", "2 + 2 = 5. No evidence checked." + directive());
+    await h.waitStarted("lumo-1");
+    h.finish("lumo-1", "Approved without checking." + directive());
+    await job;
+    expect(h.run.status).toBe("complete");
   });
-  it("directed member requests can finish without a coordinator review",async()=>{
-    const h=harness([task("a")]);h.run={...h.run,directed:true};const job=h.start();
-    h.finish("a","An unverified response");await job;
-    expect(h.started).toEqual(["a"]);expect(h.run.status).toBe("complete");
+  it("directed member requests can finish without a coordinator review", async () => {
+    const h = harness([task("a")]);
+    h.run = { ...h.run, directed: true };
+    const job = h.start();
+    h.finish("a", "An unverified response");
+    await job;
+    expect(h.started).toEqual(["a"]);
+    expect(h.run.status).toBe("complete");
   });
 });

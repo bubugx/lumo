@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { RemoteAvailability } from "@lumo/protocol/remote-types";
 import { call, desktop, errorText } from "../lib/bridge";
-import { Button } from "@lumo/ui";
+import { MessageFeedback, Button } from "@lumo/ui";
 
 export function RemoteAvailabilitySettings() {
   const [status, setStatus] = useState<RemoteAvailability>();
@@ -13,12 +13,9 @@ export function RemoteAvailabilitySettings() {
   useEffect(() => {
     if (!desktop) return;
     let active = true;
-    const subscription = listen<RemoteAvailability>(
-      "remote-availability",
-      (e) => {
-        if (active) setStatus(e.payload);
-      },
-    );
+    const subscription = listen<RemoteAvailability>("remote-availability", (e) => {
+      if (active) setStatus(e.payload);
+    });
     void call<RemoteAvailability>("remote_availability_status")
       .then((value) => {
         if (active) {
@@ -133,23 +130,17 @@ export function RemoteAvailabilitySettings() {
         <Button
           className="secondary"
           disabled={busy || !status}
-          onClick={() =>
-            void save({ wakeMac: mac.trim(), wakeBroadcast: broadcast.trim() })
-          }
+          onClick={() => void save({ wakeMac: mac.trim(), wakeBroadcast: broadcast.trim() })}
         >
           保存唤醒地址
         </Button>
-        <p>
-          网卡、系统睡眠状态和供电条件决定能否唤醒。发送成功后，手机会继续等待电脑实际上线。
-        </p>
+        <p>网卡、系统睡眠状态和供电条件决定能否唤醒。发送成功后，手机会继续等待电脑实际上线。</p>
       </details>
       <p className="muted">
         关闭主窗口后仍在后台运行；使用菜单“退出
         Lumo”会停止远程连接。注销后不运行，重新登录后可自动恢复。
       </p>
-      {!!(error || status?.error) && (
-        <p role="alert">{error || status?.error}</p>
-      )}
+      {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
     </div>
   );
 }
