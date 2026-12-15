@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,6 +16,7 @@ import {
 } from "../lib/release-github.mjs";
 import { publishRelease, validateProvenance } from "../lib/release-publication.mjs";
 import { publishedRelease, verifyDistribution } from "../lib/release-distribution.mjs";
+import { planRelease } from "../plan-client-release.mjs";
 
 const repository = "example/lumo",
   version = "0.1.70",
@@ -541,4 +542,93 @@ test("a delayed website sync cannot roll back a newer download or signed-update 
   );
   assert.equal(JSON.parse(await readFile(join(target, "updates.json"))).version, "0.2.0");
   assert.equal((await readdir(target)).includes("github-redirects.json"), false);
+});
+
+async function planFixture(t, { mode = "check", existingSha } = {}) {
+  const root = await versionFixture(t);
+  await desktopReleaseVersion(root, { write: true });
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init", "-b", "main");
+  git("config", "user.name", "Release test");
+  git("config", "user.email", "release@example.test");
+  git("config", "commit.gpgsign", "false");
+  git("add", ".");
+  git("commit", "-m", "fix: initial release");
+  await put(root, "ci.txt", "workflow change\n");
+  git("add", ".");
+  git("commit", "-m", "ci: improve workflows");
+  const head = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", head);
+  const calls = [];
+  const api = async (path) => {
+    calls.push(path);
+    if (path.startsWith("actions/workflows/"))
+      return {
+        workflow_runs: [
+          {
+            head_sha: head,
+            head_branch: "main",
+            event: "push",
+            status: "completed",
+            conclusion: "success",
+            head_repository: { full_name: repository },
+          },
+        ],
+      };
+    if (path.startsWith("git/ref/"))
+      return { object: { type: "commit", sha: existingSha || head } };
+    if (path.startsWith("releases/tags/"))
+      return { tag_name: tag, draft: false, prerelease: false };
+    throw Error("Unexpected plan API call: " + path);
+  };
+  const options = {
+    eventName: "workflow_dispatch",
+    event: { inputs: { mode } },
+    repository,
+    workflowSha: head,
+    git,
+    api,
+    readVersion: () => desktopReleaseVersion(root),
+  };
+  return { options, calls };
+}
+
+test("check mode can build a later main commit without touching an existing public tag", async (t) => {
+  const { options, calls } = await planFixture(t, { existingSha: "b".repeat(40) });
+  const result = await planRelease(options);
+  assert.equal(result.build, true);
+  assert.equal(result.sync, false);
+  assert.equal(
+    calls.some((path) => path.startsWith("git/") || path.startsWith("releases/")),
+    false,
+  );
+});
+
+test("publish still rejects reusing a public version at a different source commit", async (t) => {
+  const { options } = await planFixture(t, { mode: "publish", existingSha: "b".repeat(40) });
+  await assert.rejects(planRelease(options), /different source commit/);
+});
+
+test("a published release enters synchronization directly without rebuilding", async (t) => {
+  const { options } = await planFixture(t, { mode: "sync" });
+  const result = await planRelease(options);
+  assert.equal(result.build, false);
+  assert.equal(result.sync, true);
+});
+
+test("ordinary main changes do not re-release the unchanged desktop version", async (t) => {
+  const { options, calls } = await planFixture(t);
+  const result = await planRelease({
+    ...options,
+    eventName: "workflow_run",
+    event: { workflow_run: { head_sha: options.workflowSha, id: 1 } },
+  });
+  assert.equal(result.build, false);
+  assert.equal(result.sync, false);
+  assert.deepEqual(calls, []);
 });
