@@ -72,9 +72,6 @@ jobs:
         run: node scripts/verify-native.mjs task_inbox::tests
       - name: Verify Git operations
         run: node scripts/verify-native.mjs 'plugin_git::'
-      - name: Diagnose Windows native startup failures
-        if: failure() && runner.os == 'Windows'
-        run: python scripts/diagnose-windows-imports.py apps/desktop/src-tauri/target
 
   verified:
     name: Verified

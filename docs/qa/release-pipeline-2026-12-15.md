@@ -1,6 +1,6 @@
 # 客户端发布流水线改造验证
 
-日期：2026-12-15。工作分支：`codex/release-pipeline`，基于 `4c560bf6db2afc48d9d2f9f903f5df02edc83922` 的独立工作区。本轮保留桌面 `0.1.69` 与移动 `0.1.25`，不创建真实 tag、Release，不连接生产 SSH。
+日期：2026-12-15。工作分支：`codex/release-pipeline`，基于 `4c560bf6db2afc48d9d2f9f903f5df02edc83922` 的独立工作区。改造保留桌面 `0.1.69` 与移动 `0.1.25`。准备阶段不创建真实 tag、Release；GitHub 接入阶段进行只读 SSH 认证核验。
 
 ## 改造范围
 
@@ -29,8 +29,19 @@
 
 详细本地日志位于工作区忽略目录 `work/qa/release-pipeline/check.log`、`test.log`。测试不会使用真实发布凭据。
 
-## 尚需实际环境验证
+## 准备阶段的验证边界
 
-本轮未运行真实 GitHub 多平台构建或生产官网同步，也未在 Windows 执行原生测试。新增 Rust job 的实际 runner、缓存与测试结果，以合并后 Actions 为准；本地工作区测试不能代替该验收。
+开始接入仓库前尚未运行真实 GitHub 多平台构建或生产官网同步，也未在 Windows 执行原生测试。新增 Rust job 的实际 runner、缓存与测试结果，以合并后 Actions 为准；本地工作区测试不能代替该验收。
 
 启用前需在仓库允许 Actions 创建 PR，将 `Verified` 配成必需检查，并配置现有签名密钥及官网部署 SSH、固定主机公钥、管理员和服务地址。具体名称、正常发布与失败恢复步骤见[客户端发布流水线](../client-release-pipeline.md)。源码修改不会自动更改仓库 Settings 或 Secrets。
+
+
+## GitHub 接入验证
+
+代码已推送到 `codex/release-pipeline`，草稿 [PR #6](https://github.com/bubugx/lumo/pull/6) 触发了实际 Verify。Ubuntu 工作区验证与 macOS Rust 检查、关键原生测试已有成功记录。Windows Rust 检查通过；补齐 manifest 后，准备与任务持久化测试通过，Git 测试执行到 23 项通过、2 项因全局 CRLF 转换失败。已在测试仓库固定 `core.autocrlf=false`，保留完整 Windows 必需检查。
+
+已在仓库保存 Actions 创建 PR 的权限；默认 token 保持只读。现有 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`TAURI_SIGNING_PRIVATE_KEY` 已存在，未轮换。已核对 `LUMO_PUBLIC_ORIGIN` 和 `LUMO_UPDATER_PUBLIC_KEY` 与既有部署及发布公钥一致，更新私钥本地签名验证通过，密码为空。
+
+官网同步的四个 Secret 名称已保存。现有本机 SSH 私钥尚未通过部署账号认证，需提供已授权的部署身份或在服务器安装部署公钥，再更新并核验 `LUMO_DEPLOY_SSH_KEY`。GitHub 浏览器连接期间多次超时，主分支 `Verified` 保护规则尚未保存成功。代码保持草稿 PR，未合并、打 tag、公开 Release 或执行官网登记。
+
+原生检查现按各 runner 的默认 Shell 分组运行；失败输出会摘要到检查注解。Windows 检查与构建统一使用 `windows-2025`。排查发现 Tauri 默认只为应用二进制嵌入 Common Controls v6 manifest，库单元测试因此在启动时缺少激活上下文；现由独立 manifest 资源为应用、库及测试统一嵌入，避免应用重复链接 manifest。后续状态以 PR 的实际检查结果为准。
