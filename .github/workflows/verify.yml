@@ -66,14 +66,11 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo check --locked --lib
       - name: Verify host preparation
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib --no-default-features host_preparation::tests
+        run: node scripts/verify-native.mjs host_preparation::tests
       - name: Verify task persistence
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib --no-default-features task_inbox::tests
+        run: node scripts/verify-native.mjs task_inbox::tests
       - name: Verify Git operations
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib --no-default-features 'plugin_git::'
+        run: node scripts/verify-native.mjs 'plugin_git::'
       - name: Diagnose Windows native startup failures
         if: failure() && runner.os == 'Windows'
         run: python scripts/diagnose-windows-imports.py apps/desktop/src-tauri/target
