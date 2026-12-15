@@ -1,0 +1,202 @@
+import { createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { tagCommit } from "./release-github.mjs";
+import { releaseBase } from "../github-release.mjs";
+import { platforms } from "./release-platforms.mjs";
+import { serviceOrigin } from "../deployment-environment.mjs";
+
+export function validateProvenance(provenance, { repository, tag, sourceSha }) {
+  releaseBase(repository, tag);
+  serviceOrigin(provenance.publicOrigin, "release publicOrigin");
+  if (
+    provenance.schemaVersion !== 1 ||
+    provenance.repository !== repository ||
+    provenance.tag !== tag ||
+    provenance.desktopVersion !== tag.slice(1) ||
+    provenance.sourceSha !== sourceSha ||
+    !/^[a-f0-9]{40}$/.test(sourceSha || "") ||
+    !/^\d+\.\d+\.\d+$/.test(provenance.mobileVersion || "")
+  )
+    throw Error("Release provenance does not match its source, tag or repository");
+  const expected = Object.keys(platforms).sort();
+  if (
+    !Array.isArray(provenance.platforms) ||
+    JSON.stringify([...provenance.platforms].sort()) !== JSON.stringify(expected)
+  )
+    throw Error("Release provenance must cover every platform exactly once");
+  if (
+    !Array.isArray(provenance.assets) ||
+    !provenance.assets.length ||
+    new Set(provenance.assets.map((a) => a.name)).size !== provenance.assets.length ||
+    provenance.assets.some(
+      (a) =>
+        !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(a.name) ||
+        a.name === "release-provenance.json" ||
+        !Number.isSafeInteger(a.bytes) ||
+        a.bytes <= 0 ||
+        !/^[a-f0-9]{64}$/.test(a.sha256),
+    ) ||
+    !["latest.json", "updates.json"].every((name) => provenance.assets.some((a) => a.name === name))
+  )
+    throw Error("Invalid release asset inventory");
+  return provenance;
+}
+
+export function assetMatches(actual, expected) {
+  return (
+    actual?.state === "uploaded" &&
+    actual.size === expected.bytes &&
+    actual.digest === `sha256:${expected.sha256}`
+  );
+}
+
+export async function publishRelease({ api, directory, repository, sourceSha, mode, notes }) {
+  if (!["draft", "publish"].includes(mode))
+    throw Error("Publication mode must be draft or publish");
+  const bytes = await readFile(resolve(directory, "release-provenance.json"));
+  const provenance = validateProvenance(JSON.parse(bytes), {
+    repository,
+    sourceSha,
+    tag: JSON.parse(bytes).tag,
+  });
+  const { tag } = provenance;
+  const files = [
+    ...provenance.assets,
+    {
+      name: "release-provenance.json",
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    },
+  ];
+  const localNames = (await readdir(directory)).sort();
+  if (JSON.stringify(localNames) !== JSON.stringify(files.map((a) => a.name).sort()))
+    throw Error("Unexpected or missing local release assets");
+  for (const file of files) {
+    const content = await readFile(resolve(directory, file.name));
+    if (
+      content.length !== file.bytes ||
+      createHash("sha256").update(content).digest("hex") !== file.sha256
+    )
+      throw Error(`Local release asset changed after verification: ${file.name}`);
+  }
+  const existingSha = await tagCommit(api, tag);
+  if (existingSha && existingSha !== sourceSha)
+    throw Error("Release tag belongs to a different source commit");
+  let release = await api(`releases/tags/${tag}`, { missing: true });
+  if (release && !existingSha) throw Error("Existing release has no matching source tag");
+  const listAssets = async () => {
+    const assets = [];
+    for (let page = 1; ; page++) {
+      const batch = await api(`releases/${release.id}/assets?per_page=100&page=${page}`);
+      assets.push(...batch);
+      if (batch.length < 100) return assets;
+    }
+  };
+  if (release && !release.draft) {
+    const assets = await listAssets();
+    if (
+      release.prerelease ||
+      assets.length !== files.length ||
+      files.some(
+        (file) =>
+          !assetMatches(
+            assets.find((a) => a.name === file.name),
+            file,
+          ),
+      )
+    )
+      throw Error("Published releases are immutable; use a new version for different content");
+    return { tag, sourceSha, status: "already-published" };
+  }
+  if (mode === "publish") {
+    const repo = await api("");
+    if (repo.private) throw Error("Public downloads require a public repository");
+    const latest = await api("releases/latest", { missing: true });
+    if (latest && /^v\d+\.\d+\.\d+$/.test(latest.tag_name)) {
+      const current = latest.tag_name.slice(1).split(".").map(Number);
+      const proposed = tag.slice(1).split(".").map(Number);
+      const changed = proposed.findIndex((part, index) => part !== current[index]);
+      if (changed < 0 || proposed[changed] < current[changed])
+        throw Error("New public releases must advance the latest stable version");
+    }
+  }
+  if (!existingSha)
+    await api("git/refs", { method: "POST", body: { ref: `refs/tags/${tag}`, sha: sourceSha } });
+  if (!release)
+    release = await api("releases", {
+      method: "POST",
+      body: {
+        tag_name: tag,
+        target_commitish: sourceSha,
+        name: `Lumo ${tag}`,
+        body: notes,
+        draft: true,
+      },
+    });
+  else
+    await api(`releases/${release.id}`, {
+      method: "PATCH",
+      body: { name: `Lumo ${tag}`, body: notes },
+    });
+  const assets = await listAssets();
+  // Drafts are recoverable. Public releases are never edited or clobbered.
+  for (const asset of assets) {
+    const expected = files.find((file) => file.name === asset.name);
+    if (!expected || !assetMatches(asset, expected))
+      await api(`releases/assets/${asset.id}`, { method: "DELETE" });
+  }
+  for (const file of files) {
+    if (
+      assetMatches(
+        assets.find((a) => a.name === file.name),
+        file,
+      )
+    )
+      continue;
+    await api(`releases/${release.id}/assets?name=${encodeURIComponent(file.name)}`, {
+      upload: true,
+      method: "POST",
+      body: await readFile(resolve(directory, file.name)),
+    });
+  }
+  const uploaded = await listAssets();
+  if (
+    uploaded.length !== files.length ||
+    files.some(
+      (file) =>
+        !assetMatches(
+          uploaded.find((asset) => asset.name === file.name),
+          file,
+        ),
+    )
+  )
+    throw Error("Release upload did not preserve the complete verified asset inventory");
+  if (mode === "publish")
+    await api(`releases/${release.id}`, {
+      method: "PATCH",
+      body: { draft: false, make_latest: "true" },
+    });
+  return { tag, sourceSha, status: mode === "publish" ? "published" : "draft" };
+}
+
+export async function markReleasePr(api, sha) {
+  const pulls = await api(`commits/${sha}/pulls`);
+  for (const pr of pulls) {
+    if (
+      !pr.merged_at ||
+      pr.merge_commit_sha !== sha ||
+      pr.base?.ref !== "main" ||
+      !pr.labels?.some((label) => label.name === "autorelease: pending")
+    )
+      continue;
+    await api(`issues/${pr.number}/labels`, {
+      method: "POST",
+      body: { labels: ["autorelease: tagged"] },
+    });
+    await api(`issues/${pr.number}/labels/${encodeURIComponent("autorelease: pending")}`, {
+      method: "DELETE",
+      missing: true,
+    });
+  }
+}

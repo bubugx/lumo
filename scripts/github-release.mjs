@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, copyFile, mkdir, readdir } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { githubDownloadURL, clientDownloadURL } from "@lumo/protocol/client-download";
 import { verifyUpdateSignature } from "./update-signature.mjs";
 import { validateClientRelease } from "../apps/server/src/client-updates.ts";
+import { validateReleaseSource } from "./release-source.mjs";
+import { platforms } from "./lib/release-platforms.mjs";
+import { serviceOrigin } from "./deployment-environment.mjs";
 
-export const platforms = {
-  "mac-arm64": "darwin-aarch64",
-  "mac-x64": "darwin-x86_64",
-  "windows-x64": "windows-x86_64",
-  android: null,
-};
+export { platforms };
 
 export function releaseBase(repository, tag) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || !/^v\d+\.\d+\.\d+$/.test(tag ?? ""))
@@ -86,17 +84,39 @@ export function validateManifests(latest, updates, base, tag) {
   });
 }
 
-export async function assembleRelease(input, output, repository, tag, key) {
+export async function assembleRelease(
+  input,
+  output,
+  repository,
+  tag,
+  key,
+  { sourceSha, mobileVersion, publicOrigin } = {},
+) {
   if (!key?.trim()) throw Error("Set LUMO_UPDATER_PUBLIC_KEY to verify release signatures");
+  if (!/^[a-f0-9]{40}$/.test(sourceSha || "") || !/^\d+\.\d+\.\d+$/.test(mobileVersion || ""))
+    throw Error("Assembly requires the pinned source SHA and mobile version");
+  publicOrigin = serviceOrigin(publicOrigin, "LUMO_PUBLIC_ORIGIN");
   const base = releaseBase(repository, tag);
   const latest = { artifacts: [] };
   const updates = { version: tag.slice(1), notes: "", artifacts: [] };
   await mkdir(output, { recursive: true });
+  if ((await readdir(output)).length) throw Error("Release assembly output must be empty");
   for (const [platform, target] of Object.entries(platforms)) {
     const directory = resolve(input, platform);
+    const source = JSON.parse(await readFile(resolve(directory, "release-source.json"), "utf8"));
+    validateReleaseSource(source, {
+      sourceSha,
+      desktopVersion: tag.slice(1),
+      mobileVersion,
+      platform,
+      kind: "release",
+      publicOrigin,
+    });
     const local = JSON.parse(await readFile(resolve(directory, "latest.json"), "utf8"));
     const installer = local.artifacts.find((item) => item.platform === platform);
     if (!installer) throw Error(`Missing installer for ${platform}`);
+    if (installer.version !== (platform === "android" ? mobileVersion : tag.slice(1)))
+      throw Error(`Installer version does not match source: ${platform}`);
     const manifests = [installer];
     if (target) {
       const signed = JSON.parse(await readFile(resolve(directory, "updates.json"), "utf8"));
@@ -131,5 +151,32 @@ export async function assembleRelease(input, output, repository, tag, key) {
     ["updates.json", updates],
   ])
     await writeFile(resolve(output, filename), JSON.stringify(value, null, 2) + "\n");
+  const assets = [];
+  for (const name of (await readdir(output)).sort()) {
+    const bytes = await readFile(resolve(output, name));
+    assets.push({
+      name,
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  }
+  await writeFile(
+    resolve(output, "release-provenance.json"),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        repository,
+        tag,
+        sourceSha,
+        desktopVersion: tag.slice(1),
+        mobileVersion,
+        publicOrigin,
+        platforms: Object.keys(platforms),
+        assets,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
   return updates;
 }

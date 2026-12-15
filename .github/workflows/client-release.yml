@@ -1,41 +1,125 @@
 name: Client release
 
 on:
+  workflow_run:
+    workflows: [Verify]
+    types: [completed]
+    branches: [main]
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      ref:
+        description: Verified main commit or release tag (empty uses this workflow commit)
+        type: string
+        default: ""
       mode:
-        description: Build only, prepare a draft release, or publish
+        description: Check, prepare draft, publish and sync, or retry sync only
         type: choice
-        options: [check, draft, publish]
+        options: [check, draft, publish, sync]
         default: draft
       source:
-        description: Build clients or publish verified local archives
+        description: Build clients or import archives carrying release-source.json
         type: choice
         options: [build, archive]
         default: build
       artifact_ref:
-        description: Temporary verified artifact branch (archive source only)
+        description: Archive branch or SHA (archive source only)
         type: string
         default: ""
 
 permissions:
   contents: read
+  actions: read
 
+# Keep publication and website synchronization in order. Never cancel a live
+# publication; version guards also reject late attempts to roll the site back.
 concurrency:
   group: client-release
   cancel-in-progress: false
 
 jobs:
+  plan:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository) ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      mode: ${{ steps.plan.outputs.mode }}
+      source: ${{ steps.plan.outputs.source }}
+      build: ${{ steps.plan.outputs.build }}
+      sync: ${{ steps.plan.outputs.sync }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pin and verify the source commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types scripts/plan-client-release.mjs
+      - name: Check publishing configuration before starting builders
+        if: steps.plan.outputs.build == 'true' && steps.plan.outputs.mode != 'check'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          SOURCE: ${{ steps.plan.outputs.source }}
+          ARTIFACT_REF: ${{ inputs.artifact_ref }}
+        run: |
+          set -euo pipefail
+          : "${LUMO_UPDATER_PUBLIC_KEY:?Set LUMO_UPDATER_PUBLIC_KEY}"
+          : "${LUMO_PUBLIC_ORIGIN:?Set LUMO_PUBLIC_ORIGIN}"
+          if [[ "$SOURCE" == build ]]; then
+            : "${APPLE_CERTIFICATE:?Set APPLE_CERTIFICATE}"
+            : "${APPLE_CERTIFICATE_PASSWORD:?Set APPLE_CERTIFICATE_PASSWORD}"
+            : "${TAURI_SIGNING_PRIVATE_KEY:?Set TAURI_SIGNING_PRIVATE_KEY}"
+          else
+            : "${ARTIFACT_REF:?Set artifact_ref for archive imports}"
+          fi
+      - name: Check website synchronization configuration
+        if: steps.plan.outputs.sync == 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
+          DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
+          PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          UPDATER_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Set LUMO_DEPLOY_SSH_KEY}"
+          : "${KNOWN_HOSTS:?Set LUMO_DEPLOY_KNOWN_HOSTS}"
+          : "${DEPLOY_HOST:?Set LUMO_DEPLOY_HOST}"
+          : "${DEPLOY_ADMIN:?Set LUMO_DEPLOY_ADMIN}"
+          : "${PUBLIC_ORIGIN:?Set LUMO_PUBLIC_ORIGIN}"
+          : "${UPDATER_KEY:?Set LUMO_UPDATER_PUBLIC_KEY}"
+
   build:
-    if: (github.ref == 'refs/heads/main' && inputs.source == 'build') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'build'
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: mac-arm64
-            # Cross-compile on Intel while ARM64 hosted capacity is unavailable.
             runner: macos-26-intel
             target: aarch64-apple-darwin
           - platform: mac-x64
@@ -51,6 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -58,10 +143,6 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Validate release tag
-        if: github.event_name == 'push'
-        shell: bash
-        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./apps/desktop/package.json").version')"
       - name: Prepare Rust
         if: matrix.target != ''
         shell: bash
@@ -71,6 +152,11 @@ jobs:
           mv .cargo/config.toml .cargo/config.local-toml
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.target != ''
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          key: release-${{ matrix.target }}
       - uses: actions/setup-java@v4
         if: matrix.platform == 'android'
         with:
@@ -84,14 +170,13 @@ jobs:
         if: matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
       - name: Import persistent macOS signing certificate
-        if: startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
+        if: startsWith(matrix.platform, 'mac-') && needs.plan.outputs.mode != 'check'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${APPLE_CERTIFICATE:?Import the existing persistent macOS signing p12 as APPLE_CERTIFICATE}"
           certificate="$RUNNER_TEMP/lumo-signing.p12"
           keychain="$RUNNER_TEMP/lumo-signing.keychain-db"
           password="$(openssl rand -base64 32)"
@@ -103,19 +188,22 @@ jobs:
           security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain"
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-      - name: Build client and stage verified metadata
+      - name: Build client and record the pinned source
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
-          MODE: ${{ inputs.mode || 'publish' }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
           LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.mode != 'check' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
+          set -euo pipefail
           if [[ "$MODE" == check ]]; then
             export LUMO_MACOS_CHECK_BUILD=1
+            export LUMO_RELEASE_CHECK=1
             export LUMO_PUBLIC_ORIGIN="${LUMO_PUBLIC_ORIGIN:-https://lumo.example.com}"
             if [[ "$PLATFORM" != android ]]; then
               pnpm --dir apps/desktop exec tauri signer generate --ci --write-keys "$RUNNER_TEMP/check.key" > /dev/null
@@ -125,7 +213,7 @@ jobs:
           fi
           pnpm run client:build "$PLATFORM"
       - name: Remove temporary macOS signing keychain
-        if: always() && startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
+        if: always() && startsWith(matrix.platform, 'mac-') && needs.plan.outputs.mode != 'check'
         shell: bash
         run: |
           if [[ -f "$RUNNER_TEMP/lumo-signing.keychain-db" ]]; then
@@ -137,29 +225,16 @@ jobs:
           name: client-${{ matrix.platform }}
           path: work/client-output/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+          overwrite: true
 
   hosted:
-    if: github.ref == 'refs/heads/main' && inputs.source == 'archive'
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'archive'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Validate temporary artifact branch
-        if: inputs.source == 'archive'
-        env:
-          ARTIFACT_REF: ${{ inputs.artifact_ref }}
-        run: test "$ARTIFACT_REF" = "codex/client-artifacts-$(node -p 'require("./apps/desktop/package.json").version')"
-      - uses: actions/checkout@v4
-        if: inputs.source == 'archive'
         with:
           ref: ${{ inputs.artifact_ref }}
           path: work/client-output
@@ -169,58 +244,127 @@ jobs:
           name: client-hosted
           path: work/client-output/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+          overwrite: true
 
   release:
-    needs: [build, hosted]
-    if: always() && inputs.mode != 'check' && (needs.build.result == 'success' || needs.hosted.result == 'success')
+    needs: [plan, build, hosted]
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      needs.plan.outputs.build == 'true' && needs.plan.outputs.mode != 'check' &&
+      ((needs.plan.outputs.source == 'build' && needs.build.result == 'success') ||
+      (needs.plan.outputs.source == 'archive' && needs.hosted.result == 'success'))
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      issues: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
           pattern: client-*
           path: work/downloaded
-      - name: Assemble release assets
+      - name: Assemble and verify all platforms from the same source
         env:
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          MODE: ${{ inputs.mode || 'publish' }}
-          SOURCE: ${{ inputs.source || 'build' }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          SOURCE: ${{ needs.plan.outputs.source }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
+          set -euo pipefail
           mkdir -p work/release-builds
           for platform in mac-arm64 mac-x64 windows-x64 android; do
-            if [[ "$SOURCE" != build ]]; then
+            if [[ "$SOURCE" == archive ]]; then
               mv "work/downloaded/client-hosted/$platform" "work/release-builds/$platform"
             else
               mv "work/downloaded/client-$platform" "work/release-builds/$platform"
             fi
           done
-          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
-          node --experimental-strip-types scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
-          if [[ "$MODE" == publish && "$(gh repo view "$GITHUB_REPOSITORY" --json visibility -q .visibility)" != PUBLIC ]]; then
-            echo "::error::Public downloads require a public repository. Use draft to keep the artifacts private."
-            exit 1
-          fi
-          if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
-            gh release upload "$tag" work/release-assets/* --clobber
-            gh release edit "$tag" --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md
-          else
-            gh release create "$tag" work/release-assets/* --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
-          fi
-      - name: Publish the verified release
-        if: inputs.mode == 'publish' || github.event_name == 'push'
+          node --experimental-strip-types scripts/assemble-github-release.mjs "$TAG" "$GITHUB_REPOSITORY"
+      - name: Create the source tag and publish without overwriting public assets
         env:
           GH_TOKEN: ${{ github.token }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: node --experimental-strip-types scripts/publish-github-release.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-metadata
+          path: |
+            work/release-assets/*.json
+            work/github-release-notes.md
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
+
+  sync:
+    needs: [plan, release]
+    if: >-
+      always() && needs.plan.result == 'success' && needs.plan.outputs.sync == 'true' &&
+      (needs.release.result == 'success' || needs.plan.outputs.build == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Configure the deployment SSH identity and pinned host keys
+        env:
+          DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
         run: |
-          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
-          gh release edit "$tag" --draft=false --latest
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Set LUMO_DEPLOY_SSH_KEY}"
+          : "${KNOWN_HOSTS:?Set LUMO_DEPLOY_KNOWN_HOSTS}"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n' > "$HOME/.ssh/config"
+      - name: Register downloads and signed updates, then verify public distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
+          LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_CLIENT_OUTPUT: work/published-release
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: pnpm run release --tag "$TAG" --verify
+      - name: Remove the deployment identity
+        if: always()
+        run: rm -f "$HOME/.ssh/id_ed25519"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distribution-verification
+          path: work/published-release/*.json
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true

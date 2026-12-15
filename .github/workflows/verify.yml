@@ -2,21 +2,86 @@ name: Verify
 
 on:
   push:
+    branches: [main]
   pull_request:
+  merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   workspace:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node scripts/desktop-release-version.mjs --check
       - run: pnpm run check
       - run: pnpm test
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      VITE_LUMO_API: https://lumo.example.com
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Use the upstream Rust registry in hosted CI
+        shell: bash
+        run: mv .cargo/config.toml .cargo/config.local-toml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          shared-key: native-verification
+      - name: Check the native library
+        working-directory: apps/desktop/src-tauri
+        run: cargo check --locked --lib
+      - name: Verify preparation, task persistence and Git operations
+        working-directory: apps/desktop/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib --no-default-features host_preparation::tests
+          cargo test --locked --lib --no-default-features task_inbox::tests
+          cargo test --locked --lib --no-default-features plugin_git::
+
+  verified:
+    name: Verified
+    needs: [workspace, native]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every verification job
+        env:
+          WORKSPACE: ${{ needs.workspace.result }}
+          NATIVE: ${{ needs.native.result }}
+        run: test "$WORKSPACE" = success && test "$NATIVE" = success

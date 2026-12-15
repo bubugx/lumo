@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "4c560bf6db2afc48d9d2f9f903f5df02edc83922",
+  "include-component-in-tag": false,
+  "include-v-in-tag": true,
+  "draft-pull-request": true,
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "lumo-desktop",
+      "version-file": "apps/desktop/version.txt",
+      "changelog-path": "docs/releases/CHANGELOG.md"
+    }
+  }
+}
