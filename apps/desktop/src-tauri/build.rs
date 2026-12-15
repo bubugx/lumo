@@ -41,5 +41,21 @@ fn main() {
         .write_all(&std::fs::read(source).expect("Lumo model source"))
         .expect("compress Lumo model");
     encoder.finish().expect("finish model compression");
-    tauri_build::build()
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let mut attributes = tauri_build::Attributes::new();
+    if windows {
+        // Tauri normally links its manifest only into application binaries.
+        // Unit tests also load rfd's TaskDialogIndirect import, which requires
+        // Common Controls v6 before the test harness can even start.
+        attributes = attributes
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    }
+    tauri_build::try_build(attributes).expect("Tauri build configuration");
+    if windows {
+        println!("cargo:rerun-if-changed=windows-app-manifest.xml");
+        // Keep one manifest per artifact, including the library unit tests.
+        embed_resource::compile_for_everything("windows-app-manifest.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("Windows application and test manifest");
+    }
 }

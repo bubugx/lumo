@@ -3048,6 +3048,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "dirs",
  "dunce",
+ "embed-resource",
  "flate2",
  "futures-util",
  "hmac",
