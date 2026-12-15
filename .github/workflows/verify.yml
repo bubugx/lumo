@@ -74,6 +74,9 @@ jobs:
       - name: Verify Git operations
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --lib --no-default-features 'plugin_git::'
+      - name: Diagnose Windows native startup failures
+        if: failure() && runner.os == 'Windows'
+        run: python scripts/diagnose-windows-imports.py apps/desktop/src-tauri/target
 
   verified:
     name: Verified
