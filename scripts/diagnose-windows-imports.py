@@ -1,6 +1,7 @@
 """Report unavailable DLL imports when a Windows native test cannot start."""
 
 import ctypes
+import os
 from pathlib import Path
 import struct
 import sys
@@ -55,9 +56,31 @@ def main():
     kernel.GetProcAddress.restype = ctypes.c_void_p
     kernel.FreeLibrary.argtypes = [ctypes.c_void_p]
     kernel.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint]
-    for executable in Path(sys.argv[1]).rglob("lumo_lib-*.exe"):
-        print(f"Inspecting {executable}", flush=True)
-        for dll, names in imports(executable):
+    kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
+    executables = list(Path(sys.argv[1]).rglob("lumo_lib-*.exe"))
+    print(f"::notice title=Windows native diagnostics::Found {len(executables)} test executable(s)", flush=True)
+    for executable in executables:
+        kernel.SetDllDirectoryW(str(executable.parent.resolve()))
+        os.environ["PATH"] = str(executable.parent.resolve()) + os.pathsep + os.environ["PATH"]
+        pending = [executable]
+        seen = set()
+        while pending:
+            current = pending.pop()
+            if str(current).lower() in seen:
+                continue
+            seen.add(str(current).lower())
+            inspect_imports(kernel, current, pending)
+
+
+def inspect_imports(kernel, current, pending):
+    try:
+        dependencies = list(imports(current))
+    except (ValueError, OSError, struct.error) as error:
+        print(f"::warning title=Windows import inspection failed::{current}: {error}", flush=True)
+        return
+    if current.suffix.lower() == ".exe":
+        print(f"::notice title=Windows native imports::{current}: {[dll for dll, _ in dependencies]}", flush=True)
+    for dll, names in dependencies:
             module = kernel.LoadLibraryExW(dll, None, 1)
             if not module:
                 print(f"::warning title=Windows native DLL unavailable::{dll} (error {ctypes.get_last_error()})", flush=True)
@@ -65,6 +88,8 @@ def main():
             try:
                 source = ctypes.create_unicode_buffer(32768)
                 kernel.GetModuleFileNameW(module, source, len(source))
+                if source.value:
+                    pending.append(Path(source.value))
                 missing = []
                 for name in names:
                     symbol = ctypes.c_char_p(name.encode()) if isinstance(name, str) else ctypes.c_void_p(name)
