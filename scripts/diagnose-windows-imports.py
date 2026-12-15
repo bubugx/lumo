@@ -60,7 +60,7 @@ def main():
         for dll, names in imports(executable):
             module = kernel.LoadLibraryExW(dll, None, 1)
             if not module:
-                print(f"Unavailable DLL: {dll} (error {ctypes.get_last_error()})")
+                print(f"::warning title=Windows native DLL unavailable::{dll} (error {ctypes.get_last_error()})", flush=True)
                 continue
             try:
                 source = ctypes.create_unicode_buffer(32768)
@@ -71,7 +71,7 @@ def main():
                     if not kernel.GetProcAddress(module, ctypes.cast(symbol, ctypes.c_void_p)):
                         missing.append(name)
                 if missing:
-                    print(f"Missing exports in {source.value}: {missing}", flush=True)
+                    print(f"::warning title=Windows native entry point unavailable::{source.value}: {missing}", flush=True)
             finally:
                 kernel.FreeLibrary(module)
 
