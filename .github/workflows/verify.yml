@@ -65,14 +65,15 @@ jobs:
       - name: Check the native library
         working-directory: apps/desktop/src-tauri
         run: cargo check --locked --lib
-      - name: Verify preparation, task persistence and Git operations
+      - name: Verify host preparation
         working-directory: apps/desktop/src-tauri
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked --lib --no-default-features host_preparation::tests
-          cargo test --locked --lib --no-default-features task_inbox::tests
-          cargo test --locked --lib --no-default-features plugin_git::
+        run: cargo test --locked --lib --no-default-features host_preparation::tests
+      - name: Verify task persistence
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --lib --no-default-features task_inbox::tests
+      - name: Verify Git operations
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --lib --no-default-features 'plugin_git::'
 
   verified:
     name: Verified
