@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26-intel, windows-2022]
+        runner: [macos-26-intel, windows-2025]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:

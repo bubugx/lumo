@@ -126,7 +126,7 @@ jobs:
             runner: macos-26-intel
             target: x86_64-apple-darwin
           - platform: windows-x64
-            runner: windows-2022
+            runner: windows-2025
             target: x86_64-pc-windows-msvc
           - platform: android
             runner: ubuntu-latest

@@ -14,6 +14,8 @@ def imports(path):
     is_64 = struct.unpack_from("<H", data, optional)[0] == 0x20B
     directories = optional + (112 if is_64 else 96)
     table_rva = struct.unpack_from("<I", data, directories + 8)[0]
+    if not table_rva:
+        return
     sections = optional + struct.unpack_from("<H", data, pe + 20)[0]
     mappings = []
     for index in range(struct.unpack_from("<H", data, pe + 6)[0]):
@@ -81,24 +83,24 @@ def inspect_imports(kernel, current, pending):
     if current.suffix.lower() == ".exe":
         print(f"::notice title=Windows native imports::{current}: {[dll for dll, _ in dependencies]}", flush=True)
     for dll, names in dependencies:
-            module = kernel.LoadLibraryExW(dll, None, 1)
-            if not module:
-                print(f"::warning title=Windows native DLL unavailable::{dll} (error {ctypes.get_last_error()})", flush=True)
-                continue
-            try:
-                source = ctypes.create_unicode_buffer(32768)
-                kernel.GetModuleFileNameW(module, source, len(source))
-                if source.value:
-                    pending.append(Path(source.value))
-                missing = []
-                for name in names:
-                    symbol = ctypes.c_char_p(name.encode()) if isinstance(name, str) else ctypes.c_void_p(name)
-                    if not kernel.GetProcAddress(module, ctypes.cast(symbol, ctypes.c_void_p)):
-                        missing.append(name)
-                if missing:
-                    print(f"::warning title=Windows native entry point unavailable::{source.value}: {missing}", flush=True)
-            finally:
-                kernel.FreeLibrary(module)
+        module = kernel.LoadLibraryExW(dll, None, 1)
+        if not module:
+            print(f"::warning title=Windows native DLL unavailable::{dll} (error {ctypes.get_last_error()})", flush=True)
+            continue
+        try:
+            source = ctypes.create_unicode_buffer(32768)
+            kernel.GetModuleFileNameW(module, source, len(source))
+            if source.value:
+                pending.append(Path(source.value))
+            missing = []
+            for name in names:
+                symbol = ctypes.c_char_p(name.encode()) if isinstance(name, str) else ctypes.c_void_p(name)
+                if not kernel.GetProcAddress(module, ctypes.cast(symbol, ctypes.c_void_p)):
+                    missing.append(name)
+            if missing:
+                print(f"::warning title=Windows native entry point unavailable::{source.value}: {missing}", flush=True)
+        finally:
+            kernel.FreeLibrary(module)
 
 
 if __name__ == "__main__":
