@@ -130,6 +130,7 @@ export const initial: Snapshot = {
   profiles: [],
   roleCatalogVersion: ROLE_CATALOG_VERSION,
   roles: builtInRoles(),
+  roleRecords: { version: 1, conversations: [], memories: [] },
   plugins: [],
   resources: [],
   activeWorkspace: "",
@@ -143,4 +144,5 @@ export const initial: Snapshot = {
   toolWidth: 480,
   sidebarCollapsed: false,
   schedules: [],
+  scheduleRunRetentionDays: 30,
 };

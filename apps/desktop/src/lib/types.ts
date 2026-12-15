@@ -77,6 +77,15 @@ export interface Workspace {
   path: string;
 }
 export interface Role {
+  /** Version of the role definition used by newly prepared executions. */
+  configurationVersion?: number;
+  automaticPaused?: boolean;
+  archivedAt?: number;
+  /** Remote subtask policy; local host execution is not relocated by this setting. */
+  execution?: {
+    allowedDeviceIds?: string[];
+    preferredDeviceId?: string;
+  };
   nativeModel?: string;
   reasoningEffort?: string;
   providerInstanceId?: string;
@@ -108,9 +117,20 @@ export interface TeamTask {
   messageId?: string;
 }
 export interface TeamRun {
+  collaboration?: import("./collaboration-data").NativeCollaboration;
   selectionMode?: "auto";
   availableRoleIds?: string[];
-  context?: { policy: string; records: number };
+  context?: {
+    policy: string;
+    records: number;
+    outcomes?: {
+      id: string;
+      taskId: string;
+      roleId: string;
+      checkpoint: boolean;
+      succeeded: boolean;
+    }[];
+  };
   memberIds?: string[];
   governance?: {
     kind: string;
@@ -119,7 +139,17 @@ export interface TeamRun {
     complexity?: "simple" | "standard" | "complex";
     brief?: string;
     interaction?: TeamInteraction | null;
-    artifacts: { path: string; title: string; summary: string; taskId: string; roleId: string }[];
+    artifacts: {
+      path: string;
+      title: string;
+      summary: string;
+      taskId: string;
+      roleId: string;
+      attemptId?: string;
+      manifestId?: string;
+      version?: string;
+      workingDirectory?: string;
+    }[];
     finalArtifacts: string[];
   };
   timeline?: import("./team-events").TeamFrame[];
@@ -230,6 +260,11 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  roleExecution?: {
+    configurationVersion: number;
+    allowedDeviceIds?: string[];
+    preferredDeviceId?: string;
+  };
   workflowArtifact?: { id: string; name: string; updated: boolean };
   workflowAuthoring?: {
     request: string;
@@ -296,12 +331,15 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  roleContext?: { signature: string; fromMessage: number };
+  collaborationView?: "full" | "summary";
   inboxId?: string;
   workflowInProgress?: string;
   removedDeviceTaskIds?: string[];
   deviceTargets?: { deviceId: string; workspaceId: string; agentId: string }[];
   channelTask?: import("./channel-tasks").ChannelTask;
   deviceTask?: {
+    execution?: import("@lumo/protocol/coordination").DeviceAssignment["execution"];
     origin?: import("@lumo/protocol/coordination").DeviceTaskOrigin;
     id: string;
     text: string;
@@ -429,6 +467,7 @@ export interface PluginContribution {
   description?: string;
 }
 export interface Snapshot {
+  roleRecords?: import("./role-records").RoleRecordsState;
   roleCatalogVersion?: number;
   providerInstances?: ProviderInstance[];
   version: 1;
@@ -454,6 +493,7 @@ export interface Snapshot {
   toolWidth?: number;
   sidebarCollapsed?: boolean;
   schedules?: ScheduledTask[];
+  scheduleRunRetentionDays?: number;
 }
 export interface StartupPreview {
   id: string;

@@ -319,9 +319,10 @@ export function ModelPicker({
                     aria-label="重新读取模型列表"
                     title="重新读取账号与模型配置"
                     disabled={disabled || loading}
+                    loading={loading}
                     onClick={() => setRefresh((n) => n + 1)}
                   >
-                    <RefreshCw size={14} className={loading ? "model-refresh-spinning" : ""} />
+                    <RefreshCw size={14} />
                   </UiButton>
                 )}
               </div>

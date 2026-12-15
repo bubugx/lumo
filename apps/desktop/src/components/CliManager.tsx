@@ -379,15 +379,12 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                               }}
                             />
                             <UiButton
+                              loading={busy === "plan"}
                               className="secondary"
                               disabled={!!busy || !method}
                               onClick={() => void inspect(record ? "update" : "install")}
                             >
-                              {busy === "plan" ? (
-                                <Loader2 size={14} className="spin" />
-                              ) : (
-                                <Download size={14} />
-                              )}
+                              <Download size={14} />
                               {record ? "检查更新计划" : "检查安装计划"}
                             </UiButton>
                           </div>
@@ -454,15 +451,12 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                                 </ul>
                               )}
                               <UiButton
+                                loading={busy === "execute"}
                                 className="primary"
                                 disabled={!!busy || !!plan.blockers.length}
                                 onClick={() => void execute()}
                               >
-                                {busy === "execute" ? (
-                                  <Loader2 className="spin" size={14} />
-                                ) : (
-                                  <Check size={14} />
-                                )}
+                                <Check size={14} />
                                 确认{actions[plan.action]}
                               </UiButton>
                             </div>

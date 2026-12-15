@@ -1,0 +1,261 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskInboxDraft, TaskInboxItem, TaskInboxPage } from "@lumo/protocol/task-inbox";
+
+const fixture = vi.hoisted(() => ({
+  call: vi.fn(),
+  sync: vi.fn(async () => {}),
+  id: 0,
+  items: [] as any[],
+}));
+vi.mock("../src/lib/bridge", () => ({
+  desktop: false,
+  call: fixture.call,
+  uid: () => `command-${++fixture.id}`,
+}));
+vi.mock("../src/lib/store", () => ({
+  syncHostProjection: fixture.sync,
+  useHub: { getState: () => ({ detections: [{ id: "codex", installed: true }] }) },
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+import { taskInbox, useTaskInbox } from "../src/lib/task-inbox";
+
+const draft: TaskInboxDraft = {
+  title: "核对任务同步",
+  instruction: "验证任务恢复连接后仅执行一次。",
+  note: "",
+  workspaceId: "project",
+  agentId: "codex",
+  profileId: "",
+  permissionMode: "ask",
+  parameters: {},
+};
+const item = (id: string, patch: Partial<TaskInboxItem> = {}): TaskInboxItem => ({
+  ...draft,
+  id,
+  revision: 7,
+  state: "pending",
+  stage: "ready",
+  source: { kind: "manual", id: "", name: "手动创建", eventId: id },
+  projectRequired: false,
+  requiredParameters: [],
+  createdAt: 100,
+  updatedAt: 100,
+  order: 0,
+  ...patch,
+});
+const page = (items: TaskInboxItem[], total = items.length): TaskInboxPage => ({
+  items,
+  total,
+  counts: { pending: total, started: 0, dismissed: 0 },
+});
+const mutations = () =>
+  fixture.call.mock.calls.filter(([command]) => command !== "task_inbox_list");
+
+beforeEach(() => {
+  fixture.id = 0;
+  fixture.items = [];
+  fixture.sync.mockClear();
+  fixture.call.mockReset().mockImplementation(async (command: string, args: any) => {
+    if (command === "task_inbox_list")
+      return page(
+        fixture.items.slice(args.offset || 0, (args.offset || 0) + args.limit),
+        fixture.items.length,
+      );
+    if (command === "task_inbox_submit")
+      return item(
+        "created",
+        args.proposal.clarificationRequired
+          ? {
+              stage: "clarify",
+              clarificationRequired: true,
+              clarificationNote: args.proposal.clarificationNote,
+            }
+          : {},
+      );
+    if (command === "task_inbox_record")
+      return item("recorded", {
+        stage: args.stage,
+        recordedStage: args.stage,
+        recordedEvidence: args.evidence,
+      });
+    if (command === "task_inbox_action")
+      return item(args.request.id, { revision: args.request.revision + 1 });
+    throw Error("Unexpected native command: " + command);
+  });
+  useTaskInbox.setState({ page: page([]), error: "" });
+});
+
+describe("task inbox workbench service", () => {
+  it.each([undefined, "clarify-peer"])(
+    "retains the cross-column drop position (%s)",
+    async (beforeId) => {
+      fixture.call.mockImplementation(async (command: string, args: any) => {
+        if (command === "task_inbox_list") return page([]);
+        if (command === "task_inbox_action")
+          return item(args.request.id, { stage: "clarify", revision: args.request.revision + 1 });
+        throw Error("Unexpected command: " + command);
+      });
+      await taskInbox.move(item("moving"), "clarify", beforeId);
+      expect(mutations().map(([, args]) => args.request)).toEqual([
+        expect.objectContaining({ id: "moving", revision: 7, action: "clarify" }),
+        expect.objectContaining({ id: "moving", revision: 8, action: "reorder", beforeId }),
+      ]);
+    },
+  );
+
+  it("keeps a real completion when it races with positioning in the running column", async () => {
+    fixture.call.mockImplementation(async (command: string, args: any) => {
+      if (command === "task_inbox_list") return page([]);
+      if (command === "task_inbox_start")
+        return item(args.id, {
+          stage: "running",
+          state: "started",
+          runId: "fast-run",
+          revision: 8,
+        });
+      if (command === "task_inbox_action") throw Error("目标任务不在同一状态列");
+      if (command === "task_inbox_get")
+        return item(args.id, { stage: "review", state: "started", runId: "fast-run", revision: 8 });
+      throw Error("Unexpected command: " + command);
+    });
+    const completed = await taskInbox.move(item("fast"), "running", "running-peer");
+    expect(completed.stage).toBe("review");
+    expect(completed.runId).toBe("fast-run");
+  });
+  it("loads every 100-item page, deduplicates overlapping rows, and excludes dismissed tasks", async () => {
+    const first = Array.from({ length: 100 }, (_, index) =>
+      item(`task-${index}`, { order: index }),
+    );
+    const second = [
+      item("task-99", { revision: 9, order: 99 }),
+      item("archived", { state: "dismissed" }),
+      item("last", { order: 101 }),
+    ];
+    fixture.call.mockImplementation(async (command: string, args: any) => {
+      expect(command).toBe("task_inbox_list");
+      expect(args.limit).toBe(100);
+      return args.offset === 0 ? page(first, 103) : page(second, 103);
+    });
+    const result = await taskInbox.listAll();
+    expect(fixture.call.mock.calls.map(([, args]) => args.offset)).toEqual([0, 100]);
+    expect(result.total).toBe(101);
+    expect(result.items.find((entry) => entry.id === "task-99")?.revision).toBe(9);
+    expect(result.items.some((entry) => entry.id === "archived")).toBe(false);
+    expect(result.items.at(-1)?.id).toBe("last");
+  });
+
+  it.each(["approve", "changes"] as const)(
+    "binds %s review to the current revision and execution run",
+    async (verdict) => {
+      const target = item("review", {
+        state: "started",
+        stage: "review",
+        sessionId: "session",
+        runId: "run-current",
+        executionLinked: true,
+      });
+      await taskInbox.review(target, verdict, "核对结果与范围");
+      expect(mutations()).toEqual([
+        [
+          "task_inbox_action",
+          {
+            request: {
+              id: "review",
+              revision: 7,
+              commandId: "command-1",
+              runId: "run-current",
+              action: verdict === "approve" ? "accept" : "rework",
+              note: "核对结果与范围",
+            },
+          },
+        ],
+      ]);
+      if (verdict === "changes") expect(fixture.sync).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("creates an explicitly clarified task atomically without a later stage mutation", async () => {
+    const created = await taskInbox.create(
+      draft,
+      "clarify",
+      "create-key",
+      "",
+      "请确认移动端复现环境",
+    );
+    expect(created.stage).toBe("clarify");
+    expect(mutations()).toEqual([
+      [
+        "task_inbox_submit",
+        {
+          proposal: {
+            idempotencyKey: "create-key",
+            draft,
+            projectRequired: false,
+            requiredParameters: [],
+            clarificationRequired: true,
+            clarificationNote: "请确认移动端复现环境",
+          },
+        },
+      ],
+    ]);
+  });
+
+  it.each(["review", "done"] as const)(
+    "records manual %s work without manufacturing an execution session",
+    async (stage) => {
+      const recorded = await taskInbox.create(
+        draft,
+        stage,
+        "manual-key",
+        "已复核报告，交付位于项目 docs。",
+        "",
+      );
+      expect(recorded.recordedStage).toBe(stage);
+      expect(recorded.sessionId).toBeUndefined();
+      expect(mutations()).toEqual([
+        [
+          "task_inbox_record",
+          {
+            proposal: {
+              idempotencyKey: "manual-key",
+              draft,
+              projectRequired: false,
+              requiredParameters: [],
+            },
+            stage,
+            evidence: "已复核报告，交付位于项目 docs。",
+          },
+        ],
+      ]);
+      expect(fixture.sync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects impossible lifecycle moves before invoking native commands", async () => {
+    const target = item("active", {
+      stage: "running",
+      state: "started",
+      executionStatus: "running",
+      sessionId: "session",
+      runId: "run-current",
+    });
+    await expect(taskInbox.move(target, "done")).rejects.toThrow("当前任务不能移动到该状态");
+    expect(fixture.call).not.toHaveBeenCalled();
+  });
+
+  it("stops batch deletion on a failed task so later tasks are preserved", async () => {
+    fixture.call.mockImplementation(async (command: string, args: any) => {
+      if (command === "task_inbox_action") {
+        if (args.request.id === "blocked") throw Error("运行中任务未能停止");
+        return item(args.request.id);
+      }
+      if (command === "task_inbox_list") return page([]);
+      throw Error(command);
+    });
+    await expect(taskInbox.remove([item("first"), item("blocked"), item("keep")])).rejects.toThrow(
+      "运行中任务未能停止",
+    );
+    expect(mutations().map(([, args]) => args.request.id)).toEqual(["first", "blocked"]);
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FileText, Layers, Server } from "lucide-react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -83,6 +83,14 @@ export function SessionDeliveries({ session }: { session?: Session }) {
   const [failure, setFailure] = useState<{ id: string; text: string }>();
   const [expanded, setExpanded] = useState(false);
   const id = session?.id;
+  const displayedId = useRef(id);
+  displayedId.current = id;
+  useEffect(
+    () => () => {
+      displayedId.current = undefined;
+    },
+    [],
+  );
   const signature = plugins
     .filter(
       (p) =>
@@ -101,10 +109,10 @@ export function SessionDeliveries({ session }: { session?: Session }) {
       return call<DeliverySnapshot>("session_deliveries", { sessionId: id });
     }).then(
       () => {
-        if (useHub.getState().activeSession === id) setFailure(undefined);
+        if (displayedId.current === id) setFailure(undefined);
       },
       (error) => {
-        if (useHub.getState().activeSession === id) setFailure({ id, text: errorText(error) });
+        if (displayedId.current === id) setFailure({ id, text: errorText(error) });
       },
     );
   }, [id, signature]);

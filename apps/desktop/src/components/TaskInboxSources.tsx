@@ -169,6 +169,7 @@ export function TaskInboxSources({
           <div className="inbox-source-actions">
             <Button
               className="secondary"
+              loading={busy === "schedule"}
               disabled={!!busy || !workspace || !agent || !name.trim() || !prompt.trim()}
               onClick={() =>
                 void perform("schedule", async () => {
@@ -198,6 +199,7 @@ export function TaskInboxSources({
             </Button>
             <Button
               className="secondary"
+              loading={busy === "test-schedule"}
               disabled={!!busy || !workspace || !agent}
               onClick={() =>
                 void perform("test-schedule", async () => {
@@ -289,6 +291,7 @@ export function TaskInboxSources({
             </Button>
             <Button
               className="secondary"
+              loading={busy === "mcp"}
               disabled={!!busy || !workspace}
               onClick={() =>
                 void perform("mcp", async () => {

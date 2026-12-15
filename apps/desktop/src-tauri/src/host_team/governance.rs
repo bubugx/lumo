@@ -51,6 +51,14 @@ pub struct Artifact {
     pub task_id: String,
     #[serde(default)]
     pub role_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,11 +232,13 @@ fn artifacts(
     if proposed.len() > 32 {
         return Err("单次产物过多，请提供汇总索引".into());
     }
-    let root = std::path::Path::new(&value.spec.members[0].request.cwd)
+    let root = std::path::Path::new(collaboration::task_root(value, task))
         .canonicalize()
         .map_err(|_| "项目目录不可访问")?;
     let mut out = vec![];
     for mut a in proposed {
+        let requested_manifest=a.manifest_id.take();
+        a.working_directory=None;a.attempt_id=None;a.version=None;
         let path = std::path::Path::new(&a.path);
         if a.path.len() > 500
             || a.title.trim().is_empty()
@@ -242,6 +252,28 @@ fn artifacts(
         {
             return Err("产物需要项目内真实文件及简短标题".into());
         }
+        // A delegated task can publish a verified imported deliverable even
+        // though its original local execution directory has no remote files.
+        // Never resolve that path against sourceRoot or invent a local file.
+        let own_changed=value.collaboration.as_ref().and_then(|c|c.attempts.iter().rev().find(|e|e.task_id==task.id)
+            .and_then(|e|c.manifests.iter().find(|m|m.attempt_id==e.attempt_id)))
+            .is_some_and(|m|m.files.iter().any(|f|f.path==a.path));
+        if !own_changed {
+            let imported=value.collaboration.as_ref().map(|c|c.imports.iter().filter(|i|i.task_id==task.id&&i.manifest.succeeded&&!i.manifest.checkpoint
+                && requested_manifest.as_ref().is_none_or(|wanted|*wanted==i.manifest.id)
+                && i.manifest.files.iter().any(|f|f.path==a.path&&f.object_id.is_some()&&matches!(f.mode.as_deref(),Some("100644"|"100755"))))
+                .collect::<Vec<_>>()).unwrap_or_default();
+            if imported.len()>1 && imported.iter().any(|i|i.manifest.commit!=imported[0].manifest.commit) {
+                return Err(format!("产物 {} 存在多个远端版本，请提供准确 manifestId 后再登记",a.path));
+            }
+            if let Some(imported)=imported.first() {
+                a.task_id=task.id.clone();a.role_id=task.role_id.clone();
+                a.working_directory=Some(imported.working_directory.clone());
+                a.attempt_id=Some(imported.source.attempt_id.clone());
+                a.version=Some(imported.manifest.commit.clone());a.manifest_id=Some(imported.manifest.id.clone());
+                out.push(a);continue;
+            }
+        }
         let full = root
             .join(path)
             .canonicalize()
@@ -251,6 +283,27 @@ fn artifacts(
         }
         a.task_id = task.id.clone();
         a.role_id = task.role_id.clone();
+        if let Some(target) = value.collaboration.as_ref().and_then(|c| c.attempts.iter().rev().find(|a|a.task_id==task.id)) {
+            if target.workcopy_id.starts_with("source-readonly-") {
+                a.working_directory=Some(target.working_directory.clone());a.attempt_id=Some(target.attempt_id.clone());a.version=None;a.manifest_id=None;
+                out.push(a);continue;
+            }
+            a.working_directory=Some(target.working_directory.clone());
+            a.attempt_id=Some(target.attempt_id.clone());
+            a.version=value.collaboration.as_ref().and_then(|c|c.manifests.iter().find(|m|m.attempt_id==target.attempt_id)).map(|m|m.commit.clone());
+            a.manifest_id=value.collaboration.as_ref().and_then(|c|c.manifests.iter().find(|m|m.attempt_id==target.attempt_id)).map(|m|m.id.clone());
+            if let Some(version)=&a.version {
+                let entry=super::workcopy::git(std::path::Path::new(&target.working_directory),&["--literal-pathspecs","ls-tree",version,"--",&a.path])?;
+                if !entry.starts_with("100644 blob ")&&!entry.starts_with("100755 blob ") {
+                    return Err(format!("产物 {} 未包含在本次不可变文件快照中，请检查忽略规则或输出位置",a.path));
+                }
+            } else {
+                return Err("执行尚未形成可核验的不可变成果快照".into());
+            }
+        }
+        if requested_manifest.is_some()&&requested_manifest!=a.manifest_id {
+            return Err("声明的成果版本不属于该任务的实际输出".into());
+        }
         out.push(a);
     }
     Ok(out)
@@ -407,6 +460,9 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
     Ok(())
 }
 pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Result<(), String> {
+    if ["review","deliver"].contains(&task.phase.as_str()) {
+        if let Some(blocker)=collaboration::remote_blocker(value) {return Err(blocker);}
+    }
     // A member's prose is a valid report. It cannot allocate work or declare
     // the whole team done, even if its model emits an unsolicited directive.
     let r = if task.phase == "work" && !text.contains("<lumo-team>") {
@@ -575,6 +631,20 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
 }
 pub fn instructions(value: &Workflow, task: &Task, roles: &str, tasks: &str, duty: &str) -> String {
     let g = value.governance.as_ref().unwrap();
+    if ["coordinate","review","deliver"].contains(&task.phase.as_str()) {
+        let phase=match task.phase.as_str() {
+            "coordinate"=>"只汇总实际交付、已登记产物、验收覆盖和未解决问题。tasks 只包含尚未完成的新缺口或返工，使用新编号；不要重新列出已完成的任务，不改写 workflow 或 requirements。没有新工作时返回 state=continue、tasks=[]，宿主自动安排独立复核。需要真正修改或整合文件时另派明确的 work 任务，本轮不修改文件。",
+            "review" if value.spec.members.len()==1=>"当前只有一个可用角色，本轮属于自查，必须明确说明不具备独立复核。逐项检查实际组合版本，不得将自报完成当证据。通过后由宿主安排交付，不重新规划工作流。",
+            "review"=>"只复核实际组合版本，逐项检查当前验收；不得将成员自报完成当证据。通过后宿主安排正式交付，本轮不要重新规划工作流或重复已完成任务。",
+            _=>"当前组合版本已通过复核。只汇总最终结果、实际成果、使用方法、验证证据和限制，不重新派工，不重列已完成任务，不输出 workflow、requirements 或新review。必须 state=complete 且 tasks=[]，artifacts 必须列出真实最终文件对象；没有文件的纯回答才可为空。",
+        };
+        let schema=match task.phase.as_str() {
+            "review"=>review::prompt(value),
+            "deliver"=>"最终仅一个完整控制块：<lumo-team>{\"state\":\"complete\",\"tasks\":[],\"artifacts\":[{\"path\":\"实际成果的项目内相对路径\",\"title\":\"成果标题\",\"summary\":\"用途与验证\"}]}</lumo-team>。tasks字段必须存在且为空，artifacts逐项必须为对象，绝不把完成的任务放入tasks。".into(),
+            _=>"最终仅一个完整控制块：<lumo-team>{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}</lumo-team>。确有新缺口时 tasks 才填新任务对象：{\"id\":\"全新编号\",\"roleId\":\"可用角色ID\",\"title\":\"新工作\",\"instruction\":\"输入、交付与验收\",\"dependsOn\":[],\"access\":\"read或write\",\"paths\":[]}。只能从当前目录选角色；brief可在共同约定变化时精简更新。".into(),
+        };
+        return format!("你在 Lumo 团队中执行独立上下文任务。管理者：{}；复核者：{}。\n你的阶段：{}\n{phase}\n本次要求：{}\n当前公开任务与状态：\n{tasks}\n可用角色职责摘要：\n{roles}\n当前验收：{}\n待处理建议：{}\n已登记成果：{}\n完整资料按需用team_context召回；用户最新要求优先。所有调度字段只能放在同一个<lumo-team> JSON对象中，不输出其他阶段的schema或草稿。\n{schema}",value.spec.team.coordinator_id,g.reviewer_id,task.phase,task.instruction,serde_json::to_string(&value.requirements).unwrap(),serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap());
+    }
     if value.spec.team.selection_mode.as_deref() == Some("auto") {
         let phase = match task.phase.as_str() {
             "plan" => "先评估任务类型、复杂度、交付风险和角色职责/能力匹配度，再从用户的完整可用角色目录选择足够完成工作的角色。角色都是用户的员工，不是需要先加入群聊的发言者。简单任务可只指派一个执行角色；复杂任务应调用足够的专家，不能为了少用角色漏掉必要能力，也不能让无关角色凑数。按实际交付需要拆分任务，不强制固定人数、阶段数或讨论轮次；每项验收关联实际执行任务。像工作流水线一样明确输入、产出、消费者和依赖，无冲突、无依赖的任务可并行。先建立精简全局简报，说明业务背景、整体目标、范围约束和跨角色共同遵循的约定。规划只读成员回执，不修改文件、不读取其他角色正在变更的文件；需要文件调查时派给相应角色。先简述选人依据，尽快提交可执行计划。",

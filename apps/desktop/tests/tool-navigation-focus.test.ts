@@ -2,6 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openWorkspaceBrowser } from "../src/lib/browser-navigation";
 import { openArtifact, useFileRequest } from "../src/lib/file-preview";
 import { useToolDock } from "../src/lib/tool-dock";
+import {
+  registerTaskArtifactPreview,
+  useTaskArtifactPreview,
+} from "../src/lib/task-artifact-preview";
 
 const hub = vi.hoisted(() => ({
   activeSession: "current",
@@ -54,4 +58,38 @@ it("keeps tool requests in the background while the workbench role editor is ope
   expect(useToolDock.getState().activeId).toBe(selected.id);
   expect(useFileRequest.getState().foreground).toBe(false);
   expect(hub.update).not.toHaveBeenCalled();
+});
+
+it("opens only the inspected task's file in place and releases its route on close", () => {
+  hub.page = "inbox";
+  const release = registerTaskArtifactPreview("task-session");
+  try {
+    openArtifact("deliveries/report.md", true, "task-session", "user", "task-run");
+    expect(useTaskArtifactPreview.getState().request).toEqual({
+      sessionId: "task-session",
+      path: "deliveries/report.md",
+      diff: true,
+      runId: "task-run",
+    });
+    expect(hub.activeSession).toBe("current");
+    expect(hub.update).not.toHaveBeenCalled();
+    openArtifact("other.txt", false, "unrelated", "user");
+    expect(useTaskArtifactPreview.getState().request?.path).toBe("deliveries/report.md");
+  } finally {
+    release();
+  }
+  expect(useTaskArtifactPreview.getState().request).toBeUndefined();
+});
+
+it("does not open an automatic agent file over the user's task review", () => {
+  hub.page = "inbox";
+  const release = registerTaskArtifactPreview("task-session");
+  try {
+    openArtifact("live.md", false, "task-session", "agent");
+    expect(useTaskArtifactPreview.getState().request).toBeUndefined();
+    expect(hub.update).not.toHaveBeenCalled();
+    expect(useFileRequest.getState()).toMatchObject({ path: "live.md", foreground: false });
+  } finally {
+    release();
+  }
 });

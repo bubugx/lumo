@@ -1,10 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { useHub } from "./store";
+import { ConversationSessionScope } from "./conversation-scope";
 
 // Portals live outside hidden page containers. Their transient state must follow
 // the page and conversation that opened them, while the page itself stays mounted.
 export function useOverlayScope() {
-  return useHub((s) => `${s.page}/${s.activeSession}`);
+  const sessionId = useContext(ConversationSessionScope);
+  return useHub((s) => `${s.page}/${sessionId ?? s.activeSession}`);
 }
 
 export function useScopeDismiss(dismiss: () => void) {

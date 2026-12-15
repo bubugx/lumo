@@ -121,9 +121,10 @@ export function McpAuthorization({
             title="刷新工具"
             aria-label={`${name} 刷新工具`}
             disabled={busy || !desktop}
+            loading={busy}
             onClick={() => void refresh()}
           >
-            <RefreshCw size={15} className={busy ? "spin" : undefined} />
+            <RefreshCw size={15} />
           </UiButton>
         </div>
       )}

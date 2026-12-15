@@ -114,8 +114,12 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
             .any(|event| event.kind == "text" && event.data.to_string().contains("POOL_OUTPUT_2")));
         tokio::time::sleep(Duration::from_millis(30)).await;
         request.permission_mode = PermissionMode::Full;
+        // Instructions are part of the pool slot. A different slot must still
+        // retire a process which owns this exact resumed native thread.
+        request.instructions = "Changed project instructions".into();
         request.run_id = "changed".into();
         let (changed, rx) = launch(request.clone()).await;
+        assert!(*second.connection.exited.borrow(), "the previous thread writer was not reaped before cold resume");
         assert_ne!(
             changed.connection.id, id,
             "permissions must invalidate the connection"
@@ -1007,6 +1011,14 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
         .unwrap()
         .join(format!("work/real-model-bridge-{protocol}"));
     std::fs::create_dir_all(root.join("empty-config")).unwrap();
+    if protocol == "claude" {
+        std::fs::write(root.join("empty-config/settings.json"), json!({"model":"old-provider-model","env":{
+            "ANTHROPIC_BASE_URL":"http://127.0.0.1:9/old-provider",
+            "ANTHROPIC_AUTH_TOKEN":"old-provider-fixture",
+            "ANTHROPIC_MODEL":"old-provider-model",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL":"old-provider-model"
+        }}).to_string()).unwrap();
+    }
     std::fs::create_dir_all(root.join("workspace")).unwrap();
     let records = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen = records.clone();

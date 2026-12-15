@@ -156,7 +156,13 @@ export function confirmAction(
     };
     actions.append(cancel, accept);
     dialog.append(heading, description, actions);
-    document.body.append(dialog);
+    // Keep confirmation inside the current modal's focus and pointer scope.
+    // Portalling to body would inherit Radix's pointer-events:none and trap focus outside it.
+    const owner =
+      previous?.closest('[role="dialog"], dialog[open]') ||
+      [...document.querySelectorAll('[role="dialog"][data-state="open"], dialog[open]')].at(-1) ||
+      document.body;
+    owner.append(dialog);
     dialog.showModal();
     cancel.focus();
   });

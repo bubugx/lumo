@@ -6,16 +6,25 @@ import { useHub } from "../lib/store";
 import { useToolDock } from "../lib/tool-dock";
 import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
+import {
+  cachedProjectBranch,
+  cachedProjectBranches,
+  invalidateProjectBranch,
+  readProjectBranch,
+  rememberProjectBranch,
+  type BranchInfo,
+} from "../lib/project-git-branch";
 
 const pluginId = "lumo.git-workspace";
-type BranchInfo = { branch: string | null; branches: string[] };
 
 export function ProjectGitBranch({
   projectId,
+  projectPath,
   sessionId,
   busy,
 }: {
   projectId: string;
+  projectPath: string;
   sessionId?: string;
   busy: boolean;
 }) {
@@ -24,53 +33,57 @@ export function ProjectGitBranch({
       (item) => item.enabled && item.id === pluginId && item.manifest.contributes?.tool,
     ),
   );
-  const [info, setInfo] = useState<BranchInfo | null>(null);
+  const scope = { projectId, projectPath, sessionId };
+  const [info, setInfo] = useState(() => cachedProjectBranch(scope));
   const [open, setOpen] = useState(false);
-  const [branches, setBranches] = useState<string[]>();
+  const [branches, setBranches] = useState(() => cachedProjectBranches(scope));
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const branchWrite = useRef({ pending: false, revision: 0 });
+  const previousBusy = useRef(busy);
 
   useEffect(() => {
     if (!desktop) return;
+    if (previousBusy.current && !busy) invalidateProjectBranch(scope);
+    previousBusy.current = busy;
     let active = true;
-    let reading = false;
     async function refresh() {
-      if (document.hidden || reading || branchWrite.current.pending) return;
+      if (document.hidden || branchWrite.current.pending) return;
       const revision = branchWrite.current.revision;
-      reading = true;
       try {
-        const result = await call<BranchInfo | null>("project_git_branch", {
-          projectId,
-          sessionId,
-          list: false,
-        });
+        const result = await readProjectBranch(scope);
         if (active && branchWrite.current.revision === revision)
           setInfo((previous) => (previous?.branch === result?.branch ? previous : result));
       } catch {
         // Keep the last branch until the next refresh.
-      } finally {
-        reading = false;
       }
     }
+    const changed = (event: Event) => {
+      if ((event as CustomEvent).detail?.sessionId !== (sessionId || "")) return;
+      branchWrite.current.revision++;
+      invalidateProjectBranch(scope);
+      void refresh();
+    };
     void refresh();
     const timer = window.setInterval(refresh, 30000);
     window.addEventListener("focus", refresh);
+    window.addEventListener("lumo:project-git-change", changed);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("lumo:project-git-change", changed);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [projectId, sessionId]);
+  }, [projectId, projectPath, sessionId, busy]);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setBranches(undefined);
+    setBranches(cachedProjectBranches(scope));
     setError("");
-    void call<BranchInfo | null>("project_git_branch", { projectId, sessionId, list: true })
+    void readProjectBranch(scope, true)
       .then((result) => {
         if (active) setBranches(result?.branches ?? []);
       })
@@ -80,11 +93,12 @@ export function ProjectGitBranch({
     return () => {
       active = false;
     };
-  }, [open, projectId, sessionId]);
+  }, [open, projectId, projectPath, sessionId]);
 
   async function switchBranch(branch: string) {
     branchWrite.current.pending = true;
     branchWrite.current.revision++;
+    invalidateProjectBranch(scope);
     setPending(true);
     setError("");
     try {
@@ -95,6 +109,7 @@ export function ProjectGitBranch({
         switchTo: branch,
       });
       if (!result) throw Error("项目已切换，请重新打开分支列表");
+      rememberProjectBranch(scope, result);
       setInfo(result);
       setOpen(false);
     } catch (err) {

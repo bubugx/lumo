@@ -9,15 +9,7 @@ import { RefreshButton } from "./RefreshButton";
 import { artifactPath, previewKind } from "../lib/file-preview";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  ExternalLink,
-  Globe,
-  Loader2,
-  MousePointer2,
-  Pencil,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, MousePointer2, Pencil } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -579,6 +571,7 @@ export function Browser({
           <MousePointer2 size={15} />
         </ToolIconButton>
         <ToolIconButton
+          loading={capturing}
           tooltipSide="top"
           className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
           tooltip={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
@@ -589,7 +582,7 @@ export function Browser({
           }
           onClick={() => void startAnnotation()}
         >
-          {capturing ? <Loader2 size={15} className="spin" /> : <Pencil size={15} />}
+          <Pencil size={15} />
         </ToolIconButton>
         <UiInput
           aria-label="浏览器地址"

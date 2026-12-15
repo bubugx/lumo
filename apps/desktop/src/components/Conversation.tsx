@@ -2,7 +2,7 @@ import { resourceMentions } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
-import { availableRoles } from "../lib/role-mode";
+import { callableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import {
   listWorkflows,
@@ -47,8 +47,26 @@ import { WorkflowQuestion } from "./WorkflowQuestion";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
 import { TeamProgress } from "./TeamProgress";
+import { CollaborationSummary } from "./CollaborationSummary";
+import { CollaborationInspection } from "./CollaborationInspection";
+import { CollaborationDelivery } from "./CollaborationDelivery";
+import { CollaborationRecovery } from "./CollaborationRecovery";
+import {
+  clearCollaborationTarget,
+  resolveCollaborationTarget,
+  useCollaborationNavigation,
+} from "../lib/collaboration-actions";
+import { devices } from "../lib/devices";
+import { projectTeam, type TeamView } from "../lib/host-team";
+import { referenceBlock } from "../lib/text-references";
 const RoleForm = lazyView(() => import("./Management").then((m) => ({ default: m.RoleForm })));
-export const Conversation = memo(function Conversation() {
+export const Conversation = memo(function Conversation({
+  sessionId,
+  embedded = false,
+}: {
+  sessionId?: string;
+  embedded?: boolean;
+} = {}) {
   const s = useHub(
     useShallow((state) => ({
       activeSession: state.activeSession,
@@ -72,7 +90,25 @@ export const Conversation = memo(function Conversation() {
       workspaces: state.workspaces,
     })),
   );
-  const session = useHub((state) => state.sessions.find((t) => t.id === state.activeSession));
+  const session = useHub((state) =>
+    state.sessions.find((t) => t.id === (sessionId ?? state.activeSession)),
+  );
+  const workspaceId = session?.workspaceId || (sessionId ? "" : s.activeWorkspace);
+  const collaborationTarget = useCollaborationNavigation((state) =>
+    session ? state.targets[session.id] : undefined,
+  );
+  const inspection = useCollaborationNavigation((state) =>
+    state.inspection?.sessionId === session?.id ? state.inspection : undefined,
+  );
+  const recovery = useCollaborationNavigation((state) =>
+    state.recovery?.sessionId === session?.id ? state.recovery : undefined,
+  );
+  const roleManagement = useCollaborationNavigation((state) =>
+    state.roleManagement?.sessionId === session?.id ? state.roleManagement : undefined,
+  );
+  const supplementReceipt = useRef<{ attemptId: string; text: string; id: string } | undefined>(
+    undefined,
+  );
   const workflowQuestion = useHub((state) =>
     session ? state.workflowQuestions[session.id] : undefined,
   );
@@ -101,10 +137,11 @@ export const Conversation = memo(function Conversation() {
   }, [workflowsEnabled]);
   const busy = !!session && ["thinking", "approval"].includes(session.status);
   const canSteer =
-    session?.mode === "team" &&
-    (session.teamRun?.status === "active" ||
-      (session.teamRun?.hostManaged && session.teamRun.status === "waiting"));
-  const { draft, updateDraft } = useComposerDraft(s.activeWorkspace, session?.id);
+    !!collaborationTarget ||
+    (session?.mode === "team" &&
+      (session.teamRun?.status === "active" ||
+        (session.teamRun?.hostManaged && session.teamRun.status === "waiting")));
+  const { draft, updateDraft } = useComposerDraft(workspaceId, session?.id);
   const { text, mentionIds } = draft;
   const setText = useCallback(
     (value: SetStateAction<string>) => {
@@ -127,7 +164,7 @@ export const Conversation = memo(function Conversation() {
   const [editing, setEditing] = useState<Role | null>(null);
   const sendingDrafts = useRef(new Set<string>());
   const [, setSendingDrafts] = useState(0);
-  const draftOwner = session?.id ? `chat:${session.id}` : `project:${s.activeWorkspace}`;
+  const draftOwner = session?.id ? `chat:${session.id}` : `project:${workspaceId}`;
   const submitting = sendingDrafts.current.has(draftOwner);
   const [pendingDesignReferences, setPendingDesignReferences] = useState<string[]>([]);
   const conversationRef = useRef<HTMLElement>(null);
@@ -156,6 +193,11 @@ export const Conversation = memo(function Conversation() {
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
   const [fileDrop, setFileDrop] = useState(false);
   const editorRef = useRef<RichEditorHandle>(null);
+  useEffect(() => {
+    const focus = () => editorRef.current?.focus();
+    window.addEventListener("lumo:collaboration-compose", focus);
+    return () => window.removeEventListener("lumo:collaboration-compose", focus);
+  }, []);
   const {
     attachments,
     setAttachments,
@@ -199,6 +241,7 @@ export const Conversation = memo(function Conversation() {
   attachmentsHandler.current = addAttachments;
   useEffect(() => {
     const select = (event: Event) => {
+      if (embedded) return;
       const data = (event as CustomEvent<import("./Browser").BrowserReference>).detail;
       const content = `网页节点引用${data.annotation ? `\n标注：${data.annotation}` : ""}\n页面：${data.title}\nURL：${data.url}\n选择器：${data.selector}\n\n文本：\n${data.text}\n\nHTML：\n${data.html}`;
       attachmentsHandler.current([
@@ -208,7 +251,7 @@ export const Conversation = memo(function Conversation() {
     };
     window.addEventListener("lumo:browser-reference", select);
     return () => window.removeEventListener("lumo:browser-reference", select);
-  }, []);
+  }, [embedded]);
   useEffect(() => {
     if (!desktop) return;
     let disposed = false,
@@ -263,14 +306,17 @@ export const Conversation = memo(function Conversation() {
   const pickFilesRef = useRef(pickFiles);
   pickFilesRef.current = pickFiles;
   useEffect(() => {
-    const add = () => void pickFilesRef.current();
+    const add = () => {
+      if (!embedded || conversationRef.current?.contains(document.activeElement))
+        void pickFilesRef.current();
+    };
     window.addEventListener("lumo:add-source", add);
     return () => window.removeEventListener("lumo:add-source", add);
-  }, []);
+  }, [embedded]);
   const { scroll, content, atBottom, bottom } = useConversationScroll(session?.id);
   const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
   const agent = installed.find((a) => a.id === session?.agentId) || installed[0];
-  const project = s.workspaces.find((w) => w.id === (session?.workspaceId || s.activeWorkspace));
+  const project = s.workspaces.find((w) => w.id === workspaceId);
   useEffect(() => {
     let disposed = false;
     const base = builtinCommands(agent?.protocol);
@@ -297,10 +343,11 @@ export const Conversation = memo(function Conversation() {
       const draft = (e as CustomEvent<string | import("../lib/plugin-composer").PluginDraft>)
         .detail;
       if (typeof draft === "string") {
+        if (embedded) return;
         setText(draft);
         return;
       }
-      if (!draft || draft.sessionId !== useHub.getState().activeSession) return;
+      if (!draft || draft.sessionId !== (sessionId ?? useHub.getState().activeSession)) return;
       if (draft.mode === "replace" || draft.text) {
         setText((previous) =>
           draft.mode === "append" && previous.trim() ? `${previous}\n\n${draft.text}` : draft.text,
@@ -318,7 +365,7 @@ export const Conversation = memo(function Conversation() {
     };
     const ready = (e: Event) => {
       const detail = (e as CustomEvent<{ sessionId: string; id: string; error?: string }>).detail;
-      if (detail.sessionId !== useHub.getState().activeSession) return;
+      if (detail.sessionId !== (sessionId ?? useHub.getState().activeSession)) return;
       setPendingDesignReferences((ids) => ids.filter((id) => id !== detail.id));
       if (detail.error) {
         setMentionIds((ids) => ids.filter((id) => id !== `design:${detail.id}`));
@@ -331,7 +378,7 @@ export const Conversation = memo(function Conversation() {
       window.removeEventListener("lumo:compose", compose);
       window.removeEventListener("lumo:design-reference-ready", ready);
     };
-  }, [addReference, setText, setMentionIds, setAttachments]);
+  }, [addReference, setText, setMentionIds, setAttachments, sessionId, embedded]);
   const patch = (data: Partial<NonNullable<typeof session>>) => {
     if (
       busy &&
@@ -350,7 +397,8 @@ export const Conversation = memo(function Conversation() {
       return;
     let t = session;
     if (!t) {
-      const projectId = s.activeWorkspace;
+      if (sessionId) return;
+      const projectId = workspaceId;
       t = s.newSession(data.mode || "single") || undefined;
       if (t) {
         patchSession(t.id, (x) => ({ ...x, workspaceId: projectId }));
@@ -385,6 +433,10 @@ export const Conversation = memo(function Conversation() {
       return;
     }
     if (command === "/new") {
+      if (embedded) {
+        s.notify("请使用任务导航中的“新建任务”创建另一项任务，当前输入会保留。");
+        return;
+      }
       setText("");
       setMentionIds([]);
       s.newSession(session?.mode);
@@ -440,31 +492,120 @@ export const Conversation = memo(function Conversation() {
         s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
         return;
       }
-      const target = session || s.newSession("single", s.activeWorkspace);
+      if (sessionId && !session) throw Error("关联会话不可用，请重新载入任务。");
+      const target = session || s.newSession("single", workspaceId);
       if (!target) return;
       if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
         patchSession(target.id, (current) => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
-      await useHub.getState().send(input, loaded, {
-        clientMessageId: uid(),
-        mentionIds: mentionIds.filter((id) => !id.startsWith("file:")),
-        commands,
-        sessionId: target.id,
-        textReferences: references,
-        onAccepted: () => {
-          updateDraft((current) => (current === draft ? { text: "", mentionIds: [] } : current));
-          if (sentAttachmentIds.size)
-            setAttachments((current) =>
-              current.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
-            );
-          if (references.length)
-            removeReferences(
-              referenceSession,
-              references.map((reference) => reference.id),
-            );
-          release();
-        },
-      });
+      const selectedTarget = collaborationTarget
+        ? resolveCollaborationTarget(useHub.getState(), collaborationTarget)
+        : undefined;
+      if (selectedTarget?.remote) {
+        if (loaded.length || references.length)
+          throw Error("远端补充请先使用文字；本机附件和引用仍保留在草稿中");
+        if (
+          supplementReceipt.current?.attemptId !== collaborationTarget!.attemptId ||
+          supplementReceipt.current.text !== input
+        )
+          supplementReceipt.current = {
+            attemptId: collaborationTarget!.attemptId,
+            text: input,
+            id: uid(),
+          };
+        await devices.requestToDevice(selectedTarget.task.deviceId, "send_message", {
+          sessionId: selectedTarget.task.sessionId,
+          text: input,
+          clientMessageId: supplementReceipt.current.id,
+        });
+        updateDraft((current) => (current === draft ? { text: "", mentionIds: [] } : current));
+        clearCollaborationTarget(target.id);
+        supplementReceipt.current = undefined;
+        return;
+      }
+      if (selectedTarget && collaborationTarget) {
+        if (
+          supplementReceipt.current?.attemptId !== collaborationTarget.attemptId ||
+          supplementReceipt.current.text !== input
+        )
+          supplementReceipt.current = {
+            attemptId: collaborationTarget.attemptId,
+            text: input,
+            id: uid(),
+          };
+        const view = await call<TeamView & { supplement?: { message?: string } }>(
+          "host_collaboration_supplement",
+          {
+            commandId: supplementReceipt.current.id,
+            id: selectedTarget.session.teamRun!.id,
+            sessionId: target.id,
+            taskId: collaborationTarget.taskId,
+            attemptId: collaborationTarget.attemptId,
+            message: {
+              id: supplementReceipt.current.id,
+              role: "user",
+              name: "你",
+              time: Date.now(),
+              blocks: [{ id: uid(), type: "text", text: input }, ...references.map(referenceBlock)],
+              attachments: loaded,
+              mentionIds: [selectedTarget.task.roleId],
+            },
+          },
+        );
+        const current = useHub.getState();
+        current.update({
+          sessions: projectTeam(current.sessions, {
+            kind: "team.state",
+            sessionId: target.id,
+            data: view as unknown as Record<string, unknown>,
+          }),
+        });
+        await useHub.getState().save();
+        updateDraft((value) => (value === draft ? { text: "", mentionIds: [] } : value));
+        setAttachments((value) =>
+          value.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+        );
+        if (references.length)
+          removeReferences(
+            target.id,
+            references.map((reference) => reference.id),
+          );
+        clearCollaborationTarget(target.id);
+        supplementReceipt.current = undefined;
+        if (view.supplement?.message) current.notify(view.supplement.message);
+        return;
+      }
+      await useHub
+        .getState()
+        .send(
+          selectedTarget ? `针对任务「${selectedTarget.task.title}」的补充要求：\n${input}` : input,
+          loaded,
+          {
+            clientMessageId: uid(),
+            mentionIds: selectedTarget
+              ? [selectedTarget.task.roleId]
+              : mentionIds.filter((id) => !id.startsWith("file:")),
+            commands,
+            sessionId: target.id,
+            textReferences: references,
+            onAccepted: () => {
+              if (collaborationTarget) clearCollaborationTarget(target.id);
+              updateDraft((current) =>
+                current === draft ? { text: "", mentionIds: [] } : current,
+              );
+              if (sentAttachmentIds.size)
+                setAttachments((current) =>
+                  current.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+                );
+              if (references.length)
+                removeReferences(
+                  referenceSession,
+                  references.map((reference) => reference.id),
+                );
+              release();
+            },
+          },
+        );
     } catch (e) {
       s.notify(errorText(e));
     } finally {
@@ -473,7 +614,8 @@ export const Conversation = memo(function Conversation() {
   };
   return (
     <section
-      className={`conversation ${!session?.messages.length ? "is-empty" : ""}`}
+      className={`conversation ${!session?.messages.length ? "is-empty" : ""}${embedded ? " embedded-conversation" : ""}`}
+      data-session-id={session?.id}
       ref={conversationRef}
       onDragOverCapture={(event) => {
         if (event.dataTransfer.types.includes("Files")) {
@@ -501,7 +643,7 @@ export const Conversation = memo(function Conversation() {
           的协作任务，结果会回传到来源会话。
         </div>
       )}
-      {session?.inboxId && (
+      {session?.inboxId && !embedded && (
         <UiButton
           className="plain"
           style={{ alignSelf: "center", fontSize: 12, marginTop: 8 }}
@@ -513,7 +655,11 @@ export const Conversation = memo(function Conversation() {
       <div className="conversation-scroll" ref={scroll}>
         <div className="conversation-content" ref={content}>
           {session?.messages.length ? (
-            <MessageHistory key={session.id} session={session} onReference={addReference} />
+            session.collaborationView === "summary" && session.teamRun ? (
+              <CollaborationSummary session={session} />
+            ) : (
+              <MessageHistory key={session.id} session={session} onReference={addReference} />
+            )
           ) : (
             <div className="welcome">
               <div className="welcome-mascot">
@@ -563,9 +709,39 @@ export const Conversation = memo(function Conversation() {
               </p>
             )}
           <ChangesSummary sessionId={session?.id} />
-          <TaskTray session={session} />
+          <TaskTray session={session} embedded={embedded} />
           <TeamProgress session={session} />
+          {session && <CollaborationDelivery session={session} />}
           <TeamInteraction session={session} />
+          {!!session?.roleContext?.fromMessage && (
+            <p className="collaboration-context-note">
+              本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。
+            </p>
+          )}
+          {recovery && (
+            <CollaborationRecovery
+              {...recovery}
+              onClose={() => useCollaborationNavigation.setState({ recovery: undefined })}
+            />
+          )}
+          {inspection && (
+            <CollaborationInspection
+              target={inspection}
+              onClose={() => useCollaborationNavigation.setState({ inspection: undefined })}
+            />
+          )}
+          {collaborationTarget && (
+            <div className="collaboration-target" role="status">
+              <span>补充给：{collaborationTarget.label}</span>
+              <UiButton
+                className="plain"
+                aria-label="移除协作补充目标"
+                onClick={() => clearCollaborationTarget(collaborationTarget.sessionId)}
+              >
+                <X size={13} />
+              </UiButton>
+            </div>
+          )}
           {session && workflowQuestion ? (
             <WorkflowQuestion
               key={workflowQuestion.id}
@@ -604,12 +780,12 @@ export const Conversation = memo(function Conversation() {
                     onChange={() =>
                       void s.addWorkspace(project.filePath ? "file" : "directory", true)
                     }
-                    disabled={busy}
+                    disabled={busy || embedded}
                   />
                 ) : (
                   <UiButton
                     className="project-button"
-                    disabled={busy}
+                    disabled={busy || embedded}
                     onClick={() => void s.addWorkspace("file", true)}
                   >
                     选择文件
@@ -619,6 +795,7 @@ export const Conversation = memo(function Conversation() {
                   <ProjectGitBranch
                     key={JSON.stringify([project.id, project.path, session?.id])}
                     projectId={project.id}
+                    projectPath={project.path}
                     sessionId={session?.id}
                     busy={busy}
                   />
@@ -626,7 +803,7 @@ export const Conversation = memo(function Conversation() {
                 {project && (
                   <ToolIconButton
                     className="icon-button"
-                    disabled={busy}
+                    disabled={busy || embedded}
                     tooltip="移除项目关联"
                     onClick={() => {
                       patch({
@@ -634,7 +811,7 @@ export const Conversation = memo(function Conversation() {
                         directory: undefined,
                         nativeIds: {},
                       });
-                      s.update({ activeWorkspace: "" });
+                      if (!embedded) s.update({ activeWorkspace: "" });
                       void s.scan();
                     }}
                   >
@@ -760,7 +937,7 @@ export const Conversation = memo(function Conversation() {
                       (c) => !commands.some((x) => x.name === c.name),
                     ),
                   ]}
-                  members={availableRoles(s.roles, s.detections)}
+                  members={callableRoles(s.roles, s.detections)}
                   onSubmit={submit}
                   onFiles={addAttachments}
                   placeholder={
@@ -812,7 +989,7 @@ export const Conversation = memo(function Conversation() {
                     ) : undefined
                   }
                 >
-                  {busy && <ComposerSendButton busy onClick={() => void s.stop()} />}
+                  {busy && <ComposerSendButton busy onClick={() => void s.stop(session?.id)} />}
                   {(!busy || hasInput) && (
                     <ComposerSendButton
                       title={busy ? (canSteer ? "发送补充要求" : "加入等待队列") : "发送任务"}
@@ -838,7 +1015,18 @@ export const Conversation = memo(function Conversation() {
           }}
         />
       )}
-      {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
+      {(editing || roleManagement) &&
+      s.roles.find((role) => role.id === (editing?.id || roleManagement?.roleId)) ? (
+        <RoleForm
+          role={editing || s.roles.find((role) => role.id === roleManagement?.roleId)!}
+          onClose={() => {
+            setEditing(null);
+            useCollaborationNavigation.setState({ roleManagement: undefined });
+          }}
+        />
+      ) : editing ? (
+        <RoleForm role={editing} onClose={() => setEditing(null)} />
+      ) : null}
     </section>
   );
 });

@@ -8,6 +8,8 @@ import { teamRunLabels } from "../lib/team-workflow";
 import type { Role, Session } from "../lib/types";
 import { conversationTeamRun } from "../lib/team-governance";
 import "../team-status.less";
+import { openTeamConsole } from "../lib/collaboration-actions";
+import { patchSession } from "../lib/store";
 /** Execution status and controls remain available without a visualization plugin. */
 export function TeamProgress({ session }: { session?: Session }) {
   const roles = useHub((state) => state.roles);
@@ -45,6 +47,25 @@ export function TeamProgress({ session }: { session?: Session }) {
             : "尚未派工"}
         </span>
       </div>
+      <UiButton
+        type="button"
+        className="plain team-progress-open"
+        onClick={() => openTeamConsole(useHub.getState())}
+      >
+        查看协作
+      </UiButton>
+      <UiButton
+        type="button"
+        className="plain team-progress-open"
+        onClick={() =>
+          patchSession(session.id, (current) => ({
+            ...current,
+            collaborationView: current.collaborationView === "summary" ? "full" : "summary",
+          }))
+        }
+      >
+        {session.collaborationView === "summary" ? "完整记录" : "协作摘要"}
+      </UiButton>
       {run.status !== "complete" && (
         <UiButton
           type="button"

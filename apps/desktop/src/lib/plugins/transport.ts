@@ -47,6 +47,13 @@ export type PluginBounds = {
   width: number;
   height: number;
 };
+type PluginLayout = {
+  bounds: PluginBounds;
+  visible: boolean;
+  zoom: number;
+  radius: number;
+  passthrough: boolean;
+};
 
 /** Each mount gets a new native view, process context, socket and event name.
  * Late responses can only reach the old instance, never its replacement. */
@@ -56,7 +63,8 @@ export class NativePluginTransport {
   private unlisten?: () => void;
   private opening?: Promise<void>;
   private opened = false;
-  private layoutRevision = 0;
+  private nextLayout?: PluginLayout;
+  private applyingLayout?: Promise<void>;
   private closing?: Promise<void>;
   private events = new EventCoalescer((message) => this.deliver(message));
 
@@ -94,17 +102,32 @@ export class NativePluginTransport {
     }).catch(() => {});
   }
 
-  async layout(bounds: PluginBounds, visible: boolean, zoom: number, radius = 0): Promise<void> {
-    const revision = ++this.layoutRevision;
+  async layout(
+    bounds: PluginBounds,
+    visible: boolean,
+    zoom: number,
+    radius = 0,
+    passthrough = false,
+  ): Promise<void> {
+    this.nextLayout = { bounds, visible, zoom, radius, passthrough };
     if (!this.opened) await this.opening;
-    if (!this.stopped && revision === this.layoutRevision)
-      await call("plugin_surface_layout", {
-        instance: this.instance,
-        bounds,
-        visible,
-        zoom,
-        radius,
-      });
+    if (this.stopped) return;
+    // Keep one native update in flight and replace queued pointer positions.
+    // Every caller waits for the final size, including the release gesture.
+    this.applyingLayout ??= this.drainLayouts();
+    await this.applyingLayout;
+  }
+
+  private async drainLayouts(): Promise<void> {
+    try {
+      while (!this.stopped && this.nextLayout) {
+        const layout = this.nextLayout;
+        this.nextLayout = undefined;
+        await call("plugin_surface_layout", { instance: this.instance, ...layout });
+      }
+    } finally {
+      this.applyingLayout = undefined;
+    }
   }
 
   async snapshot(mirror = false): Promise<string | null> {
@@ -126,6 +149,7 @@ export class NativePluginTransport {
   dispose(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.nextLayout = undefined;
     this.events.dispose();
     this.unlisten?.();
     void this.opening?.catch(() => {}).then(() => this.closeNative());

@@ -35,7 +35,8 @@ export function createSaveCoordinator(write: () => Promise<void>) {
     const result = new Promise<void>((resolve, reject) =>
       waiters.push({ revision, resolve, reject }),
     );
-    void pump();
+    // Edits in the same event turn share one captured snapshot and disk write.
+    queueMicrotask(() => void pump());
     return result;
   };
 }

@@ -201,6 +201,18 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     if addressed.next().is_some() {
         return Err("单 Agent 会话每条消息可指派一个角色".into());
     }
+    if role.is_some_and(|role|role["archivedAt"].is_number()) {
+        return Err("该角色已归档，请先恢复角色后再开始新的对话执行".into());
+    }
+    // A role's product history remains complete, while its new model context
+    // starts at the host-visible rotation boundary. Keep the logical audit
+    // reference below on the full immutable message boundary.
+    let role_context_from=if role.is_some() {
+        session["roleContext"]["signature"].as_str().filter(|signature|signature.len()==64&&signature.bytes().all(|b|b.is_ascii_hexdigit()))
+            .and_then(|_|session["roleContext"]["fromMessage"].as_u64())
+            .and_then(|from|usize::try_from(from).ok()).map(|from|from.min(user))
+    } else {None};
+    let context_messages=&messages[role_context_from.unwrap_or(0)..];
     let selection = role.unwrap_or(session);
     let agent_id = role.map_or(input.agent_id.as_str(), |r| string(r, "agentId"));
     let profile_id = role.map_or(input.profile_id.as_str(), |r| string(r, "profileId"));
@@ -372,19 +384,19 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
     if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
-        let prior = transcript(&messages[..user]);
+        let prior = transcript(&messages[role_context_from.unwrap_or(0)..user]);
         prompt = format!("本次用户请求（完整）：\n{user_text}");
         if !prior.trim().is_empty() {
             prompt = format!("对话上下文（较早内容可能已省略）：\n{prior}\n\n{prompt}");
         }
     } else if resume_id.is_none() {
-        let history = transcript(messages);
+        let history = transcript(context_messages);
         prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
     if command_expanded {
         let command_prompt = format!("用户要求执行项目命令：\n{expanded_request}");
         prompt = if resume_id.is_some() { command_prompt } else {
-            format!("{}\n\n{command_prompt}", transcript(messages))
+            format!("{}\n\n{command_prompt}", transcript(context_messages))
         };
     }
     if agent.protocol == "claude" && body.trim().starts_with('/') && !command_expanded {
@@ -471,7 +483,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         request,
         assistant,
         resume_prompt,
-        context_runs: context_runs(messages),
+        context_runs: context_runs(context_messages),
     })
 }
 

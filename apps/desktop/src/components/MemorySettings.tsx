@@ -727,8 +727,8 @@ export function MemorySettings() {
               <UiButton className="secondary" type="button" onClick={() => setSettings(undefined)}>
                 取消
               </UiButton>
-              <UiButton className="primary" type="submit" disabled={busy}>
-                {busy && <Loader2 className="spin" size={14} />}保存设置
+              <UiButton loading={busy} className="primary" type="submit" disabled={busy}>
+                保存设置
               </UiButton>
             </div>
           </form>

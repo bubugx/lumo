@@ -41,6 +41,7 @@ mod host_sessions;
 mod host_snapshot;
 mod host_store;
 mod task_inbox;
+mod schedule_tools;
 mod host_team;
 mod host_team_runtime;
 mod html_preview;
@@ -73,6 +74,7 @@ mod requirements_workflow;
 mod client_storage;
 mod plugin_execution;
 mod plugin_tools;
+mod plugin_usage;
 mod session_deliveries;
 mod plugin_tool_runtime;
 mod tool_catalog;
@@ -2849,6 +2851,17 @@ pub fn run() {
             checkpoints::restore::continuation::recovery::task_checkpoint_seed_detach,
             host_event_replay,
             host_team_runtime::host_team_start,
+            host_team::collaboration::host_collaboration_read,
+            host_team::collaboration::host_collaboration_prepare_integration,
+            host_team::collaboration::host_collaboration_finalize,
+            host_team::collaboration::host_collaboration_export,
+            host_team::collaboration::host_collaboration_import,
+            host_team::collaboration::host_collaboration_diff,
+            host_team::collaboration::host_collaboration_reconcile,
+            host_team::collaboration::host_collaboration_track_remote,
+            host_team::collaboration::host_collaboration_resolve_remote,
+            host_team::collaboration::host_collaboration_execution_state,
+            host_team::collaboration::host_collaboration_supplement,
             host_team_runtime::host_team_list,
             host_team_runtime::host_team_control,
             host_team_runtime::host_team_respond,
@@ -2863,6 +2876,9 @@ pub fn run() {
             task_inbox::task_inbox_plugin_propose,
             task_inbox::task_inbox_update,
             task_inbox::task_inbox_start,
+            task_inbox::task_inbox_action,
+            task_inbox::task_inbox_record,
+            schedule_tools::schedule_tool_reply,
             host_queue::host_queue_enqueue,
             host_queue::host_queue_schedule,
             host_queue_runtime::host_queue_control,
@@ -2954,6 +2970,7 @@ pub fn run() {
             remote::remote_disconnect,
             remote::remote_revoke,
             remote::report_metrics,
+            plugin_usage::collect_plugin_usage,
             install_plugin,
             plugin_read_file,
             terminal_open,

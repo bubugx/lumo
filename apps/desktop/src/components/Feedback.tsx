@@ -5,7 +5,7 @@ import {
   MessageFeedback,
 } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, FileText, ImagePlus, Loader2, X } from "lucide-react";
+import { CheckCircle2, FileText, ImagePlus, X } from "lucide-react";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { DateTimePicker } from "./DateTimePicker";
@@ -321,10 +321,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             </UiButton>
             <UiButton
               className="primary"
+              loading={busy}
               disabled={busy || reading || loading || !logs || description.trim().length < 5}
               onClick={() => void submit()}
             >
-              {busy && <Loader2 size={15} className="spin" />}
               {busy ? "正在提交…" : "提交反馈"}
             </UiButton>
           </footer>

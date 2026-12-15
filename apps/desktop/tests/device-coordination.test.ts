@@ -6,6 +6,51 @@ import {
   type DeviceTask,
 } from "@lumo/protocol/coordination";
 import type { ConnectionState } from "@lumo/protocol/remote-types";
+
+test("parent admission is durable before remote dispatch and failure never sends the task", async () => {
+  const f = fixture();
+  const order: string[] = [];
+  const request = f.transport.requestToDevice;
+  f.transport.requestToDevice = vi.fn(async (...args: Parameters<typeof request>) => {
+    order.push("remote");
+    return request(...args);
+  });
+  const coordinator = new DeviceCoordinator(
+    f.transport as any,
+    f.storage,
+    () => crypto.randomUUID(),
+    async () => {
+      order.push("admitted");
+      expect(f.storage.write).toHaveBeenCalled();
+    },
+  );
+  await coordinator.start("单项", [f.assignments[0]], false);
+  expect(order).toEqual(["admitted", "remote"]);
+  const denied = new DeviceCoordinator(
+    f.transport as any,
+    { read: async () => null, write: async () => {} },
+    () => crypto.randomUUID(),
+    async () => {
+      throw Error("父执行未落盘");
+    },
+  );
+  f.transport.requestToDevice.mockClear();
+  const result = await denied.start("不能派发", [f.assignments[0]], false);
+  expect(result.tasks[0].status).toBe("error");
+  expect(result.tasks[0].error).toContain("父执行未落盘");
+  expect(f.transport.requestToDevice).not.toHaveBeenCalled();
+});
+
+test("stop transport receipt cannot claim termination while target is still busy", async () => {
+  const f = fixture();
+  const run = await f.coordinator.start("停止核对", [f.assignments[0]], false);
+  const task = run.tasks[0];
+  await f.coordinator.stop(task.id);
+  expect(task.stopStatus).toBe("requested");
+  f.complete(task, "cancelled");
+  await f.coordinator.sync();
+  expect(task.stopStatus).toBe("confirmed");
+});
 function fixture() {
   const states = new Map<string, ConnectionState>(
     ["a", "b"].map((id) => [

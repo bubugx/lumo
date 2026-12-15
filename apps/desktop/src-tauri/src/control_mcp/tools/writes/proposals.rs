@@ -38,6 +38,8 @@ pub fn propose(
         },
         project_required: true,
         required_parameters: vec![],
+        clarification_required: false,
+        clarification_note: None,
     };
     let source = Source {
         kind: "mcp".into(),

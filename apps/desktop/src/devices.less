@@ -339,3 +339,38 @@
     flex-wrap: wrap;
   }
 }
+.device-pairing-verification {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--soft);
+  p {
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+  }
+}
+.device-pairing-fingerprint {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.authorized-computers {
+  margin: 20px 0;
+}
+.authorized-computer-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  > div {
+    flex: 1;
+    min-width: 0;
+  }
+  p {
+    margin: 6px 0;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.68"
+version = "0.1.69"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -56,6 +56,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # gemm 0.19 omits the target feature on four ARM FP16 assembly helpers.
 # Keep runtime CPU dispatch; do not require FP16 for the whole Linux binary.
 [patch.crates-io]
+# WebKit downloads may lack originalRequest; never panic across Objective-C.
+wry = { path = "vendor/wry" }
 gemm-common = { path = "vendor/gemm-common" }
 portable-pty = { path = "vendor/portable-pty" }
 

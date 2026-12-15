@@ -7,7 +7,8 @@ pub async fn inventory(server: Value, path: String) -> Result<Value,String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use std::process::Stdio;
     let command = server["command"].as_str().ok_or("MCP 缺少启动命令")?;
-    let program = crate::resolve_command(command, &path).ok_or("找不到 MCP 启动程序，请先安装所需运行环境")?;
+    let search = server["env"]["PATH"].as_str().unwrap_or(&path);
+    let program = resolve_program(command, search).ok_or("找不到 MCP 启动程序；若从 Codex 导入，请确认对应 Computer Use 组件仍已安装，或使用 Lumo 内置 computer 工具")?;
     let mut process = tokio::process::Command::new(program);
     process.env("PATH",path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     if let Some(args) = server["args"].as_array() {
@@ -92,7 +93,12 @@ pub fn filter_launch(servers: &mut Vec<Value>, protocol: &str, cwd: &str, path: 
     let mut names = std::collections::HashSet::new();
     let mut skipped = Vec::new();
     let capabilities = json!({"http":true,"sse":true});
-    servers.retain(|server| {
+    servers.retain_mut(|server| {
+        if let Some(command) = server["command"].as_str() {
+            if let Some(program) = resolve_program(command, server["env"]["PATH"].as_str().unwrap_or(path)) {
+                server["command"] = json!(program);
+            }
+        }
         let reason = if normalize_server(server, protocol, Some(&capabilities)).is_err() {
             "配置无效或当前 Agent 不支持此传输"
         } else if !command_available(server, cwd, path) {
@@ -120,8 +126,27 @@ fn command_available(server: &Value, cwd: &str, path: &str) -> bool {
         crate::executable_candidate(&std::path::Path::new(cwd).join(program)).is_some()
     } else {
         let path = server["env"]["PATH"].as_str().unwrap_or(path);
-        crate::resolve_command(command, path).is_some()
+        resolve_program(command, path).is_some()
     }
+}
+
+/// Codex has moved this bundle between releases. Resolve its unchanged binary
+/// suffix in known install locations; never split a path containing spaces or
+/// interpret an imported command through a shell.
+fn resolve_program(command: &str, path: &str) -> Option<String> {
+    if let Some(found) = crate::resolve_command(command, path) { return Some(found); }
+    let home = crate::user_home::directory().ok()?;
+    if let Some(relative) = command.strip_prefix("~/") {
+        if let Some(found) = crate::executable_candidate(&home.join(relative)) { return Some(found); }
+    }
+    relocated_computer_use(command, &home)
+}
+fn relocated_computer_use(command: &str, home: &std::path::Path) -> Option<String> {
+    let (_, suffix) = command.split_once("/Codex Computer Use.app/")?;
+    let suffix = std::path::Path::new(suffix);
+    if !suffix.starts_with("Contents") || suffix.components().any(|part| matches!(part, std::path::Component::ParentDir)) { return None; }
+    [home.join(".codex/computer-use"), home.join(".codex"), std::path::PathBuf::from("/Applications")]
+        .iter().find_map(|root| crate::executable_candidate(&root.join("Codex Computer Use.app").join(suffix)))
 }
 
 fn normalize_server(
@@ -151,7 +176,7 @@ fn normalize_server(
     let mut result = json!({"name":name});
     if protocol == "codex" {
         result["required"] = json!(false);
-        result["startup_timeout_sec"] = json!(5);
+        result["startup_timeout_sec"] = json!(source["startup_timeout_sec"].as_u64().unwrap_or(5).clamp(1, 120));
     }
     if kind == "stdio" {
         let command = source["command"]
@@ -165,7 +190,14 @@ fn normalize_server(
         {
             return Err(format!("MCP {name} 的 args 必须是字符串数组"));
         }
-        let env = source.get("env").cloned().unwrap_or(json!({}));
+        let mut env = source.get("env").cloned().unwrap_or(json!({}));
+        if let (Some(inherit), Some(env)) = (source["env_vars"].as_array(), env.as_object_mut()) {
+            for key in inherit.iter().filter_map(Value::as_str) {
+                if !env.contains_key(key) {
+                    if let Ok(value) = std::env::var(key) { env.insert(key.into(), json!(value)); }
+                }
+            }
+        }
         let pairs = string_pairs(&env, name)?;
         result["command"] = json!(command);
         result["args"] = args;
@@ -228,6 +260,18 @@ fn string_pairs(value: &Value, name: &str) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relocates_codex_computer_use_without_splitting_spaces_or_allowing_parent_traversal() {
+        let root = std::env::temp_dir().join(format!("lumo-mcp-relocation-{}", uuid::Uuid::new_v4()));
+        let binary = root.join(".codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, "fixture").unwrap();
+        let old = "/Users/old/.codex/./Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient";
+        assert_eq!(relocated_computer_use(old, &root), Some(binary.to_string_lossy().into_owned()));
+        assert!(relocated_computer_use("/Codex Computer Use.app/Contents/../../private", &root).is_none());
+        assert!(relocated_computer_use("/Unknown.app/Contents/MacOS/tool", &root).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
     #[test]
     fn transcodes_stdio_and_http_for_acp_and_codex() {
         let source = vec![

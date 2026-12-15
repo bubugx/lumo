@@ -1,0 +1,38 @@
+import type { TaskInboxDraft, TaskInboxItem } from "@lumo/protocol/task-inbox";
+import type { Agent, Detection, Profile, Session, Workspace } from "./types";
+
+type ExecutionContext = {
+  agents: Pick<Agent, "id" | "command">[];
+  detections: Pick<Detection, "id" | "installed" | "readiness">[];
+  workspaces: Pick<Workspace, "id" | "hidden">[];
+  profiles: Pick<Profile, "id">[];
+  sessions: Pick<Session, "id" | "inboxId">[];
+};
+
+/** Known missing configuration disables execution before dragging or submitting. */
+export function taskInboxExecutionUnavailable(
+  draft: Pick<TaskInboxDraft, "agentId" | "workspaceId" | "profileId"> &
+    Partial<Pick<TaskInboxItem, "id" | "state" | "sessionId" | "controlPending">>,
+  context: ExecutionContext,
+) {
+  if (draft.controlPending) return "正在停止当前执行，请稍后再继续。";
+  const agent = context.agents.find((entry) => entry.id === draft.agentId);
+  if (!agent) return "执行器已移除，请重新选择执行器。";
+  if (!agent.command.trim()) return "执行器尚未配置启动命令。";
+  const detection = context.detections.find((entry) => entry.id === draft.agentId);
+  if (!detection?.installed) return "执行器未安装，请先安装或选择其他执行器。";
+  if (detection.readiness === "unavailable") return "执行器当前不可用，请在设置中检查。";
+  if (
+    draft.workspaceId &&
+    !context.workspaces.some((entry) => entry.id === draft.workspaceId && !entry.hidden)
+  )
+    return "关联项目已移除，请重新选择执行项目。";
+  if (draft.profileId && !context.profiles.some((entry) => entry.id === draft.profileId))
+    return "模型配置已移除，请重新选择模型。";
+  if (draft.state === "started") {
+    const session = context.sessions.find((entry) => entry.id === draft.sessionId);
+    if (!session || session.inboxId !== draft.id)
+      return "关联执行会话暂不可用，无法在其他会话中继续。";
+  }
+  return "";
+}

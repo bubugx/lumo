@@ -174,7 +174,7 @@ export function ResourceForm({
         <UiButton type="button" className="secondary" onClick={onCancel}>
           取消
         </UiButton>
-        <UiButton className="primary" disabled={busy}>
+        <UiButton className="primary" loading={busy}>
           {busy ? "保存中…" : "保存"}
         </UiButton>
       </div>

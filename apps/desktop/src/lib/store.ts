@@ -5,7 +5,8 @@ import { diagnostic } from "./diagnostics";
 import { recordFeatureUsage } from "./usage";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
 import { createScheduledSave } from "./save-coordinator";
-import { availableRoles } from "./role-mode";
+import { availableRoles, callableRoles } from "./role-mode";
+import { emptyRoleRecords, proposeAcceptedRoleMemories, roleForConversation } from "./role-records";
 import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
@@ -533,9 +534,22 @@ export const useHub = create<Hub>((set, get) => ({
             }
             if (event.kind.startsWith("queue."))
               get().update({ sessions: projectQueue(get().sessions, event) });
-            else if (event.kind.startsWith("team."))
-              get().update({ sessions: projectTeam(get().sessions, event) });
-            else if (event.kind.startsWith("execution."))
+            else if (event.kind.startsWith("team.")) {
+              const sessions = projectTeam(get().sessions, event);
+              const state = get();
+              const roleRecords =
+                event.kind === "team.state"
+                  ? proposeAcceptedRoleMemories(
+                      state.roleRecords || emptyRoleRecords(),
+                      sessions.filter((s) => s.id === event.sessionId),
+                      state.roles,
+                    )
+                  : state.roleRecords;
+              state.update({
+                sessions,
+                ...(roleRecords !== state.roleRecords ? { roleRecords } : {}),
+              });
+            } else if (event.kind.startsWith("execution."))
               get().update({ sessions: projectExecution(get().sessions, event) });
             else if (event.kind.startsWith("agent."))
               handleEvent({
@@ -900,6 +914,63 @@ export const useHub = create<Hub>((set, get) => ({
       (message) =>
         message.role === "user" && message.id === (options.editMessageId || options.retryMessageId),
     );
+    const boundRoleId = roleForConversation(s.roleRecords, session.id, session.workspaceId);
+    if (
+      boundRoleId &&
+      session.mode === "single" &&
+      !original &&
+      !requestsTeam(text, options.mentionIds)
+    ) {
+      if (!s.roles.some((role) => role.id === boundRoleId))
+        throw Error("此会话关联的角色已移除，请选择其他角色对话");
+      if (
+        options.mentionIds?.some(
+          (id) => s.roles.some((role) => role.id === id) && id !== boundRoleId,
+        )
+      )
+        throw Error("当前是角色专属对话，请移除其他角色指派，或在普通会话中协作");
+      options = {
+        ...options,
+        mentionIds: [...new Set([...(options.mentionIds || []), boundRoleId])],
+      };
+      const boundRole = s.roles.find((role) => role.id === boundRoleId)!;
+      const contextIdentity = JSON.stringify({
+        role: boundRole,
+        memories: s.roleRecords?.memories
+          .filter(
+            (record) =>
+              record.roleId === boundRoleId &&
+              record.state === "active" &&
+              (record.scope.kind === "global" || record.scope.workspaceId === session!.workspaceId),
+          )
+          .map((record) => [record.id, record.version]),
+      });
+      const digest = new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contextIdentity)),
+      );
+      const signature = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      const consumed = session.messages
+        .slice(session.roleContext?.fromMessage || 0)
+        .reduce(
+          (sum, message) =>
+            sum +
+            message.blocks.reduce(
+              (count, block) => count + (block.type === "text" ? block.text.length : 0),
+              0,
+            ),
+          0,
+        );
+      if (session.roleContext?.signature !== signature || consumed >= 24000) {
+        const sessionId = session.id;
+        patchSession(sessionId, (current) => ({
+          ...current,
+          nativeIds: {},
+          roleContext: { signature, fromMessage: current.messages.length },
+        }));
+        s = get();
+        session = s.sessions.find((item) => item.id === sessionId)!;
+      }
+    }
     const replayId = options.editMessageId || options.retryMessageId;
     if (
       replayId &&
@@ -996,7 +1067,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const teamRequested = requestsTeam(text, options.mentionIds);
-    if (teamRequested && !availableRoles(s.roles, s.detections).length)
+    if (teamRequested && !availableRoles(s.roles, s.detections, options.mentionIds || []).length)
       throw Error("请先配置至少一个可用角色，再使用 @team");
     if (
       teamRequested &&
@@ -1149,7 +1220,7 @@ export const useHub = create<Hub>((set, get) => ({
             s.plugins.some((p) => p.id === "lumo.requirements" && p.enabled)
           ) &&
           !(id.startsWith("resource:") && s.resources.some((r) => r.id === id.slice(9))) &&
-          !availableRoles(s.roles, s.detections).some((r) => r.id === id),
+          !callableRoles(s.roles, s.detections).some((r) => r.id === id),
       )
     ) {
       if (options.clientMessageId) throw new Error("被指派的角色不可用，请检查角色的 Agent 配置");
@@ -1561,7 +1632,11 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     if (steering) {
-      const named = teamTargets(availableRoles(s.roles, s.detections), mentionIds, text);
+      const named = teamTargets(
+        availableRoles(s.roles, s.detections, mentionIds),
+        mentionIds,
+        text,
+      );
       const targets = asksForTeamwork(text) ? [] : named;
       patchSession(id, (t) => ({
         ...t,

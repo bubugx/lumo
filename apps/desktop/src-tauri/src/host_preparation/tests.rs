@@ -52,6 +52,34 @@ fn production_renderer_parity_corpus() {
 fn input() -> SingleTurnPreparation {
     serde_json::from_value(fixture()["samples"][0]["input"].clone()).unwrap()
 }
+
+#[test]
+fn role_context_rotation_limits_model_history_but_preserves_the_full_audit_boundary() {
+    let mut input=input();
+    input.configuration["roles"]=json!([{"id":"partner","name":"长期伙伴","identity":"职责","agentId":input.agent_id,"profileId":""}]);
+    input.session["messages"]=json!([
+        {"id":"old-user","role":"user","name":"用户","blocks":[{"id":"old-text","type":"text","text":"old user history"}]},
+        {"id":"old-assistant","role":"assistant","name":"伙伴","runId":"old-secret-run","status":"completed","blocks":[{"id":"old-answer","type":"text","text":"OLD_ASSISTANT_MEMORY_SECRET"}]},
+        {"id":"current-user","role":"user","name":"用户","mentionIds":["partner"],"blocks":[{"id":"current-text","type":"text","text":"CURRENT_REQUEST_COMPLETE"}]}
+    ]);
+    input.session["nativeIds"]=json!({});
+    input.session["roleContext"]=json!({"signature":"a".repeat(64),"fromMessage":2});
+    let result=prepare(input.clone()).unwrap();
+    assert!(!result.request.prompt.contains("OLD_ASSISTANT_MEMORY_SECRET"));
+    assert!(result.request.prompt.contains("CURRENT_REQUEST_COMPLETE"));
+    assert!(!result.context_runs.contains(&"old-secret-run".into()));
+    assert!(result.request.logical_turn.unwrap().before_ids.contains(&"old-assistant".into()));
+    input.session["roleContext"]["fromMessage"]=json!(99999);
+    let long_request="CURRENT_REQUEST_COMPLETE".repeat(1000);
+    input.session["messages"][2]["blocks"][0]["text"]=json!(long_request);
+    let long=prepare(input.clone()).unwrap();
+    assert!(long.request.prompt.contains(&long_request));
+    assert!(!long.request.prompt.contains("OLD_ASSISTANT_MEMORY_SECRET"));
+    input.session["messages"][2]["mentionIds"]=json!([]);
+    let ordinary=prepare(input).unwrap();
+    assert!(ordinary.request.prompt.contains("OLD_ASSISTANT_MEMORY_SECRET"));
+    assert!(ordinary.context_runs.contains(&"old-secret-run".into()));
+}
 #[test]
 fn resumed_project_command_does_not_repeat_history_but_cold_and_retry_commands_keep_it() {
     for (resumed, retry) in [(true, false), (false, false), (true, true)] {

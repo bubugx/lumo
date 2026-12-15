@@ -7,6 +7,33 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// HEAD already contains the branch label. Reading it avoids launching two
+/// Git processes just to paint the conversation header, including linked worktrees.
+pub(super) fn branch_label(directory: &Path) -> Option<Option<String>> {
+    if !directory.is_dir() { return None; }
+    for root in directory.ancestors() {
+        let dot_git = root.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let pointer = std::fs::read_to_string(&dot_git).ok()?;
+            root.join(pointer.trim().strip_prefix("gitdir: ")?)
+        } else {
+            continue;
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let head = head.trim();
+        if let Some(branch) = head.strip_prefix("ref: refs/heads/").filter(|name| !name.is_empty()) {
+            return Some(Some(branch.to_owned()));
+        }
+        if matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Some(None);
+        }
+        return None;
+    }
+    None
+}
+
 pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
     if !cwd.is_dir() {
         return Ok(None);

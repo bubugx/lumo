@@ -124,11 +124,12 @@ export function CheckpointRestore({
         <ShieldCheck size={15} />
         <strong>恢复文件与会话</strong>
         <UiButton
+          loading={busy === "restore"}
           className="checkpoint-check"
           disabled={!!busy || loading || !ready || !fingerprint || unresolved}
           onClick={() => setConfirm({ action: "restore" })}
         >
-          {busy === "restore" ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+          <RotateCcw size={13} />
           恢复到本轮之前
         </UiButton>
       </div>

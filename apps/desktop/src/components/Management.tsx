@@ -6,6 +6,7 @@ import {
   Input as UiInput,
   Textarea as UiTextarea,
   MessageFeedback,
+  Checkbox,
 } from "@lumo/ui";
 import { RichEditor } from "./RichEditor";
 import { ModelPicker } from "./ModelPicker";
@@ -15,7 +16,8 @@ import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
-import { memo, useState, useEffect, useMemo, lazy, Suspense } from "react";
+import { memo, useState, useEffect, useMemo, useRef, lazy, Suspense } from "react";
+const RoleRecords = lazy(() => import("./RoleRecords").then((m) => ({ default: m.RoleRecords })));
 const MemorySettings = lazy(() =>
   import("./MemorySettings").then((m) => ({ default: m.MemorySettings })),
 );
@@ -72,6 +74,8 @@ import { PluginGuide } from "./PluginGuide";
 import { ArchivedSessions } from "./ArchivedSessions";
 import { ClientUpdateSettings } from "./ClientUpdates";
 import { Modal } from "./Modal";
+import { RoleExecutionSettings } from "./RoleExecutionSettings";
+import { roleReadiness } from "../lib/role-mode";
 import "../management-catalog.less";
 import { settingsGroups, type SettingsTab, type SettingsTarget } from "../lib/settings-navigation";
 export { Modal } from "./Modal";
@@ -202,7 +206,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
               <MemorySettings />
             </Suspense>
           ) : tab === "roles" ? (
-            <Roles />
+            <Roles target={target} />
           ) : tab === "knowledge" ? (
             <KnowledgeLibrary target={target} />
           ) : tab === "plugins" ? (
@@ -334,8 +338,8 @@ function Agents() {
           <Download size={14} />
           安装管理
         </UiButton>
-        <UiButton className="secondary" disabled={s.detecting} onClick={() => void s.detect()}>
-          <RefreshCw size={14} className={s.detecting ? "spin" : ""} />
+        <UiButton className="secondary" loading={s.detecting} onClick={() => void s.detect()}>
+          <RefreshCw size={14} />
           重新检测
         </UiButton>
       </Heading>
@@ -467,6 +471,7 @@ function Models() {
               {results[p.id] && <p className="probe-result">{results[p.id]}</p>}
             </div>
             <UiButton
+              loading={testing === p.id}
               className="secondary"
               disabled={testing === p.id}
               onClick={() => {
@@ -482,7 +487,7 @@ function Models() {
                   .finally(() => setTesting(""));
               }}
             >
-              {testing === p.id ? <Loader2 size={14} className="spin" /> : "测试推理"}
+              {"测试推理"}
             </UiButton>
             <UiButton
               className="icon-button"
@@ -501,20 +506,59 @@ function Models() {
     </>
   );
 }
-export const Roles = memo(function Roles() {
+export const Roles = memo(function Roles({ target }: { target?: SettingsTarget } = {}) {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
+  const [visibility, setVisibility] = useState("active");
+  const [recordsRoleId, setRecordsRoleId] = useState(target?.itemId || "");
+  const listPosition = useRef<{ scroll: number; roleId: string }>({
+    scroll: 0,
+    roleId: target?.itemId || "",
+  });
   const s = useHub(
       useShallow((state) => ({
         roles: state.roles,
         agents: state.agents,
         detections: state.detections,
+        sessions: state.sessions,
       })),
     ),
     [editing, setEditing] = useState<Role | null>(null);
+  useEffect(() => {
+    if (target?.itemId) {
+      listPosition.current = { scroll: 0, roleId: target.itemId };
+      setRecordsRoleId(target.itemId);
+    }
+  }, [target?.itemId]);
+  const recordsRole = s.roles.find((role) => role.id === recordsRoleId);
+  if (recordsRole)
+    return (
+      <>
+        <Suspense fallback={<p role="status">正在加载角色记录…</p>}>
+          <RoleRecords
+            key={recordsRole.id}
+            role={recordsRole}
+            onEdit={() => setEditing(recordsRole)}
+            onClose={() => {
+              setRecordsRoleId("");
+              requestAnimationFrame(() => {
+                const button = document.querySelector<HTMLButtonElement>(
+                  `[data-role-records-id="${CSS.escape(listPosition.current.roleId)}"]`,
+                );
+                button?.focus({ preventScroll: true });
+                const content = button?.closest(".settings-content");
+                if (content) content.scrollTop = listPosition.current.scroll;
+              });
+            }}
+          />
+        </Suspense>
+        {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
+      </>
+    );
   const filtered = s.roles.filter((r) => {
     const preset = rolePreset(r.id);
     return (
+      (visibility === "all" || (visibility === "archived" ? !!r.archivedAt : !r.archivedAt)) &&
       (!group || (group === "custom" ? !preset : preset?.group === group)) &&
       matchesSearch(
         query,
@@ -562,6 +606,15 @@ export const Roles = memo(function Roles() {
           ))}
           <option value="custom">自定义角色</option>
         </SelectField>
+        <SelectField
+          aria-label="角色归档状态"
+          value={visibility}
+          onChange={(e) => setVisibility(e.target.value)}
+        >
+          <option value="active">当前角色</option>
+          <option value="archived">已归档角色</option>
+          <option value="all">全部角色</option>
+        </SelectField>
       </div>
       {!filtered.length && (
         <Empty
@@ -591,7 +644,30 @@ export const Roles = memo(function Roles() {
                 {s.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
                 {rolePreset(r.id)?.summary || r.identity}
               </p>
+              <small className="muted">
+                {roleReadiness(r, s.detections)} ·{" "}
+                {
+                  s.sessions
+                    .flatMap((session) => session.teamRun?.tasks || [])
+                    .filter((task) => task.roleId === r.id && task.status === "running").length
+                }{" "}
+                项执行中
+              </small>
             </div>
+            <UiButton
+              className="secondary"
+              data-role-records-id={r.id}
+              aria-label={`查看 ${r.name} 的记录与资料`}
+              onClick={(event) => {
+                listPosition.current = {
+                  roleId: r.id,
+                  scroll: event.currentTarget.closest(".settings-content")?.scrollTop || 0,
+                };
+                setRecordsRoleId(r.id);
+              }}
+            >
+              记录与资料
+            </UiButton>
             <UiButton
               className="secondary"
               aria-label={`编辑 ${r.name}`}
@@ -764,8 +840,13 @@ function Resources({
       >
         <RefreshButton className="secondary" title="刷新资源" onRefresh={() => s.scan()} />
         {kind !== "mcp" && (
-          <UiButton className="secondary" disabled={!!busy} onClick={() => void importFile()}>
-            {busy === "import" ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+          <UiButton
+            loading={busy === "import"}
+            className="secondary"
+            disabled={!!busy}
+            onClick={() => void importFile()}
+          >
+            <Download size={14} />
             导入
           </UiButton>
         )}
@@ -892,6 +973,7 @@ function Resources({
             <UiButton
               className="primary"
               disabled={busy === "remove"}
+              loading={busy === "remove"}
               onClick={() => {
                 const cwd = rootFor(removing);
                 if (!cwd) {
@@ -1400,8 +1482,8 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
           <UiButton type="button" className="secondary" onClick={onClose}>
             取消
           </UiButton>
-          <UiButton className="primary" disabled={busy || keyLoading}>
-            {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+          <UiButton loading={busy} className="primary" disabled={busy || keyLoading}>
+            <Save size={14} />
             保存配置
           </UiButton>
         </div>
@@ -1421,10 +1503,50 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
     })),
   );
   const [form, setForm] = useState(role);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function persistRole(nextRole: Role) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const hub = useHub.getState();
+    const previous = hub.roles.find((item) => item.id === role.id);
+    const saved = {
+      ...nextRole,
+      configurationVersion: (previous ? previous.configurationVersion || 1 : 0) + 1,
+    };
+    hub.update({
+      roles: previous
+        ? hub.roles.map((item) => (item.id === role.id ? saved : item))
+        : [...hub.roles, saved],
+    });
+    try {
+      await useHub.getState().save();
+      onClose();
+    } catch (cause) {
+      const current = useHub.getState();
+      if (current.roles.find((item) => item.id === role.id) === saved) {
+        current.update({
+          roles: previous
+            ? current.roles.map((item) => (item.id === role.id ? previous : item))
+            : current.roles.filter((item) => item.id !== role.id),
+        });
+        await useHub
+          .getState()
+          .save()
+          .catch(() => {});
+      }
+      setError(`角色配置未保存，原配置已保留。${errorText(cause)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <Modal
       title={s.roles.some((r) => r.id === role.id) ? "编辑团队角色" : "创建一个团队角色"}
-      onClose={onClose}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
     >
       <form
         onSubmit={(e) => {
@@ -1437,12 +1559,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             s.notify("当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。");
             return;
           }
-          s.update({
-            roles: s.roles.some((r) => r.id === form.id)
-              ? s.roles.map((r) => (r.id === form.id ? form : r))
-              : [...s.roles, form],
-          });
-          onClose();
+          void persistRole(form);
         }}
       >
         <AvatarPicker
@@ -1570,23 +1687,46 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             </div>
           )}
         </label>
+        <RoleExecutionSettings
+          role={form}
+          onChange={(execution) => setForm((value) => ({ ...value, execution }))}
+        />
+        <label className="role-execution-device">
+          <Checkbox
+            checked={!!form.automaticPaused}
+            onChange={(event) =>
+              setForm((value) => ({ ...value, automaticPaused: event.target.checked }))
+            }
+          />
+          <span>
+            暂停后续自动调用<small className="muted">保留明确 @ 指派；不停止当前执行。</small>
+          </span>
+        </label>
+        <p className="form-hint">
+          新一轮协作或角色对话的新执行使用新配置；当前团队保留启动时的职责、模型与资料。协作电脑范围撤销立即约束后续远端派发。
+        </p>
+        {error && (
+          <p className="form-hint" role="alert">
+            {error}
+          </p>
+        )}
         <div className="modal-actions">
           {s.roles.some((r) => r.id === role.id) && (
             <UiButton
               type="button"
               className="text-button danger"
+              disabled={busy}
               onClick={() => {
-                s.update({ roles: s.roles.filter((r) => r.id !== role.id) });
-                onClose();
+                void persistRole({ ...role, archivedAt: role.archivedAt ? undefined : Date.now() });
               }}
             >
-              删除角色
+              {role.archivedAt ? "恢复角色" : "归档角色"}
             </UiButton>
           )}
-          <UiButton type="button" className="secondary" onClick={onClose}>
+          <UiButton type="button" className="secondary" disabled={busy} onClick={onClose}>
             取消
           </UiButton>
-          <UiButton className="primary">
+          <UiButton className="primary" loading={busy} disabled={busy}>
             <Check size={14} />
             保存角色
           </UiButton>

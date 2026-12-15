@@ -31,6 +31,10 @@ import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 import { manageTaskCenter } from "./task-center";
 import { useTaskInbox } from "./task-inbox";
+const collaborationBundles = new Map<
+  string,
+  { at: number; manifest: unknown; bundleBase64: string }
+>();
 
 import {
   failedUserMessage,
@@ -50,7 +54,7 @@ export type RemoteConfig = {
   trusted?: boolean;
 };
 
-function createRemote(channel: "desktop" | "mobile") {
+export function createRemote(channel: string) {
   const media = new RemoteMedia();
   const sendReceipts = new Map<string, Promise<{ ok: true }>>();
   const artifacts = new RemoteArtifacts();
@@ -191,6 +195,16 @@ function createRemote(channel: "desktop" | "mobile") {
         });
     });
     if (failure) throw new Error(`本机已断开连接，服务端撤销未完成：${errorText(failure)}`);
+  }
+  async function remoteSuspend() {
+    stopped = true;
+    connectionId = "";
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    clearTimeout(broadcasting);
+    broadcasting = undefined;
+    useRemote.setState({ approved: false, pending: false, status: "disconnected" });
+    await call("remote_disconnect", { channel });
   }
   async function send(value: unknown) {
     const { config } = useRemote.getState();
@@ -480,6 +494,8 @@ function createRemote(channel: "desktop" | "mobile") {
         capabilities: [
           "message_history",
           "device_tasks",
+          "collaboration_workcopies",
+          "device_task_diff",
           "attachments",
           "session_management",
           "session_mode",
@@ -499,6 +515,7 @@ function createRemote(channel: "desktop" | "mobile") {
           "host_queue",
           "task_center",
           "host_team",
+          ...(channel === "mobile" ? ["pairing-delegation"] : []),
         ],
         updated: Date.now(),
       },
@@ -582,6 +599,12 @@ function createRemote(channel: "desktop" | "mobile") {
     if (!useRemote.getState().approved) throw new Error("请在桌面端确认连接");
     const hub = useHub.getState();
     const args = request.args || {};
+    if (request.method?.startsWith("pairing_")) {
+      if (channel !== "mobile" || !useRemote.getState().config?.trusted)
+        throw Error("只有已授权的手机可以协助其他电脑配对");
+      const { pairingDelegation } = await import("./pairing-delegation-runtime");
+      return pairingDelegation.dispatch(request.method, args);
+    }
     if (request.method === "desktop_ping") return { ok: true };
     if (request.method?.startsWith("task_inbox_") || request.method?.startsWith("schedule_"))
       return manageTaskCenter(request.method, args);
@@ -589,6 +612,39 @@ function createRemote(channel: "desktop" | "mobile") {
       if (typeof args.taskId !== "string") throw new Error("协作任务标识无效");
       const existing = hub.sessions.find((session) => session.deviceTask?.id === args.taskId);
       return existing ? { id: existing.id } : null;
+    }
+    if (request.method === "device_task_state") {
+      if (typeof args.taskId !== "string") throw Error("协作任务标识无效");
+      const session = hub.sessions.find((s) => s.deviceTask?.id === args.taskId);
+      if (!session) throw Error("未找到原任务，不能据此确认已停止");
+      if (session.deviceTask?.execution?.isolated && session.teamRun)
+        return {
+          taskId: args.taskId,
+          sessionId: session.id,
+          ...(await call<Record<string, unknown>>("host_collaboration_execution_state", {
+            id: session.teamRun.id,
+            sessionId: session.id,
+          })),
+        };
+      const last = [...session.messages].reverse().find((m) => m.role === "assistant");
+      const quiescent =
+        !sessionBusy(session) &&
+        !!last &&
+        ["completed", "error", "cancelled"].includes(last.status || "") &&
+        (!session.teamRun || ["complete", "error", "paused"].includes(session.teamRun.status));
+      return {
+        taskId: args.taskId,
+        sessionId: session.id,
+        quiescent,
+        terminalState: quiescent
+          ? last?.status === "completed"
+            ? "completed"
+            : last?.status === "cancelled"
+              ? "cancelled"
+              : "failed"
+          : "unknown",
+        receiptId: last?.runId || last?.id || "",
+      };
     }
     if (request.method === "device_task_result") {
       if (
@@ -609,6 +665,59 @@ function createRemote(channel: "desktop" | "mobile") {
         end = Math.min(text.length, offset + 32000);
       return { text: text.slice(offset, end), nextOffset: end < text.length ? end : null };
     }
+    if (
+      ["device_task_artifacts", "device_task_bundle", "device_task_diff"].includes(
+        request.method || "",
+      )
+    ) {
+      if (typeof args.taskId !== "string") throw Error("协作任务标识无效");
+      const session = hub.sessions.find((s) => s.deviceTask?.id === args.taskId);
+      if (!session?.deviceTask?.execution?.isolated || !session.teamRun)
+        throw Error("此任务尚无版本化协作成果");
+      const collaboration = await call<import("./collaboration-data").NativeCollaboration | null>(
+        "host_collaboration_read",
+        { id: session.teamRun.id, sessionId: session.id },
+      );
+      if (request.method === "device_task_artifacts")
+        return {
+          workflowId: session.teamRun.id,
+          sessionId: session.id,
+          manifests: collaboration?.manifests || [],
+        };
+      if (
+        typeof args.manifestId !== "string" ||
+        !collaboration?.manifests.some((m) => m.id === args.manifestId)
+      )
+        throw Error("成果不属于该协作任务");
+      const offset = args.offset ?? 0;
+      if (!Number.isSafeInteger(offset) || Number(offset) < 0) throw Error("成果读取范围无效");
+      if (request.method === "device_task_diff")
+        return call("host_collaboration_diff", {
+          id: session.teamRun.id,
+          sessionId: session.id,
+          manifestId: args.manifestId,
+          path: args.path,
+          offset,
+        });
+      const key = `${session.id}:${args.manifestId}`;
+      let exported = collaborationBundles.get(key);
+      if (!exported || Date.now() - exported.at > 60_000) {
+        const bundle = await call<{ manifest: unknown; bundleBase64: string }>(
+          "host_collaboration_export",
+          { id: session.teamRun.id, sessionId: session.id, manifestId: args.manifestId },
+        );
+        if (bundle.bundleBase64.length > 28 * 1024 * 1024) throw Error("成果包超过传输上限");
+        if (collaborationBundles.size >= 4)
+          collaborationBundles.delete(collaborationBundles.keys().next().value!);
+        exported = { ...bundle, at: Date.now() };
+        collaborationBundles.set(key, exported);
+      }
+      const end = Math.min(exported.bundleBase64.length, Number(offset) + 32000);
+      return {
+        data: exported.bundleBase64.slice(Number(offset), end),
+        nextOffset: end < exported.bundleBase64.length ? end : null,
+      };
+    }
     if (request.method === "dispatch_device_task") {
       const { taskId, text, workspaceId, agentId } = args;
       if (
@@ -625,6 +734,21 @@ function createRemote(channel: "desktop" | "mobile") {
         throw new Error("协作任务、项目或执行器无效");
       const origin = args.origin as
         import("@lumo/protocol/coordination").DeviceTaskOrigin | undefined;
+      const execution =
+        args.execution as import("@lumo/protocol/coordination").DeviceAssignment["execution"];
+      if (
+        execution &&
+        (typeof execution !== "object" ||
+          Array.isArray(execution) ||
+          typeof execution.taskId !== "string" ||
+          !execution.taskId ||
+          Object.entries(execution).some(([key, value]) =>
+            key === "isolated"
+              ? typeof value !== "boolean"
+              : typeof value !== "string" || value.length > 200,
+          ))
+      )
+        throw Error("协作任务来源无效");
       if (
         origin &&
         ![origin.sessionId, origin.userMessageId, origin.sessionName, origin.deviceName].every(
@@ -639,12 +763,15 @@ function createRemote(channel: "desktop" | "mobile") {
           task.text !== text ||
           task.agentId !== agentId ||
           task.workspaceId !== workspaceId ||
-          JSON.stringify(task.origin) !== JSON.stringify(origin)
+          JSON.stringify(task.origin) !== JSON.stringify(origin) ||
+          JSON.stringify(task.execution) !== JSON.stringify(execution)
         )
           throw new Error("协作任务标识已用于其他任务，未重复派发");
         return { id: existing.id };
       }
-      const session = hub.newSession("single", workspaceId, { activate: false });
+      const session = hub.newSession(execution?.isolated ? "team" : "single", workspaceId, {
+        activate: false,
+      });
       if (!session) throw new Error("无法创建协作会话");
       patchSession(session.id, (current) => ({
         ...current,
@@ -653,7 +780,7 @@ function createRemote(channel: "desktop" | "mobile") {
         workspaceId,
         agentId,
         permissionMode: "ask",
-        deviceTask: { id: taskId, text, workspaceId, agentId, origin },
+        deviceTask: { id: taskId, text, workspaceId, agentId, origin, execution },
       }));
       // Persist the identity before dispatch. A reconnect can query it but must
       // never turn a lost acknowledgement into another agent execution.
@@ -1248,6 +1375,7 @@ function createRemote(channel: "desktop" | "mobile") {
     rememberRemote,
     remoteStart,
     remoteClose,
+    remoteSuspend,
     approveRemote,
     dispatchRemote,
     initRemote,
@@ -1269,4 +1397,6 @@ export const {
 } = desktopRemote;
 export async function initRemote() {
   await Promise.all([desktopRemote.initRemote(), mobileRemote.initRemote()]);
+  const { pairingDelegation } = await import("./pairing-delegation-runtime");
+  await pairingDelegation.init();
 }

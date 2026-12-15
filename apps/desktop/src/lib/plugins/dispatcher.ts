@@ -4,6 +4,8 @@ import type { Attachment, Resource } from "../types";
 import { wholeFileReference } from "../text-references";
 import { preparePluginDraft } from "../plugin-composer";
 import { collaborationSnapshot } from "../plugin-collaboration";
+import { navigateCollaboration } from "../collaboration-actions";
+import { devices, deviceCoordinator } from "../devices";
 import { authorizeRuntimeRequest, type ToolJob } from "./runtime-policy";
 import { usePluginArtifact, isDesignArtifact } from "../plugin-artifact";
 import {
@@ -12,6 +14,7 @@ import {
   type DeliverySnapshot,
 } from "../session-deliveries";
 import { openSessionDelivery } from "../delivery-navigation";
+import { isTaskPreviewSession } from "../task-artifact-preview";
 import {
   bindWorkflow,
   deleteWorkflow,
@@ -124,6 +127,7 @@ export class PluginDispatcher {
       method !== "context.read" &&
       method !== "collaboration.snapshot" &&
       method !== "collaboration.openResource" &&
+      method !== "collaboration.action" &&
       method !== "resource.read" &&
       method !== "composer.write" &&
       method !== "agent.attachContext" &&
@@ -282,6 +286,32 @@ export class PluginDispatcher {
       if (method === "resource.read") return { ...resource, focusRevision: focus.revision };
       openSessionDelivery(resource, sessionId);
       result = { opened: true };
+    } else if (method === "collaboration.action") {
+      if (!permissions.includes("session.read") || this.runtimeOnly)
+        throw Error("协作操作仅供当前会话的交互面板使用");
+      if (
+        ![
+          "focus",
+          "supplement",
+          "reconcile",
+          "source-session",
+          "changes",
+          "artifact",
+          "manage-role",
+        ].includes(args.action)
+      )
+        throw Error("不支持的协作操作");
+      if (
+        ["taskId", "attemptId", "requestId", "path"].some(
+          (key) =>
+            args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > 4096),
+        )
+      )
+        throw Error("协作操作参数无效");
+      result = await navigateCollaboration(
+        state,
+        args as import("../collaboration-actions").CollaborationAction,
+      );
     } else if (method === "collaboration.snapshot") {
       if (!permissions.includes("session.read")) throw Error("插件缺少 session.read 权限");
       if (this.runtimeOnly) throw Error("协作快照仅供交互面板读取");
@@ -303,6 +333,26 @@ export class PluginDispatcher {
         latest.sessions.find((s) => s.id === latest.activeSession),
         latest.roles,
         deliveries?.resources,
+        {
+          deviceRuns: deviceCoordinator.runs,
+          devices: (devices.state.devices || []).map((device) => {
+            const connection = devices.snapshotFor(device.id);
+            const target = session?.deviceTargets?.find((t) => t.deviceId === device.id);
+            return {
+              id: device.id,
+              name: device.name,
+              status: connection?.status || "unknown",
+              enabled: !!target,
+              workspaceId: target?.workspaceId,
+              workspaceName: connection?.snapshot.workspaces.find(
+                (w) => w.id === target?.workspaceId,
+              )?.name,
+              agentNames: connection?.snapshot.agents.map((a) => a.name),
+            };
+          }),
+          workspaceName: latest.workspaces.find((w) => w.id === session?.workspaceId)?.name,
+          projectPath: latest.workspaces.find((w) => w.id === session?.workspaceId)?.path,
+        },
       );
     } else if (method === "designReference.read") {
       if (!permissions.includes("design.read")) throw Error("插件缺少 design.read 权限");
@@ -360,6 +410,11 @@ export class PluginDispatcher {
           args,
           sessionId,
         });
+        if (
+          method === "git.write" &&
+          ["switch", "branchCreate", "branchDelete"].includes(args.operation)
+        )
+          this.dependencies.emit("lumo:project-git-change", { sessionId });
       }
     } else if (method.startsWith("deploy.")) {
       const action = method.slice(7);
@@ -708,7 +763,8 @@ export class PluginDispatcher {
         throw new Error("会话已切换，请在目标会话中重新添加设计");
       if (!latest.plugins.some((p) => p.id === this.pluginId && p.enabled))
         throw new Error("插件已停用");
-      latest.update({ page: "workbench" });
+      if (!(latest.page === "inbox" && isTaskPreviewSession(draft.sessionId)))
+        latest.update({ page: "workbench" });
       this.dependencies.emit("lumo:compose", draft);
       result = { ok: true };
     } else if (method === "agent.attachContext") {
@@ -791,8 +847,12 @@ export class PluginDispatcher {
         throw Error("插件缺少 composer.write 权限");
       const start = performance.now();
       if (composing) {
-        if (this.dependencies.getState().page !== "workbench")
-          this.dependencies.getState().update({ page: "workbench" });
+        const latest = this.dependencies.getState();
+        if (
+          latest.page !== "workbench" &&
+          !(latest.page === "inbox" && isTaskPreviewSession(sessionId))
+        )
+          latest.update({ page: "workbench" });
         this.dependencies.emit("lumo:compose", {
           text: "",
           mode: "append",

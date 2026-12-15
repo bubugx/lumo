@@ -113,6 +113,14 @@ export function Modal({
           }}
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
+            const confirmation = document.querySelector<HTMLDialogElement>(
+              "dialog.lumo-confirm[open]",
+            );
+            if (confirmation) {
+              event.preventDefault();
+              confirmation.dispatchEvent(new Event("cancel", { cancelable: true }));
+              return;
+            }
             // The editor owns the first Escape while its portalled suggestions are open.
             if (document.querySelector("[data-editor-suggestions]")) event.preventDefault();
           }}

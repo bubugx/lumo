@@ -286,3 +286,39 @@
     margin-left: auto;
   }
 }
+.role-execution-settings {
+  display: grid;
+  gap: 12px;
+  padding-block: 14px;
+  border-top: 1px solid var(--border);
+}
+.role-execution-settings .form-hint {
+  margin: 0;
+}
+.role-execution-settings > label {
+  display: grid;
+  gap: 6px;
+}
+.role-execution-devices {
+  display: grid;
+  gap: 10px;
+}
+.modal label.role-execution-device,
+.modal .modal-body > label.role-execution-device {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+.role-execution-device > input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+}
+.role-execution-device > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

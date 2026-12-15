@@ -50,6 +50,7 @@ pub fn prepare_agent(
         // Never import a default account's credentials or synchronize subsequent
         // external logins into an explicitly isolated instance.
         let variable = if agent.protocol == "codex" {
+            sanitize_codex_at(&directory)?;
             "CODEX_HOME"
         } else {
             "CLAUDE_CONFIG_DIR"
@@ -278,17 +279,58 @@ pub fn prepare(
     // Configuration follows the user's CLI settings; refreshed private credentials
     // and all session/history data stay in the isolated directory.
     if protocol == "codex" && source != target && source.join("config.toml").is_file() {
-        let data = fs::read(source.join("config.toml")).map_err(|e| e.to_string())?;
+        let data = codex_config(&fs::read(source.join("config.toml")).map_err(|e| e.to_string())?);
         if fs::read(target.join("config.toml")).ok().as_deref() != Some(data.as_slice()) {
             fs::write(target.join("config.toml"), data).map_err(|e| e.to_string())?;
         }
     }
+    if protocol == "codex" { sanitize_codex_at(&target)?; }
     Ok(Some((variable.into(), target)))
+}
+
+fn sanitize_codex_at(directory: &Path) -> Result<(), String> {
+    let file = directory.join("config.toml");
+    if !file.is_file() { return Ok(()); }
+    let original = fs::read(&file).map_err(|error| error.to_string())?;
+    let cleaned = codex_config(&original);
+    if cleaned != original { fs::write(file, cleaned).map_err(|error|error.to_string())?; }
+    Ok(())
+}
+
+fn codex_config(bytes: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(bytes) else { return bytes.to_vec(); };
+    let Ok(mut value) = toml::from_str::<toml::Value>(text) else { return bytes.to_vec(); };
+    let Some(root) = value.as_table_mut() else { return bytes.to_vec(); };
+    let mut changed = root.remove("disable_response_storage").is_some();
+    let mut fallback = None;
+    if let Some(providers) = root.get_mut("model_providers").and_then(toml::Value::as_table_mut) {
+        for provider in providers.iter_mut().filter_map(|(_, value)| value.as_table_mut()) {
+            changed |= provider.remove("approval_mode").is_some();
+            if let Some(names) = provider.remove("project_doc_fallback_filenames") {
+                changed = true;
+                fallback.get_or_insert(names);
+            }
+        }
+    }
+    if let Some(names) = fallback { root.entry("project_doc_fallback_filenames").or_insert(names); }
+    if changed { toml::to_string(&value).map(String::into_bytes).unwrap_or_else(|_| bytes.to_vec()) } else { bytes.to_vec() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_import_removes_ignored_fields_without_losing_provider_or_document_settings() {
+        let original = b"disable_response_storage = true\nmodel = 'fixture'\n[mcp_servers.files]\ncommand = 'node'\n[model_providers.codexcn]\nbase_url = 'https://fixture.invalid/v1'\napproval_mode = 'auto'\nproject_doc_fallback_filenames = ['NOTES.md']\n";
+        let cleaned = codex_config(original);
+        let config: toml::Value = toml::from_str(std::str::from_utf8(&cleaned).unwrap()).unwrap();
+        assert!(config.get("disable_response_storage").is_none());
+        assert!(config["model_providers"]["codexcn"].get("approval_mode").is_none());
+        assert_eq!(config["project_doc_fallback_filenames"][0].as_str(), Some("NOTES.md"));
+        assert_eq!(config["mcp_servers"]["files"]["command"].as_str(), Some("node"));
+        assert_eq!(config["model_providers"]["codexcn"]["base_url"].as_str(), Some("https://fixture.invalid/v1"));
+        assert_eq!(codex_config(&cleaned), cleaned);
+    }
     #[test]
     fn claude_bookkeeping_does_not_hide_real_configuration_edits() {
         assert!(

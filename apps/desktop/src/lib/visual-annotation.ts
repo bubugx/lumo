@@ -2,6 +2,7 @@ import { call } from "./bridge";
 import type { PluginDraft } from "./plugin-composer";
 import { useHub } from "./store";
 import type { Attachment } from "./types";
+import { isTaskPreviewSession } from "./task-artifact-preview";
 
 export function imageBlobData(image: Blob) {
   return new Promise<string>((resolve, reject) => {
@@ -25,7 +26,8 @@ export async function attachVisualAnnotation(
     const state = useHub.getState();
     if (
       !sessionId ||
-      state.activeSession !== sessionId ||
+      (state.activeSession !== sessionId &&
+        !(state.page === "inbox" && isTaskPreviewSession(sessionId))) ||
       !state.sessions.some((session) => session.id === sessionId && !session.archivedAt)
     )
       throw Error("请在目标会话中重新打开圈画");
@@ -35,7 +37,9 @@ export async function attachVisualAnnotation(
   const data = await imageBlobData(image);
   checkSession();
   const attachment = await call<Attachment>("import_attachment", { sessionId, name, data });
-  checkSession().update({ page: "workbench" });
+  const state = checkSession();
+  if (!(state.page === "inbox" && isTaskPreviewSession(sessionId)))
+    state.update({ page: "workbench" });
   const draft: PluginDraft = { text, mode: "append", sessionId, attachments: [attachment] };
   window.dispatchEvent(new CustomEvent("lumo:compose", { detail: draft }));
 }

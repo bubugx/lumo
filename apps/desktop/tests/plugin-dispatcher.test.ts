@@ -3,6 +3,7 @@ import type { Hub } from "../src/lib/hub-types";
 import { PluginDispatcher, type PluginDispatcherDependencies } from "../src/lib/plugins/dispatcher";
 import { usePluginArtifact } from "../src/lib/plugin-artifact";
 import type { ToolJob } from "../src/lib/plugins/runtime-policy";
+import { registerTaskArtifactPreview } from "../src/lib/task-artifact-preview";
 
 function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugin") {
   let state = {
@@ -60,6 +61,26 @@ function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugi
 }
 
 describe("plugin application service", () => {
+  test("returns plugin content to an embedded task composer while keeping task navigation", async () => {
+    const f = fixture();
+    f.state().page = "inbox";
+    f.state().roles = [];
+    f.state().update = vi.fn();
+    f.state().plugins[0].manifest.permissions.push("composer.write");
+    const release = registerTaskArtifactPreview("session");
+    try {
+      await expect(
+        f.dispatcher.invoke("composer.write", { text: "请调整这份成果", mode: "append" }),
+      ).resolves.toEqual({ ok: true });
+      expect(f.state().update).not.toHaveBeenCalled();
+      expect(f.dependencies.emit).toHaveBeenCalledWith(
+        "lumo:compose",
+        expect.objectContaining({ sessionId: "session", text: "请调整这份成果" }),
+      );
+    } finally {
+      release();
+    }
+  });
   test("proposal submission requires declared permission and cannot be called as a read-only tool", async () => {
     const denied = fixture();
     await expect(denied.dispatcher.invoke("tasks.propose", {})).rejects.toThrow("tasks.propose");

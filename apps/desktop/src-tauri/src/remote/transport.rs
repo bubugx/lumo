@@ -13,23 +13,20 @@ pub struct Config {
 }
 fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
     let hub = app.state::<crate::Hub>();
-    let key = if channel == "mobile" {
-        "remote:pairing:mobile"
-    } else {
-        "remote:pairing"
-    };
-    crate::credentials::read(hub.file.parent().ok_or("应用目录不可用")?, key)?
+    let key = super::credential_key(channel);
+    crate::credentials::read(hub.file.parent().ok_or("应用目录不可用")?, &key)?
         .map(|s| serde_json::from_str(&s).map_err(|_| "配对记录无效".into()))
         .transpose()
         .map(|v| v.unwrap_or(Value::Null))
 }
 fn trusted(app: &AppHandle, c: &Config) -> bool {
     saved(app, &c.channel).is_ok_and(|s| {
-        s["trusted"] == true && s["room"] == c.room && s["key"].as_str() == c.key.as_deref()
+        s["trusted"] == true && s["revokePending"] != true && s["room"] == c.room && s["key"].as_str() == c.key.as_deref()
     })
 }
 fn event(app: &AppHandle, c: &Config, mut v: Value) {
     v["connectionId"] = json!(c.connection_id);
+    v["channel"] = json!(c.channel);
     v["nativeRetry"] = json!(true);
     let _ = app.emit_to("main", "remote-relay", v);
 }
@@ -163,10 +160,20 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
 }
 pub fn restore(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        for channel in ["desktop", "mobile"] {
-            let Ok(s) = saved(&app, channel) else {
+        let mut channels=vec!["desktop".to_string(),"mobile".to_string()];
+        let hub=app.state::<crate::Hub>();
+        if let Some(root)=hub.file.parent() {
+            if let Ok(Some(raw))=crate::credentials::read(root,"device-controller:assisted-registry") {
+                if let Ok(items)=serde_json::from_str::<Vec<String>>(&raw) {
+                    channels.extend(items.into_iter().filter(|channel|channel.starts_with("assisted:")&&super::remote_channel(Some(channel.clone())).is_ok()).take(32));
+                }
+            }
+        }
+        for channel in channels {
+            let Ok(s) = saved(&app, &channel) else {
                 continue;
             };
+            if s["revokePending"] == true { continue; }
             let (Some(server), Some(room), Some(token), Some(key)) = (
                 s["server"].as_str(),
                 s["room"].as_str(),
@@ -194,7 +201,7 @@ pub fn restore(app: AppHandle) {
                     token: token.into(),
                     key: Some(key.into()),
                     connection_id: uuid::Uuid::new_v4().to_string(),
-                    channel: channel.into(),
+                    channel,
                 },
             )
             .await;

@@ -113,10 +113,8 @@ export function workflowAuthoringContext(state: Hub, session?: Session) {
     .filter((profile) => profile.hasKey)
     .map(({ id, name }) => ({ id, name }));
   const agents = state.agents
-    .filter(
-      (agent) =>
-        ["codex", "claude"].includes(agent.protocol) &&
-        state.detections.some((detection) => detection.id === agent.id && detection.installed),
+    .filter((agent) =>
+      state.detections.some((detection) => detection.id === agent.id && detection.installed),
     )
     .map(({ id, name }) => ({ id, name }));
   const agentId = agents.find((agent) => agent.id === session?.agentId)?.id || agents[0]?.id;

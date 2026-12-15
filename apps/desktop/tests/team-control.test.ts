@@ -47,6 +47,7 @@ it("releases earlier save callers while newer streaming snapshots continue savin
   const first = flush().then(() => {
     firstDone = true;
   });
+  await Promise.resolve();
   const second = flush().then(() => {
     secondDone = true;
   });
@@ -61,6 +62,12 @@ it("releases earlier save callers while newer streaming snapshots continue savin
   await new Promise((resolve) => setTimeout(resolve, 5));
   writes.shift()!();
   await third;
+});
+it("shares one snapshot write between explicit saves requested in the same event turn", async () => {
+  const write = vi.fn(async () => {});
+  const flush = createSaveCoordinator(write);
+  await Promise.all([flush(), flush(), flush()]);
+  expect(write).toHaveBeenCalledTimes(1);
 });
 
 it("batches replayable output without postponing edits or explicit saves", async () => {

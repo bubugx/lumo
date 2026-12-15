@@ -54,6 +54,7 @@ export function AvatarPicker({
           className="avatar-upload-preview"
           aria-label={`上传${label}`}
           disabled={busy}
+          loading={busy}
           onClick={() => void upload()}
         >
           <Avatar avatar={value} name={name || label} size={58} />
@@ -63,6 +64,7 @@ export function AvatarPicker({
             type="button"
             className="small-button"
             disabled={busy}
+            loading={busy}
             onClick={() => void upload()}
           >
             {busy ? "正在处理…" : "上传头像"}

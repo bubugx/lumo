@@ -154,7 +154,22 @@ impl ProviderAdapter for Claude {
         .env_remove("CLAUDE_CODE_USE_BEDROCK")
         .env_remove("CLAUDE_CODE_USE_VERTEX")
         .env_remove("CLAUDE_CODE_USE_FOUNDRY")
-        .args(["--model", &profile.model]);
+        .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+        .env_remove("CLAUDE_CODE_OAUTH_TOKEN_FD")
+        .env_remove("CLAUDE_CODE_API_KEY_FD")
+        // CLI settings.env is applied after the child environment. Supply the
+        // selected router at the highest settings precedence as well, so a
+        // user's original provider cannot silently replace this selection.
+        .args(["--settings", &json!({"env":{
+            "ANTHROPIC_BASE_URL":profile.base_url.trim_end_matches("/v1"),
+            "ANTHROPIC_AUTH_TOKEN":secret,"ANTHROPIC_API_KEY":"",
+            "ANTHROPIC_MODEL":profile.model,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL":profile.model,
+            "ANTHROPIC_DEFAULT_OPUS_MODEL":profile.model,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL":profile.model,
+            "CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_USE_VERTEX":"0",
+            "CLAUDE_CODE_USE_FOUNDRY":"0","CLAUDE_CODE_OAUTH_TOKEN":""
+        }}).to_string(), "--model", &profile.model]);
         Ok(())
     }
     fn execute(&self, p: Arc<Process>) -> ProviderFuture {

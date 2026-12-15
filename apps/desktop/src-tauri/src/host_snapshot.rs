@@ -72,6 +72,7 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
                 if changed {
                     crate::storage::save(file, &projected)?;
                 }
+                crate::host_team::role_policy::publish(store,&projected)?;
                 return Ok(projected);
             }
             Err(error) => error.clone(),
@@ -115,6 +116,7 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
     } else {
         "已从宿主快照恢复会话；任务不会重复执行。"
     });
+    crate::host_team::role_policy::publish(store,&snapshot)?;
     Ok(snapshot)
 }
 pub(crate) struct PreparedSnapshot {
@@ -190,7 +192,8 @@ pub(crate) fn publish_save(
             return Err("当前执行投影落后于已保存会话，正在恢复；原数据未被覆盖".into());
         }
     }
-    prepared.staged.commit(snapshot)
+    prepared.staged.commit(snapshot)?;
+    crate::host_team::role_policy::publish(store,snapshot)
 }
 
 #[cfg(test)]

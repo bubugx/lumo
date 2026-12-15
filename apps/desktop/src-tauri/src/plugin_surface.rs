@@ -159,6 +159,7 @@ struct AppliedLayout {
     radius: f64,
     presented: bool,
     revision: u64,
+    passthrough: bool,
 }
 impl Drop for Surface {
     fn drop(&mut self) {
@@ -553,7 +554,7 @@ pub async fn plugin_surface_open(
         pending: Mutex::new(HashSet::new()),
         app: app.clone(),
         connected: AtomicBool::new(false),
-        layout: Mutex::new(AppliedLayout { bounds: bounds.clone(), zoom: 1., visible: false, radius: 0., presented: false, revision: 0 }),
+        layout: Mutex::new(AppliedLayout { bounds: bounds.clone(), zoom: 1., visible: false, radius: 0., presented: false, revision: 0, passthrough: false }),
     });
     {
         let mut registry = state.0.lock().map_err(|_| "插件运行时锁不可用")?;
@@ -776,6 +777,7 @@ pub async fn plugin_surface_layout(
     visible: bool,
     zoom: f64,
     radius: Option<f64>,
+    passthrough: Option<bool>,
 ) -> Result<(), String> {
     trusted(&view)?;
     bounds.validate()?;
@@ -793,6 +795,9 @@ pub async fn plugin_surface_layout(
             previous.revision += 1;
             let visible = visible && bounds.width > 0. && bounds.height > 0.;
             if visible {
+                let passthrough = passthrough.unwrap_or(false);
+                let input_changed = !previous.visible || previous.bounds != bounds || previous.passthrough != passthrough;
+                previous.passthrough = passthrough;
                 let radius = radius.filter(|r| r.is_finite()).unwrap_or(0.).clamp(0., 100.);
                 if previous.radius != radius {
                     #[cfg(target_os = "macos")]
@@ -804,8 +809,16 @@ pub async fn plugin_surface_layout(
                         position: LogicalPosition::new(bounds.x, bounds.y).into(),
                         size: LogicalSize::new(bounds.width, bounds.height).into(),
                     }).map_err(|e| e.to_string())?;
-                    previous.bounds = bounds;
+                    previous.bounds = bounds.clone();
                 }
+                #[cfg(target_os = "macos")]
+                if input_changed {
+                    // Resize the live page while its input passes through to
+                    // the workbench's captured pointer and drag shield.
+                    crate::editor_extensions::mac_surface::plugin_layout(&child, bounds.width, bounds.height, passthrough)?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = input_changed;
                 let zoom = if zoom.is_finite() { zoom.clamp(0.1, 4.) } else { 1. };
                 if (previous.zoom - zoom).abs() > 0.0001 {
                     child.set_zoom(zoom).map_err(|e| e.to_string())?;

@@ -18,9 +18,11 @@ import {
 import type { ToolJob } from "../lib/plugins/runtime-policy";
 import { usePluginArtifact } from "../lib/plugin-artifact";
 import { registerPluginOverlay } from "../lib/plugins/overlay";
-import { recordFeatureUsage } from "../lib/usage";
+import { recordFeatureUsage, recordPluginUsage } from "../lib/usage";
+import { isPluginSurfaceOverlay, pluginSessionState } from "../lib/plugins/session-scope";
 const overlaySelector =
-  ".resize-shield, .modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
+  ".modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
+const layoutSelector = `${overlaySelector}, .resize-shield`;
 export const PluginHost = memo(function PluginHost({
   plugin,
   hidden = false,
@@ -28,6 +30,7 @@ export const PluginHost = memo(function PluginHost({
   runtimeOnly = false,
   mirrored = false,
   toolWake = 0,
+  sessionId,
 }: {
   plugin: Plugin;
   hidden?: boolean;
@@ -35,6 +38,7 @@ export const PluginHost = memo(function PluginHost({
   runtimeOnly?: boolean;
   mirrored?: boolean;
   toolWake?: number;
+  sessionId?: string;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -52,7 +56,10 @@ export const PluginHost = memo(function PluginHost({
   const wasOpen = useRef("");
   useEffect(() => {
     const open = ready && visible && !hidden && !runtimeOnly ? plugin.id : "";
-    if (open && wasOpen.current !== open) recordFeatureUsage("feature_plugin");
+    if (open && wasOpen.current !== open) {
+      recordFeatureUsage("feature_plugin");
+      recordPluginUsage(plugin.id, "opens");
+    }
     wasOpen.current = open;
   }, [ready, visible, hidden, runtimeOnly, plugin.id]);
   // The viewport snapshot backend currently uses WKWebView on macOS.
@@ -240,20 +247,26 @@ export const PluginHost = memo(function PluginHost({
       if (!disposed) await native.layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1);
     });
     const measure = () => {
+      scheduled = 0;
       const node = container.current;
       if (!node) return;
       const rect = node.getBoundingClientRect();
-      const blocked = [...document.querySelectorAll(overlaySelector)].some((overlay) => {
-        const box = overlay.getBoundingClientRect();
-        return (
-          box.width > 0 &&
-          box.height > 0 &&
-          box.left < rect.right &&
-          box.right > rect.left &&
-          box.top < rect.bottom &&
-          box.bottom > rect.top
-        );
-      });
+      const dragging = !!document.querySelector(".resize-shield");
+      const passthrough = dragging && /Mac/i.test(navigator.platform);
+      const blocked =
+        (dragging && !passthrough) ||
+        [...document.querySelectorAll(overlaySelector)].some((overlay) => {
+          if (!isPluginSurfaceOverlay(node, overlay)) return false;
+          const box = overlay.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            box.left < rect.right &&
+            box.right > rect.left &&
+            box.top < rect.bottom &&
+            box.bottom > rect.top
+          );
+        });
       occluded = blocked;
       const shell = node.closest(".main-shell");
       const radius =
@@ -274,6 +287,7 @@ export const PluginHost = memo(function PluginHost({
           rect.height > 0,
         zoom: node.offsetWidth ? rect.width / node.offsetWidth : 1,
         radius,
+        passthrough,
       };
       const next = JSON.stringify(layout);
       if (next === signature) return;
@@ -295,9 +309,15 @@ export const PluginHost = memo(function PluginHost({
           }
           return;
         }
-        await native.layout(layout.bounds, layout.visible, layout.zoom, layout.radius);
+        await native.layout(
+          layout.bounds,
+          layout.visible,
+          layout.zoom,
+          layout.radius,
+          layout.passthrough,
+        );
         if (stale()) return;
-        if (!blocked) {
+        if (!blocked && snapshot) {
           await painted();
           if (stale()) return;
           backdrop.current?.replaceChildren();
@@ -310,7 +330,7 @@ export const PluginHost = memo(function PluginHost({
       });
     };
     const update = () => {
-      cancelAnimationFrame(scheduled);
+      if (scheduled) return;
       scheduled = requestAnimationFrame(measure);
     };
     const resize = new ResizeObserver(update);
@@ -320,12 +340,12 @@ export const PluginHost = memo(function PluginHost({
     const mutation = new MutationObserver((records) => {
       const affectsOverlay = (node: Node) =>
         node instanceof Element &&
-        (node.matches(overlaySelector) || !!node.querySelector(overlaySelector));
+        (node.matches(layoutSelector) || !!node.querySelector(layoutSelector));
       if (
         records.some((record) =>
           record.type === "attributes"
             ? record.target instanceof Element &&
-              (record.target.contains(container.current) || record.target.matches(overlaySelector))
+              (record.target.contains(container.current) || record.target.matches(layoutSelector))
             : [...record.addedNodes, ...record.removedNodes].some(affectsOverlay),
         )
       )
@@ -374,8 +394,8 @@ export const PluginHost = memo(function PluginHost({
     if (!desktop) setDocument(makeDocument());
     let disposed = false;
     const dispatcher = new PluginDispatcher(plugin.id, runtimeOnly, {
-      getState: useHub.getState,
-      syncState: syncPluginState,
+      getState: () => pluginSessionState(useHub.getState(), sessionId),
+      syncState: () => syncPluginState(useHub.getState()),
       call,
       activeJob: () => activeJob.current,
       completeJob: (job) => completeJob.current(job),
@@ -462,7 +482,9 @@ export const PluginHost = memo(function PluginHost({
           }
         });
     }
-    const unsubscribe = useHub.subscribe((state, previous) => {
+    const unsubscribe = useHub.subscribe((nextState, previousState) => {
+      const state = pluginSessionState(nextState, sessionId);
+      const previous = pluginSessionState(previousState, sessionId);
       const activeChanged = state.activeSession !== previous.activeSession;
       if (
         state.resources !== previous.resources &&
@@ -531,6 +553,18 @@ export const PluginHost = memo(function PluginHost({
       if (!runtimeOnly && plugin.manifest.permissions.includes("session.read"))
         connection.send({ event: "collaboration.changed" });
     });
+    const collaborationDeviceChanged = () => {
+      if (!runtimeOnly && plugin.manifest.permissions.includes("session.read"))
+        connection.send({ event: "collaboration.changed" });
+    };
+    const deviceSubscriptions: (() => void)[] = [];
+    void import("../lib/devices").then(({ devices, deviceCoordinator }) => {
+      if (disposed) return;
+      deviceSubscriptions.push(
+        devices.subscribe(collaborationDeviceChanged),
+        deviceCoordinator.subscribe(collaborationDeviceChanged),
+      );
+    });
     const requirementsChanged = () => connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
     window.addEventListener("lumo:theme-change", syncTheme);
@@ -543,6 +577,7 @@ export const PluginHost = memo(function PluginHost({
       unsubscribeArtifact();
       unsubscribeResource();
       unsubscribeDeliveries();
+      deviceSubscriptions.forEach((off) => off());
       unsubscribeDesignFocus();
       window.removeEventListener("lumo:requirements-change", requirementsChanged);
       window.removeEventListener("lumo:theme-change", syncTheme);
@@ -556,6 +591,7 @@ export const PluginHost = memo(function PluginHost({
     plugin.enabled,
     runtimeOnly,
     runtimeGeneration,
+    sessionId,
   ]);
   // Mount the frame with its complete document. Navigating an initial empty
   // srcdoc can race with its replacement and leave some engines on a blank page.

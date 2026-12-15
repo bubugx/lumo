@@ -290,6 +290,7 @@ function App() {
             {tab === "overview" && (
               <Suspense fallback={<LoadingState label="正在加载数据图表…" overview />}>
                 <Analytics
+                  request={account.request}
                   stats={stats}
                   days={days}
                   platform={platform}

@@ -615,7 +615,7 @@ pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<V
                 }
                 Err(e) => Err(e.clone()),
             };
-            match outcome {
+            let result = match outcome {
                 Ok(value) => {
                     // Permission revocation during a network request also prevents returning its data.
                     let fresh = snapshot(root).unwrap_or(Value::Null);
@@ -649,7 +649,19 @@ pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<V
                     }
                 }
                 Err(e) => json!({"isError":true,"content":[{"type":"text","text":e}]}),
+            };
+            let name = request["params"]["name"].as_str().unwrap_or("");
+            if let Some(plugin) = original.as_ref().ok().and_then(|data| data["plugins"].as_array()).and_then(|plugins| plugins.iter().find(|p| {
+                let Some(pid) = p["id"].as_str() else {return false};
+                (pid == "lumo.figma" && name == "lumo_figma_design_create") || p["manifest"]["contributes"]["agentTools"].as_array().is_some_and(|tools| tools.iter().any(|t| format!("{}_{}",pid.replace(['.','-'],"_"),t["name"].as_str().unwrap_or("")) == name))
+            })).and_then(|p|p["id"].as_str()) {
+                let root = root.to_owned();
+                let plugin = plugin.to_owned();
+                let failed = result["isError"] == true;
+                // Statistics must never change a tool's result or authorization.
+                let _ = tokio::task::spawn_blocking(move || crate::plugin_usage::record(&root,&plugin,failed)).await;
             }
+            result
         }
         _ => {
             return Some(

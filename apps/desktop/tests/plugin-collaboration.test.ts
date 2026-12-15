@@ -2,6 +2,106 @@ import { expect, test } from "vitest";
 import { collaborationSnapshot } from "../src/lib/plugin-collaboration";
 import type { Session, Role } from "../src/lib/types";
 import { recordTeamFrames } from "../src/lib/team-events";
+import { executionProjection } from "../src/lib/collaboration-data";
+
+test("handoffs use host outcome identities and distinguish provided context from dependencies", () => {
+  const source = { id: "draft", title: "草稿", roleId: "author", status: "completed" };
+  const session = {
+    id: "s",
+    messages: [],
+    teamRun: {
+      tasks: [
+        source,
+        { id: "review", status: "pending", handoffFrom: ["draft"], contextSources: ["outcome:4"] },
+        { id: "older", status: "completed", contextSources: ["outcome:1"] },
+        { id: "unrelated", status: "pending", contextSources: ["outcome:draft"] },
+      ],
+      context: {
+        outcomes: [
+          { id: "outcome:1", taskId: "draft", succeeded: true, checkpoint: true },
+          { id: "outcome:4", taskId: "draft", succeeded: true, checkpoint: false },
+        ],
+      },
+    },
+  } as unknown as Session;
+  const handoff = executionProjection(session, []).handoffs[0];
+  expect(handoff.id).toBe("outcome:4");
+  expect(handoff.toTaskIds).toEqual(["review"]);
+  expect(handoff.providedToTaskIds).toEqual(["review"]);
+  delete session.teamRun!.context;
+  expect(executionProjection(session, []).handoffs[0].providedToTaskIds).toEqual([]);
+});
+
+test("ordinary conversations expose only their own real remote attempts and no unrelated device records", () => {
+  const session = {
+    id: "s",
+    name: "远端工作",
+    mode: "single",
+    workspaceId: "p",
+    roleIds: [],
+    messages: [
+      {
+        id: "reply",
+        role: "assistant",
+        name: "Linux",
+        time: 5,
+        status: "thinking",
+        deviceExecution: {
+          taskId: "remote-task",
+          deviceId: "linux",
+          deviceName: "Linux",
+          sessionId: "source-session",
+        },
+        blocks: [
+          { id: "public", type: "text", text: "公开进展" },
+          { id: "private", type: "thought", text: "PRIVATE" },
+        ],
+      },
+    ],
+  } as unknown as Session;
+  const base = {
+    deviceId: "linux",
+    deviceName: "Linux",
+    workspaceId: "remote-project",
+    agentId: "codex",
+    instruction: "实现兼容",
+    status: "uncertain" as const,
+    sessionId: "source-session",
+  };
+  const runs = [
+    {
+      id: "coord",
+      title: "当前",
+      created: 3,
+      aggregate: false,
+      origin: { sessionId: "s", userMessageId: "user", sessionName: "当前", deviceName: "本机" },
+      tasks: [
+        { ...base, id: "remote-task", execution: { taskId: "parent-task", roleId: "engineer" } },
+      ],
+    },
+    {
+      id: "other",
+      title: "其他",
+      created: 3,
+      aggregate: false,
+      origin: {
+        sessionId: "other",
+        userMessageId: "other-user",
+        sessionName: "其他",
+        deviceName: "其他",
+      },
+      tasks: [{ ...base, id: "PRIVATE-OTHER" }],
+    },
+  ];
+  const result = collaborationSnapshot(session, [], [], { deviceRuns: runs });
+  expect(result?.run?.tasks[0].id).toBe("remote-task");
+  expect(result?.attempts[0].taskId).toBe("remote-task");
+  expect(result?.messages[0].taskId).toBe("remote-task");
+  expect(result?.actionRequests[0].kind).toBe("reconcile");
+  expect(result?.devices[0].status).toBe("unknown");
+  expect(JSON.stringify(result)).not.toContain("PRIVATE");
+  expect(result?.attempts[0].baseRevision).toBeUndefined();
+});
 test("collaboration projection is scoped to a team and excludes credentials, identity, thoughts and tool arguments", () => {
   const role = {
     id: "r",
@@ -35,7 +135,7 @@ test("collaboration projection is scoped to a team and excludes credentials, ide
   const result = collaborationSnapshot(session, [role]);
   expect(result?.messages[0].text).toBe("可见输出");
   expect(JSON.stringify(result)).not.toContain("SECRET");
-  expect(result?.roles[0]).toEqual({ id: "r", name: "成员", color: "#aaa" });
+  expect(result?.roles[0]).toEqual({ id: "r", name: "成员", color: "#aaa", manageable: true });
 });
 
 test("automatic mode exposes actual assignments and context provenance without treating the library as participants", () => {

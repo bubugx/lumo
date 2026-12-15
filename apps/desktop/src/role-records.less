@@ -1,0 +1,161 @@
+.role-records-back {
+  margin-bottom: 12px;
+}
+.role-records-back .lumo-button {
+  padding-inline: 0;
+}
+.role-records-heading > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.role-records-heading h1 {
+  outline: none;
+  overflow-wrap: anywhere;
+}
+.role-records-actions,
+.role-records-toolbar,
+.role-memory-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.role-records-toolbar {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.role-records-toolbar > .select-trigger {
+  width: min(100%, 210px);
+}
+.role-records-segments {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--soft);
+}
+.role-records-segments .lumo-button {
+  min-height: 30px;
+  padding: 5px 9px;
+}
+.role-records-segments .lumo-button[aria-pressed="true"] {
+  background: var(--bg);
+  color: var(--text);
+}
+.role-records-search {
+  margin-bottom: 8px;
+}
+.role-records-memory-tools > .lumo-input {
+  flex: 1;
+  min-width: 150px;
+}
+.role-records-memory-tools > .select-trigger {
+  width: 165px;
+}
+.role-records-list {
+  margin-top: 12px;
+}
+.role-work-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.role-work-row > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.role-work-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.role-work-row strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 550;
+}
+.role-work-row p,
+.role-records-status,
+.role-memory-meta,
+.role-memory-footer > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.role-work-row p {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.role-records-status {
+  flex: none;
+}
+.role-memory-row {
+  padding: 16px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.role-memory-meta {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.role-memory-meta strong {
+  font-weight: 550;
+  color: var(--text);
+}
+.role-memory-content {
+  margin: 10px 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.role-memory-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.role-memory-footer > .lumo-button {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.role-memory-editor {
+  margin: 16px 0;
+  display: grid;
+  gap: 8px;
+}
+.role-memory-editor label {
+  font-weight: 550;
+}
+.role-memory-editor-actions {
+  justify-content: flex-end;
+}
+.role-memory-editor-actions > .select-trigger {
+  margin-right: auto;
+  width: 180px;
+}
+.role-memory-fixed-scope {
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .role-records-heading > .role-records-actions {
+    width: 100%;
+  }
+  .role-work-row {
+    flex-wrap: wrap;
+  }
+  .role-work-row > div {
+    min-width: 55%;
+  }
+  .role-records-toolbar > .select-trigger {
+    width: 100%;
+  }
+}

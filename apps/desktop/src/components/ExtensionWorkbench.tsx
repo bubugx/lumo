@@ -842,15 +842,25 @@ export function ExtensionWorkbench({
                   : undefined,
             }
           : undefined;
+      const clipOverlays = (regions: Region[]) =>
+        painting.reduce(
+          (regions, overlay) =>
+            regions.flatMap((region) => subtractRegion(region, relative(overlay))),
+          regions,
+        );
+      // The pointer target may be wider than the visible separator. Keep its
+      // cutout out of the paint mask so native dialogs can cover the boundary.
       const regions =
+        nativeDock && baseRegions
+          ? occluded
+            ? baseRegions
+            : clipOverlays(baseRegions)
+          : undefined;
+      const inputRegions =
         nativeDock && contentRegions
           ? occluded
             ? contentRegions
-            : painting.reduce(
-                (regions, overlay) =>
-                  regions.flatMap((region) => subtractRegion(region, relative(overlay))),
-                contentRegions,
-              )
+            : clipOverlays(contentRegions)
           : undefined;
       if (regions)
         node.style.clipPath = `path("${regions.map((region) => `M${region.x} ${region.y}h${region.width}v${region.height}h${-region.width}Z`).join(" ")}")`;
@@ -862,6 +872,7 @@ export function ExtensionWorkbench({
         terminal,
         nativeDock,
         regions,
+        inputRegions,
         passthrough,
       ]);
       if (signature === last) return pendingLayout;
@@ -883,6 +894,7 @@ export function ExtensionWorkbench({
           terminal,
           dock: nativeDock,
           regions,
+          inputRegions,
           passthrough,
         });
         if (disposed || version !== revision) return;

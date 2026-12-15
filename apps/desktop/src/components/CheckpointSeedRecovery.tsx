@@ -1,6 +1,6 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import {} from "lucide-react";
 import type { CheckpointSeedView } from "@lumo/protocol/native-wire";
 import { call, errorText } from "../lib/bridge";
 import { syncHostProjection, useHub } from "../lib/store";
@@ -63,11 +63,11 @@ export function CheckpointSeedRecovery({
             </p>
             <div className="checkpoint-restore-actions">
               <UiButton
+                loading={busy === record.id}
                 className="checkpoint-check"
                 disabled={!!busy}
                 onClick={() => setConfirm(record.id)}
               >
-                {busy === record.id && <Loader2 size={13} className="spin" />}
                 停止使用此原生上下文
               </UiButton>
             </div>

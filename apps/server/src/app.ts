@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import semver from "semver";
 import { database } from "./database.ts";
 import { addRegister, estimate, mergeRegisters } from "./analytics.ts";
+import { addPluginUsage, pluginAnalytics, pluginUsageSchema } from "./plugin-analytics.ts";
 import { registerFeedback } from "./feedback.ts";
 import { registerClientUpdates } from "./client-updates.ts";
 import { registerDownloadRedirects } from "./downloads.ts";
@@ -242,6 +243,10 @@ export async function createApp(options: AppOptions = {}) {
     db.prepare("DELETE FROM daily_stats WHERE day<?").run(
       new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
     );
+    for (const table of ["plugin_daily_stats", "plugin_daily_sketches"])
+      db.prepare(`DELETE FROM ${table} WHERE day<?`).run(
+        new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
+      );
     db.prepare("DELETE FROM audit WHERE created<?").run(now() - 90 * 86400000);
     db.prepare("DELETE FROM telemetry_receipts WHERE created<?").run(now() - 7 * 86400000);
   }
@@ -607,6 +612,18 @@ export async function createApp(options: AppOptions = {}) {
         (db.prepare("PRAGMA page_size").get().page_size as number),
     };
   });
+  app.get<RequestData>("/v1/admin/analytics/plugins", async (request) => {
+    user(request, true);
+    const days = Math.min(365, Math.max(1, Math.floor(Number(request.query.days) || 30)));
+    const platform = String(request.query.platform || "all");
+    const pluginId = String(request.query.pluginId || "");
+    if (!["all", "macos", "windows", "linux", "ios", "android"].includes(platform))
+      throw fail("平台筛选无效");
+    if (pluginId && !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,159}$/.test(pluginId)) throw fail("插件筛选无效");
+    const until = new Date(now()).toISOString().slice(0, 10);
+    const since = new Date(Date.parse(until) - (days - 1) * 86400000).toISOString().slice(0, 10);
+    return pluginAnalytics(db, since, until, platform, pluginId);
+  });
   app.get<RequestData>("/v1/admin/audit", async (request) => {
     user(request, true);
     return {
@@ -641,6 +658,7 @@ export async function createApp(options: AppOptions = {}) {
                 feature_schedule: { type: "integer", minimum: 0, maximum: 100 },
                 feature_plugin: { type: "integer", minimum: 0, maximum: 100 },
                 feature_knowledge: { type: "integer", minimum: 0, maximum: 100 },
+                plugins: pluginUsageSchema,
               },
             },
           },
@@ -661,6 +679,9 @@ export async function createApp(options: AppOptions = {}) {
     async (request, reply) => {
       const day = new Date().toISOString().slice(0, 10);
       const { installationId, platform, metrics, batchId } = request.body;
+      const pluginRows = metrics.plugins || [];
+      if (new Set(pluginRows.map((row) => row.id)).size !== pluginRows.length)
+        throw fail("插件统计标识重复");
       const receipt = batchId
         ? createHmac("sha256", secret)
             .update(JSON.stringify([installationId, platform, batchId]))
@@ -697,7 +718,9 @@ export async function createApp(options: AppOptions = {}) {
               "INSERT INTO daily_stats VALUES(?,?,?,?) ON CONFLICT(day,metric,platform) DO UPDATE SET value=value+excluded.value",
             )
             .run(day, metric, platform, value);
-        for (const [metric, value] of Object.entries(metrics)) if (value) add(metric, value);
+        for (const [metric, value] of Object.entries(metrics))
+          if (metric !== "plugins" && value) add(metric, value);
+        addPluginUsage(db, pluginRows, day, platform, client, now());
         if (receipt) db.prepare("INSERT INTO telemetry_receipts VALUES(?,?)").run(receipt, now());
         db.prepare(
           "INSERT INTO meta VALUES('telemetry_last_received',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

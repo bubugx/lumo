@@ -1,5 +1,31 @@
 import type { PermissionMode } from "./native-wire";
 
+export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
+export type TaskInboxReview = {
+  id: string;
+  runId?: string;
+  verdict: "accept" | "rework" | "record";
+  note: string;
+  at: number;
+};
+export type TaskInboxAction = {
+  id: string;
+  revision: number;
+  commandId: string;
+  action: "clarify" | "ready" | "accept" | "rework" | "stop" | "delete" | "reorder";
+  note?: string;
+  beforeId?: string;
+  runId?: string;
+};
+export type TaskInboxProposal = {
+  idempotencyKey: string;
+  draft: TaskInboxDraft;
+  projectRequired?: boolean;
+  requiredParameters?: string[];
+  clarificationRequired?: boolean;
+  clarificationNote?: string;
+};
+
 export type TaskInboxDraft = {
   title: string;
   instruction: string;
@@ -32,6 +58,17 @@ export type TaskInboxItem = TaskInboxDraft & {
   runId?: string;
   executionStatus?: string;
   truncated?: boolean;
+  stage?: TaskInboxStage;
+  order?: number;
+  clarificationRequired?: boolean;
+  clarificationNote?: string;
+  recordedStage?: "review" | "done";
+  recordedEvidence?: string;
+  reviews?: TaskInboxReview[];
+  executionWaiting?: "question" | "permission";
+  /** Verified against the current session's inboxId, never a proposal source session. */
+  executionLinked?: boolean;
+  controlPending?: string;
 };
 export type TaskInboxPage = {
   items: TaskInboxItem[];
@@ -60,13 +97,20 @@ export function taskInboxMissing(
 }
 export function taskInboxStatus(item: TaskInboxItem) {
   if (item.state === "dismissed") return "已清理";
-  if (item.state === "pending") return taskInboxMissing(item) ? "待补充" : "待确认";
+  const stage = taskInboxStage(item);
+  if (stage === "done") return "已完成";
+  if (stage === "review") return "待审核";
+  if (stage === "clarify") return "待澄清";
+  if (item.controlPending) return "正在停止";
+  if (item.executionWaiting === "question") return "等待回答";
+  if (item.executionWaiting === "permission") return "等待授权";
+  if (item.state === "pending") return "待执行";
   return (
     (
       {
         queued: "等待执行",
         running: "执行中",
-        completed: "已完成",
+        completed: "待审核",
         error: "执行失败",
         interrupted: "已中断",
         cancelled: "已停止",
@@ -74,4 +118,45 @@ export function taskInboxStatus(item: TaskInboxItem) {
       } as Record<string, string>
     )[item.executionStatus || ""] || "已发起"
   );
+}
+
+/** Native stage is authoritative; fallback supports cached items from older hosts. */
+export function taskInboxStage(item: TaskInboxItem): TaskInboxStage {
+  if (item.stage) return item.stage;
+  if (item.recordedStage) return item.recordedStage;
+  if (item.clarificationRequired || (item.state === "pending" && taskInboxMissing(item)))
+    return "clarify";
+  if (item.state !== "started") return "ready";
+  const accepted = item.reviews?.some(
+    (review) => review.verdict === "accept" && review.runId === item.runId,
+  );
+  if (accepted) return "done";
+  if (item.executionStatus === "completed") return "review";
+  return ["queued", "running", "approval"].includes(item.executionStatus || "")
+    ? "running"
+    : "ready";
+}
+
+/** This controls affordances only. Native actions recheck revisions and actual execution. */
+export function taskInboxCanMove(item: TaskInboxItem, target: TaskInboxStage): boolean {
+  if (item.state === "dismissed" || item.controlPending) return false;
+  const current = taskInboxStage(item);
+  if (current === target) return true;
+  if (current === "clarify" || current === "done") return false;
+  if (current === "ready")
+    return (
+      (target === "clarify" && item.state === "pending") ||
+      (target === "running" && !taskInboxMissing(item))
+    );
+  if (current === "running") return target === "ready";
+  if (current === "review")
+    return (
+      target === "done" ||
+      (target === "running" &&
+        !!item.sessionId &&
+        !!item.runId &&
+        item.executionLinked !== false &&
+        !taskInboxMissing(item))
+    );
+  return false;
 }

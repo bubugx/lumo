@@ -1,5 +1,6 @@
 //! Proposals are durable before a conversation exists. Acceptance publishes the
 //! conversation and native queue job in the same transaction.
+mod board;
 mod dispatch;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,36 @@ pub struct Item {
     pub execution_status: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
+    #[serde(default)]
+    pub clarification_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_evidence: Option<String>,
+    #[serde(default)]
+    pub reviews: Vec<Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_waiting: Option<String>,
+    #[serde(default)]
+    pub execution_linked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_pending: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub verdict: String,
+    pub note: String,
+    pub at: u64,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -76,6 +107,10 @@ pub struct Proposal {
     pub project_required: bool,
     #[serde(default)]
     pub required_parameters: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clarification_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification_note: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +128,7 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
       UNIQUE(source_id,idempotency_key));
       CREATE INDEX IF NOT EXISTS task_inbox_state ON task_inbox(state,created_at DESC);").map_err(error)
+      .and_then(|_| board::schema(store))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
     if draft.title.trim().is_empty()
@@ -131,16 +167,7 @@ fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
         .map_err(error)?
         .ok_or("任务不存在，请刷新收件箱")?;
     let mut item: Item = serde_json::from_str(&raw).map_err(error)?;
-    if item.state == "started" {
-        item.execution_status = db
-            .query_row(
-                "SELECT status FROM host_queue WHERE message_id=?1",
-                [format!("inbox.message.{}", item.id)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(error)?;
-    }
+    board::project_on(db, &mut item)?;
     Ok(item)
 }
 fn write_on(db: &rusqlite::Connection, item: &Item) -> Result<(), String> {
@@ -176,6 +203,13 @@ pub(crate) fn submit_on(
     source: Source,
 ) -> Result<Item, String> {
     validate(&proposal.draft)?;
+    if proposal
+        .clarification_note
+        .as_ref()
+        .is_some_and(|s| s.len() > 16000 || s.contains('\0'))
+    {
+        return Err("澄清说明无效".into());
+    }
     for id in [&proposal.idempotency_key, &source.id, &source.event_id] {
         host_store::valid_id(id)?;
     }
@@ -194,6 +228,7 @@ pub(crate) fn submit_on(
         return Err("来源或必填参数无效".into());
     }
     let hash = host_store::fingerprint(&json!({"proposal":proposal,"source":source}));
+    board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &hash)?;
     let previous: Option<(String, String)> = tx
         .query_row(
             "SELECT id,fingerprint FROM task_inbox WHERE source_id=?1 AND idempotency_key=?2",
@@ -224,6 +259,16 @@ pub(crate) fn submit_on(
         run_id: None,
         execution_status: None,
         truncated: false,
+        stage: None,
+        order: Some(-(now as i64)),
+        clarification_required: proposal.clarification_required,
+        clarification_note: proposal.clarification_note,
+        recorded_stage: None,
+        recorded_evidence: None,
+        reviews: vec![],
+        execution_waiting: None,
+        execution_linked: false,
+        control_pending: None,
     };
     tx.execute(
         "INSERT INTO task_inbox VALUES(?1,?2,?3,?4,'pending',1,?5,?6,?6)",
@@ -237,7 +282,7 @@ pub(crate) fn submit_on(
         ],
     )
     .map_err(error)?;
-    Ok(item)
+    get_on(tx, &item.id)
 }
 pub(crate) fn list(
     store: &HostStore,
@@ -251,7 +296,10 @@ pub(crate) fn list(
     {
         return Err("任务查询范围无效".into());
     }
-    let db = store.connection()?;
+    let mut connection = store.connection()?;
+    // Count, rows and execution projection must share one SQLite snapshot.
+    // A concurrent permanent deletion must not invalidate a selected row.
+    let db = connection.transaction().map_err(error)?;
     let mut counts = BTreeMap::from([
         ("pending".into(), 0),
         ("started".into(), 0),
@@ -272,7 +320,7 @@ pub(crate) fn list(
     let total = state
         .map(|s| *counts.get(s).unwrap_or(&0))
         .unwrap_or_else(|| counts.values().sum());
-    let mut q=db.prepare("SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY created_at DESC,id LIMIT ?2 OFFSET ?3").map_err(error)?;
+    let mut q=db.prepare("SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT ?2 OFFSET ?3").map_err(error)?;
     let ids = q
         .query_map(params![state, limit as i64, offset as i64], |r| {
             r.get::<_, String>(0)
@@ -319,6 +367,9 @@ pub(crate) fn update(
     if item.revision != revision {
         return Err("任务已在其他设备更新，请重新打开后操作".into());
     }
+    if item.control_pending.is_some() {
+        return Err("任务正在停止，请等待停止回执后操作".into());
+    }
     match action {
         "edit" if item.state == "pending" => {
             let next = draft.ok_or("缺少任务内容")?;
@@ -327,11 +378,17 @@ pub(crate) fn update(
         }
         "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
         "restore" if item.state == "dismissed" => item.state = "pending".into(),
+        "delete" if !board::is_active_on(&tx, &item)? => {
+            board::delete_on(&tx, &item)?;
+            tx.commit().map_err(error)?;
+            return Ok(item);
+        }
         _ => return Err("任务已开始执行或状态已改变，请刷新后操作".into()),
     }
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(&tx, &item)?;
+    board::project_on(&tx, &mut item)?;
     tx.commit().map_err(error)?;
     Ok(item)
 }
@@ -393,6 +450,8 @@ pub(crate) async fn propose_from_run(
                 args.get("requiredParameters").cloned().unwrap_or(json!([])),
             )
             .map_err(error)?,
+            clarification_required: false,
+            clarification_note: None,
         };
         let source = Source {
             kind: if schedule.is_some() {
@@ -544,4 +603,18 @@ pub async fn task_inbox_start(
     }
     changed(&app);
     Ok(item)
+}
+
+#[tauri::command]
+pub async fn task_inbox_action(app: AppHandle, request: board::Action) -> Result<Item, String> {
+    board::task_inbox_action(app, request).await
+}
+#[tauri::command]
+pub async fn task_inbox_record(
+    app: AppHandle,
+    proposal: Proposal,
+    stage: String,
+    evidence: String,
+) -> Result<Item, String> {
+    board::task_inbox_record(app, proposal, stage, evidence).await
 }

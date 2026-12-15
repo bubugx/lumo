@@ -2,6 +2,9 @@
 //! contain display metadata only. A WebView never owns a member's continuation.
 pub(crate) mod context;
 pub mod governance;
+pub mod collaboration;
+pub(crate) mod role_policy;
+mod workcopy;
 mod review;
 mod visual;
 
@@ -65,10 +68,20 @@ pub struct Member {
     pub identity: String,
     pub request: RunRequest,
     pub message: Value,
+    #[serde(default)]
+    pub role_memory_context: Option<context::RoleMemoryContext>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spec {
+    #[serde(default)]
+    pub explicit_role_ids:Vec<String>,
+    #[serde(default)]
+    pub scoped_role_ids:Vec<String>,
+    #[serde(default)]
+    pub workcopy_policy: Option<String>,
+    #[serde(default)]
+    pub expected_base_commit: Option<String>,
     #[serde(default)]
     pub shared_context: Option<context::SharedContext>,
     #[serde(default)]
@@ -118,6 +131,12 @@ pub struct Outcome {
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
     #[serde(default)]
+    pub role_waiting:HashMap<String,String>,
+    #[serde(default)]
+    pub collaboration: Option<collaboration::State>,
+    #[serde(default)]
+    pub task_guidance: Vec<collaboration::TaskGuidance>,
+    #[serde(default)]
     pub governance: Option<governance::State>,
     pub spec: Spec,
     pub revision: u64,
@@ -145,6 +164,7 @@ impl Workflow {
         if task.status != "pending" {
             return None;
         }
+        if let Some(reason)=self.role_waiting.get(&task.role_id) {return Some(reason.clone());}
         if self.spec.team.status != "active" {
             return Some("团队已暂停".into());
         }
@@ -175,7 +195,7 @@ impl Workflow {
             .team
             .tasks
             .iter()
-            .find(|t| t.status == "running" && conflict(task, t))
+            .find(|t| t.status == "running" && workflow_conflict(self, task, t))
         {
             return Some(if other.role_id == task.role_id {
                 "等待该成员当前任务结束".into()
@@ -212,9 +232,12 @@ impl Workflow {
         team["memberIds"] = if self.spec.team.selection_mode.as_deref() == Some("auto") {
             json!(self.spec.members.iter().filter(|m| m.id == self.spec.team.coordinator_id || self.spec.team.tasks.iter().any(|t| t.role_id == m.id)).map(|m| &m.id).collect::<Vec<_>>())
         } else { team["availableRoleIds"].clone() };
-        team["context"] = json!({"policy":"task-isolated-recall","records":context::record_count(self)});
+        team["context"] = json!({"policy":"task-isolated-recall","records":context::record_count(self),
+            "outcomes":self.outcomes.iter().enumerate().map(|(i,o)|json!({"id":format!("outcome:{i}"),"taskId":o.task_id,"roleId":o.role_id,"checkpoint":o.checkpoint,"succeeded":o.succeeded})).collect::<Vec<_>>()});
         team["hostManaged"] = json!(true);
         team["hostRevision"] = json!(self.revision);
+        team["collaboration"] = collaboration::projection(self,false);
+        team["taskGuidance"]=json!(self.task_guidance.iter().map(|g|json!({"id":g.id,"taskId":g.task_id,"attemptId":g.attempt_id,"state":g.state,"deliveredAttemptId":g.delivered_attempt_id,"createdAt":g.created_at})).collect::<Vec<_>>());
         json!({"id":self.spec.team.id,"sessionId":self.spec.session_id,"revision":self.revision,
             "teamRun":if self.cleared {Value::Null}else{team},
             "execution":self.spec.execution.as_ref().filter(|e| !self.cleared && e.status!="complete"),
@@ -222,7 +245,8 @@ impl Workflow {
     }
 }
 pub fn schema(store: &HostStore) -> Result<(), String> {
-    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS host_teams(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS host_teams_session ON host_teams(session_id); CREATE TABLE IF NOT EXISTS host_team_imports(id TEXT PRIMARY KEY,migration_version INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL);").map_err(database)
+    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS host_teams(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,document TEXT NOT NULL); CREATE INDEX IF NOT EXISTS host_teams_session ON host_teams(session_id); CREATE TABLE IF NOT EXISTS host_team_imports(id TEXT PRIMARY KEY,migration_version INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL);").map_err(database)?;
+    role_policy::schema(store)
 }
 fn read(tx: &Transaction<'_>, id: &str) -> Result<Workflow, String> {
     let raw: String = tx
@@ -372,6 +396,12 @@ fn validate_graph(tasks: &[Task]) -> Result<(), String> {
     Ok(())
 }
 pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    if spec.workcopy_policy.as_deref().is_some_and(|p| p != collaboration::POLICY) {
+        return Err("不支持的任务工作副本隔离策略".into());
+    }
+    if spec.expected_base_commit.as_ref().is_some_and(|commit|!(commit.len()==40||commit.len()==64)||!commit.bytes().all(|b|b.is_ascii_hexdigit())) {
+        return Err("指定代码输入版本无效".into());
+    }
     valid(&spec.session_id, "会话标识")?;
     valid(&spec.team.id, "协作标识")?;
     valid(&spec.team.user_message_id, "用户消息标识")?;
@@ -404,6 +434,13 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
         {
             return Err("协作成员执行配置无效".into());
         }
+    }
+    if spec.explicit_role_ids.len()>256||spec.scoped_role_ids.len()>256
+        ||spec.explicit_role_ids.iter().chain(&spec.scoped_role_ids).any(|id|!spec.members.iter().any(|m|m.id==*id)) {
+        return Err("明确指派或任务作用域角色不属于当前准备目录".into());
+    }
+    if !spec.scoped_role_ids.is_empty()&&(!spec.team.directed||spec.scoped_role_ids.iter().any(|id|!id.starts_with("device-worker:"))) {
+        return Err("临时角色只允许来自明确指派的远端任务作用域，不能绕过普通角色目录策略".into());
     }
     for t in &spec.team.tasks {
         validate_task(t, &spec.members)?;
@@ -461,6 +498,9 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
         .map(|policy| governance::initialize(policy, &spec))
         .transpose()?;
     let mut value = Workflow {
+        role_waiting:HashMap::new(),
+        task_guidance:vec![],
+        collaboration: collaboration::new(&spec),
         governance,
         spec,
         revision: 0,
@@ -520,6 +560,13 @@ pub fn conflict(a: &Task, b: &Task) -> bool {
                 || y.starts_with(&(x + "/"))
         })
     })
+}
+fn workflow_conflict(value: &Workflow, a: &Task, b: &Task) -> bool {
+    // Each execution has its own versioned workcopy under this explicit
+    // policy. File ranges in distinct copies do not share filesystem locks;
+    // the native role remains serial, and Git integration detects conflicts.
+    if value.collaboration.is_some() { return a.role_id == b.role_id; }
+    conflict(a, b)
 }
 fn coordinator(value: &mut Workflow, phase: &str, instruction: String) {
     let handoff_from = if phase == "review" {
@@ -836,6 +883,11 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .iter()
         .filter(|t| t.status == "running")
         .collect();
+    let old_role_waiting=value.role_waiting.clone();
+    value.role_waiting.clear();
+    for member in &value.spec.members {
+        if let Some(reason)=role_policy::blocked(&tx,&value.spec,&member.id)? {value.role_waiting.insert(member.id.clone(),reason);}
+    }
     let ready = value
         .spec
         .team
@@ -843,8 +895,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .iter()
         .filter(|t| {
             t.status == "pending"
+                && !value.role_waiting.contains_key(&t.role_id)
                 && t.depends_on.iter().all(|id| completed.contains(id))
-                && active.iter().all(|other| !conflict(t, other))
+                && active.iter().all(|other| !workflow_conflict(&value, t, other))
         })
         .min_by_key(|t| {
             if ["plan", "coordinate", "deliver"].contains(&t.phase.as_str()) {
@@ -859,7 +912,8 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     } else if value.active.is_empty() {
         if !value.tasks_settled() {
             value.spec.team.status = "waiting".into();
-            value.spec.team.detail = Some("任务清单中仍有未完成事项，请检查失败项与前置依赖后继续".into());
+            value.spec.team.detail = value.spec.team.tasks.iter().filter(|t|t.status=="pending").find_map(|t|value.role_waiting.get(&t.role_id).cloned())
+                .or_else(||Some("任务清单中仍有未完成事项，请检查失败项与前置依赖后继续".into()));
             sync_execution(&mut value);
             let events = save(&tx, &mut value, None)?;
             tx.commit().map_err(database)?;
@@ -874,8 +928,30 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         coordinator(&mut value, phase, detail);
         value.spec.team.tasks.last().unwrap().clone()
     } else {
+        if value.role_waiting!=old_role_waiting {
+            let events=save(&tx,&mut value,None)?;tx.commit().map_err(database)?;
+            return Ok(Some(Launch {attempt:empty_attempt(),request:value.spec.members[0].request.clone(),events}));
+        }
         return Ok(None);
     };
+    if let Some(reason)=role_policy::blocked(&tx,&value.spec,&task.role_id)? {
+        value.role_waiting.insert(task.role_id.clone(),reason.clone());
+        value.spec.team.detail=Some(reason);
+        if value.active.is_empty() {value.spec.team.status="waiting".into();}
+        sync_execution(&mut value);
+        let events=save(&tx,&mut value,None)?;tx.commit().map_err(database)?;
+        return Ok(Some(Launch {attempt:empty_attempt(),request:value.spec.members[0].request.clone(),events}));
+    }
+    if ["review","deliver"].contains(&task.phase.as_str()) {
+        if let Some(reason)=collaboration::remote_blocker(&value) {
+            value.spec.team.status="waiting".into();value.spec.team.detail=Some(reason);
+            if let Some(c)=&mut value.collaboration {c.waiting_for_remote=true;}
+            sync_execution(&mut value);
+            let events=save(&tx,&mut value,None)?;
+            tx.commit().map_err(database)?;
+            return Ok(Some(Launch {attempt:empty_attempt(),request:value.spec.members[0].request.clone(),events}));
+        }
+    }
     let member = value
         .spec
         .members
@@ -939,6 +1015,13 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         format!("## 执行目录\n以 {} 解析相对路径。跨角色交接时提供产物的准确绝对路径。", request.cwd),
         "## 共享上下文\n通过 tools_search 查找 team_context，用 tools_load 加载工具，再用 tools_read 调用 team_context_search 或 team_context_read。可按记录 ID 读取 objective、brief、history、requirements、tasks、artifacts、outcome:N 和 guidance:N。使用记录核对背景和依赖，以最新用户补充为准。".into(),
     ]);
+    for guidance in value.task_guidance.iter().filter(|g|g.task_id==task.id) {
+        sections.push(format!("## 本任务专属补充 [task-guidance:{}]\n{}",guidance.id,collaboration::guidance_text(&guidance.message)));
+        for attachment in guidance.message["attachments"].as_array().into_iter().flatten() {
+            let attachment:crate::types::Attachment=serde_json::from_value(attachment.clone()).map_err(database)?;
+            if !request.attachments.iter().any(|a|a.id==attachment.id) {request.attachments.push(attachment);}
+        }
+    }
     request.prompt = sections
         .iter()
         .map(|section| section.trim_matches('\n'))
@@ -978,6 +1061,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         revision: value.spec.team.revision,
         baseline: None,
     };
+    for guidance in value.task_guidance.iter_mut().filter(|g|g.task_id==task.id&&["queued","steering","delivery-uncertain"].contains(&g.state.as_str())) {
+        guidance.state="included".into();guidance.delivered_attempt_id=Some(request.run_id.clone());
+    }
     let context_sources = context::sources(&value, &task);
     // Visual handoffs describe the results actually passed to this attempt;
     // they do not add scheduling dependencies or reserve file scopes.
@@ -1105,6 +1191,11 @@ pub fn finish(
         return Ok(vec![]);
     };
     let attempt = v.active.remove(index);
+    if let Some(target) = v.collaboration.as_mut().and_then(|c|c.attempts.iter_mut().find(|a|a.attempt_id==run)) {
+        target.state="finished".into();
+        target.result_status=Some(result.status.clone());
+        target.finished_at=Some(now());
+    }
     let task = v
         .spec
         .team
@@ -1114,11 +1205,13 @@ pub fn finish(
         .ok_or("协作任务已丢失")?;
     let task_copy = task.clone();
     let success = result.status == "succeeded";
+    let scoped_guidance_pending=v.task_guidance.iter().any(|g|g.task_id==task_copy.id&&g.attempt_id==run&&["queued","steering","delivery-uncertain"].contains(&g.state.as_str()));
     let checkpoint = success
         && attempt.checkpoint_revision.is_some()
         && result
             .text
             .contains("<lumo-checkpoint>partial</lumo-checkpoint>");
+    let checkpoint=checkpoint||(success&&scoped_guidance_pending);
     task.status = if success {
         "completed"
     } else if result.status == "failed" {
@@ -1175,7 +1268,7 @@ pub fn finish(
             t.status = "pending".into();
             t.message_id = None;
             v.spec.team.detail = Some("已保存阶段交接，使用精简上下文接续未完成任务".into());
-            if count >= 2 {
+            if count >= 2 && !scoped_guidance_pending {
                 let repeated = v
                     .outcomes
                     .iter()
@@ -1216,8 +1309,13 @@ pub fn finish(
         // A named reply never authorizes another role or a coordinator review.
         // Ignore unsolicited control blocks emitted from an older native thread.
         if active && v.tasks_settled() {
-            v.spec.team.status = "complete".into();
-            v.spec.team.detail = None;
+            if let Some(reason)=collaboration::remote_blocker(&v) {
+                v.spec.team.status="waiting".into();v.spec.team.detail=Some(reason);
+                if let Some(c)=&mut v.collaboration {c.waiting_for_remote=true;}
+            } else {
+                v.spec.team.status = "complete".into();
+                v.spec.team.detail = None;
+            }
         }
     } else if success
         && attempt.revision == v.spec.team.revision
@@ -1520,6 +1618,11 @@ pub fn control(
             let mut instruction = blocks.filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>().join("\n");
             let mut targets = addressed_members(&v.spec.members, &m, &body);
+            // A new user guidance generation can explicitly select a paused
+            // role. Carry only actual mention IDs from this user message;
+            // prior generations and model-authored scheduling cannot grant it.
+            v.spec.explicit_role_ids=m["mentionIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                .filter(|id|v.spec.members.iter().any(|member|member.id==*id)).map(String::from).collect();
             if !targets.is_empty() && governance::asks_for_teamwork(&body) {
                 v.spec.team.coordinator_id = targets[0].clone();
                 if let Some(g) = &mut v.governance {

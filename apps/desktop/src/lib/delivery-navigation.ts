@@ -1,6 +1,7 @@
 import { useHub } from "./store";
 import { resolvePluginSurface } from "./plugin-surfaces";
 import { usePluginResourceFocus, type SessionDelivery } from "./session-deliveries";
+import { previewTaskDelivery } from "./task-artifact-preview";
 
 export function openSessionDelivery(resource: SessionDelivery, sessionId: string) {
   const hub = useHub.getState();
@@ -17,6 +18,7 @@ export function openSessionDelivery(resource: SessionDelivery, sessionId: string
     key: resource.key,
     revision: s.revision + 1,
   }));
+  if (hub.page === "inbox" && previewTaskDelivery({ sessionId, resource })) return;
   hub.update({
     activeSession: sessionId,
     activeWorkspace: session.workspaceId || "",

@@ -11,7 +11,7 @@ use crate::{
     Hub,
 };
 use serde_json::{json, Value};
-use std::{path::Path, sync::LazyLock};
+use std::{path::{Path, PathBuf}, sync::LazyLock};
 use tauri::{AppHandle, State};
 
 pub(crate) const PLUGIN: &str = "lumo.git-workspace";
@@ -107,6 +107,15 @@ fn write_args(args: &Value) -> Result<&str, String> {
 
 static WRITERS: LazyLock<[tokio::sync::Mutex<()>; 32]> =
     LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
+
+/// Collaboration finalization runs on a blocking host worker. Share the same
+/// repository lock as user Git operations so branch/HEAD validation and the
+/// final fast-forward cannot race the Git workspace's own writes.
+pub(crate) fn collaboration_writer(common: &str) -> tokio::sync::MutexGuard<'static, ()> {
+    let hash = fingerprint(&json!(common.trim_end()));
+    let index = usize::from_str_radix(&hash[..2], 16).unwrap_or_default() % WRITERS.len();
+    WRITERS[index].blocking_lock()
+}
 
 async fn write(
     store: &HostStore,
@@ -276,7 +285,7 @@ async fn execute(
             "canWrite":permitted(data,id,WRITE),
             "projects":if !agent { data["workspaces"].as_array().into_iter().flatten()
                 .filter(|project| project["path"].is_string() && project["id"].is_string())
-                .map(|project| json!({"id":project["id"],"name":project["name"]})).collect::<Vec<_>>() } else { Vec::new() },
+                .map(|project| json!({"id":project["id"],"name":project["name"],"path":project["path"]})).collect::<Vec<_>>() } else { Vec::new() },
             "recording":if let Some(cwd) = &repo {history::recording(root,cwd,None)?} else {false},
         }));
     }
@@ -315,7 +324,43 @@ pub(crate) async fn agent(
     args: &Value,
 ) -> Result<Value, String> {
     let store = HostStore::open(&root.join("host-runtime"))?;
+    isolated_agent_guard(&store,session_id)?;
     execute(root, &store, data, PLUGIN, session_id, action, args, true).await
+}
+
+fn isolated_agent_guard(store:&HostStore,session_id:&str)->Result<(),String> {
+    // The legacy plugin capability identifies only the conversation. With
+    // several task workcopies it cannot reliably choose the caller's live
+    // attempt, so neither writes nor reads may silently use the source repo.
+    // User Git workspace operations call execute(agent=false) and keep their
+    // existing behavior and permission checks.
+    let db=store.connection()?;
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_teams')",[],|row|row.get(0)).map_err(|_|"无法核对协作工作副本范围")?;
+    let isolated=exists&&db.query_row("SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND json_extract(document,'$.cleared')=0 AND json_type(document,'$.collaboration')='object' AND json_array_length(document,'$.active')>0)",[session_id],|row|row.get::<_,bool>(0)).map_err(|_|"无法核对当前协作执行")?;
+    if isolated {
+        return Err("当前协作任务使用独立工作副本；此 Git 插件工具只绑定原项目且无法辨认本次执行，已阻止读写。请在本次实际 cwd 使用 Git CLI 检查或修改，验收使用宿主不可变成果，勿写原目录".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod collaboration_scope_tests {
+    use super::*;
+    #[test]
+    fn session_only_git_capability_cannot_read_or_write_the_source_during_isolated_attempts() {
+        let root=std::env::temp_dir().join(format!("lumo-git-collaboration-scope-{}",uuid::Uuid::new_v4()));
+        let store=HostStore::open(&root).unwrap();
+        crate::host_team::schema(&store).unwrap();
+        let db=store.connection().unwrap();
+        let value=json!({"spec":{"sessionId":"isolated-session","workcopyPolicy":"git-task-isolated","team":{"id":"team","userMessageId":"u","coordinatorId":"role","status":"active","tasks":[]},"members":[]},"revision":0,"active":[{"identity":"identity","taskId":"task","runId":"attempt","messageId":"message","revision":0}],"outcomes":[],"guidance":[],"stalled":0,"cleared":false,"collaboration":{"policy":"git-task-isolated","sourceRoot":"/source","baseCommit":null,"repositoryId":null,"attempts":[],"manifests":[],"integration":null}});
+        db.execute("INSERT INTO host_teams(id,session_id,document) VALUES('team','isolated-session',?1)",[value.to_string()]).unwrap();
+        assert!(isolated_agent_guard(&store,"isolated-session").unwrap_err().contains("Git CLI"));
+        assert!(isolated_agent_guard(&store,"other-session").is_ok());
+        let mut settled=value;settled["active"]=json!([]);
+        db.execute("UPDATE host_teams SET document=?1 WHERE id='team'",[settled.to_string()]).unwrap();
+        assert!(isolated_agent_guard(&store,"isolated-session").is_ok());
+        drop(db);drop(store);let _=std::fs::remove_dir_all(root);
+    }
 }
 
 /// Minimal branch picker for the conversation header, including when the plugin is absent.
@@ -340,6 +385,14 @@ pub async fn project_git_branch(
     let Some(path) = selected.and_then(|p| p["path"].as_str()) else {
         return Ok(Value::Null);
     };
+    if !list && switch_to.is_none() {
+        let path = PathBuf::from(path);
+        if let Some(branch) = tokio::task::spawn_blocking(move || repository::branch_label(&path))
+            .await.map_err(|error| error.to_string())?
+        {
+            return Ok(json!({"branch":branch,"branches":[]}));
+        }
+    }
     let Some(cwd) = repository::discover(Path::new(path)).await? else {
         return Ok(Value::Null);
     };

@@ -1,9 +1,20 @@
-export interface Pairing {
-  server: string;
-  room: string;
-  token: string;
-  key: string;
-}
+import { encode64, decode64, normalizeServer, type Pairing } from "./pairing-base.ts";
+export { encode64, decode64, normalizeServer } from "./pairing-base.ts";
+export type { Pairing } from "./pairing-base.ts";
+export {
+  invitationLink,
+  isPairingInvitation,
+  parsePairingInvitation,
+  delegationIdentity,
+  delegationFingerprint,
+  delegationSecret,
+} from "./pairing-delegation.ts";
+export type {
+  PairingInvitationTransport,
+  PairingInvitation,
+  PairingInvitationStatus,
+  PairingJoinRequest,
+} from "./pairing-delegation.ts";
 export interface Packet {
   v: number;
   nonce: string;
@@ -18,7 +29,6 @@ export interface RemoteMessage {
   error?: string;
 }
 import { gcm } from "@noble/ciphers/aes";
-import { fromByteArray, toByteArray } from "base64-js";
 export const PROTOCOL_VERSION = 1;
 export const REMOTE_METHODS = [
   "snapshot",
@@ -39,16 +49,6 @@ export const REMOTE_METHODS = [
   "manage_queue",
   "manage_team",
 ];
-export function normalizeServer(input: string): string {
-  const u = new URL(input.trim());
-  if (
-    u.protocol !== "https:" &&
-    !(u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))
-  )
-    throw new Error("服务地址需要 HTTPS，本机开发可用 HTTP");
-  if (u.username || u.password || u.search || u.hash) throw new Error("服务地址格式不正确");
-  return u.origin;
-}
 export function pairingLink(server: string, room: string, token: string, key: string): string {
   return `lumo://pair?${new URLSearchParams({ server: normalizeServer(server), room, token, key })}`;
 }
@@ -117,8 +117,6 @@ export function parsePairingLink(link: string): Pairing {
     throw new Error("配对信息已损坏，请重新复制");
   return data;
 }
-export const encode64 = (bytes: Uint8Array): string => fromByteArray(bytes);
-export const decode64 = (text: string): Uint8Array => toByteArray(text);
 export function encryptPacket(
   key: string,
   room: string,

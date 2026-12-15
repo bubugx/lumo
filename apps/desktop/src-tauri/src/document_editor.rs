@@ -381,8 +381,7 @@ async fn workflow_agent_draft(
         serde_json::from_reader::<_, AgentConfig>(std::io::BufReader::new(file))
             .map_err(|_| "Agent 配置格式无效")
     }).await.map_err(|_| "无法读取 Agent 配置")??;
-    let mut agent = config.agents.into_iter().find(|agent| agent.id == agent_id
-        && matches!(agent.protocol.as_str(), "codex" | "claude"))
+    let mut agent = config.agents.into_iter().find(|agent| agent.id == agent_id)
         .ok_or("编排 Agent 已移除或不支持生成草稿")?;
     agent.instance_id = args["providerInstanceId"].as_str().map(str::to_owned);
     if let Some(id) = &agent.instance_id {

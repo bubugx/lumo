@@ -126,8 +126,13 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
       <div className="marketplace-address">
         <Store size={16} />
         <span>插件市场</span>
-        <UiButton className="secondary" disabled={!!busy} onClick={() => void refresh()}>
-          <RefreshCw size={14} className={busy === "refresh" ? "spin" : ""} />
+        <UiButton
+          className="secondary"
+          disabled={!!busy}
+          loading={busy === "refresh"}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw size={14} />
           检查更新
         </UiButton>
       </div>
@@ -188,6 +193,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                         </small>
                       </div>
                       <UiButton
+                        loading={busy === p.id}
                         className="secondary"
                         disabled={
                           !!compatibilityIssue ||
@@ -206,11 +212,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                           setDialogOpen(true);
                         }}
                       >
-                        {busy === p.id ? (
-                          <Loader2 size={14} className="spin" />
-                        ) : (
-                          <Download size={14} />
-                        )}
+                        <Download size={14} />
                         {compatibilityIssue
                           ? "需更新客户端"
                           : busy === p.id
@@ -331,15 +333,13 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                   )
                 ) : (
                   <UiButton
+                    loading={installStatus === "running"}
                     className="primary"
                     disabled={!!busy}
                     onClick={() => void install(review)}
                   >
                     {installStatus === "running" ? (
-                      <>
-                        <Loader2 size={14} className="spin" />
-                        {previousVersion ? "正在更新" : "正在安装"}
-                      </>
+                      <>{previousVersion ? "正在更新" : "正在安装"}</>
                     ) : installStatus === "failed" ? (
                       "重试下载"
                     ) : (

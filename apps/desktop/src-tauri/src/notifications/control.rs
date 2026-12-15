@@ -358,6 +358,8 @@ fn propose(
         },
         project_required: true,
         required_parameters: vec![],
+        clarification_required: false,
+        clarification_note: None,
     };
     let source = crate::task_inbox::Source {
         kind: "channel".into(),

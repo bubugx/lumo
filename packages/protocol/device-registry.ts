@@ -1,4 +1,4 @@
-import { parsePairingLink } from "./index.ts";
+import { parsePairingLink, isPairingInvitation } from "./index.ts";
 import { DeviceChannel, emptySnapshot } from "./device-channel";
 import type { SavedDevice, ConnectionState, Snapshot } from "./remote-types";
 export interface DeviceRepository {
@@ -176,6 +176,26 @@ export class DeviceRegistry {
   async connect(link?: string) {
     await this.restore();
     if (link) {
+      if (isPairingInvitation(link)) {
+        if (this.records.length >= 20)
+          throw new Error("最多保存 20 台电脑，请先移除不再使用的设备");
+        const negotiation = this.makeClient();
+        const unsubscribe = negotiation.subscribe((state) => {
+          this.state = {
+            ...this.state,
+            status: state.status,
+            error: state.error,
+            pairingRequest: state.pairingRequest,
+          };
+          this.listeners.forEach((listener) => listener(this.state));
+        });
+        try {
+          link = await negotiation.resolveInvitation(link);
+        } finally {
+          unsubscribe();
+          this.publish();
+        }
+      }
       const client = await this.add(link);
       await client.connect(link);
     } else {

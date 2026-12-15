@@ -15,6 +15,11 @@ function encryptedEnvelope(packet) {
   );
 }
 export function registerRelay(app, { db, hash, token, router }) {
+  // Kept separate from legacy room expiry migrations: invitation deadlines
+  // must survive a restart and can never turn into permanent authorization.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS pairing_lifetimes(room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,expires INTEGER NOT NULL)",
+  );
   app.post(
     "/v1/pairings",
     { config: { rateLimit: { max: 30, timeWindow: "1 hour" } } },
@@ -23,9 +28,20 @@ export function registerRelay(app, { db, hash, token, router }) {
         request.body != null &&
         (typeof request.body !== "object" ||
           Array.isArray(request.body) ||
-          Object.keys(request.body).length)
+          Object.keys(request.body).some((key) => key !== "ttlSeconds") ||
+          (request.body.ttlSeconds !== undefined &&
+            (!Number.isInteger(request.body.ttlSeconds) ||
+              request.body.ttlSeconds < 15 ||
+              request.body.ttlSeconds > 600)))
       )
         throw fail("配对不接受用户资料或会话内容");
+      const expired = db
+        .prepare("SELECT room_id FROM pairing_lifetimes WHERE expires<=?")
+        .all(now());
+      for (const item of expired) {
+        db.prepare("DELETE FROM rooms WHERE id=?").run(item.room_id);
+        await router.revoke(item.room_id);
+      }
       const id = token(18),
         desktopToken = token(),
         mobileToken = token();
@@ -36,7 +52,15 @@ export function registerRelay(app, { db, hash, token, router }) {
         hash(mobileToken),
         expires,
       );
-      return { room: id, desktopToken, mobileToken, expires };
+      const invitationExpires = request.body?.ttlSeconds
+        ? now() + request.body.ttlSeconds * 1000
+        : 0;
+      if (invitationExpires)
+        db.prepare("INSERT INTO pairing_lifetimes(room_id,expires) VALUES(?,?)").run(
+          id,
+          invitationExpires,
+        );
+      return { room: id, desktopToken, mobileToken, expires: invitationExpires };
     },
   );
   app.delete("/v1/pairings/:id", async (request) => {
@@ -55,6 +79,8 @@ export function registerRelay(app, { db, hash, token, router }) {
     let ready = false,
       handle,
       closed = false;
+    let invitationDeadline = 0;
+    let expiryTimer;
     let messages = 0,
       windowStart = now();
     const authTimer = setTimeout(() => socket.close(1008, "authentication timeout"), 5000);
@@ -83,6 +109,10 @@ export function registerRelay(app, { db, hash, token, router }) {
       sequence = sequence
         .then(async () => {
           if (closed) return;
+          if (invitationDeadline && now() >= invitationDeadline) {
+            socket.close(1008, "invitation expired");
+            return;
+          }
           if (now() - windowStart > 60000) {
             messages = 0;
             windowStart = now();
@@ -100,16 +130,32 @@ export function registerRelay(app, { db, hash, token, router }) {
               .get(String(packet.room), now());
             if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
               throw fail("invalid pairing");
+            const lifetime = db
+              .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
+              .get(room.id);
+            if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
+            invitationDeadline = lifetime?.expires || 0;
             handle = await router.join(room.id, packet.role, receive, (code, reason) =>
               socket.close(code, reason),
             );
             // Revocation can race asynchronous admission; recheck before accepting.
-            if (closed || !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)) {
+            if (
+              closed ||
+              (invitationDeadline && now() >= invitationDeadline) ||
+              !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)
+            ) {
               await handle.leave();
               socket.close(1008, "invalid pairing");
               return;
             }
             ready = true;
+            if (invitationDeadline) {
+              expiryTimer = setTimeout(
+                () => socket.close(1008, "invitation expired"),
+                Math.max(1, invitationDeadline - now()),
+              );
+              expiryTimer.unref();
+            }
             clearTimeout(authTimer);
             receive({ type: "ready" });
             await handle.activate();
@@ -133,6 +179,7 @@ export function registerRelay(app, { db, hash, token, router }) {
       closed = true;
       clearTimeout(authTimer);
       clearInterval(heartbeat);
+      clearTimeout(expiryTimer);
       void sequence.then(() => handle?.leave()).catch(() => {});
     });
   });

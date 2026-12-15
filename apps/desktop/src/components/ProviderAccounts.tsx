@@ -1,7 +1,7 @@
 import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useState } from "react";
-import { Loader2, LogIn, Plus, Save, Trash2, X } from "lucide-react";
+import { LogIn, Plus, Save, Trash2, X } from "lucide-react";
 import { call, errorText, uid } from "../lib/bridge";
 import {
   instanceAgent,
@@ -212,8 +212,13 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   </UiButton>
                 </form>
                 <div className="provider-account-actions">
-                  <UiButton className="primary" disabled={busy} onClick={() => void start()}>
-                    {busy ? <Loader2 size={14} className="spin" /> : <LogIn size={14} />}
+                  <UiButton
+                    loading={busy}
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void start()}
+                  >
+                    <LogIn size={14} />
                     登录此账号
                   </UiButton>
                   <RefreshButton className="secondary" disabled={busy} onRefresh={read}>

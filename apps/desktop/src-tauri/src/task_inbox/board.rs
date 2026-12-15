@@ -1,0 +1,662 @@
+//! Task lifecycle is a projection of real host receipts plus explicit review.
+//! Local board commands never turn external proposal permission into execution.
+use super::*;
+use crate::host_store::StoredEvent;
+use rusqlite::{Connection, Transaction};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Action {
+    pub id: String,
+    pub revision: u64,
+    pub command_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub before_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+pub(super) fn schema(store: &HostStore) -> Result<(), String> {
+    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_inbox_receipts(command_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_inbox_deleted(source_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,fingerprint TEXT NOT NULL,deleted_at INTEGER NOT NULL,PRIMARY KEY(source_id,idempotency_key));").map_err(error)
+}
+pub(super) fn reject_deleted(
+    db: &Connection,
+    source: &str,
+    key: &str,
+    hash: &str,
+) -> Result<(), String> {
+    let deleted: Option<String> = db
+        .query_row(
+            "SELECT fingerprint FROM task_inbox_deleted WHERE source_id=?1 AND idempotency_key=?2",
+            params![source, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error)?;
+    match deleted {
+        Some(prior) if prior != hash => Err("相同请求标识已用于不同内容".into()),
+        Some(_) => Err("此任务已被永久删除；相同请求不会重新创建任务".into()),
+        None => Ok(()),
+    }
+}
+pub(super) fn missing(item: &Item) -> bool {
+    item.draft.title.trim().is_empty()
+        || item.draft.instruction.trim().is_empty()
+        || item.draft.agent_id.is_empty()
+        || (item.project_required && item.draft.workspace_id.is_empty())
+        || item.required_parameters.iter().any(|k| {
+            item.draft
+                .parameters
+                .get(k)
+                .is_none_or(|v| v.trim().is_empty())
+        })
+}
+fn linked_on(db: &Connection, item: &Item) -> Result<bool, String> {
+    let Some(session) = item.session_id.as_deref() else {
+        return Ok(false);
+    };
+    if item.run_id.is_none() || item.state != "started" {
+        return Ok(false);
+    }
+    if item.execution_linked {
+        return Ok(true);
+    }
+    // Structural creation deltas are immutable ownership evidence. Source
+    // sessions and arbitrary ordinary conversations cannot qualify here.
+    let mut q = db
+        .prepare("SELECT mutation FROM host_session_creations WHERE command_id=?1")
+        .map_err(error)?;
+    let rows = q
+        .query_map([format!("inbox.create.{}", item.id)], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(error)?;
+    for row in rows {
+        let mutation: Value = serde_json::from_str(&row.map_err(error)?).map_err(error)?;
+        if mutation["create"].as_array().is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|s| s["id"] == session && s["inboxId"] == item.id)
+        }) {
+            return Ok(true);
+        }
+    }
+    let snapshot: Option<String> = db
+        .query_row("SELECT snapshot FROM host_checkpoint WHERE id=1", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(error)?;
+    if let Some(raw) = snapshot {
+        let snapshot: Value = serde_json::from_str(&raw).map_err(error)?;
+        return Ok(snapshot["sessions"].as_array().is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|s| s["id"] == session && s["inboxId"] == item.id)
+        }));
+    }
+    Ok(false)
+}
+pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String> {
+    item.execution_waiting = None;
+    item.execution_linked = linked_on(db, item)?;
+    if item.state == "started" {
+        if let Some(session) = item.session_id.as_deref() {
+            // Include turns sent directly in the embedded conversation. The
+            // latest actual run, not the original proposal's message, owns review.
+            let newest:Option<(String,String)>=db.query_row("SELECT command_id,status FROM host_commands WHERE session_id=?1 AND kind='agent.run' ORDER BY created_at DESC,rowid DESC LIMIT 1",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+            let queued:Option<(String,String)>=db.query_row("SELECT COALESCE(j.run_id,json_extract(j.document,'$.request.runId')),q.status FROM host_queue q JOIN host_queue_jobs j USING(message_id) WHERE q.session_id=?1 ORDER BY q.position DESC LIMIT 1",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+            let chosen = match (newest, queued) {
+                (Some(run), Some(queue)) if run.0 == queue.0 => Some((
+                    run.0,
+                    if queue.1 == "queued" || queue.1 == "running" {
+                        map_status(&run.1)
+                    } else {
+                        queue.1
+                    },
+                )),
+                (Some(run), Some(queue)) => {
+                    let queue_time:Option<i64>=db.query_row("SELECT created_at FROM host_queue WHERE session_id=?1 AND message_id=(SELECT message_id FROM host_queue_jobs WHERE COALESCE(run_id,json_extract(document,'$.request.runId'))=?2 LIMIT 1)",params![session,queue.0],|r|r.get(0)).optional().map_err(error)?;
+                    let run_time: i64 = db
+                        .query_row(
+                            "SELECT created_at FROM host_commands WHERE command_id=?1",
+                            [&run.0],
+                            |r| r.get(0),
+                        )
+                        .map_err(error)?;
+                    let queue_sequence:Option<i64>=db.query_row("SELECT MIN(e.sequence) FROM host_events e JOIN host_queue_jobs j ON json_extract(e.data,'$.entry.messageId')=j.message_id WHERE e.kind='queue.enqueued' AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?1",[&queue.0],|r|r.get(0)).map_err(error)?;
+                    let run_sequence: Option<i64> = db
+                        .query_row(
+                            "SELECT MIN(sequence) FROM host_events WHERE command_id=?1",
+                            [&run.0],
+                            |r| r.get(0),
+                        )
+                        .map_err(error)?;
+                    let queue_newer = match (queue_sequence, run_sequence) {
+                        (Some(queue), Some(run)) => queue > run,
+                        _ => queue_time.is_some_and(|at| at >= run_time),
+                    };
+                    if queue_newer {
+                        Some(queue)
+                    } else {
+                        Some((run.0, map_status(&run.1)))
+                    }
+                }
+                (Some(run), None) => Some((run.0, map_status(&run.1))),
+                (None, queue) => queue,
+            };
+            if let Some((run, status)) = chosen {
+                item.run_id = Some(run);
+                item.execution_status = Some(status)
+            }
+            if item.execution_status.as_deref() == Some("running") {
+                if let Some(run) = item.run_id.as_deref() {
+                    let waiting:Option<String>=db.query_row("SELECT a.data FROM host_events a WHERE a.command_id=?1 AND a.kind='agent.approval' AND NOT EXISTS(SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved' AND json_extract(r.data,'$.id')=json_extract(a.data,'$.id') AND r.sequence>a.sequence) ORDER BY a.sequence DESC LIMIT 1",[run],|r|r.get(0)).optional().map_err(error)?;
+                    if let Some(raw) = waiting {
+                        let value: Value = serde_json::from_str(&raw).map_err(error)?;
+                        item.execution_waiting = Some(
+                            if value["question"] == true {
+                                "question"
+                            } else {
+                                "permission"
+                            }
+                            .into(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    // Queue completion and the executor receipt are written separately. Review
+    // becomes available only after both are terminal, matching accept/rework.
+    if item.execution_status.as_deref() == Some("completed") && is_active_on(db, item)? {
+        item.execution_status = Some("running".into());
+    }
+    let stage = if let Some(recorded) = item.recorded_stage.as_deref() {
+        recorded
+    } else if item.clarification_required || (item.state == "pending" && missing(item)) {
+        "clarify"
+    } else if item.state != "started" {
+        "ready"
+    } else if item
+        .reviews
+        .iter()
+        .any(|r| r.verdict == "accept" && r.run_id == item.run_id)
+    {
+        "done"
+    } else {
+        match item.execution_status.as_deref() {
+            Some("completed") => "review",
+            Some("queued" | "running" | "approval") => "running",
+            _ => "ready",
+        }
+    };
+    item.stage = Some(stage.into());
+    Ok(())
+}
+fn map_status(status: &str) -> String {
+    match status {
+        "accepted" | "running" => "running",
+        "succeeded" => "completed",
+        "failed" => "error",
+        other => other,
+    }
+    .into()
+}
+pub(super) fn is_active_on(db: &Connection, item: &Item) -> Result<bool, String> {
+    let Some(session) = item.session_id.as_deref() else {
+        return Ok(false);
+    };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running')) OR EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",[session],|r|r.get(0)).map_err(error)
+}
+pub(super) fn delete_on(db: &Connection, item: &Item) -> Result<(), String> {
+    if is_active_on(db, item)? {
+        return Err("执行尚未停止，任务记录已保留".into());
+    }
+    db.execute("INSERT OR IGNORE INTO task_inbox_deleted SELECT source_id,idempotency_key,fingerprint,?2 FROM task_inbox WHERE id=?1",params![item.id,host_store::now() as i64]).map_err(error)?;
+    db.execute("DELETE FROM task_inbox WHERE id=?1", [&item.id])
+        .map_err(error)?;
+    // Keep only content-free command receipts. Permanent task deletion must
+    // not leave copies of its instructions or review notes in the replay log.
+    let clean = deleted_receipt(item);
+    db.execute(
+        "UPDATE task_inbox_receipts SET result=?2 WHERE json_extract(result,'$.id')=?1",
+        params![item.id, serde_json::to_string(&clean).map_err(error)?],
+    )
+    .map_err(error)?;
+    Ok(())
+}
+fn deleted_receipt(item: &Item) -> Item {
+    let mut clean = item.clone();
+    clean.draft.title = "已删除任务".into();
+    clean.draft.instruction.clear();
+    clean.draft.note.clear();
+    clean.draft.parameters.clear();
+    clean.original = None;
+    clean.source = Source {
+        kind: "manual".into(),
+        id: "deleted".into(),
+        name: "".into(),
+        event_id: "deleted".into(),
+        session_id: None,
+        evidence: None,
+    };
+    clean.recorded_evidence = None;
+    clean.clarification_note = None;
+    clean.reviews.clear();
+    clean.required_parameters.clear();
+    clean.control_pending = None;
+    clean
+}
+fn replay(db: &Connection, request: &Action) -> Result<Option<Item>, String> {
+    let prior: Option<(String, String)> = db
+        .query_row(
+            "SELECT fingerprint,result FROM task_inbox_receipts WHERE command_id=?1",
+            [&request.command_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    if let Some((hash, raw)) = prior {
+        if hash != host_store::fingerprint(&json!(request)) {
+            return Err("相同命令标识已用于不同操作".into());
+        }
+        return serde_json::from_str(&raw).map(Some).map_err(error);
+    }
+    Ok(None)
+}
+fn receipt(db: &Connection, request: &Action, item: &Item) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO task_inbox_receipts(command_id,fingerprint,result) VALUES(?1,?2,?3)",
+        params![
+            request.command_id,
+            host_store::fingerprint(&json!(request)),
+            serde_json::to_string(item).map_err(error)?
+        ],
+    )
+    .map_err(error)?;
+    db.execute("UPDATE host_commands SET status='succeeded',updated_at=?2 WHERE command_id=?1 AND kind='task-inbox.control'",params![request.command_id,host_store::now() as i64]).map_err(error)?;
+    Ok(())
+}
+fn validate_action(request: &Action) -> Result<(), String> {
+    host_store::valid_id(&request.id)?;
+    host_store::valid_id(&request.command_id)?;
+    for id in [request.run_id.as_deref(), request.before_id.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        host_store::valid_id(id)?;
+    }
+    if ![
+        "clarify", "ready", "accept", "rework", "stop", "delete", "reorder",
+    ]
+    .contains(&request.action.as_str())
+        || request
+            .note
+            .as_ref()
+            .is_some_and(|s| s.len() > 16000 || s.contains('\0'))
+    {
+        return Err("任务操作或说明无效".into());
+    }
+    Ok(())
+}
+fn current(db: &Connection, request: &Action) -> Result<Item, String> {
+    let item = get_on(db, &request.id)?;
+    if item.revision != request.revision {
+        return Err("任务已在其他设备更新，请重新打开后操作".into());
+    }
+    if let Some(owner) = item.control_pending.as_ref() {
+        if owner != &request.command_id || !["stop", "delete"].contains(&request.action.as_str()) {
+            return Err("任务正在停止，请等待停止回执后操作".into());
+        }
+        let prior:Option<String>=db.query_row("SELECT fingerprint FROM host_commands WHERE command_id=?1 AND kind='task-inbox.control'",[owner],|r|r.get(0)).optional().map_err(error)?;
+        if prior.as_deref() != Some(host_store::fingerprint(&json!(request)).as_str()) {
+            return Err("相同命令标识已用于不同操作".into());
+        }
+    }
+    Ok(item)
+}
+pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String> {
+    validate_action(request)?;
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    if let Some(prior) = replay(&tx, request)? {
+        return Ok(prior);
+    }
+    let mut item = current(&tx, request)?;
+    match request.action.as_str() {
+        "clarify" if item.state == "pending" && item.recorded_stage.is_none() => {
+            item.clarification_required = true;
+            item.clarification_note = request.note.clone();
+        }
+        "ready" if item.state == "pending" && item.recorded_stage.is_none() => {
+            if missing(&item) {
+                return Err("请补充任务说明、执行器、项目和必填参数".into());
+            }
+            item.clarification_required = false;
+            item.clarification_note = None;
+        }
+        "accept" if item.stage.as_deref() == Some("review") && !is_active_on(&tx, &item)? => {
+            if item.recorded_stage.is_none() && request.run_id != item.run_id {
+                return Err("执行轮次已更新，请重新查看交付后验收".into());
+            }
+            item.reviews.push(Review {
+                id: request.command_id.clone(),
+                run_id: item.run_id.clone(),
+                verdict: "accept".into(),
+                note: request.note.clone().unwrap_or_default(),
+                at: host_store::now(),
+            });
+            if item.recorded_stage.is_some() {
+                item.recorded_stage = Some("done".into())
+            }
+        }
+        "reorder" => reorder_on(&tx, &mut item, request.before_id.as_deref())?,
+        "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {}
+        "delete" => {
+            delete_on(&tx, &item)?;
+            item.control_pending = None;
+            receipt(&tx, request, &deleted_receipt(&item))?;
+            tx.commit().map_err(error)?;
+            return Ok(item);
+        }
+        _ => return Err("任务状态已改变，此操作不可用".into()),
+    }
+    item.control_pending = None;
+    item.revision += 1;
+    item.updated_at = host_store::now();
+    write_on(&tx, &item)?;
+    project_on(&tx, &mut item)?;
+    receipt(&tx, request, &item)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+fn reorder_on(tx: &Transaction<'_>, item: &mut Item, before: Option<&str>) -> Result<(), String> {
+    if before == Some(item.id.as_str()) {
+        return Ok(());
+    }
+    let mut q=tx.prepare("SELECT id FROM task_inbox ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id").map_err(error)?;
+    let ids = q
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let mut peers = Vec::new();
+    for id in ids {
+        if id != item.id {
+            let other = get_on(tx, &id)?;
+            if other.stage == item.stage && other.state != "dismissed" {
+                peers.push(other)
+            }
+        }
+    }
+    let position = if let Some(id) = before {
+        peers
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or("目标任务不在同一状态列")?
+    } else {
+        peers.len()
+    };
+    peers.insert(position, item.clone());
+    for (index, mut peer) in peers.into_iter().enumerate() {
+        peer.order = Some(index as i64);
+        if peer.id == item.id {
+            item.order = peer.order
+        } else {
+            peer.revision += 1;
+            peer.updated_at = host_store::now();
+            write_on(tx, &peer)?
+        }
+    }
+    Ok(())
+}
+pub(super) fn pause_for_control(
+    store: &HostStore,
+    request: &Action,
+) -> Result<(Item, Vec<StoredEvent>), String> {
+    validate_action(request)?;
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    if let Some(prior) = replay(&tx, request)? {
+        return Ok((prior, vec![]));
+    }
+    let mut item = current(&tx, request)?;
+    let hash = host_store::fingerprint(&json!(request));
+    tx.execute("INSERT OR IGNORE INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'task-inbox.control',?3,'accepted',?4,?4)",params![request.command_id,item.session_id.as_deref().unwrap_or(&item.id),hash,host_store::now() as i64]).map_err(error)?;
+    let matches:bool=tx.query_row("SELECT kind='task-inbox.control' AND fingerprint=?2 FROM host_commands WHERE command_id=?1",params![request.command_id,hash],|r|r.get(0)).map_err(error)?;
+    if !matches {
+        return Err("相同命令标识已用于不同操作".into());
+    }
+    item.control_pending = Some(request.command_id.clone());
+    write_on(&tx, &item)?;
+    if let Some(session) = item.session_id.as_deref() {
+        tx.execute("INSERT INTO host_queue_sessions(session_id,paused,reason) VALUES(?1,1,'任务中心已停止执行') ON CONFLICT(session_id) DO UPDATE SET paused=1,reason=excluded.reason",[session]).map_err(error)?;
+        // Not-yet-claimed turns are cancelled in the same transaction that
+        // pauses dispatch. Already claimed turns are stopped and awaited below.
+        let mut q = tx
+            .prepare("SELECT message_id FROM host_queue WHERE session_id=?1 AND status='queued'")
+            .map_err(error)?;
+        let cancelled = q
+            .query_map([session], |r| r.get::<_, String>(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        drop(q);
+        tx.execute("UPDATE host_queue_jobs SET state='cancelled' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1 AND status='queued')",[session]).map_err(error)?;
+        tx.execute("UPDATE host_queue SET status='cancelled',revision=revision+1,updated_at=?2 WHERE session_id=?1 AND status='queued'",params![session,host_store::now() as i64]).map_err(error)?;
+        let mut events = vec![crate::host_queue::event(
+            &tx,
+            &request.command_id,
+            session,
+            "queue.paused",
+            json!({"paused":true,"reason":"任务中心已停止执行"}),
+            host_store::now(),
+        )?];
+        for id in cancelled {
+            if let Some(entry) = crate::host_queue::entry_query(&tx, &id)? {
+                events.push(crate::host_queue::event(
+                    &tx,
+                    &request.command_id,
+                    session,
+                    "queue.updated",
+                    json!({"entry":entry}),
+                    host_store::now(),
+                )?)
+            }
+        }
+        tx.commit().map_err(error)?;
+        return Ok((item, events));
+    }
+    tx.commit().map_err(error)?;
+    Ok((item, vec![]))
+}
+async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), String> {
+    let next = app.clone();
+    let command = request.clone();
+    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
+        pause_for_control(&next.state::<crate::Hub>().host, &command)
+    })
+    .await
+    .map_err(error)??;
+    crate::host_execution::publish(app, events);
+    changed(app);
+    let Some(session) = item.session_id else {
+        return Ok(());
+    };
+    crate::host_queue_runtime::start(app.clone(), session.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    loop {
+        let processes = app
+            .state::<crate::Hub>()
+            .runs
+            .lock()
+            .await
+            .values()
+            .filter(|p| p.request.session_id == session)
+            .cloned()
+            .collect::<Vec<_>>();
+        for process in processes {
+            process.stop_and_wait().await?;
+        }
+        let store = app.state::<crate::Hub>().host.clone();
+        let id = item.id.clone();
+        let active = tauri::async_runtime::spawn_blocking(move || {
+            let db = store.connection()?;
+            let current = get_on(&db, &id)?;
+            is_active_on(&db, &current)
+        })
+        .await
+        .map_err(error)??;
+        if !active {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("执行尚未确认停止，任务与执行记录已保留，请稍后重试".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+fn release_failed_control(store: &HostStore, request: &Action) -> Result<(), String> {
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    if let Ok(mut item) = get_on(&tx, &request.id) {
+        if item.control_pending.as_deref() == Some(request.command_id.as_str()) {
+            item.control_pending = None;
+            write_on(&tx, &item)?;
+            tx.execute("UPDATE host_commands SET status='failed',updated_at=?2 WHERE command_id=?1 AND kind='task-inbox.control'",params![request.command_id,host_store::now() as i64]).map_err(error)?;
+        }
+    }
+    tx.commit().map_err(error)
+}
+pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, String> {
+    if ["stop", "delete"].contains(&request.action.as_str()) {
+        // Replays must not pause a newer run that followed the original command.
+        let store = app.state::<crate::Hub>().host.clone();
+        let copy = request.clone();
+        if let Some(prior) =
+            tauri::async_runtime::spawn_blocking(move || replay(&store.connection()?, &copy))
+                .await
+                .map_err(error)??
+        {
+            return Ok(prior);
+        }
+        if let Err(failure) = stop_before_action(&app, &request).await {
+            let store = app.state::<crate::Hub>().host.clone();
+            let copy = request.clone();
+            tauri::async_runtime::spawn_blocking(move || release_failed_control(&store, &copy))
+                .await
+                .map_err(error)??;
+            changed(&app);
+            return Err(failure);
+        }
+    }
+    let next = app.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        if request.action == "rework" {
+            dispatch::rework(&hub.host, &hub.file, &request)
+        } else {
+            apply(&hub.host, &request).map(|item| (item, vec![]))
+        }
+    })
+    .await
+    .map_err(error)??;
+    crate::host_execution::publish(&app, item.1);
+    if let Some(session) = item.0.session_id.as_ref() {
+        crate::host_queue_runtime::start(app.clone(), session.clone());
+    }
+    changed(&app);
+    Ok(item.0)
+}
+pub(super) fn record(
+    store: &HostStore,
+    proposal: Proposal,
+    stage: &str,
+    evidence: &str,
+) -> Result<Item, String> {
+    if !["review", "done"].contains(&stage)
+        || evidence.trim().is_empty()
+        || evidence.len() > 16000
+        || evidence.contains('\0')
+    {
+        return Err("登记交付需填写有效的结果说明与依据".into());
+    }
+    let source = Source {
+        kind: "manual".into(),
+        id: "manual-record".into(),
+        name: format!(
+            "手动登记 · {}",
+            if stage == "review" {
+                "待审核"
+            } else {
+                "已完成"
+            }
+        ),
+        event_id: proposal.idempotency_key.clone(),
+        session_id: None,
+        evidence: Some(evidence.into()),
+    };
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    let mut item = submit_on(&tx, proposal, source)?;
+    if item.recorded_stage.is_some() {
+        return Ok(item);
+    }
+    item.recorded_stage = Some(stage.into());
+    item.recorded_evidence = Some(evidence.into());
+    item.clarification_required = false;
+    item.reviews.push(Review {
+        id: format!("record.{}", item.id),
+        run_id: None,
+        verdict: "record".into(),
+        note: evidence.into(),
+        at: host_store::now(),
+    });
+    write_on(&tx, &item)?;
+    project_on(&tx, &mut item)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+pub async fn task_inbox_record(
+    app: AppHandle,
+    proposal: Proposal,
+    stage: String,
+    evidence: String,
+) -> Result<Item, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    let item =
+        tauri::async_runtime::spawn_blocking(move || record(&store, proposal, &stage, &evidence))
+            .await
+            .map_err(error)??;
+    changed(&app);
+    Ok(item)
+}
+
+pub(super) fn command_replay(db: &Connection, request: &Action) -> Result<Option<Item>, String> {
+    replay(db, request)
+}
+pub(super) fn command_current(db: &Connection, request: &Action) -> Result<Item, String> {
+    validate_action(request)?;
+    current(db, request)
+}
+pub(super) fn command_receipt(
+    db: &Connection,
+    request: &Action,
+    item: &Item,
+) -> Result<(), String> {
+    receipt(db, request, item)
+}

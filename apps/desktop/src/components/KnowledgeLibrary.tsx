@@ -14,7 +14,6 @@ import {
   FileText,
   FolderOpen,
   Globe2,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -214,8 +213,12 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <UiButton className="secondary" disabled={!!busy || !query.trim()}>
-            {busy === "search" ? <Loader2 size={14} className="spin" /> : "检索"}
+          <UiButton
+            loading={busy === "search"}
+            className="secondary"
+            disabled={!!busy || !query.trim()}
+          >
+            {"检索"}
           </UiButton>
         </form>
       )}
@@ -282,6 +285,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                 <span />
               </UiButton>
               <UiButton
+                loading={busy === resource.id}
                 className="secondary"
                 title={`更新 ${resource.name} 索引`}
                 disabled={!!busy}
@@ -294,11 +298,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                     .finally(() => setBusy(""));
                 }}
               >
-                {busy === resource.id ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <RefreshCw size={14} />
-                )}
+                <RefreshCw size={14} />
               </UiButton>
               <UiButton
                 className="secondary"
@@ -527,15 +527,8 @@ function KnowledgeForm({
         <UiButton type="button" className="secondary" disabled={busy} onClick={onClose}>
           取消
         </UiButton>
-        <UiButton className="primary" disabled={busy || !name.trim()}>
-          {busy ? (
-            <>
-              <Loader2 size={14} className="spin" />
-              解析中…
-            </>
-          ) : (
-            "保存并解析"
-          )}
+        <UiButton loading={busy} className="primary" disabled={busy || !name.trim()}>
+          {busy ? <>解析中…</> : "保存并解析"}
         </UiButton>
       </div>
     </form>

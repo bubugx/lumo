@@ -54,7 +54,11 @@ pub(crate) fn root(native: &NSView) -> Option<Retained<NSView>> {
         .filter(|parent| parent.downcast_ref::<LumoEditorSurface>().is_some())
 }
 
-pub(super) fn layout(child: &Webview, regions: Vec<Bounds>, passthrough: bool) -> Result<(), String> {
+pub(crate) fn plugin_layout(child: &Webview, width: f64, height: f64, passthrough: bool) -> Result<(), String> {
+    layout(child, vec![Bounds { x: 0., y: 0., width, height }], None, passthrough)
+}
+
+pub(super) fn layout(child: &Webview, regions: Vec<Bounds>, input_regions: Option<Vec<Bounds>>, passthrough: bool) -> Result<(), String> {
     child
         .with_webview(move |webview| unsafe {
             let native = &*(webview.inner() as *const NSView);
@@ -82,7 +86,7 @@ pub(super) fn layout(child: &Webview, regions: Vec<Bounds>, passthrough: bool) -
             };
             let frame = native.frame();
             let size = frame.size;
-            let rectangles: Vec<_> = regions
+            let rectangles: Vec<_> = input_regions.as_ref().unwrap_or(&regions)
                 .iter()
                 .filter(|region| region.width > 0. && region.height > 0.)
                 .map(|region| {

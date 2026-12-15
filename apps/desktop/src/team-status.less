@@ -60,3 +60,89 @@
   flex-shrink: 0;
   margin-top: 2px;
 }
+.collaboration-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  color: var(--text);
+  background: var(--soft);
+  border-radius: 7px;
+  font-size: 12px;
+  span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+.collaboration-summary {
+  padding: 12px 0;
+}
+.collaboration-delivery {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 0;
+  flex-wrap: wrap;
+  span {
+    flex: 1;
+  }
+}
+.collaboration-delivery-evidence {
+  padding: 14px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-top: 16px;
+  p {
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+  }
+}
+.collaboration-summary-item {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--border);
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+    line-height: 1.7;
+    margin: 10px 0;
+  }
+}
+.collaboration-recovery-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+  label {
+    display: grid;
+    gap: 8px;
+  }
+  label.collaboration-recovery-checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    line-height: 20px;
+    .lumo-checkbox {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      margin-top: 2px;
+    }
+  }
+}
+.collaboration-context-note {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  margin: 4px 0 8px;
+}

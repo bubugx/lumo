@@ -20,13 +20,26 @@ pub(super) fn start(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     let mut item = get_on(&tx, id)?;
+    if item.control_pending.is_some() {
+        return Err("任务正在停止，请等待停止回执后操作".into());
+    }
+    if item.recorded_stage.is_some() {
+        return Err("手动登记的交付不能伪造执行；需要继续工作时请新建任务".into());
+    }
     if item.state == "started" {
-        return Ok((item, vec![]));
+        // Retried acceptance never starts twice. A new current-revision start
+        // after stop/error continues in the existing task conversation.
+        if item.revision != revision || item.stage.as_deref() != Some("ready") {
+            return Ok((item, vec![]));
+        }
+        drop(tx);
+        return continue_turn(store, file, id, revision, draft, None);
     }
     if item.revision != revision || item.state != "pending" {
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
-    if draft.instruction.trim().is_empty()
+    if item.clarification_required
+        || draft.instruction.trim().is_empty()
         || draft.agent_id.is_empty()
         || (item.project_required && draft.workspace_id.is_empty())
         || item
@@ -159,9 +172,215 @@ pub(super) fn start(
     item.session_id = Some(session_id);
     item.run_id = Some(run_id);
     item.execution_status = Some("queued".into());
+    item.stage = Some("running".into());
+    item.execution_linked = true;
     item.revision += 1;
     item.updated_at = time;
     write_on(&tx, &item)?;
+    tx.commit().map_err(error)?;
+    Ok((item, events))
+}
+
+pub(super) fn rework(
+    store: &HostStore,
+    file: &Path,
+    request: &super::board::Action,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    let db = store.connection()?;
+    if let Some(prior) = super::board::command_replay(&db, request)? {
+        return Ok((prior, vec![]));
+    }
+    let item = super::board::command_current(&db, request)?;
+    if item.stage.as_deref() != Some("review")
+        || !item.execution_linked
+        || item.recorded_stage.is_some()
+    {
+        return Err("只有已关联执行的待审核任务可以退回修改".into());
+    }
+    if request.run_id != item.run_id {
+        return Err("执行轮次已更新，请重新查看交付后提出修改".into());
+    }
+    if request.note.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err("请填写具体修改意见".into());
+    }
+    let draft = item.draft.clone();
+    drop(db);
+    continue_turn(
+        store,
+        file,
+        &request.id,
+        request.revision,
+        draft,
+        Some(request),
+    )
+}
+
+fn continue_turn(
+    store: &HostStore,
+    file: &Path,
+    id: &str,
+    revision: u64,
+    draft: Draft,
+    review: Option<&super::board::Action>,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    validate(&draft)?;
+    let snapshot = host_snapshot::load(file, store)?;
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    if let Some(request) = review {
+        if let Some(prior) = super::board::command_replay(&tx, request)? {
+            return Ok((prior, vec![]));
+        }
+    }
+    let mut item = get_on(&tx, id)?;
+    if let Some(request) = review {
+        if request.run_id != item.run_id {
+            return Err("执行轮次已更新，请重新查看交付后提出修改".into());
+        }
+    }
+    if item.revision != revision
+        || item.control_pending.is_some()
+        || !item.execution_linked
+        || super::board::is_active_on(&tx, &item)?
+    {
+        return Err("任务已更新或仍在执行，请刷新后操作".into());
+    }
+    if review.is_some() && item.stage.as_deref() != Some("review")
+        || review.is_none() && item.stage.as_deref() != Some("ready")
+    {
+        return Err("任务状态已改变，未创建新执行".into());
+    }
+    let session_id = item.session_id.clone().ok_or("关联执行会话不存在")?;
+    let session = snapshot["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"] == session_id && s["inboxId"] == item.id)
+        .ok_or("关联会话已移除，请保留任务记录并创建新任务")?;
+    let agent = snapshot["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["id"] == draft.agent_id && a["command"].as_str().is_some_and(|s| !s.is_empty()))
+        .ok_or("执行器不可用")?;
+    let _ = agent;
+    if !draft.profile_id.is_empty()
+        && !snapshot["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["id"] == draft.profile_id)
+    {
+        return Err("模型配置已移除".into());
+    }
+    let cwd = if draft.workspace_id.is_empty() {
+        session["directory"]
+            .as_str()
+            .ok_or("会话目录不可用")?
+            .to_string()
+    } else {
+        let workspace = snapshot["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|w| w["id"] == draft.workspace_id && w["hidden"] != true)
+            .ok_or("执行项目已移除")?;
+        let directory = std::fs::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
+            .map_err(error)?;
+        if !directory.is_dir() {
+            return Err("项目目录不可用".into());
+        }
+        directory.to_string_lossy().into_owned()
+    };
+    item.draft = draft.clone();
+    if item.clarification_required || super::board::missing(&item) {
+        return Err("请先补全任务执行信息".into());
+    }
+    let next = uuid::Uuid::new_v4().to_string();
+    let run_id = format!("inbox-run-{next}");
+    let message_id = format!("inbox.message.{next}");
+    let time = host_store::now();
+    let text = if let Some(request) = review {
+        format!("请在原任务与原会话中继续修改，保留已完成且验证通过的工作。\n\n任务目标：\n{}\n\n本轮审核修改意见：\n{}\n\n完成后报告修改和验证结果，等待用户重新验收。",draft.instruction,request.note.as_deref().unwrap_or_default())
+    } else {
+        format!(
+            "继续完成原任务；核对已完成工作，处理尚未完成的部分并验证。\n\n{}\n\n补充要求：{}",
+            draft.instruction, draft.note
+        )
+    };
+    let message = json!({"id":message_id,"role":"user","name":"你","time":time,"blocks":[{"id":format!("inbox.body.{next}"),"type":"text","text":text}]});
+    let mut logical = session.clone();
+    logical["agentId"] = json!(draft.agent_id);
+    logical["profileId"] = json!(draft.profile_id);
+    logical["permissionMode"] = json!(draft.permission_mode);
+    logical["messages"]
+        .as_array_mut()
+        .ok_or("关联会话消息无效")?
+        .push(message.clone());
+    let configuration = Value::Object(
+        [
+            "agents",
+            "profiles",
+            "providerInstances",
+            "roles",
+            "workspaces",
+            "resources",
+            "libraryRoot",
+        ]
+        .into_iter()
+        .map(|k| (k.into(), snapshot[k].clone()))
+        .collect(),
+    );
+    let prepared = host_preparation::prepare(SingleTurnPreparation {
+        configuration,
+        session: logical,
+        agent_id: draft.agent_id.clone(),
+        profile_id: draft.profile_id.clone(),
+        cwd,
+        run_id: run_id.clone(),
+        assistant_id: format!("inbox.assistant.{next}"),
+        time,
+        retry: false,
+        queued: true,
+    })?;
+    let spec = PreparedTurn {
+        request: prepared.request,
+        assistant: prepared.assistant,
+        resume_prompt: prepared.resume_prompt,
+        context_runs: prepared.context_runs,
+        predecessor: None,
+        allow_failure: true,
+        immediate: true,
+        require_confirmation: false,
+        replay: false,
+    };
+    let (_, events) = host_queue::mutate_on(
+        &tx,
+        &format!("inbox.schedule.{next}"),
+        &session_id,
+        host_queue::Mutation::Schedule { message, spec },
+    )?;
+    if let Some(request) = review {
+        item.reviews.push(Review {
+            id: request.command_id.clone(),
+            run_id: item.run_id.clone(),
+            verdict: "rework".into(),
+            note: request.note.clone().unwrap_or_default(),
+            at: time,
+        })
+    }
+    item.run_id = Some(run_id);
+    item.execution_status = Some("queued".into());
+    item.execution_waiting = None;
+    item.stage = Some("running".into());
+    item.revision += 1;
+    item.updated_at = time;
+    write_on(&tx, &item)?;
+    if let Some(request) = review {
+        super::board::command_receipt(&tx, request, &item)?
+    }
     tx.commit().map_err(error)?;
     Ok((item, events))
 }

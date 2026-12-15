@@ -3,7 +3,8 @@ import { Maximize2 } from "lucide-react";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { useHub } from "../lib/store";
 import { ErrorState, MessageFeedback, Button as UiButton } from "@lumo/ui";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { ConversationSessionScope } from "../lib/conversation-scope";
 import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
 import remarkGfm from "remark-gfm";
@@ -50,13 +51,14 @@ export function ArtifactLink({
   href?: string;
   children?: React.ReactNode;
 }) {
+  const sessionId = useContext(ConversationSessionScope);
   const path = artifactPath(href);
   return path ? (
     <a
       href="#"
       onClick={(e) => {
         e.preventDefault();
-        openArtifact(path);
+        openArtifact(path, false, sessionId);
       }}
     >
       {children}

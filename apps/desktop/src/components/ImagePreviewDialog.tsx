@@ -30,6 +30,7 @@ import {
 import { useOverlayScope } from "../lib/overlay-scope";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { isTaskPreviewSession } from "../lib/task-artifact-preview";
 import { attachVisualAnnotation, imageBlobData } from "../lib/visual-annotation";
 import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
 import { Popover } from "./Popover";
@@ -94,7 +95,12 @@ function ImageViewer({
   children,
   onClose,
 }: ViewerProps & { onClose: () => void }) {
-  const canAttach = useHub((state) => !!sessionId && state.activeSession === sessionId);
+  const canAttach = useHub(
+    (state) =>
+      !!sessionId &&
+      (state.activeSession === sessionId ||
+        (state.page === "inbox" && isTaskPreviewSession(sessionId))),
+  );
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);

@@ -156,6 +156,7 @@ export function ClientUpdateDialog() {
             <UiButton
               className="primary"
               disabled={Boolean(busyTasks) || saving}
+              loading={saving}
               onClick={async () => {
                 setSaving(true);
                 setSaveError("");

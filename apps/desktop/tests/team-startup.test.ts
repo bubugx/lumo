@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHubRuntime } from "../src/lib/hub-runtime";
 import type { Hub } from "../src/lib/hub-types";
 import type { Session, Role, TeamTask } from "../src/lib/types";
-const mock = vi.hoisted(() => ({ call: vi.fn() }));
+const mock = vi.hoisted(() => ({ call: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: true,
   call: mock.call,
@@ -197,4 +197,95 @@ it("does not silently substitute a different role for an explicitly mentioned un
   });
   await expect(runtime.startTeam("s", "u", ["lead"])).rejects.toThrow("指定角色配置不可用");
   expect(mock.call).not.toHaveBeenCalledWith("host_team_start", expect.anything());
+});
+
+function prepareReadyHub() {
+  const state = setup();
+  state.hub.roles[0].profileId = "";
+  state.hub.resources = [];
+  state.hub.libraryRoot = "/fixture/library";
+  state.hub.sessions[0].created = 1;
+  state.hub.sessions[0].agentId = "cursor";
+  state.hub.sessions[0].profileId = "";
+  mock.call.mockImplementation(async (command, args) =>
+    command === "host_team_start"
+      ? {
+          id: args.spec.team.id,
+          sessionId: "s",
+          revision: 1,
+          teamRun: { ...args.spec.team, hostManaged: true },
+          execution: null,
+          status: "thinking",
+        }
+      : undefined,
+  );
+  return state;
+}
+
+it("fixes a copied role execution policy on each prepared attempt", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  const role = hub.roles[0];
+  role.configurationVersion = 3;
+  role.execution = { allowedDeviceIds: ["remote-a"], preferredDeviceId: "remote-a" };
+  const first = await runtime.prepareMember("s", "cursor", "", role);
+  expect(first.message.roleExecution).toEqual({
+    configurationVersion: 3,
+    allowedDeviceIds: ["remote-a"],
+    preferredDeviceId: "remote-a",
+  });
+  expect(first.message.roleExecution?.allowedDeviceIds).not.toBe(role.execution.allowedDeviceIds);
+  role.execution.allowedDeviceIds!.push("remote-b");
+  role.execution.preferredDeviceId = "remote-b";
+  role.configurationVersion = 4;
+  const second = await runtime.prepareMember("s", "cursor", "", role);
+  expect(first.message.roleExecution).toMatchObject({
+    configurationVersion: 3,
+    allowedDeviceIds: ["remote-a"],
+    preferredDeviceId: "remote-a",
+  });
+  expect(second.message.roleExecution).toMatchObject({
+    configurationVersion: 4,
+    allowedDeviceIds: ["remote-a", "remote-b"],
+    preferredDeviceId: "remote-b",
+  });
+});
+
+it("rejects preparing a new archived role execution while preserving the definition", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.roles[0].archivedAt = 123;
+  const original = hub.roles[0];
+  await expect(runtime.prepareMember("s", "cursor", "", original)).rejects.toThrow("已归档");
+  expect(hub.roles[0]).toBe(original);
+  expect(hub.roles[0].archivedAt).toBe(123);
+  expect(mock.call).not.toHaveBeenCalledWith("host_team_start", expect.anything());
+});
+
+it("uses actual user mentions for native explicit admission and leaves normal workflows unscoped", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.roles.push(
+    { ...hub.roles[0], id: "paused", name: "工程师", automaticPaused: true },
+    { ...hub.roles[0], id: "archived", name: "旧成员", archivedAt: 1 },
+  );
+  hub.sessions[0].messages[0].mentionIds = ["paused", "archived", "resource:specification"];
+  // A caller's selection argument is not a user grant for an unrelated role.
+  await runtime.startTeam("s", "u", ["lead"]);
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.members.map((member: any) => member.id)).toEqual(["lead", "paused"]);
+  expect(spec.explicitRoleIds).toEqual(["paused"]);
+  expect(spec.scopedRoleIds).toEqual([]);
+});
+
+it("scopes only isolated remote workers and never marks its synthetic role as a user mention", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.sessions[0].deviceTask = {
+    id: "remote-task",
+    execution: { isolated: true, roleName: "远端工程师", expectedInputCommit: "base" },
+  } as Session["deviceTask"];
+  hub.sessions[0].messages[0].mentionIds = ["lead"];
+  await runtime.startTeam("s", "u", ["lead"]);
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.members.map((member: any) => member.id)).toEqual(["device-worker:remote-task"]);
+  expect(spec.explicitRoleIds).toEqual([]);
+  expect(spec.scopedRoleIds).toEqual(["device-worker:remote-task"]);
+  expect(spec.expectedBaseCommit).toBe("base");
 });

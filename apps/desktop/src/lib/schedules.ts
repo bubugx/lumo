@@ -273,6 +273,55 @@ export async function deleteScheduledTask(id: string) {
   s.update({ schedules: (s.schedules || []).filter((t) => t.id !== id) });
   await persistPlan();
 }
+export function canClearScheduledRun(run: Run, sessions = useHub.getState().sessions) {
+  const session = sessions.find((session) => session.id === run.sessionId);
+  if (
+    session &&
+    (sessionBusy(session) || session.queuedMessages?.some((message) => message.hostQueued))
+  )
+    return false;
+  const state = scheduledRunState(run, session);
+  return (
+    state.dispatchState !== "unknown" &&
+    (terminal(state.status) || state.dispatchState === "not-started")
+  );
+}
+export async function clearScheduledRuns(id: string, before = Infinity) {
+  const s = useHub.getState();
+  const task = s.schedules?.find((task) => task.id === id);
+  if (!task) throw Error("计划不存在");
+  const runs = task.runs.filter(
+    (run) => run.started >= before || !canClearScheduledRun(run, s.sessions),
+  );
+  if (runs.length === task.runs.length) return;
+  s.update({ schedules: s.schedules!.map((task) => (task.id === id ? { ...task, runs } : task)) });
+  await persistPlan();
+}
+let lastRetentionCleanup = 0;
+export async function cleanExpiredScheduledRuns(now = Date.now()) {
+  const s = useHub.getState();
+  const days = s.scheduleRunRetentionDays ?? 30;
+  if (!days || now - lastRetentionCleanup < 3600000) return;
+  const before = now - days * 86400000;
+  const schedules = (s.schedules || []).map((task) => ({
+    ...task,
+    runs: task.runs.filter(
+      (run) => run.started >= before || !canClearScheduledRun(run, s.sessions),
+    ),
+  }));
+  if (schedules.some((task, index) => task.runs.length !== s.schedules![index].runs.length)) {
+    s.update({ schedules });
+    await persistPlan();
+  }
+  lastRetentionCleanup = now;
+}
+export async function setScheduleRunRetention(days: number) {
+  if (![0, 7, 30, 90].includes(days)) throw Error("记录保留时间无效");
+  useHub.getState().update({ scheduleRunRetentionDays: days });
+  await persistPlan();
+  lastRetentionCleanup = 0;
+  await cleanExpiredScheduledRuns();
+}
 function updateRun(id: string, runId: string, patch: Partial<Run>) {
   const s = useHub.getState();
   s.update({
@@ -511,7 +560,7 @@ export async function runScheduledTask(id: string, manual = false) {
               enabled: manual ? t.enabled : t.frequency !== "once",
               nextRun: manual ? t.nextRun : nextOccurrence(t),
               lastTriggeredAt: manual ? t.lastTriggeredAt : Date.now(),
-              runs: [run, ...t.runs].slice(0, 50),
+              runs: [run, ...t.runs],
             }
           : t,
       ),
@@ -589,6 +638,7 @@ export async function runScheduledTask(id: string, manual = false) {
 export async function runDueSchedules() {
   try {
     await reconcileScheduledRuns();
+    await cleanExpiredScheduledRuns();
   } catch (e) {
     useHub.getState().notify(errorText(e));
     return;

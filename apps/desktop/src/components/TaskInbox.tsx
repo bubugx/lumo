@@ -1,61 +1,155 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, SearchInput, Textarea, Checkbox, MessageFeedback } from "@lumo/ui";
 import {
-  Inbox,
-  Plus,
-  Clock3,
-  FileSearch,
-  Play,
-  Trash2,
-  ArrowUpRight,
-  RotateCcw,
+  Button,
+  Checkbox,
+  Empty,
+  ErrorState,
+  SearchInput,
+  Textarea,
+  confirmAction,
+  message,
+} from "@lumo/ui";
+import {
+  Activity,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Filter,
+  Folder,
+  Inbox,
+  ListTodo,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  Plus,
+  Settings2,
+  Trash2,
   X,
 } from "lucide-react";
 import {
   taskInboxMissing,
-  taskInboxStatus,
+  taskInboxStage,
   taskSourceLabel,
   type TaskInboxDraft,
   type TaskInboxItem,
-  type TaskInboxPage,
 } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
 import { errorText, uid } from "../lib/bridge";
-import { inboxDraft, taskInbox, useTaskInbox, emptyInboxPage } from "../lib/task-inbox";
-import { Select } from "./Select";
+import { inboxDraft, taskInbox, useTaskInbox } from "../lib/task-inbox";
+import { ConversationSessionScope } from "../lib/conversation-scope";
+import { taskInboxExecutionUnavailable } from "../lib/task-inbox-availability";
+import { taskInboxNeedsAttention as isAttention } from "../lib/task-inbox-attention";
+import { Menu, Select } from "./Select";
+import { Popover } from "./Popover";
+import { Modal } from "./Modal";
 import { TaskInboxSources } from "./TaskInboxSources";
 import { RefreshButton } from "./RefreshButton";
+import {
+  TaskInboxBoard,
+  inboxStages,
+  inboxStageName,
+  type InboxBoardStage,
+} from "./TaskInboxBoard";
+import { TaskInboxFields } from "./TaskInboxFields";
+import { TaskInboxReview } from "./TaskInboxReview";
+import { TaskInboxArtifactPreview } from "./TaskInboxArtifactPreview";
+import { TaskInboxDeliveryPreview } from "./TaskInboxDeliveryPreview";
+import { Conversation } from "./Conversation";
 import "./TaskInbox.less";
 
+type View = "all" | "attention" | "running" | "review" | "done";
+type DetailTab = "task" | "session" | "review" | "source";
+type Preferences = { hidden: InboxBoardStage[]; compact: boolean; sidebar: boolean };
+const preferenceKey = "lumo.task-board.preferences.v1";
+function preferences(): Preferences {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey) || "{}");
+    return {
+      hidden: Array.isArray(saved.hidden)
+        ? saved.hidden.filter((id: InboxBoardStage) => inboxStages.some((stage) => stage.id === id))
+        : [],
+      compact: !!saved.compact,
+      sidebar: saved.sidebar !== false,
+    };
+  } catch {
+    return { hidden: [], compact: false, sidebar: true };
+  }
+}
+const viewNames: Record<View, string> = {
+  all: "全部任务",
+  attention: "需要我处理",
+  running: "执行中的任务",
+  review: "待审核",
+  done: "已完成",
+};
+
 export function TaskInboxPage() {
-  const hub = useHub(),
-    version = useTaskInbox((s) => s.page);
-  const [state, setState] = useState<TaskInboxItem["state"]>("pending");
-  const [sources, setSources] = useState(false);
-  const [page, setPage] = useState<TaskInboxPage>(emptyInboxPage),
-    [item, setItem] = useState<TaskInboxItem>();
-  const [draft, setDraft] = useState<TaskInboxDraft>(inboxDraft),
+  const hub = useHub();
+  const version = useTaskInbox((state) => state.page);
+  const [items, setItems] = useState<TaskInboxItem[]>([]);
+  const [loaded, setLoaded] = useState(false),
+    [loadError, setLoadError] = useState("");
+  const [item, setItem] = useState<TaskInboxItem>();
+  const [draft, setDraft] = useState<TaskInboxDraft>(inboxDraft);
+  const [tab, setTab] = useState<DetailTab>("task"),
+    [expanded, setExpanded] = useState(false);
+  const [sources, setSources] = useState(false),
     [creating, setCreating] = useState(false);
-  const creationKey = useRef(uid());
+  const [createStage, setCreateStage] = useState<InboxBoardStage>("ready");
+  const [evidence, setEvidence] = useState(""),
+    [clarification, setClarification] = useState("");
+  const [rework, setRework] = useState<TaskInboxItem>(),
+    [reviewNote, setReviewNote] = useState("");
+  const [view, setView] = useState<View>("all"),
+    [project, setProject] = useState("");
   const [query, setQuery] = useState(""),
     [source, setSource] = useState("");
-  const [error, setError] = useState(""),
-    [busy, setBusy] = useState(false),
-    [feedback, setFeedback] = useState("");
-  const [undo, setUndo] = useState<TaskInboxItem[]>([]),
-    [selected, setSelected] = useState<string[]>([]);
+  const [selecting, setSelecting] = useState(false),
+    [checked, setChecked] = useState<string[]>([]);
+  const [prefs, setPrefs] = useState<Preferences>(preferences);
+  const [filtersOpen, setFiltersOpen] = useState(false),
+    [displayOpen, setDisplayOpen] = useState(false),
+    [activityOpen, setActivityOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [busy, setBusy] = useState("");
   const request = useRef(0),
     active = useRef(0),
-    pending = useRef(false);
-  const load = async (append = false) => {
-    const current = ++request.current;
+    pending = useRef(false),
+    creationKey = useRef(uid());
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const load = async () => {
+    const token = ++request.current;
     try {
-      const next = await taskInbox.list(state, append ? page.items.length : 0);
-      if (current === request.current)
-        setPage((p) => ({ ...next, items: append ? [...p.items, ...next.items] : next.items }));
-    } catch (e) {
-      if (current === request.current) setError(errorText(e));
+      const next = await taskInbox.listAll();
+      if (request.current !== token) return;
+      setItems(next.items);
+      setLoaded(true);
+      setLoadError("");
+      setChecked((ids) => ids.filter((id) => next.items.some((entry) => entry.id === id)));
+      const opened = itemRef.current;
+      if (opened && !pending.current) {
+        const summary = next.items.find((entry) => entry.id === opened.id);
+        if (!summary) setItem(undefined);
+        else if (
+          summary.revision !== opened.revision ||
+          summary.runId !== opened.runId ||
+          summary.controlPending !== opened.controlPending ||
+          summary.stage !== opened.stage ||
+          summary.executionStatus !== opened.executionStatus ||
+          summary.executionWaiting !== opened.executionWaiting
+        ) {
+          const full = await taskInbox.get(opened.id);
+          if (request.current === token && itemRef.current?.id === full.id) setItem(full);
+        }
+      }
+    } catch (error) {
+      if (request.current === token) {
+        setLoadError(errorText(error));
+        if (loadedRef.current) message(errorText(error), "error");
+      }
     }
   };
   useEffect(() => {
@@ -63,11 +157,19 @@ export function TaskInboxPage() {
     return () => {
       request.current++;
     };
-  }, [state, version]);
+  }, [version]);
   useEffect(() => {
-    if (!hub.inboxShowSources) return;
-    setSources(true);
-    hub.update({ inboxShowSources: undefined });
+    try {
+      localStorage.setItem(preferenceKey, JSON.stringify(prefs));
+    } catch {
+      /* Optional view preference. */
+    }
+  }, [prefs]);
+  useEffect(() => {
+    if (hub.inboxShowSources) {
+      setSources(true);
+      hub.update({ inboxShowSources: undefined });
+    }
   }, [hub.inboxShowSources]);
   useEffect(() => {
     if (!hub.inboxTargetId) return;
@@ -75,532 +177,957 @@ export function TaskInboxPage() {
     hub.update({ inboxTargetId: undefined });
     void taskInbox
       .get(id)
-      .then((entry) => {
-        setState(entry.state);
-        setItem(entry);
-        setDraft(inboxDraft(entry));
-        setCreating(false);
-      })
-      .catch((e) => setError(errorText(e)));
+      .then((entry) => open(entry))
+      .catch((error) => message(errorText(error), "error"));
   }, [hub.inboxTargetId]);
+  useEffect(() => {
+    if (!item) return;
+    const close = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        document.querySelector(
+          '[role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]',
+        )
+      )
+        return;
+      setItem(undefined);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [item?.id]);
+  const updatePrefs = (patch: Partial<Preferences>) =>
+    setPrefs((previous) => ({ ...previous, ...patch }));
+  const change = <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) =>
+    setDraft((previous) => ({ ...previous, [key]: value }));
+  const projectName = (id: string) =>
+    hub.workspaces.find((workspace) => workspace.id === id)?.name || (id ? "原项目" : "独立任务");
+  const agentName = (id: string) =>
+    hub.agents.find((agent) => agent.id === id)?.name || "未选择执行器";
   const open = async (next: TaskInboxItem) => {
     if (pending.current) return;
     const token = ++active.current;
-    setError("");
     try {
       const full = await taskInbox.get(next.id);
-      if (token !== active.current) return;
+      if (active.current !== token) return;
       setItem(full);
       setDraft(inboxDraft(full));
-      setCreating(false);
-    } catch (e) {
-      if (token === active.current) setError(errorText(e));
+      setExpanded(false);
+      setTab(
+        taskInboxStage(full) === "running"
+          ? "session"
+          : ["review", "done"].includes(taskInboxStage(full))
+            ? "review"
+            : "task",
+      );
+    } catch (error) {
+      if (active.current === token) message(errorText(error), "error");
     }
   };
-  const perform = async (action: () => Promise<void>) => {
+  const perform = async (name: string, action: () => Promise<void>) => {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true);
-    setError("");
+    setBusy(name);
     try {
       await action();
-    } catch (e) {
-      setError(errorText(e));
-      await load();
+    } catch (error) {
+      message(errorText(error), "error");
     } finally {
       pending.current = false;
-      setBusy(false);
+      setBusy("");
+      await load();
     }
   };
-  const change = <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) =>
-    setDraft((p) => ({ ...p, [key]: value }));
-  const pendingItem = creating || item?.state === "pending";
-  const missing = taskInboxMissing({
-    ...draft,
-    projectRequired: item?.projectRequired || false,
-    requiredParameters: item?.requiredParameters || [],
-  });
-  const items = page.items.filter(
-    (i) =>
-      (!source || i.source.kind === source) &&
-      (!query ||
-        (i.title + i.instruction + i.source.name).toLowerCase().includes(query.toLowerCase())),
-  );
-  const save = () =>
-    perform(async () => {
-      const saved = creating
-        ? await taskInbox.submit(draft, false, creationKey.current)
-        : await taskInbox.update(item!, "edit", draft);
-      setItem(saved);
+  const replace = (updated: TaskInboxItem) => {
+    setItems((previous) =>
+      [...previous.filter((entry) => entry.id !== updated.id), updated].sort(
+        (a, b) => (a.order || 0) - (b.order || 0),
+      ),
+    );
+    if (itemRef.current?.id === updated.id) setItem(updated);
+  };
+  const create = (stage: InboxBoardStage = "ready") => {
+    if (pending.current) return;
+    active.current++;
+    setItem(undefined);
+    setDraft(inboxDraft());
+    setCreateStage(stage);
+    setEvidence("");
+    setClarification("");
+    creationKey.current = uid();
+    setCreating(true);
+  };
+  const remove = async (entries: TaskInboxItem[]) => {
+    if (!entries.length || pending.current) return;
+    if (
+      !(await confirmAction(
+        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联会话保留。`,
+        { title: "永久删除任务", confirmText: "永久删除", danger: true },
+      ))
+    )
+      return;
+    await perform("delete", async () => {
+      await taskInbox.remove(entries);
+      const ids = entries.map((entry) => entry.id);
+      if (itemRef.current && ids.includes(itemRef.current.id)) setItem(undefined);
+      setChecked((previous) => previous.filter((id) => !ids.includes(id)));
+      message(`已永久删除 ${entries.length} 项任务。`, "success");
+    });
+  };
+  const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
+    if (taskInboxStage(entry) === "review" && stage === "running") {
+      setRework(entry);
+      setReviewNote("");
+      return;
+    }
+    void perform("move", async () => {
+      replace(await taskInbox.move(entry, stage, beforeId));
+    });
+  };
+  const saveDraft = () =>
+    void perform("save", async () => {
+      if (!item) return;
+      let saved = await taskInbox.update(item, "edit", draft);
+      if (taskInboxStage(item) === "clarify" && !taskInboxMissing(saved))
+        saved = await taskInbox.action(saved, { action: "ready" });
+      replace(saved);
       setDraft(inboxDraft(saved));
-      setCreating(false);
-      setFeedback("任务已保存，确认后即可发起执行。");
+      message("任务已保存。", "success");
     });
-  const dismiss = (entries: TaskInboxItem[]) =>
-    perform(async () => {
-      const removed: TaskInboxItem[] = [];
-      try {
-        for (const entry of entries) removed.push(await taskInbox.update(entry, "dismiss"));
-      } finally {
-        setUndo(removed);
-        setSelected([]);
-        if (removed.some((i) => i.id === item?.id)) setItem(undefined);
-        setFeedback(`已清理 ${removed.length} 项任务，记录保留在“已清理”。`);
+  const start = () =>
+    void perform("start", async () => {
+      if (!item) return;
+      if (taskInboxMissing({ ...item, ...draft }))
+        throw new Error(taskInboxMissing({ ...item, ...draft }));
+      let target = item;
+      if (item.state === "pending") target = await taskInbox.update(item, "edit", draft);
+      if (taskInboxStage(target) === "clarify")
+        target = await taskInbox.action(target, { action: "ready" });
+      const started = await taskInbox.start(target, draft);
+      replace(started);
+      setTab("session");
+    });
+  const createTask = () =>
+    void perform("create", async () => {
+      if (!draft.title.trim()) throw new Error("请填写任务名称");
+      if (["ready", "running"].includes(createStage)) {
+        const missing = taskInboxMissing({
+          ...draft,
+          projectRequired: false,
+          requiredParameters: [],
+        });
+        if (missing) throw new Error(missing);
       }
+      if (["review", "done"].includes(createStage) && !evidence.trim())
+        throw new Error("请填写交付依据");
+      if (createStage === "clarify" && !clarification.trim()) throw new Error("请填写待澄清内容");
+      const created = await taskInbox.create(
+        draft,
+        createStage,
+        creationKey.current,
+        evidence,
+        clarification,
+      );
+      replace(created);
+      setCreating(false);
+      setItem(created);
+      setDraft(inboxDraft(created));
+      setTab(
+        createStage === "running"
+          ? "session"
+          : ["review", "done"].includes(createStage)
+            ? "review"
+            : "task",
+      );
+      message("任务已创建。", "success");
     });
+  const projects = [
+    ...new Set(
+      items
+        .filter(
+          (entry) => entry.executionLinked && entry.sessionId && entry.runId && entry.workspaceId,
+        )
+        .map((entry) => entry.workspaceId),
+    ),
+  ];
+  const matchesView = (entry: TaskInboxItem, scope: View) =>
+    scope === "all" ||
+    (scope === "attention" ? isAttention(entry) : taskInboxStage(entry) === scope);
+  const visible = items
+    .filter(
+      (entry) =>
+        matchesView(entry, view) &&
+        (!project || entry.workspaceId === project) &&
+        (!source || entry.source.kind === source) &&
+        (!query ||
+          `${entry.title} ${entry.instruction} ${entry.source.name}`
+            .toLowerCase()
+            .includes(query.toLowerCase())),
+    )
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  const visibleStages = inboxStages
+    .filter((stage) => !prefs.hidden.includes(stage.id))
+    .map((stage) => stage.id);
+  const session = item?.sessionId
+    ? hub.sessions.find((entry) => entry.id === item.sessionId)
+    : undefined;
+  const editable = !!item && item.state === "pending" && !item.recordedStage;
+  const executionUnavailable = item
+    ? taskInboxExecutionUnavailable({ ...item, ...draft }, hub)
+    : "";
+  const createMissing = !draft.title.trim()
+    ? "请填写任务名称"
+    : createStage === "clarify"
+      ? !clarification.trim()
+        ? "请填写待澄清内容"
+        : ""
+      : createStage === "review" || createStage === "done"
+        ? !evidence.trim()
+          ? "请填写交付依据"
+          : ""
+        : taskInboxMissing({ ...draft, projectRequired: false, requiredParameters: [] }) ||
+          (createStage === "running" ? taskInboxExecutionUnavailable(draft, hub) : "");
+  const chooseView = (next: View, projectId = "") => {
+    setView(next);
+    setProject(projectId);
+    setItem(undefined);
+    setChecked([]);
+  };
+  const views: { id: View; icon: typeof Inbox }[] = [
+    { id: "all", icon: Inbox },
+    { id: "attention", icon: ListTodo },
+    { id: "running", icon: Activity },
+    { id: "review", icon: Check },
+    { id: "done", icon: Check },
+  ];
   return (
-    <div className="task-inbox-page">
-      <header className="page-heading">
-        <div>
-          <h1>任务收件箱</h1>
-          <p>收集值得做的事，确认后再开始。</p>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <Button className="secondary" disabled={busy} onClick={() => setSources(true)}>
-            接入与测试
-          </Button>
+    <ConversationSessionScope value={item?.sessionId}>
+      <div
+        className={`task-inbox-page task-board-page${prefs.sidebar ? "" : " sidebar-collapsed"}`}
+      >
+        <aside className="inbox-management-sidebar" aria-label="任务管理导航">
+          <div className="inbox-sidebar-title">
+            <span>任务</span>
+            <Button
+              className="icon-button"
+              aria-label="收起任务导航"
+              onClick={() => updatePrefs({ sidebar: false })}
+            >
+              <PanelLeft size={16} />
+            </Button>
+          </div>
           <Button
-            className="secondary"
-            disabled={busy}
-            onClick={() => {
-              setSources(false);
-              active.current++;
-              setCreating(true);
-              creationKey.current = uid();
-              setItem(undefined);
-              setDraft(inboxDraft());
-              setError("");
-            }}
+            className="secondary inbox-sidebar-new"
+            disabled={!!busy}
+            onClick={() => create()}
           >
             <Plus size={15} />
             新建任务
           </Button>
-        </div>
-      </header>
-      <div className="inbox-tabs" role="group" aria-label="任务状态">
-        {(
-          [
-            ["pending", "待处理"],
-            ["started", "已发起"],
-            ["dismissed", "已清理"],
-          ] as const
-        ).map(([value, label]) => (
-          <Button
-            key={value}
-            className={state === value ? "active" : ""}
-            aria-pressed={state === value}
-            disabled={busy}
-            onClick={() => {
-              setState(value);
-              setSelected([]);
-            }}
-          >
-            {label}
-            <span>{page.counts[value]}</span>
-          </Button>
-        ))}
-      </div>
-      {error && (
-        <div className="inbox-feedback">
-          <MessageFeedback>{error}</MessageFeedback>
-        </div>
-      )}
-      {feedback && (
-        <div className="inbox-feedback inbox-receipt" role="status">
-          <Check size={15} />
-          <span>{feedback}</span>
-          {undo.length > 0 && (
-            <Button
-              className="plain"
-              disabled={busy}
-              onClick={() =>
-                void perform(async () => {
-                  for (const entry of undo) await taskInbox.update(entry, "restore");
-                  setUndo([]);
-                  setFeedback("任务已恢复到待处理。");
-                })
-              }
-            >
-              撤销
-            </Button>
-          )}
-          <Button className="icon-button" aria-label="关闭提示" onClick={() => setFeedback("")}>
-            <X size={14} />
-          </Button>
-        </div>
-      )}
-      <TaskInboxSources
-        open={sources}
-        onClose={() => setSources(false)}
-        onOpen={(id) => {
-          setSources(false);
-          hub.update({ inboxTargetId: id });
-        }}
-      />
-      <div className="inbox-layout">
-        <section className="inbox-list" aria-label="任务列表">
-          <div className="inbox-list-tools">
-            <SearchInput
-              className="inbox-search"
-              value={query}
-              aria-label="搜索任务"
-              placeholder="搜索任务…"
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <RefreshButton title="刷新任务列表" disabled={busy} onRefresh={() => load()} />
-            <Select
-              label="任务来源"
-              value={source}
-              onValueChange={setSource}
-              options={[
-                { value: "", label: "全部来源" },
-                ...(
-                  ["manual", "schedule", "channel", "mcp", "agent", "webhook", "plugin"] as const
-                ).map((kind) => ({ value: kind, label: taskSourceLabel(kind) })),
-              ]}
-            />
-          </div>
-          <div className="inbox-list-count">
-            <span>{page.total} 项任务</span>
-            {selected.length > 0 && state === "pending" && (
+          <div className="inbox-sidebar-label">任务视图</div>
+          <nav aria-label="任务视图">
+            {views.map(({ id, icon: Icon }) => (
               <Button
-                className="plain"
-                disabled={busy}
-                onClick={() => void dismiss(page.items.filter((i) => selected.includes(i.id)))}
+                key={id}
+                className={`inbox-sidebar-view${view === id && !project ? " active" : ""}`}
+                onClick={() => chooseView(id)}
+                aria-current={view === id && !project ? "page" : undefined}
               >
-                清理所选 {selected.length}
+                <Icon size={15} />
+                <span>{viewNames[id]}</span>
+                <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
               </Button>
-            )}
-          </div>
-          {items.map((entry) => (
-            <article
-              className={`inbox-row${entry.id === item?.id ? " selected" : ""}`}
-              key={entry.id}
-            >
-              {state === "pending" && (
-                <Checkbox
-                  aria-label={`选择${entry.title}`}
-                  disabled={busy}
-                  checked={selected.includes(entry.id)}
-                  onChange={(e) =>
-                    setSelected((ids) =>
-                      e.target.checked ? [...ids, entry.id] : ids.filter((id) => id !== entry.id),
-                    )
-                  }
-                />
-              )}
-              <Button className="inbox-row-open" disabled={busy} onClick={() => void open(entry)}>
-                <div className="inbox-row-heading">
-                  <strong>{entry.title}</strong>
-                  <span
-                    className={`inbox-status ${entry.state === "pending" && taskInboxMissing(entry) ? "needs-input" : ""}`}
-                  >
-                    {taskInboxStatus(entry)}
-                  </span>
-                </div>
-                <p>{entry.source.evidence || entry.instruction}</p>
-                <div className="inbox-row-meta">
-                  {entry.source.kind === "schedule" ? <Clock3 size={12} /> : <Inbox size={12} />}
-                  <span>{entry.source.name || taskSourceLabel(entry.source.kind)}</span>
-                  <span>
-                    ·{" "}
-                    {hub.workspaces.find((w) => w.id === entry.workspaceId)?.name ||
-                      (entry.projectRequired ? "项目待选择" : "会话目录")}
-                  </span>
-                  <time>
-                    {new Date(entry.createdAt).toLocaleDateString("zh-CN", {
-                      month: "numeric",
-                      day: "numeric",
-                    })}
-                  </time>
-                </div>
-              </Button>
-            </article>
-          ))}
-          {!items.length && (
-            <div className="inbox-empty">
-              <Inbox size={25} />
-              <strong>{page.total ? "没有匹配的任务" : "这里暂时没有任务"}</strong>
-              <p>定时检查、外部请求和手动添加的任务会汇集在这里。</p>
-            </div>
-          )}
-          {page.items.length < page.total && (
-            <Button className="plain inbox-load-more" onClick={() => void load(true)}>
-              加载更多
-            </Button>
-          )}
-        </section>
-        <section className="inbox-detail" aria-label="任务审阅">
-          {!item && !creating ? (
-            <div className="inbox-empty">
-              <FileSearch size={27} />
-              <strong>选择一个任务，确认下一步</strong>
-              <p>核对依据、补充要求，再交给 Agent 执行。</p>
-            </div>
-          ) : (
-            <>
-              <div className="inbox-detail-content">
-                <div className="inbox-detail-heading">
-                  <span>{creating ? "新建待处理任务" : taskSourceLabel(item!.source.kind)}</span>
-                  {item && <span className="inbox-status">{taskInboxStatus(item)}</span>}
-                </div>
-                {pendingItem ? (
-                  <label className="inbox-field inbox-title-field">
-                    <span>任务名称</span>
-                    <Input
-                      value={draft.title}
-                      maxLength={160}
-                      onChange={(e) => change("title", e.target.value)}
-                      placeholder="要做什么？"
-                      aria-label="任务名称"
-                      disabled={busy}
-                    />
-                  </label>
-                ) : (
-                  <h2>{item?.title}</h2>
-                )}
-                {item && (
-                  <div className="inbox-evidence">
-                    <div>
-                      <FileSearch size={14} />
-                      <strong>发现依据</strong>
-                    </div>
-                    <p>{item.source.evidence || item.source.name}</p>
-                    <details>
-                      <summary>来源记录</summary>
-                      <p>
-                        {item.source.name} · {new Date(item.createdAt).toLocaleString("zh-CN")}
-                      </p>
-                      <p>事件：{item.source.eventId}</p>
-                      {item.original?.instruction && <p>原始任务：{item.original.instruction}</p>}
-                      {item.source.sessionId && (
-                        <Button
-                          className="plain"
-                          onClick={() => {
-                            const origin = hub.sessions.find((s) => s.id === item.source.sessionId);
-                            if (origin)
-                              hub.update({
-                                activeSession: origin.id,
-                                activeWorkspace: origin.workspaceId,
-                                page: "workbench",
-                              });
-                          }}
-                        >
-                          查看来源会话
-                          <ArrowUpRight size={12} />
-                        </Button>
-                      )}
-                    </details>
-                  </div>
-                )}
-                {pendingItem ? (
-                  <div className="inbox-fields">
-                    <label className="inbox-field">
-                      <span>任务说明</span>
-                      <Textarea
-                        value={draft.instruction}
-                        maxLength={64000}
-                        onChange={(e) => change("instruction", e.target.value)}
-                        aria-label="任务说明"
-                        disabled={busy}
-                      />
-                    </label>
-                    <div className="inbox-field-grid">
-                      <div className="inbox-field">
-                        <span>执行项目{item?.projectRequired && <small>必选</small>}</span>
-                        <Select
-                          label="执行项目"
-                          value={draft.workspaceId}
-                          onValueChange={(v) => change("workspaceId", v)}
-                          disabled={busy}
-                          options={[
-                            {
-                              value: "",
-                              label: item?.projectRequired ? "请选择项目" : "会话目录",
-                            },
-                            ...hub.workspaces
-                              .filter((w) => !w.hidden)
-                              .map((w) => ({ value: w.id, label: w.name })),
-                          ]}
-                        />
-                      </div>
-                      <div className="inbox-field">
-                        <span>执行器</span>
-                        <Select
-                          label="执行器"
-                          value={draft.agentId}
-                          disabled={busy}
-                          onValueChange={(v) => change("agentId", v)}
-                          options={hub.agents
-                            .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
-                            .map((a) => ({ value: a.id, label: a.name }))}
-                        />
-                      </div>
-                    </div>
-                    <label className="inbox-field">
-                      <span>
-                        补充说明<small>可选</small>
-                      </span>
-                      <Textarea
-                        className="inbox-note"
-                        value={draft.note}
-                        maxLength={16000}
-                        onChange={(e) => change("note", e.target.value)}
-                        aria-label="补充说明"
-                        placeholder="补充范围、验收要求或注意事项…"
-                        disabled={busy}
-                      />
-                    </label>
-                    {[
-                      ...new Set([
-                        ...(item?.requiredParameters || []),
-                        ...Object.keys(draft.parameters),
-                      ]),
-                    ].map((key) => (
-                      <label className="inbox-field" key={key}>
-                        <span>
-                          {key}
-                          <small>{item?.requiredParameters.includes(key) ? "必填" : "参数"}</small>
-                        </span>
-                        <Input
-                          value={draft.parameters[key] || ""}
-                          maxLength={4000}
-                          disabled={busy}
-                          aria-label={key}
-                          onChange={(e) =>
-                            change("parameters", { ...draft.parameters, [key]: e.target.value })
-                          }
-                        />
-                      </label>
-                    ))}
-                    <details className="inbox-execution-settings">
-                      <summary>
-                        执行设置
-                        <span>
-                          {draft.permissionMode === "ask"
-                            ? "请求批准"
-                            : draft.permissionMode === "auto"
-                              ? "自动审批"
-                              : "完全访问"}
-                        </span>
-                      </summary>
-                      <div className="inbox-field-grid">
-                        <div className="inbox-field">
-                          <span>操作权限</span>
-                          <Select
-                            label="操作权限"
-                            value={draft.permissionMode}
-                            disabled={busy}
-                            onValueChange={(v) =>
-                              change("permissionMode", v as TaskInboxDraft["permissionMode"])
-                            }
-                            options={[
-                              { value: "ask", label: "请求批准" },
-                              { value: "auto", label: "自动审批" },
-                              { value: "full", label: "完全访问" },
-                            ]}
-                          />
-                        </div>
-                        <div className="inbox-field">
-                          <span>模型配置</span>
-                          <Select
-                            label="模型配置"
-                            value={draft.profileId}
-                            disabled={busy}
-                            onValueChange={(v) => change("profileId", v)}
-                            options={[
-                              { value: "", label: "CLI 默认模型" },
-                              ...hub.profiles.map((p) => ({ value: p.id, label: p.name })),
-                            ]}
-                          />
-                        </div>
-                      </div>
-                    </details>
-                  </div>
-                ) : (
-                  <div className="inbox-readonly">
-                    <p>{item?.instruction}</p>
-                    {item?.note && <p>补充要求：{item.note}</p>}
-                    {item?.state === "started" && <p>执行过程、审批与交付结果在关联会话中查看。</p>}
-                  </div>
-                )}
-              </div>
-              <footer className="inbox-detail-footer">
-                {pendingItem ? (
-                  <>
-                    <p>{missing || "确认后将在本机新建会话执行"}</p>
-                    <div>
-                      {item && (
-                        <Button
-                          className="plain"
-                          disabled={busy}
-                          onClick={() => void dismiss([item])}
-                        >
-                          <Trash2 size={14} />
-                          清理
-                        </Button>
-                      )}
+            ))}
+          </nav>
+          {!!projects.length && (
+            <div className="inbox-project-groups">
+              <div className="inbox-sidebar-label">项目任务</div>
+              {projects.map((id) => {
+                const entries = items.filter(
+                  (entry) =>
+                    entry.workspaceId === id &&
+                    entry.executionLinked &&
+                    entry.sessionId &&
+                    entry.runId,
+                );
+                const folded = collapsed.includes(id);
+                return (
+                  <section key={id} className="inbox-project-group">
+                    <div className="inbox-project-heading">
                       <Button
-                        className="secondary"
-                        disabled={busy || !draft.title.trim()}
-                        onClick={save}
-                      >
-                        保存
-                      </Button>
-                      <Button
-                        className="primary"
-                        disabled={busy || !!missing}
-                        aria-busy={busy}
+                        className="icon-button"
+                        aria-label={`${folded ? "展开" : "收起"}项目任务：${projectName(id)}`}
                         onClick={() =>
-                          void perform(async () => {
-                            const target =
-                              item || (await taskInbox.submit(draft, false, creationKey.current));
-                            setItem(target);
-                            setCreating(false);
-                            const started = await taskInbox.start(target, draft);
-                            setItem(started);
-                            setCreating(false);
-                            setState("started");
-                            setFeedback("执行已发起，可进入会话查看进展。");
-                          })
+                          setCollapsed((previous) =>
+                            folded ? previous.filter((value) => value !== id) : [...previous, id],
+                          )
                         }
                       >
-                        <Play size={14} />
-                        {busy ? "正在处理…" : "开始执行"}
+                        {folded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </Button>
+                      <Button
+                        className={project === id ? "active" : ""}
+                        aria-label={`筛选项目：${projectName(id)}`}
+                        onClick={() => chooseView("all", id)}
+                      >
+                        <Folder size={14} />
+                        <span>{projectName(id)}</span>
+                        <small>{entries.length}</small>
                       </Button>
                     </div>
-                  </>
-                ) : item?.state === "dismissed" ? (
-                  <Button
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void perform(async () => {
-                        const restored = await taskInbox.update(item, "restore");
-                        setItem(restored);
-                        setDraft(inboxDraft(restored));
-                        setState("pending");
-                      })
-                    }
-                  >
-                    <RotateCcw size={14} />
-                    恢复到待处理
-                  </Button>
-                ) : (
-                  <Button
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => void perform(async () => taskInbox.openSession(item!))}
-                  >
-                    查看执行会话
-                    <ArrowUpRight size={14} />
-                  </Button>
-                )}
-              </footer>
-            </>
+                    {!folded && (
+                      <div className="inbox-project-task-list">
+                        {entries.map((entry) => (
+                          <Button
+                            key={entry.id}
+                            className={item?.id === entry.id ? "active" : ""}
+                            onClick={() => void open(entry)}
+                            aria-label={`查看项目任务：${entry.title}`}
+                          >
+                            <span className={`inbox-project-task-dot ${taskInboxStage(entry)}`} />
+                            <span>{entry.title}</span>
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
           )}
-        </section>
+          <div className="inbox-sidebar-bottom">
+            <Button onClick={() => setSources(true)}>接入与测试</Button>
+          </div>
+        </aside>
+        <main className="inbox-workbench-main">
+          <header className="inbox-workbench-header">
+            {!prefs.sidebar && (
+              <Button
+                className="icon-button"
+                aria-label="展开任务导航"
+                onClick={() => updatePrefs({ sidebar: true })}
+              >
+                <PanelLeft size={17} />
+              </Button>
+            )}
+            <Select
+              label="任务视图"
+              value={view}
+              onValueChange={(value) => chooseView(value as View)}
+              options={views.map(({ id }) => ({ value: id, label: viewNames[id] }))}
+            />
+            {project && <span className="inbox-header-scope">{projectName(project)}</span>}
+            <span className="inbox-header-spacer" />
+            <Popover
+              label="任务筛选"
+              className="inbox-filter-menu"
+              open={filtersOpen}
+              onOpenChange={setFiltersOpen}
+              side="bottom"
+              align="end"
+              trigger={
+                <Button
+                  className={`inbox-header-button${query || source || project ? " active" : ""}`}
+                  aria-label="任务筛选"
+                >
+                  <Filter size={15} />
+                  <span>筛选</span>
+                </Button>
+              }
+            >
+              <div className="inbox-filter-popover">
+                <SearchInput
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  aria-label="搜索任务"
+                  placeholder="搜索任务…"
+                />
+                <Select
+                  label="筛选来源"
+                  value={source}
+                  onValueChange={setSource}
+                  options={[
+                    { value: "", label: "全部来源" },
+                    ...(
+                      [
+                        "manual",
+                        "schedule",
+                        "channel",
+                        "mcp",
+                        "agent",
+                        "webhook",
+                        "plugin",
+                      ] as const
+                    ).map((kind) => ({ value: kind, label: taskSourceLabel(kind) })),
+                  ]}
+                />
+                <Select
+                  label="筛选项目"
+                  value={project}
+                  onValueChange={setProject}
+                  options={[
+                    { value: "", label: "全部项目" },
+                    ...hub.workspaces
+                      .filter((workspace) =>
+                        items.some((entry) => entry.workspaceId === workspace.id),
+                      )
+                      .map((workspace) => ({ value: workspace.id, label: workspace.name })),
+                  ]}
+                />
+                <Button
+                  className="secondary"
+                  onClick={() => {
+                    setQuery("");
+                    setSource("");
+                    setProject("");
+                  }}
+                >
+                  清除筛选
+                </Button>
+              </div>
+            </Popover>
+            <Popover
+              label="任务动态"
+              className="inbox-activity-menu"
+              open={activityOpen}
+              onOpenChange={setActivityOpen}
+              side="bottom"
+              align="end"
+              trigger={
+                <Button className="inbox-header-button" aria-label="任务动态">
+                  <Activity size={15} />
+                  <span>动态</span>
+                </Button>
+              }
+            >
+              <div className="inbox-activity-popover">
+                <strong>最近更新</strong>
+                {[...items]
+                  .sort((a, b) => b.updatedAt - a.updatedAt)
+                  .slice(0, 7)
+                  .map((entry) => (
+                    <Button
+                      key={entry.id}
+                      onClick={() => {
+                        setActivityOpen(false);
+                        void open(entry);
+                      }}
+                    >
+                      <span>{entry.title}</span>
+                      <small>
+                        {inboxStageName(entry)} ·{" "}
+                        {new Date(entry.updatedAt).toLocaleTimeString("zh-CN", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </small>
+                    </Button>
+                  ))}
+                {!items.length && (
+                  <Empty
+                    size="compact"
+                    className="inbox-activity-empty"
+                    image={<Activity size={18} strokeWidth={1.5} />}
+                    title="还没有任务动态"
+                    description="创建任务后，即可查看最新进展"
+                  >
+                    <Button
+                      className="primary inbox-empty-action"
+                      onClick={() => {
+                        setActivityOpen(false);
+                        create();
+                      }}
+                    >
+                      创建第一个任务
+                    </Button>
+                  </Empty>
+                )}
+              </div>
+            </Popover>
+            <Popover
+              label="显示设置"
+              className="inbox-display-menu"
+              open={displayOpen}
+              onOpenChange={setDisplayOpen}
+              side="bottom"
+              align="end"
+              trigger={
+                <Button className="inbox-header-button" aria-label="显示设置">
+                  <Settings2 size={15} />
+                  <span>显示</span>
+                </Button>
+              }
+            >
+              <div className="inbox-display-popover">
+                <strong>显示列</strong>
+                {inboxStages.map((stage) => (
+                  <label key={stage.id}>
+                    <Checkbox
+                      checked={!prefs.hidden.includes(stage.id)}
+                      disabled={!prefs.hidden.includes(stage.id) && visibleStages.length === 1}
+                      onChange={(event) =>
+                        updatePrefs({
+                          hidden: event.target.checked
+                            ? prefs.hidden.filter((id) => id !== stage.id)
+                            : [...prefs.hidden, stage.id],
+                        })
+                      }
+                    />
+                    {stage.label}
+                  </label>
+                ))}
+                <label>
+                  <Checkbox
+                    checked={prefs.compact}
+                    onChange={(event) => updatePrefs({ compact: event.target.checked })}
+                  />
+                  紧凑间距
+                </label>
+                <Button
+                  className="secondary"
+                  onClick={() => {
+                    setSelecting(!selecting);
+                    setChecked([]);
+                    setDisplayOpen(false);
+                  }}
+                >
+                  批量管理
+                </Button>
+              </div>
+            </Popover>
+            <RefreshButton title="刷新任务列表" disabled={!!busy} onRefresh={load} />
+            <Button className="primary inbox-header-new" disabled={!!busy} onClick={() => create()}>
+              <Plus size={15} />
+              <span>新建任务</span>
+            </Button>
+          </header>
+          {selecting && (
+            <div className="inbox-batch-bar">
+              <label>
+                <Checkbox
+                  checked={!!visible.length && visible.every((entry) => checked.includes(entry.id))}
+                  onChange={(event) =>
+                    setChecked(event.target.checked ? visible.map((entry) => entry.id) : [])
+                  }
+                />
+                已选 {checked.length} 项
+              </label>
+              <Button
+                className="secondary"
+                disabled={!checked.length || !!busy}
+                loading={busy === "delete"}
+                onClick={() => void remove(items.filter((entry) => checked.includes(entry.id)))}
+              >
+                <Trash2 size={14} />
+                永久删除所选
+              </Button>
+              <Button
+                className="plain"
+                onClick={() => {
+                  setSelecting(false);
+                  setChecked([]);
+                }}
+              >
+                完成
+              </Button>
+            </div>
+          )}
+          <div className={`inbox-workbench-content${item ? " has-detail" : ""}`}>
+            {!loaded && loadError ? (
+              <ErrorState error={loadError} title="无法读取任务">
+                <Button className="secondary" onClick={() => void load()}>
+                  重试
+                </Button>
+              </ErrorState>
+            ) : !loaded ? (
+              <div className="inbox-board-loading" role="status">
+                正在读取任务…
+              </div>
+            ) : (
+              <TaskInboxBoard
+                items={visible}
+                selectedId={item?.id}
+                checked={checked}
+                selecting={selecting}
+                busy={!!busy}
+                visibleStages={visibleStages}
+                compact={prefs.compact}
+                filtered={!!query || !!source || !!project}
+                onResetFilters={() => {
+                  setQuery("");
+                  setSource("");
+                  setProject("");
+                }}
+                agentName={agentName}
+                projectName={projectName}
+                canExecute={(entry) => !taskInboxExecutionUnavailable(entry, hub)}
+                onOpen={(entry) => void open(entry)}
+                onCreate={create}
+                onCheck={(id) =>
+                  setChecked((previous) =>
+                    previous.includes(id)
+                      ? previous.filter((value) => value !== id)
+                      : [...previous, id],
+                  )
+                }
+                onSelectColumn={(stage) => {
+                  setSelecting(true);
+                  setChecked(
+                    visible
+                      .filter((entry) => taskInboxStage(entry) === stage)
+                      .map((entry) => entry.id),
+                  );
+                }}
+                onHide={(stage) => updatePrefs({ hidden: [...prefs.hidden, stage] })}
+                onDelete={(entries) => void remove(entries)}
+                onMove={move}
+                onRework={(entry) => {
+                  setRework(entry);
+                  setReviewNote("");
+                }}
+              />
+            )}
+            {item && (
+              <section
+                className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}`}
+                aria-label="任务详情"
+              >
+                <header className="inbox-task-detail-header">
+                  <div className="inbox-detail-topline">
+                    <span>
+                      {projectName(item.workspaceId)} · {inboxStageName(item)}
+                    </span>
+                    <div>
+                      <Button
+                        className="icon-button"
+                        aria-label={expanded ? "收起任务详情" : "展开任务详情"}
+                        onClick={() => setExpanded(!expanded)}
+                      >
+                        {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                      </Button>
+                      <Menu
+                        label="任务更多操作"
+                        items={[
+                          {
+                            label: "永久删除任务",
+                            danger: true,
+                            disabled: !!busy,
+                            onSelect: () => void remove([item]),
+                          },
+                        ]}
+                      />
+                      <Button
+                        className="icon-button"
+                        aria-label="关闭任务详情"
+                        onClick={() => {
+                          active.current++;
+                          setItem(undefined);
+                        }}
+                      >
+                        <X size={17} />
+                      </Button>
+                    </div>
+                  </div>
+                  <h2>{item.title}</h2>
+                </header>
+                <div className="inbox-detail-tabs" role="group" aria-label="任务详情内容">
+                  {(
+                    [
+                      ["task", "任务"],
+                      ["session", "执行会话"],
+                      ["review", "交付与审核"],
+                      ["source", "来源记录"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <Button
+                      key={id}
+                      className={tab === id ? "active" : ""}
+                      aria-pressed={tab === id}
+                      onClick={() => setTab(id)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+                <div className="inbox-task-detail-body">
+                  {tab === "task" && (
+                    <div className="inbox-detail-document">
+                      {editable ? (
+                        <>
+                          <TaskInboxFields
+                            draft={draft}
+                            item={item}
+                            disabled={!!busy}
+                            onChange={change}
+                          />
+                          {item.clarificationNote && taskInboxStage(item) === "clarify" && (
+                            <p className="inbox-clarification-note">
+                              待澄清：{item.clarificationNote}
+                            </p>
+                          )}
+                          <footer className="inbox-editor-actions">
+                            <Button
+                              className="secondary"
+                              disabled={!!busy || !draft.title.trim()}
+                              loading={busy === "save"}
+                              onClick={saveDraft}
+                            >
+                              保存任务
+                            </Button>
+                            <Button
+                              className="primary"
+                              disabled={
+                                !!busy ||
+                                !!executionUnavailable ||
+                                !!taskInboxMissing({ ...item, ...draft })
+                              }
+                              loading={busy === "start"}
+                              onClick={start}
+                            >
+                              开始执行
+                            </Button>
+                          </footer>
+                          {executionUnavailable && (
+                            <p className="inbox-muted" role="status">
+                              {executionUnavailable}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <h3>任务目标</h3>
+                          <p className="inbox-readonly">{item.instruction}</p>
+                          {item.note && (
+                            <>
+                              <h3>补充要求</h3>
+                              <p className="inbox-readonly">{item.note}</p>
+                            </>
+                          )}
+                          <div className="inbox-task-facts">
+                            <span>项目</span>
+                            <span>{projectName(item.workspaceId)}</span>
+                            <span>执行器</span>
+                            <span>{agentName(item.agentId)}</span>
+                            <span>当前状态</span>
+                            <span>{inboxStageName(item)}</span>
+                          </div>
+                          {taskInboxStage(item) === "ready" && item.executionLinked && (
+                            <Button
+                              className="primary"
+                              disabled={!!busy || !!executionUnavailable}
+                              loading={busy === "start"}
+                              onClick={start}
+                            >
+                              继续执行
+                            </Button>
+                          )}
+                          {executionUnavailable && taskInboxStage(item) === "ready" && (
+                            <p className="inbox-muted" role="status">
+                              {executionUnavailable}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {item.sessionId && item.executionLinked && session && (
+                    <div
+                      className="inbox-task-conversation"
+                      hidden={tab !== "session"}
+                      inert={tab !== "session"}
+                    >
+                      <Conversation key={item.sessionId} sessionId={item.sessionId} embedded />
+                    </div>
+                  )}
+                  {tab === "session" && !(item.sessionId && item.executionLinked && session) && (
+                    <Empty
+                      size="compact"
+                      image={<Inbox />}
+                      title={item.sessionId ? "关联会话暂不可用" : "任务尚无执行会话"}
+                      description={
+                        item.sessionId
+                          ? "任务记录仍然保留，可刷新后重试。"
+                          : item.recordedStage
+                            ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
+                            : "确认任务说明后开始执行，会在这里显示完整会话。"
+                      }
+                    >
+                      <Button className="secondary" onClick={() => void load()}>
+                        刷新任务
+                      </Button>
+                    </Empty>
+                  )}
+                  {tab === "review" && (
+                    <TaskInboxReview
+                      item={item}
+                      busy={!!busy}
+                      reworkUnavailable={taskInboxExecutionUnavailable(item, hub)}
+                      onAccept={() =>
+                        void perform("accept", async () => {
+                          replace(await taskInbox.review(item, "approve"));
+                          message("交付已通过审核。", "success");
+                        })
+                      }
+                      onRework={() => {
+                        setRework(item);
+                        setReviewNote("");
+                      }}
+                      onSession={() => setTab("session")}
+                    />
+                  )}
+                  {tab === "source" && (
+                    <div className="inbox-detail-document">
+                      <h3>采集来源</h3>
+                      <p>
+                        {taskSourceLabel(item.source.kind)} · {item.source.name}
+                      </p>
+                      <p className="inbox-muted">
+                        {new Date(item.createdAt).toLocaleString("zh-CN")}
+                      </p>
+                      <h3>发现依据</h3>
+                      <p className="inbox-readonly">{item.source.evidence || "未附发现依据。"}</p>
+                      <h3>原始提案</h3>
+                      <p className="inbox-readonly">
+                        {item.original?.instruction || item.instruction}
+                      </p>
+                      {item.source.eventId && (
+                        <p className="inbox-muted">事件：{item.source.eventId}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        </main>
+        <TaskInboxSources
+          open={sources}
+          onClose={() => setSources(false)}
+          onOpen={(id) => {
+            setSources(false);
+            hub.update({ inboxTargetId: id });
+          }}
+        />
+        <TaskInboxArtifactPreview sessionId={item?.sessionId} />
+        <TaskInboxDeliveryPreview sessionId={item?.sessionId} />
+        {creating && (
+          <Modal
+            title="新建任务"
+            className="task-inbox-create-modal"
+            onClose={() => {
+              if (!busy) setCreating(false);
+            }}
+          >
+            <div>
+              <div className="inbox-field">
+                <span>创建阶段</span>
+                <Select
+                  label="创建阶段"
+                  value={createStage}
+                  disabled={!!busy}
+                  onValueChange={(value) => setCreateStage(value as InboxBoardStage)}
+                  options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
+                />
+              </div>
+              <TaskInboxFields draft={draft} disabled={!!busy} onChange={change} />
+              {createStage === "clarify" && (
+                <label className="inbox-field">
+                  <span>待澄清内容</span>
+                  <Textarea
+                    value={clarification}
+                    onChange={(event) => setClarification(event.target.value)}
+                    aria-label="待澄清内容"
+                    disabled={!!busy}
+                    placeholder="需要补充哪些信息？"
+                  />
+                </label>
+              )}
+              {["review", "done"].includes(createStage) && (
+                <label className="inbox-field">
+                  <span>交付依据</span>
+                  <Textarea
+                    value={evidence}
+                    onChange={(event) => setEvidence(event.target.value)}
+                    aria-label="交付依据"
+                    disabled={!!busy}
+                    placeholder="说明已完成的工作、产出位置与验证结果…"
+                  />
+                  <small>登记已有交付，不创建执行会话。</small>
+                </label>
+              )}
+              {createMissing && (
+                <p className="inbox-create-validation" role="status">
+                  {createMissing}
+                </p>
+              )}
+              <div className="modal-actions">
+                <Button className="secondary" disabled={!!busy} onClick={() => setCreating(false)}>
+                  取消
+                </Button>
+                <Button
+                  className="primary"
+                  disabled={!!busy || !!createMissing}
+                  loading={busy === "create"}
+                  onClick={createTask}
+                >
+                  创建任务
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
+        {rework && (
+          <Modal
+            title="提出修改"
+            className="task-inbox-rework-modal"
+            onClose={() => {
+              if (!busy) setRework(undefined);
+            }}
+          >
+            <div>
+              <p className="inbox-muted">
+                修改意见会发送到本任务的原执行会话，上一轮交付与审核记录保留。
+              </p>
+              <label className="inbox-field">
+                <span>修改意见</span>
+                <Textarea
+                  value={reviewNote}
+                  onChange={(event) => setReviewNote(event.target.value)}
+                  aria-label="修改意见"
+                  disabled={!!busy}
+                  placeholder="具体需要修改哪些内容？"
+                />
+              </label>
+              <div className="modal-actions">
+                <Button
+                  className="secondary"
+                  disabled={!!busy}
+                  onClick={() => setRework(undefined)}
+                >
+                  取消
+                </Button>
+                <Button
+                  className="primary"
+                  disabled={
+                    !!busy || !reviewNote.trim() || !!taskInboxExecutionUnavailable(rework, hub)
+                  }
+                  loading={busy === "rework"}
+                  onClick={() =>
+                    void perform("rework", async () => {
+                      const updated = await taskInbox.review(rework, "changes", reviewNote);
+                      replace(updated);
+                      setItem(updated);
+                      setTab("session");
+                      setRework(undefined);
+                    })
+                  }
+                >
+                  提交修改并继续
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
       </div>
-    </div>
+    </ConversationSessionScope>
   );
 }

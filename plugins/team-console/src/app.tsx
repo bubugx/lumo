@@ -1,204 +1,950 @@
-import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Button, MessageFeedback, useMotion } from "@lumo/ui";
-import { isReducedMotion } from "@lumo/ui/motion";
-import { ResourceDeliveries } from "@lumo/team-view/ResourceDeliveries";
+import { Button, Empty, ErrorState, SearchInput, message, useMotion } from "@lumo/ui";
+import { Select } from "@lumo/ui/select";
 import { Pipeline } from "@lumo/team-view/Pipeline";
-import { labels, stateAt, timelineFor } from "@lumo/team-view/model";
+import { ResourceDeliveries } from "@lumo/team-view/ResourceDeliveries";
 import { durationLabel, timeLabel } from "@lumo/team-view/pipeline";
-import { consoleView } from "./model.ts";
-import { NetworkScene } from "./NetworkScene.tsx";
-import { DeckResizeHandle } from "./DeckResizeHandle.tsx";
-import { relationshipLabels, roleNetwork } from "./role-network.ts";
+import { labels, timelineFor } from "@lumo/team-view/model";
 import {
   Activity,
-  CheckCircle2,
   AlertCircle,
-  Users,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
   ChevronDown,
-  X,
-  ShieldCheck,
-  Pause,
-  Play,
-  Radio,
-  Layers,
-  Gauge,
-  Terminal,
-  Package,
-  ArrowUpRight,
+  ChevronRight,
+  Circle,
   Clock3,
-  Orbit,
-  LocateFixed,
-  PanelsTopLeft,
+  FileText,
+  GitBranch,
+  Link2,
+  Loader2,
+  Monitor,
+  Network,
+  Package,
+  Pause,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Terminal,
+  Users,
+  Workflow,
+  X,
 } from "lucide-react";
+import {
+  canOfferRecovery,
+  connectionLabels,
+  taskPresentation,
+  taskStatusLabels,
+  workspaceView,
+} from "./model.ts";
+import { DeckResizeHandle } from "./DeckResizeHandle.tsx";
 
-function RoleDetails({ selection, role, model, name, onClose, onLocate }: any) {
-  const ref = useRef<any>(null);
-  useEffect(() => {
-    ref.current.showModal();
-    return () => ref.current?.close();
-  }, []);
-  const tasks = role.tasks,
-    sorted = [...tasks].sort(
-      (a, b) => Number(b.id === selection.taskId) - Number(a.id === selection.taskId),
-    );
+type View = "roles" | "devices" | "handoffs";
+type DetailTab = "record" | "artifacts" | "environment";
+type Selection = { taskId: string; attemptId?: string } | null;
+type Preference = {
+  view: View;
+  query: string;
+  filter: string;
+  relation: boolean;
+  selection: Selection;
+  detailTab: DetailTab;
+  scroll: number;
+};
+const defaults = (): Preference => ({
+  view: "roles",
+  query: "",
+  filter: "all",
+  relation: false,
+  selection: null,
+  detailTab: "record",
+  scroll: 0,
+});
+const preferences = new Map<string, Preference>();
+const detailLabels = { record: "成果与记录", artifacts: "变更与产物", environment: "环境与会话" };
+const asKey = (value: any) => (value === undefined || value === null ? "" : String(value));
+const actionTitles: Record<string, string> = {
+  focus: "前往处理",
+  supplement: "补充要求",
+  reconcile: "核对任务",
+  "source-session": "打开源会话",
+  changes: "查看变更",
+  artifact: "打开成果",
+  "manage-role": "管理角色",
+};
+const phaseLabels: Record<string, string> = {
+  plan: "规划",
+  work: "执行",
+  coordinate: "调度",
+  review: "复核",
+  deliver: "交付",
+};
+
+function Status({ task }: { task: any }) {
+  const Icon =
+    task.state === "completed"
+      ? CheckCircle2
+      : ["error", "failed", "uncertain", "approval", "waiting"].includes(task.state)
+        ? AlertCircle
+        : ["cancelled", "stopped", "superseded"].includes(task.state)
+          ? Square
+          : task.state === "paused"
+            ? Pause
+            : ["running", "retrying", "dispatching", "preparing", "stopping"].includes(task.state)
+              ? Activity
+              : Clock3;
   return (
-    <dialog
-      ref={ref}
-      className="console-drawer"
-      aria-label="角色执行详情"
-      onCancel={onClose}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="drawer-surface">
-        <header>
-          <div>
-            <h2>{role.name}</h2>
-            <p className="drawer-subtitle">
-              {role.coordinator ? "总调度 · " : ""}
-              {role.completed} / {role.total} 项任务完成 ·{" "}
-              {role.artifacts.length + role.resources.length} 件成果
-            </p>
-          </div>
-          <Button className="icon-control" aria-label="关闭详情" onClick={onClose}>
-            <X size={18} />
-          </Button>
-        </header>
-        <div className="drawer-content">
-          <section className="role-deliveries" aria-label="角色交付成果">
-            <h3>
-              <Package size={15} aria-hidden="true" />
-              交付成果
-            </h3>
-            {role.artifacts.map((artifact) => (
-              <article
-                className="role-artifact"
-                key={JSON.stringify([artifact.taskId, artifact.path])}
-              >
-                <strong>{artifact.title}</strong>
-                <code>{artifact.path}</code>
-                {artifact.summary && <p>{artifact.summary}</p>}
-              </article>
-            ))}
-            <ResourceDeliveries resources={role.resources} />
-            {!role.artifacts.length && !role.resources.length && <p>暂无已登记的成果。</p>}
-          </section>
-          {role.relationships.length > 0 && (
-            <section className="role-relationships" aria-label="角色协作关系">
-              <h3>
-                <Users size={15} aria-hidden="true" />
-                协作关系
-              </h3>
-              <ul>
-                {role.relationships.map((relationship) => (
-                  <li key={relationship.id}>
-                    <span>
-                      {name(relationship.from)} → {name(relationship.to)}
-                    </span>
-                    <small>
-                      {[...relationship.kinds].map((kind) => relationshipLabels[kind]).join(" / ")}{" "}
-                      · {relationship.taskIds.size} 项任务
-                    </small>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          <section className="role-execution" aria-label="角色执行记录">
-            <h3>
-              <Terminal size={15} aria-hidden="true" />
-              执行记录
-            </h3>
-            {sorted.map((t) => {
-              const m = model.latest.get(t.id),
-                time = model.times.get(t.id);
-              return (
-                <article key={t.id} className={t.id === selection.taskId ? "selected-task" : ""}>
-                  <span className={"task-state " + t.status}>
-                    {labels[t.status]} · {labels[t.phase]}
-                  </span>
-                  <h4>
-                    <Button
-                      className="locate-record"
-                      onClick={() => onLocate(t.id)}
-                      aria-label={`定位执行卡片：${t.title}`}
-                    >
-                      <span>{t.title}</span>
-                      <LocateFixed size={14} aria-hidden="true" />
-                    </Button>
-                  </h4>
-                  <dl>
-                    <dt>开始时间</dt>
-                    <dd>{timeLabel(time?.startedAt)}</dd>
-                    <dt>结束时间</dt>
-                    <dd>{timeLabel(time?.endedAt)}</dd>
-                    <dt>累计执行</dt>
-                    <dd>{durationLabel(time?.elapsedMs)}</dd>
-                    <dt>模型 / 深度</dt>
-                    <dd>
-                      {m?.configuration?.model || "尚未返回"} /{" "}
-                      {m?.configuration?.reasoningEffort || "默认"}
-                    </dd>
-                  </dl>
-                  {t.waitingReason && <p>{t.waitingReason}</p>}
-                  {t.instruction && <p>{t.instruction}</p>}
-                  <p>上下文来源：{t.contextSources?.join("、") || "尚未派发"}</p>
-                  {m?.health && <p className="task-health">{m.health.detail}</p>}
-                  {m?.text && (
-                    <details open={t.status === "error"}>
-                      <summary>
-                        公开执行输出 <ChevronDown size={12} />
-                      </summary>
-                      <pre>{m.text}</pre>
-                    </details>
-                  )}
-                  {!!m?.tools?.length && (
-                    <details>
-                      <summary>
-                        工具记录 · {m.tools.length} 项 <ChevronDown size={12} />
-                      </summary>
-                      <ul className="role-tools">
-                        {m.tools.map((tool) => (
-                          <li key={tool.id}>
-                            {tool.name}
-                            {tool.status && <span>{labels[tool.status] || tool.status}</span>}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </article>
-              );
-            })}
-            {!tasks.length && <p className="muted">该角色尚未分配任务。</p>}
-          </section>
-        </div>
-      </div>
-    </dialog>
+    <span className={`task-status status-${task.state}`} title={task.detail}>
+      <Icon size={13} aria-hidden="true" />
+      {task.label}
+    </span>
   );
 }
+
+function Tabs({
+  value,
+  options,
+  onChange,
+  label,
+  testPrefix,
+}: {
+  value: string;
+  options: { id: string; label: string; count?: number; icon?: any }[];
+  onChange: (id: string) => void;
+  label: string;
+  testPrefix?: string;
+}) {
+  return (
+    <div
+      className="console-tabs"
+      role="tablist"
+      aria-label={label}
+      onKeyDown={(event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        const focused = (event.target as HTMLElement).closest('[role="tab"]');
+        const index = Math.max(
+          0,
+          options.findIndex((option) =>
+            focused ? focused.id === `${testPrefix}-${option.id}` : option.id === value,
+          ),
+        );
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? options.length - 1
+              : (index + (event.key === "ArrowRight" ? 1 : -1) + options.length) % options.length;
+        event.preventDefault();
+        onChange(options[next].id);
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+      }}
+    >
+      {options.map(({ id, label: text, count, icon: Icon }) => (
+        <Button
+          key={id}
+          id={`${testPrefix}-${id}`}
+          data-testid={`${testPrefix}-${id}`}
+          role="tab"
+          tabIndex={value === id ? 0 : -1}
+          aria-selected={value === id}
+          aria-controls={`${testPrefix}-panel-${id}`}
+          className={value === id ? "selected" : ""}
+          onClick={() => onChange(id)}
+        >
+          {Icon && <Icon size={14} aria-hidden="true" />}
+          <span>{text}</span>
+          {count !== undefined && <small>{count}</small>}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+function ActionButton({
+  action,
+  target = {},
+  execute,
+  capabilities,
+  busy,
+  children,
+  className = "",
+  ...props
+}: any) {
+  if (!capabilities.has(action)) return null;
+  const identity = [action, target.taskId, target.attemptId, target.requestId, target.path].join(
+    ":",
+  );
+  return (
+    <Button
+      type="button"
+      className={`text-button ${className}`}
+      data-testid={`action-${action}`}
+      disabled={Boolean(busy)}
+      loading={busy === identity}
+      onClick={() => execute(action, target)}
+      {...props}
+    >
+      {children || actionTitles[action]}
+    </Button>
+  );
+}
+
+function TaskRow({ task, selected, onSelect, actionProps }: any) {
+  const branch = task.attempt?.branch || task.branch;
+  const latest = task.detail || task.message?.text?.trim().split(/\n/).filter(Boolean).at(-1);
+  return (
+    <article
+      className={`task-row ${selected ? "is-selected" : ""}`}
+      data-task-id={task.id}
+      data-testid={`console-task-${task.id}`}
+    >
+      <Button
+        type="button"
+        className="task-open"
+        aria-current={selected ? "true" : undefined}
+        onClick={() => onSelect(task.id)}
+        aria-label={`查看执行现场：${task.title}`}
+      >
+        <span className="task-row-title">
+          <strong title={task.title}>{task.title}</strong>
+          <Status task={task} />
+        </span>
+        <span className="task-row-meta">
+          <span>
+            <Monitor size={12} />
+            {task.deviceName}
+          </span>
+          <span>{phaseLabels[task.phase] || "任务"}</span>
+          {branch && (
+            <span title={branch}>
+              <GitBranch size={12} />
+              {branch}
+            </span>
+          )}
+          {task.timing?.elapsedMs !== undefined && (
+            <span>
+              <Clock3 size={12} />
+              {durationLabel(task.timing.elapsedMs)}
+            </span>
+          )}
+        </span>
+        {latest && (
+          <span className="task-row-summary" title={latest}>
+            {latest}
+          </span>
+        )}
+      </Button>
+      <div className="task-row-actions">
+        {task.canSupplement && (
+          <ActionButton
+            {...actionProps}
+            action="supplement"
+            target={{ taskId: task.id, attemptId: task.attempt?.id }}
+          />
+        )}
+        <Button type="button" className="text-button" onClick={() => onSelect(task.id)}>
+          查看现场
+          <ChevronRight size={13} />
+        </Button>
+      </div>
+    </article>
+  );
+}
+
+function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: any) {
+  const visible = groups
+    .map((group) => ({ ...group, filtered: group.tasks.filter(matches) }))
+    .filter((group) => group.filtered.length || (!group.tasks.length && matches.empty));
+  if (!visible.length)
+    return (
+      <Empty
+        size="compact"
+        image={false}
+        title="没有匹配的任务"
+        description="试试其他关键词或切换任务状态。"
+      />
+    );
+  return (
+    <div className="task-groups">
+      {visible.map((group) => {
+        const running = group.tasks.filter((task) =>
+          ["running", "retrying", "model_wait", "tool_wait", "checkpoint"].includes(task.state),
+        ).length;
+        const waiting = group.tasks.filter((task) =>
+          ["pending", "approval", "waiting", "paused", "uncertain", "stopping"].includes(
+            task.state,
+          ),
+        ).length;
+        const complete = group.tasks.filter((task) => task.status === "completed").length;
+        return (
+          <section className="task-group" key={group.id} data-testid={`${kind}-group-${group.id}`}>
+            <header className="group-heading">
+              <span
+                className={`group-avatar ${kind === "devices" ? "is-device" : ""}`}
+                aria-hidden="true"
+              >
+                {kind === "devices" ? (
+                  <Monitor size={17} />
+                ) : (
+                  group.name?.slice(0, 1) || <Users size={16} />
+                )}
+              </span>
+              <div>
+                <h2>
+                  {group.name || "未命名"}
+                  {group.coordinator && <span className="quiet-tag">总调度</span>}
+                </h2>
+                <p>
+                  {kind === "devices" ? (
+                    <>
+                      <span className={`connection-state ${group.status}`}>
+                        <Circle size={7} fill="currentColor" />
+                        {connectionLabels[group.status] || "状态未记录"}
+                      </span>
+                      {group.workspaceName && (
+                        <span title={group.projectPath}>{group.workspaceName}</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {running
+                        ? `${running} 项执行中`
+                        : waiting
+                          ? `${waiting} 项等待中`
+                          : complete === group.tasks.length && complete
+                            ? "本轮任务已结束"
+                            : "按任务调度"}
+                    </>
+                  )}
+                  <span>
+                    {complete} / {group.tasks.length} 项完成
+                  </span>
+                </p>
+              </div>
+              {kind === "devices" && running > 0 && (
+                <span className="group-occupancy">{running} 项占用</span>
+              )}
+            </header>
+            {group.filtered.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                selected={asKey(selected?.taskId) === asKey(task.id)}
+                onSelect={onSelect}
+                actionProps={actionProps}
+              />
+            ))}
+            {!group.filtered.length && (
+              <p className="section-empty">
+                本轮尚未分配任务{kind === "devices" && group.enabled ? "，已允许调度。" : "。"}
+              </p>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function Handoffs({ items, model, query, onSelect }: any) {
+  const filtered = items.filter(
+    (handoff) =>
+      !query ||
+      [handoff.title, handoff.summary, model.roleById.get(asKey(handoff.fromRoleId))?.name]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(query.toLocaleLowerCase()),
+  );
+  if (!filtered.length)
+    return (
+      <Empty
+        size="compact"
+        image={<Link2 size={25} />}
+        title={query ? "没有匹配的交接" : "尚未形成共享交接"}
+        description={
+          query ? "试试其他关键词。" : "角色公开的结论、成果版本和实际交接关系会显示在这里。"
+        }
+      />
+    );
+  return (
+    <div className="handoff-list">
+      {filtered.map((handoff) => {
+        const recipients = (handoff.toTaskIds || []).map(
+          (id) => model.taskById.get(asKey(id))?.title || id,
+        );
+        const consumed = handoff.consumedByTaskIds?.length > 0;
+        const provided = handoff.providedToTaskIds?.length > 0;
+        return (
+          <article className="handoff-row" key={handoff.id} data-testid={`handoff-${handoff.id}`}>
+            <div className="handoff-title">
+              <Link2 size={15} />
+              <strong>{handoff.title || "公开交接"}</strong>
+              <span className="quiet-tag">
+                {consumed ? "已记录使用" : provided ? "已随任务提供" : "可供引用"}
+              </span>
+            </div>
+            <p className="handoff-route">
+              {model.roleById.get(asKey(handoff.fromRoleId))?.name ||
+                handoff.task?.roleName ||
+                "来源角色未记录"}
+              {recipients.length > 0 && (
+                <>
+                  <ArrowRight size={12} />
+                  <span>{recipients.join("、")}</span>
+                </>
+              )}
+              {handoff.at !== undefined && <time>{timeLabel(handoff.at)}</time>}
+            </p>
+            <p className="handoff-summary" data-selectable="true">
+              {handoff.summary || "公开结论尚未记录。"}
+            </p>
+            <div className="handoff-footer">
+              <span>
+                {handoff.artifactVersion ? `成果版本 ${handoff.artifactVersion}` : "成果版本未记录"}
+                {handoff.partial && " · 阶段交接，尚未完成"}
+              </span>
+              {handoff.task && (
+                <Button className="text-button" onClick={() => onSelect(handoff.task.id)}>
+                  查看来源
+                  <ChevronRight size={13} />
+                </Button>
+              )}
+            </div>
+            {handoff.contextSources?.length > 0 && (
+              <details>
+                <summary>派发时的资料引用</summary>
+                <p className="record-text">{handoff.contextSources.join("、")}</p>
+              </details>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function Attention({ model, onSelect, actionProps }: any) {
+  const [expanded, setExpanded] = useState(false);
+  if (!model.requests.length && !model.alerts.length) return null;
+  const requests = expanded ? model.requests : model.requests.slice(0, 1);
+  return (
+    <section className="attention" aria-label="需要关注的事项" data-testid="console-attention">
+      <div className="attention-heading">
+        <AlertCircle size={14} />
+        <strong>
+          {model.requests.length
+            ? `${model.requests.length} 项需要处理`
+            : `${model.alerts.length} 项执行需要关注`}
+        </strong>
+        {(model.requests.length > 1 || model.alerts.length > 0) && (
+          <Button
+            className="text-button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? "收起" : "查看全部"}
+            <ChevronDown size={13} />
+          </Button>
+        )}
+      </div>
+      {requests.map((request) => (
+        <div className="attention-row" key={request.id}>
+          <div>
+            <strong>{request.title || "需要处理"}</strong>
+            {request.detail && <p>{request.detail}</p>}
+          </div>
+          <ActionButton
+            {...actionProps}
+            action={request.kind === "reconcile" ? "reconcile" : "focus"}
+            target={{
+              requestId: request.id,
+              taskId: request.taskId,
+              attemptId: request.attemptId,
+              deviceId: request.deviceId,
+            }}
+          />
+          {request.taskId && model.taskById.has(asKey(request.taskId)) && (
+            <Button className="text-button" onClick={() => onSelect(request.taskId)}>
+              查看现场
+            </Button>
+          )}
+        </div>
+      ))}
+      {(expanded || !model.requests.length) &&
+        model.alerts.map((alert) => (
+          <div className="attention-row" key={alert.task.id}>
+            <div>
+              <strong>
+                {alert.label} · {model.taskById.get(asKey(alert.task.id))?.roleName}
+              </strong>
+              <p>{alert.detail}</p>
+            </div>
+            <Button className="text-button" onClick={() => onSelect(alert.task.id)}>
+              查看现场
+              <ChevronRight size={13} />
+            </Button>
+          </div>
+        ))}
+    </section>
+  );
+}
+
+function TaskDetails({
+  task,
+  selectedAttempt,
+  tab,
+  onTab,
+  onAttempt,
+  onBack,
+  model,
+  actionProps,
+}: any) {
+  const attempt =
+    task.attempts.find((item) => asKey(item.id) === asKey(selectedAttempt)) || task.attempt;
+  const historical = Boolean(
+    attempt && task.attempt && asKey(attempt.id) !== asKey(task.attempt.id),
+  );
+  const selectedMessage = historical
+    ? model.messages
+        .filter(
+          (item) =>
+            asKey(item.taskId) === asKey(task.id) && asKey(item.attemptId) === asKey(attempt.id),
+        )
+        .at(-1)
+    : task.message;
+  const shown = historical
+    ? {
+        ...task,
+        attempt,
+        message: selectedMessage,
+        ...taskPresentation({ ...task, status: attempt.status, attempt, message: selectedMessage }),
+      }
+    : task;
+  const artifacts = historical ? attempt.artifacts || [] : task.artifacts;
+  const device =
+    model.deviceGroups.find((item) => item.id === (attempt?.deviceId || task.deviceId)) ||
+    task.device;
+  const target = {
+    taskId: task.id,
+    attemptId: attempt?.id,
+    deviceId: attempt?.deviceId || task.deviceId,
+    sessionId: attempt?.sessionId,
+  };
+  const relevantChecks = historical
+    ? []
+    : model.requirements.filter((requirement) =>
+        requirement.taskIds?.some((id) => asKey(id) === asKey(task.id)),
+      );
+  return (
+    <section className="task-detail" data-testid="console-detail" aria-label="任务执行现场">
+      <header className="detail-heading">
+        <Button className="text-button detail-back" onClick={onBack} aria-label="返回协作列表">
+          <ArrowLeft size={14} />
+          返回
+        </Button>
+        <span className="detail-location">执行现场{historical && " · 历史执行"}</span>
+        <Button className="icon-button" aria-label="关闭执行现场" onClick={onBack}>
+          <X size={15} />
+        </Button>
+      </header>
+      <div className="detail-identity">
+        <h2 tabIndex={-1} data-selectable="true">
+          {task.title}
+        </h2>
+        <p>
+          {task.roleName}
+          <span>·</span>
+          {attempt?.deviceName || task.deviceName}
+          <span>·</span>
+          <Status task={shown} />
+        </p>
+        {task.attempts.length > 1 && (
+          <Select
+            label="查看执行尝试"
+            value={asKey(attempt?.id)}
+            options={task.attempts.map((item, index) => ({
+              value: asKey(item.id),
+              label: `第 ${index + 1} 次执行 · ${item.deviceName || task.deviceName}${asKey(item.id) === asKey(task.attempt?.id) ? " · 当前" : ""}`,
+            }))}
+            onValueChange={onAttempt}
+          />
+        )}
+        <div className="detail-actions">
+          {!historical && task.canSupplement && (
+            <ActionButton {...actionProps} action="supplement" target={target} />
+          )}
+          {canOfferRecovery(task, attempt, historical) && (
+            <ActionButton {...actionProps} action="reconcile" target={target}>
+              核对与接续
+            </ActionButton>
+          )}
+          <ActionButton {...actionProps} action="source-session" target={target} />
+          {model.roleGroups.some(
+            (role) => asKey(role.id) === asKey(task.roleId) && role.manageable,
+          ) && <ActionButton {...actionProps} action="manage-role" target={target} />}
+        </div>
+      </div>
+      <Tabs
+        value={tab}
+        label="执行现场内容"
+        testPrefix="detail-tab"
+        options={Object.entries(detailLabels).map(([id, label]) => ({ id, label }))}
+        onChange={onTab}
+      />
+      <div
+        className="detail-scroll"
+        role="tabpanel"
+        id={`detail-tab-panel-${tab}`}
+        aria-labelledby={`detail-tab-${tab}`}
+      >
+        {tab === "record" && (
+          <>
+            {shown.detail && (
+              <section className="detail-section">
+                <h3>当前情况</h3>
+                <p data-selectable="true">{shown.detail}</p>
+              </section>
+            )}
+            <section className="detail-section">
+              <h3>任务要求</h3>
+              <p className="record-text" data-selectable="true">
+                {task.instruction || "任务详细要求未包含在当前记录中。"}
+              </p>
+            </section>
+            <section className="detail-section">
+              <h3>公开执行输出</h3>
+              {selectedMessage?.text ? (
+                <pre className="record-text" data-selectable="true">
+                  {selectedMessage.text}
+                </pre>
+              ) : (
+                <p className="muted">
+                  {historical
+                    ? "本次历史执行的公开输出未包含在当前记录中。"
+                    : "尚未收到公开输出，后续进展会在这里显示。"}
+                </p>
+              )}
+            </section>
+            {relevantChecks.length > 0 && (
+              <section className="detail-section">
+                <h3>验收证据</h3>
+                {relevantChecks.map((requirement) => {
+                  const check = model.checks.find((item) => item.requirementId === requirement.id);
+                  return (
+                    <div className="check-row" key={requirement.id}>
+                      <ShieldCheck size={14} />
+                      <div>
+                        <strong>{requirement.description}</strong>
+                        <p>
+                          {check
+                            ? `${check.passed ? "通过" : "需修正"} · ${check.evidence}`
+                            : "尚未形成复核证据"}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+            <section className="detail-section">
+              <h3>任务资料来源</h3>
+              <p className="record-text" data-selectable="true">
+                {(attempt?.contextSources || task.contextSources)?.join("、") ||
+                  "派发资料来源尚未记录。"}
+              </p>
+            </section>
+            {!!selectedMessage?.tools?.length && (
+              <details className="detail-section">
+                <summary>工具记录 · {selectedMessage.tools.length} 项</summary>
+                <ul className="tool-records">
+                  {selectedMessage.tools.map((tool) => (
+                    <li key={tool.id}>
+                      <Terminal size={12} />
+                      <span>{tool.name}</span>
+                      <small>{labels[tool.status] || tool.status || "状态未记录"}</small>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            <section className="detail-section">
+              <h3>执行时间</h3>
+              <dl className="detail-facts">
+                <dt>开始</dt>
+                <dd>
+                  {timeLabel(
+                    attempt?.startedAt ?? (!historical ? task.timing?.startedAt : undefined),
+                  )}
+                </dd>
+                <dt>结束</dt>
+                <dd>
+                  {timeLabel(attempt?.endedAt ?? (!historical ? task.timing?.endedAt : undefined))}
+                </dd>
+                {!historical && (
+                  <>
+                    <dt>累计执行</dt>
+                    <dd>{durationLabel(task.timing?.elapsedMs)}</dd>
+                  </>
+                )}
+              </dl>
+            </section>
+          </>
+        )}
+        {tab === "artifacts" && (
+          <>
+            <section className="detail-section">
+              <h3>代码与文件变更</h3>
+              <p className="muted">现场变更反映读取时的工作目录；已交付成果以其记录的版本为准。</p>
+              <ActionButton {...actionProps} action="changes" target={target}>
+                <GitBranch size={13} />
+                查看本次变更
+              </ActionButton>
+            </section>
+            <section className="detail-section">
+              <h3>文件成果{artifacts.length > 0 && <small>{artifacts.length}</small>}</h3>
+              {artifacts.map((artifact, index) => (
+                <article className="artifact-row" key={`${artifact.path || artifact.id}:${index}`}>
+                  <FileText size={15} />
+                  <div>
+                    <strong>{artifact.title || artifact.path || "文件成果"}</strong>
+                    {artifact.path && <code data-selectable="true">{artifact.path}</code>}
+                    {artifact.summary && <p data-selectable="true">{artifact.summary}</p>}
+                    <span className="muted">
+                      {artifact.version ? `交付版本 ${artifact.version}` : "版本未记录"}
+                      {artifact.availability ? ` · ${artifact.availability}` : ""}
+                    </span>
+                    {(artifact.path || artifact.key) && (
+                      <ActionButton
+                        {...actionProps}
+                        action="artifact"
+                        target={{
+                          ...target,
+                          path: artifact.path,
+                          artifactId: artifact.id,
+                          key: artifact.key,
+                        }}
+                      />
+                    )}
+                  </div>
+                </article>
+              ))}
+              {!artifacts.length && (
+                <p className="muted">
+                  {historical ? "当前记录没有包含本次历史执行的成果。" : "尚未登记文件成果。"}
+                </p>
+              )}
+            </section>
+            {!historical && <ResourceDeliveries resources={task.resources} />}
+          </>
+        )}
+        {tab === "environment" && (
+          <>
+            <section className="detail-section">
+              <h3>执行位置</h3>
+              <dl className="detail-facts">
+                <dt>电脑</dt>
+                <dd>{attempt?.deviceName || task.deviceName}</dd>
+                <dt>连接</dt>
+                <dd>
+                  {connectionLabels[device?.status] ||
+                    (task.deviceId === "local" ? "本机" : "尚未核实")}
+                </dd>
+                <dt>项目</dt>
+                <dd>{attempt?.workspaceName || device?.workspaceName || "未记录"}</dd>
+                <dt>工作目录</dt>
+                <dd>{attempt?.cwd || attempt?.projectPath || device?.projectPath || "未记录"}</dd>
+                <dt>分支</dt>
+                <dd>{attempt?.branch || "未记录"}</dd>
+                <dt>输入基线</dt>
+                <dd>{attempt?.baseRevision || "未记录"}</dd>
+              </dl>
+            </section>
+            <section className="detail-section">
+              <h3>实际运行配置</h3>
+              <dl className="detail-facts">
+                <dt>执行器</dt>
+                <dd>{attempt?.agentName || attempt?.agentId || "未记录"}</dd>
+                <dt>模型</dt>
+                <dd>{attempt?.model || selectedMessage?.configuration?.model || "尚未返回"}</dd>
+                <dt>思考深度</dt>
+                <dd>
+                  {attempt?.reasoningEffort ||
+                    selectedMessage?.configuration?.reasoningEffort ||
+                    "未记录"}
+                </dd>
+                <dt>角色配置版本</dt>
+                <dd>
+                  {attempt?.roleVersion ||
+                    selectedMessage?.roleExecution?.configurationVersion ||
+                    "未记录"}
+                </dd>
+                {selectedMessage?.roleExecution && (
+                  <>
+                    <dt>远端派发范围</dt>
+                    <dd>
+                      {selectedMessage.roleExecution.allowedDeviceIds === undefined
+                        ? "沿用会话授权"
+                        : `固定允许 ${selectedMessage.roleExecution.allowedDeviceIds.length} 台电脑`}
+                    </dd>
+                    <dt>执行偏好</dt>
+                    <dd>
+                      {selectedMessage.roleExecution.preferredDeviceId === "local"
+                        ? "优先本机"
+                        : selectedMessage.roleExecution.preferredDeviceId
+                          ? model.deviceGroups.find(
+                              (device) =>
+                                device.id === selectedMessage.roleExecution.preferredDeviceId,
+                            )?.name || "指定协作电脑"
+                          : "按任务选择"}
+                    </dd>
+                  </>
+                )}
+                <dt>接纳情况</dt>
+                <dd>
+                  {taskStatusLabels[attempt?.acceptanceStatus] ||
+                    (attempt?.acceptanceStatus ? "状态待核实" : "未记录")}
+                </dd>
+              </dl>
+            </section>
+            <details className="detail-section">
+              <summary>关联记录标识</summary>
+              <dl className="detail-facts">
+                <dt>任务</dt>
+                <dd>{task.id}</dd>
+                <dt>本次执行</dt>
+                <dd>{attempt?.id || "旧记录未提供"}</dd>
+                <dt>来源执行</dt>
+                <dd>{attempt?.sourceAttemptId || "无"}</dd>
+                <dt>源会话</dt>
+                <dd>{attempt?.sessionId || "未记录"}</dd>
+              </dl>
+            </details>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function RuntimeDeck({ data, model, onSelect }: any) {
+  const [mode, setMode] = useState("");
+  const events = useMemo(() => timelineFor(data), [data]);
+  return (
+    <section className={`runtime-deck ${mode ? "is-expanded" : ""}`} aria-label="协作记录与交付">
+      {mode && <DeckResizeHandle />}
+      <div className="deck-toolbar">
+        <div role="group" aria-label="查看执行记录或交付">
+          <Button
+            className={mode === "logs" ? "selected" : ""}
+            aria-expanded={mode === "logs"}
+            onClick={() => setMode(mode === "logs" ? "" : "logs")}
+          >
+            <Terminal size={13} />
+            执行记录<small>{events.length}</small>
+          </Button>
+          <Button
+            className={mode === "results" ? "selected" : ""}
+            aria-expanded={mode === "results"}
+            onClick={() => setMode(mode === "results" ? "" : "results")}
+          >
+            <Package size={13} />
+            交付成果
+            <small>{(data.run?.artifacts || []).length + (data.resources || []).length}</small>
+          </Button>
+        </div>
+        {mode && (
+          <Button className="icon-button" aria-label="收起执行记录" onClick={() => setMode("")}>
+            <ChevronDown size={14} />
+          </Button>
+        )}
+      </div>
+      {mode && (
+        <div className="deck-content" id="runtime-deck-content">
+          {mode === "logs" ? (
+            <div className="event-list">
+              {events
+                .slice(-80)
+                .reverse()
+                .map((event) => (
+                  <Button
+                    className="event-row"
+                    key={event.id}
+                    disabled={!model.taskById.has(asKey(event.taskId))}
+                    onClick={() => onSelect(event.taskId)}
+                  >
+                    <time>{timeLabel(event.at)}</time>
+                    <span className="event-state">{labels[event.status] || "交流"}</span>
+                    <span>{model.roleById.get(asKey(event.roleId))?.name || "调度记录"}</span>
+                    <strong>{event.title}</strong>
+                    <ChevronRight size={12} />
+                  </Button>
+                ))}
+              {!events.length && <p className="section-empty">尚未记录任务事件。</p>}
+            </div>
+          ) : (
+            <div className="delivery-list">
+              <ResourceDeliveries resources={data.resources || []} />
+              {model.requirements.map((requirement) => {
+                const check = model.checks.find((item) => item.requirementId === requirement.id);
+                return (
+                  <article className="check-row" key={requirement.id}>
+                    <ShieldCheck size={15} />
+                    <div>
+                      <strong>{requirement.description}</strong>
+                      <p>
+                        {check
+                          ? `${check.passed ? "通过" : "需修正"} · ${check.evidence}`
+                          : "等待复核证据"}
+                      </p>
+                    </div>
+                  </article>
+                );
+              })}
+              {(data.run?.artifacts || []).map((artifact, index) => (
+                <article className="artifact-row" key={index}>
+                  <FileText size={15} />
+                  <div>
+                    <strong>{artifact.title}</strong>
+                    <code data-selectable="true">{artifact.path}</code>
+                    <p>{artifact.summary}</p>
+                  </div>
+                </article>
+              ))}
+              {!model.requirements.length &&
+                !data.run?.artifacts?.length &&
+                !data.resources?.length && <p className="section-empty">尚未登记交付成果。</p>}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function App() {
-  const [data, setData] = useState<any>(null),
-    [error, setError] = useState(""),
-    [selection, setSelection] = useState<any>(null),
-    [clock, setClock] = useState(Date.now),
-    [panel, setPanel] = useState(""),
-    [locatedTask, setLocatedTask] = useState<any>(null),
-    [bottom, setBottom] = useState("logs"),
-    [showAll, setShowAll] = useState(false);
-  const [userMotion, setUserMotion] = useState(true),
-    [visible, setVisible] = useState(true),
-    [documentVisible, setDocumentVisible] = useState(!document.hidden),
-    header = useRef<any>(null);
-  const motion = useMotion() && userMotion && visible;
-  const reduced = isReducedMotion();
-  useEffect(() => {
-    const change = () => setDocumentVisible(!document.hidden);
-    document.addEventListener("visibilitychange", change);
-    return () => document.removeEventListener("visibilitychange", change);
-  }, []);
+  const [data, setData] = useState<any>(undefined);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [clock, setClock] = useState(Date.now);
+  const [visible, setVisible] = useState(!document.hidden);
+  const [preference, setPreference] = useState<Preference>(defaults);
+  const [busy, setBusy] = useState("");
+  const [showBrief, setShowBrief] = useState(false);
+  const scrolling = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const currentSession = useRef("");
+  const preferenceRef = useRef(preference);
+  const actionPending = useRef(false);
+  const refreshRef = useRef<() => void>(() => {});
+  const motion = useMotion() && visible;
+  preferenceRef.current = {
+    ...preference,
+    scroll: scrolling.current?.scrollTop ?? preference.scroll,
+  };
+  const patch = (next: Partial<Preference>) => setPreference((old) => ({ ...old, ...next }));
   useEffect(() => {
     let disposed = false,
       pending = false,
@@ -209,589 +955,392 @@ function App() {
         return;
       }
       pending = true;
+      setRefreshing(true);
       try {
         const value = await lumo.invoke("collaboration.snapshot");
-        if (!disposed) {
-          setClock(Date.now());
-          setData((old) => {
-            if (old?.session?.id !== value?.session?.id) {
-              setSelection(null);
-              setLocatedTask(null);
-              setPanel("");
-              setBottom("logs");
-            }
-            return value;
-          });
-          setError("");
+        if (disposed) return;
+        const session = value?.session?.id || "";
+        if (session !== currentSession.current) {
+          if (currentSession.current)
+            preferences.set(currentSession.current, preferenceRef.current);
+          currentSession.current = session;
+          setPreference(preferences.get(session) || defaults());
+          setShowBrief(false);
         }
-      } catch (e) {
-        if (!disposed) setError(e.message);
+        setData(value);
+        setClock(Date.now());
+        setError("");
+      } catch (error) {
+        if (!disposed) setError(error.message || String(error));
       } finally {
         pending = false;
-        if (again && !disposed) {
-          again = false;
-          refresh();
+        if (!disposed) {
+          setLoading(false);
+          setRefreshing(false);
+          if (again) {
+            again = false;
+            void refresh();
+          }
         }
       }
     };
-    refresh();
-    const off = lumo.on("collaboration.changed", refresh),
-      context = lumo.on("context.changed", refresh),
-      surface = lumo.on("surface.changed", (e) => setVisible(e.visible));
+    refreshRef.current = refresh;
+    void refresh();
+    const off = lumo.on("collaboration.changed", refresh);
+    const context = lumo.on("context.changed", refresh);
+    const focus = lumo.on("collaboration.focus", (target) => {
+      if (target?.taskId)
+        setPreference((old) => ({
+          ...old,
+          relation: false,
+          selection: { taskId: asKey(target.taskId), attemptId: target.attemptId },
+        }));
+    });
+    const surface = lumo.on("surface.changed", (event) =>
+      setVisible(Boolean(event.visible) && !document.hidden),
+    );
+    const visibility = () =>
+      setVisible(!document.hidden && document.documentElement.dataset.surface !== "hidden");
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       disposed = true;
       off();
       context();
+      focus();
       surface();
+      document.removeEventListener("visibilitychange", visibility);
+      if (currentSession.current) preferences.set(currentSession.current, preferenceRef.current);
     };
   }, []);
   useEffect(() => {
-    if (data?.run?.status !== "active" || data.run.nextRun || !visible || !documentVisible) return;
-    setClock(Date.now());
+    if (!visible || data?.run?.status !== "active") return;
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [data?.run?.status, data?.run?.nextRun, visible, documentVisible]);
-  useEffect(() => {
-    if (!panel) return;
-    const outside = (e) => {
-        if (!header.current?.contains(e.target)) setPanel("");
-      },
-      escape = (e) => {
-        if (e.key === "Escape") {
-          setPanel("");
-          header.current?.querySelector('[aria-expanded="true"]')?.focus();
-        }
-      };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [panel]);
-  const events = useMemo(() => (data ? timelineFor(data) : []), [data]),
-    view = useMemo(() => (data ? stateAt(data, events, null) : null), [data, events]),
-    model = useMemo(() => consoleView(view, clock), [view, clock]),
-    graph = useMemo(
-      () => (view ? roleNetwork(view, model) : null),
-      [view, model.tasks, model.latest],
-    );
-  const roles = useMemo(
-      () => new Map<any, any>((view?.roles || []).map((r) => [r.id, r])),
-      [view?.roles],
-    ),
-    name = (id) => roles.get(id)?.name || id || "待安排";
-  const select = useCallback((roleId: string, taskId?: string) => {
-    if (roleId) {
-      setPanel("");
-      setSelection({ roleId, taskId });
-    }
+  }, [data?.run?.status, visible]);
+  const model = useMemo(() => workspaceView(data, clock), [data, clock]);
+  const task = model.taskById.get(asKey(preference.selection?.taskId));
+  const select = useCallback((taskId: string) => {
+    returnFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPreference((old) => ({
+      ...old,
+      scroll: scrolling.current?.scrollTop ?? old.scroll,
+      relation: false,
+      selection: { taskId: asKey(taskId) },
+      detailTab: "record",
+    }));
   }, []);
-  if (!view)
+  const closeDetail = () => {
+    const oldId = preference.selection?.taskId;
+    patch({ selection: null });
+    requestAnimationFrame(() => {
+      if (scrolling.current) scrolling.current.scrollTop = preference.scroll;
+      if (returnFocus.current?.isConnected && returnFocus.current.getClientRects().length)
+        returnFocus.current.focus({ preventScroll: true });
+      else
+        scrolling.current
+          ?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(asKey(oldId))}"] .task-open`)
+          ?.focus({ preventScroll: true });
+    });
+  };
+  useLayoutEffect(() => {
+    if (scrolling.current && !preference.selection) scrolling.current.scrollTop = preference.scroll;
+  }, [data?.session?.id, preference.view, Boolean(preference.selection)]);
+  useEffect(() => {
+    if (!preference.selection) return;
+    const frame = requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(".detail-identity h2")?.focus({ preventScroll: true }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [preference.selection?.taskId]);
+  useEffect(() => {
+    if (!preference.selection) return;
+    const escape = (event) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector('[role="listbox"]')
+      ) {
+        event.preventDefault();
+        closeDetail();
+      }
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [preference.selection]);
+  const execute = async (action: string, target: any) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy([action, target.taskId, target.attemptId, target.requestId, target.path].join(":"));
+    try {
+      await lumo.invoke("collaboration.action", { action, ...target });
+    } catch (error) {
+      message(error.message || String(error), "error");
+    } finally {
+      actionPending.current = false;
+      setBusy("");
+    }
+  };
+  const actionProps = { execute, capabilities: model.capabilities, busy };
+  const matches: any = (task) => {
+    const query = preference.query.trim().toLocaleLowerCase();
+    if (
+      query &&
+      ![task.title, task.roleName, task.deviceName, task.detail, task.attempt?.branch]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(query)
+    )
+      return false;
     return (
-      <main className="empty">
-        <Orbit size={36} />
-        <h1>团队执行台</h1>
-        <p>
-          {error ||
-            "开启角色模式并交代目标，这里会显示总调度的实际派工、任务依赖、执行进度和验收结果。"}
-        </p>
+      preference.filter === "all" ||
+      (preference.filter === "running"
+        ? task.status === "running"
+        : preference.filter === "completed"
+          ? task.status === "completed"
+          : preference.filter === "attention"
+            ? [
+                "error",
+                "failed",
+                "uncertain",
+                "approval",
+                "waiting",
+                "retrying",
+                "stopping",
+              ].includes(task.state)
+            : task.status === "pending")
+    );
+  };
+  matches.empty = !preference.query && preference.filter === "all";
+  if (loading && data === undefined)
+    return (
+      <main className="console console-initial" data-testid="console-loading">
+        <Loader2 size={22} aria-hidden="true" />
+        <p role="status">正在读取协作记录…</p>
       </main>
     );
-  const summary = model.summary;
-  const { percent, phase, awaitingNextRun } = summary;
-  const run = view.run,
-    active = run?.status === "active" && !awaitingNextRun,
-    passed = model.checks.filter((c) => c.passed).length;
-  const people = view.roles.map((r) => {
-    const tasks = model.tasks.filter((t) => t.roleId === r.id && t.status !== "superseded");
-    return {
-      ...r,
-      tasks,
-      running: tasks.find((t) => t.status === "running"),
-      completed: tasks.filter((t) => t.status === "completed").length,
-    };
-  });
-  const toggle = (id) => setPanel((old) => (old === id ? "" : id)),
-    artifacts = run?.artifacts || [],
-    resources = data?.resources || [],
-    failed = model.tasks.filter((t) => t.status === "error").length;
+  if (!data)
+    return (
+      <main className="console console-initial" data-testid="console-empty">
+        {error ? (
+          <ErrorState error={error} title="暂时无法读取协作记录">
+            <Button className="secondary" loading={refreshing} onClick={() => refreshRef.current()}>
+              <RefreshCw size={14} />
+              重新读取
+            </Button>
+          </ErrorState>
+        ) : (
+          <Empty
+            image={<Users size={28} />}
+            title="当前会话还没有协作任务"
+            description="在原输入框交代目标、指派角色或电脑，实际分工与结果会显示在这里。"
+          />
+        )}
+      </main>
+    );
   return (
-    <main className={`console mission-console run-${run?.status} ${motion ? "" : "motion-off"}`}>
-      <header className="console-header" ref={header}>
-        <div className="console-topline">
-          <div className="console-brand">
-            <span className="brand-mark">
-              <Orbit size={20} />
-            </span>
-            <div>
-              <span className="eyebrow">LUMO / TEAM OPERATIONS</span>
-              <h1>团队执行台</h1>
-            </div>
-          </div>
-          <div className="mission-name" title={view.session.name}>
-            <span>当前任务</span>
-            <strong>{view.session.name}</strong>
-          </div>
-          <div className="console-live">
-            <span className={`run-state ${run?.status}`}>
-              <Radio size={12} />
-              {phase}
-            </span>
-            <Button
-              className="icon-control"
-              aria-label="切换状态动效"
-              aria-pressed={userMotion && !reduced}
-              disabled={reduced}
-              title={reduced ? "已启用减少动态效果" : "切换网络与状态动效"}
-              onClick={() => setUserMotion((v) => !v)}
-            >
-              {userMotion && !reduced ? <Pause size={13} /> : <Play size={13} />}
-            </Button>
-          </div>
+    <main
+      className={`console${preference.selection ? " has-detail" : ""}`}
+      data-testid="team-console"
+    >
+      <header className="console-header">
+        <div className="console-title">
+          <Workflow size={17} />
+          <h1>团队执行台</h1>
+          <span className="run-label">{model.summary.phase}</span>
+          <Button
+            className="icon-button"
+            loading={refreshing}
+            aria-label="刷新协作记录"
+            title="刷新协作记录"
+            onClick={() => refreshRef.current()}
+          >
+            <RefreshCw size={14} />
+          </Button>
         </div>
-        <div className="console-contextbar">
-          <div className="header-controls">
+        <p className="mission-title" title={data.session.name}>
+          {data.session.name}
+        </p>
+        <div className="console-overview">
+          <span>{model.running} 项执行中</span>
+          <span>
+            已知任务 {model.completed} / {model.activeTasks.length}
+          </span>
+          <span>历时 {durationLabel(model.summary.elapsedMs)}</span>
+          {data.run?.planning?.brief && (
             <Button
-              aria-expanded={panel === "roles"}
-              aria-controls="header-roles"
-              onClick={() => toggle("roles")}
+              className="text-button"
+              aria-expanded={showBrief}
+              onClick={() => setShowBrief(!showBrief)}
             >
-              <Users size={14} />
-              <span>参与角色</span>
-              <b>
-                {view.roles.length}
-                <small> / {view.availableRoleCount}</small>
-              </b>
+              任务简报
               <ChevronDown size={12} />
             </Button>
-            <Button
-              aria-expanded={panel === "context"}
-              aria-controls="header-context"
-              onClick={() => toggle("context")}
-            >
-              <Layers size={14} />
-              <span>上下文</span>
-              <b>
-                {run?.context?.records || 0}
-                <small> 条共享</small>
-              </b>
-              <ChevronDown size={12} />
+          )}
+        </div>
+        {showBrief && (
+          <div className="mission-brief">
+            <p data-selectable="true">{data.run.planning.brief}</p>
+            {data.run.planning.reason && (
+              <details>
+                <summary>为什么这样分工</summary>
+                <p data-selectable="true">{data.run.planning.reason}</p>
+              </details>
+            )}
+          </div>
+        )}
+        {error && (
+          <div className="refresh-error" role="status">
+            <AlertCircle size={14} />
+            <span>更新失败，保留已读取的记录。</span>
+            <Button className="text-button" onClick={() => refreshRef.current()}>
+              重试
             </Button>
-            <Button
-              aria-expanded={panel === "progress"}
-              aria-controls="header-progress"
-              onClick={() => toggle("progress")}
-            >
-              <Gauge size={14} />
-              <span>执行进度</span>
-              <b>
-                {summary.completed}
-                <small> / {summary.total}</small>
-              </b>
-              <ChevronDown size={12} />
-            </Button>
-            {model.alerts.length > 0 && (
+            <details>
+              <summary>详情</summary>
+              <p>{error}</p>
+            </details>
+          </div>
+        )}
+      </header>
+      <div className="console-body">
+        <section className="console-list-pane" aria-label="协作任务列表">
+          <Tabs
+            value={preference.view}
+            label="协作查看方式"
+            testPrefix="console-view"
+            onChange={(view) =>
+              patch({ view: view as View, selection: null, scroll: 0, relation: false })
+            }
+            options={[
+              { id: "roles", label: "角色流水", count: model.roleGroups.length, icon: Users },
+              { id: "devices", label: "协作电脑", count: model.deviceGroups.length, icon: Monitor },
+              { id: "handoffs", label: "共享交接", count: model.handoffs.length, icon: Link2 },
+            ]}
+          />
+          <div className="list-tools">
+            <SearchInput
+              aria-label={preference.view === "handoffs" ? "搜索共享交接" : "搜索任务、角色或电脑"}
+              placeholder={preference.view === "handoffs" ? "搜索交接结论" : "搜索任务、角色或电脑"}
+              value={preference.query}
+              onChange={(event) => patch({ query: event.target.value })}
+            />
+            {preference.view !== "handoffs" && (
+              <Select
+                label="任务状态"
+                value={preference.filter}
+                onValueChange={(filter) => patch({ filter })}
+                options={[
+                  { value: "all", label: "全部状态" },
+                  { value: "running", label: "执行中" },
+                  { value: "pending", label: "等待中" },
+                  { value: "attention", label: "需要关注" },
+                  { value: "completed", label: "已完成" },
+                ]}
+              />
+            )}
+            {preference.view === "roles" && (
               <Button
-                className="attention-trigger"
-                aria-label={`需要关注，共 ${model.alerts.length} 项`}
-                aria-expanded={panel === "alerts"}
-                aria-controls="header-alerts"
-                onClick={() => toggle("alerts")}
+                className={`icon-button${preference.relation ? " selected" : ""}`}
+                title={preference.relation ? "返回角色流水" : "查看任务关系图"}
+                aria-label="查看任务关系图"
+                aria-pressed={preference.relation}
+                onClick={() => patch({ relation: !preference.relation })}
               >
-                <AlertCircle size={14} />
-                <span>需要关注</span>
-                <b>{model.alerts.length}</b>
-                <ChevronDown size={12} />
+                <Network size={16} />
               </Button>
             )}
           </div>
-          <span className="header-elapsed">
-            <Clock3 size={12} />
-            <span>流程历时</span> {durationLabel(summary.elapsedMs)}
-          </span>
-        </div>
-        {panel && (
-          <section
-            className={`header-popover panel-${panel}`}
-            id={`header-${panel}`}
-            aria-label={
-              {
-                roles: "参与角色",
-                context: "全局上下文",
-                progress: "执行进度",
-                alerts: "执行阻塞与故障",
-              }[panel]
-            }
+          <div
+            className="console-scroll"
+            ref={scrolling}
+            role="tabpanel"
+            id={`console-view-panel-${preference.view}`}
+            aria-labelledby={`console-view-${preference.view}`}
+            onScroll={(event) => {
+              preferenceRef.current = {
+                ...preferenceRef.current,
+                scroll: event.currentTarget.scrollTop,
+              };
+            }}
           >
-            <div className="popover-heading">
-              <h2>
-                {
-                  {
-                    roles: "参与角色",
-                    context: "全局上下文",
-                    progress: "执行进度",
-                    alerts: "执行阻塞与故障",
-                  }[panel]
-                }
-              </h2>
-              <Button
-                className="icon-control"
-                aria-label="收起顶部信息"
-                onClick={() => setPanel("")}
-              >
-                <X size={14} />
-              </Button>
-            </div>
-            <div className="popover-content">
-              {panel === "roles" && (
-                <>
-                  <p className="muted">
-                    总调度：{name(run?.coordinatorId)} · 已调用 {view.roles.length} /{" "}
-                    {view.availableRoleCount} 位角色
-                  </p>
-                  <div className="role-grid">
-                    {people.map((r) => (
-                      <Button key={r.id} onClick={() => select(r.id)}>
-                        <span className={`role-avatar ${r.running ? "running" : ""}`}>
-                          {r.name.slice(0, 1)}
-                        </span>
-                        <span>
-                          <strong>{r.name}</strong>
-                          <small>
-                            {r.running
-                              ? r.running.title
-                              : r.tasks.length && r.completed === r.tasks.length
-                                ? "任务已完成"
-                                : "待命"}
-                          </small>
-                        </span>
-                        <ArrowUpRight size={12} />
-                      </Button>
-                    ))}
-                  </div>
-                </>
-              )}
-              {panel === "context" && (
-                <>
-                  <div className="context-facts">
-                    <span>
-                      <strong>{run?.context?.records || 0}</strong> 条共享记录
-                    </span>
-                    <span>角色上下文独立</span>
-                    <span>共享资料按需召回</span>
-                  </div>
-                  <h3>全局简报</h3>
-                  <p>{run?.planning?.brief || "总调度尚未提交全局简报。"}</p>
-                  {run?.planning?.reason && (
-                    <>
-                      <h3>派工依据</h3>
-                      <p>{run.planning.reason}</p>
-                    </>
-                  )}
-                </>
-              )}
-              {panel === "progress" && (
-                <>
-                  <div className="progress-head">
-                    <strong>
-                      {percent ?? "—"}
-                      {percent !== undefined && <small>%</small>}
-                    </strong>
-                    <span>{phase}</span>
-                  </div>
-                  {percent !== undefined && (
-                    <progress aria-label="协作进度" max="100" value={percent} />
-                  )}
-                  <div className="context-facts">
-                    <span>
-                      {summary.completed} / {summary.total} 项已完成
-                    </span>
-                    <span>{summary.running} 项运行中</span>
-                    <span>{failed} 项失败</span>
-                    <span>
-                      {passed} / {model.requirements.length} 项验收通过
-                    </span>
-                  </div>
-                  {run?.detail && <p className="muted">{run.detail}</p>}
-                </>
-              )}
-              {panel === "alerts" &&
-                model.alerts.map((a) => (
-                  <article className="alert-item" key={a.task.id}>
-                    <div>
-                      <AlertCircle size={14} />
-                      <strong>
-                        {a.label} · {name(a.task.roleId)}
-                      </strong>
-                      <Button onClick={() => select(a.task.roleId, a.task.id)}>
-                        查看详情 <ArrowUpRight size={12} />
-                      </Button>
-                    </div>
-                    <p>{a.task.title}</p>
-                    <details>
-                      <summary>故障信息</summary>
-                      <pre>{a.detail}</pre>
-                    </details>
-                  </article>
-                ))}
-            </div>
-          </section>
-        )}
-      </header>
-      <div className="console-network">
-        {locatedTask ? (
-          <div className="console-pipeline">
-            <div className="console-pipeline-heading">
-              <h2>任务流水线</h2>
-              <Button onClick={() => setLocatedTask(null)}>返回角色协作网络</Button>
-            </div>
-            <Pipeline
-              key={locatedTask.revision}
-              view={view}
-              onSelect={select}
-              motion={motion}
-              visible={visible && documentVisible}
-              focusedTaskId={locatedTask.id}
-            />
+            <Attention model={model} onSelect={select} actionProps={actionProps} />
+            {preference.view === "handoffs" ? (
+              <Handoffs
+                items={model.handoffs}
+                model={model}
+                query={preference.query}
+                onSelect={select}
+              />
+            ) : preference.relation ? (
+              <div className="relationship-view">
+                <p className="relationship-note">
+                  实线为任务依赖，虚线为派工与结果交接。点击任务查看执行现场。
+                </p>
+                <Pipeline
+                  view={data}
+                  onSelect={(roleId, taskId) => {
+                    if (taskId) select(taskId);
+                    else {
+                      const first = model.tasks.find((task) => task.roleId === roleId);
+                      if (first) select(first.id);
+                    }
+                  }}
+                  motion={motion}
+                  visible={visible}
+                  network
+                />
+              </div>
+            ) : model.activeTasks.length || model.deviceGroups.length ? (
+              <TaskGroups
+                kind={preference.view}
+                groups={preference.view === "devices" ? model.deviceGroups : model.roleGroups}
+                selected={preference.selection}
+                matches={matches}
+                onSelect={select}
+                actionProps={actionProps}
+              />
+            ) : (
+              <Empty
+                size="compact"
+                image={false}
+                title="尚未派发任务"
+                description="协调者正在准备实际分工，收到宿主记录后会显示。"
+              />
+            )}
           </div>
-        ) : (
-          <NetworkScene
-            graph={graph}
-            sessionId={view.session.id}
-            onSelect={select}
-            motion={motion}
-            active={active}
+        </section>
+        {task && (
+          <TaskDetails
+            key={task.id}
+            task={task}
+            selectedAttempt={preference.selection?.attemptId}
+            tab={preference.detailTab}
+            onTab={(detailTab) => patch({ detailTab })}
+            onAttempt={(attemptId) => patch({ selection: { taskId: asKey(task.id), attemptId } })}
+            onBack={closeDetail}
+            model={model}
+            actionProps={actionProps}
           />
         )}
-        {error && <MessageFeedback>{error}</MessageFeedback>}
-      </div>
-      <section className="runtime-deck" aria-label="运行监控">
-        <DeckResizeHandle />
-        <div className="deck-header">
-          <nav aria-label="运行监控视图">
-            {(
-              [
-                ["logs", "运行日志", Terminal],
-                ["progress", "角色进度", Activity],
-                ["results", "交付结果", Package],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <Button
-                key={id}
-                aria-pressed={bottom === id}
-                onClick={() => {
-                  setBottom(id);
-                  setShowAll(false);
-                }}
-              >
-                <Icon size={13} />
-                {label}
-                <small>
-                  {id === "logs"
-                    ? events.length
-                    : id === "progress"
-                      ? view.roles.length
-                      : artifacts.length + resources.length}
-                </small>
-              </Button>
-            ))}
-          </nav>
-          <div className="deck-actions">
-            <Button
-              className="deck-layout-button"
-              aria-pressed={showAll}
-              aria-label={showAll ? "切回单栏" : "展开三栏"}
-              title={showAll ? "切回单栏" : "展开三栏"}
-              onClick={() => setShowAll((value) => !value)}
-            >
-              <PanelsTopLeft size={14} aria-hidden="true" />
-              <span>{showAll ? "单栏" : "三栏"}</span>
+        {preference.selection && !task && (
+          <section className="task-detail" data-testid="console-detail-missing">
+            <Button className="text-button" onClick={closeDetail}>
+              <ArrowLeft size={14} />
+              返回
             </Button>
-            <span className="deck-status">
-              <i className={active && !model.alerts.length ? "live-dot" : "idle-dot"} />
-              {model.alerts.length ? `${model.alerts.length} 项需要关注` : phase}
-            </span>
-          </div>
-        </div>
-        <div id="runtime-deck-content" className={`deck-content${showAll ? " is-split" : ""}`}>
-          {(showAll || bottom === "logs") && (
-            <section className="deck-pane deck-pane-logs" aria-label="运行日志">
-              {showAll && (
-                <h2>
-                  <Terminal size={13} />
-                  运行日志
-                </h2>
-              )}
-              <div className="run-log">
-                <div className="log-rows">
-                  {events
-                    .slice(-80)
-                    .reverse()
-                    .map((e) => (
-                      <Button
-                        key={e.id}
-                        disabled={!e.roleId}
-                        onClick={() => select(e.roleId, e.taskId)}
-                      >
-                        <time>{timeLabel(e.at)}</time>
-                        <span className={`log-status ${e.status}`}>
-                          {labels[e.status] || "交流"}
-                        </span>
-                        <span className="log-role">{name(e.roleId)}</span>
-                        <span>{e.title}</span>
-                        <ArrowUpRight size={11} />
-                      </Button>
-                    ))}
-                  {!events.length && <p className="muted">等待首次派发事件。</p>}
-                </div>
-                <div className="log-summary">
-                  <div
-                    className="progress-orbit"
-                    role="img"
-                    aria-label={
-                      percent === undefined
-                        ? phase
-                        : `${awaitingNextRun ? "本轮进度" : "协作进度"} ${percent}% · ${phase}`
-                    }
-                  >
-                    <svg viewBox="0 0 84 84" aria-hidden="true">
-                      <circle className="progress-orbit-track" cx="42" cy="42" r="35" />
-                      <circle
-                        className="progress-orbit-value"
-                        cx="42"
-                        cy="42"
-                        r="35"
-                        pathLength="100"
-                        strokeDasharray="100"
-                        strokeDashoffset={100 - (percent ?? 0)}
-                      />
-                      <circle className="progress-orbit-inner" cx="42" cy="42" r="29" />
-                    </svg>
-                    <span>
-                      <strong>
-                        {percent ?? "—"}
-                        {percent !== undefined && <small>%</small>}
-                      </strong>
-                      <small>{awaitingNextRun ? "本轮进度" : "协作进度"}</small>
-                    </span>
-                  </div>
-                  <div className="progress-copy">
-                    <span className="eyebrow">{phase}</span>
-                    <strong>
-                      {summary.completed}
-                      <small> / {summary.total}</small>
-                    </strong>
-                    <span>
-                      {summary.running} 项执行中 · {failed} 项失败
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </section>
-          )}
-          {(showAll || bottom === "progress") && (
-            <section className="deck-pane deck-pane-progress" aria-label="角色进度">
-              {showAll && (
-                <h2>
-                  <Activity size={13} />
-                  角色进度
-                </h2>
-              )}
-              <div className="dispatch-monitor">
-                {people.map((r) => (
-                  <Button key={r.id} onClick={() => select(r.id)}>
-                    <span className={`role-avatar ${r.running ? "running" : ""}`}>
-                      {r.name.slice(0, 1)}
-                    </span>
-                    <span>
-                      <strong>{r.name}</strong>
-                      <small>{r.running?.title || "当前没有执行中的任务"}</small>
-                    </span>
-                    <progress max={Math.max(1, r.tasks.length)} value={r.completed} />
-                    <small>
-                      {r.completed} / {r.tasks.length}
-                    </small>
-                    <ArrowUpRight size={12} />
-                  </Button>
-                ))}
-              </div>
-            </section>
-          )}
-          {(showAll || bottom === "results") && (
-            <section className="deck-pane deck-pane-results" aria-label="交付结果">
-              {showAll && (
-                <h2>
-                  <Package size={13} />
-                  交付结果
-                </h2>
-              )}
-              <div className="delivery-monitor">
-                <div className="delivery-heading">
-                  <ShieldCheck size={16} />
-                  <strong>{run?.review?.verdict === "pass" ? "独立复核通过" : "验收与交付"}</strong>
-                  <span>
-                    {passed} / {model.requirements.length} 项通过
-                  </span>
-                </div>
-                <ResourceDeliveries resources={resources} />
-                {model.requirements.map((r) => {
-                  const check = model.checks.find((c) => c.requirementId === r.id);
-                  return (
-                    <article className="requirement" key={r.id}>
-                      <CheckCircle2 size={14} />
-                      <div>
-                        <strong>{r.description}</strong>
-                        <p>
-                          {check
-                            ? `${check.passed ? "通过" : "需修正"} · ${check.evidence}`
-                            : "等待复核证据"}
-                        </p>
-                      </div>
-                    </article>
-                  );
-                })}
-                {artifacts.map((a, i) => (
-                  <article className="artifact" key={i}>
-                    <strong>{a.title}</strong>
-                    <code>{a.path}</code>
-                    <p>{a.summary}</p>
-                  </article>
-                ))}
-                {!artifacts.length && !resources.length && !model.requirements.length && (
-                  <p className="muted">尚未登记交付成果，后续将显示真实产物和验收证据。</p>
-                )}
-              </div>
-            </section>
-          )}
-        </div>
-        <footer className="console-footer">
-          <span>
-            <Activity size={10} />
-            基于宿主真实执行记录
-          </span>
-          <span>
-            {motion ? "状态动效开启" : "状态动效暂停"} ·{" "}
-            {run?.selectionMode === "auto" ? "自动选角" : "协作任务"} ·{" "}
-            {run?.id?.slice(0, 8) || "尚未启动"}
-          </span>
-        </footer>
-      </section>
-      {selection && graph.roles.has(selection.roleId) && (
-        <RoleDetails
-          key={selection.roleId}
-          selection={selection}
-          role={graph.roles.get(selection.roleId)}
-          model={model}
-          name={name}
-          onClose={() => setSelection(null)}
-          onLocate={(id) => {
-            setSelection(null);
-            setLocatedTask((previous) => ({ id, revision: (previous?.revision || 0) + 1 }));
-          }}
-        />
-      )}
+            <Empty
+              size="compact"
+              image={false}
+              title="当前记录中没有这项任务"
+              description="任务可能已调整或记录被省略，请返回列表查看最新状态。"
+            />
+          </section>
+        )}
+      </div>
+      <RuntimeDeck key={data.session.id} data={data} model={model} onSelect={select} />
     </main>
   );
 }
+
 createRoot(document.getElementById("root")).render(<App />);

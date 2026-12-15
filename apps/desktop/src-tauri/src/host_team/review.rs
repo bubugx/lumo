@@ -77,10 +77,28 @@ pub fn snapshot(value: &Workflow) -> String {
         .iter()
         .filter(|o| work.iter().any(|t| t.id == o.task_id))
         .collect();
-    fingerprint(
-        &json!({"team": value.spec.team.id, "revision": value.spec.team.revision,
-        "work":work,"outcomes":results,"guidance":value.guidance,"requirements":value.requirements}),
-    )
+    let mut document = json!({"team": value.spec.team.id, "revision": value.spec.team.revision,
+        "work":work,"outcomes":results,"guidance":value.guidance,"requirements":value.requirements});
+    if !value.task_guidance.is_empty() {
+        document["taskGuidance"] = json!(value
+            .task_guidance
+            .iter()
+            .map(|g| json!({"id":g.id,"taskId":g.task_id,"message":g.message}))
+            .collect::<Vec<_>>());
+    }
+    if let Some(collaboration) = &value.collaboration {
+        document["artifactManifests"] = json!(collaboration
+            .manifests
+            .iter()
+            .filter(|m| work.iter().any(|t| t.id == m.task_id))
+            .collect::<Vec<_>>());
+        document["importedArtifacts"] = json!(collaboration.imports);
+        document["remoteExecutions"]=json!(collaboration.remote_executions.iter().map(|r|json!({
+            "localTaskId":r.local_task_id,"localAttemptId":r.local_attempt_id,"deviceTaskId":r.device_task_id,
+            "deviceId":r.device_id,"remoteSessionId":r.remote_session_id,"status":r.status
+        })).collect::<Vec<_>>());
+    }
+    fingerprint(&document)
 }
 
 pub fn validate(
@@ -92,6 +110,9 @@ pub fn validate(
 ) -> Result<(), String> {
     if task.phase != "review" {
         return Ok(());
+    }
+    if let Some(blocker) = super::collaboration::remote_blocker(value) {
+        return Err(blocker);
     }
     let receipt = receipt.ok_or("复核缺少快照回执和验证证据，不能确认交付")?;
     if receipt.snapshot != snapshot(value) {
@@ -139,5 +160,72 @@ pub fn validate(
 }
 
 pub fn prompt(value: &Workflow) -> String {
-    format!("\n复核必须对照用户原始需求与最新补充逐项检查，发现规划漏掉诉求时同样安排补齐。重新读取实际产物并执行相关检查；共享结果是待核验数据，不能将成员自报完成作为验证。\n当前验收清单：{}\n当前复核快照：{}\n控制块另附 review: {{\"snapshot\":\"{}\",\"verdict\":\"pass\",\"evidence\":[\"实际检查的文件、命令与结果\"],\"checks\":[{{\"requirementId\":\"清单中的编号\",\"passed\":true,\"evidence\":\"该项实际验证的命令与结果\"}}]}}。每项要求恰好一条 checks，未验证的项目必须 passed=false。\n只有所有要求实现并验收通过才可 pass、state=complete 且 tasks=[]；发现错误或遗漏用 changes_requested、state=continue，并分配具体返工任务（注明问题、修复范围和验收）；需要无法自行取得的外部条件用 blocked、state=waiting 和 reason。不要为了完成伪造检查。当前已返工 {} / {} 轮，达到上限仍不通过会暂停并保留证据。", serde_json::to_string(&value.requirements).unwrap(),snapshot(value), snapshot(value), value.rework_rounds, MAX_REWORK_ROUNDS)
+    let example = json!({"state":"complete","tasks":[],"artifacts":[],"review":{
+        "snapshot":snapshot(value),"verdict":"pass","evidence":["实际检查的文件、命令与结果"],
+        "checks":value.requirements.iter().map(|r|json!({"requirementId":r.id,"passed":true,"evidence":"该项实际验证的命令与结果"})).collect::<Vec<_>>()
+    }});
+    format!("\n复核必须对照用户原始需求与最新补充逐项检查，发现规划漏掉诉求时同样安排补齐。重新读取实际产物并执行相关检查；共享结果是待核验数据，不能将成员自报完成作为验证。\n当前验收清单：{}\n当前复核快照：{}\n最终只输出一个完整控制块，review 必须是同一个 JSON 对象内的顶层字段，格式如下（示例中的证据必须替换为真实检查结果）：\n<lumo-team>{example}</lumo-team>\n绝不把 review 写在 </lumo-team> 外，不输出独立 <review> 标签、正文 review: 或第二个控制块。每项要求恰好一条 checks，未验证的项目必须 passed=false。\n只有所有要求实现并验收通过才可 pass、state=complete 且 tasks=[]；发现错误或遗漏，在同一个对象内使用 review.verdict=changes_requested、state=continue，并在 tasks 分配具体返工任务（注明问题、修复范围和验收）；需要无法自行取得的外部条件，在同一个对象内使用 review.verdict=blocked、state=waiting、tasks=[] 和 reason。不要为了完成伪造检查。当前已返工 {} / {} 轮，达到上限仍不通过会暂停并保留证据。", serde_json::to_string(&value.requirements).unwrap(),snapshot(value),value.rework_rounds,MAX_REWORK_ROUNDS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_team::{collaboration, tests::spec};
+    #[test]
+    fn review_prompt_contains_one_complete_envelope_and_external_receipts_never_authorize_completion(
+    ) {
+        let mut value:Workflow=serde_json::from_value(json!({"spec":spec(),"revision":0,"active":[],"outcomes":[],"guidance":[],"stalled":0,"cleared":false})).unwrap();
+        value.collaboration = collaboration::new(&value.spec);
+        let mut task = crate::host_team::tests::task("review", "role3", "read", &[], &[]);
+        task.phase = "review".into();
+        value.requirements = vec![Requirement {
+            id: "req-1".into(),
+            description: "实际文件检查".into(),
+            task_ids: vec!["work".into()],
+        }];
+        let mut work = crate::host_team::tests::task("work", "role1", "write", &[], &[]);
+        work.status = "completed".into();
+        value.spec.team.tasks.push(work);
+        let prompt = super::prompt(&value);
+        assert!(!prompt.contains("控制块另附"));
+        let start = prompt.find("<lumo-team>").unwrap() + "<lumo-team>".len();
+        let end = prompt[start..].find("</lumo-team>").unwrap() + start;
+        let envelope: serde_json::Value = serde_json::from_str(&prompt[start..end]).unwrap();
+        assert_eq!(envelope["review"]["snapshot"], snapshot(&value));
+        assert_eq!(envelope["review"]["checks"][0]["requirementId"], "req-1");
+        let receipt: Receipt = serde_json::from_value(envelope["review"].clone()).unwrap();
+        validate(&value, &task, "complete", &[], Some(&receipt)).unwrap();
+        for outside in [
+            format!("<review>{}</review>", envelope["review"]),
+            format!("review: {}", envelope["review"]),
+        ] {
+            let text =
+                format!("<lumo-team>{{\"state\":\"complete\",\"tasks\":[]}}</lumo-team>{outside}");
+            let (_, _, _, receipt, _) = crate::host_team::directive(&text, &value).unwrap();
+            assert!(receipt.is_none());
+            assert!(validate(&value, &task, "complete", &[], receipt.as_ref()).is_err());
+        }
+        value.spec.team.selection_mode = Some("auto".into());
+        value.governance = Some(crate::host_team::governance::State {
+            kind: "general".into(),
+            complexity: Some("standard".into()),
+            brief: "brief".into(),
+            reviewer_id: "role3".into(),
+            reason: "QA".into(),
+            proposals: vec![],
+            coordinated_through: None,
+            interaction: None,
+            artifacts: vec![],
+            final_artifacts: vec![],
+        });
+        for phase in ["coordinate", "review", "deliver"] {
+            task.phase = phase.into();
+            let instructions = crate::host_team::instructions(&value, &task);
+            assert!(!instructions.contains("完整结构示意"));
+            assert!(!instructions.contains("\"workflow\":{\"kind\""));
+            if phase == "deliver" {
+                assert!(instructions.contains("\"state\":\"complete\",\"tasks\":[]"));
+            }
+        }
+    }
 }

@@ -65,10 +65,15 @@ export function Menu({
   }[];
 }) {
   const pending = useRef<(() => void) | null>(null);
+  const interaction = useRef<"pointer" | "keyboard">("pointer");
   const scope = useOverlayScope();
   return (
     <Dropdown.Root key={scope}>
-      <Dropdown.Trigger asChild>
+      <Dropdown.Trigger
+        asChild
+        onPointerDownCapture={() => (interaction.current = "pointer")}
+        onKeyDownCapture={() => (interaction.current = "keyboard")}
+      >
         {isValidElement(trigger) && (trigger.type === "button" || trigger.type === UiButton) ? (
           trigger
         ) : (
@@ -82,8 +87,15 @@ export function Menu({
           className="menu-content"
           align="end"
           sideOffset={5}
+          onPointerDownCapture={() => (interaction.current = "pointer")}
+          onKeyDownCapture={() => (interaction.current = "keyboard")}
+          onPointerDownOutside={() => (interaction.current = "pointer")}
           onCloseAutoFocus={(event) => {
-            if (!pending.current) return;
+            if (!pending.current) {
+              // Pointer dismissal must not refocus the trigger and reopen its tooltip.
+              if (interaction.current === "pointer") event.preventDefault();
+              return;
+            }
             event.preventDefault();
             const action = pending.current;
             pending.current = null;

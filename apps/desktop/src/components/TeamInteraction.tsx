@@ -5,7 +5,7 @@ import {
   MessageFeedback,
 } from "@lumo/ui";
 import { useState } from "react";
-import { MessageCircleQuestion, UserPlus, Loader2 } from "lucide-react";
+import { MessageCircleQuestion, UserPlus } from "lucide-react";
 import { useHub } from "../lib/store";
 import { uid, errorText } from "../lib/bridge";
 import type { Role, Session, TeamInteraction as Request } from "../lib/types";
@@ -160,6 +160,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           </UiButton>
         )}
         <UiButton
+          loading={busy}
           className="primary"
           disabled={
             busy ||
@@ -168,7 +169,6 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           }
           onClick={() => void submit(true)}
         >
-          {busy && <Loader2 size={14} className="spin" />}
           {busy
             ? "正在提交…"
             : question

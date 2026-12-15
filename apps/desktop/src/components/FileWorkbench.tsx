@@ -397,7 +397,7 @@ export function FileWorkbench({
       >
         {preparingExtensions ||
         (toolsPanel === "extensions" && !extensionActive && !extensionState?.message) ? (
-          <LoaderCircle size={15} className="spin" />
+          <LoaderCircle size={15} className="spin" aria-hidden="true" />
         ) : (
           <Blocks size={15} />
         )}

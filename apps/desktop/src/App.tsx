@@ -54,6 +54,7 @@ const TaskInboxPage = lazyView(() =>
   import("./components/TaskInbox").then((m) => ({ default: m.TaskInboxPage })),
 );
 import { initTaskInbox, useTaskInbox } from "./lib/task-inbox";
+import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
@@ -66,6 +67,7 @@ import { executionFloatVisible, useExecutionFloat } from "./lib/execution-float-
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
 import { runDueSchedules } from "./lib/schedules";
+import { initScheduleToolBridge } from "./lib/schedule-tool-bridge";
 import { useHub } from "./lib/store";
 import { initUsageMetrics } from "./lib/usage";
 const SettingsPage = lazyView(() =>
@@ -100,6 +102,7 @@ function startWorkbench() {
         initUsageMetrics();
         void import("./lib/device-conversation").then((m) => m.initDeviceConversations());
         if (desktop) {
+          void initScheduleToolBridge().catch((e) => useHub.getState().notify(errorText(e)));
           void import("./lib/device-tool-bridge")
             .then((m) => m.initDeviceToolBridge())
             .catch((e) => useHub.getState().notify(errorText(e)));
@@ -119,7 +122,9 @@ function startWorkbench() {
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
-  const inboxCount = useTaskInbox((state) => state.page.counts.pending);
+  const inboxCount = useTaskInbox(
+    (state) => state.page.items.filter(taskInboxNeedsAttention).length,
+  );
   const [gitDiff, setGitDiff] = useState<{
     path: string;
     original: string;
@@ -577,7 +582,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {[
               { page: "workbench" as const, label: "会话", icon: Home },
               { page: "schedules" as const, label: "定时任务", icon: Clock3 },
-              { page: "inbox" as const, label: "任务收件箱", icon: Inbox },
+              { page: "inbox" as const, label: "任务", icon: Inbox },
               {
                 page: "tools" as const,
                 label: "工具配置",
@@ -601,8 +606,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 onClick={() => s.update({ page: item.page })}
               >
                 <item.icon size={20} />
+                {item.page === "inbox" && inboxCount > 0 && (
+                  <span className="navigation-badge" aria-hidden="true">
+                    {inboxCount > 99 ? "99+" : inboxCount}
+                  </span>
+                )}
               </UiButton>
             ))}
+            <span className="navigation-inbox-status" role="status" aria-atomic="true">
+              {inboxCount > 0 ? `任务 · ${inboxCount} 项待处理` : "暂无待处理任务"}
+            </span>
             {sidebarPlugins.map((p) => (
               <UiButton
                 key={`plugin-${p.id}`}

@@ -322,6 +322,50 @@ export interface CollaborationFrame {
   handoffFrom?: string[];
 }
 export interface CollaborationSnapshot {
+  capabilities?: { actions: string[] };
+  devices?: {
+    id: string;
+    name: string;
+    status: string;
+    workspaceId?: string;
+    workspaceName?: string;
+    projectPath?: string;
+    enabled?: boolean;
+    agentNames?: string[];
+  }[];
+  attempts?: {
+    id: string;
+    taskId: string;
+    deviceId: string;
+    deviceName: string;
+    cwd?: string;
+    baseRevision?: string;
+    status: string;
+    sessionId?: string;
+    startedAt?: number;
+    endedAt?: number;
+  }[];
+  actionRequests?: {
+    id: string;
+    kind: string;
+    title: string;
+    status: string;
+    taskId?: string;
+    attemptId?: string;
+    deviceId?: string;
+  }[];
+  handoffs?: {
+    id: string;
+    title: string;
+    summary: string;
+    taskId: string;
+    fromRoleId: string;
+    attemptId?: string;
+    artifactVersion?: string;
+    at?: number;
+    toTaskIds?: string[];
+    providedToTaskIds?: string[];
+  }[];
   version: number;
   session: { id: string; name: string };
   roles: { id: string; name: string; color: string }[];
@@ -360,6 +404,15 @@ export interface CollaborationSnapshot {
   }[];
 }
 export const collaboration: {
+  action(args: {
+    action: "focus" | "supplement" | "reconcile" | "source-session" | "changes" | "artifact";
+    taskId?: string;
+    attemptId?: string;
+    requestId?: string;
+    deviceId?: string;
+    sessionId?: string;
+    path?: string;
+  }): Promise<unknown>;
   openResource(key: string): Promise<unknown>;
   snapshot(): Promise<CollaborationSnapshot | null>;
   onChanged(callback: () => void): () => void;

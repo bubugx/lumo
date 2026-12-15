@@ -1,29 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, Empty, Slider } from "@lumo/ui";
 import { ArrowUpRight, ShieldCheck } from "lucide-react";
-import { init, use, type EChartsCoreOption } from "echarts/core";
-import { LineChart, PieChart, BarChart } from "echarts/charts";
-import {
-  GridComponent,
-  TooltipComponent,
-  AriaComponent,
-  MarkLineComponent,
-  MarkPointComponent,
-} from "echarts/components";
-import { SVGRenderer } from "echarts/renderers";
+import type { EChartsCoreOption } from "echarts/core";
+import { Chart } from "./AnalyticsChart";
+import { PluginAnalytics } from "./PluginAnalytics";
 import "./analytics.less";
-
-use([
-  LineChart,
-  PieChart,
-  BarChart,
-  GridComponent,
-  TooltipComponent,
-  AriaComponent,
-  MarkLineComponent,
-  MarkPointComponent,
-  SVGRenderer,
-]);
 
 const platforms = {
   all: "全部平台",
@@ -53,52 +34,6 @@ const sum = (rows, metric) =>
 const number = (value) => value.toLocaleString("zh-CN");
 const time = (value) =>
   new Date(value).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-
-function Chart({
-  option,
-  label,
-  onSelect = undefined,
-}: {
-  option: EChartsCoreOption;
-  label: string;
-  onSelect?: (index: number) => void;
-}) {
-  const element = useRef<HTMLDivElement>(null);
-  const instance = useRef<ReturnType<typeof init>>(null);
-  const selection = useRef(onSelect);
-  selection.current = onSelect;
-  useEffect(() => {
-    const chart = init(element.current, undefined, { renderer: "svg" });
-    instance.current = chart;
-    const select = (event) => {
-      if (typeof event.dataIndex === "number") selection.current?.(event.dataIndex);
-    };
-    chart.on("mouseover", select);
-    chart.on("click", select);
-    const observer = new ResizeObserver(() => chart.resize());
-    observer.observe(element.current);
-    return () => {
-      observer.disconnect();
-      chart.dispose();
-      instance.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    instance.current?.setOption(
-      {
-        animation: false,
-        textStyle: {
-          fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif",
-          color: "#747474",
-        },
-        aria: { enabled: true },
-        ...option,
-      },
-      { notMerge: true },
-    );
-  }, [option]);
-  return <div className="analytics-chart" ref={element} role="img" aria-label={label} />;
-}
 
 function Donut({ data, label, value, caption }) {
   const total = data.reduce((n, item) => n + item.value, 0);
@@ -159,6 +94,7 @@ export default function Analytics({
   setPlatform,
   pending,
   onReview,
+  request,
 }) {
   const [metric, setMetric] = useState("active_users");
   const [selectedDay, setSelectedDay] = useState("");
@@ -530,6 +466,7 @@ export default function Analytics({
           </details>
         </section>
       </div>
+      <PluginAnalytics request={request} days={days} platform={platform} revision={stats} />
       <section className="card pending-summary">
         <div>
           <h2>插件与发布者</h2>
@@ -556,7 +493,7 @@ export default function Analytics({
           </p>
           <p>
             聊天、项目、文件和模型配置保留在用户设备。统计只保存数值聚合及固定 4 KB
-            基数草图，不保存原始标识与事件。
+            基数草图，不保存原始标识与事件。插件统计额外保存插件标识及每日计数，不包含工具参数或结果。
           </p>
           <p>
             每日聚合 {stats.retention?.aggregates || 400} 天 · 操作记录{" "}

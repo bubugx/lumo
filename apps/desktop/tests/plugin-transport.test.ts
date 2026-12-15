@@ -99,6 +99,37 @@ describe("isolated plugin transport lifecycle", () => {
     );
     await layout;
   });
+  it("keeps one native resize in flight and applies the latest release without a queue of stale sizes", async () => {
+    const transport = new NativePluginTransport();
+    await transport.open("<html/>", vi.fn());
+    const releases: (() => void)[] = [];
+    mocks.call.mockImplementation((command) =>
+      command === "plugin_surface_layout"
+        ? new Promise<void>((resolve) => releases.push(resolve))
+        : Promise.resolve(),
+    );
+    mocks.call.mockClear();
+    const updates = [transport.layout({ x: 20, y: 30, width: 800, height: 600 }, true, 1, 0, true)];
+    for (let width = 801; width <= 1000; width++)
+      updates.push(transport.layout({ x: 20, y: 30, width, height: 600 }, true, 1, 0, true));
+    updates.push(transport.layout({ x: 20, y: 30, width: 1024, height: 600 }, true, 1));
+    expect(mocks.call).toHaveBeenCalledOnce();
+    releases.shift()!();
+    await Promise.resolve();
+    expect(mocks.call).toHaveBeenCalledTimes(2);
+    expect(mocks.call.mock.calls[1][1]).toMatchObject({
+      bounds: { width: 1024 },
+      visible: true,
+      zoom: 1,
+      passthrough: false,
+    });
+    releases.shift()!();
+    await Promise.all(updates);
+    const hiding = transport.layout({ x: 20, y: 30, width: 1024, height: 600 }, false, 1);
+    expect(mocks.call).toHaveBeenCalledTimes(3);
+    releases.shift()!();
+    await hiding;
+  });
   it("captures only its own live surface and does not capture after disposal", async () => {
     const transport = new NativePluginTransport();
     await transport.open("<html/>", vi.fn());

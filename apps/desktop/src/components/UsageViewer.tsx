@@ -1,7 +1,7 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Gauge, X, Loader2, RefreshCw } from "lucide-react";
+import { Gauge, X, RefreshCw } from "lucide-react";
 import { useHub } from "../lib/store";
 import {
   quotaWindows,
@@ -119,16 +119,13 @@ export function UsageViewer() {
                   <h3>{name}</h3>
                   {canQuery && (
                     <UiButton
+                      loading={reading === id}
                       className="text-button"
                       disabled={!!reading}
                       onClick={() => void refresh(id)}
                       aria-label={`查询 ${name} 订阅额度`}
                     >
-                      {reading === id ? (
-                        <Loader2 className="spin" size={13} />
-                      ) : (
-                        <RefreshCw size={13} />
-                      )}
+                      <RefreshCw size={13} />
                       查询订阅额度
                     </UiButton>
                   )}

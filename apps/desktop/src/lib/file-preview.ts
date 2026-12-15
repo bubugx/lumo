@@ -5,6 +5,7 @@ import { isDesignArtifact, usePluginArtifact } from "./plugin-artifact";
 import { resolvePluginSurface } from "./plugin-surfaces";
 import { canFocusTool } from "./tool-navigation";
 import { call, errorText } from "./bridge";
+import { previewTaskArtifact } from "./task-artifact-preview";
 
 export async function openConversationImageInSystem(
   sessionId: string,
@@ -68,6 +69,12 @@ export function openArtifact(
   diffRunId?: string,
 ) {
   const hub = useHub.getState();
+  if (
+    source === "user" &&
+    hub.page === "inbox" &&
+    previewTaskArtifact({ sessionId, path, diff, runId: diffRunId })
+  )
+    return;
   const foreground = canFocusTool(sessionId, source);
   if (!diff && isDesignArtifact(path)) {
     if (sessionId !== hub.activeSession) return;

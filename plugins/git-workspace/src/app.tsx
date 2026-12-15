@@ -3,6 +3,7 @@ import {
   Button as UiButton,
   Input as UiInput,
   Checkbox as UiCheckbox,
+  SearchInput,
 } from "@lumo/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,7 +26,14 @@ import {
   Check,
   Ellipsis,
 } from "lucide-react";
-import { invoke, errorText, hostedRemote, operationFailure, shortHash } from "./git.ts";
+import {
+  invoke,
+  errorText,
+  hostedRemote,
+  operationFailure,
+  operationSuccess,
+  shortHash,
+} from "./git.ts";
 import { Worktree } from "./worktree.tsx";
 import { Branches } from "./branches.tsx";
 import { Compare, Graph, History } from "./resources.tsx";
@@ -146,8 +154,11 @@ function App() {
       const result = await invoke(action, { ...args, expectedSession: context?.sessionId ?? "" });
       if (epoch === contextEpoch.current) {
         if (action === "write" && !quiet && !["stage", "unstage"].includes(args.operation)) {
-          dismissFeedback.current = showMessage(result.message || "Git 操作已完成", "success", {
+          const feedback = operationSuccess(result, args.operation, args);
+          dismissFeedback.current = showMessage(feedback.title, "success", {
             container: document.body,
+            description: feedback.description,
+            details: feedback.details,
           });
         }
         await refresh(true, action === "write");
@@ -241,6 +252,7 @@ function Workspace({
   const [reviewBranch, setReviewBranch] = useState("");
   const [dialog, setDialog] = useState<any>(null);
   const [picker, setPicker] = useState(false);
+  const [repositoryQuery, setRepositoryQuery] = useState("");
   const [remote, setRemote] = useState("");
   const [createBranch, setCreateBranch] = useState<any>(null);
   const [generatingDraft, setGeneratingDraft] = useState(false);
@@ -257,7 +269,7 @@ function Workspace({
       invoke(method, { ...args, repositoryId: repo?.id, expectedSession: sessionId }),
     [repo?.id, sessionId],
   );
-  const operate = (operation, args: any = {}, feedback?: string) =>
+  const operate = (operation, args: any = {}, feedback?: { quiet?: boolean }) =>
     run(
       "write",
       {
@@ -680,22 +692,50 @@ function Workspace({
         />
       )}
       {picker && (
-        <Modal title="选择仓库" onClose={() => setPicker(false)}>
+        <Modal
+          title="选择仓库"
+          className="git-repository-picker"
+          initialFocus='input[type="search"]'
+          onClose={() => {
+            setPicker(false);
+            setRepositoryQuery("");
+          }}
+        >
+          <SearchInput
+            autoFocus
+            aria-label="搜索仓库"
+            placeholder="搜索仓库名称或路径…"
+            value={repositoryQuery}
+            onChange={(event) => setRepositoryQuery(event.target.value)}
+          />
           {!!context.projects?.length && (
             <div className="git-picker">
-              {context.projects.map((project) => (
-                <UiButton
-                  type="button"
-                  key={project.id}
-                  disabled={busy}
-                  onClick={() => bind(project.id)}
-                >
-                  <FolderOpen size={16} aria-hidden="true" />
-                  {project.name || project.id}
-                </UiButton>
-              ))}
+              {context.projects
+                .filter((project) =>
+                  `${project.name || ""} ${project.path || ""} ${project.id}`
+                    .toLowerCase()
+                    .includes(repositoryQuery.trim().toLowerCase()),
+                )
+                .map((project) => (
+                  <UiButton
+                    type="button"
+                    key={project.id}
+                    title={project.path || project.name}
+                    disabled={busy}
+                    onClick={() => bind(project.id)}
+                  >
+                    <FolderOpen size={16} aria-hidden="true" />
+                    {project.name || project.id}
+                  </UiButton>
+                ))}
             </div>
           )}
+          {context.projects?.length > 0 &&
+            !context.projects.some((project) =>
+              `${project.name || ""} ${project.path || ""} ${project.id}`
+                .toLowerCase()
+                .includes(repositoryQuery.trim().toLowerCase()),
+            ) && <p role="status">没有匹配的仓库</p>}
           <footer>
             {context.source === "manual" && (
               <UiButton

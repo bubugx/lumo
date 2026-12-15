@@ -405,7 +405,12 @@ export function McpForm({
         <UiButton type="button" className="secondary" onClick={onCancel}>
           取消
         </UiButton>
-        <UiButton type="submit" className="primary" disabled={busy || (!jsonMode && !validPairs)}>
+        <UiButton
+          type="submit"
+          className="primary"
+          loading={busy}
+          disabled={!jsonMode && !validPairs}
+        >
           {busy ? "保存中…" : "保存"}
         </UiButton>
       </div>

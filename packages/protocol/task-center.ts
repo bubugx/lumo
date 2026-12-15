@@ -6,6 +6,8 @@ export const scheduleSettingsKeys = [
   "workspaceId",
   "agentId",
   "profileId",
+  "nativeModel",
+  "reasoningEffort",
   "permissionMode",
   "frequency",
   "time",
@@ -20,6 +22,8 @@ export type ScheduleSettings = {
   workspaceId: string;
   agentId: string;
   profileId: string;
+  nativeModel?: string;
+  reasoningEffort?: string;
   permissionMode: PermissionMode;
   frequency: "once" | "daily" | "weekdays" | "weekly" | "monthly" | "interval";
   time: string;

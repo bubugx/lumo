@@ -96,6 +96,7 @@ export function NotificationSettings({
           <p>默认接收方式。请在系统设置中允许 Lumo 通知。</p>
         </div>
         <Button
+          loading={pending === "system"}
           className="secondary"
           disabled={!!pending}
           onClick={() =>
@@ -107,7 +108,7 @@ export function NotificationSettings({
             })
           }
         >
-          {pending === "system" ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
+          <Send size={14} />
           测试系统通知
         </Button>
       </div>
@@ -153,6 +154,7 @@ export function NotificationSettings({
               </div>
               <div className="notification-channel-actions">
                 <Button
+                  loading={pending === channel.id}
                   className="secondary"
                   disabled={!!pending || !channel.enabled}
                   onClick={() =>
@@ -162,11 +164,7 @@ export function NotificationSettings({
                     })
                   }
                 >
-                  {pending === channel.id ? (
-                    <Loader2 size={14} className="spin" />
-                  ) : (
-                    <Send size={14} />
-                  )}
+                  <Send size={14} />
                   测试
                 </Button>
                 <Button
@@ -477,6 +475,7 @@ function ChannelForm({
                     : "使用手机微信扫一扫，然后确认连接。")}
             </p>
             <Button
+              loading={pending}
               type="button"
               className="secondary"
               disabled={pending || !value.name.trim()}
@@ -514,7 +513,7 @@ function ChannelForm({
                 }
               }}
             >
-              {pending ? <Loader2 size={14} className="spin" /> : <Bell size={14} />}
+              <Bell size={14} />
               微信扫码连接
             </Button>
             {qr && <img className="notification-wechat-qr" src={qr.image} alt="微信连接二维码" />}
@@ -553,6 +552,7 @@ function ChannelForm({
                 @机器人。识别会保存当前配置和接收对象。
               </p>
               <Button
+                loading={pending}
                 type="button"
                 className="secondary"
                 disabled={pending || !value.name.trim()}
@@ -585,7 +585,7 @@ function ChannelForm({
                   }
                 }}
               >
-                {pending ? <Loader2 size={14} className="spin" /> : <Bell size={14} />}
+                <Bell size={14} />
                 识别接收对象
               </Button>
             </div>
@@ -602,7 +602,7 @@ function ChannelForm({
           <Button type="button" className="secondary" disabled={pending} onClick={onClose}>
             取消
           </Button>
-          <Button type="submit" className="primary" disabled={pending}>
+          <Button type="submit" className="primary" loading={pending}>
             {pending ? "正在处理…" : "保存渠道"}
           </Button>
         </div>

@@ -10,14 +10,13 @@ import {
   Trash2,
   AlertCircle,
   Play,
-  Loader2,
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import type { Message, Session } from "../lib/types";
 import { ExecutionBar } from "./ExecutionBar";
 import { errorText } from "../lib/bridge";
 import { messageBody, messageReferences } from "../lib/text-references";
-export function TaskTray({ session }: { session?: Session }) {
+export function TaskTray({ session, embedded = false }: { session?: Session; embedded?: boolean }) {
   const [expanded, setExpanded] = useState(true);
   const [dragged, setDragged] = useState("");
   const [busy, setBusy] = useState("");
@@ -44,11 +43,12 @@ export function TaskTray({ session }: { session?: Session }) {
       if (extracted) {
         // Restore to this conversation before delivering the draft; switching
         // conversations during IPC must not silently discard a removed task.
-        useHub.getState().update({
-          activeSession: session.id,
-          activeWorkspace: session.workspaceId,
-          page: "workbench",
-        });
+        if (!embedded)
+          useHub.getState().update({
+            activeSession: session.id,
+            activeWorkspace: session.workspaceId,
+            page: "workbench",
+          });
         window.dispatchEvent(
           new CustomEvent("lumo:compose", {
             detail: {
@@ -95,11 +95,12 @@ export function TaskTray({ session }: { session?: Session }) {
                 </p>
               </div>
               <UiButton
+                loading={busy === queued[0]?.id}
                 className="queue-resume"
                 disabled={!!busy || !!queued[0]?.queuePending}
                 onClick={() => void send(queued[0], false)}
               >
-                {busy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+                <Play size={13} />
                 继续队列
               </UiButton>
             </div>

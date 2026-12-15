@@ -258,7 +258,7 @@ export function ChangesSummary({ sessionId }: { sessionId?: string }) {
   return (
     <UiButton
       className="composer-changes-summary"
-      onClick={() => openArtifact(outputFiles.at(-1)!.path, true)}
+      onClick={() => openArtifact(outputFiles.at(-1)!.path, true, session.id)}
       aria-label={`查看 ${outputFiles.length} 个文件的变更`}
     >
       <File size={13} />

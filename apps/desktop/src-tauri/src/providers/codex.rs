@@ -146,7 +146,22 @@ impl ProviderAdapter for Codex {
             let result = if let Some(thread) = &p.reused_thread {
                 json!({"thread":{"id":thread}})
             } else {
-                let request = p.rpc_wait(method, params, Some(120));
+                let request = async {
+                    for attempt in 0..5 {
+                        let response = p.rpc_wait(method, params.clone(), Some(120)).await;
+                        match &response {
+                            Err(error) if method == "thread/resume" && active_writer_conflict(error) && attempt < 4 => {
+                                // This explicit rejection proves that no turn
+                                // was submitted. A just-finished prior writer
+                                // may still be releasing its native lock.
+                                if attempt == 0 { p.emit("notice", json!({"message":"正在等待上一轮 Codex 会话释放连接，本轮任务尚未发送…"})); }
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                            _ => return response,
+                        }
+                    }
+                    unreachable!()
+                };
                 tokio::pin!(request);
                 let result = tokio::select! {
                     result = &mut request => result,
@@ -163,6 +178,9 @@ impl ProviderAdapter for Codex {
                         // Never retry or start a fresh thread after an ambiguous
                         // resume; retain history and retire the unfinished CLI.
                         p.connection.close();
+                        if active_writer_conflict(&error) {
+                            return Err("此 Codex 会话仍被另一个执行进程占用，本轮任务尚未发送。请结束该会话的其他执行后重试；已有会话与历史已保留。".into());
+                        }
                         return Err(format!("Codex 会话初始化失败，本轮任务尚未发送。{error}"));
                     }
                 }
@@ -397,6 +415,12 @@ impl ProviderAdapter for Codex {
             }
         })
     }
+}
+
+fn active_writer_conflict(error: &str) -> bool {
+    serde_json::from_str::<Value>(error).is_ok_and(|error| {
+        error["code"] == -32600 && error["message"].as_str().is_some_and(|message| message.contains("already has an active writer"))
+    })
 }
 
 async fn codex_model_catalog(p: &Process) -> Result<Vec<Value>, String> {

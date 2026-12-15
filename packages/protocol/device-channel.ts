@@ -1,6 +1,13 @@
 import { mergeHistory } from "./message-history";
 import type { Snapshot, ConnectionState } from "./remote-types";
 import { parsePairingLink, encryptPacket, decryptPacket, type RemoteMessage } from "./index.ts";
+import {
+  isPairingInvitation,
+  parsePairingInvitation,
+  delegationIdentity,
+  delegationSecret,
+} from "./pairing-delegation.ts";
+import { pairingLink } from "./index.ts";
 export const emptySnapshot: Snapshot = {
   sessions: [],
   agents: [],
@@ -12,6 +19,8 @@ export interface RemoteRuntime {
   randomBytes: (length: number) => Uint8Array;
   uuid: () => string;
   name: string;
+  platform?: string;
+  ready?: Promise<void>;
   storage: {
     getItem: (key: string) => Promise<string | null>;
     setItem: (key: string, value: string) => Promise<void>;
@@ -47,6 +56,142 @@ export class DeviceChannel {
   private stopped = false;
   private lastPong = 0;
   private probing = false;
+  private invitationSocket?: DeviceSocket;
+  async resolveInvitation(link: string): Promise<string> {
+    if (!isPairingInvitation(link)) {
+      parsePairingLink(link);
+      return link;
+    }
+    const invitation = parsePairingInvitation(link);
+    await this.runtime.ready;
+    const identity = await delegationIdentity();
+    const requestId = this.runtime.uuid();
+    const deviceName = this.runtime.name.trim().slice(0, 80) || "新电脑";
+    this.update({
+      status: "connecting",
+      error: "",
+      pairingRequest: {
+        requestId,
+        deviceName,
+        fingerprint: identity.fingerprint,
+        expiresAt: invitation.expiresAt,
+        targetDeviceName: invitation.targetDeviceName,
+      },
+    });
+    const secret = await delegationSecret(
+      identity.privateKey,
+      invitation.hostPublicKey,
+      invitation.invitationId,
+      requestId,
+    );
+    this.invitationSocket?.close();
+    const socket = (this.runtime.createSocket || ((url) => new WebSocket(url)))(
+      invitation.server.replace(/^http/, "ws") + "/v1/relay",
+    );
+    this.invitationSocket = socket;
+    return new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const seen = new Set<string>();
+      let retry: ReturnType<typeof setInterval>;
+      const timeout = setTimeout(
+        () => finish(undefined, "协助配对邀请已过期，请在手机上重新生成"),
+        Math.max(1, invitation.expiresAt - Date.now()),
+      );
+      const finish = (value?: string, error?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        clearInterval(retry);
+        if (this.invitationSocket === socket) this.invitationSocket = undefined;
+        socket.close();
+        this.update({
+          pairingRequest: undefined,
+          ...(error ? { status: "offline" as const, error } : {}),
+        });
+        if (value) resolve(value);
+        else reject(Error(error || "协助配对已取消"));
+      };
+      const send = () => {
+        if (Date.now() >= invitation.expiresAt) {
+          finish(undefined, "协助配对邀请已过期");
+          return;
+        }
+        if (socket.readyState !== 1) return;
+        socket.send(
+          JSON.stringify({
+            type: "packet",
+            payload: encryptPacket(
+              invitation.key,
+              invitation.room,
+              {
+                type: "pairing_join",
+                invitationId: invitation.invitationId,
+                requestId,
+                deviceName,
+                platform: this.runtime.platform?.slice(0, 40),
+                publicKey: identity.publicKey,
+              },
+              (n) => this.runtime.randomBytes(n),
+            ),
+          }),
+        );
+      };
+      socket.onopen = () =>
+        socket.send(
+          JSON.stringify({
+            type: "auth",
+            role: "mobile",
+            room: invitation.room,
+            token: invitation.token,
+          }),
+        );
+      socket.onmessage = (event) => {
+        try {
+          const envelope = JSON.parse(event.data);
+          if (["ready", "peer_connected"].includes(envelope.type)) {
+            this.update({ status: "waiting", error: "请在已授权的手机上核对本机指纹并批准" });
+            send();
+            if (!retry) retry = setInterval(send, 8000);
+          }
+          if (envelope.type !== "packet" || seen.has(envelope.payload.nonce)) return;
+          if (Date.now() >= invitation.expiresAt) {
+            finish(undefined, "协助配对邀请已过期");
+            return;
+          }
+          const packet = decryptPacket(invitation.key, invitation.room, envelope.payload) as any;
+          seen.add(envelope.payload.nonce);
+          if (seen.size > 128) seen.delete(seen.values().next().value!);
+          if (packet.requestId !== requestId || packet.invitationId !== invitation.invitationId)
+            return;
+          if (packet.type === "pairing_rejected") {
+            finish(undefined, "手机拒绝了此电脑的配对申请");
+            return;
+          }
+          if (packet.type !== "pairing_grant") return;
+          const grant = decryptPacket(
+            secret,
+            `${invitation.invitationId}:${requestId}`,
+            packet.sealed,
+          ) as any;
+          if (
+            grant.invitationId !== invitation.invitationId ||
+            grant.requestId !== requestId ||
+            grant.fingerprint !== identity.fingerprint
+          )
+            throw Error("获准连接身份不匹配");
+          const resolved = pairingLink(grant.server, grant.room, grant.token, grant.key);
+          parsePairingLink(resolved);
+          finish(resolved);
+        } catch {
+          finish(undefined, "无法验证手机批准的连接，请重新生成邀请");
+        }
+      };
+      socket.onerror = () => finish(undefined, "无法连接邀请服务，请检查网络后重新生成邀请");
+      socket.onclose = () => {
+        if (!settled) finish(undefined, "邀请连接已结束，请在手机上重新生成");
+      };
+    });
+  }
   private clearTimers() {
     clearTimeout(this.retry);
     this.retry = undefined;
@@ -66,6 +211,8 @@ export class DeviceChannel {
   setActive(active: boolean) {
     this.active = active;
     if (!active) {
+      this.invitationSocket?.close();
+      this.invitationSocket = undefined;
       this.clearTimers();
       if (this.socket && this.socket.readyState < 2) this.socket.close();
       return;
@@ -111,6 +258,7 @@ export class DeviceChannel {
     }
   }
   async connect(link?: string) {
+    if (link && isPairingInvitation(link)) link = await this.resolveInvitation(link);
     const pairing = link ? parsePairingLink(link) : this.state.pairing;
     if (!pairing) throw new Error("请先配对电脑");
     this.stopped = false;
@@ -333,6 +481,8 @@ export class DeviceChannel {
     });
   }
   async forget() {
+    this.invitationSocket?.close();
+    this.invitationSocket = undefined;
     this.stopped = true;
     this.clearTimers();
     const socket = this.socket;

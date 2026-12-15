@@ -327,3 +327,123 @@
     flex-direction: column;
   }
 }
+.plugin-analytics {
+  margin-top: 16px;
+  min-width: 0;
+}
+.plugin-analytics-controls {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+  > label {
+    display: grid;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12px;
+    min-width: 200px;
+    max-width: 100%;
+  }
+  select {
+    max-width: 100%;
+    min-height: 34px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+    padding: 5px 9px;
+    font: inherit;
+  }
+  > input {
+    width: min(320px, 100%);
+  }
+}
+.plugin-usage-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 12px 20px;
+  article {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    background: var(--soft);
+    border-radius: 8px;
+  }
+  span,
+  small {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.6;
+  }
+  strong {
+    font-size: 24px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.plugin-trend-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  h3 {
+    margin: 0;
+    font-size: 13px;
+  }
+}
+.plugin-ranking-title {
+  margin-top: 24px;
+  font-size: 13px;
+  small {
+    color: var(--muted);
+    font-weight: 400;
+  }
+}
+.plugin-usage-table {
+  max-height: 420px;
+  td:not(:first-child) {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  tr[data-selected="true"] {
+    background: var(--soft);
+  }
+}
+.plugin-usage-name {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 280px;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  strong,
+  small {
+    overflow-wrap: anywhere;
+  }
+  small {
+    color: var(--muted);
+    font-size: 11px;
+  }
+}
+@media (max-width: 760px) {
+  .plugin-usage-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .plugin-analytics-controls > :is(label, input) {
+    width: 100%;
+  }
+  .plugin-usage-metrics {
+    gap: 8px;
+  }
+  .plugin-usage-metrics article {
+    padding: 10px;
+  }
+}

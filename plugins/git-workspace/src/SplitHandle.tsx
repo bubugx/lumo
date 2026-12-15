@@ -1,7 +1,9 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 export function SplitHandle({ label, minimumLeft = 172, minimumRight = 172 }: any) {
   const drag = useRef<any>(null);
+  const frame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   function measure(handle: HTMLElement) {
     const layout = handle.parentElement;
@@ -24,6 +26,15 @@ export function SplitHandle({ label, minimumLeft = 172, minimumRight = 172 }: an
       .forEach((width, i) => layout.style.setProperty("--git-column-" + (i + 1), width + "fr"));
   }
 
+  function finish() {
+    if (frame.current) {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+      if (drag.current) resize(drag.current, drag.current.delta);
+    }
+    drag.current = null;
+  }
+
   return (
     <div
       className="git-split-handle"
@@ -33,6 +44,7 @@ export function SplitHandle({ label, minimumLeft = 172, minimumRight = 172 }: an
       tabIndex={0}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
+        finish();
         event.preventDefault();
         event.currentTarget.blur();
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -40,15 +52,22 @@ export function SplitHandle({ label, minimumLeft = 172, minimumRight = 172 }: an
           ...measure(event.currentTarget),
           pointer: event.pointerId,
           x: event.clientX,
+          delta: 0,
         };
       }}
       onPointerMove={(event) => {
         const start = drag.current;
-        if (start?.pointer === event.pointerId) resize(start, event.clientX - start.x);
+        if (start?.pointer !== event.pointerId) return;
+        start.delta = event.clientX - start.x;
+        if (!frame.current)
+          frame.current = requestAnimationFrame(() => {
+            frame.current = 0;
+            if (drag.current) resize(drag.current, drag.current.delta);
+          });
       }}
-      onLostPointerCapture={() => {
-        drag.current = null;
-      }}
+      onPointerUp={finish}
+      onPointerCancel={finish}
+      onLostPointerCapture={finish}
       onKeyDown={(event) => {
         const delta = { ArrowLeft: -16, ArrowRight: 16, Home: -Infinity, End: Infinity }[event.key];
         if (delta === undefined) return;

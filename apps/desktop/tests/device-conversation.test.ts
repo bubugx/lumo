@@ -4,6 +4,7 @@ const fixture = vi.hoisted(() => ({
   states: new Map<string, any>(),
   devices: [] as any[],
   runs: [] as any[],
+  onLookup: undefined as (() => void) | undefined,
 }));
 vi.mock("../src/lib/store", () => ({ useHub: { getState: () => fixture.hub } }));
 vi.mock("../src/lib/devices", () => ({
@@ -19,12 +20,23 @@ vi.mock("../src/lib/devices", () => ({
       return fixture.runs;
     },
     subscribe: vi.fn(),
-    start: vi.fn(),
+    start: vi.fn(async () => ({ id: "dispatched", tasks: [] })),
     stop: vi.fn(),
   },
 }));
-vi.mock("../src/lib/bridge", () => ({ call: vi.fn(async () => ({ name: "主电脑" })) }));
-import { deviceTargets, projectDeviceRun, handleDeviceTool } from "../src/lib/device-conversation";
+vi.mock("../src/lib/bridge", () => ({
+  call: vi.fn(async () => {
+    fixture.onLookup?.();
+    return { name: "主电脑" };
+  }),
+}));
+import {
+  dispatchConversationDevices,
+  deviceTargets,
+  projectDeviceRun,
+  handleDeviceTool,
+} from "../src/lib/device-conversation";
+import { deviceCoordinator } from "../src/lib/devices";
 import type { CoordinationRun } from "@lumo/protocol/coordination";
 import type { Session } from "../src/lib/types";
 const session = () =>
@@ -45,6 +57,8 @@ beforeEach(() => {
   fixture.devices = [{ id: "remote", name: "工作电脑" }];
   fixture.states.clear();
   fixture.runs = [];
+  fixture.onLookup = undefined;
+  vi.mocked(deviceCoordinator.start).mockClear();
   fixture.states.set("remote", {
     status: "connected",
     snapshot: {
@@ -135,4 +149,122 @@ test("removed remote results are not resurrected on device reconnect", () => {
     aggregate: false,
   } as CoordinationRun;
   expect(projectDeviceRun(s, run)).toBe(s);
+});
+
+test("device tools enforce the caller's launch scope and current role revocations", async () => {
+  const s = fixture.hub.sessions[0];
+  s.deviceTargets = [{ deviceId: "remote", workspaceId: "remote-project", agentId: "codex" }];
+  s.messages.push({
+    id: "worker",
+    role: "assistant",
+    roleId: "engineer",
+    runId: "attempt",
+    roleExecution: {
+      configurationVersion: 3,
+      allowedDeviceIds: ["remote"],
+      preferredDeviceId: "remote",
+    },
+  });
+  fixture.hub.roles = [
+    { id: "engineer", configurationVersion: 4, execution: { allowedDeviceIds: ["remote"] } },
+  ];
+  expect(await handleDeviceTool("local", "device_list", {}, "attempt")).toMatchObject([
+    { deviceId: "remote", preferred: true, roleConfigurationVersion: 3 },
+  ]);
+  fixture.hub.roles[0].execution.allowedDeviceIds = [];
+  expect(await handleDeviceTool("local", "device_list", {}, "attempt")).toEqual([]);
+  await expect(
+    handleDeviceTool(
+      "local",
+      "device_dispatch",
+      { deviceId: "remote", instruction: "执行" },
+      "attempt",
+    ),
+  ).rejects.toThrow("当前已不允许");
+  fixture.hub.roles[0].execution.allowedDeviceIds = ["remote"];
+  s.messages.at(-1).roleExecution.allowedDeviceIds = [];
+  await expect(
+    handleDeviceTool(
+      "local",
+      "device_dispatch",
+      { deviceId: "remote", instruction: "执行" },
+      "attempt",
+    ),
+  ).rejects.toThrow("该次执行固定");
+  expect(deviceCoordinator.start).not.toHaveBeenCalled();
+});
+
+test("direct device mentions require session authorization and recheck revocation before dispatch", async () => {
+  await expect(dispatchConversationDevices("local", "u1", ["remote"], "执行")).rejects.toThrow(
+    "尚未加入",
+  );
+  const s = fixture.hub.sessions[0];
+  s.deviceTargets = [{ deviceId: "remote", workspaceId: "remote-project", agentId: "codex" }];
+  fixture.onLookup = () => {
+    s.deviceTargets = [];
+  };
+  await expect(dispatchConversationDevices("local", "u1", ["remote"], "执行")).rejects.toThrow(
+    "尚未加入",
+  );
+  expect(deviceCoordinator.start).not.toHaveBeenCalled();
+});
+
+test("the final dispatch rechecks role access after lookup and reports the configuration actually used", async () => {
+  const s = fixture.hub.sessions[0];
+  s.deviceTargets = [{ deviceId: "remote", workspaceId: "remote-project", agentId: "codex" }];
+  const caller = {
+    roleId: "engineer",
+    roleExecution: { configurationVersion: 3, allowedDeviceIds: ["remote"] },
+  };
+  fixture.hub.roles = [
+    { id: "engineer", configurationVersion: 3, execution: { allowedDeviceIds: ["remote"] } },
+  ];
+  fixture.onLookup = () => {
+    fixture.hub.roles = [
+      { id: "engineer", configurationVersion: 4, execution: { allowedDeviceIds: [] } },
+    ];
+  };
+  await expect(
+    dispatchConversationDevices("local", "u1", ["remote"], "执行", undefined, caller),
+  ).rejects.toThrow("当前已不允许");
+  expect(deviceCoordinator.start).not.toHaveBeenCalled();
+  fixture.onLookup = undefined;
+  fixture.hub.roles[0].execution.allowedDeviceIds = ["remote"];
+  const result = await dispatchConversationDevices(
+    "local",
+    "u1",
+    ["remote"],
+    "执行",
+    undefined,
+    caller,
+  );
+  expect(result.actualRoleExecution).toMatchObject({
+    roleId: "engineer",
+    configurationVersion: 3,
+    currentConfigurationVersion: 4,
+    deviceIds: ["remote"],
+  });
+  expect(deviceCoordinator.start).toHaveBeenCalledTimes(1);
+});
+
+test("archiving prevents new remote dispatch while an existing task remains reconcilable", async () => {
+  const s = fixture.hub.sessions[0];
+  s.deviceTargets = [{ deviceId: "remote", workspaceId: "remote-project", agentId: "codex" }];
+  s.messages.push({ id: "worker", role: "assistant", roleId: "engineer", runId: "attempt" });
+  fixture.hub.roles = [{ id: "engineer", archivedAt: 1 }];
+  await expect(
+    handleDeviceTool(
+      "local",
+      "device_dispatch",
+      { deviceId: "remote", instruction: "执行" },
+      "attempt",
+    ),
+  ).rejects.toThrow("已归档");
+  fixture.runs = [
+    { origin: { sessionId: "local" }, tasks: [{ id: "existing", status: "running" }] },
+  ];
+  expect(
+    await handleDeviceTool("local", "device_stop", { taskId: "existing" }, "attempt"),
+  ).toMatchObject({ stopRequested: true });
+  expect(deviceCoordinator.stop).toHaveBeenCalledWith("existing");
 });

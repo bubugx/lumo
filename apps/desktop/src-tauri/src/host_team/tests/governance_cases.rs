@@ -505,6 +505,10 @@ fn nonexistent_or_outside_project_artifacts_cannot_be_published() {
         summary: "".into(),
         task_id: "forged".into(),
         role_id: "forged".into(),
+        working_directory: None,
+        attempt_id: None,
+        version: None,
+        manifest_id: None,
     };
     // Validate via the same finish boundary used by real CLI results.
     let mut v = v;

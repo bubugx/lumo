@@ -14,10 +14,13 @@ pub struct Relay(
 );
 fn remote_channel(channel: Option<String>) -> Result<String, String> {
     let channel = channel.unwrap_or_else(|| "desktop".into());
-    if !matches!(channel.as_str(), "desktop" | "mobile") {
+    if !matches!(channel.as_str(), "desktop" | "mobile") && !channel.strip_prefix("assisted:").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
         return Err("连接类型无效".into());
     }
     Ok(channel)
+}
+fn credential_key(channel: &str) -> String {
+    match channel { "mobile" => "remote:pairing:mobile".into(), "desktop" => "remote:pairing".into(), _ => format!("remote:pairing:{channel}") }
 }
 /// Controller pairings are private application credentials, never part of the
 /// workspace projection or a remotely-readable snapshot.
@@ -34,7 +37,7 @@ pub fn device_controller_storage(
         .is_some_and(|(id, part)| {
             uuid::Uuid::parse_str(id).is_ok() && part.parse::<u8>().is_ok_and(|index| index < 40)
         });
-    if !matches!(key.as_str(), "registry" | "coordination")
+    if !matches!(key.as_str(), "registry" | "coordination" | "pairing-delegation" | "assisted-registry")
         && !coordination_part
         && !key
             .strip_prefix("link.")
@@ -99,12 +102,14 @@ pub fn remote_open_mobile_download(
 }
 
 #[tauri::command]
-pub async fn remote_pair(server: String) -> Result<Value, String> {
+pub async fn remote_pair(server: String, ttl_seconds: Option<u32>) -> Result<Value, String> {
+    if ttl_seconds.is_some_and(|ttl| !(15..=600).contains(&ttl)) {return Err("邀请有效期需为15至600秒".into());}
     let url = base(&server)?
         .join("/v1/pairings")
         .map_err(|e| e.to_string())?;
     crate::network::client(&url)?
         .post(url)
+        .json(&ttl_seconds.map(|ttl|json!({"ttlSeconds":ttl})).unwrap_or(json!({})))
         .timeout(std::time::Duration::from_secs(15))
         .send()
         .await
@@ -197,6 +202,16 @@ pub struct UsageMetrics {
     feature_plugin: u16,
     #[serde(skip_serializing_if = "zero_counter")]
     feature_knowledge: u16,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<PluginUsageMetrics>,
+}
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct PluginUsageMetrics {
+    id: String,
+    opens: u16,
+    tool_completed: u16,
+    tool_failed: u16,
 }
 fn zero_counter(value: &u16) -> bool {
     *value == 0
@@ -224,6 +239,14 @@ fn usage_payload(
         ]
         .iter()
         .any(|value| *value > 100)
+        || metrics.plugins.len() > 20
+        || metrics.plugins.iter().any(|p| {
+            p.id.is_empty() || p.id.len() > 160
+                || !p.id.as_bytes()[0].is_ascii_alphanumeric()
+                || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+                || p.opens > 100 || p.tool_completed > 100 || p.tool_failed > 100
+        })
+        || metrics.plugins.iter().map(|p| &p.id).collect::<std::collections::HashSet<_>>().len() != metrics.plugins.len()
     {
         return Err("匿名统计参数无效".into());
     }
@@ -273,20 +296,16 @@ pub async fn remote_credentials(
     let channel = remote_channel(channel)?;
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
-        let id = if channel == "mobile" {
-            "remote:pairing:mobile"
-        } else {
-            "remote:pairing"
-        };
+        let id = credential_key(&channel);
         if clear {
-            crate::credentials::write(&root, id, None)?;
+            crate::credentials::write(&root, &id, None)?;
             return Ok(Value::Null);
         }
         if let Some(value) = value {
-            crate::credentials::write(&root, id, Some(&value.to_string()))?;
+            crate::credentials::write(&root, &id, Some(&value.to_string()))?;
             return Ok(json!({"ok":true}));
         }
-        match crate::credentials::read(&root, id)? {
+        match crate::credentials::read(&root, &id)? {
             Some(value) => {
                 serde_json::from_str(&value).map_err(|_| "配对信息无效，请重新配对".into())
             }
@@ -300,6 +319,21 @@ pub async fn remote_credentials(
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    #[test]
+    fn assisted_channels_have_independent_credentials_without_legacy_fallback() {
+        let id = uuid::Uuid::new_v4();
+        let channel = format!("assisted:{id}");
+        assert_eq!(remote_channel(Some(channel.clone())).unwrap(), channel);
+        assert_eq!(credential_key(&channel), format!("remote:pairing:{channel}"));
+        assert_ne!(credential_key(&channel), credential_key("desktop"));
+        assert_ne!(credential_key(&channel), credential_key("mobile"));
+        assert_eq!(credential_key("desktop"), "remote:pairing");
+        assert_eq!(credential_key("mobile"), "remote:pairing:mobile");
+        for invalid in ["assisted:", "assisted:../desktop", "desktop:mobile", "mobile/other"] {
+            assert!(remote_channel(Some(invalid.into())).is_err());
+        }
+    }
 
     #[test]
     fn accepts_only_bounded_anonymous_counters() {
@@ -366,6 +400,7 @@ mod usage_tests {
                 task_completed: 3,
                 task_failed: 1,
                 feature_knowledge: 2,
+                plugins: vec![PluginUsageMetrics { id: "lumo.figma".into(), opens: 2, tool_completed: 3, tool_failed: 1 }],
                 ..Default::default()
             },
             None,
@@ -376,7 +411,7 @@ mod usage_tests {
         result.unwrap();
         assert_eq!(
             payload.unwrap().unwrap(),
-            json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1,"feature_knowledge":2}})
+            json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1,"feature_knowledge":2,"plugins":[{"id":"lumo.figma","opens":2,"tool_completed":3,"tool_failed":1}]}})
         );
     }
 }

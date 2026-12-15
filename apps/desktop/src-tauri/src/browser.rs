@@ -194,11 +194,12 @@ pub async fn browser_open(
         let download_app = app.clone();
         let page_tab = tab_id.clone();
         let download_tab = tab_id.clone();
+        let download_label = view_label.clone();
         let page_label = view_label.clone();
         navigations().lock().unwrap().insert(view_label.clone(), (url.to_string(), true));
         let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url)).focused(false)
   .initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-events.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-mirror.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-picker.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-tools.js")))
-  .on_download(move|view,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));if let Ok(url)=view.url(){event(&download_app,"browser-state",&download_tab,json!({"url":url.as_str(),"loading":false}));}}false})
+  .on_download(move|_,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));let url = navigations().lock().ok().and_then(|mut entries| entries.get_mut(&download_label).map(|(url,loading)|{*loading=false;url.clone()}));if let Some(url)=url{event(&download_app,"browser-state",&download_tab,json!({"url":url,"loading":false}));}}false})
   .on_navigation(|url| matches!(url.scheme(), "http" | "https"))
   .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);if let Some((_,loading))=navigations().lock().unwrap().get_mut(&page_label){*loading=!finished;}event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=sync_browser_state(&page_app,&view,page_tab.clone());if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
         app.get_window("main")

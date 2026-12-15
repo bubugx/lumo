@@ -58,6 +58,7 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::device_tools::tools());
     items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
+    items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
     items
 }
 async fn handle(
@@ -156,6 +157,7 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name.starts_with("schedule_") { return crate::schedule_tools::dispatch(app,session_run,name,args).await; }
     if name == "task_inbox_propose" { return crate::task_inbox::propose_from_run(app,session_run,args).await; }
     if name.starts_with("browser_") {
         let specs = tools();
@@ -175,7 +177,7 @@ async fn dispatch(
         if matches!(name, "device_dispatch" | "device_stop") {
             run.authorize_host_operation("调度协作电脑", json!({"method":name,"args":args})).await?;
         }
-        return crate::device_tools::dispatch(app, &run.request.session_id, name, args).await;
+        return crate::device_tools::dispatch(app, &run.request.session_id, &run.request.run_id, name, args).await;
     }
     if name.starts_with("terminal_") || name.starts_with("office_") || name.starts_with("computer_") {
         let run = app

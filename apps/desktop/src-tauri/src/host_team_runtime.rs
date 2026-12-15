@@ -92,6 +92,26 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 .get(&a.run_id)
                 .cloned();
             if let Some(process) = process {
+                let scoped=value.task_guidance.iter().find(|g|g.attempt_id==a.run_id&&g.task_id==a.task_id&&g.state=="queued").cloned();
+                if let Some(guidance)=scoped {
+                    if process.checkpoint_ready().await&&process.checkpoint_safe() {
+                        let db=store.clone();let key=id.to_owned();let guidance_id=guidance.id.clone();
+                        let (claimed,events)=tauri::async_runtime::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"queued","steering")).await.map_err(database)??;
+                        host_execution::publish(app,events);
+                        if claimed {
+                            let app=app.clone();let db=store.clone();let key=id.to_owned();let process=process.clone();
+                            handoffs.spawn(async move {
+                                let attachments=guidance.message["attachments"].as_array().into_iter().flatten().filter_map(|a|serde_json::from_value(a.clone()).ok()).collect();
+                                let text=format!("用户只针对你当前任务 {} 的补充：\n{}\n保持其他角色任务和全局调度不变。按最新补充继续本任务，说明如何落实；不自行扩派或重复已完成外部写入。",guidance.task_id,host_team::collaboration::guidance_text(&guidance.message));
+                                let delivered=crate::engine::steer(process.clone(),text,attachments).await;
+                                let next=if delivered.is_ok(){"steered"}else{"delivery-uncertain"};
+                                let guidance_id=guidance.id.clone();
+                                if let Ok(Ok((_,events)))=tauri::async_runtime::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"steering",next)).await {host_execution::publish(&app,events);}
+                                if delivered.is_err() {process.emit("notice",json!({"code":"task_guidance_queued","message":"本任务补充投递未确认，已持久保存；将在本任务阶段接续中使用，未调整其他任务"}));}
+                            });
+                        }
+                    }
+                }
                 let revision = value.spec.team.revision;
                 let guidance = a.revision < revision;
                 if (guidance || process.checkpoint_due())
@@ -147,7 +167,20 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
 
                 samples.insert(a.run_id.clone(), (Instant::now(), digest));
             }
-            if let Some(result) = result {
+            if let Some(mut result) = result {
+                let db = store.clone();
+                let key = id.to_owned();
+                let run = a.run_id.clone();
+                let capture_result = result.clone();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    host_team::collaboration::capture(&db, &key, &run, &capture_result)
+                }).await.map_err(database)? {
+                    Ok(records) => host_execution::publish(app, records),
+                    Err(error) => {
+                        result.status = "failed".into();
+                        result.text.push_str(&format!("\n\n宿主成果快照未被接受：{error}。原工作副本已保留，未合入原项目。"));
+                    }
+                }
                 let db = store.clone();
                 let key = id.to_owned();
                 let run = a.run_id.clone();
@@ -212,6 +245,52 @@ async fn launch_member(
     if !launch_allowed(&current, &run) {
         return Ok(());
     }
+    let db = store.clone();
+    let key = id.to_owned();
+    let preparing_run = run.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        host_team::collaboration::prepare(&db, &key, &preparing_run)
+    }).await.map_err(database)?;
+    match prepared {
+        Ok(Some(prepared)) => {
+            let original = launch.request.cwd.clone();
+            launch.request.cwd = prepared.target.working_directory.clone();
+            // Provider instructions can contain project rules and explicit
+            // directory references captured before isolation was prepared.
+            // Rebase project-local paths to this execution's actual copy;
+            // resources outside the project keep their explicit authorization.
+            launch.request.instructions=rebase_project_references(&launch.request.instructions,&original,&launch.request.cwd);
+            launch.request.prompt=rebase_project_references(&launch.request.prompt,&original,&launch.request.cwd);
+            launch.request.project_file=launch.request.project_file.map(|path| {
+                if path==original||path.starts_with(&(original.clone()+"/")) {path.replacen(&original,&launch.request.cwd,1)}else{path}
+            });
+            launch.request.prompt = launch.request.prompt.replace(
+                &format!("以 {original} 解析相对路径"),
+                &format!("以 {} 解析相对路径", launch.request.cwd),
+            );
+            if prepared.target.workcopy_id.starts_with("source-readonly-") {
+                launch.request.prompt.push_str("\n\n## 本次只读位置\n本任务读取原授权项目，仅允许只读分析；项目可能有用户未提交改动，不能提交、修改、重置或把该现场当成不可变代码交付。需要写代码时先由宿主创建独立任务与工作副本。\n");
+            } else {launch.request.prompt.push_str(&format!(
+                "\n\n## 本次实际工作副本\n本次执行 {} 使用独立工作目录 {}，输入 Git 版本 {}。相关依赖成果已整合在此目录。相对路径以此目录为准；不要写回原项目或其他执行的工作副本。交付 artifacts 继续用此工作副本内相对路径，宿主记录实际来源与版本。",
+                run, launch.request.cwd, prepared.target.input_commit
+            ));}
+            host_execution::publish(app, prepared.events);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let db = store.clone();
+            let key = id.to_owned();
+            let failed_run = run.clone();
+            let records = tauri::async_runtime::spawn_blocking(move || host_team::finish(
+                &db, &key, &failed_run,
+                TurnResult { status: "failed".into(), text: format!("未启动执行：{error}"), thread: None, goal: None },
+            )).await.map_err(database)??;
+            host_execution::publish(app, records);
+            return Ok(());
+        }
+    }
+    let current = read(app, id).await?;
+    if !launch_allowed(&current, &run) { return Ok(()); }
     if current
         .spec
         .team
@@ -246,6 +325,10 @@ async fn launch_member(
             launch.request.permission_mode = member.request.permission_mode;
         }
     }
+    let db=store.clone();let key=id.to_owned();let checking_run=run.clone();
+    let (allowed,events)=tauri::async_runtime::spawn_blocking(move||host_team::role_policy::check_launch(&db,&key,&checking_run)).await.map_err(database)??;
+    host_execution::publish(app,events);
+    if !allowed {return Ok(());}
     if crate::run_agent(app.clone(), app.state::<crate::Hub>(), launch.request)
         .await
         .is_err()
@@ -281,6 +364,35 @@ fn launch_allowed(value: &Workflow, run: &str) -> bool {
         && value.spec.team.status == "active"
         && value.active.iter().any(|a| a.run_id == run)
 }
+
+fn rebase_project_references(text:&str,source:&str,target:&str)->String {
+    let mut result=String::with_capacity(text.len());
+    let mut offset=0;
+    for (at,_) in text.match_indices(source) {
+        let end=at+source.len();
+        let prior=text[..at].chars().next_back();
+        let next=text[end..].chars().next();
+        let before=prior.is_none_or(|c|c.is_whitespace()||matches!(c,'"'|'\''|'`'|'('|'['|'{'|'<'|'='|':'|'：'));
+        let after=next.is_none_or(|c|c.is_whitespace()||matches!(c,'/'|'\\'|'"'|'\''|'`'|')'|']'|'}'|'>'|','|'，'|'。'|';'|'；'|':'|'：'));
+        if before&&after {result.push_str(&text[offset..at]);result.push_str(target);offset=end;}
+    }
+    result.push_str(&text[offset..]);result
+}
+
+#[cfg(test)]
+mod collaboration_path_tests {
+    use super::rebase_project_references;
+    #[test]
+    fn project_output_paths_follow_the_actual_workcopy_without_rewriting_neighbor_paths() {
+        let source="/tmp/project";
+        let text="在 /tmp/project/out/result.md 写入。规则目录：/tmp/project/rules；外部 /tmp/project-sibling/input；根 `/tmp/project`。";
+        let actual=rebase_project_references(text,source,"/private/workcopy");
+        assert!(actual.contains("/private/workcopy/out/result.md"));
+        assert!(actual.contains("/private/workcopy/rules"));
+        assert!(actual.contains("/tmp/project-sibling/input"));
+        assert!(actual.contains("`/private/workcopy`"));
+    }
+}
 async fn capture(
     app: &AppHandle,
     store: &HostStore,
@@ -293,13 +405,15 @@ async fn capture(
         return None;
     }
     let before = a.baseline.as_ref()?;
-    let cwd = &value
+    let template_cwd = &value
         .spec
         .members
         .iter()
         .find(|m| m.id == task.role_id)?
         .request
         .cwd;
+    let cwd = host_team::collaboration::actual_target(value, &a.run_id)
+        .map(|target| &target.working_directory).unwrap_or(template_cwd);
     let after = crate::git_changes(cwd.clone()).await.ok()?;
     let mut files = host_execution::file_delta(before, &after);
     if !task.paths.is_empty() {
@@ -323,7 +437,7 @@ async fn capture(
             })
         });
     }
-    let data = json!({"runId":a.run_id,"files":files});
+    let data = json!({"runId":a.run_id,"workingDirectory":cwd,"files":files});
     let digest = fingerprint(&data);
     if previous == Some(&digest) {
         return Some(digest);

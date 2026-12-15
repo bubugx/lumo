@@ -8,6 +8,15 @@ export interface DeviceTaskOrigin {
   deviceName: string;
 }
 export interface DeviceAssignment {
+  execution?: {
+    expectedInputCommit?: string;
+    isolated?: boolean;
+    workflowId?: string;
+    taskId: string;
+    roleId?: string;
+    roleName?: string;
+    sourceAttemptId?: string;
+  };
   origin?: DeviceTaskOrigin;
   deviceId: string;
   deviceName: string;
@@ -16,6 +25,7 @@ export interface DeviceAssignment {
   instruction: string;
 }
 export interface DeviceTask extends DeviceAssignment {
+  stopStatus?: "requested" | "uncertain" | "confirmed";
   id: string;
   sessionId?: string;
   status: "dispatching" | "running" | "approval" | "completed" | "error" | "uncertain";
@@ -85,6 +95,7 @@ export class DeviceCoordinator {
     private transport: CoordinationTransport,
     private storage: CoordinationStorage,
     private uuid: () => string,
+    private admission?: (task: DeviceTask) => Promise<void>,
   ) {
     transport.subscribe(() => {
       if (this.restored) void this.sync();
@@ -258,6 +269,19 @@ export class DeviceCoordinator {
     }
   }
   private async dispatch(task: DeviceTask) {
+    // Persist the parent host's remote intent before sending anything to the
+    // target. A lost UI cannot let review overtake an untracked remote writer.
+    if (this.admission) {
+      try {
+        await this.admission(task);
+      } catch (error) {
+        task.status = "error";
+        task.error = error instanceof Error ? error.message : String(error);
+        this.publish();
+        await this.persist();
+        return;
+      }
+    }
     try {
       const result = await this.transport.requestToDevice<{ id: string }>(
         task.deviceId,
@@ -268,6 +292,7 @@ export class DeviceCoordinator {
           agentId: task.agentId,
           text: task.instruction,
           ...(task.origin ? { origin: task.origin } : {}),
+          ...(task.execution ? { execution: task.execution } : {}),
         },
       );
       if (!result || typeof result.id !== "string" || !result.id)
@@ -306,9 +331,22 @@ export class DeviceCoordinator {
   async stop(taskId: string) {
     const task = this.runs.flatMap(tasksOf).find((t) => t.id === taskId);
     if (!task?.sessionId) throw new Error("此任务尚未确认派发");
-    await this.transport.requestToDevice(task.deviceId, "stop_run", {
-      sessionId: task.sessionId,
-    });
+    task.stopStatus = "requested";
+    this.publish();
+    await this.persist();
+    try {
+      await this.transport.requestToDevice(task.deviceId, "stop_run", {
+        sessionId: task.sessionId,
+      });
+      // The transport reply is a stop request receipt, not proof that every
+      // tool has terminated. Only the observed session can confirm that.
+      await this.sync();
+    } catch (error) {
+      task.stopStatus = "uncertain";
+      this.publish();
+      await this.persist();
+      throw error;
+    }
   }
   report(run: CoordinationRun) {
     return `${run.title}\n\n${run.tasks.map((task) => `【${task.deviceName}】${deviceTaskStatus(task, this.transport.snapshotFor(task.deviceId))}\n任务：${task.instruction}\n${task.result || task.error || "尚无结果"}${task.resultTruncated ? "\n[结果已截取，请打开原会话查看完整内容]" : ""}`).join("\n\n")}${run.summary?.result ? "\n\n汇总：\n" + run.summary.result + (run.summary.resultTruncated ? "\n[汇总已截取]" : "") : ""}`;
@@ -372,6 +410,17 @@ export class DeviceCoordinator {
         const session = state.snapshot.sessions.find((s) => s.id === task.sessionId);
         if (!session) continue;
         const reply = [...session.messages].reverse().find((m) => m.role === "assistant");
+        if (
+          task.stopStatus &&
+          !session.busy &&
+          !["thinking", "approval"].includes(session.status || "") &&
+          reply &&
+          ["cancelled", "completed", "error"].includes(reply.status || "") &&
+          task.stopStatus !== "confirmed"
+        ) {
+          task.stopStatus = "confirmed";
+          changed = true;
+        }
         const status = session.deviceTask?.error
           ? "error"
           : session.status === "approval"

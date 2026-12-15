@@ -1,7 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { graphRows } from "../src/graph.ts";
-import { changes, hostedRemote, operationFailure } from "../src/git.ts";
+import { changes, hostedRemote, operationFailure, operationSuccess } from "../src/git.ts";
+
+test("Git results summarize user-visible changes and keep command output in the disclosure", () => {
+  const message = [
+    "Updating e39caea5..3137526a",
+    "Fast-forward",
+    " src/transfer.ts | 78 +++++++++++++++++++++++++++++++++++++",
+    " 6 files changed, 321 insertions(+), 12 deletions(-)",
+  ].join("\n");
+  assert.deepEqual(operationSuccess({ message }, "pull"), {
+    title: "已拉取上游更新",
+    description: "6 个文件有变更 · 新增 321 行 · 删除 12 行",
+    details: message,
+  });
+  assert.equal(
+    operationSuccess({ message: "Already up to date." }, "pull").title,
+    "当前分支已是最新",
+  );
+  assert.equal(
+    operationSuccess({ message: "Everything up-to-date" }, "push").title,
+    "远端分支已是最新",
+  );
+  assert.equal(
+    operationSuccess({ message: "No local changes to save" }, "stashSave").title,
+    "没有需要保存的本地更改",
+  );
+  assert.equal(operationSuccess({}, "switch", { branch: "feature/ui" }).description, "feature/ui");
+  assert.equal(
+    operationSuccess({ message: "1 file changed, 2 deletions(-)" }, "commit").description,
+    "1 个文件有变更 · 删除 2 行",
+  );
+  assert.equal(
+    operationSuccess({ message: "Some unrecognized Git output" }, "merge").title,
+    "分支已合并",
+  );
+});
 
 test("remote errors show a short actionable summary and retain the original diagnostic separately", () => {
   const raw =

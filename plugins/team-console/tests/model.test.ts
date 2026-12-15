@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { consoleView } from "../src/model.ts";
+import { canOfferRecovery, consoleView, workspaceView, taskPresentation } from "../src/model.ts";
 test("console distinguishes upstream failure, task wait and verified acceptance", () => {
   const snapshot = {
     roles: [],
@@ -31,6 +31,106 @@ test("console distinguishes upstream failure, task wait and verified acceptance"
   assert.equal(view.checks[0].passed, false);
   assert.equal(view.latest.get("plan").configuration.reasoningEffort, "medium");
   assert.equal(consoleView(null).tasks.length, 0);
+});
+
+test("workspace groups actual task locations and preserves uncertain remote execution", () => {
+  const snapshot = {
+    roles: [{ id: "dev", name: "工程师" }],
+    devices: [{ id: "linux", name: "Linux", status: "offline" }],
+    messages: [],
+    run: {
+      status: "active",
+      tasks: [
+        { id: "local", roleId: "dev", status: "running", phase: "work" },
+        { id: "remote", roleId: "dev", status: "running", phase: "work", attemptId: "new" },
+      ],
+    },
+    attempts: [
+      { id: "old", taskId: "remote", deviceId: "linux", status: "stopped" },
+      {
+        id: "new",
+        taskId: "remote",
+        deviceId: "linux",
+        acceptanceStatus: "uncertain",
+        status: "running",
+      },
+    ],
+    capabilities: { actions: ["focus", "reconcile"] },
+  };
+  const view = workspaceView(snapshot);
+  assert.deepEqual(
+    view.deviceGroups.map((device) => [device.id, device.tasks.map((task) => task.id)]),
+    [
+      ["linux", ["remote"]],
+      ["local", ["local"]],
+    ],
+  );
+  assert.equal(view.taskById.get("remote").attempt.id, "new");
+  assert.equal(view.taskById.get("remote").attempts.length, 2);
+  assert.equal(view.taskById.get("remote").label, "待核对");
+  assert.equal(view.taskById.get("remote").deviceName, "Linux");
+  assert.equal(view.roleGroups.length, 1);
+  assert.equal(view.capabilities.has("supplement"), false);
+});
+
+test("stop receipts and scheduling pause cannot turn in-flight execution into stopped", () => {
+  assert.equal(
+    taskPresentation({ status: "running", attempt: { stopStatus: "requested" } }).label,
+    "正在请求停止",
+  );
+  assert.equal(
+    taskPresentation({ status: "running", attempt: { stopStatus: "uncertain" } }).label,
+    "停止待核对",
+  );
+  assert.equal(
+    taskPresentation({ status: "running", attempt: { status: "stopped" } }).label,
+    "已停止",
+  );
+  assert.equal(taskPresentation({ status: "running" }, { status: "paused" }).label, "执行中");
+  assert.equal(taskPresentation({ status: "pending" }, { status: "paused" }).label, "调度已暂停");
+});
+
+test("remote recovery is offered only for latest failed or uncertain execution", () => {
+  const remote = { deviceId: "linux", state: "error", status: "error" };
+  assert.equal(canOfferRecovery(remote, { deviceId: "linux", status: "error" }), true);
+  assert.equal(canOfferRecovery(remote, { deviceId: "linux", status: "error" }, true), false);
+  assert.equal(
+    canOfferRecovery({ ...remote, deviceId: "local" }, { deviceId: "local", status: "error" }),
+    false,
+  );
+  assert.equal(
+    canOfferRecovery(
+      { ...remote, state: "completed", status: "completed", device: { status: "offline" } },
+      { deviceId: "linux", status: "completed" },
+    ),
+    false,
+  );
+  assert.equal(
+    canOfferRecovery(
+      { deviceId: "linux", state: "cancelled", status: "cancelled" },
+      { deviceId: "linux", stopStatus: "confirmed" },
+    ),
+    true,
+  );
+});
+
+test("legacy handoff does not invent consumption or a delivery version", () => {
+  const view = workspaceView({
+    roles: [],
+    messages: [{ taskId: "a", text: "阶段记录" }],
+    run: {
+      tasks: [
+        { id: "a", roleId: "writer", status: "running" },
+        { id: "b", roleId: "reviewer", status: "pending", handoffFrom: ["a"] },
+      ],
+    },
+  });
+  assert.equal(view.handoffs.length, 1);
+  assert.equal(view.handoffs[0].summary, "阶段记录");
+  assert.equal(view.handoffs[0].partial, true);
+  assert.equal(view.handoffs[0].consumedByTaskIds, undefined);
+  assert.equal(view.handoffs[0].artifactVersion, undefined);
+  assert.equal(view.capabilities.size, 0);
 });
 
 test("one card per role keeps opposite directions and attributes only owned deliveries", async () => {

@@ -1,7 +1,7 @@
 import { approvalDetails } from "@lumo/protocol/approval-details";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
-import { Check, Hand, MessageCircleQuestion, Loader2 } from "lucide-react";
+import { Check, Hand, MessageCircleQuestion } from "lucide-react";
 import type { Message } from "../lib/types";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
@@ -117,6 +117,7 @@ export function ApprovalCard({ message }: { message: Message }) {
           </UiButton>
         )}
         <UiButton
+          loading={sending}
           className="primary"
           disabled={
             sending ||
@@ -127,7 +128,7 @@ export function ApprovalCard({ message }: { message: Message }) {
           }
           onClick={() => void respond(true)}
         >
-          {sending ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+          <Check size={14} />
           {sending ? "正在提交…" : approval.question ? "提交回答" : "允许此次操作"}
         </UiButton>
       </footer>

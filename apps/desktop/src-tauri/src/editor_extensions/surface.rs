@@ -191,6 +191,7 @@ pub async fn editor_extensions_layout(
     terminal: Option<TerminalInset>,
     dock: Option<Dock>,
     regions: Option<Vec<Bounds>>,
+    input_regions: Option<Vec<Bounds>>,
     passthrough: Option<bool>,
 ) -> Result<(), String> {
     trusted(&view)?;
@@ -202,7 +203,7 @@ pub async fn editor_extensions_layout(
         return Err("编辑器终端区域无效".into());
     }
     if dock.as_ref().is_some_and(|dock| !dock.valid(&bounds))
-        || regions.as_ref().is_some_and(|regions| {
+        || [regions.as_ref(), input_regions.as_ref()].into_iter().flatten().any(|regions| {
             regions.len() > 32
                 || regions.iter().any(|region| {
                     !region.valid()
@@ -294,7 +295,7 @@ pub async fn editor_extensions_layout(
                             },
                         ]
                     });
-                    super::mac_surface::layout(&child, regions, passthrough.unwrap_or(false))?;
+                    super::mac_surface::layout(&child, regions, input_regions, passthrough.unwrap_or(false))?;
                 }
                 if show && resize_grid && layout.presented {
                     if let Some(dock) = grid_dock.as_ref().filter(|dock| {

@@ -12,6 +12,15 @@ pub struct SharedContext {
     pub history: String,
 }
 
+/// Only records already selected under the current role/project grants. The
+/// host includes them within the ordinary task packet budget, never on top.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RoleMemoryContext {
+    pub text: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
 pub(super) fn excerpt(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -64,6 +73,7 @@ pub(super) fn shared(value: &Workflow, task: &Task) -> String {
 }
 fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
     let mut sources = vec!["objective".into(), "requirements".into()];
+    sources.extend(value.task_guidance.iter().filter(|g|g.task_id==task.id).map(|g|format!("task-guidance:{}",g.id)));
     if value.governance.is_some() {
         sources.push("brief".into());
     }
@@ -89,6 +99,18 @@ fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
         20000
     };
     let mut parts = Vec::new();
+    if let Some(memory) = value.spec.members.iter().find(|m| m.id == task.role_id)
+        .and_then(|m| m.role_memory_context.as_ref()) {
+        let mut text: String = memory.text.chars().take(2400).collect();
+        if memory.text.chars().count()>2400 {text.push_str("\n[角色资料已节选，未将全部历史注入本次执行]");}
+        let section = format!("[role_memory] 已采纳且适用于本任务的资料（以当前用户要求和实际文件为准）\n{text}");
+        let size = section.chars().count();
+        if size < remaining {
+            remaining -= size;
+            parts.push(section);
+            sources.extend(memory.sources.iter().take(32).map(|s| format!("memory:{s}")));
+        }
+    }
     let designs = super::visual::design_ancestors(value, task);
     for (i, o) in selected(value, task) {
         if remaining < 300 {
@@ -182,6 +204,7 @@ fn guidance_text(m: &Value) -> String {
 }
 pub(super) fn record_count(value: &Workflow) -> usize {
     6 + usize::from(value.governance.is_some()) + value.outcomes.len() + value.guidance.len()
+        + value.collaboration.as_ref().map_or(0,|c|c.manifests.len()+c.imports.len())+value.task_guidance.len()
 }
 struct Record<'a> {
     id: String,
@@ -251,6 +274,15 @@ fn records(value: &Workflow) -> Vec<Record<'_>> {
             task: None, role: None, text: brief(value),
         });
     }
+    if let Some(collaboration)=&value.collaboration {
+        for manifest in &collaboration.manifests {
+            records.push(Record {id:format!("artifact:{}",manifest.id),kind:"artifact",title:format!("{} 的不可变成果",manifest.task_id),task:Some(&manifest.task_id),role:None,text:serde_json::to_string(manifest).unwrap()});
+        }
+        for imported in &collaboration.imports {
+            records.push(Record {id:format!("artifact:{}",imported.manifest.id),kind:"artifact",title:format!("{} 的远端成果（{}）",imported.task_id,imported.source.device_id),task:Some(&imported.task_id),role:None,text:serde_json::to_string(imported).unwrap()});
+        }
+    }
+    records.extend(value.task_guidance.iter().map(|g|Record {id:format!("task-guidance:{}",g.id),kind:"task-guidance",title:format!("{} 的专属补充",g.task_id),task:Some(&g.task_id),role:None,text:super::collaboration::guidance_text(&g.message)}));
     records.extend(value.outcomes.iter().enumerate().map(|(i, o)| Record {
         id: format!("outcome:{i}"),
         kind: if o.checkpoint {
@@ -351,6 +383,9 @@ mod tests {
     use crate::host_team::tests::{spec, task};
     fn workflow() -> Workflow {
         Workflow {
+            role_waiting:std::collections::HashMap::new(),
+            task_guidance:vec![],
+            collaboration: None,
             governance: None,
             spec: spec(),
             revision: 0,
@@ -363,6 +398,25 @@ mod tests {
             requirements: vec![],
             cleared: false,
         }
+    }
+    #[test]
+    fn view_exposes_outcome_provenance_without_result_text() {
+        let mut value = workflow();
+        value.outcomes.push(Outcome {
+            identity: String::new(),
+            task_id: "source-task".into(),
+            role_id: "role1".into(),
+            text: "PRIVATE_RESULT_BODY".into(),
+            thread: None,
+            succeeded: true,
+            checkpoint: false,
+        });
+        let view = value.view();
+        assert_eq!(view["teamRun"]["context"]["outcomes"][0], json!({
+            "id":"outcome:0","taskId":"source-task","roleId":"role1",
+            "succeeded":true,"checkpoint":false
+        }));
+        assert!(!view.to_string().contains("PRIVATE_RESULT_BODY"));
     }
     #[test]
     fn relevant_handoff_survives_large_unrelated_results() {
@@ -408,6 +462,22 @@ mod tests {
         .unwrap();
         assert_eq!(page["text"].as_str().unwrap().chars().count(), 100);
         assert_eq!(page["nextOffset"], 6100);
+    }
+
+    #[test]
+    fn selected_role_memory_shares_the_task_budget_and_never_enters_other_roles_or_public_snapshots() {
+        let mut value=workflow();
+        value.spec.members[1].role_memory_context=Some(RoleMemoryContext {text:"ADOPTED_ROLE_ONE ".repeat(1000),sources:vec!["project-preference-v2".into()]});
+        value.spec.members[2].role_memory_context=Some(RoleMemoryContext {text:"PRIVATE_ROLE_TWO_MEMORY".into(),sources:vec!["private-source".into()]});
+        let target=task("target","role1","read",&[],&[]);
+        let (packet,sources)=super::packet(&value,&target);
+        assert!(packet.contains("ADOPTED_ROLE_ONE"));
+        assert!(!packet.contains("PRIVATE_ROLE_TWO_MEMORY"));
+        assert!(packet.chars().count()<12000);
+        assert!(sources.contains(&"memory:project-preference-v2".into()));
+        assert!(!value.view().to_string().contains("PRIVATE_ROLE_TWO_MEMORY"));
+        let result=recall(&value,"team_context_search",&json!({"query":"PRIVATE_ROLE_TWO_MEMORY"})).unwrap();
+        assert_eq!(result["total"],0);
     }
     #[test]
     fn checkpoint_and_unicode_pages_keep_provenance_without_control_blocks() {

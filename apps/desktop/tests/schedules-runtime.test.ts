@@ -43,6 +43,8 @@ import {
   scheduledRunState,
   scheduledRunResult,
   setScheduledTaskEnabled,
+  clearScheduledRuns,
+  cleanExpiredScheduledRuns,
 } from "../src/lib/schedules";
 const plan = (patch: Partial<ScheduledTask> = {}): ScheduledTask => ({
   id: "plan",
@@ -96,6 +98,44 @@ beforeEach(() => {
   };
 });
 describe("schedule permission and trigger contract", () => {
+  it("cleans only expired settled records while retaining busy and ambiguous dispatches", async () => {
+    const now = 2_000_000_000_000;
+    fixture.state.scheduleRunRetentionDays = 7;
+    fixture.state.schedules = [
+      plan({
+        runs: [
+          {
+            id: "old",
+            sessionId: "old-session",
+            started: now - 10 * 86400000,
+            status: "completed",
+          },
+          { id: "recent", sessionId: "recent-session", started: now - 86400000, status: "error" },
+          {
+            id: "unknown",
+            sessionId: "unknown-session",
+            started: now - 10 * 86400000,
+            status: "thinking",
+            dispatchState: "unknown",
+          },
+          {
+            id: "active",
+            sessionId: "active-session",
+            started: now - 10 * 86400000,
+            status: "thinking",
+          },
+        ],
+      }),
+    ];
+    fixture.state.sessions = [
+      { id: "active-session", scheduleId: "plan", messages: [], status: "thinking" },
+    ];
+    await cleanExpiredScheduledRuns(now);
+    expect(task().runs.map((run) => run.id)).toEqual(["recent", "unknown", "active"]);
+    await clearScheduledRuns("plan");
+    expect(task().runs.map((run) => run.id)).toEqual(["unknown", "active"]);
+    expect(fixture.state.sessions[0].id).toBe("active-session");
+  });
   it("routes selected check output through the proposal tool instructions while preserving the saved prompt", async () => {
     fixture.state.schedules = [plan({ outputTarget: "task-inbox" })];
     await runScheduledTask("plan");

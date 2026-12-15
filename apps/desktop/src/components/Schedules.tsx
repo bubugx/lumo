@@ -1,6 +1,6 @@
 import { Empty } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
-import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
+import { Button as UiButton, Input as UiInput, MessageFeedback, confirmAction } from "@lumo/ui";
+import { useState, useEffect, lazy, Suspense } from "react";
 import {
   Clock3,
   Bell,
@@ -10,7 +10,16 @@ import {
   Pencil,
   ArrowUpRight,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
   Trash2,
+  Bot,
+  FolderOpen,
+  ShieldCheck,
+  FileText,
+  History,
+  Settings2,
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { uid, errorText } from "../lib/bridge";
@@ -25,6 +34,9 @@ import {
   scheduledRunResult,
   refreshScheduledRuns,
   resolveUnacceptedScheduledRun,
+  clearScheduledRuns,
+  canClearScheduledRun,
+  setScheduleRunRetention,
 } from "../lib/schedules";
 import { sessionBusy } from "../lib/sessions";
 import { normalizePermissionMode } from "../lib/permission-preferences";
@@ -58,6 +70,85 @@ import { call, desktop } from "../lib/bridge";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
 import "./Schedules.less";
 const ScheduleRunDetails = lazy(() => import("./ScheduleRunDetails"));
+function Pagination({
+  page,
+  total,
+  onChange,
+  label,
+}: {
+  page: number;
+  total: number;
+  onChange: (page: number) => void;
+  label: string;
+}) {
+  const pages = Math.max(1, Math.ceil(total / 5));
+  const current = Math.max(0, Math.min(page, pages - 1));
+  if (pages < 2) return null;
+  const range = (start: number, count: number) =>
+    Array.from({ length: count }, (_, index) => start + index);
+  const numbers: (number | "leading-gap" | "trailing-gap")[] =
+    pages <= 7
+      ? range(0, pages)
+      : current <= 3
+        ? [...range(0, 5), "trailing-gap", pages - 1]
+        : current >= pages - 4
+          ? [0, "leading-gap", ...range(pages - 5, 5)]
+          : [0, "leading-gap", current - 1, current, current + 1, "trailing-gap", pages - 1];
+  return (
+    <nav className="schedule-pagination" aria-label={label}>
+      <span className="schedule-pagination-total">共 {total} 条</span>
+      <div className="schedule-pagination-pages" role="group" aria-label="选择页码">
+        <UiButton
+          type="button"
+          className="schedule-page-button"
+          title="上一页"
+          aria-label="上一页"
+          disabled={current === 0}
+          onClick={() => onChange(current - 1)}
+        >
+          <ChevronLeft size={15} aria-hidden="true" />
+        </UiButton>
+        {numbers.map((number) =>
+          typeof number === "number" ? (
+            <UiButton
+              type="button"
+              className="schedule-page-button"
+              key={number}
+              aria-label={`第 ${number + 1} 页`}
+              aria-current={number === current ? "page" : undefined}
+              onClick={() => onChange(number)}
+            >
+              {number + 1}
+            </UiButton>
+          ) : (
+            <span className="schedule-page-gap" key={number} aria-hidden="true">
+              <Ellipsis size={16} />
+            </span>
+          ),
+        )}
+        <UiButton
+          type="button"
+          className="schedule-page-button"
+          title="下一页"
+          aria-label="下一页"
+          disabled={current === pages - 1}
+          onClick={() => onChange(current + 1)}
+        >
+          <ChevronRight size={15} aria-hidden="true" />
+        </UiButton>
+      </div>
+      <span className="schedule-pagination-size">5 条 / 页</span>
+      <span
+        className="schedule-pagination-status"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        第 {current + 1} 页，共 {pages} 页
+      </span>
+    </nav>
+  );
+}
 function runDuration(started: number, finishedAt?: number) {
   if (!finishedAt || finishedAt < started) return "—";
   const seconds = Math.floor((finishedAt - started) / 1000);
@@ -74,79 +165,27 @@ const statusLabels: Record<string, string> = {
   cancelled: "已停止",
   idle: "待执行",
 };
-function SchedulePrompt({ id, name, prompt }: { id: string; name: string; prompt: string }) {
-  const measurement = useRef<HTMLParagraphElement>(null);
-  const measuredText = useRef<HTMLSpanElement>(null);
-  const measuredSuffix = useRef<HTMLSpanElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const text = prompt.trimEnd();
-  const [preview, setPreview] = useState(text);
-  const overflowing = preview !== text;
-  useLayoutEffect(() => {
-    const element = measurement.current;
-    const content = measuredText.current;
-    const suffix = measuredSuffix.current;
-    if (!element || !content || !suffix) return;
-    const characters = Array.from(new Intl.Segmenter().segment(text), ({ segment }) => segment);
-    const measure = () => {
-      if (!element.clientWidth) return;
-      content.textContent = text;
-      suffix.hidden = true;
-      const maxHeight = parseFloat(getComputedStyle(element).lineHeight) * 2 + 1;
-      if (element.scrollHeight <= maxHeight) {
-        setPreview(text);
-        return;
-      }
-      // Reserve the inline action while finding the last character that fits two lines.
-      suffix.hidden = false;
-      let start = 0;
-      let end = characters.length;
-      while (start < end) {
-        const middle = Math.ceil((start + end) / 2);
-        content.textContent = characters.slice(0, middle).join("").trimEnd();
-        if (element.scrollHeight <= maxHeight) start = middle;
-        else end = middle - 1;
-      }
-      setPreview(characters.slice(0, start).join("").trimEnd());
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [text]);
-  return (
-    <div className="schedule-prompt-preview">
-      <p id={`schedule-prompt-${id}`} className="schedule-prompt">
-        <span>{expanded ? text : preview}</span>
-        {(overflowing || expanded) && (
-          <span className="schedule-prompt-suffix">
-            {!expanded && "…"}
-            <UiButton
-              type="button"
-              className="schedule-prompt-toggle"
-              aria-label={`${expanded ? "收起" : "展开"}${name}任务内容`}
-              aria-expanded={expanded}
-              aria-controls={`schedule-prompt-${id}`}
-              onClick={() => setExpanded((value) => !value)}
-            >
-              <span>{expanded ? "收起" : "展开全文"}</span>
-              <ChevronDown size={13} aria-hidden="true" />
-            </UiButton>
-          </span>
-        )}
-      </p>
-      <p ref={measurement} className="schedule-prompt schedule-prompt-measure" aria-hidden="true">
-        <span ref={measuredText}>{text}</span>
-        <span ref={measuredSuffix} className="schedule-prompt-suffix" hidden>
-          …
-          <UiButton type="button" className="schedule-prompt-toggle" tabIndex={-1}>
-            <span>展开全文</span>
-            <ChevronDown size={13} aria-hidden="true" />
-          </UiButton>
-        </span>
-      </p>
-    </div>
-  );
+function scheduleFrequency(task: ScheduledTask) {
+  switch (task.frequency) {
+    case "once":
+      return "仅一次";
+    case "daily":
+      return `每天 ${task.time}`;
+    case "weekdays":
+      return `工作日 ${task.time}`;
+    case "weekly":
+      return `每周 ${(task.weekdays || []).map((day) => "日一二三四五六"[day]).join("、")} ${task.time}`;
+    case "monthly":
+      return `每月 ${task.monthDay || 1} 日 ${task.time}`;
+    case "interval":
+      return `每 ${task.intervalMinutes} 分钟`;
+  }
+}
+function scheduleNextRun(task: ScheduledTask) {
+  if (task.enabled) return `下次执行：${new Date(task.nextRun).toLocaleString("zh-CN")}`;
+  return task.frequency === "once" && task.lastTriggeredAt
+    ? "一次性已触发（不代表执行成功）"
+    : "已暂停";
 }
 export function SchedulesPage() {
   const s = useHub();
@@ -156,7 +195,13 @@ export function SchedulesPage() {
   const [notificationTask, setNotificationTask] = useState<ScheduledTask | null>(null);
   const [notificationIds, setNotificationIds] = useState<string[]>([]);
   const [notificationError, setNotificationError] = useState("");
-  const [expandedHistory, setExpandedHistory] = useState<string[]>([]);
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [taskPage, setTaskPage] = useState(0);
+  const [historyPages, setHistoryPages] = useState<Record<string, number>>({});
+  const [pendingAction, setPendingAction] = useState("");
+  const tasks = s.schedules || [];
+  const currentPage = Math.min(taskPage, Math.max(0, Math.ceil(tasks.length / 5) - 1));
   const [selectedRun, setSelectedRun] = useState<{
     taskId: string;
     runId: string;
@@ -164,8 +209,10 @@ export function SchedulesPage() {
   } | null>(null);
   const selectedTask = s.schedules?.find((t) => t.id === selectedRun?.taskId);
   const selectedRecord = selectedTask?.runs.find((r) => r.id === selectedRun?.runId);
-  const perform = async (action: () => Promise<void>) => {
+  const perform = async (action: () => Promise<void>, key = "action") => {
+    if (pending) return;
     setPending(true);
+    setPendingAction(key);
     setError("");
     try {
       await action();
@@ -173,6 +220,7 @@ export function SchedulesPage() {
       setError(errorText(e));
     } finally {
       setPending(false);
+      setPendingAction("");
     }
   };
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
@@ -205,17 +253,28 @@ export function SchedulesPage() {
           <h1>定时任务</h1>
           <p>让 Agent 按计划处理重复的工作。</p>
         </div>
-        <UiButton
-          className="secondary"
-          onClick={() => s.update({ page: "inbox", inboxShowSources: true })}
-        >
-          接入说明 <ArrowUpRight size={13} />
-        </UiButton>
-        <UiButton className="primary" onClick={create}>
-          <Plus size={16} />
-          新建任务
-        </UiButton>
+        <div className="schedule-heading-actions">
+          <UiButton
+            className="secondary"
+            aria-label="定时任务设置"
+            onClick={() => setShowSettings(true)}
+          >
+            <Settings2 size={15} />
+            设置
+          </UiButton>
+          <UiButton
+            className="secondary"
+            onClick={() => s.update({ page: "inbox", inboxShowSources: true })}
+          >
+            接入说明 <ArrowUpRight size={13} />
+          </UiButton>
+          <UiButton className="primary" onClick={create}>
+            <Plus size={16} />
+            新建任务
+          </UiButton>
+        </div>
       </div>
+      {showSettings && <ScheduleSettings onClose={() => setShowSettings(false)} />}
       {!(s.schedules || []).length && (
         <Empty title="安排下一件事" description="在指定时间开始任务，或设置定期执行。">
           <UiButton className="secondary" onClick={create}>
@@ -235,23 +294,30 @@ export function SchedulesPage() {
           </UiButton>
         </div>
       )}
-      {(s.schedules || []).map((t) => (
-        <article className="schedule-card" key={t.id}>
-          <div className="schedule-title">
-            <Clock3 className="schedule-clock" size={17} />
-            <div className="schedule-title-copy">
-              <strong>{t.name}</strong>
-              <small>
-                {t.enabled
-                  ? `下次执行：${new Date(t.nextRun).toLocaleString("zh-CN")}`
-                  : t.frequency === "once" && t.lastTriggeredAt
-                    ? "一次性已触发（不代表执行成功）"
-                    : "已暂停"}{" "}
-                · {s.agents.find((a) => a.id === t.agentId)?.name || "Agent 不可用"} ·{" "}
-                {permissionLabel(t.permissionMode)}
-                {t.outputTarget === "task-inbox" && " · 输出到任务收件箱"}
-              </small>
+      <div className="schedule-grid">
+        {tasks.slice(currentPage * 5, currentPage * 5 + 5).map((t) => (
+          <article className="schedule-card" key={t.id}>
+            <div className="schedule-title">
+              <span className="schedule-clock">
+                <Clock3 size={17} />
+              </span>
+              <div className="schedule-title-copy">
+                <UiButton className="schedule-name" onClick={() => setDetailTaskId(t.id)}>
+                  {t.name}
+                </UiButton>
+                <small>
+                  {scheduleFrequency(t)} ·{" "}
+                  {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"}
+                </small>
+              </div>
+              <span className={`schedule-plan-status${t.enabled ? " is-enabled" : ""}`}>
+                {t.enabled ? "已启用" : "已暂停"}
+              </span>
             </div>
+            <p className="schedule-card-prompt">{t.prompt}</p>
+            {(t.enabled || (t.frequency === "once" && t.lastTriggeredAt)) && (
+              <p className="schedule-card-next">{scheduleNextRun(t)}</p>
+            )}
             <div className="schedule-actions" role="group" aria-label={`${t.name}任务操作`}>
               <UiButton
                 className="schedule-notification-tag"
@@ -274,7 +340,8 @@ export function SchedulesPage() {
                 className="icon-button"
                 title={`立即运行 ${t.name}`}
                 disabled={pending || isScheduledTaskBusy(t.id)}
-                onClick={() => void perform(() => runScheduledTask(t.id, true))}
+                loading={pendingAction === `run:${t.id}`}
+                onClick={() => void perform(() => runScheduledTask(t.id, true), `run:${t.id}`)}
               >
                 <Play size={15} />
               </UiButton>
@@ -282,7 +349,10 @@ export function SchedulesPage() {
                 className="icon-button"
                 title={t.enabled ? `暂停 ${t.name}` : `启用 ${t.name}`}
                 disabled={pending}
-                onClick={() => void perform(() => setScheduledTaskEnabled(t.id, !t.enabled))}
+                loading={pendingAction === `toggle:${t.id}`}
+                onClick={() =>
+                  void perform(() => setScheduledTaskEnabled(t.id, !t.enabled), `toggle:${t.id}`)
+                }
               >
                 {t.enabled ? <Pause size={15} /> : <Clock3 size={15} />}
               </UiButton>
@@ -305,197 +375,345 @@ export function SchedulesPage() {
                 <Trash2 size={15} />
               </UiButton>
             </div>
-          </div>
-          <SchedulePrompt key={t.prompt} id={t.id} name={t.name} prompt={t.prompt} />
-          {t.runs.length > 0 && (
-            <section className="schedule-history">
-              <div className="schedule-history-heading">
-                <UiButton
-                  className="schedule-history-toggle"
-                  aria-expanded={expandedHistory.includes(t.id)}
-                  aria-controls={`schedule-runs-${t.id}`}
-                  onClick={() =>
-                    setExpandedHistory((ids) =>
-                      ids.includes(t.id) ? ids.filter((id) => id !== t.id) : [...ids, t.id],
-                    )
-                  }
-                >
-                  <ChevronDown size={14} />
-                  <span>执行记录</span>
-                  <span className="schedule-run-count">{t.runs.length}</span>
-                </UiButton>
-                {t.runs.some((r) => r.dispatchState === "unknown") && (
-                  <UiButton
-                    className="secondary schedule-history-refresh"
-                    disabled={pending}
-                    onClick={() => void perform(refreshScheduledRuns)}
-                  >
-                    重新核对执行记录
-                  </UiButton>
-                )}
-              </div>
-              <div
-                id={`schedule-runs-${t.id}`}
-                hidden={!expandedHistory.includes(t.id)}
-                className="schedule-table-scroll"
-                role="region"
-                aria-label={`${t.name}执行记录表格`}
-                tabIndex={0}
+
+            <div className="schedule-card-footer">
+              <span>
+                执行记录 <span className="schedule-run-count">{t.runs.length}</span>
+              </span>
+              <UiButton
+                className="text-button"
+                aria-label={`查看 ${t.name} 详情`}
+                onClick={() => setDetailTaskId(t.id)}
               >
-                <table className="schedule-runs-table">
-                  <caption>{t.name}的执行记录</caption>
-                  <colgroup>
-                    <col className="schedule-col-time" />
-                    <col className="schedule-col-status" />
-                    <col className="schedule-col-context" />
-                    <col className="schedule-col-permission" />
-                    <col className="schedule-col-duration" />
-                    <col className="schedule-col-result" />
-                    <col className="schedule-col-actions" />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th scope="col">执行时间</th>
-                      <th scope="col">状态</th>
-                      <th scope="col">执行环境</th>
-                      <th scope="col">执行权限</th>
-                      <th scope="col">耗时</th>
-                      <th scope="col">交付结果</th>
-                      <th scope="col">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {t.runs.map((r) => {
-                      const session = s.sessions.find((x) => x.id === r.sessionId);
-                      const state = scheduledRunState(r, session);
-                      const status =
-                        session && sessionBusy(session) && state.dispatchState
-                          ? session.status === "approval"
-                            ? "approval"
-                            : "thinking"
-                          : state.dispatchState || state.status;
-                      const label =
-                        status === "not-started"
-                          ? "未启动"
-                          : status === "unknown"
-                            ? "派发待核对"
-                            : statusLabels[status] || "状态未知";
-                      const tone =
-                        status === "completed"
-                          ? "success"
-                          : status === "error"
-                            ? "error"
-                            : ["unknown", "approval"].includes(status)
-                              ? "warning"
-                              : status === "thinking"
-                                ? "active"
-                                : "neutral";
-                      const result =
-                        r.result ||
-                        (!state.dispatchState &&
-                        ["completed", "error", "cancelled"].includes(state.status)
-                          ? scheduledRunResult(session)
-                          : undefined);
-                      const agentName = session
-                        ? s.agents.find((a) => a.id === session.agentId)?.name || "Agent 已移除"
-                        : "历史 Agent 未记录";
-                      const projectName = session
-                        ? s.workspaces.find((w) => w.id === session.workspaceId)?.name ||
-                          session.directory ||
-                          "未关联项目"
-                        : "历史项目未记录";
-                      const hasDelivery = !!(result?.text || result?.files.length);
-                      return (
-                        <tr key={r.id}>
-                          <td>
-                            <time dateTime={new Date(r.started).toISOString()}>
-                              {new Date(r.started).toLocaleDateString("zh-CN")}
-                              <span>
-                                {new Date(r.started).toLocaleTimeString("zh-CN", { hour12: false })}
-                              </span>
-                            </time>
-                          </td>
-                          <td>
-                            <span className={`schedule-run-status is-${tone}`}>
-                              <span aria-hidden="true" />
-                              {label}
-                            </span>
-                          </td>
-                          <td className="schedule-run-context">
-                            <span title={agentName}>{agentName}</span>
-                            <small title={projectName}>{projectName}</small>
-                          </td>
-                          <td>
-                            {r.permissionMode ? (
-                              permissionLabel(r.permissionMode)
-                            ) : (
-                              <span className="schedule-muted">历史权限未记录</span>
-                            )}
-                          </td>
-                          <td className="schedule-run-duration">
-                            {status === "thinking" || status === "approval" ? (
-                              <span className="schedule-muted">进行中</span>
-                            ) : (
-                              runDuration(r.started, result?.finishedAt)
-                            )}
-                          </td>
-                          <td className="schedule-run-result">
-                            {hasDelivery ? (
-                              <UiButton
-                                className="text-button schedule-delivery-link"
-                                onClick={() => setSelectedRun({ taskId: t.id, runId: r.id })}
-                                aria-label={`查看${new Date(r.started).toLocaleString("zh-CN")}的交付结果`}
-                              >
-                                查看交付 <ArrowUpRight size={13} />
-                                {!!result?.files.length && (
-                                  <span className="schedule-file-count">
-                                    {result.files.length} 个文件
-                                  </span>
-                                )}
-                              </UiButton>
-                            ) : (
-                              <span className="schedule-muted">
-                                {status === "thinking" || status === "approval"
-                                  ? "待交付"
-                                  : status === "completed"
-                                    ? "无交付内容"
-                                    : "—"}
-                              </span>
-                            )}
-                          </td>
-                          <td>
+                查看详情 <ChevronRight size={14} />
+              </UiButton>
+            </div>
+          </article>
+        ))}
+      </div>
+      {tasks
+        .filter((t) => t.id === detailTaskId)
+        .map((t) => (
+          <Modal
+            key={t.id}
+            className="schedule-plan-modal"
+            title={t.name}
+            onClose={() => setDetailTaskId(null)}
+          >
+            <div className="schedule-plan-detail">
+              <section className="schedule-plan-overview" aria-label="计划概览">
+                <div className="schedule-plan-summary">
+                  <span className="schedule-plan-symbol">
+                    <Clock3 size={23} />
+                  </span>
+                  <div>
+                    <span className="schedule-plan-eyebrow">执行计划</span>
+                    <div className="schedule-plan-frequency">
+                      <strong>{scheduleFrequency(t)}</strong>
+                      <span className={`schedule-plan-status${t.enabled ? " is-enabled" : ""}`}>
+                        <span aria-hidden="true" />
+                        {t.enabled ? "已启用" : "已暂停"}
+                      </span>
+                    </div>
+                    <p>
+                      {t.enabled || (t.frequency === "once" && t.lastTriggeredAt)
+                        ? scheduleNextRun(t)
+                        : "计划已暂停，可随时手动运行"}
+                    </p>
+                  </div>
+                </div>
+                <dl className="schedule-plan-meta">
+                  <div>
+                    <Bot size={16} />
+                    <div>
+                      <dt>执行 Agent / 模型</dt>
+                      <dd>
+                        {s.agents.find((a) => a.id === t.agentId)?.name || "Agent 不可用"}
+                        <small>
+                          {s.profiles.find((p) => p.id === t.profileId)?.name ||
+                            t.nativeModel ||
+                            "Agent 默认模型"}
+                        </small>
+                      </dd>
+                    </div>
+                  </div>
+                  <div>
+                    <FolderOpen size={16} />
+                    <div>
+                      <dt>执行项目</dt>
+                      <dd title={s.workspaces.find((w) => w.id === t.workspaceId)?.path}>
+                        {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"}
+                        <small>
+                          {t.outputTarget === "task-inbox" ? "输出到任务收件箱" : "输出到会话"}
+                        </small>
+                      </dd>
+                    </div>
+                  </div>
+                  <div>
+                    <ShieldCheck size={16} />
+                    <div>
+                      <dt>执行权限</dt>
+                      <dd>{permissionLabel(t.permissionMode)}</dd>
+                    </div>
+                  </div>
+                  <div>
+                    <Bell size={16} />
+                    <div>
+                      <dt>通知方式</dt>
+                      <dd>
+                        {t.notificationChannelIds?.length
+                          ? `${t.notificationChannelIds.length} 个通知渠道`
+                          : "系统通知"}
+                      </dd>
+                    </div>
+                  </div>
+                </dl>
+              </section>
+              <details className="schedule-plan-instruction" aria-label="完整任务指令">
+                <summary>
+                  <FileText size={15} />
+                  <span>任务指令</span>
+                  <ChevronDown size={14} />
+                </summary>
+                <p className="schedule-prompt">{t.prompt}</p>
+              </details>
+              {error && <MessageFeedback>{error}</MessageFeedback>}
+              {t.runs.length > 0 && (
+                <section className="schedule-history">
+                  <div className="schedule-history-heading">
+                    <h3>
+                      <History size={15} />
+                      执行记录 <span className="schedule-run-count">{t.runs.length}</span>
+                    </h3>
+                    <div className="schedule-history-actions">
+                      <UiButton
+                        className="secondary schedule-clear-runs"
+                        disabled={pending || !t.runs.some((run) => canClearScheduledRun(run))}
+                        loading={pendingAction === `clear:${t.id}`}
+                        onClick={async () => {
+                          if (
+                            !(await confirmAction(
+                              `清理「${t.name}」已结束的执行记录？关联会话与文件会保留。`,
+                              { title: "清理执行记录", confirmText: "清理记录", danger: true },
+                            ))
+                          )
+                            return;
+                          await perform(async () => {
+                            await clearScheduledRuns(t.id);
+                            setHistoryPages((pages) => ({ ...pages, [t.id]: 0 }));
+                          }, `clear:${t.id}`);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                        清理记录
+                      </UiButton>
+                      {t.runs.some((r) => r.dispatchState === "unknown") && (
+                        <UiButton
+                          className="secondary schedule-history-refresh"
+                          disabled={pending}
+                          loading={pendingAction === `refresh:${t.id}`}
+                          onClick={() => void perform(refreshScheduledRuns, `refresh:${t.id}`)}
+                        >
+                          重新核对执行记录
+                        </UiButton>
+                      )}
+                    </div>
+                  </div>
+                  <ol className="schedule-run-list" aria-label={`${t.name}执行记录`}>
+                    {t.runs
+                      .slice(
+                        Math.min(
+                          historyPages[t.id] || 0,
+                          Math.max(0, Math.ceil(t.runs.length / 5) - 1),
+                        ) * 5,
+                        Math.min(
+                          historyPages[t.id] || 0,
+                          Math.max(0, Math.ceil(t.runs.length / 5) - 1),
+                        ) *
+                          5 +
+                          5,
+                      )
+                      .map((r) => {
+                        const session = s.sessions.find((x) => x.id === r.sessionId);
+                        const state = scheduledRunState(r, session);
+                        const status =
+                          session && sessionBusy(session) && state.dispatchState
+                            ? session.status === "approval"
+                              ? "approval"
+                              : "thinking"
+                            : state.dispatchState || state.status;
+                        const label =
+                          status === "not-started"
+                            ? "未启动"
+                            : status === "unknown"
+                              ? "派发待核对"
+                              : statusLabels[status] || "状态未知";
+                        const tone =
+                          status === "completed"
+                            ? "success"
+                            : status === "error"
+                              ? "error"
+                              : ["unknown", "approval"].includes(status)
+                                ? "warning"
+                                : status === "thinking"
+                                  ? "active"
+                                  : "neutral";
+                        const result =
+                          r.result ||
+                          (!state.dispatchState &&
+                          ["completed", "error", "cancelled"].includes(state.status)
+                            ? scheduledRunResult(session)
+                            : undefined);
+                        const agentName = session
+                          ? s.agents.find((a) => a.id === session.agentId)?.name || "Agent 已移除"
+                          : "历史 Agent 未记录";
+                        const projectName = session
+                          ? s.workspaces.find((w) => w.id === session.workspaceId)?.name ||
+                            session.directory ||
+                            "未关联项目"
+                          : "历史项目未记录";
+                        const hasDelivery = !!(result?.text || result?.files.length);
+                        return (
+                          <li className="schedule-run-row" key={r.id}>
+                            <div className="schedule-run-main">
+                              <div className="schedule-run-heading">
+                                <span className={`schedule-run-status is-${tone}`}>
+                                  <span aria-hidden="true" />
+                                  {label}
+                                </span>
+                                <time dateTime={new Date(r.started).toISOString()}>
+                                  {new Date(r.started).toLocaleString("zh-CN", { hour12: false })}
+                                </time>
+                              </div>
+                              <div className="schedule-run-context">
+                                <span title={agentName}>
+                                  <Bot size={12} />
+                                  {agentName}
+                                </span>
+                                <span title={projectName}>
+                                  <FolderOpen size={12} />
+                                  {projectName}
+                                </span>
+                                <span>
+                                  {r.permissionMode
+                                    ? permissionLabel(r.permissionMode)
+                                    : "历史权限未记录"}
+                                </span>
+                                <span>
+                                  {status === "thinking" || status === "approval"
+                                    ? "进行中"
+                                    : runDuration(r.started, result?.finishedAt)}
+                                </span>
+                              </div>
+                              {hasDelivery && (
+                                <p className="schedule-run-preview">
+                                  {result?.text || `${result?.files.length} 个交付文件`}
+                                </p>
+                              )}
+                              {!hasDelivery && (
+                                <p className="schedule-run-preview schedule-muted">
+                                  {status === "thinking" || status === "approval"
+                                    ? "任务正在执行，完成后可查看交付结果。"
+                                    : status === "unknown"
+                                      ? "正在核对派发结果，核对完成前会保留此记录。"
+                                      : status === "completed"
+                                        ? "本次执行未生成交付内容。"
+                                        : "暂无交付结果。"}
+                                </p>
+                              )}
+                            </div>
                             <div className="schedule-run-actions">
                               <UiButton
-                                className="text-button"
+                                className="secondary"
                                 onClick={() => setSelectedRun({ taskId: t.id, runId: r.id })}
                                 aria-label={`查看${new Date(r.started).toLocaleString("zh-CN")}的执行详情`}
                               >
                                 {status === "approval" ? "处理审批" : "查看详情"}
                                 <ArrowUpRight size={13} />
                               </UiButton>
+                              {hasDelivery && (
+                                <UiButton
+                                  className="text-button schedule-delivery-link"
+                                  onClick={() => setSelectedRun({ taskId: t.id, runId: r.id })}
+                                  aria-label={`查看${new Date(r.started).toLocaleString("zh-CN")}的交付结果`}
+                                >
+                                  查看交付
+                                  {result?.files.length ? ` · ${result.files.length} 个文件` : ""}
+                                </UiButton>
+                              )}
                               {state.dispatchState === "unknown" && (
                                 <UiButton
                                   className="text-button"
                                   disabled={pending}
+                                  loading={pendingAction === `resolve:${r.id}`}
                                   onClick={() =>
-                                    void perform(() => resolveUnacceptedScheduledRun(t.id, r.id))
+                                    void perform(
+                                      () => resolveUnacceptedScheduledRun(t.id, r.id),
+                                      `resolve:${r.id}`,
+                                    )
                                   }
                                 >
                                   核对未启动
                                 </UiButton>
                               )}
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-        </article>
-      ))}
+                          </li>
+                        );
+                      })}
+                  </ol>
+                  <Pagination
+                    page={historyPages[t.id] || 0}
+                    total={t.runs.length}
+                    label={`${t.name}执行记录分页`}
+                    onChange={(page) => setHistoryPages((pages) => ({ ...pages, [t.id]: page }))}
+                  />
+                </section>
+              )}
+
+              {!t.runs.length && (
+                <section className="schedule-history schedule-history-empty" aria-label="执行记录">
+                  <h3>
+                    <History size={15} />
+                    执行记录 <span className="schedule-run-count">0</span>
+                  </h3>
+                  <div className="schedule-no-runs">
+                    <span className="schedule-empty-symbol">
+                      <History size={24} />
+                    </span>
+                    <strong>还没有执行记录</strong>
+                    <p>任务按计划运行后，执行状态和交付结果会显示在这里。</p>
+                    <UiButton
+                      className="secondary"
+                      disabled={pending || isScheduledTaskBusy(t.id)}
+                      loading={pendingAction === `run:${t.id}`}
+                      onClick={() =>
+                        void perform(() => runScheduledTask(t.id, true), `run:${t.id}`)
+                      }
+                    >
+                      <Play size={14} />
+                      立即运行一次
+                    </UiButton>
+                  </div>
+                </section>
+              )}
+            </div>
+            <div className="modal-actions">
+              <UiButton className="secondary" onClick={() => setDetailTaskId(null)}>
+                关闭
+              </UiButton>
+              <UiButton className="primary" onClick={() => setEditing(t)}>
+                <Pencil size={14} />
+                编辑任务
+              </UiButton>
+            </div>
+          </Modal>
+        ))}
+      <Pagination
+        page={currentPage}
+        total={tasks.length}
+        label="定时任务分页"
+        onChange={setTaskPage}
+      />
       {notificationTask && (
         <Modal
           title="通知方式"
@@ -520,6 +738,7 @@ export function SchedulesPage() {
             <UiButton
               className="primary"
               disabled={pending}
+              loading={pending}
               onClick={async () => {
                 setPending(true);
                 setNotificationError("");
@@ -577,6 +796,7 @@ export function SchedulesPage() {
             <UiButton
               className="primary"
               disabled={pending}
+              loading={pending}
               onClick={() =>
                 void perform(async () => {
                   await deleteScheduledTask(deleting.id);
@@ -591,6 +811,67 @@ export function SchedulesPage() {
       )}
       {editing && <ScheduleForm task={editing} onClose={() => setEditing(null)} />}
     </div>
+  );
+}
+function ScheduleSettings({ onClose }: { onClose: () => void }) {
+  const retention = useHub((s) => s.scheduleRunRetentionDays ?? 30);
+  const [days, setDays] = useState(String(retention));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Modal
+      title="定时任务设置"
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+    >
+      <ModalForm
+        className="schedule-settings-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (saving) return;
+          setSaving(true);
+          setError("");
+          try {
+            await setScheduleRunRetention(Number(days));
+            onClose();
+          } catch (error) {
+            setError(errorText(error));
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <label>
+          执行记录保留时间
+          <Select
+            label="执行记录保留时间"
+            disabled={saving}
+            value={days}
+            onValueChange={setDays}
+            options={[
+              { value: "7", label: "7 天" },
+              { value: "30", label: "30 天" },
+              { value: "90", label: "90 天" },
+              { value: "0", label: "永久保留" },
+            ]}
+          />
+        </label>
+        <p className="schedule-settings-help">
+          自动清理超过保留时间的已结束记录，进行中和待核对的记录会继续保留。
+        </p>
+        <p className="schedule-settings-help">此设置对所有定时任务生效，关联会话与文件会保留。</p>
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        <div className="modal-actions">
+          <UiButton type="button" className="secondary" disabled={saving} onClick={onClose}>
+            取消
+          </UiButton>
+          <UiButton type="submit" className="primary" loading={saving}>
+            {saving ? "正在保存…" : "保存设置"}
+          </UiButton>
+        </div>
+      </ModalForm>
+    </Modal>
   );
 }
 function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => void }) {
@@ -723,14 +1004,15 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               options={s.agents
                 .filter((a) => s.detections.some((d) => d.id === a.id && d.installed))
                 .map((a) => ({ value: a.id, label: a.name }))}
-              onValueChange={(agentId) =>
+              onValueChange={(agentId) => {
+                if (agentId === value.agentId) return;
                 patch({
                   agentId,
                   profileId: "",
                   nativeModel: undefined,
                   reasoningEffort: undefined,
-                })
-              }
+                });
+              }}
             />
           </label>
         </div>
@@ -910,7 +1192,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
           <UiButton type="button" className="secondary" disabled={saving} onClick={onClose}>
             取消
           </UiButton>
-          <UiButton type="submit" className="primary" disabled={saving}>
+          <UiButton type="submit" className="primary" loading={saving}>
             {saving ? "正在保存…" : "保存任务"}
           </UiButton>
         </div>

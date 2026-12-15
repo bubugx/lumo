@@ -165,9 +165,10 @@ export function GlobalSearch({
         action?.();
       }}
     >
-      <div className="global-search-field">
+      <div className="global-search-field lumo-composite-field">
         <Search size={18} aria-hidden="true" />
         <Input
+          className="lumo-composite-input"
           autoFocus
           role="combobox"
           aria-label="搜索客户端"

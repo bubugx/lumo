@@ -64,6 +64,9 @@ function validateSchedule(value: unknown): asserts value is ScheduleSettings {
     v.prompt.length > 64000 ||
     !["ask", "auto", "full"].includes(v.permissionMode) ||
     (v.outputTarget !== undefined && !["result", "task-inbox"].includes(v.outputTarget)) ||
+    [v.nativeModel, v.reasoningEffort].some(
+      (value) => value !== undefined && (typeof value !== "string" || value.length > 250),
+    ) ||
     !["once", "daily", "weekdays", "weekly", "monthly", "interval"].includes(v.frequency) ||
     (v.weekdays !== undefined &&
       (!Array.isArray(v.weekdays) ||
@@ -153,6 +156,9 @@ export async function manageTaskCenter(
         const draft = args.draft;
         if (!fields.every((key) => JSON.stringify(task[key]) === JSON.stringify(draft[key])))
           throw new Error("该计划请求标识已用于不同内容，请重新打开计划");
+        // The previous IPC may have failed after the renderer adopted the
+        // draft. A retry must confirm durability before returning success.
+        await hub.save();
         return remoteSchedule(task, true);
       }
       const created: ScheduledTask = {

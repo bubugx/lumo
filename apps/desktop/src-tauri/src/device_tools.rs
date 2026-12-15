@@ -24,7 +24,7 @@ pub fn device_tool_reply(id: String, result: Option<Value>, error: Option<String
     let _ = tx.send(match error { Some(e) => Err(e), None => Ok(result.unwrap_or(Value::Null)) });
     Ok(())
 }
-pub async fn dispatch(app: &AppHandle, session_id: &str, method: &str, args: &Value) -> Result<Value, String> {
+pub async fn dispatch(app: &AppHandle, session_id: &str, run_id: &str, method: &str, args: &Value) -> Result<Value, String> {
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
     pending().lock().map_err(|_| "设备工具状态不可用")?.insert(id.clone(), tx);
@@ -32,7 +32,7 @@ pub async fn dispatch(app: &AppHandle, session_id: &str, method: &str, args: &Va
     struct Cleanup(String);
     impl Drop for Cleanup { fn drop(&mut self) { if let Ok(mut p) = pending().lock() { p.remove(&self.0); } } }
     let _cleanup = Cleanup(id.clone());
-    app.emit_to("main", "device-agent-tool", json!({"id":id,"sessionId":session_id,"method":method,"args":args})).map_err(|_| "无法连接协作界面")?;
+    app.emit_to("main", "device-agent-tool", json!({"id":id,"sessionId":session_id,"runId":run_id,"method":method,"args":args})).map_err(|_| "无法连接协作界面")?;
     tokio::time::timeout(std::time::Duration::from_secs(60), rx).await.map_err(|_| "设备工具回执超时，请先核对原任务，不要重复派发")?.map_err(|_| "设备工具连接中断")?
 }
 

@@ -159,6 +159,13 @@ export type Snapshot = {
   updated: number;
 };
 export type ConnectionState = {
+  pairingRequest?: {
+    requestId: string;
+    deviceName: string;
+    fingerprint: string;
+    expiresAt: number;
+    targetDeviceName: string;
+  };
   availability?: RemoteAvailability;
   devices?: SavedDevice[];
   activeDeviceId?: string;

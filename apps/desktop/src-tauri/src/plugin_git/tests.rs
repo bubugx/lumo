@@ -43,6 +43,26 @@ fn setup(cwd: &Path) {
     git(cwd, &["commit", "-m", "first commit"]);
 }
 
+#[test]
+fn branch_labels_read_head_for_nested_unborn_detached_and_linked_worktrees() {
+    let fixture = Fixture::new();
+    let cwd = &fixture.0;
+    git(cwd, &["init", "-b", "main"]);
+    assert_eq!(repository::branch_label(cwd), Some(Some("main".into())));
+    setup(cwd);
+    assert_eq!(repository::branch_label(&cwd.join("src")), Some(Some("main".into())));
+    git(cwd, &["switch", "--detach"]);
+    assert_eq!(repository::branch_label(cwd), Some(None));
+    git(cwd, &["switch", "main"]);
+    let linked = Fixture::new();
+    git(cwd, &["worktree", "add", "-b", "feature/linked", linked.0.to_str().unwrap()]);
+    assert_eq!(repository::branch_label(&linked.0), Some(Some("feature/linked".into())));
+    git(&linked.0, &["switch", "-c", "feature/switched"]);
+    assert_eq!(repository::branch_label(&linked.0), Some(Some("feature/switched".into())));
+    let other = Fixture::new();
+    assert_eq!(repository::branch_label(&other.0), None);
+}
+
 async fn perform(cwd: &Path, store: &HostStore, op: &str, fields: Value) -> Value {
     let repo = repository::summary(cwd).await.unwrap();
     let mut args = json!({

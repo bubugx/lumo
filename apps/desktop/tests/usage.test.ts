@@ -159,3 +159,117 @@ test("large batches are split at API limits while preserving remaining counts", 
   );
   r.setEnabled(false);
 });
+
+test("plugin counters split bounded batches, preserve offline identity and exclude opted-out activity", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn(async () => {});
+  const reporter = new UsageReporter(send);
+  reporter.recordPlugin("lumo.git-workspace", "opens");
+  reporter.setEnabled(true);
+  await Promise.resolve();
+  for (let i = 0; i < 105; i++) reporter.recordPlugin("lumo.git-workspace", "opens");
+  reporter.recordPlugin("lumo.git-workspace", "tool_completed");
+  reporter.recordPlugin("lumo.git-workspace", "tool_failed");
+  reporter.recordPlugin("/private/path", "opens");
+  await reporter.flush();
+  expect(send.mock.calls.at(-1)?.[0].plugins).toEqual([
+    { id: "lumo.git-workspace", opens: 100, tool_completed: 1, tool_failed: 1 },
+  ]);
+  await reporter.flush();
+  expect(send.mock.calls.at(-1)?.[0].plugins).toEqual([
+    { id: "lumo.git-workspace", opens: 5, tool_completed: 0, tool_failed: 0 },
+  ]);
+  send.mockRejectedValueOnce(new Error("lost acknowledgement"));
+  reporter.recordPlugin("lumo.figma", "tool_failed");
+  await reporter.flush();
+  const failed = send.mock.calls.at(-1);
+  reporter.recordPlugin("lumo.figma", "opens");
+  await reporter.flush();
+  expect(send.mock.calls.at(-1)).toEqual(failed);
+  reporter.setEnabled(false);
+  reporter.recordPlugin("lumo.figma", "opens");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(send.mock.calls.at(-1)).toEqual(failed);
+});
+
+test("native plugin source is acknowledged only after persistence and remains deduplicated after restart", async () => {
+  vi.useFakeTimers();
+  let saved: UsageQueue | null = null;
+  const send = vi.fn(async () => {});
+  const persist = (queue) => {
+    saved = structuredClone(queue);
+  };
+  const reporter = new UsageReporter(send, 600000, { persist });
+  reporter.setEnabled(true);
+  await Promise.resolve();
+  const source = {
+    id: "native-plugin-batch-123456",
+    plugins: [{ id: "lumo.figma", opens: 0, tool_completed: 2, tool_failed: 1 }],
+  };
+  reporter.acceptPluginBatch(source);
+  reporter.acceptPluginBatch(source);
+  expect(saved?.pending.plugins?.[0].tool_completed).toBe(2);
+  const initial = structuredClone(saved!);
+  reporter.setEnabled(false);
+  const next = new UsageReporter(send, 600000, { initial, persist });
+  next.setEnabled(true);
+  await Promise.resolve();
+  next.acceptPluginBatch(source);
+  expect(next.pluginSourceBatch).toBe(source.id);
+  expect(
+    send.mock.calls.filter(([metrics]) => metrics.plugins?.[0]?.tool_completed === 2),
+  ).toHaveLength(1);
+  next.setEnabled(false);
+  expect(saved).toBeNull();
+  const unavailable = new UsageReporter(send, 600000, {
+    persist: () => {
+      throw Error("storage unavailable");
+    },
+  });
+  unavailable.setEnabled(true);
+  await Promise.resolve();
+  unavailable.acceptPluginBatch(source);
+  expect(unavailable.pluginSourceBatch).toBeUndefined();
+  unavailable.setEnabled(false);
+});
+
+test("more than twenty plugins drain across separate API batches without losing a plugin", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn(async () => {});
+  const reporter = new UsageReporter(send);
+  reporter.setEnabled(true);
+  await Promise.resolve();
+  for (let i = 0; i < 23; i++) reporter.recordPlugin(`sample.plugin-${i}`, "opens");
+  await reporter.flush();
+  await reporter.flush();
+  const plugins = send.mock.calls.flatMap(([metrics]) => metrics.plugins || []);
+  expect(plugins).toHaveLength(23);
+  expect(new Set(plugins.map((row) => row.id)).size).toBe(23);
+  expect(plugins.every((row) => row.opens === 1)).toBe(true);
+  reporter.setEnabled(false);
+});
+
+test("starting with telemetry disabled discards a restored plugin queue before later opt-in", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn(async () => {});
+  const r = new UsageReporter(send, 600000, {
+    initial: {
+      pending: {
+        launch: 0,
+        task_completed: 0,
+        task_failed: 0,
+        plugins: [{ id: "lumo.figma", opens: 3, tool_completed: 4, tool_failed: 1 }],
+      },
+      pluginSourceBatch: "old-native-source-batch",
+    },
+  });
+  r.setEnabled(false);
+  r.setEnabled(true);
+  await Promise.resolve();
+  expect(send).toHaveBeenCalledWith(
+    { launch: 1, task_completed: 0, task_failed: 0 },
+    expect.any(String),
+  );
+  expect(r.pluginSourceBatch).toBeUndefined();
+  r.setEnabled(false);
+});

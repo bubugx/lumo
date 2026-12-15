@@ -133,421 +133,1004 @@
     display: none;
   }
 }
-.task-inbox-page {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+
+/* The task workbench uses the same neutral controls and typography as conversations. */
+.task-board-page {
+  --inbox-attention: #956c30;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
-  .page-heading {
-    padding: 28px 30px 22px;
-    margin: 0;
+  background: var(--surface);
+  font-size: 13px;
+  &.sidebar-collapsed {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .inbox-tabs {
+  &.sidebar-collapsed .inbox-management-sidebar {
+    display: none;
+  }
+  .inbox-management-sidebar {
     display: flex;
-    gap: 24px;
-    border-bottom: 1px solid var(--border);
-    padding: 0 30px;
-    button {
-      display: flex;
-      gap: 7px;
-      border: 0;
-      border-bottom: 2px solid transparent;
-      border-radius: 0;
-      background: transparent;
-      color: var(--muted);
-      padding: 0 0 12px;
-      font-size: 13px;
-      &.active {
-        border-bottom-color: var(--text);
-        color: var(--text);
-      }
-      span {
-        padding: 1px 6px;
-        background: var(--hover);
-        border-radius: 4px;
-        font-size: 11px;
-      }
-    }
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+    padding: 17px 10px 12px;
+    background: var(--workbench-chrome, var(--rail));
+    border-right: 1px solid var(--border);
   }
-  .inbox-layout {
-    display: grid;
-    grid-template-columns: minmax(300px, 0.95fr) minmax(360px, 1fr);
+  .inbox-sidebar-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 12px;
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .inbox-sidebar-title .icon-button {
+    width: 26px;
+    height: 26px;
+  }
+  button.inbox-sidebar-new {
+    width: 100%;
+    justify-content: flex-start;
+    margin-bottom: 24px;
+  }
+  .inbox-sidebar-label {
+    padding: 0 9px;
+    margin: 0 0 9px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .inbox-sidebar-view {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 7px 9px;
+    min-height: 33px;
+    font-size: 13px;
+    text-align: left;
+    color: var(--text-secondary);
+    border-radius: 7px;
+  }
+  .inbox-sidebar-view > span {
+    flex: 1;
+  }
+  .inbox-sidebar-view small {
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .inbox-sidebar-view.active,
+  .inbox-sidebar-view:hover {
+    background: var(--workbench-selection, var(--hover));
+    color: var(--text);
+  }
+  .inbox-project-groups {
+    margin-top: 28px;
+  }
+  .inbox-project-group {
+    margin-bottom: 12px;
+  }
+  .inbox-project-heading {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 1px;
+  }
+  .inbox-project-heading > .icon-button {
+    width: 19px;
+    height: 28px;
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  .inbox-project-heading > button:last-child {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    padding: 5px 5px;
+    font-size: 12px;
+    min-height: 30px;
+  }
+  .inbox-project-heading > button > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .inbox-project-heading small {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .inbox-project-heading .active {
+    background: var(--workbench-selection, var(--hover));
+  }
+  .inbox-project-task-list {
+    padding-left: 21px;
+  }
+  .inbox-project-task-list > button {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    width: 100%;
+    min-height: 29px;
+    padding: 6px 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    text-align: left;
+  }
+  .inbox-project-task-list > button > span:last-child {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .inbox-project-task-list > button:hover,
+  .inbox-project-task-list > button.active {
+    background: var(--workbench-selection, var(--hover));
+    color: var(--text);
+  }
+  .inbox-project-task-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid var(--muted);
+    flex-shrink: 0;
+    margin-top: 5px;
+  }
+  .inbox-project-task-dot.running {
+    background: var(--muted);
+  }
+  .inbox-project-task-dot.done {
+    background: var(--diff-added-text);
+    border-color: var(--diff-added-text);
+  }
+  .inbox-sidebar-bottom {
+    margin-top: auto;
+    padding: 26px 8px 0;
+  }
+  .inbox-sidebar-bottom > button {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 5px 0;
+  }
+  .inbox-workbench-main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .inbox-workbench-header {
+    height: 49px;
+    min-height: 49px;
+    flex-shrink: 0;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .inbox-workbench-header > .icon-button {
+    width: 28px;
+    height: 28px;
+    color: var(--muted);
+  }
+  .inbox-workbench-header > .lumo-select-trigger {
+    --ui-field-background: transparent;
+    --ui-field-hover: var(--hover);
+    font-size: 13px;
+    width: auto;
+    min-width: 115px;
+    max-width: 160px;
+  }
+  .inbox-header-scope {
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .inbox-header-spacer {
+    flex: 1;
+    min-width: 1px;
+  }
+  .inbox-header-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5px 6px;
+    height: 30px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .inbox-header-button.active {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .inbox-header-new {
+    flex-shrink: 0;
+  }
+  .inbox-workbench-content {
+    position: relative;
     flex: 1;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
   }
-  .inbox-list {
-    border-right: 1px solid var(--border);
+  .inbox-board-scroll {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
     overflow: auto;
+    padding: 18px 20px 20px;
+    scrollbar-width: thin;
   }
-  .inbox-list-tools {
+  .inbox-board {
+    display: flex;
+    align-items: stretch;
+    gap: 14px;
+    width: max-content;
+    min-width: 100%;
+    min-height: 100%;
+  }
+  .inbox-column {
+    flex: 1 0 272px;
+    width: 272px;
+    min-width: 272px;
+    min-height: 350px;
+    display: flex;
+    flex-direction: column;
+    background: var(--soft);
+    border-radius: 8px;
+  }
+  .inbox-column-heading {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 9px 8px;
+    min-height: 43px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .inbox-column-heading small {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .inbox-column-heading .icon-button {
+    width: 24px;
+    height: 24px;
+    color: var(--muted);
+  }
+  .inbox-stage-icon {
+    display: flex;
+    align-items: center;
+    color: var(--muted);
+  }
+  .inbox-stage-icon.clarify {
+    color: var(--inbox-attention);
+  }
+  .inbox-stage-icon.done {
+    color: var(--diff-added-text);
+  }
+  .inbox-column-spacer {
+    flex: 1;
+  }
+  .inbox-column-items {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: 7px;
+    padding: 0 8px 10px;
+    min-height: 250px;
+  }
+  .inbox-task-card {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    min-width: 254px;
+    min-height: 79px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+  }
+  .inbox-task-card.selected {
+    border-color: var(--input-border);
+    background: var(--hover);
+  }
+  .inbox-task-card:hover {
+    background: var(--hover);
+  }
+  .inbox-task-card.dragging {
+    opacity: 0.4;
+  }
+  .inbox-task-card > .lumo-checkbox {
+    flex-shrink: 0;
+    margin: 12px 0 0 9px;
+  }
+  .inbox-task-open {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 10px 11px;
+    text-align: left;
+    border-radius: 6px;
+    cursor: grab;
+  }
+  .inbox-task-title {
+    display: block;
+    width: 100%;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    margin-bottom: 4px;
+  }
+  .inbox-task-context {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 16px;
+    margin-bottom: 1px;
+  }
+  .inbox-task-meta {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 16px;
+    padding-right: 21px;
+  }
+  .inbox-task-meta.attention > span:last-child {
+    color: var(--inbox-attention);
+  }
+  .inbox-task-menu {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+  }
+  .inbox-task-menu .icon-button {
+    height: 22px;
+    width: 22px;
+    color: var(--muted);
+  }
+  .inbox-task-menu .icon-button > svg {
+    width: 14px;
+    height: 14px;
+  }
+  .inbox-column-empty {
+    padding: 14px 11px 16px;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--muted);
+    text-align: left;
+    p {
+      margin: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    &.is-drop-zone {
+      min-height: 70px;
+      display: flex;
+      align-items: center;
+    }
+  }
+  .inbox-column-empty.lumo-empty {
+    flex: 1;
+    min-height: 180px;
+    padding: 24px 12px;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    text-align: center;
+    .lumo-empty-art {
+      width: 32px;
+      height: 32px;
+      margin: 0;
+      color: var(--muted);
+    }
+    .lumo-empty-art > svg {
+      width: 28px;
+      height: 28px;
+    }
+    .lumo-empty-title {
+      font-size: 12px;
+      line-height: 20px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .lumo-empty-actions {
+      margin-top: 2px;
+    }
+  }
+  .inbox-column.drop-disabled {
+    opacity: 0.48;
+  }
+  .inbox-column.drop-active {
+    background: var(--hover);
+  }
+  .inbox-task-card.drop-before:before,
+  .inbox-drop-end {
+    content: "";
+    display: block;
+    height: 2px;
+    background: var(--text-secondary);
+    border-radius: 2px;
+  }
+  .inbox-task-card.drop-before:before {
+    position: absolute;
+    top: -5px;
+    left: 0;
+    right: 0;
+  }
+  .inbox-board.compact .inbox-task-open {
+    padding-block: 7px;
+  }
+  .inbox-board.compact .inbox-task-card {
+    min-height: 70px;
+  }
+  .inbox-board.compact .inbox-column-items {
+    gap: 5px;
+  }
+  .inbox-batch-bar {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 15px 20px;
+    padding: 8px 20px;
     border-bottom: 1px solid var(--border);
-    > .lumo-select-trigger {
-      width: 118px;
-      flex-shrink: 0;
-      font-size: 12px;
-      min-height: 30px;
-    }
-    > .refresh-button {
-      width: 30px;
-      height: 30px;
-      min-height: 30px;
-      padding: 0;
-      flex-shrink: 0;
-    }
+    font-size: 12px;
   }
-  .inbox-search {
-    --ui-field-background: transparent;
-    --ui-field-hover: transparent;
-    --ui-field-border: transparent;
-    gap: 8px;
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    color: var(--muted);
-    &:focus-within {
-      box-shadow: none;
-      outline: none;
-    }
-    input.lumo-composite-input {
-      padding: 5px 0;
-    }
-  }
-  .inbox-list-count {
+  .inbox-batch-bar > label {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 9px 20px;
-    color: var(--muted);
-    font-size: 11px;
-    min-height: 38px;
-    button {
-      font-size: 11px;
-    }
+    gap: 7px;
+    margin-right: auto;
   }
-  .inbox-row {
+  .inbox-task-detail {
+    position: absolute;
+    inset: 0 0 0 auto;
     display: flex;
-    gap: 10px;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--border);
-    &.selected {
-      background: var(--accent-soft);
-    }
-    > input {
-      align-self: flex-start;
-      margin-top: 2px;
-      accent-color: var(--text);
-      flex-shrink: 0;
-    }
+    flex-direction: column;
+    width: min(630px, 78%);
+    min-width: min(445px, 100%);
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    z-index: 2;
   }
-  .inbox-row-open {
-    display: block;
-    text-align: left;
-    padding: 0;
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    white-space: normal;
-    border-radius: 0;
-    &:hover {
-      background: transparent;
-    }
-    p {
-      margin: 6px 0 9px;
-      font-size: 12px;
-      color: var(--text-secondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  .inbox-task-detail.session-view {
+    width: min(900px, 88%);
   }
-  .inbox-row-heading {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    justify-content: space-between;
-    strong {
-      font-size: 13px;
-      font-weight: 500;
-      overflow-wrap: anywhere;
-    }
+  .inbox-task-detail.expanded {
+    width: 100%;
   }
-  .inbox-status {
-    display: inline-flex;
+  .inbox-task-detail-header {
+    padding: 14px 20px 13px;
     flex-shrink: 0;
-    font-size: 10px;
-    padding: 2px 6px;
-    background: var(--diff-added-surface);
-    color: var(--diff-added-text);
-    border-radius: 4px;
-    &.needs-input {
-      background: var(--hover);
-      color: var(--text-secondary);
-    }
   }
-  .inbox-row-meta {
+  .inbox-detail-topline {
     display: flex;
     align-items: center;
-    gap: 5px;
-    color: var(--muted);
+    justify-content: space-between;
+    gap: 8px;
     font-size: 11px;
-    flex-wrap: wrap;
-    time {
-      margin-left: auto;
-    }
+    color: var(--muted);
+    margin-bottom: 6px;
   }
-  .inbox-detail {
-    min-width: 0;
+  .inbox-detail-topline > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .inbox-detail-topline .icon-button {
+    width: 25px;
+    height: 25px;
+  }
+  .inbox-task-detail-header h2 {
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.5;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .inbox-detail-tabs {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .inbox-detail-tabs > button {
+    border-radius: 0;
+    padding: 9px 0;
+    border-bottom: 2px solid transparent;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .inbox-detail-tabs > button.active {
+    color: var(--text);
+    border-bottom-color: var(--text);
+  }
+  .inbox-task-detail-body {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: auto;
   }
-  .inbox-detail-content {
-    padding: 24px 28px;
+  .inbox-task-conversation {
+    display: flex;
     flex: 1;
-    h2 {
-      font-size: 20px;
+    min-height: 0;
+    overflow: hidden;
+    &[hidden] {
+      display: none;
     }
   }
-  .inbox-detail-heading {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+  .inbox-task-conversation > .conversation {
+    min-width: 0;
+    flex: 1;
+  }
+  .inbox-task-conversation .conversation .messages {
+    padding-inline: 24px;
+  }
+  .inbox-task-conversation .conversation .composer-area {
+    padding-inline: 20px;
+    padding-bottom: 18px;
+  }
+  .inbox-detail-document {
+    padding: 20px 24px;
+  }
+  .inbox-detail-document h3 {
+    margin: 22px 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .inbox-detail-document h3:first-child {
+    margin-top: 0;
+  }
+  .inbox-detail-document > p {
+    font-size: 12px;
+    line-height: 1.8;
+  }
+  .inbox-readonly {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.85;
+    font-size: 13px;
+    user-select: text;
+  }
+  .inbox-task-facts {
+    display: grid;
+    grid-template-columns: 70px 1fr;
+    gap: 12px;
+    margin-block: 25px;
+    font-size: 12px;
+  }
+  .inbox-task-facts > span:nth-child(odd) {
     color: var(--muted);
-    font-size: 11px;
-    margin-bottom: 17px;
+  }
+  .inbox-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
   }
   .inbox-field {
     display: flex;
     flex-direction: column;
     gap: 7px;
     min-width: 0;
-    > span {
-      font-size: 12px;
-      font-weight: 500;
-    }
-    small {
-      color: var(--muted);
-      font-weight: 400;
-      margin-left: 6px;
-      font-size: 11px;
-    }
-    input,
-    textarea {
-      width: 100%;
-      font-size: 13px;
-    }
-    textarea {
-      resize: vertical;
-      min-height: 104px;
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 10px;
-      background: var(--surface);
-      color: var(--text);
-      font: inherit;
-      line-height: 1.65;
-    }
-    textarea.inbox-note {
-      min-height: 76px;
-    }
+    font-size: 12px;
   }
-  .inbox-title-field {
-    > span {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-    input {
-      font-size: 18px;
-      font-weight: 500;
-      border: 0;
-      border-radius: 0;
-      padding: 0;
-      background: transparent;
-      box-shadow: none;
-    }
+  .inbox-field > span {
+    font-weight: 500;
   }
-  .inbox-fields {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    margin-top: 22px;
+  .inbox-field small {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .inbox-field input,
+  .inbox-field textarea {
+    width: 100%;
+    font-size: 13px;
+  }
+  .inbox-field textarea {
+    min-height: 76px;
+    resize: vertical;
+    line-height: 1.7;
+  }
+  .inbox-field .inbox-instruction {
+    min-height: 160px;
   }
   .inbox-field-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 14px;
   }
-  .inbox-evidence {
-    margin-top: 18px;
-    padding: 13px 14px;
-    border-radius: 8px;
-    background: var(--soft);
-    font-size: 12px;
-    color: var(--text-secondary);
-    > div {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--text);
-      strong {
-        font-weight: 500;
-      }
-    }
-    p {
-      margin: 7px 0 0;
-      overflow-wrap: anywhere;
-    }
-    summary {
-      padding-top: 8px;
-      font-size: 11px;
-      cursor: pointer;
-    }
-    details button {
-      font-size: 11px;
-      margin-top: 8px;
-    }
-  }
   .inbox-execution-settings {
     border-top: 1px solid var(--border);
-    padding-top: 14px;
+    padding-top: 12px;
+    font-size: 12px;
+  }
+  .inbox-execution-settings summary {
+    cursor: pointer;
     color: var(--text-secondary);
-    font-size: 12px;
-    summary {
-      cursor: pointer;
-      span {
-        float: right;
-        font-size: 11px;
-      }
-    }
-    .inbox-field-grid {
-      margin-top: 16px;
-    }
   }
-  .inbox-detail-footer {
-    padding: 16px 28px 20px;
-    border-top: 1px solid var(--border);
-    background: var(--surface);
-    position: sticky;
-    bottom: 0;
-    p {
-      margin: 0 0 11px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    > div {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-      > .primary {
-        margin-left: auto;
-      }
-    }
-    button {
-      font-size: 12px;
-      min-height: 32px;
-      padding: 6px 11px;
-    }
+  .inbox-execution-settings summary > span {
+    float: right;
+    font-size: 11px;
   }
-  .inbox-empty {
-    padding: 65px 25px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    align-items: center;
-    text-align: center;
-    color: var(--muted);
-    strong {
-      font-size: 14px;
-      font-weight: 500;
-      color: var(--text);
-    }
-    p {
-      font-size: 12px;
-      max-width: 30ch;
-    }
+  .inbox-execution-settings .inbox-field-grid {
+    margin-top: 16px;
   }
-  .inbox-feedback {
-    margin: 12px 24px 0;
-  }
-  .inbox-receipt {
+  .inbox-editor-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
-    font-size: 12px;
-    background: var(--soft);
-    border-radius: 7px;
-    padding: 9px 12px;
-    span {
-      flex: 1;
-    }
-    button {
-      font-size: 12px;
-    }
+    padding-top: 20px;
+    margin-top: 20px;
+    border-top: 1px solid var(--border);
   }
-  .inbox-readonly {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  .inbox-clarification-note {
+    margin-top: 18px;
+    padding: 12px;
+    border-radius: 7px;
+    background: var(--soft);
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .inbox-muted {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.8;
+  }
+  .inbox-review-content {
+    padding: 22px 24px;
+  }
+  .inbox-review-content > section {
+    margin-bottom: 26px;
+  }
+  .inbox-review-content h3 {
+    font-size: 13px;
+    font-weight: 500;
+    margin: 0 0 12px;
+  }
+  .inbox-review-status {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 24px;
+  }
+  .inbox-review-content .markdown {
     font-size: 13px;
     line-height: 1.8;
-    margin-top: 24px;
+  }
+  .inbox-review-history article {
+    border-top: 1px solid var(--border);
+    padding: 12px 0;
+  }
+  .inbox-review-history article > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+  }
+  .inbox-review-history strong {
+    font-weight: 500;
+  }
+  .inbox-review-history time {
+    color: var(--muted);
+    font-size: 10px;
+  }
+  .inbox-review-history p {
+    font-size: 12px;
+    line-height: 1.7;
+    margin: 8px 0 0;
+    white-space: pre-wrap;
+  }
+  .inbox-review-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .inbox-board-loading {
+    padding: 40px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  @media (max-width: 1000px) {
+    .inbox-header-scope {
+      display: none;
+    }
+    .inbox-header-button > span {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
+    grid-template-columns: minmax(0, 1fr);
+    position: relative;
+    .inbox-management-sidebar {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 220px;
+      z-index: 5;
+      box-shadow: 10px 0 30px #00000012;
+    }
+    .inbox-workbench-header {
+      padding-inline: 10px;
+      gap: 4px;
+    }
+    .inbox-workbench-header > .lumo-select-trigger {
+      min-width: 78px;
+      max-width: 90px;
+      font-size: 12px;
+    }
+    .inbox-workbench-header > .refresh-button {
+      display: none;
+    }
+    .inbox-header-button {
+      padding-inline: 4px;
+    }
+    .inbox-header-new > span {
+      display: none;
+    }
+    .inbox-board-scroll {
+      padding: 14px 12px;
+    }
+    .inbox-task-detail,
+    .inbox-task-detail.session-view {
+      width: 100%;
+      min-width: 0;
+    }
+    .inbox-detail-tabs {
+      gap: 16px;
+      padding-inline: 16px;
+    }
+    .inbox-task-detail-header {
+      padding-inline: 16px;
+    }
+    .inbox-detail-document,
+    .inbox-review-content {
+      padding-inline: 16px;
+    }
+  }
+}
+:root[data-theme="dark"] .task-board-page {
+  --inbox-attention: #d5b179;
+}
+.popover-content.inbox-activity-menu {
+  width: 304px;
+  padding: 6px;
+}
+.popover-content.inbox-filter-menu {
+  width: 248px;
+}
+.popover-content.inbox-display-menu {
+  width: 184px;
+}
+.inbox-filter-popover {
+  display: grid;
+  gap: 12px;
+}
+.inbox-display-popover {
+  display: grid;
+  gap: 12px;
+  font-size: 12px;
+}
+.inbox-display-popover > strong {
+  font-weight: 500;
+  font-size: 12px;
+}
+.inbox-display-popover > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inbox-activity-popover {
+  display: grid;
+  gap: 2px;
+  max-height: min(460px, calc(100vh - 140px));
+  overflow-y: auto;
+}
+.inbox-activity-popover > strong {
+  font-weight: 500;
+  font-size: 12px;
+  padding: 7px 9px 5px;
+}
+.inbox-activity-popover > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  min-height: 49px;
+  padding: 8px 9px;
+  text-align: left;
+  white-space: normal;
+  border-radius: 6px;
+}
+.inbox-activity-popover > button:hover {
+  background: var(--hover);
+}
+.inbox-activity-popover > button > span {
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.inbox-activity-popover small {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.inbox-empty-action.lumo-button {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: normal;
+}
+.inbox-activity-empty.lumo-empty {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-content: start;
+  align-items: start;
+  justify-items: start;
+  gap: 6px 8px;
+  min-height: 0;
+  padding: 14px 9px 16px;
+  text-align: left;
+  .lumo-empty-art {
+    width: 18px;
+    height: 18px;
+    margin: 0;
     color: var(--text-secondary);
   }
-  .inbox-load-more {
-    margin: 14px auto;
+  .lumo-empty-art > svg {
+    width: 18px;
+    height: 18px;
+  }
+  .lumo-empty-title {
+    font-size: 12px;
+    line-height: 18px;
+    font-weight: 500;
+  }
+  .lumo-empty-description {
+    grid-column: 2;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-secondary);
+  }
+  .lumo-empty-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin-top: 4px;
+  }
+}
+.modal.task-inbox-create-modal {
+  width: min(630px, calc(100vw - 32px));
+  max-height: 90vh;
+}
+.modal.task-inbox-create-modal .modal-body > div {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.modal.task-inbox-create-modal .inbox-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.modal.task-inbox-create-modal .inbox-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+.modal.task-inbox-create-modal .inbox-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.modal.task-inbox-create-modal textarea {
+  min-height: 76px;
+  line-height: 1.7;
+}
+.modal.task-inbox-create-modal .inbox-instruction {
+  min-height: 150px;
+}
+.modal.task-inbox-create-modal .inbox-execution-settings .inbox-field-grid {
+  margin-top: 14px;
+}
+.modal.task-inbox-rework-modal {
+  width: min(500px, calc(100vw - 32px));
+}
+.modal.task-inbox-rework-modal .inbox-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 18px;
+  font-size: 12px;
+}
+.modal.task-inbox-rework-modal textarea {
+  min-height: 120px;
+}
+.modal.task-inbox-rework-modal .inbox-muted {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.modal.task-inbox-artifact-modal {
+  width: min(980px, calc(100vw - 40px));
+  height: min(760px, 88vh);
+  .modal-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .workspace-code,
+  .artifact-preview,
+  .artifact-code {
+    flex: 1;
+    min-height: 0;
+  }
+  .cm-editor {
+    height: 100%;
+  }
+}
+.inbox-create-validation {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+.modal.task-inbox-delivery-modal {
+  width: min(1180px, calc(100vw - 40px));
+  height: min(820px, 90vh);
+  .modal-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+  .task-inbox-delivery-host {
+    flex: 1;
+    min-height: 0;
     display: flex;
   }
-  @media (max-width: 850px) {
-    .inbox-layout {
-      grid-template-columns: minmax(230px, 0.85fr) minmax(310px, 1fr);
-    }
-    .inbox-row {
-      padding: 14px;
-    }
-    .inbox-detail-content {
-      padding: 20px;
-    }
-    .page-heading {
-      padding: 24px;
-    }
-  }
-  @media (max-width: 620px) {
-    overflow: auto;
-    .inbox-layout {
-      display: flex;
-      flex-direction: column;
-      overflow: visible;
-    }
-    .inbox-list {
-      max-height: 400px;
-      border-right: 0;
-      flex-shrink: 0;
-    }
-    .inbox-detail {
-      overflow: visible;
-      border-top: 1px solid var(--border);
-    }
-    .inbox-detail-footer {
-      position: static;
-    }
-    .inbox-tabs {
-      padding: 0 20px;
-    }
-    .page-heading {
-      padding: 20px;
-    }
-    .inbox-list-tools {
-      padding: 12px;
-    }
+  .plugin-runtime-container {
+    flex: 1;
+    min-height: 0;
   }
 }

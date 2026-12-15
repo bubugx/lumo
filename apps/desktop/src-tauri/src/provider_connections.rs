@@ -22,6 +22,24 @@ fn entries() -> &'static Mutex<Vec<Idle>> {
     static ENTRIES: OnceLock<Mutex<Vec<Idle>>> = OnceLock::new();
     ENTRIES.get_or_init(Default::default)
 }
+fn retiring() -> &'static Mutex<Vec<(Arc<Connection>, String)>> {
+    static RETIRING: OnceLock<Mutex<Vec<(Arc<Connection>, String)>>> = OnceLock::new();
+    RETIRING.get_or_init(Default::default)
+}
+fn retire(entry: &Idle) {
+    entry.connection.close();
+    let mut pending = retiring().lock().unwrap();
+    pending.retain(|(connection, _)| !*connection.exited.borrow());
+    pending.push((entry.connection.clone(), entry.thread.clone()));
+}
+pub(crate) async fn wait_retired(thread: Option<&str>, session: &str) -> Result<(), String> {
+    let Some(thread) = thread else { return Ok(()); };
+    let pending: Vec<_> = retiring().lock().unwrap().iter()
+        .filter(|(connection, id)| id == thread && connection.session_id == session).map(|(connection, _)| connection.clone()).collect();
+    for connection in pending { connection.wait_closed().await?; }
+    retiring().lock().unwrap().retain(|(connection, _)| !*connection.exited.borrow());
+    Ok(())
+}
 fn generations() -> &'static Mutex<HashMap<String, u64>> {
     static GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
     GENERATIONS.get_or_init(Default::default)
@@ -44,7 +62,7 @@ pub(crate) fn invalidate_worktree(stamp: &crate::engine::context::WorkspaceStamp
             .as_ref()
             .is_none_or(|saved| saved.scope != stamp.scope || saved.epoch >= current);
         if !keep {
-            entry.connection.close();
+            retire(entry);
         }
         keep
     });
@@ -92,14 +110,16 @@ pub(crate) fn take(
     identity: &str,
     slot: &str,
     resume: Option<&str>,
+    session: &str,
 ) -> Option<(Arc<Connection>, String)> {
     let mut entries = entries().lock().unwrap();
     entries.retain(|entry| {
         let keep = entry.connection.alive()
             && entry.released.elapsed() < IDLE_TTL
-            && (entry.slot != slot || entry.identity == identity);
+            && (entry.slot != slot || entry.identity == identity)
+            && (entry.connection.session_id != session || resume != Some(entry.thread.as_str()) || entry.identity == identity);
         if !keep {
-            entry.connection.close();
+            retire(entry);
         }
         keep
     });
@@ -133,14 +153,14 @@ pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: Strin
         // Keep at most one idle generation per logical session/provider/role.
         entries.retain(|entry| {
             if entry.slot == slot {
-                entry.connection.close();
+                retire(entry);
                 false
             } else {
                 true
             }
         });
         while entries.len() >= MAX_IDLE {
-            entries.remove(0).connection.close();
+            retire(&entries.remove(0));
         }
         entries.push(Idle {
             release_id: release_id.clone(),
@@ -156,7 +176,7 @@ pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: Strin
         let mut entries = entries().lock().unwrap();
         entries.retain(|entry| {
             if entry.release_id == release_id {
-                entry.connection.close();
+                retire(entry);
                 false
             } else {
                 true
@@ -176,7 +196,7 @@ pub(crate) fn invalidate_account(agent: &crate::types::Agent) {
         let keep = entry.connection.agent_id != agent.id
             || entry.connection.instance_id != agent.instance_id;
         if !keep {
-            entry.connection.close();
+            retire(entry);
         }
         keep
     });
@@ -192,7 +212,7 @@ pub(crate) fn invalidate_agent(agent_id: &str) {
     entries.retain(|entry| {
         let keep = entry.connection.agent_id != agent_id;
         if !keep {
-            entry.connection.close();
+            retire(entry);
         }
         keep
     });

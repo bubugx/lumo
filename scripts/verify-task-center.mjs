@@ -113,9 +113,9 @@ await useHub.getState().init();useHub.getState().update({detections:[{id:'codex'
 createRoot(document.getElementById('root')).render(<div style={{height:'100vh',display:'flex'}}><TaskInboxPage/></div>);setInterval(()=>void runDueSchedules(),1000);
 let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many')result=await Promise.all(job.args.map(job=>call(job.command,job.args)));else if(job.kind==='remote')result=await manageTaskCenter(job.args.method,job.args.args||{});else if(job.kind==='state')result={sessions:useHub.getState().sessions,schedules:useHub.getState().schedules};else if(job.kind==='desktop-ui'){
  const until=async f=>{for(let i=0;i<200;i++){const v=f();if(v)return v;await wait(30);}throw Error('桌面 UI timeout');};
- const click=async label=>{const b=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled));b.click();await wait(60);};
+ const click=async label=>{const b=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled));b.focus();b.click();await wait(60);};
  const fill=async(label,text)=>{const el=await until(()=>document.querySelector('[aria-label="'+label+'"]'));Object.getOwnPropertyDescriptor(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(el,text);el.dispatchEvent(new Event('input',{bubbles:true}));await wait(30);};
- await click('新建任务');await fill('任务名称','桌面创建与清理验收');await fill('任务说明','TASK_DESKTOP');await click('保存');await click('清理');await click('撤销');result={passed:true};
+ await click('新建任务');await fill('任务名称','桌面创建与清理验收');await fill('任务说明','TASK_DESKTOP');await click('创建任务');const created=(await taskInbox.listAll()).items.find(item=>item.title==='桌面创建与清理验收');if(!created||created.state!=='pending'||created.sessionId)throw Error('桌面创建必须仅保存待执行任务');result={passed:true};
 }else throw Error('Unknown QA command');await post('/reply/'+job.id,{result});}catch(e){await post('/reply/'+job.id,{error:String(e)});}}}finally{polling=false;}},70);
 await post('/ready',{ready:true});}catch(e){await post('/error',String(e));}})();`;
 const mime = {
@@ -205,7 +205,7 @@ try {
   native = launch();
   await until(() => ready, "native host ready", 60000);
   await rpc("desktop-ui");
-  checks.push("桌面真实组件新建、保存、清理和撤销");
+  checks.push("桌面真实组件新建任务并保存待执行提案，不直接创建执行会话");
   const draft = {
     title: "手机补充与执行验收",
     instruction: "TASK_MOBILE",

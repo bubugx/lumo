@@ -316,11 +316,12 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
       <div className="import-footer">
         <small>复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。</small>
         <UiButton
+          loading={importing}
           className="primary"
           disabled={!selected.length || importing || loading}
           onClick={() => void importSelected()}
         >
-          {importing ? <Loader2 className="spin" size={14} /> : <Download size={14} />}
+          <Download size={14} />
           导入{selected.length ? ` ${selected.length} 项` : "配置"}
         </UiButton>
       </div>

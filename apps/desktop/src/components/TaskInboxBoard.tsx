@@ -1,0 +1,315 @@
+import { useState, type DragEvent } from "react";
+import { Button, Checkbox, Empty } from "@lumo/ui";
+import {
+  Check,
+  Circle,
+  CircleHelp,
+  Clock3,
+  Folder,
+  Inbox,
+  MoreHorizontal,
+  Plus,
+  Search,
+} from "lucide-react";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { taskInboxStage, taskInboxStatus, taskInboxCanMove } from "@lumo/protocol/task-inbox";
+import { Menu } from "./Select";
+
+export type InboxBoardStage = "clarify" | "ready" | "running" | "review" | "done";
+export const inboxStages: { id: InboxBoardStage; label: string }[] = [
+  { id: "clarify", label: "待澄清" },
+  { id: "ready", label: "待执行" },
+  { id: "running", label: "执行中" },
+  { id: "review", label: "待审核" },
+  { id: "done", label: "已完成" },
+];
+const emptyColumn: Record<InboxBoardStage, string> = {
+  clarify: "暂无待澄清任务",
+  ready: "暂无待执行任务",
+  running: "暂无执行中的任务",
+  review: "暂无待审核交付",
+  done: "暂无已完成任务",
+};
+export function inboxStage(item: TaskInboxItem): InboxBoardStage {
+  return taskInboxStage(item);
+}
+export function inboxStageName(item: TaskInboxItem) {
+  return taskInboxStatus(item);
+}
+export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
+  return taskInboxCanMove(item, target) && !(inboxStage(item) === "review" && target === "running");
+}
+
+type BoardProps = {
+  items: TaskInboxItem[];
+  selectedId?: string;
+  checked: string[];
+  selecting: boolean;
+  busy: boolean;
+  visibleStages: InboxBoardStage[];
+  compact: boolean;
+  filtered: boolean;
+  onResetFilters: () => void;
+  agentName: (id: string) => string;
+  projectName: (id: string) => string;
+  canExecute: (item: TaskInboxItem) => boolean;
+  onOpen: (item: TaskInboxItem) => void;
+  onCreate: (stage: InboxBoardStage) => void;
+  onCheck: (id: string) => void;
+  onSelectColumn: (stage: InboxBoardStage) => void;
+  onHide: (stage: InboxBoardStage) => void;
+  onDelete: (items: TaskInboxItem[]) => void;
+  onMove: (item: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => void;
+  onRework: (item: TaskInboxItem) => void;
+};
+
+export function TaskInboxBoard(props: BoardProps) {
+  const [dragged, setDragged] = useState<TaskInboxItem>();
+  const [drop, setDrop] = useState<{ stage: InboxBoardStage; before?: string }>();
+  const canMove = (item: TaskInboxItem, stage: InboxBoardStage) =>
+    canMoveInboxTask(item, stage) &&
+    (stage !== "running" || inboxStage(item) === "running" || props.canExecute(item));
+  const draggingValid = (stage: InboxBoardStage) =>
+    !props.busy && !!dragged && canMove(dragged, stage);
+  const clear = () => {
+    setDragged(undefined);
+    setDrop(undefined);
+  };
+  const dragOver = (event: DragEvent, stage: InboxBoardStage) => {
+    if (!draggingValid(stage)) {
+      event.dataTransfer.dropEffect = "none";
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-inbox-card]");
+    let before = target?.dataset.inboxCard;
+    if (target && event.clientY > target.getBoundingClientRect().top + target.offsetHeight / 2) {
+      before = target.nextElementSibling?.getAttribute("data-inbox-card") || undefined;
+    }
+    if (before === dragged?.id) return;
+    setDrop({ stage, before });
+    const scroller = event.currentTarget.closest<HTMLElement>(".inbox-board-scroll");
+    if (scroller) {
+      const bounds = scroller.getBoundingClientRect();
+      if (event.clientX < bounds.left + 36) scroller.scrollLeft -= 20;
+      else if (event.clientX > bounds.right - 36) scroller.scrollLeft += 20;
+    }
+  };
+  return (
+    <div className="inbox-board-scroll">
+      <div className={`inbox-board${props.compact ? " compact" : ""}`}>
+        {inboxStages
+          .filter((stage) => props.visibleStages.includes(stage.id))
+          .map((stage) => {
+            const items = props.items.filter((item) => inboxStage(item) === stage.id);
+            const invalid = !!dragged && !draggingValid(stage.id);
+            const EmptyIcon = props.filtered ? Search : Inbox;
+            return (
+              <section
+                key={stage.id}
+                className={`inbox-column${invalid ? " drop-disabled" : ""}${drop?.stage === stage.id ? " drop-active" : ""}`}
+                data-stage={stage.id}
+                data-board-column={stage.id}
+                aria-label={stage.label}
+                aria-disabled={invalid || undefined}
+                onDragOver={(event) => dragOver(event, stage.id)}
+                onDrop={(event) => {
+                  if (props.busy || !dragged || !canMove(dragged, stage.id)) return;
+                  event.preventDefault();
+                  props.onMove(
+                    dragged,
+                    stage.id,
+                    drop?.stage === stage.id ? drop.before : undefined,
+                  );
+                  clear();
+                }}
+              >
+                <header className="inbox-column-heading">
+                  <span className={`inbox-stage-icon ${stage.id}`}>
+                    {stage.id === "done" ? (
+                      <Check size={13} />
+                    ) : stage.id === "clarify" ? (
+                      <CircleHelp size={13} />
+                    ) : stage.id === "running" ? (
+                      <Clock3 size={13} />
+                    ) : (
+                      <Circle size={11} />
+                    )}
+                  </span>
+                  <span>{stage.label}</span>
+                  <small>{items.length}</small>
+                  <span className="inbox-column-spacer" />
+                  <Button
+                    className="icon-button"
+                    aria-label={`在${stage.label}新建任务`}
+                    disabled={props.busy}
+                    onClick={() => props.onCreate(stage.id)}
+                  >
+                    <Plus size={15} />
+                  </Button>
+                  <Menu
+                    label={`${stage.label}列操作`}
+                    trigger={<MoreHorizontal size={16} />}
+                    items={[
+                      {
+                        label: "新建任务",
+                        onSelect: () => props.onCreate(stage.id),
+                        disabled: props.busy,
+                      },
+                      {
+                        label: "选择本列任务",
+                        onSelect: () => props.onSelectColumn(stage.id),
+                        disabled: !items.length || props.busy,
+                      },
+                      {
+                        label: "隐藏此列",
+                        onSelect: () => props.onHide(stage.id),
+                        disabled: props.visibleStages.length === 1,
+                      },
+                      {
+                        label: "永久删除本列任务",
+                        onSelect: () => props.onDelete(items),
+                        disabled: !items.length || props.busy,
+                        danger: true,
+                      },
+                    ]}
+                  />
+                </header>
+                <div className="inbox-column-items" role="list" aria-label={`${stage.label}任务`}>
+                  {items.map((item) => {
+                    const stageIndex = items.findIndex((entry) => entry.id === item.id);
+                    return (
+                      <article
+                        key={item.id}
+                        data-inbox-card={item.id}
+                        data-task-id={item.id}
+                        className={`inbox-task-card${props.selectedId === item.id ? " selected" : ""}${dragged?.id === item.id ? " dragging" : ""}${drop?.stage === stage.id && drop.before === item.id ? " drop-before" : ""}`}
+                        role="listitem"
+                        draggable={!props.busy && !props.selecting && !item.controlPending}
+                        onDragStart={(event) => {
+                          if ((event.target as HTMLElement).closest("input,[role=menuitem]")) {
+                            event.preventDefault();
+                            return;
+                          }
+                          event.dataTransfer.setData("text/plain", item.id);
+                          event.dataTransfer.effectAllowed = "move";
+                          setDragged(item);
+                        }}
+                        onDragEnd={clear}
+                      >
+                        {props.selecting && (
+                          <Checkbox
+                            aria-label={`选择任务：${item.title}`}
+                            checked={props.checked.includes(item.id)}
+                            disabled={props.busy}
+                            onChange={() => props.onCheck(item.id)}
+                          />
+                        )}
+                        <Button
+                          className="inbox-task-open"
+                          aria-label={`查看任务：${item.title}`}
+                          onClick={() =>
+                            props.selecting ? props.onCheck(item.id) : props.onOpen(item)
+                          }
+                        >
+                          <span className="inbox-task-title">{item.title || "未命名任务"}</span>
+                          <span className="inbox-task-context">
+                            <Folder size={11} />
+                            {props.projectName(item.workspaceId)}
+                          </span>
+                          <span
+                            className={`inbox-task-meta${item.executionWaiting || stage.id === "clarify" ? " attention" : ""}`}
+                          >
+                            <span>{props.agentName(item.agentId)}</span>
+                            <span>·</span>
+                            <span>{inboxStageName(item)}</span>
+                          </span>
+                        </Button>
+                        {!props.selecting && (
+                          <div className="inbox-task-menu">
+                            <Menu
+                              label={`管理任务：${item.title}`}
+                              items={[
+                                { label: "查看任务", onSelect: () => props.onOpen(item) },
+                                {
+                                  label: "置于本列顶部",
+                                  disabled: props.busy || stageIndex === 0,
+                                  onSelect: () => props.onMove(item, stage.id, items[0]?.id),
+                                },
+                                {
+                                  label: "向上移动",
+                                  disabled: props.busy || stageIndex === 0,
+                                  onSelect: () =>
+                                    props.onMove(item, stage.id, items[stageIndex - 1]?.id),
+                                },
+                                {
+                                  label: "向下移动",
+                                  disabled: props.busy || stageIndex === items.length - 1,
+                                  onSelect: () =>
+                                    props.onMove(item, stage.id, items[stageIndex + 2]?.id),
+                                },
+                                ...inboxStages
+                                  .filter((target) => target.id !== stage.id)
+                                  .map((target) => ({
+                                    label: `移至${target.label}`,
+                                    disabled: props.busy || !canMove(item, target.id),
+                                    onSelect: () => props.onMove(item, target.id),
+                                  })),
+                                ...(stage.id === "review" && item.executionLinked
+                                  ? [
+                                      {
+                                        label: "提出修改并继续",
+                                        disabled: props.busy || !props.canExecute(item),
+                                        onSelect: () => props.onRework(item),
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  label: "永久删除",
+                                  danger: true,
+                                  disabled: props.busy,
+                                  onSelect: () => props.onDelete([item]),
+                                },
+                              ]}
+                            />
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                  {!items.length &&
+                    (dragged ? (
+                      <div className="inbox-column-empty is-drop-zone">
+                        <p>{invalid ? "当前任务不能移入此列" : "松开以移入此列"}</p>
+                      </div>
+                    ) : (
+                      <Empty
+                        size="compact"
+                        className="inbox-column-empty"
+                        image={<EmptyIcon size={28} strokeWidth={1.5} />}
+                        title={props.filtered ? "没有匹配的任务" : emptyColumn[stage.id]}
+                      >
+                        {props.filtered && (
+                          <Button
+                            className="secondary inbox-empty-action"
+                            disabled={props.busy}
+                            aria-label={`清除${stage.label}列筛选`}
+                            onClick={props.onResetFilters}
+                          >
+                            清除筛选
+                          </Button>
+                        )}
+                      </Empty>
+                    ))}
+                  {drop?.stage === stage.id && !drop.before && (
+                    <span className="inbox-drop-end" aria-hidden="true" />
+                  )}
+                </div>
+              </section>
+            );
+          })}
+      </div>
+    </div>
+  );
+}

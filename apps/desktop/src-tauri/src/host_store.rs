@@ -172,6 +172,11 @@ pub(crate) fn validate_projection_on(db: &Connection, snapshot: &Value) -> Resul
 pub(crate) fn ensure_dispatch_open(db: &Connection, session: &str) -> Result<(), String> {
     let sealed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM host_dispatch_seals WHERE session_id=?1)", [session], |r| r.get(0)).map_err(err)?;
     if sealed { return Err("此会话已核对为未派发并封存，请从定时计划创建新一轮执行。".into()); }
+    let inbox:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",[],|r|r.get(0)).map_err(err)?;
+    if inbox {
+        let stopping:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND json_extract(document,'$.controlPending') IS NOT NULL)",[session],|r|r.get(0)).map_err(err)?;
+        if stopping {return Err("关联任务正在停止，请等待停止回执后继续执行。".into());}
+    }
     Ok(())
 }
 fn receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Receipt> {

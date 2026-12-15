@@ -13,6 +13,8 @@ export function database(path) {
     CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,desktop_hash TEXT NOT NULL,mobile_hash TEXT NOT NULL,expires INTEGER NOT NULL,paired INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS daily_sketches(day TEXT NOT NULL,platform TEXT NOT NULL,registers BLOB NOT NULL,PRIMARY KEY(day,platform));
     CREATE TABLE IF NOT EXISTS daily_stats(day TEXT NOT NULL,metric TEXT NOT NULL,platform TEXT NOT NULL,value INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(day,metric,platform));
+    CREATE TABLE IF NOT EXISTS plugin_daily_stats(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,opens INTEGER NOT NULL DEFAULT 0,tool_completed INTEGER NOT NULL DEFAULT 0,tool_failed INTEGER NOT NULL DEFAULT 0,last_used_at INTEGER NOT NULL,PRIMARY KEY(day,plugin,platform));
+    CREATE TABLE IF NOT EXISTS plugin_daily_sketches(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,registers BLOB NOT NULL,PRIMARY KEY(day,plugin,platform));
     CREATE TABLE IF NOT EXISTS telemetry_receipts(hash TEXT PRIMARY KEY,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
   // Preserve release notes while adding a separate moderation decision to old databases.

@@ -27,6 +27,7 @@ type Pending = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 pub(crate) struct Connection {
     pub id: String,
     pub agent_id: String,
+    pub(crate) session_id: String,
     pub instance_id: Option<String>,
     pub account_generation: u64,
     pub(crate) native_stamp: Option<context::WorkspaceStamp>,
@@ -35,7 +36,7 @@ pub(crate) struct Connection {
     current: std::sync::Mutex<std::sync::Weak<Process>>,
     alive: AtomicBool,
     stop: watch::Sender<bool>,
-    exited: watch::Sender<bool>,
+    pub(crate) exited: watch::Sender<bool>,
     initialized: Mutex<Option<Value>>,
     effective_profile: Option<Profile>,
     effective_mcp: Vec<Value>,
@@ -50,6 +51,13 @@ impl Connection {
     pub(crate) fn close(&self) {
         self.alive.store(false, Ordering::Release);
         let _ = self.stop.send(true);
+    }
+    pub(crate) async fn wait_closed(&self) -> Result<(), String> {
+        let mut exited = self.exited.subscribe();
+        timeout(Duration::from_secs(10), exited.wait_for(|value| *value))
+            .await.map_err(|_| "旧的 Agent 进程仍在退出，请稍后重试")?
+            .map_err(|_| "无法确认旧 Agent 进程已退出")?;
+        Ok(())
     }
     fn active(&self) -> Option<Arc<Process>> {
         self.current.lock().unwrap().upgrade()
@@ -94,6 +102,18 @@ pub struct Process {
     pub turn: Mutex<String>,
 }
 impl Process {
+    /// Task deletion requires an exited executor, not merely a cancel signal.
+    pub(crate) async fn stop_and_wait(&self) -> Result<(), String> {
+        // A successful completed turn may have returned its connection to the
+        // pool. Its work is terminal; do not close another turn's reused CLI.
+        if *self.done.borrow() && self.successful.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        timeout(Duration::from_secs(12), self.stop_probe())
+            .await
+            .map_err(|_| "执行器尚未确认退出，任务记录已保留".to_string())?;
+        Ok(())
+    }
     pub(crate) async fn checkpoint_ready(&self) -> bool {
         !*self.done.borrow()
             && !*self.cancel.borrow()
@@ -676,7 +696,7 @@ async fn launch_context(
     };
     if let Some((identity, slot)) = &pool_key {
         if let Some((connection, thread)) =
-            crate::provider_connections::take(identity, slot, req.resume_id.as_deref())
+            crate::provider_connections::take(identity, slot, req.resume_id.as_deref(), &req.session_id)
         {
             req.profile = connection.effective_profile.clone();
             req.mcp_servers = connection.effective_mcp.clone();
@@ -690,6 +710,8 @@ async fn launch_context(
             return Ok(process);
         }
     }
+    // A retiring idle Codex still owns its thread writer until the OS reaps it.
+    crate::provider_connections::wait_retired(req.resume_id.as_deref(), &req.session_id).await?;
     let bridge = if let Some(app) = app {
         Some(crate::browser_tools::attach(app, req.run_id.clone(), &mut req.mcp_servers).await?)
     } else {
@@ -797,6 +819,7 @@ async fn launch_context(
     let connection = Arc::new(Connection {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: req.agent.id.clone(),
+        session_id: req.session_id.clone(),
         instance_id: req.agent.instance_id.clone(),
         account_generation: crate::provider_connections::generation(
             &req.agent.id,

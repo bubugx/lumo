@@ -11,6 +11,8 @@ import {
   Plus,
   Pencil,
   Sparkles,
+  MessageCircle,
+  History,
   BookOpen,
   FileText,
   X,
@@ -19,8 +21,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Popover } from "./Popover";
 import { Avatar } from "./Avatar";
 import { useHub } from "../lib/store";
+import { availableRoles, roleReadiness } from "../lib/role-mode";
 import { call, errorText } from "../lib/bridge";
 import type { PermissionMode, Resource, Role, Session } from "../lib/types";
+import { openRoleConversation } from "../lib/role-record-actions";
 export const permissionModes = [
   {
     id: "ask" as const,
@@ -110,9 +114,8 @@ export function RoleDirectory({
   );
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const available = s.roles.filter((r) =>
-    s.detections.some((d) => d.id === r.agentId && d.installed),
-  );
+  const available = s.roles.filter((r) => !r.archivedAt);
+  const automatic = availableRoles(s.roles, s.detections);
   const participants = new Set(session.teamRun?.tasks.map((task) => task.roleId));
   const active = available.filter((role) => participants.has(role.id));
   const previews = (active.length ? active : available).slice(0, 2);
@@ -131,7 +134,7 @@ export function RoleDirectory({
         <UiButton
           type="button"
           className="plain role-directory-trigger"
-          aria-label={`查看角色目录，自动协作，${available.length} 个可用角色`}
+          aria-label={`查看角色目录，${automatic.length} 个角色可自动调用`}
           title="查看角色目录 · 按任务自动分工"
         >
           {previews.length ? (
@@ -147,7 +150,7 @@ export function RoleDirectory({
           )}
           <span className="role-directory-label">自动协作</span>
           <span className="role-directory-count" aria-hidden="true">
-            {available.length}
+            {automatic.length}
           </span>
         </UiButton>
       }
@@ -170,7 +173,7 @@ export function RoleDirectory({
       <div className="role-directory-summary">
         <span>按任务自动分工</span>
         <span>
-          {available.length} 个可用{active.length ? ` · ${active.length} 个已参与` : ""}
+          {automatic.length} 个可自动调用{active.length ? ` · ${active.length} 个已参与` : ""}
         </span>
       </div>
       {searchable && (
@@ -188,9 +191,53 @@ export function RoleDirectory({
             <Avatar avatar={r.avatar} name={r.name} size={28} />
             <span className="role-directory-identity">
               <strong>{r.name}</strong>
-              <small>{s.agents.find((a) => a.id === r.agentId)?.name}</small>
+              <small>
+                {s.agents.find((a) => a.id === r.agentId)?.name} · {roleReadiness(r, s.detections)}
+              </small>
+              <small>
+                {session.teamRun?.tasks.filter(
+                  (task) => task.roleId === r.id && task.status === "running",
+                ).length || 0}{" "}
+                项执行中 ·{" "}
+                {r.execution?.allowedDeviceIds === undefined
+                  ? "沿用会话电脑"
+                  : `允许 ${r.execution.allowedDeviceIds.length} 台协作电脑`}
+              </small>
             </span>
             {participants.has(r.id) && <span className="role-directory-status">已参与</span>}
+            <UiButton
+              type="button"
+              className="icon-button"
+              title={`与 ${r.name} 对话`}
+              aria-label={`与 ${r.name} 对话`}
+              disabled={
+                disabled ||
+                !session.workspaceId ||
+                !s.detections.some((d) => d.id === r.agentId && d.installed)
+              }
+              onClick={() => {
+                setOpen(false);
+                void openRoleConversation(r, session.workspaceId).catch((cause: unknown) =>
+                  useHub.getState().notify(errorText(cause)),
+                );
+              }}
+            >
+              <MessageCircle size={13} />
+            </UiButton>
+            <UiButton
+              type="button"
+              className="icon-button"
+              title={`查看 ${r.name} 的工作记录与资料`}
+              aria-label={`查看 ${r.name} 的工作记录与资料`}
+              onClick={() => {
+                setOpen(false);
+                useHub
+                  .getState()
+                  .update({ page: "settings", settingsTarget: { tab: "roles", itemId: r.id } });
+              }}
+            >
+              <History size={13} />
+            </UiButton>
             <UiButton
               type="button"
               className="icon-button"

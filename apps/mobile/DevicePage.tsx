@@ -2,6 +2,7 @@ import React from "react";
 import { View, Text } from "react-native";
 import { Glass, Action } from "./MobileControls";
 import { DeviceList } from "./DeviceList";
+import { PairingDelegation } from "./PairingDelegation";
 import { deviceLayout as d } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
 interface Props {
@@ -61,6 +62,7 @@ export function DevicePage({
         onSelect={onSelect}
         onManage={onManage}
       />
+      <PairingDelegation key={state.activeDeviceId} state={state} />
       {state.error && (
         <Text style={d.error} accessibilityRole="alert">
           {state.error}

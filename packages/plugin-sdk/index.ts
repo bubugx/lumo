@@ -73,6 +73,7 @@ export const editor: typeof Contract.editor = {
 
 /** Current team only; requires session.read and an interactive surface. */
 export const collaboration: typeof Contract.collaboration = {
+  action: (args) => request("collaboration.action", args),
   snapshot: () => request("collaboration.snapshot"),
   openResource: (key) => request("collaboration.openResource", { key }),
   onChanged: (callback) => on("collaboration.changed", callback),

@@ -35,6 +35,7 @@ beforeEach(() => {
       workspaces: [{ id: "project", name: "项目", path: "/fixture" }],
       detections: [{ id: "codex", installed: true }],
       schedules: [],
+      save: vi.fn(async () => {}),
     },
     true,
   );

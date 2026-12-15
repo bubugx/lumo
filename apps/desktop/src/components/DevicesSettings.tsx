@@ -6,7 +6,7 @@ import {
   MessageFeedback,
 } from "@lumo/ui";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Copy, Link2, Loader2, Monitor, Pencil, Plus, Trash2 } from "lucide-react";
+import { Copy, Link2, Monitor, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   deviceTaskStatus,
   type DeviceAssignment,
@@ -18,6 +18,7 @@ import { errorText } from "../lib/bridge";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { RemoteSettings } from "./RemoteSettings";
+import { AuthorizedComputers } from "./AuthorizedComputers";
 import "../devices.less";
 const statuses = {
   connected: "已连接",
@@ -103,6 +104,7 @@ export function DevicesSettings() {
             </summary>
             <RemoteSettings />
           </details>
+          <AuthorizedComputers />
           <div className="device-section-heading">
             <h3>
               我的电脑 <span>{connected} 台在线</span>
@@ -255,8 +257,12 @@ export function DevicesSettings() {
                 />
                 全部结束后自动汇总结果
               </label>
-              <UiButton className="primary" disabled={!!busy || !title.trim()}>
-                {busy === "dispatch" ? <Loader2 className="spin" size={15} /> : <Plus size={15} />}
+              <UiButton
+                loading={busy === "dispatch"}
+                className="primary"
+                disabled={!!busy || !title.trim()}
+              >
+                <Plus size={15} />
                 开始协作
               </UiButton>
               <small>各电脑独立执行，文件保留在对应电脑；审批仍在各自会话中处理。</small>
@@ -367,18 +373,33 @@ export function DevicesSettings() {
             }}
           >
             <label>
-              电脑配对串
+              电脑配对串或手机协助邀请
               <UiTextarea
                 aria-label="电脑配对串"
                 value={link}
                 onChange={(event) => setLink(event.target.value)}
-                placeholder="粘贴被连接电脑生成的 LUMO1.… 配对串"
+                placeholder="粘贴电脑配对串，或手机生成的 lumo://invite… 邀请"
               />
             </label>
-            <p className="device-muted">添加后，请在目标电脑上确认连接。</p>
+            <p className="device-muted">
+              使用手机协助邀请时，在已连接远端电脑的手机上核对并批准；普通配对仍在目标电脑确认。
+            </p>
+            {state.pairingRequest && (
+              <div className="device-pairing-verification" role="status">
+                <strong>请在手机上核对此电脑</strong>
+                <p>
+                  {state.pairingRequest.deviceName} → {state.pairingRequest.targetDeviceName}
+                </p>
+                <p className="device-pairing-fingerprint">{state.pairingRequest.fingerprint}</p>
+                <small>手机上的指纹应与这里一致。邀请有时限，仅在手机明确批准后建立连接。</small>
+              </div>
+            )}
             {error && <MessageFeedback>{error}</MessageFeedback>}
-            <UiButton className="primary" disabled={!!busy || !link.trim()}>
-              {busy === "connect" && <Loader2 size={14} className="spin" />}
+            <UiButton
+              loading={busy === "connect"}
+              className="primary"
+              disabled={!!busy || !link.trim()}
+            >
               连接电脑
             </UiButton>
           </form>

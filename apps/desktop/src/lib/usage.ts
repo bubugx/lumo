@@ -1,7 +1,14 @@
 import { create } from "zustand";
 import { call, desktop, uid } from "./bridge";
 import { serviceAddress } from "./service";
-import { UsageReporter, type UsageQueue, type UsageStatus, type FeatureMetric } from "@lumo/usage";
+import {
+  UsageReporter,
+  type UsageQueue,
+  type UsageStatus,
+  type FeatureMetric,
+  type PluginMetric,
+  type PluginUsage,
+} from "@lumo/usage";
 export { UsageReporter } from "@lumo/usage";
 export type { UsageMetrics } from "@lumo/usage";
 export const useUsageStatus = create<UsageStatus>(() => ({
@@ -16,6 +23,25 @@ export const usageMetricsEnabled = () => {
   }
 };
 let reporter: UsageReporter | undefined;
+let usageGeneration = 0;
+let pluginSync = Promise.resolve();
+function syncPluginUsage(enabled = reporter?.enabled || false) {
+  const generation = usageGeneration;
+  pluginSync = pluginSync
+    .catch(() => {})
+    .then(async () => {
+      const batch = await call<{ id: string; plugins: PluginUsage[] } | null>(
+        "collect_plugin_usage",
+        {
+          enabled,
+          acknowledged: reporter?.pluginSourceBatch,
+        },
+      );
+      if (batch && enabled && reporter?.enabled && generation === usageGeneration)
+        reporter.acceptPluginBatch(batch);
+    });
+  return pluginSync;
+}
 export function initUsageMetrics() {
   if (!desktop || reporter) return;
   let initial: UsageQueue | undefined;
@@ -53,22 +79,30 @@ export function initUsageMetrics() {
     },
   );
   reporter.setEnabled(usageMetricsEnabled());
-  window.addEventListener("online", () => void reporter?.flush());
+  void syncPluginUsage().catch(() => {});
+  window.setInterval(() => void syncPluginUsage().catch(() => {}), 30_000);
+  window.addEventListener("online", () => void flushUsageMetrics());
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void reporter?.flush();
+    if (document.visibilityState === "visible") void flushUsageMetrics();
   });
 }
 export function setUsageMetricsEnabled(enabled: boolean) {
+  usageGeneration++;
   localStorage.setItem("lumo.telemetry", String(enabled));
   initUsageMetrics();
   reporter?.setEnabled(enabled);
+  if (desktop) void syncPluginUsage(enabled).catch(() => {});
 }
-export function flushUsageMetrics() {
-  return reporter?.flush();
+export async function flushUsageMetrics() {
+  if (desktop) await syncPluginUsage().catch(() => {});
+  await reporter?.flush();
 }
 export function recordAgentOutcome(status: string) {
   reporter?.record(status);
 }
 export function recordFeatureUsage(metric: FeatureMetric) {
   reporter?.recordFeature(metric);
+}
+export function recordPluginUsage(id: string, metric: PluginMetric) {
+  reporter?.recordPlugin(id, metric);
 }

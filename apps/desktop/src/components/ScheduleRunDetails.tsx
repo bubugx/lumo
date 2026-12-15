@@ -1,7 +1,7 @@
 import { PagedFilePreview } from "./PagedFilePreview";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
-import { Copy, FileText, Loader2 } from "lucide-react";
+import { Copy, FileText } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ScheduledTask } from "../lib/types";
@@ -306,6 +306,7 @@ export default function ScheduleRunDetails({
       <div className="modal-actions">
         {busy && (
           <Button
+            loading={stopping}
             className="secondary"
             disabled={stopping}
             onClick={() => {
@@ -316,7 +317,7 @@ export default function ScheduleRunDetails({
                 .finally(() => setStopping(false));
             }}
           >
-            {stopping && <Loader2 size={14} className="spin" />}停止执行
+            停止执行
           </Button>
         )}
         <Button className="primary" onClick={onClose}>

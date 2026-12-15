@@ -234,15 +234,12 @@ export function TaskCheckpoints({ sessionId, runId }: { sessionId: string; runId
                         个文件
                       </span>
                       <UiButton
+                        loading={checking}
                         className="checkpoint-check"
                         disabled={checking}
                         onClick={() => void checkFiles()}
                       >
-                        {checking ? (
-                          <Loader2 size={13} className="spin" />
-                        ) : (
-                          <RefreshCw size={13} />
-                        )}
+                        <RefreshCw size={13} />
                         检查恢复条件
                       </UiButton>
                     </div>

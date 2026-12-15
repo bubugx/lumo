@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { Monitor } from "lucide-react";
-import { Button as UiButton } from "@lumo/ui";
+import { Button as UiButton, Checkbox } from "@lumo/ui";
 import { devices } from "../lib/devices";
 import { deviceTargets } from "../lib/device-conversation";
 import type { Session } from "../lib/types";
@@ -48,8 +48,7 @@ export function DevicePicker({
         {targets.map((t) => (
           <div className="device-picker-item" key={t.deviceId}>
             <label>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={t.enabled}
                 onChange={(e) => update(t.deviceId, t.workspaceId, t.agentId, e.target.checked)}
               />

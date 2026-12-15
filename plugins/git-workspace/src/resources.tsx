@@ -374,6 +374,7 @@ export function Graph({
             )}
           </div>
         </section>
+        <SplitHandle label="调整提交图和提交详情列宽" minimumLeft={260} minimumRight={280} />
         <section className="git-graph-details" aria-label="所选提交详情">
           {commit ? (
             <>
@@ -543,7 +544,7 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
       : args;
   const diff = useRead(
     read,
-    file ? action : "",
+    file && (!drilldown || fileOpen) ? action : "",
     { ...range, path: file?.path, previous: file?.previous },
     revision,
   );
@@ -570,6 +571,19 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
                 <code title={result.value.target}>{shortHash(result.value.target)}</code>
               </span>
             )}
+            {drilldown && fileOpen && (
+              <UiButton
+                type="button"
+                className="git-file-back git-quiet"
+                onClick={() => {
+                  setFileOpen(false);
+                  onFileOpen?.(false);
+                }}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                返回变更文件
+              </UiButton>
+            )}
           </div>
           {files.length > 0 ? (
             <div className="git-diff-body">
@@ -585,6 +599,7 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
                     key={item.path}
                     title={item.path}
                     className="git-diff-item"
+                    aria-label={item.previous ? item.previous + " → " + item.path : item.path}
                     aria-pressed={file?.path === item.path}
                     onClick={() => {
                       setSelection(item.path);
@@ -595,9 +610,14 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
                     <code className="git-file-status" data-status={item.status[0]}>
                       {item.status}
                     </code>
-                    <span>
-                      {item.previous ? item.previous + " → " : ""}
-                      {item.path}
+                    <span className="git-diff-file-copy">
+                      <strong>{item.path.split("/").at(-1)}</strong>
+                      <small>
+                        {item.previous ? item.previous + " → " : ""}
+                        {item.path.includes("/")
+                          ? item.path.slice(0, item.path.lastIndexOf("/"))
+                          : "项目根目录"}
+                      </small>
                     </span>
                   </UiButton>
                 ))}
@@ -609,17 +629,6 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
               />
               {file && (
                 <div className="git-diff-preview">
-                  <UiButton
-                    type="button"
-                    className="git-file-back git-quiet"
-                    onClick={() => {
-                      setFileOpen(false);
-                      onFileOpen?.(false);
-                    }}
-                  >
-                    <ArrowLeft size={14} />
-                    返回变更文件
-                  </UiButton>
                   <DiffHeader
                     key={"header:" + file.path}
                     read={read}
