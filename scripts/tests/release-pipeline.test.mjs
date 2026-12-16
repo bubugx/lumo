@@ -479,6 +479,28 @@ test("verification gate accepts only an exact successful main push run from this
   );
 });
 
+test("GitHub requests use the canonical repository endpoint and preserve API and upload paths", async () => {
+  const urls = [];
+  const api = githubClient(repository, {
+    fetch: async (url) => {
+      urls.push(url);
+      return Response.json({ private: false });
+    },
+  });
+  assert.deepEqual(await api(""), { private: false });
+  await api("releases/latest");
+  await api("releases/1/assets?name=sample.zip", {
+    upload: true,
+    method: "POST",
+    body: Buffer.from("artifact"),
+  });
+  assert.deepEqual(urls, [
+    "https://api.github.com/repos/example/lumo",
+    "https://api.github.com/repos/example/lumo/releases/latest",
+    "https://uploads.github.com/repos/example/lumo/releases/1/assets?name=sample.zip",
+  ]);
+});
+
 test("tag resolution handles annotated tags and treats API failures as failures", async () => {
   const result = await tagCommit(
     async (path) =>

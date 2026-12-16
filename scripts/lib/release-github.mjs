@@ -10,7 +10,7 @@ export function githubClient(
     { method = "GET", body, binary = false, missing = false, upload = false } = {},
   ) => {
     const origin = upload ? "https://uploads.github.com" : "https://api.github.com";
-    const response = await request(`${origin}/repos/${repository}/${path}`, {
+    const response = await request(`${origin}/repos/${repository}${path ? `/${path}` : ""}`, {
       method,
       headers: {
         Accept: binary ? "application/octet-stream" : "application/vnd.github+json",
