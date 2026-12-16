@@ -5,6 +5,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      ref:
+        description: Source tag or commit to rebuild (empty uses the workflow ref)
+        type: string
+        default: ""
       mode:
         description: Build only, prepare a draft release, or publish
         type: choice
@@ -51,6 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -106,6 +111,7 @@ jobs:
       - name: Build client and stage verified metadata
         shell: bash
         env:
+          NODE_OPTIONS: --max-old-space-size=8192
           PLATFORM: ${{ matrix.platform }}
           MODE: ${{ inputs.mode || 'publish' }}
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
@@ -146,6 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -180,6 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -206,6 +214,7 @@ jobs:
             fi
           done
           tag="v$(node -p 'require("./apps/desktop/package.json").version')"
+          source_sha="$(git rev-parse HEAD)"
           node --experimental-strip-types scripts/assemble-github-release.mjs "$tag" "$GITHUB_REPOSITORY"
           if [[ "$MODE" == publish && "$(gh repo view "$GITHUB_REPOSITORY" --json visibility -q .visibility)" != PUBLIC ]]; then
             echo "::error::Public downloads require a public repository. Use draft to keep the artifacts private."
@@ -213,9 +222,9 @@ jobs:
           fi
           if gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
             gh release upload "$tag" work/release-assets/* --clobber
-            gh release edit "$tag" --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md
+            gh release edit "$tag" --target "$source_sha" --title "Lumo $tag" --notes-file work/github-release-notes.md
           else
-            gh release create "$tag" work/release-assets/* --target "$GITHUB_SHA" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
+            gh release create "$tag" work/release-assets/* --target "$source_sha" --title "Lumo $tag" --notes-file work/github-release-notes.md --draft
           fi
       - name: Publish the verified release
         if: inputs.mode == 'publish' || github.event_name == 'push'
