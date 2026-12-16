@@ -1,10 +1,29 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { verifyMacosCertificate, verifyUpdaterSigning } from "../release-preflight.mjs";
+
+test(
+  "the existing P12 signs from an isolated keychain and restores the original search list",
+  { skip: process.platform !== "darwin" || process.env.LUMO_VERIFY_RELEASE_P12 !== "1" },
+  async () => {
+    const keychains = () =>
+      execFileSync("/usr/bin/security", ["list-keychains", "-d", "user"], { encoding: "utf8" });
+    const before = keychains();
+    const directory = resolve(homedir(), ".lumo-signing/macos");
+    await verifyMacosCertificate({
+      ...process.env,
+      APPLE_CERTIFICATE: (await readFile(resolve(directory, "identity.p12"))).toString("base64"),
+      APPLE_CERTIFICATE_PASSWORD: (
+        await readFile(resolve(directory, "p12-password"), "utf8")
+      ).trimEnd(),
+    });
+    assert.equal(keychains(), before);
+  },
+);
 
 test("updater preflight signs a real probe, rejects a different public key and hides private-key errors", async (t) => {
   const directory = await mkdtemp(resolve(tmpdir(), "lumo-preflight-test-"));

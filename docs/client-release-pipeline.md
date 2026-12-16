@@ -70,6 +70,8 @@ flowchart TD
 
 macOS 预检使用临时 keychain，并在成功或失败后清理。预检和构建都继续使用 `apps/desktop/src-tauri/macos-signing.json` 中的固定身份。预检不会保存 P12、签名私钥或其密码到日志、附件和源码。
 
+临时 keychain 必须加入用户搜索列表，供 `codesign` 取得已导入的私钥；仅传 `--keychain` 不足以避免授权等待。预检保存并在退出时恢复原搜索列表，再删除临时 keychain。2026-12-17 使用既有加密 P12 的真实签名检查定位并修复了这一问题；可在配置既有签名备份的 macOS 上以 `LUMO_VERIFY_RELEASE_P12=1` 运行对应回归，其他环境默认跳过该凭据集成检查。
+
 ## 手动检查和失败恢复
 
 在 Actions → Client release → Run workflow，工作流分支选择 `main`，`ref` 填已经通过主分支验证的完整 SHA 或 tag。留空时使用本次运行对应的主分支提交。

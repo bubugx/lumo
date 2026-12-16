@@ -75,6 +75,10 @@ export async function verifyMacosCertificate(environment) {
       environment,
       "macOS certificate preflight failed; check the existing P12, password and private key",
     );
+  const previousKeychains = security("list-keychains", "-d", "user")
+    .split("\n")
+    .map((line) => line.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
   let created = false;
   try {
     const file = resolve(directory, "signing.p12");
@@ -102,6 +106,9 @@ export async function verifyMacosCertificate(environment) {
     );
     if (!security("find-certificate", "-a", "-Z", keychain).toUpperCase().includes(certificateSha1))
       throw Error("The P12 does not contain the pinned macOS signing certificate");
+    // --keychain limits certificate lookup; private-key access also needs the
+    // temporary keychain in the search list to avoid an authorization wait.
+    security("list-keychains", "-d", "user", "-s", keychain, ...previousKeychains);
     const binary = resolve(directory, "probe");
     await copyFile("/usr/bin/true", binary);
     run(
@@ -118,9 +125,13 @@ export async function verifyMacosCertificate(environment) {
     );
   } finally {
     try {
-      if (created) security("delete-keychain", keychain);
+      if (created) security("list-keychains", "-d", "user", "-s", ...previousKeychains);
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      try {
+        if (created) security("delete-keychain", keychain);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
     }
   }
 }
