@@ -7,6 +7,7 @@ export type OutgoingMessage = {
   text: string;
   attachments: MobileAttachment[];
   accepted: boolean;
+  queued?: boolean;
   initialIds?: string[];
   afterId?: string;
 };
@@ -37,10 +38,22 @@ export function outgoingByAnchor(messages: MobileSession["messages"], turns: Out
   const ids = new Set(messages.map((message) => message.id));
   const rows = new Map<string, OutgoingMessage[]>();
   for (const turn of turns) {
+    if (turn.queued) continue;
     const anchor = turn.afterId && ids.has(turn.afterId) ? turn.afterId : "";
     const items = rows.get(anchor) ?? [];
     items.push(turn);
     rows.set(anchor, items);
   }
   return rows;
+}
+
+export function shouldQueueOutgoing(
+  session?: Pick<MobileSession, "busy" | "status" | "queueCount" | "mode" | "execution">,
+) {
+  return (
+    !!session &&
+    session.mode !== "team" &&
+    session.execution?.status !== "active" &&
+    (!!session.busy || ["thinking", "approval"].includes(session.status) || !!session.queueCount)
+  );
 }

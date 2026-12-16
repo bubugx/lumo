@@ -287,6 +287,8 @@ test("telemetry contains only allowed numeric metrics, active installations dedu
         feature_schedule: 1,
         feature_plugin: 3,
         feature_knowledge: 4,
+        agent_codex: 1,
+        agent_cursor: 1,
       },
     };
     for (let i = 0; i < 2; i++)
@@ -315,9 +317,13 @@ test("telemetry contains only allowed numeric metrics, active installations dedu
       "feature_schedule",
       "feature_plugin",
       "feature_knowledge",
+      "agent_codex",
+      "agent_cursor",
     ])
       assert.equal(stats.days.find((d) => d.metric === metric).value, body.metrics[metric] * 2);
     for (const metrics of [
+      { agent_codex: 101 },
+      { agent_unknown: 1 },
       { feature_task: 101 },
       { feature_team: -1 },
       { feature_knowledge: "private query" },

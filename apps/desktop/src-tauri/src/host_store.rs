@@ -213,10 +213,13 @@ impl HostStore {
         let file = root.join("host.sqlite");
         // Checkpoint namespaces already depend on the configured path returned by identity().
         let anchor_key = dunce::canonicalize(root).map_err(err)?.join("host.sqlite");
-        let mut anchors = ANCHORS.get_or_init(Default::default).lock().map_err(err)?;
-        if let Some(anchor) = anchors.get(&anchor_key).and_then(Weak::upgrade) {
-            return Ok(Self { file, _anchor: anchor });
+        {
+            let anchors = ANCHORS.get_or_init(Default::default).lock().map_err(err)?;
+            if let Some(anchor) = anchors.get(&anchor_key).and_then(Weak::upgrade) {
+                return Ok(Self { file, _anchor: anchor });
+            }
         }
+        // Opening or migrating one file must not hold the registry lock for other databases.
         let connection = Self::open_connection(&file).map_err(err)?;
         retry_setup(|| {
             let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
@@ -259,6 +262,11 @@ impl HostStore {
         // Keep one idle connection open while the host is live. Otherwise each
         // IPC burst can race the last connection's exclusive WAL close/checkpoint.
         let anchor = Arc::new(Mutex::new(connection));
+        let mut anchors = ANCHORS.get_or_init(Default::default).lock().map_err(err)?;
+        if let Some(existing) = anchors.get(&anchor_key).and_then(Weak::upgrade) {
+            drop(anchors);
+            return Ok(Self { file, _anchor: existing });
+        }
         anchors.retain(|_, weak| weak.strong_count() > 0);
         anchors.insert(anchor_key, Arc::downgrade(&anchor));
         Ok(Self { file, _anchor: anchor })
@@ -763,6 +771,62 @@ mod tests {
         assert_eq!(store.get("run").unwrap().unwrap().status, "succeeded");
         drop(blocker);
         drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_first_opens_share_one_anchor_and_preserve_receipts() {
+        let root = std::env::temp_dir().join(format!("lumo-anchor-startup-{}", uuid::Uuid::new_v4()));
+        let barrier = std::sync::Barrier::new(8);
+        let stores = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|worker| {
+                let root = &root;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    let store = HostStore::open(root).unwrap();
+                    store.claim(&format!("worker-{worker}"),"session","probe",&serde_json::json!({})).unwrap();
+                    store
+                })
+            }).collect();
+            threads.into_iter().map(|t|t.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert!(stores.iter().all(|s| Arc::ptr_eq(&s._anchor,&stores[0]._anchor)));
+        assert_eq!(stores[0].replay(0,None,100).unwrap().events.len(),8);
+        drop(stores);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocked_database_initialization_does_not_block_an_independent_store() {
+        let root = std::env::temp_dir().join(format!("lumo-anchor-isolation-{}", uuid::Uuid::new_v4()));
+        let blocked = root.join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let mut legacy = Connection::open(blocked.join("host.sqlite")).unwrap();
+        legacy.execute_batch("CREATE TABLE retained(value INTEGER); INSERT INTO retained VALUES(42)").unwrap();
+        let reader = legacy.transaction().unwrap();
+        assert_eq!(reader.query_row("SELECT value FROM retained", [], |r| r.get::<_,i64>(0)).unwrap(), 42);
+        let opening = std::thread::spawn(move || HostStore::open(&blocked));
+        std::thread::sleep(Duration::from_millis(150));
+        let (send, receive) = std::sync::mpsc::channel();
+        let other = root.join("independent");
+        let independent = std::thread::spawn(move || { send.send(HostStore::open(&other)).unwrap(); });
+        let result = receive.recv_timeout(Duration::from_secs(1));
+        reader.commit().unwrap();
+        drop(legacy);
+        let first = opening.join().unwrap().unwrap();
+        let second = match result {
+            Ok(store) => store.unwrap(),
+            Err(error) => {
+                let _ = receive.recv_timeout(Duration::from_secs(5));
+                independent.join().unwrap();
+                panic!("independent database waited for another database's WAL initialization: {error}");
+            }
+        };
+        independent.join().unwrap();
+        assert_eq!(first.head().unwrap(), 0);
+        assert_eq!(second.head().unwrap(), 0);
+        drop((first, second));
         std::fs::remove_dir_all(root).unwrap();
     }
 

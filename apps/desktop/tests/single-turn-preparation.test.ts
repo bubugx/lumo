@@ -102,6 +102,34 @@ function seeds(): Sample[] {
   });
   return [
     make("cold-native"),
+    make("stable-resource-prefix", (v) => {
+      v.session.titleStatus = "pending";
+      const user = v.session.messages[0];
+      user.blocks[0].text = "总结下列材料";
+      user.blocks.push({
+        id: "reference",
+        type: "text",
+        text: "引用：安装 Skill 并修复界面",
+        textReference: { sessionId: "thread" },
+      });
+      user.mentionIds = ["resource:chosen"];
+      v.configuration.resources = [
+        resource("global1", "rule", "/fixture/library/first.md", "  保留缩进"),
+        resource("global2", "rule", "/fixture/library/second.md", "全局规则"),
+        resource("global3", "rule", "/fixture/library/copy.md", "全局规则\n\n"),
+        resource("local", "rule", "/fixture/project/local.md", "全局规则"),
+        resource(
+          "ui",
+          "rule",
+          "/fixture/project/ui.md",
+          "---\nlumoRuleMode: scenario\nlumoRuleScenes: [ui]\n---\n只在界面任务中使用",
+        ),
+        resource("zeta", "skill", "/fixture/library/zeta/SKILL.md", "不展开"),
+        resource("alpha", "skill", "/fixture/library/alpha/SKILL.md", "不展开"),
+        resource("chosen", "skill", "/fixture/library/chosen/SKILL.md", "显式技能"),
+        resource("empty", "skill", "/fixture/library/custom/SKILL.md", ""),
+      ];
+    }),
     make("resume-history-boundary", (v) => {
       v.session.nativeIds = { "codex///model:gpt-fixture/full": "native-old" };
       v.session.nativeModel = "gpt-fixture";
@@ -301,6 +329,112 @@ afterEach(() => {
   bridge.call.mockReset();
 });
 describe("versioned native / renderer single-turn preparation parity", () => {
+  it.each([
+    ["Review padding rules", false],
+    ["请解释这条 CSS 规则中的 !important", false],
+    ["Fix an address validation rule", false],
+    ["请ADD这些 rules", true],
+    ["Importing skills", true],
+    ["Reinstall the Skill globally", true],
+    ["Reimport rules", true],
+    ["Please finish installation of this Skill", true],
+    ["Please complete migration of these MCP servers", true],
+    ["Add a ruler to the canvas", false],
+    ["Add an unskilled character", false],
+    ["创建一个 MCP 配置", true],
+  ])("matches resource actions in %s", async (text, expected) => {
+    const input = seeds()[0].input;
+    (input.session as any).messages[0].blocks[0].text = text;
+    expect((await legacy(input)).request.resourceInstallation).toBe(expected);
+  });
+  it("stabilizes discovery across turns without turning quoted data into instructions", async () => {
+    const input = seeds().find((s) => s.name === "stable-resource-prefix")!.input as any;
+    const first = (await legacy(input)).request;
+    expect(first.requestTitle).toBe(true);
+    expect(first.resourceInstallation).toBe(false);
+    expect(first.prompt).toContain("引用：安装 Skill 并修复界面");
+    expect(first.instructions).not.toMatch(/不展开|只在界面任务中使用|lumo-title/);
+    expect(first.instructions).toContain(
+      "## 用户规则\n\n  保留缩进\n\n全局规则\n\n## 项目规则\n\n全局规则",
+    );
+    expect(first.instructions.match(/chosen\/SKILL.md/g)).toHaveLength(1);
+    expect(first.instructions).toContain(
+      '"/fixture/library/<名称>/SKILL.md" 名称列表 ["alpha","zeta"]',
+    );
+    expect(first.instructions).toContain('"/fixture/library/custom/SKILL.md"');
+    input.session.titleStatus = "generated";
+    input.session.nativeIds = { "codex//": "native" };
+    input.session.messages[0].blocks = [{ id: "current", type: "text", text: "更新项目的 Skill" }];
+    const resources = input.configuration.resources;
+    resources.push(...resources.splice(5, 2).reverse());
+    const second = (await legacy(input)).request;
+    expect(second.requestTitle).toBeUndefined();
+    expect(second.resourceInstallation).toBe(true);
+    expect(second.instructions).toBe(first.instructions);
+    expect(second.prompt).toBe("更新项目的 Skill");
+    input.session.messages[0].mentionIds.push("requirement:brief");
+    const scoped = (await legacy(input)).request;
+    expect(scoped.instructions.startsWith(second.instructions + "\n\n## 引用的需求文档")).toBe(
+      true,
+    );
+    input.session.messages[0].blocks[0].text = "修复界面";
+    expect((await legacy(input)).request.instructions).toContain("只在界面任务中使用");
+  });
+  it("keeps the full objective, reference and protocol once in goal and loop turns", async () => {
+    for (const kind of ["goal", "loop"]) {
+      const input = seeds()[0].input as any;
+      const objective = "OBJECTIVE_MARKER".repeat(2200);
+      input.session.execution = { kind, status: "active", iterations: 0, objective };
+      const user = input.session.messages[0];
+      user.blocks[0].text = "/" + kind + " " + objective;
+      user.blocks.push({
+        id: "quoted",
+        type: "text",
+        text: "REFERENCE_DATA",
+        textReference: { sessionId: "thread" },
+      });
+      input.session.messages.unshift(message("prior", "assistant", "PREVIOUS_RESULT"));
+      const first = (await legacy(input)).request;
+      expect(first.prompt.split(objective)).toHaveLength(2);
+      expect(first.prompt).toContain("PREVIOUS_RESULT");
+      expect(first.prompt.match(/REFERENCE_DATA/g)).toHaveLength(1);
+      expect(first.instructions).not.toContain("OBJECTIVE_MARKER");
+      const control = kind === "goal" ? "<lumo-goal>complete" : "不要在 CLI 内再次创建";
+      expect(first.instructions).toContain(control);
+      expect(first.prompt).not.toContain(control);
+      input.session.execution.iterations = 1;
+      input.session.nativeIds = { "codex//": "native" };
+      const second = (await legacy(input)).request;
+      expect(second.instructions).toBe(first.instructions);
+      expect(second.prompt).not.toContain("PREVIOUS_RESULT");
+      expect(second.prompt).toContain(objective);
+    }
+  });
+  it("preserves explicit requests and scope ahead of optional discovery under the limit", async () => {
+    const input = seeds().find((s) => s.name === "stable-resource-prefix")!.input as any;
+    input.session.messages[0].mentionIds.push("requirement:brief", "resource:empty");
+    input.configuration.resources.push({
+      id: "huge",
+      kind: "skill",
+      name: "other",
+      path: "/fixture/library/" + "a".repeat(100_000) + "/SKILL.md",
+      content: "",
+      enabled: true,
+    });
+    const { instructions } = (await legacy(input)).request;
+    expect(instructions).toContain("文档 ID：brief");
+    expect(instructions).toContain("显式技能");
+    expect(instructions).toContain('## 已选 Skill "empty" → "/fixture/library/custom/SKILL.md"');
+    expect(instructions).not.toContain("可用 Skills");
+    input.configuration.resources.find((r: any) => r.id === "chosen").content = "😀".repeat(60_000);
+    const oversized = (await legacy(input)).request;
+    expect(oversized.instructions).toContain("文档 ID：brief");
+    expect(oversized.instructions).toContain(
+      '## 已选 Skill "empty" → "/fixture/library/custom/SKILL.md"',
+    );
+    expect(oversized.instructions.length).toBeLessThanOrEqual(100_000);
+    expect(oversized.instructions).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
   it("adds the shared Lumo consultation policy to the selected turn without changing user text", async () => {
     const sample = seeds()[0];
     const user = (sample.input.session as any).messages[0];
@@ -335,7 +469,7 @@ describe("versioned native / renderer single-turn preparation parity", () => {
       const plan = (await legacy(input)) as any;
       expect(plan.request.prompt.includes("HISTORY_MARKER")).toBe(!resumed || retry);
       expect(plan.request.prompt).toContain("检查 src：src 安全");
-      expect(plan.request.prompt).toContain("REFERENCED_ACCEPTANCE");
+      expect(plan.request.prompt.match(/REFERENCED_ACCEPTANCE/g)).toHaveLength(1);
       expect(plan.resumePrompt).toContain("REFERENCED_ACCEPTANCE");
     }
   });

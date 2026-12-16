@@ -12,9 +12,6 @@ pub fn publish(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     };
     schema(store)?;
     let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(database)?;
     let projection = fingerprint(&json!(roles
         .iter()
         .map(|role| json!([
@@ -24,7 +21,7 @@ pub fn publish(store: &HostStore, snapshot: &Value) -> Result<(), String> {
             role["archivedAt"].is_number()
         ]))
         .collect::<Vec<_>>()));
-    let previous: Option<String> = tx
+    let previous: Option<String> = db
         .query_row(
             "SELECT fingerprint FROM host_role_policy_projection WHERE id=1",
             [],
@@ -35,6 +32,10 @@ pub fn publish(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     if previous.as_deref() == Some(projection.as_str()) {
         return Ok(());
     }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+    // Another publisher may have committed this same configuration while we waited.
+    let current: Option<String> = tx.query_row("SELECT fingerprint FROM host_role_policy_projection WHERE id=1", [], |r| r.get(0)).optional().map_err(database)?;
+    if current.as_deref() == Some(projection.as_str()) { return Ok(()); }
     tx.execute("DELETE FROM host_role_policy", [])
         .map_err(database)?;
     for role in roles {
@@ -393,5 +394,24 @@ mod tests {
         )
         .unwrap();
         assert!(value.spec.explicit_role_ids.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod contention_tests {
+    use super::*;
+    #[test]
+    fn unchanged_policy_reads_do_not_wait_for_an_unrelated_writer() {
+        let root = std::env::temp_dir().join(format!("lumo-policy-lock-{}", uuid::Uuid::new_v4()));
+        let store = HostStore::open(&root).unwrap();
+        let snapshot = json!({"roles":[]});
+        publish(&store, &snapshot).unwrap();
+        let mut writer = store.connection().unwrap();
+        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let started = std::time::Instant::now();
+        publish(&store, &snapshot).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(tx); drop(writer); drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

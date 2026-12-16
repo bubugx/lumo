@@ -717,7 +717,7 @@ describe("Agent execution lifecycle", () => {
       kind: "done",
       data: { status: "completed" },
     });
-    expect(mock.outcome.mock.calls).toEqual([["completed"]]);
+    expect(mock.outcome.mock.calls).toEqual([["completed", "codex"]]);
     expect(mock.feature.mock.calls).toEqual([["feature_task"]]);
   });
   it("classifies scheduled requests separately and does not recount queued requests", async () => {
@@ -772,14 +772,14 @@ describe("Agent execution lifecycle", () => {
       throw new Error("synthetic launch failure");
     });
     await useHub.getState().send("synthetic task");
-    expect(mock.outcome.mock.calls).toEqual([["error"]]);
+    expect(mock.outcome.mock.calls).toEqual([["error", "codex"]]);
   });
   it("records an invocation failure when no terminal event was emitted", async () => {
     mock.call.mockImplementation(async (command: string) => {
       if (command === "run_agent") throw new Error("synthetic invocation failure");
     });
     await useHub.getState().send("synthetic task");
-    expect(mock.outcome.mock.calls).toEqual([["error"]]);
+    expect(mock.outcome.mock.calls).toEqual([["error", "codex"]]);
     expect(useHub.getState().sessions[0].messages.find((m) => m.role === "user")?.status).toBe(
       "error",
     );

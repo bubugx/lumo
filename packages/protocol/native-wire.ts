@@ -25,6 +25,8 @@ export interface RunRequest {
   projectFile?: string | null;
   prompt: string;
   instructions?: string;
+  requestTitle?: boolean | null;
+  resourceInstallation?: boolean | null;
   profile?: Profile | null;
   resumeId?: string | null;
   mcpServers?: Array<unknown>;

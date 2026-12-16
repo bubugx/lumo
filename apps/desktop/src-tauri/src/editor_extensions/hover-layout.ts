@@ -12,6 +12,7 @@
   const assign = (style: CSSStyleDeclaration, name: string, value: string) => {
     if (style.getPropertyValue(name) !== value) style.setProperty(name, value);
   };
+  const overlays = ".monaco-hover, .notifications-toasts, .notifications-center";
   const layout = () => {
     frame = 0;
     for (const node of observed)
@@ -19,6 +20,33 @@
         resize.unobserve(node);
         observed.delete(node);
       }
+    const editor = document.querySelector<HTMLElement>(".part.editor");
+    const workbench = editor?.closest<HTMLElement>(".monaco-workbench");
+    if (
+      editor &&
+      workbench &&
+      document.documentElement.hasAttribute("data-lumo-fixed-layout") &&
+      workbench.querySelector(".notifications-toasts, .notifications-center")
+    ) {
+      // The workbench spans the host's file list and terminal cutouts. Its
+      // notifications must use the visible editor's bounds instead of the window.
+      const bounds = editor.getBoundingClientRect();
+      const host = workbench.getBoundingClientRect();
+      const padding = Math.min(8, bounds.width / 4, bounds.height / 4);
+      for (const [name, value] of Object.entries({
+        left: bounds.left - host.left + padding,
+        right: host.right - bounds.right + padding,
+        top: bounds.top - host.top + padding,
+        bottom: host.bottom - bounds.bottom + padding,
+        width: bounds.width - padding * 2,
+        height: bounds.height - padding * 2,
+      }))
+        assign(workbench.style, `--lumo-notification-${name}`, `${Math.max(0, value)}px`);
+      if (!observed.has(editor)) {
+        resize.observe(editor);
+        observed.add(editor);
+      }
+    }
     for (const hover of document.querySelectorAll<HTMLElement>(".monaco-hover")) {
       if (!hover.getClientRects().length || getComputedStyle(hover).visibility === "hidden")
         continue;
@@ -79,13 +107,13 @@
       records.some(
         (record) =>
           (record.target instanceof Element &&
-            (record.target.closest(".monaco-hover") ||
-              record.target.querySelector(".monaco-hover"))) ||
+            (record.target.matches(".part.editor") ||
+              record.target.closest(overlays) ||
+              record.target.querySelector(overlays))) ||
           (record.type === "childList" &&
             [...record.addedNodes, ...record.removedNodes].some(
               (node) =>
-                node instanceof Element &&
-                (node.matches(".monaco-hover") || node.querySelector(".monaco-hover")),
+                node instanceof Element && (node.matches(overlays) || node.querySelector(overlays)),
             )),
       )
     )

@@ -23,7 +23,8 @@
     "./device-registry": "./device-registry.ts",
     "./project-groups": "./project-groups.ts",
     "./plugin-contract": "./plugin-contract.json",
-    "./client-download": "./client-download.ts"
+    "./client-download": "./client-download.ts",
+    "./mermaid": "./mermaid.ts"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json"

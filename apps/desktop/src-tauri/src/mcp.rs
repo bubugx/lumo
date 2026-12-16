@@ -111,6 +111,15 @@ pub fn filter_launch(servers: &mut Vec<Value>, protocol: &str, cwd: &str, path: 
         skipped.push(unavailable(server, reason));
         false
     });
+    // These clients use name-keyed maps, but the connection fingerprint sees an
+    // array. Sort after first-valid-wins filtering. Equal keys keep Lumo's
+    // built-in discovery order. ACP and ZCode consume the original list.
+    if matches!(protocol, "codex" | "claude") {
+        servers.sort_by_cached_key(|server| match server["name"].as_str().unwrap() {
+            "lumo_memory" | "lumo_knowledge" | "lumo_plugins" | "lumo_browser" => (true, Vec::new()),
+            name => (false, name.encode_utf16().collect::<Vec<_>>()),
+        });
+    }
     skipped
 }
 
@@ -260,6 +269,45 @@ fn string_pairs(value: &Value, name: &str) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_order_is_stable_for_pooled_clients_and_preserves_builtin_order() {
+        let server = |name: &str| json!({"name":name,"url":format!("https://example.com/{name}")});
+        let source = vec![server("zeta"), server("alpha"), server("lumo_memory"), server("lumo_knowledge")];
+        let mut ordered = source.clone();
+        ordered.swap(0, 1);
+        for protocol in ["codex", "claude"] {
+            let mut servers = source.clone();
+            assert!(filter_launch(&mut servers, protocol, "", "").is_empty());
+            assert_eq!(servers, ordered);
+            let mut reordered = ordered.clone();
+            assert!(filter_launch(&mut reordered, protocol, "", "").is_empty());
+            assert_eq!(reordered, servers);
+        }
+        for protocol in ["acp", "zcode"] {
+            let mut servers = source.clone();
+            assert!(filter_launch(&mut servers, protocol, "", "").is_empty());
+            assert_eq!(servers, source);
+        }
+    }
+    #[test]
+    fn launch_order_keeps_first_valid_server_and_original_notice_order() {
+        let first = json!({"name":"zeta","url":"https://example.com/first","headers":{"X-Mode":"one"}});
+        let other = json!({"name":"alpha","url":"https://example.com/other"});
+        let mut servers = vec![
+            json!({"name":"zeta","type":"invalid"}),
+            first.clone(),
+            other.clone(),
+            json!({"name":"alpha","url":"https://example.com/ignored"}),
+            json!({"name":"zeta","url":"https://example.com/duplicate"}),
+        ];
+        let notices = filter_launch(&mut servers, "codex", "", "");
+        assert_eq!(servers, vec![other, first]);
+        assert_eq!(notices, [
+            "已跳过 MCP zeta：配置无效或当前 Agent 不支持此传输",
+            "已跳过 MCP alpha：服务名称重复",
+            "已跳过 MCP zeta：服务名称重复",
+        ]);
+    }
     #[test]
     fn relocates_codex_computer_use_without_splitting_spaces_or_allowing_parent_traversal() {
         let root = std::env::temp_dir().join(format!("lumo-mcp-relocation-{}", uuid::Uuid::new_v4()));

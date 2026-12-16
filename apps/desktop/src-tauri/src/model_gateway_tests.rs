@@ -473,6 +473,7 @@ async fn native_api_keeps_vendor_fields_and_uses_only_the_host_credential() {
         .unwrap();
     let mut input = request(Api::Responses, true);
     input["reasoning"] = json!({"effort":"medium"});
+    input["prompt_cache_key"] = json!("fixture-key");
     input["text"] = json!({"format":{"type":"json_object"}});
     let result = reqwest::Client::builder()
         .no_proxy()
@@ -494,7 +495,30 @@ async fn native_api_keeps_vendor_fields_and_uses_only_the_host_credential() {
     let body = &records[0].1;
     assert_eq!(body["tools"], input["tools"]);
     assert_eq!(body["reasoning"], input["reasoning"]);
+    assert_eq!(body["prompt_cache_key"], input["prompt_cache_key"]);
     assert_eq!(body["text"], input["text"]);
+}
+
+#[test]
+fn only_matching_openai_translations_forward_an_existing_routing_key() {
+    let official = "https://api.openai.com/v1";
+    let request = json!({"prompt_cache_key":"existing", "prompt_cache_retention":"24h"});
+    for (base, from, to, expected) in [
+        (official, Api::Chat, Api::Responses, true),
+        (official, Api::Responses, Api::Chat, true),
+        (official, Api::Messages, Api::Chat, false),
+        (official, Api::Responses, Api::Messages, false),
+        ("https://api.openai.com.example.org/v1", Api::Responses, Api::Chat, false),
+        ("http://localhost:8888", Api::Chat, Api::Responses, false),
+    ] {
+        let mut body = json!({});
+        forward_cache_key(base, from, to, &request, &mut body);
+        assert_eq!(body.get("prompt_cache_key").is_some(), expected);
+        assert!(body.get("prompt_cache_retention").is_none());
+        let mut absent = json!({});
+        forward_cache_key(base, from, to, &json!({}), &mut absent);
+        assert_eq!(absent, json!({}));
+    }
 }
 
 #[test]
@@ -513,4 +537,46 @@ fn parallel_calls_are_grouped_and_multiple_json_tool_calls_keep_their_arguments(
         .unwrap();
     assert_eq!(value["output"].as_array().unwrap().len(), 2);
     assert_eq!(value["output"][1]["arguments"], "{\"id\":2}");
+}
+
+#[test]
+fn reordered_namespaces_produce_identical_prefixes_and_route_tools_by_name() {
+    let mut request = json!({
+        "model":"fixture",
+        "tools":[
+            {"type":"namespace","name":"beta","tools":[{"type":"function","name":"search","description":"beta lookup","parameters":{"type":"object"}}]},
+            {"type":"namespace","name":"alpha","tools":[{"type":"function","name":"search","description":"alpha lookup","parameters":{"type":"object"}}]}
+        ],
+        "tool_choice":{"type":"function","namespace":"beta","name":"search"},
+        "input":[
+            {"type":"function_call","namespace":"alpha","name":"search","arguments":"{}","call_id":"first"},
+            {"type":"function_call_output","call_id":"first","output":"found"},
+            {"role":"user","content":"continue"}
+        ]
+    });
+    let (first, _) = model_formats::normalize(&request, Api::Responses).unwrap();
+    request["tools"].as_array_mut().unwrap().reverse();
+    let (second, catalog) = model_formats::normalize(&request, Api::Responses).unwrap();
+    for api in [Api::Chat, Api::Messages] {
+        assert_eq!(
+            model_formats::encode(&first, api).unwrap().to_string(),
+            model_formats::encode(&second, api).unwrap().to_string()
+        );
+    }
+    let history = &second["messages"][0]["tool_calls"][0]["function"]["name"];
+    let chosen = &second["tool_choice"]["function"]["name"];
+    assert_ne!(history, chosen);
+    assert_eq!(history, &second["tools"][0]["function"]["name"]);
+    assert_eq!(chosen, &second["tools"][1]["function"]["name"]);
+    let mut reply = Reply::default();
+    reply.accept(Api::Chat, &json!({"choices":[{"message":{"tool_calls":[{
+        "id":"action","function":{"name":chosen,"arguments":"{}"}
+    }]},"finish_reason":"tool_calls"}]})).unwrap();
+    let wire = Emitter::new(Api::Responses, "fixture").json(&reply, &catalog).unwrap();
+    assert_eq!(wire["output"][0]["name"], "search");
+    assert_eq!(wire["output"][0]["namespace"], "beta");
+
+    request["tools"][1]["tools"][0]["parameters"]["required"] = json!(["path"]);
+    let (changed, _) = model_formats::normalize(&request, Api::Responses).unwrap();
+    assert_ne!(first["tools"], changed["tools"]);
 }

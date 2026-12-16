@@ -4,7 +4,28 @@ import { dirname } from "node:path";
 export function database(path) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
-  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+  try {
+    // shortcut: synchronous lock waits block this worker for up to 1s; use a DB worker for sustained contention.
+    db.exec("PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON");
+    const deadline = performance.now() + 1000;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      try {
+        db.exec("PRAGMA journal_mode=WAL");
+        break;
+      } catch (error) {
+        // SQLite can bypass busy_timeout for the initial journal lock upgrade.
+        if (
+          !(error instanceof Error) ||
+          !("errcode" in error) ||
+          ![5, 6].includes(Number(error.errcode) & 255) ||
+          performance.now() >= deadline
+        )
+          throw error;
+        Atomics.wait(pause, 0, 0, 10);
+      }
+    }
+    db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'publisher',created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS plugins(id TEXT PRIMARY KEY,package_name TEXT UNIQUE NOT NULL,owner TEXT NOT NULL REFERENCES users(id),official INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,updated INTEGER NOT NULL);
@@ -16,18 +37,28 @@ export function database(path) {
     CREATE TABLE IF NOT EXISTS plugin_daily_stats(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,opens INTEGER NOT NULL DEFAULT 0,tool_completed INTEGER NOT NULL DEFAULT 0,tool_failed INTEGER NOT NULL DEFAULT 0,last_used_at INTEGER NOT NULL,PRIMARY KEY(day,plugin,platform));
     CREATE TABLE IF NOT EXISTS plugin_daily_sketches(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,registers BLOB NOT NULL,PRIMARY KEY(day,plugin,platform));
     CREATE TABLE IF NOT EXISTS telemetry_receipts(hash TEXT PRIMARY KEY,created INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
-  // Preserve release notes while adding a separate moderation decision to old databases.
-  const releaseColumns = new Set(
-    db
-      .prepare("PRAGMA table_info(releases)")
-      .all()
-      .map((column) => column.name),
-  );
-  if (!releaseColumns.has("review_notes"))
-    db.exec("ALTER TABLE releases ADD COLUMN review_notes TEXT NOT NULL DEFAULT ''");
-  if (!releaseColumns.has("reviewed_at"))
-    db.exec("ALTER TABLE releases ADD COLUMN reviewed_at INTEGER");
-  if (!releaseColumns.has("icon_data")) db.exec("ALTER TABLE releases ADD COLUMN icon_data TEXT");
-  return db;
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS audit_created ON audit(created);
+    CREATE INDEX IF NOT EXISTS telemetry_receipts_created ON telemetry_receipts(created);
+    CREATE INDEX IF NOT EXISTS releases_latest ON releases(plugin_id,created DESC);`);
+    // Preserve release notes while adding a separate moderation decision to old databases.
+    const releaseColumns = new Set(
+      db
+        .prepare("PRAGMA table_info(releases)")
+        .all()
+        .map((column) => column.name),
+    );
+    if (!releaseColumns.has("review_notes"))
+      db.exec("ALTER TABLE releases ADD COLUMN review_notes TEXT NOT NULL DEFAULT ''");
+    if (!releaseColumns.has("reviewed_at"))
+      db.exec("ALTER TABLE releases ADD COLUMN reviewed_at INTEGER");
+    if (!releaseColumns.has("icon_data")) db.exec("ALTER TABLE releases ADD COLUMN icon_data TEXT");
+    db.exec("COMMIT");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }

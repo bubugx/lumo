@@ -42,6 +42,7 @@ export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
 
 type BoardProps = {
   items: TaskInboxItem[];
+  isReadOnly?: (item: TaskInboxItem) => boolean;
   selectedId?: string;
   checked: string[];
   selecting: boolean;
@@ -67,6 +68,7 @@ export function TaskInboxBoard(props: BoardProps) {
   const [dragged, setDragged] = useState<TaskInboxItem>();
   const [drop, setDrop] = useState<{ stage: InboxBoardStage; before?: string }>();
   const canMove = (item: TaskInboxItem, stage: InboxBoardStage) =>
+    !props.isReadOnly?.(item) &&
     canMoveInboxTask(item, stage) &&
     (stage !== "running" || inboxStage(item) === "running" || props.canExecute(item));
   const draggingValid = (stage: InboxBoardStage) =>
@@ -160,7 +162,7 @@ export function TaskInboxBoard(props: BoardProps) {
                       {
                         label: "选择本列任务",
                         onSelect: () => props.onSelectColumn(stage.id),
-                        disabled: !items.length || props.busy,
+                        disabled: !items.some((item) => !props.isReadOnly?.(item)) || props.busy,
                       },
                       {
                         label: "隐藏此列",
@@ -169,8 +171,9 @@ export function TaskInboxBoard(props: BoardProps) {
                       },
                       {
                         label: "永久删除本列任务",
-                        onSelect: () => props.onDelete(items),
-                        disabled: !items.length || props.busy,
+                        onSelect: () =>
+                          props.onDelete(items.filter((item) => !props.isReadOnly?.(item))),
+                        disabled: !items.some((item) => !props.isReadOnly?.(item)) || props.busy,
                         danger: true,
                       },
                     ]}
@@ -178,6 +181,7 @@ export function TaskInboxBoard(props: BoardProps) {
                 </header>
                 <div className="inbox-column-items" role="list" aria-label={`${stage.label}任务`}>
                   {items.map((item) => {
+                    const readOnly = !!props.isReadOnly?.(item);
                     const stageIndex = items.findIndex((entry) => entry.id === item.id);
                     return (
                       <article
@@ -186,7 +190,9 @@ export function TaskInboxBoard(props: BoardProps) {
                         data-task-id={item.id}
                         className={`inbox-task-card${props.selectedId === item.id ? " selected" : ""}${dragged?.id === item.id ? " dragging" : ""}${drop?.stage === stage.id && drop.before === item.id ? " drop-before" : ""}`}
                         role="listitem"
-                        draggable={!props.busy && !props.selecting && !item.controlPending}
+                        draggable={
+                          !readOnly && !props.busy && !props.selecting && !item.controlPending
+                        }
                         onDragStart={(event) => {
                           if ((event.target as HTMLElement).closest("input,[role=menuitem]")) {
                             event.preventDefault();
@@ -202,7 +208,7 @@ export function TaskInboxBoard(props: BoardProps) {
                           <Checkbox
                             aria-label={`选择任务：${item.title}`}
                             checked={props.checked.includes(item.id)}
-                            disabled={props.busy}
+                            disabled={props.busy || readOnly}
                             onChange={() => props.onCheck(item.id)}
                           />
                         )}
@@ -210,7 +216,9 @@ export function TaskInboxBoard(props: BoardProps) {
                           className="inbox-task-open"
                           aria-label={`查看任务：${item.title}`}
                           onClick={() =>
-                            props.selecting ? props.onCheck(item.id) : props.onOpen(item)
+                            props.selecting && !readOnly
+                              ? props.onCheck(item.id)
+                              : props.onOpen(item)
                           }
                         >
                           <span className="inbox-task-title">{item.title || "未命名任务"}</span>
@@ -223,55 +231,63 @@ export function TaskInboxBoard(props: BoardProps) {
                           >
                             <span>{props.agentName(item.agentId)}</span>
                             <span>·</span>
-                            <span>{inboxStageName(item)}</span>
+                            <span
+                              className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
+                            >
+                              {inboxStageName(item)}
+                            </span>
                           </span>
                         </Button>
                         {!props.selecting && (
                           <div className="inbox-task-menu">
                             <Menu
                               label={`管理任务：${item.title}`}
-                              items={[
-                                { label: "查看任务", onSelect: () => props.onOpen(item) },
-                                {
-                                  label: "置于本列顶部",
-                                  disabled: props.busy || stageIndex === 0,
-                                  onSelect: () => props.onMove(item, stage.id, items[0]?.id),
-                                },
-                                {
-                                  label: "向上移动",
-                                  disabled: props.busy || stageIndex === 0,
-                                  onSelect: () =>
-                                    props.onMove(item, stage.id, items[stageIndex - 1]?.id),
-                                },
-                                {
-                                  label: "向下移动",
-                                  disabled: props.busy || stageIndex === items.length - 1,
-                                  onSelect: () =>
-                                    props.onMove(item, stage.id, items[stageIndex + 2]?.id),
-                                },
-                                ...inboxStages
-                                  .filter((target) => target.id !== stage.id)
-                                  .map((target) => ({
-                                    label: `移至${target.label}`,
-                                    disabled: props.busy || !canMove(item, target.id),
-                                    onSelect: () => props.onMove(item, target.id),
-                                  })),
-                                ...(stage.id === "review" && item.executionLinked
-                                  ? [
+                              items={
+                                readOnly
+                                  ? [{ label: "打开原会话", onSelect: () => props.onOpen(item) }]
+                                  : [
+                                      { label: "查看任务", onSelect: () => props.onOpen(item) },
                                       {
-                                        label: "提出修改并继续",
-                                        disabled: props.busy || !props.canExecute(item),
-                                        onSelect: () => props.onRework(item),
+                                        label: "置于本列顶部",
+                                        disabled: props.busy || stageIndex === 0,
+                                        onSelect: () => props.onMove(item, stage.id, items[0]?.id),
+                                      },
+                                      {
+                                        label: "向上移动",
+                                        disabled: props.busy || stageIndex === 0,
+                                        onSelect: () =>
+                                          props.onMove(item, stage.id, items[stageIndex - 1]?.id),
+                                      },
+                                      {
+                                        label: "向下移动",
+                                        disabled: props.busy || stageIndex === items.length - 1,
+                                        onSelect: () =>
+                                          props.onMove(item, stage.id, items[stageIndex + 2]?.id),
+                                      },
+                                      ...inboxStages
+                                        .filter((target) => target.id !== stage.id)
+                                        .map((target) => ({
+                                          label: `移至${target.label}`,
+                                          disabled: props.busy || !canMove(item, target.id),
+                                          onSelect: () => props.onMove(item, target.id),
+                                        })),
+                                      ...(stage.id === "review" && item.executionLinked
+                                        ? [
+                                            {
+                                              label: "提出修改并继续",
+                                              disabled: props.busy || !props.canExecute(item),
+                                              onSelect: () => props.onRework(item),
+                                            },
+                                          ]
+                                        : []),
+                                      {
+                                        label: "永久删除",
+                                        danger: true,
+                                        disabled: props.busy,
+                                        onSelect: () => props.onDelete([item]),
                                       },
                                     ]
-                                  : []),
-                                {
-                                  label: "永久删除",
-                                  danger: true,
-                                  disabled: props.busy,
-                                  onSelect: () => props.onDelete([item]),
-                                },
-                              ]}
+                              }
                             />
                           </div>
                         )}

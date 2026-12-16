@@ -30,6 +30,10 @@ import { SessionContext } from "./SessionActions";
 import { useHub } from "../lib/store";
 import { ProjectContext } from "./ProjectContext";
 import { projectGroups } from "@lumo/protocol/project-groups";
+import { computerReference } from "../lib/computer-identity";
+import { manageComputerSession, newComputerSession } from "../lib/computer-workspace";
+import { ComputerSessionContext } from "./ComputerSessionContext";
+import { errorText } from "../lib/bridge";
 
 const activity = (s: NavigationSession) => s.activity;
 const sessionBusy = (s: NavigationSession) => s.busy;
@@ -464,7 +468,7 @@ export const SessionList = memo(function SessionList({
                       label={w.name}
                       order={projectOrders[projectScope]}
                     >
-                      <ProjectContext project={w}>
+                      <SessionProjectContext project={w}>
                         <div className="project-heading-row">
                           <UiButton
                             className="project-heading"
@@ -484,14 +488,17 @@ export const SessionList = memo(function SessionList({
                             title="在项目中新建会话"
                             aria-label={`在 ${w.name} 中新建会话`}
                             onClick={() => {
-                              useHub.getState().newSession("single", w.id);
-                              void useHub.getState().scan();
+                              if (computerReference(w.id)) newComputerSession(w.id);
+                              else {
+                                useHub.getState().newSession("single", w.id);
+                                void useHub.getState().scan();
+                              }
                             }}
                           >
                             <Plus size={14} />
                           </UiButton>
                         </div>
-                      </ProjectContext>
+                      </SessionProjectContext>
                     </SortableRow>
                     {open && (
                       <div className="project-chats">
@@ -577,7 +584,7 @@ const SessionRow = memo(function SessionRow({
   const busy = !approval && t.busy;
   const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
   return (
-    <SessionContext session={t} project={project}>
+    <SessionScopeContext session={t} project={project}>
       <div className={`chat-item ${active ? "active" : ""}`}>
         <UiButton
           className="chat-open"
@@ -585,6 +592,11 @@ const SessionRow = memo(function SessionRow({
           onClick={() => onSelect(t.id)}
         >
           <span className="chat-name">{t.name}</span>
+          {t.computerName && (
+            <span className="computer-row-source" title={t.computerName}>
+              {t.computerName}
+            </span>
+          )}
           {Indicator && (
             <Indicator
               size={14}
@@ -598,7 +610,13 @@ const SessionRow = memo(function SessionRow({
             className="icon-button"
             title={t.pinnedAt ? "取消固定" : "固定会话"}
             aria-label={`${t.pinnedAt ? "取消固定" : "固定会话"} ${t.name}`}
-            onClick={() => useHub.getState().pinSession(t.id)}
+            onClick={() => {
+              if (computerReference(t.id))
+                void manageComputerSession(t.id, "pin").catch((error) =>
+                  useHub.getState().notify(errorText(error)),
+                );
+              else useHub.getState().pinSession(t.id);
+            }}
           >
             {t.pinnedAt ? <PinOff size={13} /> : <Pin size={13} />}
           </UiButton>
@@ -606,12 +624,43 @@ const SessionRow = memo(function SessionRow({
             className="icon-button"
             title="归档会话"
             aria-label={`归档会话 ${t.name}`}
-            onClick={() => useHub.getState().archiveSession(t.id)}
+            onClick={() => {
+              if (computerReference(t.id))
+                void manageComputerSession(t.id, "archive").catch((error) =>
+                  useHub.getState().notify(errorText(error)),
+                );
+              else useHub.getState().archiveSession(t.id);
+            }}
           >
             <Archive size={13} />
           </UiButton>
         </div>
       </div>
-    </SessionContext>
+    </SessionScopeContext>
   );
 });
+
+function SessionProjectContext({ project, children }: { project: Workspace; children: ReactNode }) {
+  return computerReference(project.id) ? (
+    <>{children}</>
+  ) : (
+    <ProjectContext project={project}>{children}</ProjectContext>
+  );
+}
+function SessionScopeContext({
+  session,
+  project,
+  children,
+}: {
+  session: NavigationSession;
+  project?: Workspace;
+  children: ReactNode;
+}) {
+  return computerReference(session.id) ? (
+    <ComputerSessionContext session={session}>{children}</ComputerSessionContext>
+  ) : (
+    <SessionContext session={session} project={project}>
+      {children}
+    </SessionContext>
+  );
+}

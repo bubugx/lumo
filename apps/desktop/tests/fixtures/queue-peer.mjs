@@ -31,7 +31,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "thread/start":
     case "thread/resume":
-      log({ kind: value.method, threadId: value.params.threadId });
+      log({
+        kind: value.method,
+        threadId: value.params.threadId,
+        instructions: value.params.developerInstructions,
+        mcpServers: Object.keys(value.params.config?.mcp_servers || {}),
+      });
       reply({ thread: { id: "native-queue-thread" } });
       break;
     case "turn/start": {
@@ -52,7 +57,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       notify("item/agentMessage/delta", {
         itemId: "answer-" + turn,
         turnId: active,
-        delta: "NATIVE_QUEUE_RESULT_" + task,
+        delta:
+          "NATIVE_QUEUE_RESULT_" +
+          task +
+          (task === "TASK_MOBILE"
+            ? "\n\n```mermaid\nflowchart TB\nA[手机会话] --> B[流程图验证]\n```"
+            : ""),
       });
       if (task === "TASK_HOLD" || firstCrash) break;
       if (task === "TASK_STREAM")

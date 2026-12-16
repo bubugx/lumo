@@ -61,6 +61,74 @@ function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugi
 }
 
 describe("plugin application service", () => {
+  test("workflow authoring forwards selected bytes and rejects forged or excessive attachments", async () => {
+    const f = fixture(false, undefined, "lumo.workflow-studio");
+    f.setState({
+      ...f.state(),
+      activeWorkspace: "w",
+      workspaces: [{ id: "w", path: "/source" }],
+      agents: [{ id: "codex", name: "Codex", protocol: "codex" }],
+      detections: [{ id: "codex", installed: true }],
+      profiles: [],
+      roles: [],
+      resources: [],
+      sessions: [{ id: "session", workspaceId: "w", agentId: "codex" }],
+      plugins: [
+        {
+          id: "lumo.workflow-studio",
+          enabled: true,
+          manifest: { permissions: ["storage", "editor.ai"] },
+        },
+      ],
+    } as Hub);
+    f.call.mockImplementation(async (command: string) =>
+      command === "plugin_database"
+        ? ({ items: [], total: 0 } as never)
+        : ({ text: JSON.stringify({ question: "需要人工审批吗？" }) } as never),
+    );
+    const image = { name: "diagram.png", data: "aW1hZ2U=" };
+    const request = {
+      requestId: "image-request",
+      agentId: "codex",
+      prompt: "按图编排",
+      files: [image],
+      history: [
+        {
+          role: "user",
+          content: "参考文件",
+          files: [{ name: "notes.md", data: "dGV4dA==", path: "/forged" }],
+        },
+      ],
+    };
+    await expect(f.dispatcher.invoke("workflow.generate", request)).resolves.toEqual({
+      question: "需要人工审批吗？",
+      options: [],
+    });
+    expect(f.call).toHaveBeenCalledWith(
+      "plugin_editor",
+      expect.objectContaining({
+        action: "workflow",
+        args: expect.objectContaining({
+          files: [image],
+          history: [
+            { role: "user", content: "参考文件", files: [{ name: "notes.md", data: "dGV4dA==" }] },
+          ],
+        }),
+      }),
+    );
+    f.call.mockClear();
+    for (const invalid of [
+      { files: [{ name: "image.png", path: "/private/file.png" }] },
+      { files: [{ name: "image.png", data: "not-base64" }] },
+      { files: Array.from({ length: 12 }, () => image) },
+      { history: [{ role: "assistant", content: "答复", files: [image] }] },
+    ]) {
+      await expect(
+        f.dispatcher.invoke("workflow.generate", { ...request, ...invalid }),
+      ).rejects.toThrow(/附件|附加文件/);
+    }
+    expect(f.call).not.toHaveBeenCalled();
+  });
   test("returns plugin content to an embedded task composer while keeping task navigation", async () => {
     const f = fixture();
     f.state().page = "inbox";

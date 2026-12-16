@@ -273,3 +273,22 @@ test("starting with telemetry disabled discards a restored plugin queue before l
   expect(r.pluginSourceBatch).toBeUndefined();
   r.setEnabled(false);
 });
+
+test("agent execution counters persist bounded canonical IDs and respect opt-out", async () => {
+  const send = vi.fn(async () => {});
+  const reporter = new UsageReporter(send);
+  reporter.record("completed", "codex");
+  reporter.setEnabled(true);
+  await Promise.resolve();
+  reporter.record("completed", "cursor");
+  reporter.record("error", "codebuddy");
+  reporter.record("completed", "private-custom-agent");
+  await reporter.flush();
+  expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+    agent_cursor: 1,
+    agent_codebuddy: 1,
+    agent_other: 1,
+  });
+  expect(JSON.stringify(send.mock.calls)).not.toContain("private-custom-agent");
+  reporter.setEnabled(false);
+});

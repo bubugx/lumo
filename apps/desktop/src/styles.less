@@ -925,7 +925,7 @@ kbd {
   z-index: 4;
   outline: none;
   margin: 0 -2px;
-  border-left: 1px solid var(--border);
+  border: 0;
 }
 .resizing,
 .resizing * {
@@ -1906,9 +1906,9 @@ kbd {
 }
 .modal {
   position: fixed;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  margin: auto;
+  height: fit-content;
   width: min(570px, calc(100vw - 50px));
   max-height: 88vh;
   overflow: hidden;
@@ -2228,6 +2228,9 @@ kbd {
 }
 .modal.global-search-modal {
   width: min(720px, calc(100vw - 48px));
+  // Keep asynchronous results from moving the centered dialog while typing.
+  height: min(640px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
 }
 .global-search-shade[data-state="open"] {
   animation: search-shade-in 180ms linear both;
@@ -2297,6 +2300,7 @@ kbd {
   }
 }
 .global-search-modal .modal-body {
+  flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2338,8 +2342,10 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 #global-search-panel {
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 .global-search-results {
@@ -2639,47 +2645,6 @@ html.is-dragging-float iframe {
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.rich-editor .tiptap {
-  min-height: 76px;
-  max-height: 250px;
-  overflow: auto;
-  padding: 13px 10px 10px;
-  outline: none;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.rich-editor .tiptap p {
-  margin: 0 0 6px;
-}
-.rich-editor .tiptap p:last-child {
-  margin-bottom: 0;
-}
-.rich-editor .tiptap p.is-editor-empty:first-child::before {
-  content: attr(data-placeholder);
-  color: var(--subtle);
-  float: left;
-  height: 0;
-  pointer-events: none;
-}
-.rich-editor .tiptap ul,
-.rich-editor .tiptap ol {
-  padding-left: 22px;
-  margin: 6px 0;
-}
-.rich-editor .tiptap pre {
-  padding: 10px;
-  background: var(--hover);
-  border-radius: 8px;
-  font:
-    12px/1.6 Menlo,
-    monospace;
-}
-.rich-editor .tiptap code {
-  background: var(--hover);
-  padding: 2px 4px;
-  border-radius: 3px;
 }
 .composer-attachments,
 .message-attachments {
@@ -3080,62 +3045,6 @@ html.is-dragging-float iframe {
   background: var(--accent-soft);
   color: var(--link);
   font-weight: 500;
-}
-.mention-popup {
-  position: fixed;
-  transform: translateY(-100%);
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 5px;
-  border-radius: 16px;
-  scrollbar-width: thin;
-}
-.suggestion-group {
-  color: var(--muted);
-  font-size: 11px;
-  padding: 11px 10px 5px;
-}
-.mention-popup button {
-  width: 100%;
-  min-height: 35px;
-  text-align: left;
-  justify-content: flex-start;
-  border-radius: 9px;
-  padding: 7px 10px;
-  gap: 10px;
-  font-weight: 400;
-}
-.mention-popup button.active,
-.mention-popup button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.mention-popup .suggestion-more {
-  color: var(--muted);
-  min-height: 30px;
-  font-size: 12px;
-}
-.suggestion-icon {
-  display: inline-flex;
-  flex: 0 0 18px;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-}
-.suggestion-label {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--text);
-}
-.suggestion-description {
-  color: var(--text-secondary);
-  font-size: 12px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .page-heading {
   display: flex;
@@ -4468,35 +4377,6 @@ html.is-dragging-float iframe {
 .delete-session-confirm:hover {
   background: #b64444;
   color: white;
-}
-.archive-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  box-sizing: border-box;
-  border: 1px solid var(--input-border);
-  border-radius: 8px;
-  background: var(--surface);
-  padding: 0 10px;
-  margin-bottom: 18px;
-  color: var(--muted);
-}
-.archive-search > svg {
-  flex-shrink: 0;
-}
-.archive-search input {
-  height: 100%;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  color: var(--text);
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
 }
 .spreadsheet-sheet-name {
   font-size: 12px;
@@ -7137,6 +7017,31 @@ html.is-dragging-float iframe {
 .conversation-toolbar-settings :is(.select-trigger, .model-settings-trigger, .members-button) {
   max-width: 100%;
 }
+.conversation-toolbar .conversation-toolbar-settings :is(.select-trigger, .model-settings-trigger) {
+  --ui-field-hover: var(--hover);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  gap: 6px;
+}
+.conversation-toolbar
+  .conversation-toolbar-settings
+  :is(.select-trigger, .model-settings-trigger):is(:hover, [data-state="open"]) {
+  background: var(--hover);
+}
+.conversation-toolbar
+  .conversation-toolbar-settings
+  :is(.select-trigger, .model-settings-trigger)
+  svg {
+  width: 14px;
+  height: 14px;
+}
 .conversation-toolbar-settings svg {
   flex-shrink: 0;
 }
@@ -7147,8 +7052,9 @@ html.is-dragging-float iframe {
   .conversation-toolbar .permission-trigger {
     padding-inline: 5px;
   }
-  .conversation-toolbar .select-trigger,
-  .conversation-toolbar .model-settings-trigger {
+  .conversation-toolbar
+    .conversation-toolbar-settings
+    :is(.select-trigger, .model-settings-trigger) {
     gap: 4px;
     padding-inline: 4px;
   }
@@ -7213,4 +7119,15 @@ html.is-dragging-float iframe {
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary);
+}
+
+.message-execution-tag {
+  align-self: flex-start;
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  background: var(--surface-hover);
+  font-size: 11px;
+  margin-bottom: 6px;
 }

@@ -16,9 +16,11 @@ pub fn claude_tokens(v: &Value, run_id: &str) -> Option<Value> {
     let u = &v["usage"];
     let input = u["input_tokens"].as_u64()?;
     let output = u["output_tokens"].as_u64()?;
-    let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-    let write = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-    let input = input.saturating_add(cached).saturating_add(write);
+    let cached = u["cache_read_input_tokens"].as_u64();
+    let write = u["cache_creation_input_tokens"].as_u64();
+    let input = input
+        .saturating_add(cached.unwrap_or(0))
+        .saturating_add(write.unwrap_or(0));
     Some(
         json!({"scope":"run","scopeId":run_id,"source":"claude","inputTokens":input,"outputTokens":output,
         "totalTokens":input.saturating_add(output),"cachedInputTokens":cached,"cacheWriteInputTokens":write,"costUsd":v["total_cost_usd"]}),
@@ -120,6 +122,21 @@ mod tests {
         assert_eq!(c["contextUsed"], 75);
         let c = acp_context(&json!({"used":100,"size":1000}), "r").unwrap();
         assert!(c.get("totalTokens").is_none());
+    }
+    #[test]
+    fn claude_differentiates_missing_cache_counts_from_zero() {
+        let usage = json!({"usage":{"input_tokens":10,"output_tokens":5}});
+        let missing = claude_tokens(&usage, "r").unwrap();
+        assert_eq!(missing["inputTokens"], 10);
+        assert!(missing["cachedInputTokens"].is_null());
+        assert!(missing["cacheWriteInputTokens"].is_null());
+        let reported = claude_tokens(
+            &json!({"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":3}}),
+            "r",
+        ).unwrap();
+        assert_eq!(reported["inputTokens"], 13);
+        assert_eq!(reported["cachedInputTokens"], 0);
+        assert_eq!(reported["cacheWriteInputTokens"], 3);
     }
     #[test]
     fn quota_preserves_unknown_and_filters_account_identity() {

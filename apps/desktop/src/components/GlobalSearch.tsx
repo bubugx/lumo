@@ -24,6 +24,14 @@ import type { NavigationSession } from "../lib/navigation-sessions";
 import { useHub } from "../lib/store";
 import { Modal } from "./Modal";
 import { preparePluginOverlay } from "../lib/plugins/overlay";
+import {
+  computerNavigation,
+  computerRequest,
+  useComputerWorkspace,
+} from "../lib/computer-workspace";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
+import { ComputerIndexStatus, ComputerScopePicker } from "./ComputerScopePicker";
+import { refreshComputerSchedules, useComputerSchedules } from "../lib/computer-schedules";
 
 const icons = {
   session: MessageSquare,
@@ -73,9 +81,91 @@ export function GlobalSearch({
       resources: state.resources,
       schedules: state.schedules,
       workspaces: state.workspaces,
+      page: state.page,
     })),
   );
-  const entries = useMemo(() => clientSearchEntries(data), [data]);
+  const computers = useComputerWorkspace();
+  const section =
+    data.page === "inbox" ? "tasks" : data.page === "schedules" ? "schedules" : "sessions";
+  const computerScope = computers.scopes[section];
+  const navigation = useMemo(
+    () => computerNavigation(computerScope, sessions, data.workspaces, computers),
+    [computerScope, sessions, data.workspaces, computers],
+  );
+  const schedulePages = useComputerSchedules((state) => state.pages);
+  const [remoteMatches, setRemoteMatches] = useState<{
+    query: string;
+    ids: Set<string>;
+    schedules: Set<string>;
+    loading: boolean;
+    failed: string[];
+  }>();
+  useEffect(() => {
+    let active = true;
+    if (computerScope === "local" || !computers.computers.length) {
+      setRemoteMatches(undefined);
+      return;
+    }
+    const selected = computers.computers.filter(
+      (computer) => computerScope === "all" || computer.id === computerScope,
+    );
+    for (const computer of selected)
+      if (computer.status === "connected") void refreshComputerSchedules(computer.id);
+    if (!deferred) return;
+    const timer = setTimeout(() => {
+      setRemoteMatches({
+        query: deferred,
+        ids: new Set(),
+        schedules: new Set(),
+        loading: true,
+        failed: [],
+      });
+      void (async () => {
+        const ids = new Set<string>(),
+          schedules = new Set<string>(),
+          failed: string[] = [];
+        const results = await Promise.allSettled(
+          selected.map(async (computer) => {
+            if (computer.status !== "connected") throw Error(computer.name);
+            let offset = 0,
+              version = "";
+            for (;;) {
+              const page = await computerRequest<{
+                items: { kind: string; id: string }[];
+                total: number;
+                version: string;
+              }>(computer.id, "workspace_search", { query: deferred, offset });
+              if (version && version !== page.version) throw Error(computer.name);
+              version = page.version;
+              for (const item of page.items)
+                (item.kind === "schedule" ? schedules : ids).add(
+                  computerObjectId(computer.id, item.id),
+                );
+              offset += page.items.length;
+              if (offset >= page.total) break;
+              if (!page.items.length) throw Error(computer.name);
+            }
+          }),
+        );
+        results.forEach((result, index) => {
+          if (result.status === "rejected") failed.push(selected[index].name);
+        });
+        if (active) setRemoteMatches({ query: deferred, ids, schedules, loading: false, failed });
+      })();
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [deferred, computerScope, computers.computers]);
+  const entries = useMemo(() => {
+    if (computerScope === "local" || !computers.computers.length) return clientSearchEntries(data);
+    const schedules = computerScope === "all" ? [...(data.schedules || [])] : [];
+    for (const computer of computers.computers)
+      if (computerScope === "all" || computer.id === computerScope)
+        schedules.push(...(schedulePages[computer.id]?.items || []));
+    return clientSearchEntries({ ...data, schedules });
+  }, [data, computerScope, computers.computers, schedulePages]);
   const matches = useMemo(() => searchClientEntries(entries, deferred), [entries, deferred]);
   const [conversationMatches, setConversationMatches] = useState<{
     query: string;
@@ -103,33 +193,55 @@ export function GlobalSearch({
   }, [deferred, sessions]);
   const chats = useMemo(
     () =>
-      sessions
+      navigation.sessions
         .filter(
           (session) =>
             !session.archivedAt &&
             !session.scheduleId &&
             (!deferred ||
-              (conversationMatches?.query === deferred && conversationMatches.ids.has(session.id))),
+              (computerReference(session.id)
+                ? session.name.toLocaleLowerCase().includes(deferred.toLocaleLowerCase()) ||
+                  (remoteMatches?.query === deferred && remoteMatches.ids.has(session.id))
+                : conversationMatches?.query === deferred &&
+                  conversationMatches.ids.has(session.id))),
         )
         .sort((a, b) => b.activity - a.activity)
-        .map((session) => sessionSearchEntry(session, data.workspaces)),
-    [sessions, data.workspaces, deferred, conversationMatches],
+        .map((session) => sessionSearchEntry(session, navigation.workspaces)),
+    [navigation, deferred, conversationMatches, remoteMatches],
   );
   const groups = useMemo(
     () =>
       categories.map((item) => ({
         ...item,
         entries:
-          item.id === "session" ? chats : matches.filter((entry) => entry.category === item.id),
+          item.id === "session"
+            ? chats
+            : [
+                ...matches.filter((entry) => entry.category === item.id),
+                ...entries.filter(
+                  (entry) =>
+                    entry.category === item.id &&
+                    !matches.some((match) => match.id === entry.id) &&
+                    entry.target.kind === "schedule" &&
+                    entry.target.id &&
+                    remoteMatches?.query === deferred &&
+                    remoteMatches.schedules.has(entry.target.id),
+                ),
+              ],
       })),
-    [chats, matches],
+    [chats, matches, entries, remoteMatches, deferred],
   );
   const visibleGroups = groups.filter((group) => category === "all" || group.id === category);
   const visible = visibleGroups.flatMap((group) =>
     category === "all" ? group.entries.slice(0, 6) : group.entries.slice(0, 100),
   );
   const activeId = visible.some((entry) => entry.id === active) ? active : visible[0]?.id;
-  const scanning = !!deferred && conversationMatches?.query !== deferred;
+  const scanning =
+    !!deferred &&
+    (conversationMatches?.query !== deferred ||
+      (computerScope !== "local" &&
+        computers.computers.length > 0 &&
+        (remoteMatches?.query !== deferred || remoteMatches.loading)));
   const pending = query.trim() !== deferred;
   useEffect(() => {
     list.current
@@ -165,6 +277,12 @@ export function GlobalSearch({
         action?.();
       }}
     >
+      {computers.computers.length > 0 && (
+        <div className="computer-search-scope">
+          <ComputerScopePicker section={section} />
+          <ComputerIndexStatus section={section} />
+        </div>
+      )}
       <div className="global-search-field lumo-composite-field">
         <Search size={18} aria-hidden="true" />
         <Input
@@ -199,6 +317,16 @@ export function GlobalSearch({
           }}
         />
       </div>
+      {computerScope !== "local" && computers.computers.length > 0 && (
+        <p className="computer-index-status">
+          会话与定时任务按电脑范围搜索；功能、插件和 Skills 属于这台电脑。
+        </p>
+      )}
+      {remoteMatches?.failed.length ? (
+        <p className="computer-index-status" role="status">
+          {remoteMatches.failed.join("、")} 未完成搜索，当前结果包含已同步的名称和其他电脑的结果。
+        </p>
+      ) : null}
       <div
         className="global-search-tabs"
         role="tablist"
@@ -235,7 +363,7 @@ export function GlobalSearch({
             {item.label}
             <small>
               {item.id === "all"
-                ? chats.length + matches.length
+                ? groups.reduce((total, group) => total + group.entries.length, 0)
                 : groups.find((group) => group.id === item.id)?.entries.length}
             </small>
           </Button>

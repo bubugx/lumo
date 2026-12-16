@@ -1,0 +1,105 @@
+.composer {
+  position: relative;
+  min-width: 0;
+}
+.composer.is-file-drop {
+  outline: 2px solid var(--accent, var(--text));
+  outline-offset: 2px;
+}
+.composer .composer-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--surface, var(--paper)) 94%, transparent);
+  color: var(--text);
+  pointer-events: none;
+}
+.composer-attachments {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 9px 8px 4px;
+  scrollbar-width: thin;
+}
+.composer-attachments .attachment-card {
+  display: flex;
+  position: relative;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 9px;
+  max-width: 200px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface, var(--paper));
+  color: var(--text-secondary, var(--text));
+  font-size: 11px;
+}
+.composer-attachments .attachment-card > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-attachments small {
+  display: block;
+  margin-top: 4px;
+  color: var(--subtle);
+  font-size: 10px;
+}
+.composer-attachments .attachment-image {
+  padding: 0;
+  overflow: hidden;
+}
+.composer-attachments .composer-image-trigger {
+  display: block;
+  padding: 0;
+  border-radius: inherit;
+  background: none;
+}
+.composer-attachments .attachment-image img {
+  display: block;
+  width: 70px;
+  height: 62px;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.composer-attachments .icon-button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+}
+.composer-attachments .attachment-image .icon-button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  background: var(--surface, var(--paper));
+  color: var(--text);
+  border-radius: 50%;
+}
+.attachment-loading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 12px;
+  font-size: 11px;
+  color: var(--muted, var(--subtle));
+}
+.composer-image-dialog {
+  max-width: min(900px, calc(100vw - 32px));
+}
+.composer-image-dialog .lumo-dialog-body > img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 160px);
+  object-fit: contain;
+  margin: auto;
+}

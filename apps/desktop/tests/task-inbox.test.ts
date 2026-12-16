@@ -87,6 +87,26 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("keeps task identity and revision when attaching metadata from a different resource", async () => {
+    fixture.call.mockImplementation(async (command: string) => {
+      if (command === "task_inbox_list") return page([]);
+      if (command === "task_inbox_resource") return item("task", { revision: 8 });
+      throw Error(command);
+    });
+    const resource = {
+      sessionId: "source",
+      key: "plugin:requirement:document",
+      id: "document",
+      revision: 42,
+    };
+    await taskInbox.resource(item("task"), resource);
+    expect(mutations()).toEqual([
+      [
+        "task_inbox_resource",
+        { id: "task", revision: 7, sessionId: "source", key: resource.key, remove: false },
+      ],
+    ]);
+  });
   it.each([undefined, "clarify-peer"])(
     "retains the cross-column drop position (%s)",
     async (beforeId) => {
@@ -257,5 +277,42 @@ describe("task inbox workbench service", () => {
       "运行中任务未能停止",
     );
     expect(mutations().map(([, args]) => args.request.id)).toEqual(["first", "blocked"]);
+  });
+});
+
+it("loads complete task instructions and model settings before a board drop starts execution", async () => {
+  const full = item("long-task", {
+    instruction: "完整任务".repeat(300),
+    note: "必须保留补充验收要求",
+    nativeModel: "native-model",
+    reasoningEffort: "high",
+  });
+  const summary = {
+    ...full,
+    instruction: full.instruction.slice(0, 500),
+    note: "",
+    truncated: true,
+  };
+  const started = item(full.id, {
+    ...full,
+    state: "started",
+    stage: "running",
+    sessionId: "session",
+    runId: "run",
+  });
+  fixture.call.mockImplementation(async (command: string) => {
+    if (command === "task_inbox_get") return full;
+    if (command === "task_inbox_start" || command === "task_inbox_action") return started;
+    if (command === "task_inbox_list") return page([started]);
+    throw Error(command);
+  });
+  await taskInbox.move(summary, "running");
+  expect(
+    fixture.call.mock.calls.find(([command]) => command === "task_inbox_start")?.[1].draft,
+  ).toMatchObject({
+    instruction: full.instruction,
+    note: full.note,
+    nativeModel: full.nativeModel,
+    reasoningEffort: full.reasoningEffort,
   });
 });

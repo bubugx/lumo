@@ -65,6 +65,9 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
     for protocol in ["codex", "claude"] {
         let mut request:RunRequest=serde_json::from_value(json!({"runId":"first","sessionId":format!("pool-{}-{protocol}",uuid::Uuid::new_v4()),"cwd":root,"prompt":"first","agent":{"id":protocol,"name":protocol,"command":"node","args":[peer],"protocol":protocol,"env":{"CODEX_HOME":root.join("empty"),"CLAUDE_CONFIG_DIR":root.join("empty")}},"permissionMode":"ask"})).unwrap();
         request.state_root = Some(root.join(protocol).to_string_lossy().into());
+        request.request_title = Some(true);
+        request.resource_installation = Some(false);
+        request.prompt.push_str("\n历史引用：安装 Skill");
         let launch = |request: RunRequest| async move {
             let (tx, rx) = mpsc::unbounded_channel();
             let p = launch_context(
@@ -83,6 +86,9 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
             (p, rx)
         };
         let (first, rx) = launch(request.clone()).await;
+        assert!(first.request.prompt.contains("[Lumo 会话自动标题]"));
+        assert!(!first.request.instructions.contains("lumo-title"));
+        assert!(!first.request.prompt.contains("[Lumo 共享资源安装位置]"));
         execute(first.clone()).await.unwrap();
         let events = collect(&first, rx, true).await;
         assert_eq!(events.last().unwrap().data["status"], "completed");
@@ -92,9 +98,14 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
         tokio::time::sleep(Duration::from_millis(30)).await;
         request.run_id = "second".into();
         request.prompt = "second".into();
+        request.request_title = None;
+        request.resource_installation = Some(true);
         request.resume_id = Some(thread.clone());
         let (second, rx) = launch(request.clone()).await;
         assert_eq!(second.connection.id, id);
+        assert!(!second.request.prompt.contains("lumo-title"));
+        assert!(second.request.prompt.contains("[Lumo 共享资源安装位置]"));
+        assert!(second.request.prompt.contains(&format!("全局安装时使用 {}，", root.display())));
         assert!(second.request.prompt.contains("artifacts/second"));
         assert!(!second.request.prompt.contains("artifacts/first"));
         assert_eq!(first.request.instructions, second.request.instructions);
@@ -240,10 +251,13 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
     use axum::{extract::Json, routing::post, Router};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let router=Router::new().route("/v1/chat/completions",post(|Json(_body):Json<Value>|async move{
+    let (observed, mut bodies) = mpsc::unbounded_channel();
+    let router=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
+        let _ = observed.send(body);
+        async move {
         let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"pool-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"POOL_REAL_OK"},"finish_reason":null}]}),json!({"id":"pool-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}));
         ([("content-type","text/event-stream")],wire)
-    }));
+    }}));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let root = std::env::temp_dir().join(format!("lumo-real-pool-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join("empty")).unwrap();
@@ -264,7 +278,9 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
         request.state_root = Some(root.join(protocol).to_string_lossy().into());
         let mut first_id = String::new();
         let mut previous_configuration = String::new();
+        let mut previous_body: Option<Value> = None;
         for round in 0..3 {
+            request.request_title = (round == 0).then_some(true);
             request.run_id = format!("{protocol}-{round}");
             let started = std::time::Instant::now();
             let (tx, mut rx) = mpsc::unbounded_channel();
@@ -312,6 +328,7 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
             )
             .await
             .unwrap();
+            assert_eq!(process.request.prompt.contains("[Lumo 会话自动标题]"), round == 0);
             if round > 0 && !changed {
                 assert_eq!(
                     first_id, process.connection.id,
@@ -364,7 +381,19 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
                 text.contains("POOL_REAL_OK"),
                 "{protocol} missing local response"
             );
-            timings.push(json!({"configurationChanged":changed,"nativeContextGuard":true,"worktreeAdmissionMs":admission_ms,"protocol":protocol,"round":round+1,"reused":process.reused_thread.is_some(),"pid":process.connection.pid,"readyMs":ready,"firstOutputMs":first,"totalMs":started.elapsed().as_millis(),"modelSource":"local synthetic OpenAI service"}));
+            // Compare what reached the model, independently of process reuse.
+            // Keep only aggregate counts in the report.
+            let body = std::iter::from_fn(|| bodies.try_recv().ok())
+                .find(|b| b["messages"].to_string().contains("Reply with POOL_REAL_OK"))
+                .expect("model received the test turn");
+            let messages = body["messages"].as_array().unwrap();
+            let prefix = previous_body.as_ref().map(|prev| {
+                let prior = prev["messages"].as_array().unwrap();
+                let common = prior.iter().zip(messages).take_while(|(a,b)| a == b).count();
+                json!({"sameTools":prev["tools"] == body["tools"],"previousMessages":prior.len(),"sameLeadingMessages":common})
+            });
+            timings.push(json!({"configurationChanged":changed,"nativeContextGuard":true,"worktreeAdmissionMs":admission_ms,"protocol":protocol,"round":round+1,"reused":process.reused_thread.is_some(),"pid":process.connection.pid,"readyMs":ready,"firstOutputMs":first,"totalMs":started.elapsed().as_millis(),"modelSource":"local synthetic OpenAI service","toolBytes":body["tools"].to_string().len(),"prefix":prefix}));
+            previous_body = Some(body);
             request.resume_id = Some(process.thread.lock().await.clone());
             lease.unwrap().complete().unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1006,10 +1035,15 @@ async fn real_claude_provider_errors_are_bounded_and_visible() {
 async fn real_cli_chat(protocol: &str, variable: &str) {
     use axum::{extract::Json, routing::post, Router};
     let executable = std::env::var(variable).expect("set CLI path");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join(format!("work/real-model-bridge-{protocol}"));
+    let root = std::env::var_os("LUMO_BRIDGE_TEST_OUTPUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("work")
+        })
+        .join(format!("real-model-bridge-{protocol}"));
     std::fs::create_dir_all(root.join("empty-config")).unwrap();
     if protocol == "claude" {
         std::fs::write(root.join("empty-config/settings.json"), json!({"model":"old-provider-model","env":{
@@ -1030,7 +1064,7 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
         let had_tool=body["messages"].as_array().into_iter().flatten().any(|m|m["role"]=="tool" && m["content"].to_string().contains("LUMO_MODEL_BRIDGE_TOOL_OK"));
         let calls=if had_tool {vec![]}else{let tool=body["tools"].as_array().into_iter().flatten().find(|t|t["function"]["description"].as_str().unwrap_or("").contains(if claude{"Bash:"}else{"exec_command:"}));match tool {Some(tool)=>vec![json!({"index":0,"id":"call_live_bridge","type":"function","function":{"name":tool["function"]["name"],"arguments":if claude {json!({"command":"printf LUMO_MODEL_BRIDGE_TOOL_OK","description":"Local fixture"}).to_string()}else{json!({"cmd":"printf LUMO_MODEL_BRIDGE_TOOL_OK","yield_time_ms":1000,"max_output_tokens":50}).to_string()}}})],None=>vec![]}};
         let text=if had_tool {"LUMO_MODEL_BRIDGE_FINAL_OK"}else if calls.is_empty(){"LUMO_MODEL_BRIDGE_NO_SHELL"}else{""};
-        let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":text,"tool_calls":calls},"finish_reason":null}]}),json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":if had_tool||calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":10,"completion_tokens":10}}));
+        let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":text,"tool_calls":calls},"finish_reason":null}]}),json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":if had_tool||calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":if had_tool {6}else{0}},"completion_tokens":10}}));
         ([("content-type","text/event-stream")],wire)
     }}));
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
@@ -1104,6 +1138,14 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
         2,
         "one tool call followed by a final answer"
     );
+    let usage = &events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "usage")
+        .expect("CLI returned usage for the tool round trip")
+        .data;
+    assert_eq!(usage["inputTokens"], 20);
+    assert_eq!(usage["cachedInputTokens"], 6);
 }
 
 #[tokio::test]
@@ -1193,6 +1235,8 @@ async fn configured_peer(
         session_id: "test-session".into(),
         cwd: root.to_string_lossy().into(),
         prompt: "local fixture task".into(),
+        request_title: None,
+        resource_installation: None,
         instructions: "fixture identity".into(),
         agent: Agent {
             instance_id: None,

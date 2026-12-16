@@ -597,10 +597,16 @@
   width: 100%;
   min-width: 0;
 }
+.import-tabs[role="group"] + .agent-import {
+  margin-top: 16px;
+}
 .import-source-row {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+.import-source-row + .import-source-row {
+  margin-top: 12px;
 }
 .import-source-row > .select-trigger {
   min-width: 140px;
@@ -621,6 +627,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.import-project-help {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.6;
 }
 .import-selection-bar {
   display: flex;
@@ -960,7 +972,8 @@
   background: var(--soft);
   color: var(--text);
 }
-.import-tabs button[aria-selected="true"] {
+.import-tabs button[aria-selected="true"],
+.import-tabs button[aria-pressed="true"] {
   background: var(--soft);
   color: var(--text);
   font-weight: 600;

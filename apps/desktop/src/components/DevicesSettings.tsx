@@ -1,3 +1,5 @@
+import { ComputerConversation } from "./ComputerConversation";
+import { useComputerWorkspace } from "../lib/computer-workspace";
 import { Empty } from "@lumo/ui";
 import {
   Button as UiButton,
@@ -29,12 +31,17 @@ const statuses = {
 const getDevices = () => devices.state;
 const getRuns = () => deviceCoordinator.runs;
 
-export function DevicesSettings() {
-  const [tab, setTab] = useState<"mobile" | "desktop">("mobile");
+export function DevicesSettings({ target }: { target?: string } = {}) {
+  const [tab, setTab] = useState<"mobile" | "desktop">(target ? "desktop" : "mobile");
   const state = useSyncExternalStore(devices.subscribe, getDevices);
   const runs = useSyncExternalStore(deviceCoordinator.subscribe, getRuns);
   const [add, setAdd] = useState(false),
     [link, setLink] = useState("");
+  useEffect(() => {
+    if (!target) return;
+    setTab("desktop");
+    if (target === "connect-computer") setAdd(true);
+  }, [target]);
   const [rename, setRename] = useState<SavedDevice>(),
     [name, setName] = useState("");
   const [remove, setRemove] = useState<SavedDevice>();
@@ -469,6 +476,9 @@ export function RemoteDeviceSession({
   task: Pick<DeviceTask, "deviceId" | "deviceName" | "sessionId">;
   onClose: () => void;
 }) {
+  const managed = useComputerWorkspace((state) =>
+    state.computers.some((computer) => computer.id === task.deviceId),
+  );
   useSyncExternalStore(devices.subscribe, getDevices);
   const session = devices
     .snapshotFor(task.deviceId)
@@ -477,6 +487,22 @@ export function RemoteDeviceSession({
   useEffect(() => {
     void devices.viewSession(task.deviceId, task.sessionId!).catch((e) => setError(errorText(e)));
   }, [task.deviceId, task.sessionId]);
+  if (managed && task.sessionId)
+    return (
+      <Modal
+        title={`${task.deviceName} · 协作会话`}
+        className="computer-schedule-run-modal"
+        onClose={onClose}
+      >
+        <div className="computer-schedule-conversation">
+          <ComputerConversation
+            key={`${task.deviceId}/${task.sessionId}`}
+            target={{ deviceId: task.deviceId, sessionId: task.sessionId }}
+            embedded
+          />
+        </div>
+      </Modal>
+    );
   return (
     <Modal title={`${task.deviceName} · 协作会话`} onClose={onClose}>
       <div className="device-remote-session">

@@ -8,8 +8,19 @@ import { TaskCheckpoints } from "./TaskCheckpoints";
 import { SessionDeliveries } from "./SessionDeliveries";
 import { MessageArtifacts } from "./MessageArtifacts";
 import { visibleAssistantText } from "@lumo/protocol/message-text";
+import { computerReference } from "../lib/computer-identity";
+import { ComputerTaskReview } from "./ComputerTaskDetails";
+import type { ComponentProps } from "react";
 
-export function TaskInboxReview({
+export function TaskInboxReview(props: ComponentProps<typeof LocalTaskInboxReview>) {
+  return computerReference(props.item.id) ? (
+    <ComputerTaskReview {...props} />
+  ) : (
+    <LocalTaskInboxReview {...props} />
+  );
+}
+
+function LocalTaskInboxReview({
   item,
   busy,
   reworkUnavailable = "",

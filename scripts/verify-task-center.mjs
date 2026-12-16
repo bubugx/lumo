@@ -2,7 +2,7 @@
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -14,8 +14,26 @@ import { pairingLink } from "../packages/protocol/index.ts";
 const output = resolve("work/qa/task-center"),
   temp = await mkdtemp(join(tmpdir(), "lumo-task-center-"));
 await mkdir(output, { recursive: true });
-const project = join(temp, "project");
-await mkdir(project);
+await mkdir(join(temp, "project"));
+const project = await realpath(join(temp, "project"));
+await mkdir(join(project, ".agents/skills/mobile-qa"), { recursive: true });
+await mkdir(join(project, ".agents/commands"), { recursive: true });
+await writeFile(
+  join(project, ".agents/skills/mobile-qa/SKILL.md"),
+  "---\nname: mobile-qa\ndescription: Mobile reference validation\n---\nMOBILE_SKILL_PRIVATE_BODY\n",
+);
+await writeFile(
+  join(project, ".agents/commands/mobile-check.md"),
+  "MOBILE_COMMAND_PRIVATE_BODY $ARGUMENTS\n",
+);
+await writeFile(
+  join(project, ".mcp.json"),
+  JSON.stringify({
+    mcpServers: {
+      "mobile-mcp": { command: process.execPath, args: ["-e", "process.stdin.resume()"] },
+    },
+  }),
+);
 const log = join(output, "turns.jsonl");
 await writeFile(log, "");
 const api = await createApp({
@@ -38,7 +56,8 @@ await rm(join(homedir(), ".lumo/instances", identifier), { recursive: true, forc
 let ready = false,
   failure = "",
   native,
-  browser;
+  browser,
+  mobilePage;
 const checks = [],
   pending = [],
   receipts = new Map();
@@ -110,6 +129,7 @@ const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',b
 (async()=>{try{const{pairing,agent,project}=await(await fetch(${JSON.stringify(endpoint + "/bootstrap")})).json();const prior=await call('load_state');
 if(!prior?.agents?.some(a=>a.name==='隔离验收执行器')){await call('save_state',{snapshot:{...initial,agents:[agent],profiles:[],roles:[],resources:[],plugins:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],sessions:[],schedules:[],petEnabled:false,hostEventCursor:0,hostSessionRevision:0}});}
 await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();await mobileRemote.initRemote();await mobileRemote.remoteStart(pairing);
+const send=useHub.getState().send;useHub.setState({send:async(...args)=>{if(args[0]==='TASK_MOBILE_QUEUED')await wait(1500);return send(...args);}});
 createRoot(document.getElementById('root')).render(<div style={{height:'100vh',display:'flex'}}><TaskInboxPage/></div>);setInterval(()=>void runDueSchedules(),1000);
 let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many')result=await Promise.all(job.args.map(job=>call(job.command,job.args)));else if(job.kind==='remote')result=await manageTaskCenter(job.args.method,job.args.args||{});else if(job.kind==='state')result={sessions:useHub.getState().sessions,schedules:useHub.getState().schedules};else if(job.kind==='desktop-ui'){
  const until=async f=>{for(let i=0;i<200;i++){const v=f();if(v)return v;await wait(30);}throw Error('桌面 UI timeout');};
@@ -312,6 +332,7 @@ try {
   );
   const page = await context.newPage(),
     errors = [];
+  mobilePage = page;
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(30000);
   await page.goto(`http://127.0.0.1:${mobileServer.address().port}/`);
@@ -365,7 +386,147 @@ try {
   checks.push("移动端生产页面通过真实加密中继读取任务、补充项目和说明，原生执行器完成运行");
   await page.getByRole("button", { name: "查看执行会话", exact: true }).click();
   await page.getByText("NATIVE_QUEUE_RESULT_TASK_MOBILE", { exact: false }).first().waitFor();
-  checks.push("发起后进入真实会话并收到执行结果");
+  await page.getByRole("img", { name: "Mermaid 流程图" }).locator("svg").waitFor();
+  assert.equal(
+    await page
+      .getByRole("img", { name: "Mermaid 流程图" })
+      .locator(".node rect")
+      .first()
+      .evaluate((node) => getComputedStyle(node).fill),
+    "rgb(250, 250, 250)",
+  );
+  assert.equal(
+    await page
+      .getByRole("img", { name: "Mermaid 流程图" })
+      .locator(".node rect")
+      .first()
+      .evaluate((node) => getComputedStyle(node).rx),
+    "8px",
+  );
+  await page.screenshot({ path: join(output, "mobile-mermaid.png") });
+  await page.getByRole("img", { name: "Mermaid 流程图" }).evaluate((diagram) => {
+    diagram.style.setProperty("--soft", "#202020");
+    diagram.style.setProperty("--text", "#eeeeee");
+    if (
+      getComputedStyle(diagram.querySelector(".node rect")).fill !== "rgb(32, 32, 32)" ||
+      getComputedStyle(diagram.querySelector(".node .nodeLabel, .node text")).fill !==
+        "rgb(238, 238, 238)"
+    )
+      throw Error("Diagram labels must follow the app theme");
+    diagram.style.removeProperty("--soft");
+    diagram.style.removeProperty("--text");
+  });
+  checks.push("发起后进入真实会话并渲染 Mermaid 流程图，节点样式可读");
+  const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const input = await composer.boundingBox();
+    const mode = await page.getByRole("button", { name: "会话模式", exact: true }).boundingBox();
+    assert(
+      await page
+        .getByRole("button", { name: "会话模式", exact: true })
+        .getByText("单 Agent", { exact: true })
+        .evaluate((label) => label.scrollWidth <= label.clientWidth + 1),
+      "mode label should remain readable at narrow widths",
+    );
+    let right = mode.x + mode.width;
+    for (const name of ["添加文件或图片", "引用内容或电脑", "插入命令"]) {
+      const button = await page.getByRole("button", { name, exact: true }).boundingBox();
+      assert(
+        Math.abs(button.y - mode.y) < 2 &&
+          button.x >= right - 1 &&
+          button.y + button.height <= input.y + 1,
+      );
+      right = button.x + button.width;
+    }
+    assert(input.width >= width - 90, "composer should use the row width after moving shortcuts");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.screenshot({ path: join(output, `mobile-composer-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  checks.push(
+    "手机附件、引用和命令按钮跟随模式选择器横排，320px / 390px 输入框独占下一行且无横向溢出",
+  );
+  await composer.fill("@mobile-qa");
+  await page.getByRole("button", { name: "选择引用：mobile-qa", exact: true }).click();
+  await page.getByRole("button", { name: "移除引用：mobile-qa", exact: true }).waitFor();
+  await composer.fill("@mobile-qa @mobile-mcp");
+  await page.getByRole("button", { name: "选择引用：mobile-mcp", exact: true }).click();
+  await composer.fill("@mobile-qa @mobile-mcp TASK_MOBILE_REFERENCE");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await until(
+    async () => (await readFile(log, "utf8")).includes('"task":"TASK_MOBILE_REFERENCE"'),
+    "selected mobile references reach real agent",
+  );
+  const referenceTurn = (await readFile(log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .find((turn) => turn.task === "TASK_MOBILE_REFERENCE");
+  const referenceSetup = (await readFile(log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .findLast((event) => event.kind.startsWith("thread/") && event.pid === referenceTurn.pid);
+  assert.match(referenceSetup.instructions, /MOBILE_SKILL_PRIVATE_BODY/);
+  assert(referenceSetup.mcpServers.includes("mobile-mcp"));
+  await until(async () => !(await composer.inputValue()), "mobile references accepted");
+  await composer.fill("/mobile-check");
+  await page.getByRole("button", { name: "选择命令：mobile-check", exact: true }).click();
+  await composer.fill("/mobile-check TASK_MOBILE_COMMAND");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await until(
+    async () => (await readFile(log, "utf8")).includes('"task":"TASK_MOBILE_COMMAND"'),
+    "project command expansion reaches real agent",
+  );
+  const commandTurn = (await readFile(log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .find((turn) => turn.task === "TASK_MOBILE_COMMAND");
+  assert.match(commandTurn.prompt, /MOBILE_COMMAND_PRIVATE_BODY TASK_MOBILE_COMMAND/);
+  await until(async () => !(await composer.inputValue()), "project command accepted");
+  checks.push(
+    "手机通过真实原生扫描选择 Skill / MCP，并由宿主验证引用和展开项目命令；受控 CLI 确认正文生效",
+  );
+  await composer.fill("TASK_HOLD");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.getByText("NATIVE_QUEUE_RESULT_TASK_HOLD", { exact: false }).first().waitFor();
+  await until(async () => !(await composer.inputValue()), "hold turn accepted");
+  await composer.fill("TASK_MOBILE_QUEUED");
+  // The host fixture delays admission so this frame is observed before the durable receipt.
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  const pendingRow = page.getByLabel("正在加入待执行队列", { exact: true });
+  await pendingRow.waitFor();
+  assert.equal(await pendingRow.getByText("TASK_MOBILE_QUEUED", { exact: true }).count(), 1);
+  assert.equal(
+    await page
+      .getByTestId("conversation-message-history")
+      .getByText("TASK_MOBILE_QUEUED", { exact: true })
+      .count(),
+    0,
+    "queued send must not flash in message history",
+  );
+  await page.screenshot({ path: join(output, "mobile-pending-queue.png") });
+  await until(async () => {
+    const sessions = (await rpc("state")).sessions;
+    return sessions
+      .find((session) => session.id === launched.sessionId)
+      ?.queuedMessages?.some((message) =>
+        message.blocks?.some((block) => block.text === "TASK_MOBILE_QUEUED"),
+      );
+  }, "queued send persisted after admission delay");
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await until(
+    async () =>
+      !(await rpc("state")).sessions
+        .find((session) => session.id === launched.sessionId)
+        ?.messages.some((message) =>
+          ["thinking", "approval", "streaming"].includes(message.status),
+        ),
+    "held run stopped",
+  );
+  checks.push("运行中发送的消息第一帧只显示在待执行区，延迟受理后由正式队列接替，不闪入正文");
   await page.getByRole("tab", { name: /^任务/ }).click();
   for (
     let i = 0;
@@ -559,6 +720,13 @@ try {
   await rm(join(output, "failure.json"), { force: true });
   console.log("PASS", result);
 } catch (error) {
+  if (mobilePage) {
+    await mobilePage.screenshot({ path: join(output, "failure.png") }).catch(() => {});
+    await writeFile(
+      join(output, "failure.txt"),
+      await mobilePage.locator("body").innerText(),
+    ).catch(() => {});
+  }
   await writeFile(
     join(output, "failure.json"),
     JSON.stringify(

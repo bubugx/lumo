@@ -13,6 +13,9 @@ pub struct Reply {
     pub calls: BTreeMap<usize, Call>,
     pub input: u64,
     pub output: u64,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    input_api: Option<Api>,
     pub limited: bool,
     pub ended: bool,
 }
@@ -20,6 +23,97 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
 impl Reply {
+    // Usage frames are cumulative snapshots. Merge partial frames without
+    // adding the same cache read or write twice.
+    fn accept_usage(&mut self, api: Api, usage: &Value) {
+        let (input, output, read, write) = match api {
+            Api::Messages => (
+                "input_tokens",
+                "output_tokens",
+                &usage["cache_read_input_tokens"],
+                &usage["cache_creation_input_tokens"],
+            ),
+            Api::Chat | Api::Responses => {
+                let (input, output, details) = if api == Api::Chat {
+                    (
+                        "prompt_tokens",
+                        "completion_tokens",
+                        &usage["prompt_tokens_details"],
+                    )
+                } else {
+                    (
+                        "input_tokens",
+                        "output_tokens",
+                        &usage["input_tokens_details"],
+                    )
+                };
+                let read = details
+                    .get("cached_tokens")
+                    .filter(|n| n.is_u64())
+                    .unwrap_or(&usage["prompt_cache_hit_tokens"]);
+                (input, output, read, &details["cache_write_tokens"])
+            }
+        };
+        if let Some(total) = usage[input].as_u64() {
+            // Only a revised inclusive total invalidates a prior breakdown.
+            if api != Api::Messages && self.input_api.is_some() && total != self.input {
+                self.cache_read = None;
+                self.cache_write = None;
+            }
+            self.input = total;
+            self.input_api = Some(api);
+        }
+        self.output = usage[output].as_u64().unwrap_or(self.output);
+        self.cache_read = read.as_u64().or(self.cache_read);
+        self.cache_write = write.as_u64().or(self.cache_write);
+    }
+    fn usage(&self, api: Api) -> Value {
+        // OpenAI counts cached input in the total. Messages lists three
+        // disjoint buckets. Report only breakdowns supported by the total.
+        let input = if self.input_api == Some(Api::Messages) {
+            self.input
+                .saturating_add(self.cache_read.unwrap_or(0))
+                .saturating_add(self.cache_write.unwrap_or(0))
+        } else {
+            self.input
+        };
+        // Do not infer an input total from cache counters alone.
+        let read = self.input_api.and(self.cache_read).filter(|&n| n <= input);
+        let write = self
+            .input_api
+            .and(self.cache_write)
+            .filter(|&n| n <= input - read.unwrap_or(0));
+        if api == Api::Messages {
+            let uncached = input - read.unwrap_or(0) - write.unwrap_or(0);
+            let mut usage = json!({"input_tokens":uncached,"output_tokens":self.output});
+            if let Some(n) = read {
+                usage["cache_read_input_tokens"] = json!(n);
+            }
+            if let Some(n) = write {
+                usage["cache_creation_input_tokens"] = json!(n);
+            }
+            return usage;
+        }
+        let total = input.saturating_add(self.output);
+        let (mut usage, details) = if api == Api::Chat {
+            (
+                json!({"prompt_tokens":input,"completion_tokens":self.output,"total_tokens":total}),
+                "prompt_tokens_details",
+            )
+        } else {
+            (
+                json!({"input_tokens":input,"output_tokens":self.output,"total_tokens":total}),
+                "input_tokens_details",
+            )
+        };
+        if let Some(n) = read {
+            usage[details]["cached_tokens"] = json!(n);
+        }
+        if let Some(n) = write {
+            usage[details]["cache_write_tokens"] = json!(n);
+        }
+        usage
+    }
     /// Return only newly available user-visible text. Tool arguments are buffered
     /// until valid so a partially streamed custom tool cannot become an action.
     pub fn accept(&mut self, api: Api, v: &Value) -> Result<String, String> {
@@ -55,21 +149,18 @@ impl Reply {
                     }
                     if let Some(reason) = choice["finish_reason"].as_str() {
                         self.ended = true;
-                        self.limited = reason == "length";
+                        self.limited |= reason == "length";
                         if reason == "content_filter" {
                             return Err("模型供应商拒绝了此次输出".into());
                         }
                     }
                 }
                 if let Some(u) = v.get("usage") {
-                    self.input = u["prompt_tokens"].as_u64().unwrap_or(self.input);
-                    self.output = u["completion_tokens"].as_u64().unwrap_or(self.output)
+                    self.accept_usage(api, u);
                 }
             }
             Api::Messages => match s(v, "type") {
-                "message_start" => {
-                    self.input = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0)
-                }
+                "message_start" => self.accept_usage(api, &v["message"]["usage"]),
                 "content_block_start" => {
                     let b = &v["content_block"];
                     if b["type"] == "tool_use" {
@@ -102,8 +193,8 @@ impl Reply {
                     }
                 }
                 "message_delta" => {
-                    self.limited = v["delta"]["stop_reason"] == "max_tokens";
-                    self.output = v["usage"]["output_tokens"].as_u64().unwrap_or(self.output)
+                    self.limited |= v["delta"]["stop_reason"] == "max_tokens";
+                    self.accept_usage(api, &v["usage"]);
                 }
                 "message_stop" => self.ended = true,
                 "message" => {
@@ -121,86 +212,80 @@ impl Reply {
                             );
                         }
                     }
-                    self.input = v["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                    self.output = v["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                    self.accept_usage(api, &v["usage"]);
                     self.limited = v["stop_reason"] == "max_tokens";
                     self.ended = true;
                 }
                 _ => {}
             },
-            Api::Responses => match s(v, "type") {
+            Api::Responses => match v["type"].as_str().unwrap_or_else(|| s(v, "object")) {
                 "response.output_text.delta" | "response.refusal.delta" => {
                     delta.push_str(s(v, "delta"))
                 }
-                "response.output_item.added" => {
-                    let item = &v["item"];
-                    if item["type"] == "function_call" {
-                        self.calls.insert(
-                            v["output_index"].as_u64().unwrap_or(0) as usize,
-                            Call {
-                                id: s(item, "call_id").into(),
-                                name: s(item, "name").into(),
-                                args: String::new(),
-                            },
-                        );
-                    }
+                "response.output_item.added" if v["item"]["type"] == "function_call" => {
+                    // Only a completed item supplies executable arguments, never a delta.
+                    self.calls.insert(
+                        v["output_index"].as_u64().unwrap_or(0) as usize,
+                        Call::default(),
+                    );
                 }
-                "response.function_call_arguments.delta" => self
-                    .calls
-                    .entry(v["output_index"].as_u64().unwrap_or(0) as usize)
-                    .or_default()
-                    .args
-                    .push_str(s(v, "delta")),
-                "response.output_item.done" => {
-                    let item = &v["item"];
-                    if item["type"] == "function_call" {
-                        self.calls.insert(
-                            v["output_index"].as_u64().unwrap_or(0) as usize,
-                            Call {
-                                id: s(item, "call_id").into(),
-                                name: s(item, "name").into(),
-                                args: s(item, "arguments").into(),
-                            },
-                        );
-                    }
+                "response.output_item.done" if v["item"]["type"] == "function_call" => {
+                    self.response_call(
+                        v["output_index"].as_u64().unwrap_or(0) as usize,
+                        &v["item"],
+                    )?;
                 }
-                "response.completed" | "response.incomplete" => {
-                    let r = &v["response"];
-                    self.ended = true;
-                    self.limited = r["status"] == "incomplete";
-                    self.input = r["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                    self.output = r["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                }
-                "response.failed" | "error" => {
+                "response.failed" | "response.cancelled" | "error" => {
                     return Err(v["response"]["error"]["message"]
                         .as_str()
                         .or(v["message"].as_str())
-                        .unwrap_or("模型执行失败")
+                        .unwrap_or("模型执行失败或已取消")
                         .into())
                 }
-                "response" => {
-                    self.ended = true;
-                    self.limited = v["status"] == "incomplete";
-                    self.input = v["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                    self.output = v["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                    for (i, item) in v["output"].as_array().into_iter().flatten().enumerate() {
-                        if item["type"] == "message" {
+                "response.completed" | "response.incomplete" | "response" => {
+                    let event = s(v, "type");
+                    let streamed = matches!(event, "response.completed" | "response.incomplete");
+                    let r = if streamed { &v["response"] } else { v };
+                    if !r.is_object() || !r["error"].is_null() {
+                        return Err(r["error"]["message"]
+                            .as_str()
+                            .unwrap_or("模型执行失败")
+                            .into());
+                    }
+                    if r["incomplete_details"]["reason"] == "content_filter" {
+                        return Err("模型供应商拒绝了此次输出".into());
+                    }
+                    let expected = event.strip_prefix("response.");
+                    let status = r.get("status").map_or(expected, Value::as_str);
+                    if streamed && status != expected {
+                        return Err("模型完成状态不一致".into());
+                    }
+                    self.limited = match status {
+                        Some("completed") => false,
+                        Some("incomplete") => true,
+                        _ => return Err("模型未返回已完成的响应".into()),
+                    };
+                    self.accept_usage(api, &r["usage"]);
+                    // Some providers omit tools from the terminal snapshot.
+                    let items = r["output"].as_array().into_iter().flatten();
+                    if streamed && items.clone().any(|item| item["type"] == "function_call") {
+                        self.calls.clear();
+                    }
+                    for (i, item) in items.enumerate() {
+                        if !streamed && item["type"] == "message" {
                             for p in item["content"].as_array().into_iter().flatten() {
                                 delta.push_str(
                                     p["text"].as_str().or(p["refusal"].as_str()).unwrap_or(""),
                                 )
                             }
                         } else if item["type"] == "function_call" {
-                            self.calls.insert(
-                                i,
-                                Call {
-                                    id: s(item, "call_id").into(),
-                                    name: s(item, "name").into(),
-                                    args: s(item, "arguments").into(),
-                                },
-                            );
+                            self.response_call(i, item)?;
                         }
                     }
+                    if self.calls.values().any(|c| c.args.trim().is_empty()) {
+                        return Err("模型未完成工具调用".into());
+                    }
+                    self.ended = true;
                 }
                 _ => {}
             },
@@ -208,7 +293,27 @@ impl Reply {
         self.text.push_str(&delta);
         Ok(delta)
     }
+    fn response_call(&mut self, index: usize, item: &Value) -> Result<(), String> {
+        if item
+            .get("status")
+            .is_some_and(|status| status != "completed")
+        {
+            return Err("模型未完成工具调用".into());
+        }
+        self.calls.insert(
+            index,
+            Call {
+                id: s(item, "call_id").into(),
+                name: s(item, "name").into(),
+                args: s(item, "arguments").into(),
+            },
+        );
+        Ok(())
+    }
     fn calls(&self, catalog: &[Tool]) -> Result<Vec<Value>, String> {
+        if self.limited && !self.calls.is_empty() {
+            return Err("模型输出达到长度上限，工具调用已中止".into());
+        }
         self.calls.values().map(|c|{
             let tool=catalog.iter().find(|t|t.name==c.name).ok_or_else(||format!("模型返回未声明的工具 {}",c.name))?;
             let args=if c.args.is_empty() {"{}"} else {&c.args};
@@ -249,7 +354,7 @@ impl Emitter {
         }
     }
     fn response(&self, status: &str, output: Vec<Value>, r: &Reply) -> Value {
-        json!({"id":self.id,"object":"response","created_at":0,"status":status,"model":self.model,"output":output,"usage":{"input_tokens":r.input,"output_tokens":r.output,"total_tokens":r.input+r.output},"error":null,"incomplete_details":if r.limited {json!({"reason":"max_output_tokens"})}else{Value::Null}})
+        json!({"id":self.id,"object":"response","created_at":0,"status":status,"model":self.model,"output":output,"usage":r.usage(self.api),"error":null,"incomplete_details":if r.limited {json!({"reason":"max_output_tokens"})}else{Value::Null}})
     }
     pub fn start(&mut self) -> String {
         match self.api {
@@ -306,8 +411,8 @@ impl Emitter {
         }
         out+=&match self.api {
             Api::Responses=>self.event(json!({"type":if r.limited {"response.incomplete"}else{"response.completed"},"response":full})),
-            Api::Messages=>{let mut s=self.event(json!({"type":"message_delta","delta":{"stop_reason":if r.limited {"max_tokens"}else if calls.is_empty(){"end_turn"}else{"tool_use"},"stop_sequence":null},"usage":{"input_tokens":r.input,"output_tokens":r.output}}));s+=&self.event(json!({"type":"message_stop"}));s},
-            Api::Chat=>{let mut s=self.event(json!({"id":self.id,"object":"chat.completion.chunk","created":0,"model":self.model,"choices":[{"index":0,"delta":{},"finish_reason":if r.limited {"length"}else if calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":r.input,"completion_tokens":r.output,"total_tokens":r.input+r.output}}));s+="data: [DONE]\n\n";s},
+            Api::Messages=>{let mut s=self.event(json!({"type":"message_delta","delta":{"stop_reason":if r.limited {"max_tokens"}else if calls.is_empty(){"end_turn"}else{"tool_use"},"stop_sequence":null},"usage":full["usage"]}));s+=&self.event(json!({"type":"message_stop"}));s},
+            Api::Chat=>{let mut s=self.event(json!({"id":self.id,"object":"chat.completion.chunk","created":0,"model":self.model,"choices":[{"index":0,"delta":{},"finish_reason":if r.limited {"length"}else if calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":full["usage"]}));s+="data: [DONE]\n\n";s},
         };
         Ok(out)
     }
@@ -348,10 +453,10 @@ impl Emitter {
                 for c in calls {
                     content.push(json!({"type":"tool_use","id":c["id"],"name":c["name"],"input":serde_json::from_str::<Value>(c["arguments"].as_str().unwrap()).unwrap()}))
                 }
-                json!({"id":self.id,"type":"message","role":"assistant","model":self.model,"content":content,"stop_reason":if r.limited{"max_tokens"}else if calls.is_empty(){"end_turn"}else{"tool_use"},"usage":{"input_tokens":r.input,"output_tokens":r.output}})
+                json!({"id":self.id,"type":"message","role":"assistant","model":self.model,"content":content,"stop_reason":if r.limited{"max_tokens"}else if calls.is_empty(){"end_turn"}else{"tool_use"},"usage":r.usage(self.api)})
             }
             Api::Chat => {
-                json!({"id":self.id,"object":"chat.completion","created":0,"model":self.model,"choices":[{"index":0,"message":{"role":"assistant","content":r.text,"tool_calls":calls.iter().map(|c|json!({"id":c["id"],"type":"function","function":{"name":c["name"],"arguments":c["arguments"]}})).collect::<Vec<_>>()},"finish_reason":if r.limited{"length"}else if calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":r.input,"completion_tokens":r.output,"total_tokens":r.input+r.output}})
+                json!({"id":self.id,"object":"chat.completion","created":0,"model":self.model,"choices":[{"index":0,"message":{"role":"assistant","content":r.text,"tool_calls":calls.iter().map(|c|json!({"id":c["id"],"type":"function","function":{"name":c["name"],"arguments":c["arguments"]}})).collect::<Vec<_>>()},"finish_reason":if r.limited{"length"}else if calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":r.usage(self.api)})
             }
         }
     }
@@ -371,6 +476,250 @@ impl Emitter {
             _ => self.event(
                 json!({"type":"error","error":{"type":"model_bridge_error","message":message}}),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_usage(reply: &Reply, api: Api, expected: Value) {
+        let mut emitter = Emitter::new(api, "test");
+        let plain = emitter.json(reply, &[]).unwrap();
+        assert_eq!(plain["usage"], expected);
+        let wire = emitter.finish(reply, &[]).unwrap();
+        let usage = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .find_map(|event| {
+                let response = event.get("response").unwrap_or(&event);
+                response.get("usage").cloned()
+            });
+        assert_eq!(usage, Some(expected));
+    }
+
+    #[test]
+    fn responses_require_a_completed_result_before_releasing_tools() {
+        let (_, tools) = crate::model_formats::normalize(
+            &json!({"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}),
+            Api::Messages,
+        )
+        .unwrap();
+        let call = json!({"type":"function_call","name":"lumo_tool_0","call_id":"c","arguments":"{}","status":"completed"});
+        for status in [
+            "queued",
+            "in_progress",
+            "cancelled",
+            "failed",
+            "incomplete",
+            "completed",
+        ] {
+            let mut reply = Reply::default();
+            let r = json!({"object":"response","status":status,"error":null,"output":[call]});
+            let result = reply.accept(Api::Responses, &r);
+            let mut emitter = Emitter::new(Api::Messages, "test");
+            if status == "completed" {
+                result.unwrap();
+                assert_eq!(
+                    emitter.json(&reply, &tools).unwrap()["content"][0]["name"],
+                    "lookup"
+                );
+                assert!(emitter.finish(&reply, &tools).unwrap().contains("tool_use"));
+            } else {
+                assert!(emitter.json(&reply, &tools).is_err(), "{status}");
+                assert!(emitter.finish(&reply, &tools).is_err(), "{status}");
+            }
+        }
+        for invalid in [
+            json!({"object":"response","output":[call]}),
+            json!({"object":"response","status":"completed","output":[{"type":"function_call","status":"in_progress","name":"lumo_tool_0","arguments":"{}"}]}),
+            json!({"type":"response.completed","response":{"status":"cancelled"}}),
+            json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}),
+        ] {
+            assert!(Reply::default().accept(Api::Responses, &invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn partial_streams_cannot_turn_valid_json_fragments_into_actions() {
+        let mut reply = Reply::default();
+        for event in [
+            json!({"type":"response.output_item.added","item":{"type":"function_call","name":"lumo_tool_0","status":"in_progress"}}),
+            json!({"type":"response.function_call_arguments.delta","delta":"{}"}),
+        ] {
+            reply.accept(Api::Responses, &event).unwrap();
+        }
+        assert!(reply
+            .accept(
+                Api::Responses,
+                &json!({"type":"response.completed","response":{"status":"completed","output":[]}})
+            )
+            .is_err());
+        let mut text = Reply::default();
+        let r = json!({"object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"text":"partial"}]}]});
+        assert_eq!(text.accept(Api::Responses, &r).unwrap(), "partial");
+        assert!(text.ended && text.limited);
+    }
+
+    #[test]
+    fn terminal_usage_never_erases_a_completed_call_or_a_length_limit() {
+        let mut reply = Reply::default();
+        for event in [
+            json!({"type":"response.output_item.done","item":{"type":"function_call","name":"lookup","arguments":"{}","status":"completed"}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+        ] {
+            reply.accept(Api::Responses, &event).unwrap();
+        }
+        assert_eq!(reply.calls[&0].name, "lookup");
+        let mut reply = Reply::default();
+        for event in [
+            json!({"type":"content_block_start","content_block":{"type":"tool_use","name":"lookup","input":{}}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}),
+            json!({"type":"message_delta","usage":{"output_tokens":9}}),
+            json!({"type":"message_stop"}),
+        ] {
+            reply.accept(Api::Messages, &event).unwrap();
+        }
+        assert!(reply.ended && reply.limited);
+        assert!(reply.calls(&[]).unwrap_err().contains("长度上限"));
+    }
+
+    #[test]
+    fn cache_counts_need_a_reported_input_even_when_details_arrive_first() {
+        let mut reply = Reply::default();
+        reply.accept(Api::Messages, &json!({"type":"message_delta","usage":{"cache_read_input_tokens":80,"output_tokens":9}})).unwrap();
+        assert!(reply
+            .usage(Api::Responses)
+            .get("input_tokens_details")
+            .is_none());
+        reply
+            .accept(
+                Api::Messages,
+                &json!({"type":"message_delta","usage":{"input_tokens":0}}),
+            )
+            .unwrap();
+        reply
+            .accept(Api::Messages, &json!({"type":"message_stop"}))
+            .unwrap();
+        assert_usage(
+            &reply,
+            Api::Responses,
+            json!({"input_tokens":80,"input_tokens_details":{"cached_tokens":80},"output_tokens":9,"total_tokens":89}),
+        );
+
+        let mut chat = Reply::default();
+        chat.accept(
+            Api::Chat,
+            &json!({"usage":{"prompt_tokens_details":{"cached_tokens":8}}}),
+        )
+        .unwrap();
+        chat.accept(Api::Chat, &json!({"usage":{"prompt_tokens":10}}))
+            .unwrap();
+        assert_eq!(chat.usage(Api::Messages)["cache_read_input_tokens"], 8);
+    }
+
+    #[test]
+    fn messages_cache_buckets_are_counted_once_in_openai_totals() {
+        let usage = json!({"input_tokens":7,"cache_read_input_tokens":80,"cache_creation_input_tokens":13,"output_tokens":9});
+        let mut plain = Reply::default();
+        plain
+            .accept(Api::Messages, &json!({"type":"message","usage":usage}))
+            .unwrap();
+        let mut streamed = Reply::default();
+        for event in [
+            json!({"type":"message_start","message":{"usage":usage}}),
+            json!({"type":"message_delta","usage":{"cache_read_input_tokens":80,"output_tokens":9}}),
+            json!({"type":"message_stop"}),
+        ] {
+            streamed.accept(Api::Messages, &event).unwrap();
+        }
+        for reply in [&plain, &streamed] {
+            assert_usage(
+                reply,
+                Api::Responses,
+                json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":80,"cache_write_tokens":13},"output_tokens":9,"total_tokens":109}),
+            );
+            assert_usage(
+                reply,
+                Api::Chat,
+                json!({"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":13},"completion_tokens":9,"total_tokens":109}),
+            );
+        }
+    }
+
+    #[test]
+    fn openai_totals_become_disjoint_messages_buckets() {
+        let usage = json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":80,"cache_write_tokens":13},"output_tokens":9});
+        for response in [
+            json!({"object":"response","status":"completed","usage":usage}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":usage}}),
+        ] {
+            let mut reply = Reply::default();
+            reply.accept(Api::Responses, &response).unwrap();
+            assert_usage(
+                &reply,
+                Api::Messages,
+                json!({"input_tokens":7,"cache_read_input_tokens":80,"cache_creation_input_tokens":13,"output_tokens":9}),
+            );
+        }
+    }
+
+    #[test]
+    fn chat_breakdown_tracks_its_input_snapshot() {
+        let mut reply = Reply::default();
+        reply
+            .accept(Api::Chat, &json!({"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":6,"cache_write_tokens":2}}}))
+            .unwrap();
+        reply
+            .accept(
+                Api::Chat,
+                &json!({"choices":[{"finish_reason":"stop"}],"usage":{"completion_tokens":3}}),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.usage(Api::Messages),
+            json!({"input_tokens":2,"cache_read_input_tokens":6,"cache_creation_input_tokens":2,"output_tokens":3})
+        );
+        reply
+            .accept(Api::Chat, &json!({"usage":{"prompt_tokens":20}}))
+            .unwrap();
+        assert_usage(
+            &reply,
+            Api::Messages,
+            json!({"input_tokens":20,"output_tokens":3}),
+        );
+    }
+
+    #[test]
+    fn late_chat_usage_distinguishes_missing_cache_counts_from_explicit_zero() {
+        for (details, expected) in [
+            (json!({}), json!({"input_tokens":20,"output_tokens":5})),
+            (
+                json!({"prompt_tokens_details":{"cached_tokens":0}}),
+                json!({"input_tokens":20,"cache_read_input_tokens":0,"output_tokens":5}),
+            ),
+            (
+                json!({"prompt_cache_hit_tokens":12}),
+                json!({"input_tokens":8,"cache_read_input_tokens":12,"output_tokens":5}),
+            ),
+            (
+                json!({"prompt_tokens_details":{"cached_tokens":22}}),
+                json!({"input_tokens":20,"output_tokens":5}),
+            ),
+        ] {
+            let mut reply = Reply::default();
+            reply
+                .accept(Api::Chat, &json!({"choices":[{"finish_reason":"stop"}]}))
+                .unwrap();
+            let mut usage = details;
+            usage["prompt_tokens"] = json!(20);
+            usage["completion_tokens"] = json!(5);
+            reply
+                .accept(Api::Chat, &json!({"choices":[],"usage":usage}))
+                .unwrap();
+            assert_usage(&reply, Api::Messages, expected);
         }
     }
 }

@@ -1,3 +1,4 @@
+import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
 import { pluginContributions, resolvePluginSurface } from "./lib/plugin-surfaces";
@@ -25,7 +26,7 @@ import {
   SlidersHorizontal,
   SquarePen,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
@@ -53,9 +54,10 @@ const SchedulesPage = lazyView(() =>
 const TaskInboxPage = lazyView(() =>
   import("./components/TaskInbox").then((m) => ({ default: m.TaskInboxPage })),
 );
-import { initTaskInbox, useTaskInbox } from "./lib/task-inbox";
+import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
+import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
@@ -63,6 +65,22 @@ import { desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser } from "./lib/browser-navigation";
 import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
 import { deviceCoordinator, devices } from "./lib/devices";
+import {
+  computerNavigation,
+  initComputerWorkspace,
+  leaveComputerSession,
+  newComputerSession,
+  openComputerSession,
+  setComputerScope,
+  useComputerWorkspace,
+} from "./lib/computer-workspace";
+import { computerObjectId, computerReference } from "./lib/computer-identity";
+import { ComputerIndexStatus, ComputerScopePicker } from "./components/ComputerScopePicker";
+const ComputerConversation = lazyView(() =>
+  import("./components/ComputerConversation").then((module) => ({
+    default: module.ComputerConversation,
+  })),
+);
 import { executionFloatVisible, useExecutionFloat } from "./lib/execution-float-state";
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
@@ -78,6 +96,12 @@ function addProject() {
 }
 
 function selectChat(id: string) {
+  const reference = computerReference(id);
+  if (reference) {
+    openComputerSession(reference.deviceId, reference.id);
+    return;
+  }
+  leaveComputerSession();
   const s = useHub.getState();
   const t = s.sessions.find((t) => t.id === id);
   if (!t) return;
@@ -108,7 +132,10 @@ function startWorkbench() {
             .catch((e) => useHub.getState().notify(errorText(e)));
           void devices
             .restore()
-            .then(() => deviceCoordinator.restore())
+            .then(async () => {
+              await deviceCoordinator.restore();
+              await initComputerWorkspace();
+            })
             .catch(() => {});
         }
         void initRemote().catch((e) => useHub.getState().notify(errorText(e)));
@@ -122,8 +149,14 @@ function startWorkbench() {
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
-  const inboxCount = useTaskInbox(
-    (state) => state.page.items.filter(taskInboxNeedsAttention).length,
+  const computerTaskPage = useComputerTaskPage();
+  const inboxCount = computerTaskPage.page.items.filter(taskInboxNeedsAttention).length;
+  useEffect(
+    () =>
+      useHub.subscribe((state, previous) => {
+        if (state.activeSession !== previous.activeSession) leaveComputerSession();
+      }),
+    [],
   );
   const [gitDiff, setGitDiff] = useState<{
     path: string;
@@ -162,8 +195,27 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       workspaces: state.workspaces,
     })),
   );
+  const computers = useComputerWorkspace();
+  const remoteTarget = computers.active;
+  const visibleNavigation = useMemo(
+    () => computerNavigation(computers.scopes.sessions, s.sessions, s.workspaces, computers),
+    [computers, s.sessions, s.workspaces],
+  );
+  const allNavigation = useMemo(
+    () => computerNavigation("all", s.sessions, s.workspaces, computers),
+    [computers, s.sessions, s.workspaces],
+  );
+  const activeSessionId = remoteTarget
+    ? computerObjectId(remoteTarget.deviceId, remoteTarget.sessionId)
+    : s.activeSession;
+  const remoteTitle = remoteTarget
+    ? computers.indexes[remoteTarget.deviceId]?.items.find(
+        (session) => session.id === remoteTarget.sessionId,
+      )?.name || (remoteTarget.sessionId ? "远程会话" : "新会话")
+    : "";
   const floatState = useExecutionFloat();
   const floatVisible =
+    !remoteTarget &&
     s.sessions.find((t) => t.id === s.activeSession)?.started &&
     executionFloatVisible(floatState, s.activityFloatEnabled !== false);
   const [search, setSearch] = useState(0);
@@ -197,32 +249,28 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }>({ ids: [], index: -1 });
   const historyTarget = useRef("");
   useEffect(() => {
-    if (!chatPage || !s.activeSession) return;
-    if (historyTarget.current === s.activeSession) {
+    if (!chatPage || !activeSessionId) return;
+    if (historyTarget.current === activeSessionId) {
       historyTarget.current = "";
       return;
     }
     setChatHistory((previous) =>
-      previous.ids[previous.index] === s.activeSession
+      previous.ids[previous.index] === activeSessionId
         ? previous
         : {
-            ids: [...previous.ids.slice(0, previous.index + 1), s.activeSession],
+            ids: [...previous.ids.slice(0, previous.index + 1), activeSessionId],
             index: previous.index + 1,
           },
     );
-  }, [chatPage, s.activeSession]);
+  }, [chatPage, activeSessionId]);
   const navigateChat = (direction: number) => {
     const index = chatHistory.index + direction,
       id = chatHistory.ids[index];
-    const session = s.sessions.find((t) => t.id === id);
+    const session = allNavigation.sessions.find((t) => t.id === id);
     if (!session) return;
     historyTarget.current = id;
     setChatHistory({ ...chatHistory, index });
-    s.update({
-      page: "workbench",
-      activeSession: id,
-      activeWorkspace: session.workspaceId,
-    });
+    selectChat(id);
   };
   const sidebarPlugins = s.plugins.filter(
     (p) => p.enabled && pluginContributions(p)?.sidebar && p.manifest.panel,
@@ -240,7 +288,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
-  const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toolsExpanded = chatPage && !remoteTarget && !!s.tool && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
       setToolMaximized(false);
@@ -338,7 +386,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           "app-menu",
           ({ payload }) => {
             const hub = useHub.getState();
-            if (payload === "new") hub.newSession();
+            if (payload === "new") newComputerSession();
             if (payload === "project") void hub.addWorkspace();
             if (payload === "search") openSearch();
             if (payload === "settings") hub.update({ page: "settings" });
@@ -348,7 +396,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 page: "workbench",
                 sidebarCollapsed: !hub.sidebarCollapsed,
               });
-            if (payload === "tools")
+            if (payload === "tools" && useComputerWorkspace.getState().active)
+              window.dispatchEvent(new Event("lumo:computer-tools"));
+            else if (payload === "tools")
               hub.update({
                 page: "workbench",
                 tool: hub.tool ? null : "browser",
@@ -381,7 +431,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "n") {
         e.preventDefault();
-        useHub.getState().newSession();
+        newComputerSession();
       }
     };
     const offSearch = listenForSearchShortcut(window, openSearch);
@@ -478,7 +528,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   aria-label="返回上个会话"
                   title="返回上个会话"
                   disabled={
-                    !s.sessions.some((t) => t.id === chatHistory.ids[chatHistory.index - 1])
+                    !allNavigation.sessions.some(
+                      (t) => t.id === chatHistory.ids[chatHistory.index - 1],
+                    )
                   }
                   onClick={() => navigateChat(-1)}
                 >
@@ -489,7 +541,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   aria-label="前往下个会话"
                   title="前往下个会话"
                   disabled={
-                    !s.sessions.some((t) => t.id === chatHistory.ids[chatHistory.index + 1])
+                    !allNavigation.sessions.some(
+                      (t) => t.id === chatHistory.ids[chatHistory.index + 1],
+                    )
                   }
                   onClick={() => navigateChat(1)}
                 >
@@ -508,7 +562,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             )}
             {chatPage && s.sidebarCollapsed && (
-              <UiButton className="icon-button" title="新建会话" onClick={() => s.newSession()}>
+              <UiButton
+                className="icon-button"
+                title="新建会话"
+                onClick={() => newComputerSession()}
+              >
                 <SquarePen size={17} />
               </UiButton>
             )}
@@ -524,11 +582,26 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage ? (
               <>
                 <FolderOpen size={17} />
-                <span>{s.sessions.find((t) => t.id === s.activeSession)?.name || "新会话"}</span>
+                <span>
+                  {remoteTarget
+                    ? remoteTitle
+                    : s.sessions.find((t) => t.id === s.activeSession)?.name || "新会话"}
+                </span>
+                {!remoteTarget &&
+                  computers.computers.length > 0 &&
+                  !["local", "all"].includes(computers.scopes.sessions) && (
+                    <UiButton
+                      className="plain computer-session-source"
+                      onClick={() => setComputerScope("sessions", "local")}
+                    >
+                      本机会话 · 显示所在电脑
+                    </UiButton>
+                  )}
               </>
             ) : null}
           </div>
           <div className="header-tools">
+            {chatPage && !sidebarVisible && <ComputerScopePicker section="sessions" />}
             {!sidebarVisible && (
               <UiButton
                 className="icon-button global-search-trigger"
@@ -556,7 +629,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && !s.tool && (
+            {chatPage && (remoteTarget || !s.tool) && (
               <UiButton
                 className="icon-button"
                 title="展开工具面板"
@@ -564,12 +637,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 aria-expanded={false}
                 aria-controls="workbench-tools"
                 onClick={() =>
-                  s.update({
-                    page: "workbench",
-                    tool: "browser",
-                    pluginId: "",
-                    pluginSurface: "",
-                  })
+                  remoteTarget
+                    ? window.dispatchEvent(new Event("lumo:computer-tools"))
+                    : s.update({
+                        page: "workbench",
+                        tool: "browser",
+                        pluginId: "",
+                        pluginSurface: "",
+                      })
                 }
               >
                 <PanelRight size={18} />
@@ -674,6 +749,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   <span className="wordmark" data-tauri-drag-region>
                     Lumo
                   </span>
+                  <ComputerScopePicker section="sessions" />
                   <UiButton
                     className="icon-button global-search-trigger"
                     title="全局搜索（双击 Shift / ⌘K）"
@@ -684,15 +760,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   </UiButton>
                 </div>
                 <div className="sidebar-actions">
-                  <UiButton onClick={() => s.newSession()}>
+                  <UiButton onClick={() => newComputerSession()}>
                     <SquarePen size={16} />
                     <span>新聊天</span>
                   </UiButton>
                 </div>
+                <ComputerIndexStatus />
                 <SessionList
-                  sessions={s.sessions}
-                  workspaces={s.workspaces}
-                  activeId={s.activeSession}
+                  sessions={visibleNavigation.sessions}
+                  workspaces={visibleNavigation.workspaces}
+                  activeId={activeSessionId}
                   onSelect={selectChat}
                   onAddProject={addProject}
                 />
@@ -708,7 +785,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             </>
           )}
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool ? " beside-tools" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool && !remoteTarget ? " beside-tools" : ""}`}
           >
             {(s.page === "settings" || s.page === "tools") && (
               <>
@@ -725,13 +802,25 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {s.page === "inbox" && <TaskInboxPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             <div className="workbench" hidden={s.page !== "workbench"}>
-              <Conversation />
-              <ActivityFloat />
+              <Conversation hidden={!!remoteTarget} />
+              {!remoteTarget && <ActivityFloat />}
+              {remoteTarget && chatPage && (
+                <ComputerConversation
+                  key={computerObjectId(
+                    remoteTarget.deviceId,
+                    remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
+                  )}
+                  target={remoteTarget}
+                />
+              )}
             </div>
           </div>
         </div>
       </div>
-      <div className={`app-tools ${!s.tool ? "is-floating" : ""}`} hidden={!chatPage}>
+      <div
+        className={`app-tools ${!s.tool ? "is-floating" : ""}`}
+        hidden={!chatPage || !!remoteTarget}
+      >
         <div className="tool-resize-slot">
           <ResizeHandle
             label="调整工具面板宽度"
@@ -761,6 +850,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       </div>
       <MessageNotice content={s.notice} onClose={() => s.notify("")} />
       <SessionDialogs />
+      <SessionTaskDialog />
       {gitDiff && (
         <Modal title={gitDiff.path} className="git-monaco-modal" onClose={() => setGitDiff(null)}>
           <WorkspaceCode

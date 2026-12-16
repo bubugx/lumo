@@ -960,6 +960,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .ok_or("负责该任务的成员不存在")?;
     let identity = member_identity(&member.request);
     let mut request = member.request.clone();
+    if value.outcomes.iter().any(|o| o.role_id == member.id && o.succeeded) {
+        request.request_title = None;
+    }
     request.run_id = uuid::Uuid::new_v4().to_string();
     request.goal = None;
     // Each task/checkpoint starts with a fresh native context. Reusing the
@@ -991,6 +994,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .join("\n\n");
     // Keep the complete newest requirement, not a tail that loses its opening.
     let latest = value.guidance.last().map(guidance_text).unwrap_or_default();
+    if value.guidance.last().is_some_and(crate::resource_policy::installation_guidance) {
+        request.resource_installation = Some(true);
+    }
     if let Some(guide) = value.guidance.last().and_then(crate::tool_catalog::lumo::message_instructions) {
         if !request.instructions.contains(&guide) {
             request.instructions.push_str(&format!("\n\n{guide}"));

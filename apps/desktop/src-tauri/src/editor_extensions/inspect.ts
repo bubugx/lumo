@@ -47,6 +47,29 @@ declare const __LUMO_INSPECT_GEOMETRY__: boolean;
         .slice(0, 25)
         .map((child) => ({ ...geometry(child), text: child.textContent?.slice(0, 100) })),
     })),
+    notifications: [
+      ...doc.querySelectorAll<HTMLElement>(".notifications-toasts, .notifications-center"),
+    ].map((node) => ({
+      ...geometry(node),
+      text: node.innerText.slice(0, 1600),
+      scrollWidth: node.scrollWidth,
+      clientWidth: node.clientWidth,
+      messages: [...node.querySelectorAll<HTMLElement>(".notification-list-item-message")].map(
+        (message) => ({
+          ...geometry(message),
+          scrollHeight: message.scrollHeight,
+          clientHeight: message.clientHeight,
+          overflowY: getComputedStyle(message).overflowY,
+        }),
+      ),
+      actions: [...node.querySelectorAll<HTMLElement>("a.action-label, .monaco-button")].map(
+        (action) => {
+          const box = action.getBoundingClientRect();
+          const hit = doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return { ...geometry(action), hit: !!hit && action.contains(hit) };
+        },
+      ),
+    })),
     containers: [
       ...doc.querySelectorAll(
         ".monaco-hover, .part.sidebar, .part.panel, .webview, .extension-readme, .webview-container, .extension-editor, .part.editor, h1",

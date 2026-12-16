@@ -7,6 +7,33 @@ import { ModelPicker } from "./ModelPicker";
 import { ProviderInstancePicker } from "./ProviderAccounts";
 import { Menu, Select } from "./Select";
 
+export function ComposerToolbarLayout({
+  add,
+  permission,
+  settings,
+  device,
+  children,
+}: {
+  add: ReactNode;
+  permission: ReactNode;
+  settings: ReactNode;
+  device?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="composer-bottom conversation-toolbar">
+      <div className="composer-add">{add}</div>
+      {permission}
+      <div className="conversation-toolbar-settings">
+        {device}
+        <span className="composer-spacer" />
+        {settings}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 export function ConversationComposerToolbar({
   session,
   agent,
@@ -49,39 +76,47 @@ export function ConversationComposerToolbar({
   children: ReactNode;
 }) {
   return (
-    <div className="composer-bottom conversation-toolbar">
-      <div className="composer-add">
-        <Menu
-          label="添加内容"
-          trigger={<Plus size={19} />}
-          items={[
-            { label: "添加文件或图片", onSelect: onPickFiles },
-            { label: "添加 Skill", onSelect: () => onContextKindChange("skill") },
-            { label: "添加文件引导", onSelect: () => onContextKindChange("rule") },
-            { label: "添加知识库", onSelect: () => onContextKindChange("knowledge") },
-          ]}
-        />
-        {contextKind && (
-          <ContextPicker
-            kind={contextKind}
-            workspaceId={session?.workspaceId}
-            selected={session?.contextIds || []}
-            onChange={(contextIds) => patch({ contextIds, nativeIds: {} })}
-            onClose={() => onContextKindChange(null)}
+    <ComposerToolbarLayout
+      add={
+        <>
+          <Menu
+            label="添加内容"
+            trigger={<Plus size={19} />}
+            items={[
+              { label: "添加文件或图片", onSelect: onPickFiles },
+              { label: "添加 Skill", onSelect: () => onContextKindChange("skill") },
+              { label: "添加文件引导", onSelect: () => onContextKindChange("rule") },
+              { label: "添加知识库", onSelect: () => onContextKindChange("knowledge") },
+            ]}
           />
-        )}
-      </div>
-      <PermissionPicker value={permission} onChange={onPermissionChange} disabled={disabled} />
-      <div className="conversation-toolbar-settings">
-        {device}
-        <span className="composer-spacer" />
-        {team ?? (
+          {contextKind && (
+            <ContextPicker
+              kind={contextKind}
+              workspaceId={session?.workspaceId}
+              selected={session?.contextIds || []}
+              onChange={(contextIds) => patch({ contextIds, nativeIds: {} })}
+              onClose={() => onContextKindChange(null)}
+            />
+          )}
+        </>
+      }
+      permission={
+        <PermissionPicker value={permission} onChange={onPermissionChange} disabled={disabled} />
+      }
+      device={device}
+      settings={
+        team ?? (
           <>
             <Select
               label="选择 Agent"
               value={agent?.id || ""}
               disabled={disabled}
-              options={installed.map(({ id, name }) => ({ value: id, label: name }))}
+              options={[
+                ...installed.map(({ id, name }) => ({ value: id, label: name })),
+                ...(agent && !installed.some((a) => a.id === agent.id)
+                  ? [{ value: agent.id, label: agent.name, disabled: true }]
+                  : []),
+              ]}
               placeholder="无可用 Agent"
               onValueChange={(agentId) => {
                 onLeaveAgent?.();
@@ -103,9 +138,10 @@ export function ConversationComposerToolbar({
               patch={patch}
             />
           </>
-        )}
-      </div>
+        )
+      }
+    >
       {children}
-    </div>
+    </ComposerToolbarLayout>
   );
 }

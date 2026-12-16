@@ -1,55 +1,170 @@
+<div align="center">
+
 # Lumo
 
-Lumo is a local-first desktop workbench for coding agents such as Codex,
-Claude Code, Gemini CLI, and OpenCode. Bring your existing agent and keep
-project files, task history, and deliverables together. Run a task yourself
-or hand it off between agents for planning, implementation, and review.
+### Bring an idea to you and your AI team.
 
-[简体中文](README.md) · [Download](https://github.com/bubugx/lumo/releases/latest) ·
+A local-first AI workbench for your agents, models, projects, and tools.
+Keep requirements, execution, review, and deliverables connected, and follow
+up from another computer or your phone.
+
+[简体中文](README.md) · [Download](https://lumo.org.cn/download) ·
+[GitHub Releases](https://github.com/bubugx/lumo/releases) ·
 [Website](https://lumo.org.cn) · [Contributing](CONTRIBUTING.md)
 
-![Lumo desktop workbench showing a project, an agent session, and task tools](apps/web/public/screenshots/workbench-1440.webp)
+</div>
 
-## Try it with an existing project
+![Current Lumo native desktop: project conversations and a deliverable preview](docs/assets/readme-20261216/workbench.png)
 
-1. Download the desktop release for macOS (Apple Silicon or Intel) or
-   Windows x64. [GitHub Releases](https://github.com/bubugx/lumo/releases/latest)
-2. Detect an agent you already use in Lumo’s agent configuration. You can
-   keep the agent’s account and model settings. [Agent setup](docs/user-guide.md)
-3. Open a project and ask the agent to review a small change. Follow its
-   execution and inspect the resulting files or diff in the workbench.
+The current native desktop, using an isolated demonstration workspace.
 
-> Review the latest change in this repository. Summarize the behavior it changes
-> and suggest checks to run before merging. Ask before editing any files.
+## What Lumo focuses on
 
-Core desktop use requires no Lumo account. Agent authentication and model
-usage follow the provider you configure. Project files and session history
-are stored locally. Agent providers can receive context when you use their
-services. [Data storage](docs/data-storage.md)
+If you are comparing Orca, T3 Code, and Lumo, these are Lumo's design choices:
 
-## What you can do
+- **Organize work around a task.** Start with a message, a file, or a project.
+  Follow a conversation as a task, turn a separate action into a new task,
+  and attach requirements, designs, and other resources for review.
+- **Keep your choice of agent and your existing context.** Use CLI accounts
+  and model configurations you already have. Import conversation history,
+  MCP configurations, skills, and rules, then continue the work.
+- **Make collaboration traceable.** A coordinator selects roles and arranges
+  dependencies and file scopes. Roles work in separate contexts, share
+  relevant handoffs, and review deliverables before completion.
+- **Keep the execution environment explicit.** Projects and scheduled work
+  remain on their owning computer. Authorized devices can follow the
+  original conversations, tasks, approvals, and results.
 
-- Assign planning, engineering, and review roles to different agents. Follow
-  task dependencies and handoffs in the collaboration view. [Role catalog](docs/role-catalog.md)
-- Deliver recurring work through the desktop scheduler. A running desktop
-  can send summaries to configured channels such as Slack, Telegram, and
-  Feishu. [Notifications](docs/notifications.md)
-- Extend the workbench with plugins, MCP servers, skills, and project knowledge.
-  Start with a three-file plugin that you can import from a local directory.
-  [Plugin development](docs/plugin-api.md#2-五分钟创建一个插件)
-- Connect a phone to an online desktop or host the relay, plugin catalog, and
-  update services under your own domain. Agents still run on the desktop.
-  [Self-hosting](docs/self-hosting.md)
+## Get started
+
+1. [Download Lumo](https://lumo.org.cn/download) for macOS Apple Silicon / Intel
+   or Windows x64. Android is available as a preview; iPhone and iPad can use
+   the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
+   for current platform availability and installation instructions.
+2. Detect an existing CLI in agent settings, or use the installation manager,
+   then sign in to that agent. Lumo includes 17 agent integrations, including
+   Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI,
+   and Pi. Available capabilities depend on the CLI version and protocol.
+3. Create a conversation, select an agent, model, and permission mode, and
+   optionally attach a project or files. Inspect execution and deliverables
+   in the workbench. [User guide](docs/user-guide.md)
+
+> Review this project's main user flows. Suggest improvements in priority
+> order and define acceptance criteria. Complete the analysis first and wait
+> for my confirmation before editing files.
+
+<details>
+<summary>Run from source</summary>
+
+Install Node.js 22.13+, pnpm 10.33.0, stable Rust, and the Tauri 2 dependencies
+for your platform, then run:
+
+```sh
+pnpm install --frozen-lockfile
+cp .env.example .env
+pnpm run dev:server
+# In another terminal
+pnpm run desktop
+```
+
+`pnpm run dev` previews the frontend. Native agents, terminals, and file
+operations need the desktop application. [Local development](docs/local-development.md)
+
+Official installers use Lumo's public services. You can host the API, device
+relay, plugin catalog, and update services yourself and build the corresponding
+clients. [Self-hosting](docs/self-hosting.md)
+
+</details>
+
+## Continue existing work
+
+- **Import agent history.** Preview supported local records, select
+  conversations, associate a project, and continue from the imported context.
+  Original records remain intact; updated imports create separate copies.
+- **Connect conversations and tasks.** Keep the source conversation, related
+  resources, execution, and delivery review together on the task board.
+- **Hand off between agents and roles.** Choose the agent, model, or role for
+  the next step. Native continuation and context restoration depend on the CLI.
+- **Keep memory with sources.** Review preferences, project conventions, and
+  summaries alongside their evidence. Confirm, pin, disable, or delete entries.
+- **Restore supported checkpoints.** Preflight files and agent context and
+  retain a rescue snapshot. Combined file/context recovery currently supports
+  macOS and Linux and is limited to supported execution modes.
+- **Reuse a workflow.** Continue a goal with `/goal`, repeat checks with
+  `/loop`, or edit reusable workflows with an agent or the workflow canvas.
+
+History import does not replay old tools or restore the original running process.
+
+## Roles, handoffs, and review
+
+Describe a goal in role mode or address a role with `@`. Roles can use different
+agents, models, and account instances. The coordinator arranges dependencies;
+work without file conflicts can run in parallel. Handoffs retain their sources,
+and delivery review can lead to another round of fixes.
+
+The team console shows role execution, dependencies, waiting reasons, handoffs,
+and artifacts. The collaboration office adds a spatial view and replay.
+[Role catalog](docs/role-catalog.md)
+
+<details>
+<summary>View the team console and shared handoffs</summary>
+
+![Native Lumo team console showing saved collaboration and handoff records](docs/assets/readme-20261216/collaboration.png)
+
+</details>
+
+## Computers and mobile access
+
+Pair devices in settings and confirm the connection on the target computer.
+Browse local, remote, or all-computer conversations, tasks, and schedules.
+Reply in the original remote conversation, send attachments, answer questions
+and approvals, and inspect deliverables. Projects, tools, and execution stay
+on the owning computer; project files are not automatically synchronized.
+
+A phone can scan the desktop connection code and follow work after confirmation.
+Device channels use end-to-end encryption; the relay forwards ciphertext.
+The execution computer must remain online with Lumo running.
+[Device guide](docs/user-guide.md#设备连接与多电脑协作)
+
+## Plugins and recurring work
+
+The [plugin catalog](https://lumo.org.cn/plugins) includes requirements, Design,
+Git hosting, knowledge, deployment, workflows, the team console, collaboration
+office, and execution analysis. Built-in tools generate and preview Word,
+PowerPoint, and Excel files. MCP servers, skills, rules, and knowledge resources
+can be shared globally or attached to a project. Plugins declare permissions
+and run in isolated native WebViews and sandboxes.
+[Plugin development](docs/plugin-api.md)
+
+Schedule recurring work on the desktop and deliver summaries to configured
+channels such as WeChat, Feishu/Lark, WeCom, DingTalk, Slack, Telegram, and QQ.
+Supported chat channels can also submit and follow tasks after you configure
+the agent, project, and authorized senders. The desktop must be running;
+execution and notification outcomes are tracked separately.
+[Notifications](docs/notifications.md) · [Task inbox](docs/task-inbox.md)
+
+## Local first
+
+Conversations, roles, indexes, and configuration are stored locally. Files stay
+in project or session directories. Core desktop use, mobile connections, and
+the public plugin catalog require no Lumo account. Agent authentication and
+model costs follow your provider; external services receive the context you
+send to them. [Data storage](docs/data-storage.md)
+
+## Documentation and license
+
+[User guide](docs/user-guide.md) · [Local development](docs/local-development.md) ·
+[Self-hosting](docs/self-hosting.md) · [Architecture](docs/platform-architecture.md)
+
+Lumo's own code is licensed under [Apache-2.0](LICENSE). Bundled third-party
+components and separately licensed plugins retain their own terms.
+[Third-party notices](docs/third-party/)
 
 ## Build and contribute
 
-You can start with an installation report, a documentation improvement, or
-a small plugin. Fork the repository to work on a patch and use a pull
-request to share it. [Contributing](CONTRIBUTING.md)
+Share a use case, report an installation issue, improve documentation, create
+a plugin, or contribute code and tests. Start a GitHub issue to discuss an idea,
+or follow the [contribution guide](CONTRIBUTING.md) to submit a pull request.
+The desktop feedback form also accepts diagnostic logs and screenshots.
 
-The desktop app uses Tauri 2. The workspace includes the API, public site,
-publisher console, mobile client, and plugins. [Local development](docs/local-development.md)
-
-Lumo’s own code is licensed under Apache 2.0. Bundled third-party components
-and separately licensed plugins retain their own terms.
-[License](LICENSE) · [Third-party notices](docs/third-party/)
+**Contact the author on WeChat: `bangtz`. Include `lumo` in your friend request.**

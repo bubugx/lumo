@@ -11,7 +11,7 @@ export function useConversationScroll(sessionId: string | undefined) {
     follow.current = true;
     setAtBottom(true);
     const el = scroll.current;
-    if (el) {
+    if (el && el.clientHeight > 0) {
       const end = Math.max(0, el.scrollHeight - el.clientHeight);
       if (Math.abs(el.scrollTop - end) > 1) el.scrollTop = end;
     }
@@ -60,6 +60,7 @@ export function useConversationScroll(sessionId: string | undefined) {
         readingAnchor = { element, offset: element.getBoundingClientRect().top - top };
     };
     const sync = () => {
+      if (!el.clientHeight || !el.clientWidth) return;
       // WebKit can report an intermediate scroll offset before the layout
       // notification. ResizeObserver owns scroll writes for geometry changes.
       if (el.scrollHeight !== measuredHeight || el.clientHeight !== measuredViewport) return;
@@ -82,6 +83,7 @@ export function useConversationScroll(sessionId: string | undefined) {
       if (["ArrowUp", "PageUp", "Home"].includes(e.key) && el.scrollTop > 0) pauseFollowing();
     };
     const resize = new ResizeObserver(() => {
+      if (!el.clientHeight || !el.clientWidth) return;
       measuredHeight = el.scrollHeight;
       measuredViewport = el.clientHeight;
       if (follow.current) {

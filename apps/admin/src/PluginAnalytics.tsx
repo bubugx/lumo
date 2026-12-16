@@ -224,7 +224,12 @@ export function PluginAnalytics({ request, days, platform, revision }) {
               各插件使用明细 <small>{shown.length} 个插件 · 点击名称查看趋势</small>
             </h3>
             {shown.length ? (
-              <div className="table-scroll plugin-usage-table">
+              <div
+                className="table-scroll plugin-usage-table"
+                tabIndex={0}
+                role="region"
+                aria-label="插件使用明细，可横向滚动"
+              >
                 <table aria-label="各插件使用明细">
                   <thead>
                     <tr>

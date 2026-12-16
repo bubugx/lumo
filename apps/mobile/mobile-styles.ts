@@ -122,6 +122,7 @@ export const styles = StyleSheet.create({
     gap: 3,
     alignItems: "center",
   },
+  composerShortcut: { width: 32 },
   contextButton: {
     flexDirection: "row",
     gap: 6,

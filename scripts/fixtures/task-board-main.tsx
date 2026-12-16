@@ -4,11 +4,15 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { TaskInboxPage } from "../../apps/desktop/src/components/TaskInbox";
+import { Conversation } from "../../apps/desktop/src/components/Conversation";
+import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
+import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { initial } from "../../apps/desktop/src/lib/hub-defaults";
 import { useHub } from "../../apps/desktop/src/lib/store";
 import { initTaskInbox, taskInbox, refreshTaskInbox } from "../../apps/desktop/src/lib/task-inbox";
 import { initializeTheme } from "../../apps/desktop/src/lib/theme";
+import { useExecutionFloat } from "../../apps/desktop/src/lib/execution-float-state";
 import { refreshSessionDeliveries } from "../../apps/desktop/src/lib/session-deliveries";
 import type { Plugin } from "../../apps/desktop/src/lib/types";
 import { taskInboxStage } from "../../packages/protocol/task-inbox";
@@ -16,6 +20,25 @@ import type { TaskInboxDraft, TaskInboxItem } from "../../packages/protocol/task
 import "../../apps/desktop/src/styles.less";
 import "../../apps/desktop/src/theme.less";
 import "../../packages/ui/style.less";
+
+function TaskConnectionWorkbench() {
+  const page = useHub((s) => s.page);
+  return (
+    <>
+      <div style={{ height: "100vh", display: "flex", width: "100%" }}>
+        {page === "workbench" ? (
+          <div className="workbench" style={{ flex: 1 }}>
+            <Conversation />
+            <ActivityFloat />
+          </div>
+        ) : (
+          <TaskInboxPage />
+        )}
+      </div>
+      <SessionTaskDialog />
+    </>
+  );
+}
 
 declare const __TASK_BOARD_QA_ENDPOINT__: string;
 const endpoint = __TASK_BOARD_QA_ENDPOINT__;
@@ -131,7 +154,9 @@ const capture = async (name: string) => {
   await sleep(250);
   const result = await (
     await post("/capture/" + name, {
-      html: document.querySelector(".task-inbox-page")?.outerHTML,
+      html:
+        document.querySelector('[role="dialog"]')?.outerHTML ||
+        document.querySelector(".task-inbox-page")?.outerHTML,
       theme: document.documentElement.dataset.theme,
       width: innerWidth,
       height: innerHeight,
@@ -642,11 +667,208 @@ async function remove() {
     }
     check(missing, "Deleted task remains retrievable: " + id);
   }
+  await until(
+    () =>
+      useHub.getState().sessions.find((session) => session.id === running.sessionId)?.archivedAt,
+    "deleted task session archived",
+  );
   ids.deletedOne = one.id;
   ids.deletedTwo = two.id;
   ids.deletedRunning = running.id;
   await click("完成", document.querySelector(".inbox-batch-bar")!);
   return { removed: [one.id, two.id, running.id], stoppedSession: running.sessionId };
+}
+
+async function regressions() {
+  await close();
+  const colors = [...document.querySelectorAll<HTMLElement>(".inbox-column-heading > small")].map(
+    (node) => getComputedStyle(node).color,
+  );
+  check(new Set(colors).size === 5, "Each task stage must have its own badge color");
+  const entry = await item(ids.first);
+  await open(entry);
+  await tab("执行会话");
+  const conversation = await until(
+    () => document.querySelector(".inbox-task-conversation .conversation"),
+    "kept conversation",
+  );
+  const detail = document.querySelector<HTMLElement>(".inbox-task-detail")!;
+  const width = detail.getBoundingClientRect().width;
+  for (const label of ["任务", "来源记录", "交付与审核", "执行会话"]) {
+    const started = performance.now();
+    await tab(label);
+    check(Math.abs(detail.getBoundingClientRect().width - width) < 1, "Tab changed detail width");
+    check(
+      document.querySelector(".inbox-task-conversation .conversation") === conversation,
+      "Tab remounted the conversation",
+    );
+    check(performance.now() - started < 1000, "Tab switch stalled");
+  }
+  check(
+    conversation.getBoundingClientRect().height > 100,
+    "Conversation became blank after reactivation",
+  );
+  const separator = document.querySelector<HTMLElement>('[aria-label="调整任务详情宽度"]')!;
+  check(separator, "Task detail resize handle missing");
+  check(
+    getComputedStyle(separator).borderLeftWidth === "0px",
+    "Resize hit area adds a duplicate border",
+  );
+  const boardScroll = document.querySelector<HTMLElement>(".inbox-board-scroll")!;
+  const boardParent = boardScroll.parentElement!;
+  check(
+    boardParent.getBoundingClientRect().right - boardScroll.getBoundingClientRect().right >= 5,
+    "Board scrollbar touches the right edge",
+  );
+  separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  await sleep(100);
+  check(detail.getBoundingClientRect().width > width, "Task detail resize did not grow");
+  await close();
+  const md = await taskInbox.submit(
+    draft(
+      "Markdown 与流程图验收",
+      "## 标题\n\n- **任务依据**\n\n```mermaid\nflowchart TB\nA[开始] --> B[验证]\n```",
+    ),
+  );
+  await until(() => card(md.id), "markdown task card");
+  await open(md);
+  await tab("来源记录");
+  await until(
+    () => document.querySelector(".inbox-detail-document .markdown h2"),
+    "source Markdown heading",
+  );
+  await until(
+    () => document.querySelector('.inbox-detail-document [aria-label="Mermaid 流程图"] svg'),
+    "inline Mermaid SVG",
+  );
+  const node = document.querySelector<SVGRectElement>(
+    '.inbox-detail-document [aria-label="Mermaid 流程图"] .node rect',
+  )!;
+  check(
+    getComputedStyle(node).fill === "rgb(250, 250, 250)" && getComputedStyle(node).rx === "8px",
+    "Mermaid styles were blocked or node labels are unreadable",
+  );
+  const previousTheme = document.documentElement.getAttribute("data-theme");
+  document.documentElement.setAttribute("data-theme", "dark");
+  await new Promise(requestAnimationFrame);
+  check(getComputedStyle(node).fill === "rgb(32, 32, 32)", "Diagram did not follow the dark theme");
+  if (previousTheme === null) document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", previousTheme);
+  await capture("task-repair-markdown");
+  await close();
+  await click("在待执行新建任务");
+  await until(() => document.querySelector('[role="dialog"]'), "create modal");
+  const modal = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const centers: number[] = [];
+  for (let n = 0; n < 12; n++) {
+    await new Promise(requestAnimationFrame);
+    const box = modal.getBoundingClientRect();
+    centers.push(box.top + box.height / 2);
+  }
+  check(Math.max(...centers) - Math.min(...centers) < 4, "Modal jumped during opening");
+  await click("选择模型", modal);
+  const native = await until(
+    () =>
+      [...document.querySelectorAll<HTMLButtonElement>('.model-options [role="option"]')].find(
+        (node) => node.textContent?.trim() === "Codex 默认模型",
+      ),
+    "concrete native model catalog",
+  );
+  native.click();
+  await fill("任务名称", "指定模型验收");
+  await fill("任务说明", "BOARD_QUICK");
+  await click("创建任务");
+  const chosen = await until(
+    async () => (await all()).find((task) => task.title === "指定模型验收"),
+    "model task persisted",
+  );
+  check(chosen.nativeModel === "board-fixture", "Task did not persist concrete model");
+  await close();
+  return {
+    badgeColors: colors,
+    width,
+    resizedWidth: width + 16,
+    retainedConversation: true,
+    markdown: true,
+    mermaid: true,
+    modalCenters: centers,
+    nativeModel: chosen.nativeModel,
+  };
+}
+
+async function continuous(args: { command: string; peer: string; log: string }) {
+  const hub = useHub.getState();
+  const base = hub.agents[0];
+  const agents = ["cursor", "codebuddy"].map((id) => ({
+    ...base,
+    id,
+    name: id,
+    protocol: "acp" as const,
+    command: args.command,
+    args: [args.peer],
+    env: { LUMO_QA_CONTINUOUS_LOG: args.log },
+  }));
+  hub.update({
+    agents: [
+      ...hub.agents.filter((agent) => !["cursor", "codebuddy"].includes(agent.id)),
+      ...agents,
+    ],
+    detections: [
+      ...hub.detections.filter((detection) => !["cursor", "codebuddy"].includes(detection.id)),
+      ...agents.map((agent) => ({ id: agent.id, installed: true })),
+    ],
+  });
+  const results = [];
+  for (const [agentId, kind] of [
+    ["cursor", "goal"],
+    ["codebuddy", "goal"],
+    ["codebuddy", "loop"],
+  ] as const) {
+    const session = useHub.getState().newSession("single", "project-a", { activate: false })!;
+    useHub.getState().update({
+      sessions: useHub
+        .getState()
+        .sessions.map((s) =>
+          s.id === session.id ? { ...s, agentId, name: "持续执行验收", renamed: true } : s,
+        ),
+    });
+    check(
+      useHub.getState().agents.find((agent) => agent.id === agentId)?.command === args.command,
+      "Continuous QA must use the controlled fixture",
+    );
+    const objective = `ACP_${kind.toUpperCase()}_${session.id}`;
+    await useHub
+      .getState()
+      .send(kind === "goal" ? objective + " /goal" : `/loop 10s ${objective}`, [], {
+        sessionId: session.id,
+      });
+    const done = await until(
+      () => {
+        const current = useHub.getState().sessions.find((s) => s.id === session.id)!;
+        const turns = current.messages.filter((m) => m.role === "assistant");
+        return turns.length >= 2 &&
+          turns.every((m) => m.status === "completed") &&
+          (kind === "loop" || !current.execution)
+          ? current
+          : undefined;
+      },
+      `${agentId} ${kind} host continuation`,
+      45000,
+    );
+    if (kind === "loop") await useHub.getState().controlExecution(session.id, "pause");
+    check(done.messages[0].executionKind === kind, "User message lost execution tag");
+    check(
+      !done.messages[0].blocks[0].text.includes("/goal") &&
+        !done.messages[0].blocks[0].text.includes("/loop"),
+      "Command leaked into visible user text",
+    );
+    results.push({
+      agentId,
+      kind,
+      turns: done.messages.filter((m) => m.role === "assistant").length,
+    });
+  }
+  return results;
 }
 
 async function integration() {
@@ -701,6 +923,7 @@ async function snapshot() {
     order: entry.order,
     runId: entry.runId,
     reviews: entry.reviews || [],
+    resources: entry.resources || [],
   }));
   return { tasks, ids: { ...ids }, errors };
 }
@@ -813,7 +1036,8 @@ async function persistence(before: Awaited<ReturnType<typeof snapshot>>) {
         taskInboxStage(next) === previous.stage &&
         next.order === previous.order &&
         next.runId === previous.runId &&
-        JSON.stringify(next.reviews || []) === JSON.stringify(previous.reviews),
+        JSON.stringify(next.reviews || []) === JSON.stringify(previous.reviews) &&
+        JSON.stringify(next.resources || []) === JSON.stringify(previous.resources),
       "Task state/order/reviews changed on restart: " + previous.id,
     );
   }
@@ -832,6 +1056,275 @@ async function persistence(before: Awaited<ReturnType<typeof snapshot>>) {
   );
   check(errors.length === 0, "WebView errors after restart: " + errors.join("\n"));
   return { taskCount: tasks.length, reviewLoop: complete.id, errors };
+}
+
+async function connections() {
+  await close();
+  const hub = useHub.getState();
+  const source = hub.newSession("single", "project-a");
+  check(source, "Could not create original conversation");
+  useHub
+    .getState()
+    .update({ page: "workbench", activeSession: source.id, activeWorkspace: "project-a" });
+  await useHub.getState().send("BOARD_QUICK", [], { sessionId: source.id });
+  await until(
+    () =>
+      useHub
+        .getState()
+        .sessions.find((s) => s.id === source.id)
+        ?.messages.some((m) => m.role === "assistant" && m.status === "completed"),
+    "original conversation completes",
+  );
+  const count = sessionCount();
+  const taskCount = (await all()).length;
+  // This fixture omits the app header that normally opens the execution overview.
+  useHub.getState().update({ activityFloatEnabled: true });
+  useExecutionFloat.setState({ manualOpen: true });
+  await click("跟进为任务");
+  await until(() => document.querySelector('[role="dialog"]'), "follow task dialog");
+  await click("取消");
+  check((await all()).length === taskCount, "Cancelled follow-up created a task");
+  await click("跟进为任务");
+  await until(
+    () => named("确认创建") && !named("确认创建")!.disabled,
+    "Agent generated conversation task draft",
+  );
+  check(
+    field("任务名称")?.value === "完善登录页面的错误提示",
+    "Task title was not generated by the Agent",
+  );
+  check(
+    field("任务说明")?.value.includes("检查键盘操作"),
+    "Task instruction was not summarized by the Agent",
+  );
+  await click("重新生成");
+  await until(() => named("确认创建") && !named("确认创建")!.disabled, "regenerated task draft");
+  check(
+    (await all()).length === taskCount && sessionCount() === count,
+    "Generating a draft created a task or a conversation",
+  );
+  await fill("任务名称", "原会话跟进验收");
+  await click("确认创建");
+  const linked = await until(
+    async () => (await all()).find((i) => i.sessionId === source.id),
+    "linked original task",
+  );
+  check(
+    linked.executionLinked && taskInboxStage(linked) === "review",
+    "Original task did not project real completed run",
+  );
+  check(sessionCount() === count, "Following original conversation created a duplicate session");
+  await until(
+    () => document.querySelector(".conversation-task-link")?.textContent?.includes("待审核"),
+    "live conversation task status",
+  );
+  const header = document.querySelector<HTMLButtonElement>(".conversation-task-link button")!;
+  header.click();
+  await until(() => document.querySelector(".inbox-task-detail"), "navigate to linked task");
+  await tab("执行会话");
+  const root = document.querySelector<HTMLElement>(".inbox-task-conversation")!;
+  check(
+    root.querySelector('[aria-label="选择 Agent"]')?.textContent?.includes("Codex"),
+    "Task conversation must display its selected Agent",
+  );
+  check(
+    !root.textContent?.includes("任务隔离执行环境"),
+    "Task conversation exposed a separate execution environment label",
+  );
+  const trigger = root.querySelector<HTMLButtonElement>(
+    '.user-message-actions [aria-label="消息操作"]',
+  )!;
+  check(trigger, "Message task action menu is missing");
+  const openMessageTask = async () => {
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0 }),
+    );
+    trigger.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", button: 0 }),
+    );
+    const action = await until(
+      () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (el) => el.textContent?.trim() === "创建任务…",
+        ),
+      "message to task menu item",
+    );
+    action.click();
+    return until(
+      () => document.querySelector<HTMLElement>('[role="dialog"]'),
+      "message task dialog",
+    );
+  };
+  for (const method of ["escape", "cancel", "close"]) {
+    const dialog = await openMessageTask();
+    if (method === "escape")
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    else if (method === "cancel") await click("取消", dialog);
+    else dialog.querySelector<HTMLButtonElement>('.modal-header button[title="关闭弹窗"]')!.click();
+    await until(
+      () => !document.contains(dialog) && document.activeElement === trigger,
+      "task dialog restores source menu focus via " + method,
+    );
+  }
+  await openMessageTask();
+  await until(
+    () => named("确认创建") && !named("确认创建")!.disabled,
+    "Agent generated selected-message draft",
+  );
+  await capture("task-connections-create-modal");
+  await fill("任务名称", "消息事项独立任务验收");
+  await click("确认创建");
+  const pending = await until(
+    async () => (await all()).find((i) => i.title === "消息事项独立任务验收"),
+    "message task persisted",
+  );
+  check(
+    pending.state === "pending" && !pending.sessionId && pending.source.sessionId === source.id,
+    "Message task lost source or executed automatically",
+  );
+  check(sessionCount() === count, "Message task auto-created an execution session");
+  await refreshTaskInbox();
+  await open(pending);
+  await tab("关联资源");
+  const doc = await call<any>("plugin_requirements", {
+    pluginId: "qa.task-delivery",
+    action: "create",
+    sessionId: source.id,
+    args: {
+      title: "挂载到任务的真实需求",
+      text: "资源挂载验收正文",
+      commandId: "task-resource-create",
+    },
+  });
+  await click("挂载资源");
+  await click("挂载：挂载到任务的真实需求");
+  await until(
+    () =>
+      document.querySelector(".task-resource-row")?.textContent?.includes("挂载到任务的真实需求"),
+    "resource attached",
+  );
+  let current = await item(pending.id);
+  check(current.resources?.length === 1, "Resource association did not persist");
+  const attached = document.querySelector<HTMLButtonElement>(
+    ".task-resource-row .session-delivery-card",
+  )!;
+  attached.click();
+  const modal = await until(
+    () => document.querySelector<HTMLElement>(".task-inbox-delivery-modal"),
+    "attached resource opened inside task",
+  );
+  stillInTaskPage();
+  await until(
+    async () =>
+      (
+        await call<any>("plugin_storage", {
+          pluginId: "qa.task-delivery",
+          key: "qa.task.scope",
+          write: false,
+          value: null,
+        })
+      )?.resource?.id === doc.id,
+    "attached plugin reads exact record",
+  );
+  await click("返回任务", modal);
+  await call("plugin_requirements", {
+    pluginId: "qa.task-delivery",
+    action: "edit",
+    sessionId: source.id,
+    args: {
+      id: doc.id,
+      expectedRevision: 1,
+      text: "资源更新后的正文",
+      commandId: "task-resource-edit",
+    },
+  });
+  await click("刷新任务资源");
+  await until(
+    () => document.querySelector(".task-resource-row")?.textContent?.includes("正文 v2"),
+    "latest resource revision",
+  );
+  await capture("task-connections-resources");
+  await click("移除关联：挂载到任务的真实需求");
+  await until(async () => !(await item(pending.id)).resources?.length, "unlink persisted");
+  const retained = await call<any>("plugin_requirements", {
+    pluginId: "qa.task-delivery",
+    action: "get",
+    sessionId: source.id,
+    args: { id: doc.id },
+  });
+  check(retained.title === "挂载到任务的真实需求", "Removing link deleted original document");
+  await click("挂载：挂载到任务的真实需求");
+  current = await item(pending.id);
+  const longTitle = "需要完整展示的需求标题：" + "会话任务与插件资源协同验收".repeat(6);
+  const longResource = await call<{ id: string }>("plugin_requirements", {
+    pluginId: "qa.task-delivery",
+    action: "create",
+    sessionId: source.id,
+    args: { title: longTitle, text: "长标题布局验收", commandId: "task-resource-long-title" },
+  });
+  await click("刷新任务资源");
+  await click("挂载：" + longTitle);
+  await until(
+    () =>
+      [...document.querySelectorAll<HTMLElement>(".task-resource-row strong")].some((el) =>
+        el.textContent?.includes(longTitle),
+      ),
+    "long title attached",
+  );
+  document.documentElement.dataset.theme = "dark";
+  await capture("task-connections-resources-dark");
+  await getCurrentWindow().setSize(new LogicalSize(1050, 700));
+  await until(() => innerWidth <= 1050, "minimum native window");
+  const title = [...document.querySelectorAll<HTMLElement>(".task-resource-row strong")].find(
+    (el) => el.textContent?.includes(longTitle),
+  )!;
+  const lines = document.createRange();
+  lines.selectNodeContents(title);
+  check(
+    getComputedStyle(title).whiteSpace === "normal" && lines.getClientRects().length > 1,
+    "Long resource title did not wrap",
+  );
+  check(
+    [...document.querySelectorAll<HTMLElement>(".task-resource-choice strong")].every(
+      (el) => el.scrollWidth <= el.clientWidth + 1,
+    ),
+    "Picker resource title overflowed",
+  );
+  check(
+    document.documentElement.scrollWidth <= innerWidth + 1,
+    "Resource detail overflow escaped at minimum width",
+  );
+  await capture("task-connections-resources-minimum");
+  document.documentElement.dataset.theme = "light";
+  await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+  await until(() => innerWidth >= 1400, "restore native window after resources");
+  await capture("task-connections-resources");
+  const resourceExecution = await start(await item(pending.id));
+  await stage(resourceExecution.id, "review");
+  ids.connections = current.id;
+  await close();
+  await refreshTaskInbox();
+  await open(linked);
+  await tab("交付与审核");
+  await click("提出修改");
+  await fill("修改意见", "BOARD_QUICK 请继续原会话核对");
+  await click("提交修改并继续");
+  const rerun = await stage(linked.id, "review");
+  check(
+    rerun.sessionId === source.id && rerun.runId !== linked.runId,
+    "Following task could not continue in original conversation",
+  );
+  await close();
+  check(errors.length === 0, "Connection WebView errors: " + errors.join("\n"));
+  return {
+    linkedTask: linked.id,
+    originalSession: source.id,
+    messageTask: pending.id,
+    resource: doc.id,
+    longResource: longResource.id,
+    resourceRun: resourceExecution.runId,
+    continuedRun: rerun.runId,
+  };
 }
 
 async function menuTooltips() {
@@ -997,9 +1490,12 @@ const jobs: Record<string, (args: any) => Promise<unknown>> = {
   review,
   delete: remove,
   integration,
+  regressions,
+  continuous,
   snapshot,
   pluginDelivery,
   persistence,
+  connections,
 };
 
 void (async () => {
@@ -1008,7 +1504,13 @@ void (async () => {
     initializeTheme();
     const bootstrap = await (await fetch(endpoint + "/bootstrap")).json();
     const prior = await call<any>("load_state");
-    if (!prior?.agents?.some((agent: any) => agent.name === bootstrap.agent.name)) {
+    if (
+      !prior?.agents?.some(
+        (agent: any) =>
+          agent.command === bootstrap.agent.command &&
+          agent.args?.includes(bootstrap.agent.args[0]),
+      )
+    ) {
       await call("save_state", {
         snapshot: {
           ...initial,
@@ -1034,11 +1536,7 @@ void (async () => {
     await useHub.getState().init();
     useHub.getState().update({ page: "inbox", detections: [{ id: "codex", installed: true }] });
     await initTaskInbox();
-    createRoot(document.getElementById("root")!).render(
-      <div style={{ height: "100vh", display: "flex" }}>
-        <TaskInboxPage />
-      </div>,
-    );
+    createRoot(document.getElementById("root")!).render(<TaskConnectionWorkbench />);
     await until(
       () => document.querySelector(".inbox-workbench-header"),
       "production task board mount",

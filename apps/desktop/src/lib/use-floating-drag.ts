@@ -67,7 +67,15 @@ export function useFloatingDrag() {
   return {
     ref,
     style: position
-      ? ({ left: position.x, top: position.y, transform: "none" } as CSSProperties)
+      ? ({
+          left: position.x,
+          top: position.y,
+          right: "auto",
+          bottom: "auto",
+          margin: 0,
+          transform: "none",
+          translate: "none",
+        } as CSSProperties)
       : undefined,
     handle: {
       onPointerDown: (event: PointerEvent<HTMLDivElement>) => {

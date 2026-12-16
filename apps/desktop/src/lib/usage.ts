@@ -97,8 +97,8 @@ export async function flushUsageMetrics() {
   if (desktop) await syncPluginUsage().catch(() => {});
   await reporter?.flush();
 }
-export function recordAgentOutcome(status: string) {
-  reporter?.record(status);
+export function recordAgentOutcome(status: string, agentId?: string) {
+  reporter?.record(status, agentId);
 }
 export function recordFeatureUsage(metric: FeatureMetric) {
   reporter?.recordFeature(metric);

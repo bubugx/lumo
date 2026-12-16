@@ -8,6 +8,7 @@ import {
 } from "../lib/notifications";
 import { Modal } from "./Modal";
 import "./NotificationSettings.less";
+import { computerName, computerRequest } from "../lib/computer-workspace";
 const NotificationSettings = lazy(() =>
   import("./NotificationSettings").then((m) => ({
     default: m.NotificationSettings,
@@ -17,18 +18,28 @@ export function ScheduleNotificationPicker({
   value,
   onChange,
   disabled,
+  computerId,
 }: {
   value: string[];
   onChange: (ids: string[]) => void;
   disabled: boolean;
+  computerId?: string;
 }) {
-  const [channels, setChannels] = useState<NotificationChannel[]>([]);
+  const [channels, setChannels] = useState<
+    Pick<NotificationChannel, "id" | "name" | "kind" | "enabled">[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [managing, setManaging] = useState(false);
   useEffect(() => {
     let active = true;
-    listNotificationChannels()
+    const read = computerId
+      ? computerRequest<Pick<NotificationChannel, "id" | "name" | "kind" | "enabled">[]>(
+          computerId,
+          "schedule_channels",
+        )
+      : listNotificationChannels();
+    read
       .then((items) => {
         if (active) setChannels(items);
       })
@@ -41,9 +52,16 @@ export function ScheduleNotificationPicker({
     return () => {
       active = false;
     };
-  }, []);
+  }, [computerId]);
   const refresh = () => {
-    void listNotificationChannels()
+    void (
+      computerId
+        ? computerRequest<Pick<NotificationChannel, "id" | "name" | "kind" | "enabled">[]>(
+            computerId,
+            "schedule_channels",
+          )
+        : listNotificationChannels()
+    )
       .then((items) => {
         setChannels(items);
         setError("");
@@ -105,9 +123,20 @@ export function ScheduleNotificationPicker({
           恢复系统通知
         </Button>
       )}
-      <Button type="button" className="secondary" onClick={() => setManaging(true)}>
+      <Button
+        type="button"
+        className="secondary"
+        disabled={!!computerId}
+        title={computerId ? `请在 ${computerName(computerId)} 管理通知渠道配置` : undefined}
+        onClick={() => setManaging(true)}
+      >
         管理通知渠道
       </Button>
+      {computerId && (
+        <p className="notification-help">
+          仅使用 {computerName(computerId)} 的通知渠道，渠道配置由该电脑管理。
+        </p>
+      )}
       {error && <MessageFeedback>{error}</MessageFeedback>}
       {managing && (
         <Modal

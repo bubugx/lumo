@@ -12,17 +12,38 @@
     "./select": "./select.tsx",
     "./dialog": "./dialog.tsx",
     "./tooltip": "./tooltip.tsx",
-    "./motion": "./motion.ts"
+    "./motion": "./motion.ts",
+    "./rich-editor": "./rich-editor.tsx",
+    "./mention-suggestions": "./mention-suggestions.ts",
+    "./composer": "./composer.tsx",
+    "./composer-files": "./composer-files.ts",
+    "./mermaid": "./mermaid.tsx",
+    "./mermaid-theme": "./mermaid-theme.ts"
   },
   "peerDependencies": {
-    "react": "^19.0.0"
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "dependencies": {
     "@radix-ui/react-tooltip": "^1.4.4",
     "@radix-ui/react-select": "^2.4.1",
-    "lucide-react": "^0.468.0"
+    "lucide-react": "^0.468.0",
+    "@tiptap/core": "3.32.1",
+    "@tiptap/react": "3.32.1",
+    "@tiptap/starter-kit": "3.32.1",
+    "@tiptap/markdown": "3.32.1",
+    "@tiptap/extension-placeholder": "3.32.1",
+    "@tiptap/extension-mention": "3.32.1",
+    "@tiptap/suggestion": "3.32.1",
+    "@tiptap/pm": "3.32.1",
+    "mermaid": "^11.17.2",
+    "@lumo/protocol": "workspace:*"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
   }
 }

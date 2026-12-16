@@ -1,11 +1,14 @@
 // A local Codex app-server peer used by the workflow desktop acceptance test.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 
 const log = process.env.LUMO_QA_WORKFLOW_LOG;
+process.on("uncaughtExceptionMonitor", (error) => {
+  appendFileSync(log, JSON.stringify({ peerError: String(error.stack || error) }) + "\n");
+});
 const runner = process.argv[2];
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
 const ok = (request, result) => send({ id: request.id, result });
@@ -62,10 +65,22 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.equal(settings.sandbox, "read-only");
         assert.deepEqual(settings.config.mcp_servers, {});
         assert.match(settings.developerInstructions, /工作流编排助手/);
-        assert.equal(JSON.parse(prompt).at(-1).content, "QA_NAME_FLOW");
+        const messages = JSON.parse(prompt.split("\n\n[Lumo")[0].split("\n\n用户附加的文件")[0]);
+        assert.ok(messages.at(-1).content.replaceAll("\\", "").startsWith("QA_NAME_FLOW"));
+        const images = request.params.input.filter((item) => item.type === "localImage");
+        assert.equal(images.length, 1, "Selected image must reach the native Codex protocol");
+        assert.equal(
+          readFileSync(images[0].path).subarray(0, 8).toString("hex"),
+          "89504e470d0a1a0a",
+        );
         appendFileSync(
           log,
-          JSON.stringify({ authoring: true, runner, model: settings.model }) + "\n",
+          JSON.stringify({
+            authoring: true,
+            runner,
+            model: settings.model,
+            images: images.length,
+          }) + "\n",
         );
         activeTurn = randomUUID();
         ok(request, { turn: { id: activeTurn } });

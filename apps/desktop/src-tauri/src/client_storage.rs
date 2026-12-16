@@ -37,6 +37,7 @@ fn configure(db:&Connection)->rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS client_migrations(namespace TEXT PRIMARY KEY,source TEXT NOT NULL,backup TEXT NOT NULL,rows INTEGER NOT NULL,at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS plugin_records(plugin TEXT NOT NULL,collection TEXT NOT NULL,key_hash TEXT NOT NULL,key_name TEXT,value TEXT NOT NULL,bytes INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(plugin,collection,key_hash));
+      CREATE INDEX IF NOT EXISTS plugin_records_metadata ON plugin_records(plugin,collection,key_hash,key_name,bytes,updated);
       CREATE TABLE IF NOT EXISTS plugin_project_grants(plugin TEXT PRIMARY KEY,value TEXT NOT NULL);")
 }
 fn identifier(s:&str)->Result<String,String>{if !s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){Ok(format!("\"{s}\""))}else{Err("存储表标识无效".into())}}
@@ -112,22 +113,34 @@ pub fn records(root:&Path,plugin:&str,action:&str,args:&Value)->Result<Value,Str
     if action=="get"{let raw:Option<String>=db.query_row("SELECT value FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3",params![plugin,c,keyhash(key(args)?)],|r|r.get(0)).optional().map_err(err)?;return raw.map(|s|serde_json::from_str(&s).map_err(err)).unwrap_or(Ok(Value::Null));}
     if action=="stats"{let (count,bytes):(i64,i64)=db.query_row("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM plugin_records WHERE plugin=?1",[plugin],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;return Ok(json!({"records":count,"bytes":bytes,"quota":8*1024*1024}));}
     if action=="list" {
+      let read=db.transaction().map_err(err)?;
       let prefix=args["prefix"].as_str().unwrap_or("");let limit=args["limit"].as_i64().unwrap_or(50).clamp(1,100);let offset=args["offset"].as_i64().unwrap_or(0).max(0);
       let predicate="plugin=?1 AND collection=?2 AND (?3='' OR substr(key_name,1,length(?3))=?3)";
-      let total:i64=db.query_row(&format!("SELECT COUNT(*) FROM plugin_records WHERE {predicate}"),params![plugin,c,prefix],|r|r.get(0)).map_err(err)?;
-      let mut q=db.prepare(&format!("SELECT key_name,key_hash,value,bytes,updated FROM plugin_records WHERE {predicate} ORDER BY key_hash LIMIT ?4 OFFSET ?5")).map_err(err)?;
-      let rows=q.query_map(params![plugin,c,prefix,limit,offset],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?))).map_err(err)?;
-      let mut items=Vec::new();for row in rows{let (k,id,v,b,t)=row.map_err(err)?;let mut item=json!({"key":k,"recordId":id,"bytes":b,"updatedAt":t});if args["includeValues"]==true{item["value"]=serde_json::from_str(&v).map_err(err)?;}items.push(item);}
+      let total:i64=read.query_row(&format!("SELECT COUNT(*) FROM plugin_records WHERE {predicate}"),params![plugin,c,prefix],|r|r.get(0)).map_err(err)?;
+      let value=if args["includeValues"]==true{"value"}else{"NULL"};
+      let mut q=read.prepare(&format!("SELECT key_name,key_hash,{value},bytes,updated FROM plugin_records WHERE {predicate} ORDER BY key_hash LIMIT ?4 OFFSET ?5")).map_err(err)?;
+      let rows=q.query_map(params![plugin,c,prefix,limit,offset],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?))).map_err(err)?;
+      let mut items=Vec::new();for row in rows{let (k,id,v,b,t)=row.map_err(err)?;let mut item=json!({"key":k,"recordId":id,"bytes":b,"updatedAt":t});if let Some(v)=v{item["value"]=serde_json::from_str(&v).map_err(err)?;}items.push(item);}
       return Ok(json!({"items":items,"total":total}));
     }
-    let operations=if action=="batch"{args["operations"].as_array().filter(|xs|!xs.is_empty()&&xs.len()<=100).cloned().ok_or("批量操作需要 1–100 项")?}else{vec![{let mut v=args.clone();v["type"]=json!(action);v}]};
-    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let operations=if action=="batch"{args["operations"].as_array().filter(|xs|!xs.is_empty()&&xs.len()<=100).map(Vec::as_slice).ok_or("批量操作需要 1–100 项")?}else{std::slice::from_ref(args)};
+    let mut changes=Vec::with_capacity(operations.len());
     for op in operations {
-      let c=collection(&op)?;let k=key(&op)?;let h=keyhash(k);
-      match op["type"].as_str().unwrap_or("") {
-        "set"=>{let value=op.get("value").unwrap_or(&Value::Null).to_string();if value.len()>1024*1024{return Err("单项存储不能超过 1 MB".into());}tx.execute("INSERT INTO plugin_records VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(plugin,collection,key_hash) DO UPDATE SET key_name=excluded.key_name,value=excluded.value,bytes=excluded.bytes,updated=excluded.updated",params![plugin,c,h,k,value,value.len() as i64,now()]).map_err(err)?;}
-        "delete"=>{tx.execute("DELETE FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3",params![plugin,c,h]).map_err(err)?;}
+      let c=collection(op)?;let k=key(op)?;let h=keyhash(k);
+      let value=match if action=="batch"{op["type"].as_str().unwrap_or("")}else{action} {
+        "set"=>{let value=op.get("value").unwrap_or(&Value::Null).to_string();if value.len()>1024*1024{return Err("单项存储不能超过 1 MB".into());}Some(value)}
+        "delete"=>None,
         _=>return Err("不支持的存储操作".into())
+      };
+      changes.push((c,k,h,value));
+    }
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    {
+      let mut set=tx.prepare("INSERT INTO plugin_records VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(plugin,collection,key_hash) DO UPDATE SET key_name=excluded.key_name,value=excluded.value,bytes=excluded.bytes,updated=excluded.updated").map_err(err)?;
+      let mut delete=tx.prepare("DELETE FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3").map_err(err)?;
+      for (c,k,h,value) in changes {
+        if let Some(value)=value{set.execute(params![plugin,c,h,k,value,value.len() as i64,now()]).map_err(err)?;}
+        else{delete.execute(params![plugin,c,h]).map_err(err)?;}
       }
     }
     let bytes:i64=tx.query_row("SELECT COALESCE(SUM(bytes),0) FROM plugin_records WHERE plugin=?1",[plugin],|r|r.get(0)).map_err(err)?;
@@ -158,6 +171,9 @@ pub fn initialize(root:&Path)->Result<(),String>{
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "client_storage_checks.rs"]
+mod storage_checks;
 #[cfg(test)]
 mod tests {
  use super::*;

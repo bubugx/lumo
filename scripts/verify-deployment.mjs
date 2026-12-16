@@ -12,6 +12,7 @@ import {
   deploymentAdmin,
 } from "./deployment-environment.mjs";
 import { pluginPackages, preparedPluginPackages } from "./plugin-packages.mjs";
+import { verifyMobileIcons } from "./lib/verify-mobile-icons.mjs";
 const environment = deploymentEnvironment();
 const admin = deploymentAdmin(environment);
 const { values } = parseArgs({
@@ -295,6 +296,8 @@ try {
     (await page.locator("body").innerText()).includes("同步项目和会话"),
     "Mobile web application renders",
   );
+  report.mobileIcons = await verifyMobileIcons(page);
+  check(true, "Mobile icon font and private-use glyph load through Nginx");
   check(errors.length === 0, "No browser runtime errors");
   report.artifacts = manifest.artifacts.map((a) => a.platform);
   report.checkedAt = new Date().toISOString();

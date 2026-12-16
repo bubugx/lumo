@@ -320,6 +320,7 @@ export interface Message {
   nativeKey?: string;
   profileId?: string;
   executionId?: string;
+  executionKind?: "goal" | "loop";
   teamRunId?: string;
   teamTaskId?: string;
   teamTaskTitle?: string;
@@ -331,6 +332,16 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  remoteCreationId?: string;
+  historyImport?: {
+    key: string;
+    revision: string;
+    agentId: string;
+    source: string;
+    sourceSessionId: string;
+    sourceDirectory: string;
+    importedAt: number;
+  };
   roleContext?: { signature: string; fromMessage: number };
   collaborationView?: "full" | "summary";
   inboxId?: string;

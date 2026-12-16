@@ -88,6 +88,7 @@ fn detach(
             &host_sessions::Mutation {
                 create: vec![],
                 invalidate_native: vec![session.into()],
+            archive: Default::default(),
             },
         )?
         .event

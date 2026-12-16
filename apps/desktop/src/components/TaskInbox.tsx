@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useComputerWorkspace } from "../lib/computer-workspace";
+import { isComputerSessionExecution } from "../lib/computer-tasks";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   Button,
   Checkbox,
@@ -22,6 +24,7 @@ import {
   Minimize2,
   PanelLeft,
   Plus,
+  Cable,
   Settings2,
   Trash2,
   X,
@@ -35,9 +38,25 @@ import {
 } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
 import { errorText, uid } from "../lib/bridge";
-import { inboxDraft, taskInbox, useTaskInbox } from "../lib/task-inbox";
+import { inboxDraft as localInboxDraft } from "../lib/task-inbox";
+import {
+  routedTaskInbox as taskInbox,
+  computerTaskClient,
+  computerTaskDraft,
+  computerTaskPageSnapshot,
+  computerTaskCatalog,
+  useComputerTaskPage,
+} from "../lib/computer-tasks";
+import { computerReference } from "../lib/computer-identity";
+import { computerName, leaveComputerSession, openComputerSession } from "../lib/computer-workspace";
+import {
+  ComputerPageStatus,
+  ComputerScopePicker,
+  useComputerPageStatus,
+} from "./ComputerScopePicker";
+import { ComputerConversation } from "./ComputerConversation";
 import { ConversationSessionScope } from "../lib/conversation-scope";
-import { taskInboxExecutionUnavailable } from "../lib/task-inbox-availability";
+import { computerTaskUnavailable as taskInboxExecutionUnavailable } from "../lib/computer-tasks";
 import { taskInboxNeedsAttention as isAttention } from "../lib/task-inbox-attention";
 import { Menu, Select } from "./Select";
 import { Popover } from "./Popover";
@@ -54,12 +73,20 @@ import { TaskInboxFields } from "./TaskInboxFields";
 import { TaskInboxReview } from "./TaskInboxReview";
 import { TaskInboxArtifactPreview } from "./TaskInboxArtifactPreview";
 import { TaskInboxDeliveryPreview } from "./TaskInboxDeliveryPreview";
+import { TaskInboxResources } from "./TaskInboxResources";
 import { Conversation } from "./Conversation";
+import { MessageMarkdown } from "./MessageMarkdown";
+import { ResizeHandle } from "./ResizeHandle";
 import "./TaskInbox.less";
 
 type View = "all" | "attention" | "running" | "review" | "done";
-type DetailTab = "task" | "session" | "review" | "source";
-type Preferences = { hidden: InboxBoardStage[]; compact: boolean; sidebar: boolean };
+type DetailTab = "task" | "session" | "review" | "source" | "resources";
+type Preferences = {
+  hidden: InboxBoardStage[];
+  compact: boolean;
+  sidebar: boolean;
+  detailWidth: number;
+};
 const preferenceKey = "lumo.task-board.preferences.v1";
 function preferences(): Preferences {
   try {
@@ -70,9 +97,12 @@ function preferences(): Preferences {
         : [],
       compact: !!saved.compact,
       sidebar: saved.sidebar !== false,
+      detailWidth: Number.isFinite(saved.detailWidth)
+        ? Math.max(445, Math.min(1400, saved.detailWidth))
+        : 760,
     };
   } catch {
-    return { hidden: [], compact: false, sidebar: true };
+    return { hidden: [], compact: false, sidebar: true, detailWidth: 760 };
   }
 }
 const viewNames: Record<View, string> = {
@@ -84,13 +114,27 @@ const viewNames: Record<View, string> = {
 };
 
 export function TaskInboxPage() {
-  const hub = useHub();
-  const version = useTaskInbox((state) => state.page);
+  const localHub = useHub();
+  const computerPage = useComputerTaskPage();
+  const computerStatus = useComputerPageStatus("tasks", computerPage.pages);
+  const authorizedComputers = useComputerWorkspace((state) => state.computers);
+  const hub = computerTaskCatalog(localHub, "all");
+  const version = computerPage.page;
+  const creationComputer = useRef<string | undefined>(undefined);
+  const inboxDraft = (item?: TaskInboxItem) => {
+    const deviceId =
+      computerReference(item?.id)?.deviceId || (!item ? creationComputer.current : undefined);
+    return deviceId ? computerTaskDraft(deviceId, item) : localInboxDraft(item);
+  };
   const [items, setItems] = useState<TaskInboxItem[]>([]);
   const [loaded, setLoaded] = useState(false),
     [loadError, setLoadError] = useState("");
   const [item, setItem] = useState<TaskInboxItem>();
   const [draft, setDraft] = useState<TaskInboxDraft>(inboxDraft);
+  useEffect(() => {
+    const owner = computerReference(item?.id)?.deviceId;
+    if (owner && !authorizedComputers.some((computer) => computer.id === owner)) setItem(undefined);
+  }, [authorizedComputers, item?.id]);
   const [tab, setTab] = useState<DetailTab>("task"),
     [expanded, setExpanded] = useState(false);
   const [sources, setSources] = useState(false),
@@ -120,10 +164,11 @@ export function TaskInboxPage() {
   itemRef.current = item;
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
-  const load = async () => {
+  const load = async (fetch = true) => {
     const token = ++request.current;
     try {
-      const next = await taskInbox.listAll();
+      if (fetch) await computerPage.refresh();
+      const next = computerTaskPageSnapshot(computerPage.scope);
       if (request.current !== token) return;
       setItems(next.items);
       setLoaded(true);
@@ -132,14 +177,20 @@ export function TaskInboxPage() {
       const opened = itemRef.current;
       if (opened && !pending.current) {
         const summary = next.items.find((entry) => entry.id === opened.id);
-        if (!summary) setItem(undefined);
+        if (
+          !summary &&
+          (computerPage.scope === "all" ||
+            (computerReference(opened.id)?.deviceId || "local") === computerPage.scope)
+        )
+          setItem(undefined);
         else if (
-          summary.revision !== opened.revision ||
-          summary.runId !== opened.runId ||
-          summary.controlPending !== opened.controlPending ||
-          summary.stage !== opened.stage ||
-          summary.executionStatus !== opened.executionStatus ||
-          summary.executionWaiting !== opened.executionWaiting
+          summary &&
+          (summary.revision !== opened.revision ||
+            summary.runId !== opened.runId ||
+            summary.controlPending !== opened.controlPending ||
+            summary.stage !== opened.stage ||
+            summary.executionStatus !== opened.executionStatus ||
+            summary.executionWaiting !== opened.executionWaiting)
         ) {
           const full = await taskInbox.get(opened.id);
           if (request.current === token && itemRef.current?.id === full.id) setItem(full);
@@ -153,7 +204,7 @@ export function TaskInboxPage() {
     }
   };
   useEffect(() => {
-    void load();
+    void load(false);
     return () => {
       request.current++;
     };
@@ -205,6 +256,15 @@ export function TaskInboxPage() {
     hub.agents.find((agent) => agent.id === id)?.name || "未选择执行器";
   const open = async (next: TaskInboxItem) => {
     if (pending.current) return;
+    if (isComputerSessionExecution(next)) {
+      const source = computerReference(next.sessionId);
+      if (source) openComputerSession(source.deviceId, source.id);
+      else {
+        leaveComputerSession();
+        localHub.update({ activeSession: next.sessionId, page: "workbench" });
+      }
+      return;
+    }
     const token = ++active.current;
     try {
       const full = await taskInbox.get(next.id);
@@ -234,7 +294,7 @@ export function TaskInboxPage() {
     } finally {
       pending.current = false;
       setBusy("");
-      await load();
+      await load(false);
     }
   };
   const replace = (updated: TaskInboxItem) => {
@@ -249,6 +309,10 @@ export function TaskInboxPage() {
     if (pending.current) return;
     active.current++;
     setItem(undefined);
+    creationComputer.current =
+      computerPage.scope === "all" || computerPage.scope === "local"
+        ? undefined
+        : computerPage.scope;
     setDraft(inboxDraft());
     setCreateStage(stage);
     setEvidence("");
@@ -257,10 +321,11 @@ export function TaskInboxPage() {
     setCreating(true);
   };
   const remove = async (entries: TaskInboxItem[]) => {
+    entries = entries.filter((entry) => !isComputerSessionExecution(entry));
     if (!entries.length || pending.current) return;
     if (
       !(await confirmAction(
-        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联会话保留。`,
+        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联执行会话将同步归档。`,
         { title: "永久删除任务", confirmText: "永久删除", danger: true },
       ))
     )
@@ -274,6 +339,7 @@ export function TaskInboxPage() {
     });
   };
   const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
+    if (isComputerSessionExecution(entry)) return;
     if (taskInboxStage(entry) === "review" && stage === "running") {
       setRework(entry);
       setReviewNote("");
@@ -320,7 +386,7 @@ export function TaskInboxPage() {
       if (["review", "done"].includes(createStage) && !evidence.trim())
         throw new Error("请填写交付依据");
       if (createStage === "clarify" && !clarification.trim()) throw new Error("请填写待澄清内容");
-      const created = await taskInbox.create(
+      const created = await computerTaskClient(creationComputer.current).create(
         draft,
         createStage,
         creationKey.current,
@@ -367,6 +433,8 @@ export function TaskInboxPage() {
   const visibleStages = inboxStages
     .filter((stage) => !prefs.hidden.includes(stage.id))
     .map((stage) => stage.id);
+  const remoteSession = computerReference(item?.sessionId);
+  const remoteComputer = computerReference(item?.id)?.deviceId;
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
     : undefined;
@@ -415,88 +483,102 @@ export function TaskInboxPage() {
               <PanelLeft size={16} />
             </Button>
           </div>
-          <Button
-            className="secondary inbox-sidebar-new"
-            disabled={!!busy}
-            onClick={() => create()}
-          >
-            <Plus size={15} />
-            新建任务
-          </Button>
-          <div className="inbox-sidebar-label">任务视图</div>
-          <nav aria-label="任务视图">
-            {views.map(({ id, icon: Icon }) => (
-              <Button
-                key={id}
-                className={`inbox-sidebar-view${view === id && !project ? " active" : ""}`}
-                onClick={() => chooseView(id)}
-                aria-current={view === id && !project ? "page" : undefined}
-              >
-                <Icon size={15} />
-                <span>{viewNames[id]}</span>
-                <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
-              </Button>
-            ))}
-          </nav>
-          {!!projects.length && (
-            <div className="inbox-project-groups">
-              <div className="inbox-sidebar-label">项目任务</div>
-              {projects.map((id) => {
-                const entries = items.filter(
-                  (entry) =>
-                    entry.workspaceId === id &&
-                    entry.executionLinked &&
-                    entry.sessionId &&
-                    entry.runId,
-                );
-                const folded = collapsed.includes(id);
-                return (
-                  <section key={id} className="inbox-project-group">
-                    <div className="inbox-project-heading">
-                      <Button
-                        className="icon-button"
-                        aria-label={`${folded ? "展开" : "收起"}项目任务：${projectName(id)}`}
-                        onClick={() =>
-                          setCollapsed((previous) =>
-                            folded ? previous.filter((value) => value !== id) : [...previous, id],
-                          )
-                        }
-                      >
-                        {folded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      </Button>
-                      <Button
-                        className={project === id ? "active" : ""}
-                        aria-label={`筛选项目：${projectName(id)}`}
-                        onClick={() => chooseView("all", id)}
-                      >
-                        <Folder size={14} />
-                        <span>{projectName(id)}</span>
-                        <small>{entries.length}</small>
-                      </Button>
-                    </div>
-                    {!folded && (
-                      <div className="inbox-project-task-list">
-                        {entries.map((entry) => (
-                          <Button
-                            key={entry.id}
-                            className={item?.id === entry.id ? "active" : ""}
-                            onClick={() => void open(entry)}
-                            aria-label={`查看项目任务：${entry.title}`}
-                          >
-                            <span className={`inbox-project-task-dot ${taskInboxStage(entry)}`} />
-                            <span>{entry.title}</span>
-                          </Button>
-                        ))}
+          <div className="inbox-sidebar-scroll">
+            <Button
+              className="secondary inbox-sidebar-new"
+              disabled={!!busy}
+              onClick={() => create()}
+            >
+              <Plus size={15} />
+              新建任务
+            </Button>
+            <div className="inbox-sidebar-label">任务视图</div>
+            <nav aria-label="任务视图">
+              {views.map(({ id, icon: Icon }) => (
+                <Button
+                  key={id}
+                  className={`inbox-sidebar-view${view === id && !project ? " active" : ""}`}
+                  onClick={() => chooseView(id)}
+                  aria-current={view === id && !project ? "page" : undefined}
+                >
+                  <Icon size={15} />
+                  <span>{viewNames[id]}</span>
+                  <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
+                </Button>
+              ))}
+            </nav>
+            {!!projects.length && (
+              <div className="inbox-project-groups">
+                <div className="inbox-sidebar-label">项目任务</div>
+                {projects.map((id) => {
+                  const entries = items.filter(
+                    (entry) =>
+                      entry.workspaceId === id &&
+                      entry.executionLinked &&
+                      entry.sessionId &&
+                      entry.runId,
+                  );
+                  const folded = collapsed.includes(id);
+                  return (
+                    <section key={id} className="inbox-project-group">
+                      <div className="inbox-project-heading">
+                        <Button
+                          className="icon-button"
+                          aria-label={`${folded ? "展开" : "收起"}项目任务：${projectName(id)}`}
+                          onClick={() =>
+                            setCollapsed((previous) =>
+                              folded ? previous.filter((value) => value !== id) : [...previous, id],
+                            )
+                          }
+                        >
+                          {folded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                        </Button>
+                        <Button
+                          className={project === id ? "active" : ""}
+                          aria-label={`筛选项目：${projectName(id)}`}
+                          onClick={() => chooseView("all", id)}
+                        >
+                          <Folder size={14} />
+                          <span>{projectName(id)}</span>
+                          <small>{entries.length}</small>
+                        </Button>
                       </div>
-                    )}
-                  </section>
-                );
-              })}
-            </div>
-          )}
-          <div className="inbox-sidebar-bottom">
-            <Button onClick={() => setSources(true)}>接入与测试</Button>
+                      {!folded && (
+                        <div className="inbox-project-task-list">
+                          {entries.map((entry) => (
+                            <Button
+                              key={entry.id}
+                              className={item?.id === entry.id ? "active" : ""}
+                              onClick={() => void open(entry)}
+                              aria-label={`查看项目任务：${entry.title}`}
+                            >
+                              <span className={`inbox-project-task-dot ${taskInboxStage(entry)}`} />
+                              <span>{entry.title}</span>
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
           </div>
+          <footer className="inbox-sidebar-bottom">
+            <Button
+              onClick={() => {
+                if (computerPage.scope !== "local" && computerPage.scope !== "all") {
+                  localHub.notify("接入配置由执行电脑管理，请在该电脑的设置中查看。");
+                  return;
+                }
+                setSources(true);
+              }}
+            >
+              <Cable size={16} aria-hidden="true" />
+              <span>接入与测试</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </Button>
+          </footer>
         </aside>
         <main className="inbox-workbench-main">
           <header className="inbox-workbench-header">
@@ -515,6 +597,7 @@ export function TaskInboxPage() {
               onValueChange={(value) => chooseView(value as View)}
               options={views.map(({ id }) => ({ value: id, label: viewNames[id] }))}
             />
+            <ComputerScopePicker section="tasks" />
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
             <span className="inbox-header-spacer" />
             <Popover
@@ -706,7 +789,13 @@ export function TaskInboxPage() {
                 <Checkbox
                   checked={!!visible.length && visible.every((entry) => checked.includes(entry.id))}
                   onChange={(event) =>
-                    setChecked(event.target.checked ? visible.map((entry) => entry.id) : [])
+                    setChecked(
+                      event.target.checked
+                        ? visible
+                            .filter((entry) => !isComputerSessionExecution(entry))
+                            .map((entry) => entry.id)
+                        : [],
+                    )
                   }
                 />
                 已选 {checked.length} 项
@@ -731,6 +820,7 @@ export function TaskInboxPage() {
               </Button>
             </div>
           )}
+          <ComputerPageStatus status={computerStatus} onRetry={() => void load()} />
           <div className={`inbox-workbench-content${item ? " has-detail" : ""}`}>
             {!loaded && loadError ? (
               <ErrorState error={loadError} title="无法读取任务">
@@ -738,13 +828,14 @@ export function TaskInboxPage() {
                   重试
                 </Button>
               </ErrorState>
-            ) : !loaded ? (
+            ) : !loaded || (!items.length && computerStatus.initial) ? (
               <div className="inbox-board-loading" role="status">
-                正在读取任务…
+                {computerStatus.retry ? "连接执行电脑后可读取任务。" : "正在读取任务…"}
               </div>
             ) : (
               <TaskInboxBoard
                 items={visible}
+                isReadOnly={isComputerSessionExecution}
                 selectedId={item?.id}
                 checked={checked}
                 selecting={selecting}
@@ -773,7 +864,10 @@ export function TaskInboxPage() {
                   setSelecting(true);
                   setChecked(
                     visible
-                      .filter((entry) => taskInboxStage(entry) === stage)
+                      .filter(
+                        (entry) =>
+                          taskInboxStage(entry) === stage && !isComputerSessionExecution(entry),
+                      )
                       .map((entry) => entry.id),
                   );
                 }}
@@ -790,7 +884,18 @@ export function TaskInboxPage() {
               <section
                 className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}`}
                 aria-label="任务详情"
+                style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
               >
+                {!expanded && (
+                  <ResizeHandle
+                    label="调整任务详情宽度"
+                    value={prefs.detailWidth}
+                    min={445}
+                    max={Math.max(445, Math.min(1400, window.innerWidth - 80))}
+                    reverse
+                    onChange={(detailWidth) => updatePrefs({ detailWidth })}
+                  />
+                )}
                 <header className="inbox-task-detail-header">
                   <div className="inbox-detail-topline">
                     <span>
@@ -828,6 +933,11 @@ export function TaskInboxPage() {
                     </div>
                   </div>
                   <h2>{item.title}</h2>
+                  {remoteComputer && (
+                    <span className="computer-task-source">
+                      在 {computerName(remoteComputer)} 执行
+                    </span>
+                  )}
                 </header>
                 <div className="inbox-detail-tabs" role="group" aria-label="任务详情内容">
                   {(
@@ -835,6 +945,7 @@ export function TaskInboxPage() {
                       ["task", "任务"],
                       ["session", "执行会话"],
                       ["review", "交付与审核"],
+                      ["resources", "关联资源"],
                       ["source", "来源记录"],
                     ] as const
                   ).map(([id, label]) => (
@@ -850,56 +961,61 @@ export function TaskInboxPage() {
                 </div>
                 <div className="inbox-task-detail-body">
                   {tab === "task" && (
-                    <div className="inbox-detail-document">
+                    <div className={editable ? "inbox-detail-editor" : "inbox-detail-document"}>
                       {editable ? (
                         <>
-                          <TaskInboxFields
-                            draft={draft}
-                            item={item}
-                            disabled={!!busy}
-                            onChange={change}
-                          />
-                          {item.clarificationNote && taskInboxStage(item) === "clarify" && (
-                            <p className="inbox-clarification-note">
-                              待澄清：{item.clarificationNote}
-                            </p>
-                          )}
-                          <footer className="inbox-editor-actions">
-                            <Button
-                              className="secondary"
-                              disabled={!!busy || !draft.title.trim()}
-                              loading={busy === "save"}
-                              onClick={saveDraft}
-                            >
-                              保存任务
-                            </Button>
-                            <Button
-                              className="primary"
-                              disabled={
-                                !!busy ||
-                                !!executionUnavailable ||
-                                !!taskInboxMissing({ ...item, ...draft })
-                              }
-                              loading={busy === "start"}
-                              onClick={start}
-                            >
-                              开始执行
-                            </Button>
+                          <div className="inbox-editor-fields">
+                            <TaskInboxFields
+                              draft={draft}
+                              computerId={remoteComputer}
+                              item={item}
+                              disabled={!!busy}
+                              onChange={change}
+                            />
+                            {item.clarificationNote && taskInboxStage(item) === "clarify" && (
+                              <p className="inbox-clarification-note">
+                                待澄清：{item.clarificationNote}
+                              </p>
+                            )}
+                          </div>
+                          <footer className="inbox-editor-footer">
+                            <div className="inbox-editor-actions">
+                              <Button
+                                className="secondary"
+                                disabled={!!busy || !draft.title.trim()}
+                                loading={busy === "save"}
+                                onClick={saveDraft}
+                              >
+                                保存任务
+                              </Button>
+                              <Button
+                                className="primary"
+                                disabled={
+                                  !!busy ||
+                                  !!executionUnavailable ||
+                                  !!taskInboxMissing({ ...item, ...draft })
+                                }
+                                loading={busy === "start"}
+                                onClick={start}
+                              >
+                                开始执行
+                              </Button>
+                            </div>
+                            {executionUnavailable && (
+                              <p className="inbox-muted" role="status">
+                                {executionUnavailable}
+                              </p>
+                            )}
                           </footer>
-                          {executionUnavailable && (
-                            <p className="inbox-muted" role="status">
-                              {executionUnavailable}
-                            </p>
-                          )}
                         </>
                       ) : (
                         <>
                           <h3>任务目标</h3>
-                          <p className="inbox-readonly">{item.instruction}</p>
+                          <MessageMarkdown text={item.instruction} />
                           {item.note && (
                             <>
                               <h3>补充要求</h3>
-                              <p className="inbox-readonly">{item.note}</p>
+                              <MessageMarkdown text={item.note} />
                             </>
                           )}
                           <div className="inbox-task-facts">
@@ -929,33 +1045,42 @@ export function TaskInboxPage() {
                       )}
                     </div>
                   )}
-                  {item.sessionId && item.executionLinked && session && (
+                  {item.sessionId && item.executionLinked && (session || remoteSession) && (
                     <div
                       className="inbox-task-conversation"
                       hidden={tab !== "session"}
                       inert={tab !== "session"}
                     >
-                      <Conversation key={item.sessionId} sessionId={item.sessionId} embedded />
+                      {remoteSession ? (
+                        <ComputerConversation
+                          key={item.sessionId}
+                          target={{ deviceId: remoteSession.deviceId, sessionId: remoteSession.id }}
+                          embedded
+                        />
+                      ) : (
+                        <Conversation key={item.sessionId} sessionId={item.sessionId} embedded />
+                      )}
                     </div>
                   )}
-                  {tab === "session" && !(item.sessionId && item.executionLinked && session) && (
-                    <Empty
-                      size="compact"
-                      image={<Inbox />}
-                      title={item.sessionId ? "关联会话暂不可用" : "任务尚无执行会话"}
-                      description={
-                        item.sessionId
-                          ? "任务记录仍然保留，可刷新后重试。"
-                          : item.recordedStage
-                            ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
-                            : "确认任务说明后开始执行，会在这里显示完整会话。"
-                      }
-                    >
-                      <Button className="secondary" onClick={() => void load()}>
-                        刷新任务
-                      </Button>
-                    </Empty>
-                  )}
+                  {tab === "session" &&
+                    !(item.sessionId && item.executionLinked && (session || remoteSession)) && (
+                      <Empty
+                        size="compact"
+                        image={<Inbox />}
+                        title={item.sessionId ? "关联会话暂不可用" : "任务尚无执行会话"}
+                        description={
+                          item.sessionId
+                            ? "任务记录仍然保留，可刷新后重试。"
+                            : item.recordedStage
+                              ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
+                              : "确认任务说明后开始执行，会在这里显示完整会话。"
+                        }
+                      >
+                        <Button className="secondary" onClick={() => void load()}>
+                          刷新任务
+                        </Button>
+                      </Empty>
+                    )}
                   {tab === "review" && (
                     <TaskInboxReview
                       item={item}
@@ -980,19 +1105,50 @@ export function TaskInboxPage() {
                       <p>
                         {taskSourceLabel(item.source.kind)} · {item.source.name}
                       </p>
+                      {item.source.sessionId && (
+                        <Button
+                          className="secondary"
+                          onClick={() => {
+                            const remote = computerReference(item.source.sessionId);
+                            if (remote) {
+                              openComputerSession(remote.deviceId, remote.id);
+                              return;
+                            }
+                            leaveComputerSession();
+                            const source = hub.sessions.find((s) => s.id === item.source.sessionId);
+                            if (!source) {
+                              message("来源会话已移除，任务记录仍然保留。", "error");
+                              return;
+                            }
+                            hub.update({
+                              page: "workbench",
+                              activeSession: source.id,
+                              activeWorkspace: source.workspaceId,
+                            });
+                          }}
+                        >
+                          打开来源会话
+                        </Button>
+                      )}
                       <p className="inbox-muted">
                         {new Date(item.createdAt).toLocaleString("zh-CN")}
                       </p>
                       <h3>发现依据</h3>
-                      <p className="inbox-readonly">{item.source.evidence || "未附发现依据。"}</p>
+                      <MessageMarkdown text={item.source.evidence || "未附发现依据。"} />
                       <h3>原始提案</h3>
-                      <p className="inbox-readonly">
-                        {item.original?.instruction || item.instruction}
-                      </p>
+                      <MessageMarkdown text={item.original?.instruction || item.instruction} />
                       {item.source.eventId && (
                         <p className="inbox-muted">事件：{item.source.eventId}</p>
                       )}
                     </div>
+                  )}
+                  {tab === "resources" && (
+                    <TaskInboxResources
+                      key={item.id}
+                      item={item}
+                      disabled={!!busy}
+                      onChange={replace}
+                    />
                   )}
                 </div>
               </section>
@@ -1007,8 +1163,13 @@ export function TaskInboxPage() {
             hub.update({ inboxTargetId: id });
           }}
         />
-        <TaskInboxArtifactPreview sessionId={item?.sessionId} />
-        <TaskInboxDeliveryPreview sessionId={item?.sessionId} />
+        {!remoteComputer && <TaskInboxArtifactPreview sessionId={item?.sessionId} />}
+        {!remoteComputer && (
+          <TaskInboxDeliveryPreview
+            sessionId={item?.sessionId}
+            resourceSessionIds={item?.resources?.map((r) => r.sessionId)}
+          />
+        )}
         {creating && (
           <Modal
             title="新建任务"
@@ -1028,7 +1189,12 @@ export function TaskInboxPage() {
                   options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
                 />
               </div>
-              <TaskInboxFields draft={draft} disabled={!!busy} onChange={change} />
+              <TaskInboxFields
+                draft={draft}
+                computerId={creationComputer.current}
+                disabled={!!busy}
+                onChange={change}
+              />
               {createStage === "clarify" && (
                 <label className="inbox-field">
                   <span>待澄清内容</span>

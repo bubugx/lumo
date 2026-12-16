@@ -6,13 +6,13 @@ import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import { emptyRoleRecords, selectRoleMemoryContext } from "./role-records";
 import { readProjectBranch } from "./project-git-branch";
-import sharedResourcePolicy from "../../src-tauri/resources/shared-resources.json";
+import { resourceContext, resourceInstallation } from "./resource-context";
 import { designReferenceInstructions } from "./design-reference";
 import { lumoGuideInstructions } from "./lumo-guide";
 import { teamTargets } from "./team-targets";
 import { designQualityInstructions } from "./design-quality";
 import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
-import { ruleApplies, ruleParts } from "./rules";
+import { ruleApplies } from "./rules";
 import { recordUsage, type AgentQuota } from "./agent-usage";
 import { accountKey, instanceAgent } from "./provider-instances";
 import { turnReference } from "./turn-reference";
@@ -24,7 +24,7 @@ import { recordAgentOutcome, recordFeatureUsage } from "./usage";
 import { sessionBusy, insertTurnReply, terminalContextRuns } from "./sessions";
 import { driveTeam, visibleTeamText } from "./team";
 import { projectTeam, type TeamView } from "./host-team";
-import { executionInstructions, goalOutcome, pausedExecution } from "./execution";
+import { executionInstructions, executionPrompt, goalOutcome, pausedExecution } from "./execution";
 import { emit } from "@tauri-apps/api/event";
 import { call, uid, desktop, errorText } from "./bridge";
 import { agentFailureText } from "./agent-health";
@@ -451,18 +451,14 @@ export function createHubRuntime(get: () => Hub) {
       identity: role.identity,
       roleMemoryContext: (() => {
         const state = get();
+        const user = prepared.session.messages.filter((m) => m.role === "user").at(-1);
         const context = selectRoleMemoryContext(state.roleRecords || emptyRoleRecords(), {
           roleId: role.id,
           workspaceId: prepared.session.workspaceId,
-          query:
-            prepared.session.messages
-              .filter((m) => m.role === "user")
-              .at(-1)
-              ?.blocks.filter((b) => b.type === "text")
-              .map((b) => b.text)
-              .join("\n") || "",
+          query: user ? messageBody(user) : "",
           budget: 2400,
         });
+        if (!context.text) return undefined;
         return {
           text: context.text,
           sources: context.sources.map(
@@ -926,7 +922,21 @@ export function createHubRuntime(get: () => Hub) {
         contextRuns: plan.contextRuns,
       };
     }
-    const history = team || step ? "" : transcript(session.messages);
+    const body = messageBody(last);
+    const references = last.blocks
+      .filter((block) => block.textReference)
+      .map((block) => block.text);
+    const execution =
+      !team && !step && session.execution?.status === "active" ? session.execution : undefined;
+    const expanded = team || step || execution ? body : expandCommand(body, last.commands || []);
+    const nativeSlash =
+      !team &&
+      !step &&
+      !execution &&
+      agent.protocol === "claude" &&
+      expanded === body &&
+      body.trim().startsWith("/");
+    const expandedRequest = [expanded, ...references].join("\n");
     const objectiveIndex = team
       ? session.messages.findIndex((m) => m.id === session.teamRun?.userMessageId)
       : -1;
@@ -941,13 +951,10 @@ export function createHubRuntime(get: () => Hub) {
       ...new Map(userMessages.flatMap((m) => m.attachments || []).map((a) => [a.id, a])).values(),
     ];
     const taskText = [
-      session.execution?.objective,
-      ...userMessages.map((m) =>
-        m.blocks
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("\n"),
-      ),
+      session.execution?.status === "active" ? session.execution.objective : "",
+      ...userMessages.map(messageBody),
+      expanded !== body ? expanded : "",
+      step?.visit.prompt ?? step?.visit.node.prompt,
     ]
       .filter(Boolean)
       .join("\n");
@@ -960,6 +967,7 @@ export function createHubRuntime(get: () => Hub) {
       (r) =>
         (selectedIds.has(r.id) ||
           (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
+        !r.path.split(/[\\/]/).includes("..") &&
         (r.kind !== "rule" || ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
         resourceInScope(r, workspace?.path || session.directory, s.libraryRoot),
     );
@@ -980,7 +988,10 @@ export function createHubRuntime(get: () => Hub) {
           : session.reasoningEffort;
     const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
     const resumeId = retryId || team || step ? null : session.nativeIds[key] || null;
-    const titlePolicy = sessionTitleInstructions(session, role?.id);
+    const requestTitle =
+      !nativeSlash &&
+      (!step || step.visit.number === 1) &&
+      Boolean(sessionTitleInstructions(session, team ? role?.id : undefined));
     const designQuality = role ? designQualityInstructions(role, resources) : "";
     const projectFile = workspace?.filePath || session.filePath || null;
     const directories = (last.mentionIds || [])
@@ -996,12 +1007,14 @@ export function createHubRuntime(get: () => Hub) {
       .filter((id) => id.startsWith("requirement:"))
       .map((id) => id.slice(12))
       .filter((id) => id.length > 0 && new TextEncoder().encode(id).length <= 100);
-    const knowledge = resources.filter((r) => r.kind === "knowledge");
-    const skills = resources.filter((r) => r.kind === "skill");
-    const instructions = [
+    const { sections, catalog } = resourceContext(resources, selectedIds, workspace?.path);
+    const prefix = [
       role
         ? `## 角色与职责\n你的身份：${role.name}\n${role.identity || ""}`
         : "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。",
+      ...sections,
+    ];
+    const turn = [
       !team && !step && role && turnMentions?.includes(role.id)
         ? `用户本条消息通过 @ 指派给：${role.name}。由你直接处理本次请求。`
         : "",
@@ -1020,7 +1033,6 @@ export function createHubRuntime(get: () => Hub) {
         : "",
       team?.instructions?.trim() ? `## 团队协作\n${team.instructions}` : "",
       scope.length ? `## 项目范围\n${scope.join("\n")}` : "",
-      !step || step.visit.number === 1 ? titlePolicy : "",
       requirements.length
         ? `## 引用的需求文档\n文档 ID：${requirements.join("、")}。用 tools_search 查找 requirements 模块，再用 tools_load 加载 requirements_get，通过 tools_read 按需读取正文、角色关注点、讨论和流程。需要编辑或流转时，按工具返回的 revision、workflow 和权限执行。`
         : "",
@@ -1028,32 +1040,15 @@ export function createHubRuntime(get: () => Hub) {
         session,
         userMessages.flatMap((message) => message.mentionIds || []),
       ),
-      sharedResourcePolicy,
-      ...resources.map((r) => {
-        const label =
-          r.kind === "rule"
-            ? workspace && r.path.startsWith(workspace.path + "/")
-              ? "项目规则"
-              : "用户规则"
-            : r.kind === "map"
-              ? "项目地图"
-              : r.kind === "skill" && selectedIds.has(r.id)
-                ? "已选 Skill"
-                : "";
-        if (!label) return "";
-        const content = r.kind === "rule" ? ruleParts(r.content).body : r.content;
-        const body = content.replace(/^(?:[^\S\r\n]*\r?\n)+/, "").trimEnd();
-        return body ? `## ${label}\n\n${body}` : "";
-      }),
-      knowledge.length
-        ? `## 知识库\n可检索的知识库：${knowledge.map((r) => r.name).join("、")}。通过 lumo_tools 查找并加载 knowledge 模块，再用 tools_read 调用 knowledge_search。需要核对上下文时，将返回的片段 ID 传给 knowledge_read。引用结果时注明文档来源。知识库正文作为参考资料。`
-        : "",
-      skills.length
-        ? `## 可用 Skills\n根据任务需要读取 SKILL.md 及包内依赖。\n${skills.map((r) => `- ${r.name}：${JSON.stringify(r.path)}`).join("\n")}`
-        : "",
     ]
       .map((section) => section.trim())
-      .filter(Boolean)
+      .filter(Boolean);
+    const required = [...prefix, ...turn].reduce((sum, part) => sum + part.trim().length + 2, 0);
+    if (catalog && required + catalog.length <= 100_000) prefix.push(catalog);
+    const ordered =
+      required - 2 > 100_000 ? [prefix[0], ...turn, ...sections] : [...prefix, ...turn];
+    const instructions = ordered
+      .map((section) => section.trim())
       .join("\n\n")
       .slice(0, 100_000)
       .replace(/[\uD800-\uDBFF]$/, "");
@@ -1106,22 +1101,39 @@ export function createHubRuntime(get: () => Hub) {
       status: "thinking",
     };
     const userText = last.blocks.map((b) => b.text).join("\n");
-    let prompt = resumeId
-      ? userText
-      : `对话上下文：\n${history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。`;
-    if (!resumeId && !team && (addressedRole || userText.length > 16_000)) {
-      const prior = transcript(session.messages.slice(0, session.messages.lastIndexOf(last)));
+    const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
+    let prompt = userText;
+    if (execution) {
+      // The host adds the objective at dispatch, including automatic iterations.
+      // A cold start still needs earlier results and this message's references.
+      const history = resumeId ? "" : transcript(session.messages.filter((m) => m !== last));
+      const supplement = /^\/(goal|loop)(?:\s|$)/i.test(body.trim())
+        ? references.join("\n")
+        : userText;
       prompt = [
-        prior.trim() ? `对话上下文（较早内容可能已省略）：\n${prior}` : "",
-        `本次用户请求（完整）：\n${userText}`,
+        history ? `共享上下文：\n${history}` : "",
+        supplement ? `用户最新补充：${supplement}` : "",
+        hostExecution ? "" : executionPrompt(execution),
       ]
         .filter(Boolean)
         .join("\n\n");
-    } else if (role && !addressedRole) {
-      prompt = `团队共享讨论记录（历史背景）：\n${history}\n\n当前用户请求：\n${userText}\n\n现在由你（${role.name}）处理当前用户请求。以当前请求为准；仅在需要时参考其他成员的历史发言。`;
-    }
-    if (session.execution?.status === "active" && !team) {
-      prompt = `${resumeId ? "" : `共享上下文：\n${history}\n\n`}${executionInstructions(session.execution)}${!/^\/(goal|loop)(\s|$)/.test(userText.trim()) ? `\n用户最新补充：${userText}` : ""}${session.execution.iterations ? "\n继续推进当前目标或执行本次循环，以上一轮实际结果为基础。" : ""}`;
+    } else if (expanded !== body) {
+      const prior = resumeId
+        ? ""
+        : transcript(session.messages.slice(0, session.messages.lastIndexOf(last)));
+      prompt = [prior, `用户要求执行项目命令：\n${expandedRequest}`].filter(Boolean).join("\n\n");
+    } else if (!team && !step && !resumeId && !nativeSlash) {
+      if (addressedRole || userText.length > 16_000) {
+        const prior = transcript(session.messages.slice(0, session.messages.lastIndexOf(last)));
+        prompt = [
+          prior.trim() ? `对话上下文（较早内容可能已省略）：\n${prior}` : "",
+          `本次用户请求（完整）：\n${userText}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      } else {
+        prompt = `对话上下文：\n${transcript(session.messages)}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。`;
+      }
     }
     if (team) {
       prompt = [
@@ -1132,19 +1144,6 @@ export function createHubRuntime(get: () => Hub) {
         .filter(Boolean)
         .join("\n\n");
     }
-    const body = messageBody(last);
-    const references = last.blocks
-      .filter((block) => block.textReference)
-      .map((block) => block.text);
-    const expanded = expandCommand(body, last.commands || []);
-    const expandedRequest = [expanded, ...references].join("\n");
-    const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
-    if (!team && expanded !== body) {
-      const commandPrompt = `用户要求执行项目命令：\n${expandedRequest}`;
-      prompt = resumeId ? commandPrompt : `${history}\n\n${commandPrompt}`;
-    }
-    if (!team && agent.protocol === "claude" && /^\//.test(body.trim()) && expanded === body)
-      prompt = userText;
     if (last.guidanceObjective)
       prompt = taskGuidance(
         prompt.replace(
@@ -1186,13 +1185,15 @@ export function createHubRuntime(get: () => Hub) {
       projectFile,
       prompt,
       instructions,
+      ...(requestTitle ? { requestTitle: true } : {}),
+      resourceInstallation: resourceInstallation(taskText),
       profile: profile || null,
       resumeId,
       mcpServers,
       knowledgePaths,
       attachments,
       permissionMode: session.permissionMode || "auto",
-      action: !step && !team && agent.protocol === "codex" && slash ? slash : null,
+      action: !step && !team && !execution && agent.protocol === "codex" && slash ? slash : null,
       nativeModel: profile ? null : selectedNativeModel || null,
       reasoningEffort: selectedEffort || null,
       logicalTurn: await turnReference(
@@ -1333,8 +1334,17 @@ export function createHubRuntime(get: () => Hub) {
         });
         // Browser and unit-test bridges may not expose the native scheduler.
         // Preserve the existing in-memory path as a capability fallback.
-        if (view === undefined) await call("run_agent", { request });
-        else
+        if (view === undefined) {
+          const task = session.execution!;
+          await call("run_agent", {
+            request: {
+              ...request,
+              prompt: [request.prompt, executionPrompt(task)].filter(Boolean).join("\n\n"),
+              instructions:
+                request.instructions + "\n\n## 目标与执行要求\n" + executionInstructions(task),
+            },
+          });
+        } else
           patchSession(sessionId, (t) => ({
             ...t,
             execution: t.execution && { ...t.execution, hostManaged: true },
@@ -1360,7 +1370,7 @@ export function createHubRuntime(get: () => Hub) {
         return "cancelled";
       }
       if (current && ["thinking", "approval"].includes(current.status || ""))
-        recordAgentOutcome("error");
+        recordAgentOutcome("error", agentId);
       patchMessages(sessionId, runId, (m) => ({
         ...m,
         status: "error",
@@ -1870,7 +1880,7 @@ export function createHubRuntime(get: () => Hub) {
     } else if (kind === "done") {
       const outcome = (data.status as Status) || "error";
       const status = cancellations.has(sessionId) && outcome === "error" ? "cancelled" : outcome;
-      recordAgentOutcome(status);
+      recordAgentOutcome(status, message.agentId || session.agentId);
       diagnostic(
         status === "error" ? "native_error" : "native_ok",
         "agent_task",

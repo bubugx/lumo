@@ -1651,25 +1651,38 @@ kbd {
     0 2px 5px #00000004,
     0 10px 32px #0000000b;
 }
-#root .assistant-composer .lumo-textarea {
-  display: block;
-  width: 100%;
+#root .assistant-composer .rich-editor .tiptap {
   min-height: 64px;
   max-height: min(220px, 28vh);
-  field-sizing: content;
-  resize: none;
-  border: 0;
-  outline: none !important;
-  box-shadow: none;
-  background: transparent;
   padding: 11px 9px;
   font: inherit;
   line-height: 1.65;
   color: var(--text);
 }
-#root .assistant-composer .lumo-textarea::placeholder {
+.assistant-composer .assistant-input-error {
+  padding: 0 9px 8px;
+  font-size: 11px;
+  color: var(--failed);
+}
+#root .assistant-composer .assistant-attach {
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
   color: var(--subtle);
-  opacity: 1;
+}
+#root .assistant-composer .assistant-attach:hover {
+  color: var(--text);
+  background: var(--control-hover);
+}
+.assistant-turn .composer-attachments {
+  padding: 8px 0 0;
+}
+.assistant-log .composer-attachments .attachment-card {
+  background: var(--paper);
 }
 .assistant-composer footer {
   display: flex;

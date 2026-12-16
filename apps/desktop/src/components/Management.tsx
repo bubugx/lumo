@@ -175,7 +175,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             <section className="agent-import-page">
               <Heading
                 title="从 Agent 导入"
-                description="将已有的 MCP、Skills、规则和工作指引复制到 Lumo，也可以选择项目目录。"
+                description="导入已有的历史会话、MCP、Skills、规则和工作指引，也可以选择来源目录。"
               />
               <AgentImport />
             </section>
@@ -184,7 +184,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           ) : tab === "archive" ? (
             <ArchivedSessions />
           ) : tab === "remote" ? (
-            <DevicesSettings />
+            <DevicesSettings target={target?.tab === "remote" ? target.itemId : undefined} />
           ) : tab === "general" ? (
             <General />
           ) : tab === "notifications" ? (

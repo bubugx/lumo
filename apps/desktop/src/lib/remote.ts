@@ -1,3 +1,5 @@
+import { remoteComposer, remoteMentionIds } from "./remote-composer";
+import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails } from "@lumo/protocol/approval-details";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
@@ -31,10 +33,13 @@ import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 import { manageTaskCenter } from "./task-center";
 import { useTaskInbox } from "./task-inbox";
+import { syncPluginState } from "./plugin-state-sync";
+import { matchConversation } from "./conversation-search";
 const collaborationBundles = new Map<
   string,
   { at: number; manifest: unknown; bundleBase64: string }
 >();
+const remoteApprovalLocks = new Set<string>();
 
 import {
   failedUserMessage,
@@ -249,6 +254,7 @@ export function createRemote(channel: string) {
   }
   function snapshot(history?: { sessionId: string; before: string }) {
     const hub = useHub.getState();
+    const index = computerSessionIndex(hub.sessions, 0, 1);
     const sessions = hub.sessions
       .filter(
         (session) =>
@@ -268,6 +274,7 @@ export function createRemote(channel: string) {
       .filter((session) => !history || session.id === history.sessionId)
       .map((session) => ({
         id: session.id,
+        executionToken: computerExecutionToken(session),
         scheduleId: session.scheduleId,
         deviceTask: session.deviceTask
           ? { id: session.deviceTask.id, error: session.deviceTask.error }
@@ -303,6 +310,7 @@ export function createRemote(channel: string) {
           .slice(0, 50)
           .map((m) => ({
             id: m.id,
+            runId: m.runId,
             text: m.blocks
               .filter((b) => b.type === "text")
               .map((b) => b.text)
@@ -404,8 +412,10 @@ export function createRemote(channel: string) {
           .slice(session.id === selectedSession || history ? -25 : -3)
           .map((m) => ({
             id: m.id,
+            runId: m.runId,
             name: m.name?.slice(0, 200),
             role: m.role,
+            executionKind: m.executionKind,
             time: m.time,
             status: m.status,
             failed: m.role === "user" && failedUserMessage(session, m.id),
@@ -438,6 +448,7 @@ export function createRemote(channel: string) {
                 detail: activityLabel(b).detail.slice(0, 500),
               },
               image: !!toolImagePath(b),
+              truncated: !!b.textSource || b.text.length > 16000,
               text: b.text.length > 16000 ? b.text.slice(0, 16000) + "…[内容已截取]" : b.text,
             })),
             text: m.blocks
@@ -454,6 +465,9 @@ export function createRemote(channel: string) {
     return limitSnapshot(
       {
         sessions,
+        selectedSessionId: selectedSession,
+        sessionIndexVersion: index.version,
+        sessionIndexTotal: index.total,
         taskInboxCounts: useTaskInbox.getState().page.counts,
         taskCenterVersion: JSON.stringify([
           useTaskInbox.getState().page.items.map((i) => [i.id, i.revision, i.executionStatus]),
@@ -505,6 +519,7 @@ export function createRemote(channel: string) {
           "message_artifacts",
           "provider_instances",
           "session_agent",
+          "composer_catalog",
           "session_permission",
           "project_git",
           "file_diff",
@@ -515,6 +530,7 @@ export function createRemote(channel: string) {
           "host_queue",
           "task_center",
           "host_team",
+          "desktop_workspace_v1",
           ...(channel === "mobile" ? ["pairing-delegation"] : []),
         ],
         updated: Date.now(),
@@ -831,6 +847,38 @@ export function createRemote(channel: string) {
       if (typeof args.sessionId === "string") selectedSession = args.sessionId;
       return snapshot();
     }
+    if (request.method === "session_index")
+      return computerSessionIndex(hub.sessions, args.offset ?? 0, args.limit ?? 100);
+    if (request.method === "workspace_search") {
+      if (
+        typeof args.query !== "string" ||
+        !args.query.trim() ||
+        args.query.length > 500 ||
+        !Number.isSafeInteger(args.offset ?? 0) ||
+        Number(args.offset ?? 0) < 0
+      )
+        throw Error("搜索内容或分页位置无效");
+      const match = matchConversation(args.query);
+      const matches: { kind: "session" | "schedule"; id: string }[] = [];
+      let sliceStarted = performance.now();
+      for (const session of hub.sessions) {
+        if (match(session)) matches.push({ kind: "session", id: session.id });
+        if (performance.now() - sliceStarted > 5) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          sliceStarted = performance.now();
+        }
+      }
+      const query = args.query.toLocaleLowerCase();
+      for (const task of hub.schedules || [])
+        if (`${task.name} ${task.prompt}`.toLocaleLowerCase().includes(query))
+          matches.push({ kind: "schedule", id: task.id });
+      const offset = Number(args.offset || 0);
+      return {
+        items: matches.slice(offset, offset + 100),
+        total: matches.length,
+        version: computerSessionIndex(hub.sessions, 0, 1).version,
+      };
+    }
     if (request.method === "browse_projects") {
       if (args.path !== undefined && (typeof args.path !== "string" || args.path.length > 4000))
         throw new Error("目录路径无效");
@@ -856,6 +904,30 @@ export function createRemote(channel: string) {
         workspace: { id: workspace.id, name: workspace.name },
         snapshot: snapshot(),
       };
+    }
+    if (request.method === "composer_catalog") {
+      const session = args.sessionId
+        ? hub.sessions.find((session) => session.id === args.sessionId)
+        : undefined;
+      if (args.sessionId && !session) throw Error("会话已移除，请重新选择");
+      const agent = remoteAgent(
+        hub,
+        session?.agentId || args.agentId,
+        session?.providerInstanceId ?? args.providerInstanceId,
+      );
+      const workspaceId = session?.workspaceId ?? args.workspaceId;
+      if (workspaceId !== undefined && typeof workspaceId !== "string") throw Error("项目无效");
+      return (
+        await remoteComposer(
+          hub,
+          {
+            agentId: agent.id,
+            workspaceId: (workspaceId as string) || "",
+            directory: session?.directory,
+          },
+          args.refresh === true,
+        )
+      ).catalog;
     }
     if (request.method === "agent_models") {
       const agent = remoteAgent(hub, args.agentId, args.providerInstanceId);
@@ -883,6 +955,21 @@ export function createRemote(channel: string) {
       };
     }
     if (request.method === "new_session") {
+      const requestedId = args.clientSessionId;
+      if (
+        requestedId !== undefined &&
+        (typeof requestedId !== "string" || !/^[a-f0-9-]{36}$/i.test(requestedId))
+      )
+        throw Error("新会话请求标识无效");
+      if (typeof requestedId === "string") {
+        const existing = hub.sessions.find((session) => session.id === requestedId);
+        if (existing) {
+          if (existing.remoteCreationId !== requestedId)
+            throw Error("会话请求标识已被使用，请核对原会话。");
+          await hub.save();
+          return { id: existing.id };
+        }
+      }
       const selection = args.agentId ? remoteAgentSelection(hub, args) : undefined;
       if (args.workspaceId && !hub.workspaces.some((w) => w.id === args.workspaceId))
         throw new Error("项目不存在");
@@ -893,10 +980,13 @@ export function createRemote(channel: string) {
           .map((role) => role.id),
       );
       if (args.mode === "team" && !roleIds.length) throw new Error("请先在电脑端配置可用角色");
-      const session = hub.newSession(args.mode === "team" ? "team" : "single");
+      const session = hub.newSession(args.mode === "team" ? "team" : "single", "", {
+        ...(typeof requestedId === "string" ? { activate: false, id: requestedId } : {}),
+      });
       if (!session) throw new Error("无法创建会话");
       patchSession(session.id, (s) => ({
         ...s,
+        ...(typeof requestedId === "string" ? { remoteCreationId: requestedId } : {}),
         ...selection,
         workspaceId: typeof args.workspaceId === "string" ? args.workspaceId : "",
         permissionMode: permissionMode(args.permissionMode) || "ask",
@@ -908,6 +998,59 @@ export function createRemote(channel: string) {
     }
     const session = hub.sessions.find((s) => s.id === args.sessionId);
     if (!session) throw new Error("会话不存在");
+    if (request.method === "session_environment") {
+      const project = hub.workspaces.find((workspace) => workspace.id === session.workspaceId);
+      const computer =
+        deviceInfo ||
+        (await call<{ id: string; name: string }>("desktop_device_info").catch(() => undefined));
+      const directory =
+        project?.path ||
+        session.directory ||
+        (await call<string>("session_directory", { id: session.id }).catch(() => ""));
+      return {
+        computer,
+        sessionId: session.id,
+        project: { id: session.workspaceId, name: project?.name || "", directory },
+        executor: {
+          id: session.agentId,
+          name: hub.agents.find((agent) => agent.id === session.agentId)?.name || "",
+          model:
+            hub.profiles.find((profile) => profile.id === session.profileId)?.name ||
+            session.nativeModel ||
+            "",
+        },
+        run: {
+          token: computerExecutionToken(session),
+          status: session.status,
+          busy: sessionBusy(session),
+        },
+        permissionMode: session.permissionMode || hub.defaultPermissionMode || "ask",
+        authorized: useRemote.getState().approved,
+        checkedAt: Date.now(),
+      } satisfies import("@lumo/protocol/remote-types").RemoteSessionEnvironment;
+    }
+    if (request.method === "session_deliveries") {
+      await syncPluginState(hub);
+      return call("session_deliveries", { sessionId: session.id });
+    }
+    if (request.method === "message_receipt") {
+      if (typeof args.clientMessageId !== "string") throw Error("消息标识无效");
+      return {
+        accepted:
+          session.messages.some(
+            (message) => message.id === args.clientMessageId && message.role === "user",
+          ) ||
+          !!session.queuedMessages?.some(
+            (message) => message.id === args.clientMessageId && !message.queuePending,
+          ),
+      };
+    }
+    if (request.method === "execution_state")
+      return {
+        busy: sessionBusy(session),
+        executionToken: computerExecutionToken(session),
+        status: session.status,
+      };
     if (request.method === "set_session_permission") {
       if (session.archivedAt) throw Error("请先恢复归档会话");
       const mode = permissionMode(args.mode);
@@ -1046,9 +1189,16 @@ export function createRemote(channel: string) {
         const stored = message.blocks.find((b) => b.id === args.blockId);
         if (!stored) throw new Error("执行记录不存在");
         const block = await readTranscriptBlock(stored);
+        let hash = 2166136261;
+        for (let i = 0; i < block.text.length; i++)
+          hash = Math.imul(hash ^ block.text.charCodeAt(i), 16777619);
+        const revision = `${block.text.length}:${hash >>> 0}`;
+        if (args.revision !== undefined && args.revision !== revision)
+          throw Error("内容已变化，请重新读取。");
         const offset = Number(args.offset || 0),
           end = Math.min(block.text.length, offset + 32000);
         return {
+          revision,
           text: block.text.slice(offset, end),
           nextOffset: end < block.text.length ? end : null,
         };
@@ -1174,6 +1324,13 @@ export function createRemote(channel: string) {
         args.text.length > 100000
       )
         throw new Error("任务内容应为 1–100000 字");
+      const composer =
+        !original && (args.mentionIds !== undefined || args.text.trimStart().startsWith("/"))
+          ? await remoteComposer(hub, session)
+          : undefined;
+      const mentionIds = composer
+        ? remoteMentionIds(args.mentionIds || [], composer.catalog)
+        : undefined;
       const sent = hub.send(
         args.retry && original
           ? original.blocks
@@ -1185,6 +1342,7 @@ export function createRemote(channel: string) {
         {
           sessionId: session.id,
           clientMessageId,
+          ...(composer ? { mentionIds, commands: composer.commands } : {}),
           ...(args.immediate === true ? { immediate: true } : {}),
           ...(args.retry && original ? { retryMessageId: original.id } : {}),
           ...(original
@@ -1236,6 +1394,11 @@ export function createRemote(channel: string) {
       return receipt;
     }
     if (request.method === "stop_run") {
+      if (
+        args.executionToken !== undefined &&
+        args.executionToken !== computerExecutionToken(session)
+      )
+        throw Error("原执行已结束或已变化，请核对当前执行状态。");
       await hub.stop(session.id);
       return { ok: true };
     }
@@ -1243,16 +1406,24 @@ export function createRemote(channel: string) {
       const message = session.messages.find(
         (m) =>
           m.id === args.messageId &&
+          m.status === "approval" &&
           m.approval &&
           (!args.approvalId || m.approval.id === args.approvalId),
       );
       if (!message) throw new Error("审批已过期");
       if (typeof args.allow !== "boolean") throw new Error("审批结果无效");
-      await hub.approve(
-        message,
-        args.allow,
-        typeof args.answer === "string" ? args.answer.slice(0, 10000) : undefined,
-      );
+      const approvalKey = `${session.id}/${message.id}/${message.approval?.id}`;
+      if (remoteApprovalLocks.has(approvalKey)) throw Error("该审批正在处理，请核对最新状态。");
+      remoteApprovalLocks.add(approvalKey);
+      try {
+        await hub.approve(
+          message,
+          args.allow,
+          typeof args.answer === "string" ? args.answer.slice(0, 10000) : undefined,
+        );
+      } finally {
+        remoteApprovalLocks.delete(approvalKey);
+      }
       return { ok: true };
     }
     throw new Error("不支持的远程操作");

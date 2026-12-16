@@ -17,8 +17,18 @@ import { RevealFileButton } from "./RevealFileButton";
 import { Modal } from "./Modal";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "./NotificationSettings.less";
+import { computerReference } from "../lib/computer-identity";
+import ComputerScheduleRunDetails from "./ComputerScheduleRunDetails";
+import type { ComponentProps } from "react";
 
-export default function ScheduleRunDetails({
+export default function ScheduleRunDetails(props: ComponentProps<typeof LocalScheduleRunDetails>) {
+  return computerReference(props.task.id) ? (
+    <ComputerScheduleRunDetails {...props} />
+  ) : (
+    <LocalScheduleRunDetails {...props} />
+  );
+}
+function LocalScheduleRunDetails({
   task,
   run,
   onClose,

@@ -1,1 +1,5 @@
-"## Lumo 项目资源约定\n仅在任务涉及安装、创建或更新项目共享资源时使用以下位置，路径相对于项目根目录。\n- Skill：.lumo/skills/<名称>/SKILL.md。脚本、模板和素材保留在同一包目录。\n- 规则：.lumo/rules/<名称>.md。\n- MCP 配置：.lumo/mcp/<名称>.json。\n- 知识库：.lumo/knowledge/。\n\n先检查已有资源，优先复用或更新原有资源。确需迁移时保留依赖、检查同名冲突并验证；CLI 要求私有发现路径时，通过兼容引用指向共享包。用户指定保存位置时按其要求处理。仅处理本次任务涉及的资源，完成后报告实际保存位置。"
+{
+  "defaults": "项目共享资源默认放在 .lumo/ 下的 skills/<名称>/SKILL.md、rules/<名称>.md、mcp/<名称>.json、knowledge/。优先复用并保留依赖，用户指定路径优先。",
+  "actionPattern": "安装|创建|新建|添加|更新|迁移|导入|(?:^|[^a-z0-9_])(?:re)?(?:(?:add|install|import)(?:s|ed|ing)?|(?:creat|updat|migrat)(?:es?|ed|ing)|(?:installation|migration)s?)(?:$|[^a-z0-9_])",
+  "kindPattern": "规则|技能|知识库|(?:^|[^a-z0-9_])(?:skill|mcp|rule|knowledge base)s?(?:$|[^a-z0-9_])"
+}

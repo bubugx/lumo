@@ -26,12 +26,18 @@ export function projectHostSessions(
     };
   if (revision !== previous + 1) throw new Error("宿主会话变更缺失，请重新同步会话");
   const mutation = event.data.mutation as
-    { create?: unknown; invalidateNative?: unknown } | undefined;
+    { create?: unknown; invalidateNative?: unknown; archive?: Record<string, number> } | undefined;
   if (
     !mutation ||
     !Array.isArray(mutation.create) ||
     !Array.isArray(mutation.invalidateNative) ||
-    (!mutation.create.length && !mutation.invalidateNative.length)
+    (mutation.archive !== undefined &&
+      (!mutation.archive ||
+        typeof mutation.archive !== "object" ||
+        Array.isArray(mutation.archive))) ||
+    (!mutation.create.length &&
+      !mutation.invalidateNative.length &&
+      !Object.keys(mutation.archive || {}).length)
   )
     throw new Error("宿主会话变更格式无效，当前会话未被修改");
   const validId = (id: unknown): id is string =>
@@ -55,6 +61,9 @@ export function projectHostSessions(
       throw new Error("新会话无效或标识已存在，原会话未被覆盖");
     ids.add(session.id);
   }
+  for (const [id, at] of Object.entries(mutation.archive || {}))
+    if (!validId(id) || !ids.has(id) || !Number.isSafeInteger(at) || at <= 0)
+      throw new Error("归档会话不存在或时间无效");
   const sessions = snapshot.sessions.map((session) =>
     invalidated.has(session.id)
       ? {
@@ -65,7 +74,14 @@ export function projectHostSessions(
       : session,
   );
   return {
-    sessions: [...sessions, ...(mutation.create as Session[])],
+    sessions: [
+      ...sessions.map((session) =>
+        mutation.archive?.[session.id]
+          ? { ...session, archivedAt: mutation.archive[session.id] }
+          : session,
+      ),
+      ...(mutation.create as Session[]),
+    ],
     hostSessionRevision: revision as number,
     hostEventCursor: event.sequence,
   };

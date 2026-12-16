@@ -10,9 +10,24 @@ import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 
 const emptyOnly = process.argv.includes("--empty-only");
-const output = resolve(emptyOnly ? "work/qa/task-board-empty" : "work/qa/task-board");
-const identifier = emptyOnly ? "studio.lumo.qa.task-board-empty" : "studio.lumo.qa.task-board";
-const applicationName = emptyOnly ? "Lumo Task Board Empty QA" : "Lumo Task Board QA";
+const connectionsRun = process.argv.includes("--connections");
+const output = resolve(
+  connectionsRun
+    ? "work/qa/task-connections"
+    : emptyOnly
+      ? "work/qa/task-board-empty"
+      : "work/qa/task-board",
+);
+const identifier = connectionsRun
+  ? "studio.lumo.qa.task-connections"
+  : emptyOnly
+    ? "studio.lumo.qa.task-board-empty"
+    : "studio.lumo.qa.task-board";
+const applicationName = connectionsRun
+  ? "Lumo Task Connections QA"
+  : emptyOnly
+    ? "Lumo Task Board Empty QA"
+    : "Lumo Task Board QA";
 const qaBundle = join(output, applicationName + ".app");
 const qaExecutable = join(qaBundle, "Contents/MacOS/lumo");
 const instance = join(homedir(), ".lumo/instances", identifier);
@@ -55,7 +70,7 @@ const broker = createServer(async (req, res) => {
       JSON.stringify({
         agent: {
           id: "codex",
-          name: "任务看板隔离验收执行器",
+          name: "Codex",
           command: process.execPath,
           args: [resolve("apps/desktop/tests/fixtures/task-board-peer.mjs")],
           protocol: "codex",
@@ -234,6 +249,10 @@ try {
       const seed = await rpc("seed");
       pass("真实SQLite创建提案、受控stdio执行完成，准备五列任务", seed);
       pass("49px header、仅真实已发起项目分组、272px列与横向滚动", await rpc("layout"));
+      pass(
+        "模型选择、彩色徽标、统一可调宽度、会话缓存、Markdown 与流程图、弹窗位置",
+        await rpc("regressions"),
+      );
       pass("五列新增按阶段落库；手动交付登记不伪造执行", await rpc("creation"));
       const ordering = await rpc("drag");
       pass("合法拖拽启动真实执行，禁止伪造审核，列内排序写入SQLite", ordering);
@@ -243,6 +262,19 @@ try {
         "原生插件成果在任务页读取准确会话与文档，返回输入框不丢草稿",
         await rpc("pluginDelivery"),
       );
+      const connected = await rpc("connections");
+      const resourceTurn = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find((entry) => entry.kind === "turn" && entry.prompt.includes(connected.resourceRun));
+      assert(
+        resourceTurn?.prompt.includes("任务关联资源") &&
+          resourceTurn.prompt.includes(connected.resource) &&
+          resourceTurn.prompt.includes(connected.longResource),
+        "Attached resource references did not reach actual executor request",
+      );
+      pass("会话与消息创建任务、焦点恢复、资源挂载与真实执行、原会话续跑", connected);
       const deletion = await rpc("delete");
       const deletionLog = (await readFile(log, "utf8"))
         .trim()
@@ -274,6 +306,14 @@ try {
         processExited: true,
       });
       pass("接入与测试四标签、草稿与键盘切换保持可用", await rpc("integration"));
+      pass(
+        "Cursor、CodeBuddy 目标连续执行与循环间隔由宿主接续",
+        await rpc("continuous", {
+          command: process.execPath,
+          peer: resolve("apps/desktop/tests/fixtures/continuous-acp-peer.mjs"),
+          log: join(output, "continuous.jsonl"),
+        }),
+      );
       const beforeRestart = await rpc("snapshot");
       const turnsBefore = (await readFile(log, "utf8"))
         .split("\n")

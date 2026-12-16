@@ -338,11 +338,12 @@ export function selectRoleMemoryContext(
   state: RoleRecordsState | undefined,
   input: { roleId: string; workspaceId: string; query: string; budget?: number },
 ) {
+  const terms = queryTerms(input.query);
+  if (!terms.length) return { text: "", sources: [], usedChars: 0, truncated: false };
   const requestedBudget = input.budget ?? 2400;
   const budget = Number.isFinite(requestedBudget)
     ? Math.max(0, Math.min(6000, Math.floor(requestedBudget)))
     : 2400;
-  const terms = queryTerms(input.query);
   const candidates = (state?.memories || [])
     .filter(
       (record) =>
@@ -358,7 +359,7 @@ export function selectRoleMemoryContext(
         0,
       ),
     }))
-    .filter((item) => terms.length === 0 || item.score > 0)
+    .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt);
   let text = "";
   const sources: { memoryId: string; version: number; source: RoleMemorySource }[] = [];

@@ -1,4 +1,6 @@
+import { executionMessage } from "../lib/execution";
 import { messageBody, messageReferences } from "../lib/text-references";
+import { requestSessionTask, useTaskInbox } from "../lib/task-inbox";
 import { TextReferences } from "./TextReferences";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { RichEditor } from "./RichEditor";
@@ -16,7 +18,7 @@ import {
   messageChangesReady,
   deliverySegments,
 } from "../lib/sessions";
-import { ArrowUpRight, Pencil, RotateCcw, Workflow } from "lucide-react";
+import { ArrowUpRight, ListTodo, Pencil, RotateCcw, Workflow } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -33,7 +35,7 @@ import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
 import { MessageAttachment } from "./MessageAttachment";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
@@ -52,10 +54,10 @@ const MessageText = memo(function MessageText({
     <MessageMarkdown
       remote={remote}
       streaming={streaming}
-      text={(assistant ? messageText(visibleAssistantText(text)) : text).replace(
-        /\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/,
-        "",
-      )}
+      text={(assistant
+        ? messageText(visibleAssistantText(text))
+        : executionMessage(text)?.objective || text
+      ).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}
     />
   );
 });
@@ -88,6 +90,7 @@ export const MessageView = memo(function MessageView({
   const [branching, setBranching] = useState(false);
   const [branchStart, setBranchStart] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const taskMenu = useRef<HTMLSpanElement>(null);
 
   const getSession = (state: ReturnType<typeof useHub.getState>) =>
     sessionId
@@ -111,12 +114,29 @@ export const MessageView = memo(function MessageView({
     }),
   );
   const s = useHub.getState();
+  const trackedTask = useTaskInbox((state) =>
+    state.page.items.find(
+      (item) => item.source.sessionId === ownerId && item.source.eventId === m.id,
+    ),
+  );
+  const taskLink = trackedTask && (
+    <UiButton
+      className="message-task-link"
+      title={trackedTask.title}
+      onClick={() => useHub.getState().update({ page: "inbox", inboxTargetId: trackedTask.id })}
+    >
+      <ListTodo size={13} />
+      查看任务
+    </UiButton>
+  );
   const session = getSession(s);
   const viewChange = (path: string) => openArtifact(path, true, ownerId, "user", m.runId);
   const replyText = m.blocks
     .filter((b) => b.type === "text")
     .map((b) => b.text)
     .join("\n");
+  const executionKind =
+    m.role === "user" ? m.executionKind || executionMessage(replyText)?.kind : undefined;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(
@@ -371,8 +391,14 @@ export const MessageView = memo(function MessageView({
             {m.sendError || "执行遇到问题，请检查上方信息后重试。"}
           </div>
         )}
+        {executionKind && (
+          <span className="message-execution-tag">
+            {executionKind === "goal" ? "目标执行" : "循环执行"}
+          </span>
+        )}
         {m.role === "user" && (
           <div className="user-message-actions">
+            {taskLink}
             <time
               dateTime={new Date(m.time).toISOString()}
               title={new Date(m.time).toLocaleString()}
@@ -417,10 +443,23 @@ export const MessageView = memo(function MessageView({
               </>
             )}
             {ownerId && (
-              <span className="message-more-actions">
+              <span className="message-more-actions" ref={taskMenu}>
                 <Menu
                   label="消息操作"
                   items={[
+                    ...(!session?.archivedAt
+                      ? [
+                          {
+                            label: "创建任务…",
+                            onSelect: () =>
+                              requestSessionTask(
+                                ownerId,
+                                m.id,
+                                taskMenu.current?.querySelector("button"),
+                              ),
+                          },
+                        ]
+                      : []),
                     {
                       label: "从此处创建分支",
                       onSelect: () => {
@@ -440,6 +479,7 @@ export const MessageView = memo(function MessageView({
         {m.role === "assistant" &&
           (m.status === undefined || ["completed", "error", "cancelled"].includes(m.status)) && (
             <div className="assistant-message-actions" aria-label="回复操作">
+              {taskLink}
               {m.runId && ownerId && <TaskCheckpoints sessionId={ownerId} runId={m.runId} />}
               {!!messageText(visibleAssistantText(replyText)).trim() && (
                 <UiButton
@@ -452,10 +492,23 @@ export const MessageView = memo(function MessageView({
                 </UiButton>
               )}
               {ownerId && (
-                <span className="message-more-actions">
+                <span className="message-more-actions" ref={taskMenu}>
                   <Menu
                     label="消息操作"
                     items={[
+                      ...(!session?.archivedAt
+                        ? [
+                            {
+                              label: "创建任务…",
+                              onSelect: () =>
+                                requestSessionTask(
+                                  ownerId,
+                                  m.id,
+                                  taskMenu.current?.querySelector("button"),
+                                ),
+                            },
+                          ]
+                        : []),
                       {
                         label: "从此处创建分支",
                         onSelect: () => {

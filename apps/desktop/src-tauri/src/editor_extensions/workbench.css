@@ -7,6 +7,48 @@ html[data-lumo-fixed-layout] .monaco-workbench .part.panel {
   visibility: hidden !important;
   pointer-events: none !important;
 }
+/* Native notifications stay inside the visible code area beside Lumo's file list and terminal. */
+html[data-lumo-fixed-layout] .monaco-workbench > :is(.notifications-toasts, .notifications-center) {
+  right: var(--lumo-notification-right, 8px) !important;
+  bottom: var(--lumo-notification-bottom, 8px) !important;
+  max-width: var(--lumo-notification-width, calc(100% - 16px)) !important;
+  max-height: var(--lumo-notification-height, calc(100% - 16px)) !important;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+html[data-lumo-fixed-layout]
+  .monaco-workbench
+  > :is(.notifications-toasts, .notifications-center).bottom-left {
+  right: auto !important;
+  left: var(--lumo-notification-left, 8px) !important;
+}
+html[data-lumo-fixed-layout]
+  .monaco-workbench
+  > :is(.notifications-toasts, .notifications-center).top-right {
+  bottom: auto !important;
+  top: var(--lumo-notification-top, 8px) !important;
+}
+html[data-lumo-fixed-layout] .notifications-toasts .notification-toast {
+  max-width: calc(var(--lumo-notification-width, 100vw) - 8px) !important;
+}
+html[data-lumo-fixed-layout]
+  :is(.notifications-toasts, .notifications-center)
+  :is(.notifications-list-container, .monaco-list, .monaco-scrollable-element) {
+  max-width: 100% !important;
+}
+/* Code OSS measures notification rows at 450px. Keep actions visible when the code area is narrower. */
+html[data-lumo-fixed-layout] .notifications-list-container .notification-list-item-main-row {
+  min-height: 0;
+}
+html[data-lumo-fixed-layout]
+  .notifications-list-container
+  .notification-list-item.expanded
+  .notification-list-item-message {
+  overflow-y: auto;
+}
+html[data-lumo-fixed-layout] .notifications-list-container .notification-list-item-details-row {
+  flex-shrink: 0;
+}
 .monaco-workbench .editor-group-watermark .letterpress {
   display: flex;
   flex-direction: column;

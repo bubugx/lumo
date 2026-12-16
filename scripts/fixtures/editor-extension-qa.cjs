@@ -30,6 +30,22 @@ exports.activate = async function (context) {
       if (!command) return;
       let result;
       switch (command.action) {
+        case "notifications":
+          await vscode.commands.executeCommand("notifications.clearAll");
+          void vscode.window.showWarningMessage(
+            "任务出现错误。请查看输出结果，了解详细信息。",
+            "查看输出",
+          );
+          void vscode.window.showInformationMessage(
+            "此文件夹包含工作区文件“liteapp.code-workspace”。是否打开它？有关工作区文件的说明，请查看帮助。",
+            "打开工作区",
+          );
+          result = { opened: true };
+          break;
+        case "notification-center":
+          await vscode.commands.executeCommand("notifications.showList");
+          result = { opened: true };
+          break;
         case "diff-inspect": {
           const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
           if (!(input instanceof vscode.TabInputTextDiff)) throw Error("Expected a diff editor");

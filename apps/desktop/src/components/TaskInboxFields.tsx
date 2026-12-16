@@ -2,19 +2,41 @@ import { Input, Textarea } from "@lumo/ui";
 import type { TaskInboxDraft, TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
 import { Select } from "./Select";
+import { ModelPicker } from "./ModelPicker";
+import { ComputerModelPicker } from "./ComputerModelPicker";
+import { useComputerConnection } from "./ComputerConversation";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
 
 export function TaskInboxFields({
   draft,
   item,
   disabled,
   onChange,
+  computerId,
 }: {
   draft: TaskInboxDraft;
   item?: TaskInboxItem;
   disabled: boolean;
   onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
+  computerId?: string;
 }) {
   const hub = useHub();
+  const remote = useComputerConnection(computerId || "")?.snapshot;
+  const workspaces = computerId
+    ? (remote?.workspaces || []).map((workspace) => ({
+        ...workspace,
+        id: computerObjectId(computerId, workspace.id),
+        hidden: false,
+      }))
+    : hub.workspaces;
+  const agents = computerId
+    ? (remote?.agents || []).map((agent) => ({
+        ...agent,
+        id: computerObjectId(computerId, agent.id),
+      }))
+    : hub.agents.filter((agent) =>
+        hub.detections.some((detection) => detection.id === agent.id && detection.installed),
+      );
   return (
     <div className="inbox-fields">
       <label className="inbox-field">
@@ -28,7 +50,7 @@ export function TaskInboxFields({
           disabled={disabled}
         />
       </label>
-      <label className="inbox-field">
+      <label className="inbox-field inbox-instruction-field">
         <span>任务说明</span>
         <Textarea
           className="inbox-instruction"
@@ -50,7 +72,7 @@ export function TaskInboxFields({
             disabled={disabled}
             options={[
               { value: "", label: item?.projectRequired ? "请选择项目" : "独立任务" },
-              ...hub.workspaces
+              ...workspaces
                 .filter((workspace) => !workspace.hidden)
                 .map((workspace) => ({ value: workspace.id, label: workspace.name })),
             ]}
@@ -62,17 +84,44 @@ export function TaskInboxFields({
             label="执行器"
             value={draft.agentId}
             disabled={disabled}
-            onValueChange={(value) => onChange("agentId", value)}
-            options={hub.agents
-              .filter((agent) =>
-                hub.detections.some(
-                  (detection) => detection.id === agent.id && detection.installed,
-                ),
-              )
-              .map((agent) => ({ value: agent.id, label: agent.name }))}
+            onValueChange={(value) => {
+              onChange("agentId", value);
+              onChange("nativeModel", undefined);
+              onChange("reasoningEffort", undefined);
+            }}
+            options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
           />
         </div>
       </div>
+      {computerId ? (
+        <ComputerModelPicker
+          deviceId={computerId}
+          agentId={computerReference(draft.agentId)?.id || ""}
+          workspaceId={computerReference(draft.workspaceId)?.id}
+          profileId={computerReference(draft.profileId)?.id || ""}
+          nativeModel={draft.nativeModel}
+          disabled={disabled}
+          onChange={(patch) => {
+            onChange(
+              "profileId",
+              patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
+            );
+            onChange("nativeModel", patch.nativeModel);
+          }}
+        />
+      ) : (
+        <ModelPicker
+          agent={hub.agents.find((agent) => agent.id === draft.agentId)}
+          session={draft}
+          disabled={disabled}
+          variant="form"
+          patch={(patch) => {
+            for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
+              if (key === "profileId" && key in patch) onChange(key, patch[key] || "");
+              else if (key !== "profileId" && key in patch) onChange(key, patch[key]);
+          }}
+        />
+      )}
       <label className="inbox-field">
         <span>
           补充说明<small>可选</small>
@@ -130,19 +179,6 @@ export function TaskInboxFields({
                 { value: "ask", label: "请求批准" },
                 { value: "auto", label: "自动审批" },
                 { value: "full", label: "完全访问" },
-              ]}
-            />
-          </div>
-          <div className="inbox-field">
-            <span>模型配置</span>
-            <Select
-              label="模型配置"
-              value={draft.profileId}
-              disabled={disabled}
-              onValueChange={(value) => onChange("profileId", value)}
-              options={[
-                { value: "", label: "CLI 默认模型" },
-                ...hub.profiles.map((profile) => ({ value: profile.id, label: profile.name })),
               ]}
             />
           </div>

@@ -78,7 +78,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "model/list":
       reply({
-        data: [{ model: "board-fixture", displayName: "隔离验收执行器", isDefault: true }],
+        data: [{ model: "board-fixture", displayName: "Codex 默认模型", isDefault: true }],
       });
       break;
     case "thread/start":
@@ -90,6 +90,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "turn/start": {
       clearTimeout(timer);
       const prompt = (value.params.input || []).map((item) => item.text || "").join("\n");
+      if (prompt.includes('"conversationName"') && prompt.includes('"selectedMessage"')) {
+        const id = "summary-" + ++sequence;
+        reply({ turn: { id } });
+        log({ kind: "summary", prompt, thread });
+        notify("turn/started", { turn: { id } });
+        const draft = {
+          title: "完善登录页面的错误提示",
+          instruction:
+            "根据会话完善手机号、密码与网络异常的错误提示，保留已有成果，检查键盘操作和浅色、深色界面。",
+        };
+        setTimeout(() => {
+          notify("item/agentMessage/delta", {
+            itemId: id + "-answer",
+            turnId: id,
+            delta: JSON.stringify(draft),
+          });
+          notify("turn/completed", { turn: { id, status: "completed" } });
+        }, 450);
+        break;
+      }
       const requested = [
         ...prompt
           .replaceAll("\\_", "_")

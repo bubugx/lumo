@@ -10,6 +10,7 @@ fn mutation(intent: &Intent, invalidated: Vec<String>) -> Result<Mutation, Strin
     let branch = intent.branch.as_ref().ok_or("恢复会话尚未保留")?;
     branch.validate()?;
     Ok(Mutation {
+        archive: Default::default(),
         create: vec![branch.session.clone()],
         invalidate_native: invalidated,
     })

@@ -94,7 +94,7 @@ fn resumed_project_command_does_not_repeat_history_but_cold_and_retry_commands_k
         let plan = prepare(input).unwrap();
         assert_eq!(plan.request.prompt.contains("HISTORY_MARKER"), !resumed || retry);
         assert!(plan.request.prompt.contains("检查 src：src 安全"));
-        assert!(plan.request.prompt.contains("REFERENCED_ACCEPTANCE"));
+        assert_eq!(plan.request.prompt.matches("REFERENCED_ACCEPTANCE").count(), 1);
         assert!(plan.resume_prompt.contains("REFERENCED_ACCEPTANCE"));
     }
 }
@@ -150,8 +150,53 @@ fn automatic_titles_are_requested_only_for_pending_unprotected_sessions() {
         let mut request=input();request.session["titleStatus"]=json!("pending");
         request.session["renamed"]=json!(renamed);
         if scheduled {request.session["scheduleId"]=json!("scheduled");}
-        assert_eq!(prepare(request).unwrap().request.instructions.contains("[Lumo 会话自动标题]"),expected);
+        let pending = prepare(request.clone()).unwrap().request;
+        assert_eq!(pending.request_title == Some(true), expected);
+        assert!(!pending.instructions.contains("lumo-title"));
+        request.session["titleStatus"] = json!("generated");
+        let generated = prepare(request).unwrap().request;
+        assert_eq!(generated.request_title, None);
+        assert_eq!(pending.instructions, generated.instructions);
     }
+}
+#[test]
+fn resource_guidance_follows_the_command_without_matching_history_or_references() {
+    let mut request = input();
+    request.session["messages"] = json!([
+        {"id":"old","name":"用户","role":"user","blocks":[{"id":"old-text","type":"text","text":"安装技能"}]},
+        {"id":"user","name":"用户","role":"user","blocks":[
+            {"id":"body","type":"text","text":"/setup"},
+            {"id":"ref","type":"text","text":"创建 MCP","textReference":{"sessionId":"thread"}}
+        ]}
+    ]);
+    let first = prepare(request.clone()).unwrap().request;
+    assert!(first.prompt.contains("安装技能") && first.prompt.contains("创建 MCP"));
+    assert_eq!(first.resource_installation, Some(false));
+    request.session["messages"][1]["commands"] = json!([{"id":"setup","name":"setup","description":"setup","prompt":"安装当前项目的 Skill"}]);
+    let second = prepare(request).unwrap().request;
+    assert_eq!(second.resource_installation, Some(true));
+    assert_eq!(first.instructions, second.instructions);
+    assert_eq!(second.prompt.matches("创建 MCP").count(), 1);
+}
+#[test]
+fn skill_directory_cannot_push_out_explicit_context_or_scope() {
+    let mut request = input();
+    request.session["messages"][0]["mentionIds"] = json!(["resource:picked", "requirement:brief", "resource:empty"]);
+    request.configuration["resources"] = json!([
+        {"id":"picked","kind":"skill","name":"picked","path":fixture_path("/project/picked/SKILL.md"),"content":"SELECTED_BODY"},
+        {"id":"empty","kind":"skill","name":"empty","path":fixture_path("/project/custom/SKILL.md"),"content":" \n"},
+        {"id":"other","kind":"skill","name":"other","path":fixture_path(&format!("/project/{}/SKILL.md","a".repeat(100_000))),"enabled":true}
+    ]);
+    let result = prepare(request.clone()).unwrap().request;
+    assert!(result.instructions.contains("SELECTED_BODY"));
+    assert!(result.instructions.contains(&format!("## 已选 Skill \"empty\" → {}", json!(fixture_path("/project/custom/SKILL.md")))));
+    assert!(result.instructions.contains("文档 ID：brief"));
+    assert!(!result.instructions.contains("可用 Skills"));
+    request.configuration["resources"][0]["content"] = json!("😀".repeat(60_000));
+    let oversized = prepare(request).unwrap().request;
+    assert!(oversized.instructions.contains("文档 ID：brief"));
+    assert!(oversized.instructions.contains(&format!("## 已选 Skill \"empty\" → {}", json!(fixture_path("/project/custom/SKILL.md")))));
+    assert!(oversized.instructions.encode_utf16().count() <= 100_000);
 }
 #[test]
 fn large_tool_history_does_not_reject_a_normal_user_turn() {

@@ -16,8 +16,9 @@ export async function verifySessionTitles(page, output) {
     window.__titleJob = h.getState().send("请基于当前项目进行分析评审，识别架构问题并提出重构方案");
   });
   await page.waitForFunction(() => window.__request);
-  await page.locator('.chat-open[title="新的任务"]').waitFor();
-  assert(await page.evaluate(() => window.__request.instructions.includes("[Lumo 会话自动标题]")));
+  await page.locator(".chat-open").getByText("新的任务", { exact: true }).waitFor();
+  assert(await page.evaluate(() => window.__request.requestTitle === true));
+  assert(await page.evaluate(() => !window.__request.instructions.includes("lumo-title")));
   await page.evaluate(() => {
     const r = window.__request;
     window.__qa.event({
