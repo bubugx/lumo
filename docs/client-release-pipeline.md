@@ -138,6 +138,7 @@ Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢
 | [0.1.69 / 49435855381](https://github.com/bubugx/lumo/actions/runs/49435855381) | 未开始 | 未开始 | 19:35 | 0:44 后失败 | macOS 证书导入失败；Android 在构建 step 失败，公开注解未给出足够细节，未猜测其具体原因 |
 | [0.1.70 / 49693649130](https://github.com/bubugx/lumo/actions/runs/49693649130) | 45:47 | 38:51 | 19:38 | 4:04 | 四平台构建成功；后续 Release 创建 403，重复尝试后人工恢复。更早一轮另发生过证书导入失败和 Vite 约 2 GiB 堆溢出 |
 | [0.1.71 / 49713236429](https://github.com/bubugx/lumo/actions/runs/49713236429) | 52:52 | 34:32 | 10:38 | 6:10 | 四平台与汇总验签成功，发布步骤失败；整轮 59:41。仓库根 API 尾斜杠问题已由既有 `5291074` 修复 |
+| [0.1.72 / 49859417437](https://github.com/bubugx/lumo/actions/runs/49859417437) | 42:00 | 43:50 | 16:21 | 5:22 | 四平台、发布及官网同步全部成功；正式发布运行共 55:31，来源固定为 `1c22ee9` |
 
 另一个[普通主分支运行 49714953472](https://github.com/bubugx/lumo/actions/runs/49714953472) 于 04:02:36 UTC 创建，计划 job 到 04:49:37 UTC 才开始：等待 **47 分 01 秒**，实际计划只运行 **20 秒**，构建、发布与同步全部跳过。此前全工作流的 `client-release` 并发组把无须发布的计划也锁在长构建后面；入口与实际发布分离直接消除了这类排队。
 
@@ -146,6 +147,10 @@ Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢
 已经合入远端的修复（`b62b24d`、`431d61b`）包括归档恢复、分页查找草稿、组件型 Release Please 分支发现，以及生成元数据的 Prettier 格式化。本轮在保留这些修复后继续优化，不重复创建版本 PR 或重新发布历史版本。
 
 判断一次发布成功，应同时确认该运行确实执行了 `release` 和需要的 `sync`，二者成功，附件和公网验收记录完整。仅有计划 job 成功、其余全部跳过的绿色运行，表示“本次无须发布”。
+
+2026-12-17 的 0.1.72 正式运行在修复 runner 分配和预检 keychain 搜索列表后完成：真实签名预检为 2 秒，汇总与公开 Release 的 job 为 50 秒，官网同步与公网验收 job 为 49 秒，公开附件共 12 个。此前的最终源码 Verify 为 [49857343053](https://github.com/bubugx/lumo/actions/runs/49857343053)，其工作区、Windows 和 macOS 原生检查均成功。最初因 ARM runner 无法分配而取消的运行不计入 55:31。
+
+两个 macOS 构建都恢复了 Rust 的部分匹配缓存；ARM64 的 Rust release 编译记录为 38:37，Intel 为 39:20，远高于签名和上传耗时。Intel 保存 Rust 缓存另用 2:52。对比 0.1.71，ARM64 和 Android 构建 step 分别缩短约 20.6% 和 13.0%，Intel 和 Windows 则分别增加约 26.9% 和 53.8%；源码、依赖及缓存状态不同，这些是观测值，不是受控性能实验，也不足以承诺每次几分钟完成。当前已验证的是四平台发布与官网同步链路；macOS 编译仍是主要耗时。
 
 ## 本地归档与既有手动入口
 
@@ -177,6 +182,6 @@ Actions 保留 `release-metadata` 和 `distribution-verification` 两份产物�
 
 本地回归测试使用真实 Ed25519 签名与临时文件，模拟 GitHub 接口和分发服务，覆盖版本漂移、混合来源、错误公钥、上传中断、公开附件不可覆盖、源 tag 冲突、旧版本发布和官网回退、分发下载损坏及更新接口不一致。`actionlint` 检查工作流语法与表达式。
 
-本轮本地执行 `node --experimental-strip-types --test scripts/tests/*.test.mjs`：69 项，68 通过，1 项既有持久证书集成检查按默认条件跳过，0 失败。新增验证使用真实 Tauri 临时密钥签名，拒绝错误公钥和损坏私钥；覆盖归档过期 / 缺失、可复用 job 名称、主分支持续推进时的工具固定、旧版本同步的工具验证、读取重试上限和写入不盲重试。发布相关脚本的 ESLint、全部变更文件的 Prettier、四个工作流的 actionlint 1.7.12 校验均通过。actionlint 本轮禁用了未安装的 ShellCheck 集成，不将其记作 ShellCheck 验证。
+本轮本地执行 `node --experimental-strip-types --test scripts/tests/*.test.mjs`：70 项，68 通过，2 项持久证书 / P12 集成检查按默认条件跳过，0 失败。另以既有加密 P12 显式运行 `LUMO_VERIFY_RELEASE_P12=1 node --experimental-strip-types --test scripts/tests/release-preflight.test.mjs`，3 项全部通过，实际签名后恢复了原 keychain 搜索列表。新增验证使用真实 Tauri 临时密钥签名，拒绝错误公钥和损坏私钥；覆盖归档过期 / 缺失、可复用 job 名称、主分支持续推进时的工具固定、旧版本同步的工具验证、读取重试上限和写入不盲重试。发布相关脚本的 ESLint、全部变更文件的 Prettier、四个工作流的 actionlint 1.7.12 校验均通过。actionlint 本轮禁用了未安装的 ShellCheck 集成，不将其记作 ShellCheck 验证。
 
-实际 GitHub 多平台构建、仓库 Secrets 和服务器 SSH 权限，需要在合并后由首次工作流验证；本地模拟不等同于真实发布或客户端安装验收。尤其是原生 ARM64 runner、Gradle 热缓存和持久 P12 的 CI 预检，尚不能依据本地测试宣称已有线上提速或首次发布成功率保证。
+最终源码在 GitHub 的 Linux 工作区验证中，发布脚本 70 项内 65 通过、5 项 macOS 条件检查跳过，0 失败；桌面 821 项、AgentPlay viewer 364 项全部通过，服务端 41 项通过、1 项依赖 Redis 的集成检查跳过。macOS 和 Windows 原生 Verify、持久 P12 的 CI 签名预检以及四平台正式打包均已实际通过。0.1.72 的公开 Release 与官网同步成功，证明了本次已配置 Secrets 和服务器 SSH 权限可用；本地和 CI 验证不等同于每个平台的实际安装验收。原生 ARM64 runner 容量、Gradle 冷热缓存收益和后续发布成功率仍需继续观察。
