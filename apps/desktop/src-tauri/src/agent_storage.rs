@@ -89,13 +89,31 @@ pub fn connection_stamp(
         .collect::<Vec<_>>();
     if agent.instance_id.is_none() {
         let home = crate::user_home::directory()?;
-        roots.push(if agent.protocol == "codex" {
+        let configuration_root = if agent.protocol == "codex" {
             agent
                 .env
                 .get("CODEX_HOME")
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
                 .unwrap_or(home.join(".codex"))
+        } else if agent.protocol == "acp" {
+            let variable = |name: &str| agent.env.get(name).cloned().or_else(|| std::env::var(name).ok()).filter(|value| !value.trim().is_empty());
+            // Cursor is an ACP provider with its own auth/configuration roots.
+            // A CLI login performed outside Lumo must invalidate a warm lease.
+            for name in ["CURSOR_API_KEY", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"] {
+                digest.update(name);
+                digest.update(variable(name).unwrap_or_default());
+            }
+            let config = variable("CURSOR_CONFIG_DIR").map(PathBuf::from)
+                .or_else(|| variable("XDG_CONFIG_HOME").map(|root| PathBuf::from(root).join("cursor")))
+                .unwrap_or_else(|| home.join(".cursor"));
+            #[cfg(target_os="macos")]
+            roots.push(home.join(".cursor"));
+            #[cfg(target_os="windows")]
+            roots.push(variable("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Roaming")).join("Cursor"));
+            #[cfg(not(any(target_os="macos",target_os="windows")))]
+            roots.push(variable("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("cursor"));
+            config
         } else {
             agent
                 .env
@@ -103,7 +121,8 @@ pub fn connection_stamp(
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
                 .unwrap_or(home.join(".claude"))
-        });
+        };
+        roots.push(configuration_root);
         for variable in AUTH_ENV {
             digest.update(variable);
             digest.update(std::env::var(variable).unwrap_or_default());
@@ -117,6 +136,7 @@ pub fn connection_stamp(
             "settings.json",
             ".credentials.json",
             ".claude.json",
+            "cli-config.json",
         ] {
             let path = root.join(name);
             digest.update(name);
@@ -434,6 +454,25 @@ mod tests {
 #[cfg(test)]
 mod settings_refresh_tests {
     use super::*;
+    #[test]
+    fn acp_cursor_configuration_and_external_login_changes_invalidate_connection_identity() {
+        let root=std::env::temp_dir().join(format!("lumo-cursor-stamp-{}",uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut agent:crate::types::Agent=serde_json::from_value(serde_json::json!({"id":"cursor","name":"Cursor","protocol":"acp","command":"cursor-agent","args":["acp"],"env":{"CURSOR_CONFIG_DIR":root}})).unwrap();
+        let before=connection_stamp(&agent,&None).unwrap();
+        fs::write(root.join("cli-config.json"),"{\"model\":\"one\"}").unwrap();
+        let configured=connection_stamp(&agent,&None).unwrap();
+        assert_ne!(before,configured);
+        fs::write(root.join("auth.json"),"fixture-auth-one").unwrap();
+        let first=connection_stamp(&agent,&None).unwrap();
+        fs::write(root.join("auth.json"),"fixture-auth-two").unwrap();
+        assert_ne!(first,connection_stamp(&agent,&None).unwrap());
+        agent.env.insert("CURSOR_API_KEY".into(),"fixture-env-key".into());
+        let explicit=connection_stamp(&agent,&None).unwrap();
+        agent.env.insert("CURSOR_API_KEY".into(),"changed-env-key".into());
+        assert_ne!(explicit,connection_stamp(&agent,&None).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn codex_model_settings_refresh_without_replacing_private_auth_or_importing_history() {
         let root =

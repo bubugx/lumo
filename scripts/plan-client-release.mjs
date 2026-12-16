@@ -48,6 +48,7 @@ export async function planRelease({
     !automatic || JSON.parse(git("show", `${sha}^:apps/desktop/package.json`)).version !== version;
   const result = {
     sha,
+    tooling_sha: automatic ? sha : workflowSha,
     version,
     tag,
     mode,
@@ -60,14 +61,13 @@ export async function planRelease({
   git("checkout", "--detach", sha);
   await readVersion();
   await requireVerifiedMain(api, repository, sha, automatic ? event.workflow_run.id : undefined);
-  if (artifactRunId) {
-    await requireVerifiedMain(api, repository, workflowSha);
-    await requireReusableBuild(api, repository, artifactRunId);
-  }
   // Check builds never create or reuse public tags. They can verify a later
   // main commit before the next version is proposed, even while v<version>
   // still identifies the preceding public release.
   if (mode === "check") return { ...result, build: true };
+  // Keep automatic releases on the verified source even if main has advanced.
+  // Manual recovery can use newer verified tools with the original clients.
+  if (result.tooling_sha !== sha) await requireVerifiedMain(api, repository, result.tooling_sha);
   const existingSha = await tagCommit(api, tag);
   if (existingSha && existingSha !== sha)
     throw Error(`Tag ${tag} already belongs to a different source commit`);
@@ -78,6 +78,7 @@ export async function planRelease({
     result.sync = ["publish", "sync"].includes(mode);
   } else {
     if (mode === "sync") throw Error("Sync requires an already published release");
+    if (artifactRunId) await requireReusableBuild(api, repository, artifactRunId);
     result.build = true;
     result.sync = mode === "publish";
   }

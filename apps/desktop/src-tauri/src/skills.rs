@@ -8,6 +8,8 @@ use std::{
 const MAX_BYTES: usize = 50 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
 
+pub(crate) mod online;
+
 pub fn metadata(content: &str) -> Result<(Option<String>, Option<String>), String> {
     let text = content.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     if !text.starts_with("---\n") {
@@ -38,47 +40,103 @@ fn safe_name(name: &str) -> Result<&str, String> {
     }
     Ok(name)
 }
-fn directory_files(
-    root: &Path,
-    dir: &Path,
-    files: &mut Vec<(PathBuf, Vec<u8>)>,
-    total: &mut usize,
-) -> Result<(), String> {
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_symlink() {
-            return Err("Skill 包不能包含符号链接".into());
+struct DirectoryReader {
+    root: PathBuf,
+    files: Vec<(PathBuf, Vec<u8>)>,
+    total: usize,
+    directories: usize,
+    ancestors: Vec<PathBuf>,
+}
+
+impl DirectoryReader {
+    fn read(&mut self, dir: &Path, relative: &Path) -> Result<(), String> {
+        // Track ancestors rather than all visited paths: separate aliases of
+        // the same directory each need their own copy at the original path.
+        if self.ancestors.iter().any(|ancestor| ancestor == dir) {
+            return Err(format!("Skill 包包含循环符号链接：{}", relative.display()));
         }
-        if entry.file_name() == ".git"
-            || entry.file_name() == "__MACOSX"
-            || entry.file_name() == ".DS_Store"
-        {
-            continue;
-        }
-        if kind.is_dir() {
-            directory_files(root, &entry.path(), files, total)?;
-        } else if kind.is_file() {
-            if files.len() >= MAX_FILES {
-                return Err("Skill 包文件数量超过 1000".into());
-            }
-            let size = entry.metadata().map_err(|e| e.to_string())?.len() as usize;
-            *total = total.checked_add(size).ok_or("Skill 包过大")?;
-            if *total > MAX_BYTES {
-                return Err("Skill 包展开后不能超过 50 MiB".into());
-            }
-            files.push((
-                entry
-                    .path()
-                    .strip_prefix(root)
-                    .map_err(|e| e.to_string())?
-                    .into(),
-                fs::read(entry.path()).map_err(|e| e.to_string())?,
+        if self.ancestors.len() >= 128 {
+            return Err(format!(
+                "Skill 包文件夹层级超过 128：{}",
+                relative.display()
             ));
         }
+        self.directories += 1;
+        if self.directories > MAX_FILES {
+            return Err("Skill 包文件夹数量超过 1000".into());
+        }
+        self.ancestors.push(dir.to_path_buf());
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            // Repository and OS metadata are not package dependencies, even
+            // when they are links to missing or external locations.
+            if name == ".git" || name == "__MACOSX" || name == ".DS_Store" {
+                continue;
+            }
+            let relative = relative.join(name);
+            let resolved = fs::canonicalize(entry.path()).map_err(|e| {
+                format!(
+                    "Skill 包路径无法读取（文件缺失或链接循环）：{}：{e}",
+                    relative.display()
+                )
+            })?;
+            if !resolved.starts_with(&self.root) {
+                return Err(format!(
+                    "Skill 包链接目标超出包目录：{}",
+                    relative.display()
+                ));
+            }
+            let metadata = fs::metadata(&resolved).map_err(|e| e.to_string())?;
+            if metadata.is_dir() {
+                self.read(&resolved, &relative)?;
+            } else if metadata.is_file() {
+                if self.files.len() >= MAX_FILES {
+                    return Err("Skill 包文件数量超过 1000".into());
+                }
+                let remaining = MAX_BYTES - self.total;
+                if metadata.len() > remaining as u64 {
+                    return Err("Skill 包展开后不能超过 50 MiB".into());
+                }
+                let mut bytes = vec![];
+                fs::File::open(&resolved)
+                    .map_err(|e| e.to_string())?
+                    .take((remaining + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() > remaining {
+                    return Err("Skill 包展开后不能超过 50 MiB".into());
+                }
+                self.total += bytes.len();
+                // Store bytes under the logical path, so the shared package
+                // keeps its relative references without retaining symlinks.
+                self.files.push((relative, bytes));
+            } else {
+                return Err(format!(
+                    "Skill 包只支持普通文件和文件夹：{}",
+                    relative.display()
+                ));
+            }
+        }
+        self.ancestors.pop();
+        Ok(())
     }
-    Ok(())
 }
+
+fn directory_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    // The selected package itself may be a CLI's link to its shared library.
+    let root = fs::canonicalize(source).map_err(|e| e.to_string())?;
+    let mut reader = DirectoryReader {
+        root: root.clone(),
+        files: vec![],
+        total: 0,
+        directories: 0,
+        ancestors: vec![],
+    };
+    reader.read(&root, Path::new(""))?;
+    Ok(reader.files)
+}
+
 fn zip_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     if fs::metadata(source).map_err(|e| e.to_string())?.len() > MAX_BYTES as u64 {
         return Err("Skill ZIP 不能超过 50 MiB".into());
@@ -131,9 +189,7 @@ fn zip_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 
 pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
     let mut files = if source.is_dir() {
-        let mut files = vec![];
-        directory_files(source, source, &mut files, &mut 0)?;
-        files
+        directory_files(source)?
     } else if source
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("skill"))
@@ -183,8 +239,7 @@ pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
         if candidate_name != name && !candidate_name.starts_with(&format!("{name}-")) { continue; }
         if !candidate.file_type().map_err(|e|e.to_string())?.is_dir() { continue; }
         let target = storage::within(root, &candidate.path().to_string_lossy())?;
-        let mut existing = vec![];
-        if directory_files(&target, &target, &mut existing, &mut 0).is_ok() {
+        if let Ok(mut existing) = directory_files(&target) {
             let mut incoming: Vec<_> = files.iter().filter_map(|(path, bytes)| {
                 path.strip_prefix(&package_root).ok().map(|p| (p.to_path_buf(), bytes.clone()))
             }).collect();
@@ -336,3 +391,7 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "skills/link_tests.rs"]
+mod link_tests;

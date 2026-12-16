@@ -32,6 +32,7 @@ import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 import { manageTaskCenter } from "./task-center";
+import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
 import { matchConversation } from "./conversation-search";
@@ -278,6 +279,8 @@ export function createRemote(channel: string) {
       .filter((session) => !history || session.id === history.sessionId)
       .map((session) => ({
         id: session.id,
+        detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
+        messageView: session.id === selectedSession || history ? "full" : "preview",
         executionToken: computerExecutionToken(session),
         scheduleId: session.scheduleId,
         deviceTask: session.deviceTask
@@ -447,6 +450,7 @@ export function createRemote(channel: string) {
               : m.blocks.filter((b) => b.type === "text")
             ).map((b) => ({
               ...b,
+              contentVersion: remoteContentVersion(b),
               title: b.title?.slice(0, 200),
               summary: {
                 label: activityLabel(b).label.slice(0, 100),
@@ -475,7 +479,17 @@ export function createRemote(channel: string) {
         sessionIndexTotal: index.total,
         taskInboxCounts: useTaskInbox.getState().page.counts,
         taskCenterVersion: JSON.stringify([
-          useTaskInbox.getState().page.items.map((i) => [i.id, i.revision, i.executionStatus]),
+          useTaskInbox
+            .getState()
+            .page.items.map((i) => [
+              i.id,
+              i.revision,
+              i.runId,
+              i.stage,
+              i.executionStatus,
+              i.executionWaiting,
+              i.controlPending,
+            ]),
           (hub.schedules || [])
             .slice(0, 100)
             .map((t) => [
@@ -496,7 +510,11 @@ export function createRemote(channel: string) {
         agents: hub.agents
           .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
           .slice(0, 100)
-          .map((a) => ({ id: a.id, name: a.name.slice(0, 200) })),
+          .map((a) => ({
+            id: a.id,
+            name: a.name.slice(0, 200),
+            customModels: a.protocol !== "acp",
+          })),
         device: deviceInfo,
         workspaces: hub.workspaces
           .filter((workspace) => !workspace.hidden)
@@ -512,6 +530,7 @@ export function createRemote(channel: string) {
           })),
         capabilities: [
           "message_history",
+          "session_cache",
           "device_tasks",
           "collaboration_workcopies",
           "device_task_diff",
@@ -609,6 +628,8 @@ export function createRemote(channel: string) {
     )
       throw Error("自定义模型不可用，请重新选择");
     if (nativeModel && profileId) throw Error("请选择一个模型");
+    if (profileId && agent.protocol === "acp")
+      throw Error(`${agent.name} 不支持自定义模型，请选择该 Agent 的模型或切换执行器。`);
     const { reasoningEffort } = args;
     if (
       reasoningEffort !== undefined &&
@@ -654,6 +675,7 @@ export function createRemote(channel: string) {
       return pairingDelegation.dispatch(request.method, args);
     }
     if (request.method === "desktop_ping") return { ok: true };
+    if (request.method === "task_inbox_import_attachment") return uploads.files([args.uploadId])[0];
     if (request.method?.startsWith("task_inbox_") || request.method?.startsWith("schedule_"))
       return manageTaskCenter(request.method, args);
     if (request.method === "find_device_task") {
@@ -875,6 +897,19 @@ export function createRemote(channel: string) {
       const result = snapshot({ sessionId: session.id, before: args.before });
       return result.sessions.find((s) => s.id === session.id);
     }
+    if (request.method === "view_session") {
+      const session = hub.sessions.find((session) => session.id === args.sessionId);
+      if (!session) throw Error("电脑上找不到这段会话。");
+      selectedSession = session.id;
+      const version = remoteSessionVersion(session, hub.roles, hub.workspaces);
+      const unchanged = args.version === version;
+      return {
+        sessionId: session.id,
+        version,
+        unchanged,
+        ...(unchanged ? {} : { snapshot: snapshot() }),
+      };
+    }
     if (request.method === "snapshot") {
       if (typeof args.sessionId === "string") selectedSession = args.sessionId;
       return snapshot();
@@ -972,7 +1007,10 @@ export function createRemote(channel: string) {
         (native) => ({ native, error: undefined }),
         () => ({
           native: [],
-          error: "无法读取 Agent 的模型列表，可继续使用 CLI 默认模型或选择自定义模型。",
+          error:
+            agent.protocol === "acp"
+              ? "无法读取 Agent 的模型列表，可继续使用 CLI 默认模型，或刷新后重试。"
+              : "无法读取 Agent 的模型列表，可继续使用 CLI 默认模型或选择自定义模型。",
         }),
       );
       return {
@@ -996,7 +1034,7 @@ export function createRemote(channel: string) {
                 : undefined,
             defaultReasoningEffort: agent.protocol === "codex" ? defaultReasoningEffort : undefined,
           })),
-        profiles: hub.profiles
+        profiles: (agent.protocol === "acp" ? [] : hub.profiles)
           .slice(0, 100)
           .map(({ id, name }) => ({ id, name: name.slice(0, 200) })),
       };

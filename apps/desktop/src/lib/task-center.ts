@@ -112,10 +112,19 @@ function validateSchedule(value: unknown): asserts value is ScheduleSettings {
     throw new Error("执行器不可用");
   if (v.profileId && !hub.profiles.some((p) => p.id === v.profileId))
     throw new Error("模型配置已移除");
+  if (v.profileId && hub.agents.find((agent) => agent.id === v.agentId)?.protocol === "acp")
+    throw new Error("当前执行器不支持自定义模型，请重新选择模型或执行器。");
 }
 const scheduleLocks = new Set<string>();
 async function prepareRemoteSchedule(value: unknown) {
   validateSchedule(value);
+  // Mobile sends a complete settings form. JSON omits cleared optional fields;
+  // restore them before merging so the previous Agent's selection is removed.
+  const draft = {
+    ...value,
+    nativeModel: value.nativeModel || undefined,
+    reasoningEffort: value.reasoningEffort || undefined,
+  };
   const hub = useHub.getState();
   if (value.notificationChannelIds?.length) {
     const channels = await listNotificationChannels();
@@ -128,12 +137,12 @@ async function prepareRemoteSchedule(value: unknown) {
       workspaceId: value.workspaceId,
     });
     return {
-      ...value,
+      ...draft,
       mentionIds: remoteMentionIds(value.mentionIds || [], composer.catalog),
       commands: composer.commands,
     };
   }
-  return value;
+  return draft;
 }
 export async function manageTaskCenter(
   method: string,
@@ -174,7 +183,14 @@ export async function manageTaskCenter(
     const item = await taskInbox.get(args.id);
     // Preserve caller's version: an old mobile screen must never update a new revision.
     item.revision = args.revision as number;
-    if (args.action === "start") return taskInbox.start(item, args.draft as TaskInboxDraft);
+    if (args.action === "start") {
+      const draft = args.draft as TaskInboxDraft;
+      const ready =
+        item.state === "pending" && (item.clarificationRequired || item.stage === "clarify")
+          ? await taskInbox.update(item, "ready", draft)
+          : item;
+      return taskInbox.start(ready, draft);
+    }
     if (args.action === "edit" || args.action === "dismiss" || args.action === "restore")
       return taskInbox.update(item, args.action, args.draft as TaskInboxDraft | undefined);
     throw new Error("任务操作无效");
@@ -198,11 +214,11 @@ export async function manageTaskCenter(
         args.remove === true,
       );
     }
-    if (!["edit", "dismiss", "restore", "delete"].includes(String(args.action)))
+    if (!["edit", "ready", "dismiss", "restore", "delete"].includes(String(args.action)))
       throw Error("任务操作无效");
     return taskInbox.update(
       item,
-      args.action as "edit" | "dismiss" | "restore" | "delete",
+      args.action as "edit" | "ready" | "dismiss" | "restore" | "delete",
       args.draft as TaskInboxDraft | undefined,
     );
   }

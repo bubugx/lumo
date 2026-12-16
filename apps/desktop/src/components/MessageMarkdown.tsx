@@ -22,6 +22,8 @@ import { Button } from "@lumo/ui";
 import { Check, Copy } from "lucide-react";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
+import { highlightMessageMentions } from "../lib/message-mentions";
+import "../message-mentions.less";
 
 export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">) {
   const code = useRef<HTMLPreElement>(null);
@@ -93,18 +95,27 @@ function RemoteLink({ href, children }: { href?: string; children?: React.ReactN
 }
 
 const rendered = new WeakMap<Root, { local?: ReactNode; remote?: ReactNode }>();
-export function renderParsedMarkdown(tree: Root, remote: boolean): ReactNode {
+export function renderParsedMarkdown(
+  tree: Root,
+  remote: boolean,
+  mentionNames?: readonly string[],
+): ReactNode {
   const key = remote ? "remote" : "local";
   let cache = rendered.get(tree);
-  if (cache?.[key]) return cache[key];
-  const content = toJsxRuntime(safeTree(tree, remote), {
-    Fragment,
-    jsx,
-    jsxs,
-    components: { a: remote ? RemoteLink : ArtifactLink, pre: MarkdownCodeBlock },
-    ignoreInvalidStyle: true,
-    passKeys: true,
-  });
+  if (mentionNames === undefined && cache?.[key]) return cache[key];
+  const safe = safeTree(tree, remote);
+  const content = toJsxRuntime(
+    mentionNames === undefined ? safe : highlightMessageMentions(safe, mentionNames),
+    {
+      Fragment,
+      jsx,
+      jsxs,
+      components: { a: remote ? RemoteLink : ArtifactLink, pre: MarkdownCodeBlock },
+      ignoreInvalidStyle: true,
+      passKeys: true,
+    },
+  );
+  if (mentionNames !== undefined) return content;
   if (!cache) {
     cache = {};
     rendered.set(tree, cache);
@@ -117,10 +128,12 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   text,
   remote = false,
   streaming = false,
+  mentionNames,
 }: {
   text: string;
   remote?: boolean;
   streaming?: boolean;
+  mentionNames?: readonly string[];
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -149,8 +162,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     () => undefined,
   );
   const content = useMemo(
-    () => (parsed ? renderParsedMarkdown(parsed.tree, remote) : null),
-    [parsed, remote],
+    () => (parsed ? renderParsedMarkdown(parsed.tree, remote, mentionNames) : null),
+    [parsed, remote, mentionNames],
   );
   // Retain the latest parsed revision while the worker catches up. Appending
   // raw table/code tails and replacing them a frame later changes height twice

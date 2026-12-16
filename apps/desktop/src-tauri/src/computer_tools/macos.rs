@@ -13,6 +13,13 @@ use std::{
 };
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn CFGetTypeID(value: CFTypeRef) -> usize;
+    fn CFNullGetTypeID() -> usize;
+    fn AXValueGetTypeID() -> usize;
+    fn AXValueGetType(value: CFTypeRef) -> u32;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, output: *mut std::ffi::c_void) -> u8;
+    #[cfg(test)]
+    fn AXValueCreate(kind: u32, input: *const std::ffi::c_void) -> CFTypeRef;
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementCopyAttributeValue(
@@ -77,25 +84,77 @@ fn attributes(element: &CFType, names: &[&str]) -> Vec<Option<CFType>> {
             &mut pointer,
         )
     };
-    if status == 0 && !pointer.is_null() {
-        let values: CFArray = unsafe { CFArray::wrap_under_create_rule(pointer.cast()) };
-        if values.len() as usize == names.len() {
-            return values
-                .get_all_values()
-                .into_iter()
-                .map(|value| {
-                    if value.is_null() {
-                        None
-                    } else {
-                        Some(unsafe { CFType::wrap_under_get_rule(value) })
-                    }
-                })
-                .collect();
+    if !pointer.is_null() {
+        let result = unsafe { CFType::wrap_under_create_rule(pointer) };
+        if status == 0 {
+            if let Some(values) = batch_values(&result, names.len()) {
+                return values;
+            }
         }
-    } else if !pointer.is_null() {
-        drop(unsafe { CFType::wrap_under_create_rule(pointer) });
     }
     names.iter().map(|name| attribute(element, name)).collect()
+}
+// Missing and per-attribute error values occupy their original slot. Only an
+// invalid batch shape triggers the existing, read-only per-attribute fallback.
+fn batch_values(result: &CFType, count: usize) -> Option<Vec<Option<CFType>>> {
+    let values = result.downcast::<CFArray>()?;
+    if values.len() as usize != count {
+        return None;
+    }
+    Some(
+        values
+            .get_all_values()
+            .into_iter()
+            .map(|pointer| {
+                if pointer.is_null() {
+                    return None;
+                }
+                let kind = unsafe { CFGetTypeID(pointer) };
+                if kind == unsafe { CFNullGetTypeID() }
+                    || (kind == unsafe { AXValueGetTypeID() }
+                        && unsafe { AXValueGetType(pointer) } == 5)
+                {
+                    None
+                } else {
+                    Some(unsafe { CFType::wrap_under_get_rule(pointer) })
+                }
+            })
+            .collect(),
+    )
+}
+fn pair(value: Option<&CFType>, kind: u32) -> Option<[f64; 2]> {
+    let pointer = value?.as_CFTypeRef();
+    if unsafe { CFGetTypeID(pointer) != AXValueGetTypeID() || AXValueGetType(pointer) != kind } {
+        return None;
+    }
+    let mut output = [0.0f64; 2];
+    if unsafe { AXValueGetValue(pointer, kind, output.as_mut_ptr().cast()) } == 0
+        || output.iter().any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    Some(output)
+}
+fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<[f64; 4]> {
+    let [x, y] = pair(position, 1)?;
+    let [width, height] = pair(size, 2)?;
+    (width > 0.0 && height > 0.0).then_some([x, y, width, height])
+}
+fn frame_matches(expected: &Value, current: Option<[f64; 4]>) -> bool {
+    // Geometry is supplementary: some valid AX controls expose none.
+    if expected.is_null() {
+        return true;
+    }
+    let Some(values) = expected.as_array().filter(|v| v.len() == 4) else {
+        return false;
+    };
+    let Some(current) = current else {
+        return false;
+    };
+    values.iter().zip(current).all(|(old, fresh)| {
+        old.as_f64()
+            .is_some_and(|old| old.is_finite() && (old - fresh).abs() <= 1.0)
+    })
 }
 fn as_string(value: &Option<CFType>) -> String {
     value
@@ -104,7 +163,7 @@ fn as_string(value: &Option<CFType>) -> String {
         .map(|s| s.to_string().chars().take(1500).collect())
         .unwrap_or_default()
 }
-fn identity(element: &CFType) -> (Value, bool) {
+fn identity(element: &CFType) -> (Value, bool, Option<[f64; 4]>) {
     let values = attributes(
         element,
         &[
@@ -115,6 +174,8 @@ fn identity(element: &CFType) -> (Value, bool) {
             "AXIdentifier",
             "AXPlaceholderValue",
             "AXEnabled",
+            "AXPosition",
+            "AXSize",
         ],
     );
     let enabled = values[6]
@@ -125,6 +186,7 @@ fn identity(element: &CFType) -> (Value, bool) {
     (
         json!({"role":as_string(&values[0]),"subrole":as_string(&values[1]),"name":as_string(&values[2]),"description":as_string(&values[3]),"identifier":as_string(&values[4]),"placeholder":as_string(&values[5])}),
         enabled,
+        frame(values[7].as_ref(), values[8].as_ref()),
     )
 }
 fn children_value(value: Option<&CFType>) -> Vec<(usize, CFType)> {
@@ -163,6 +225,38 @@ pub(super) fn check_permission() -> Result<(), String> {
     }
 }
 
+// NSRunningApplication may refuse activation from a background GUI host on
+// macOS 14 while allowing a short-lived osascript process. The explicit
+// AXFrontmost setter is a native alternative; never retry an ambiguous AX error.
+pub(super) fn activate(pid: i32) -> Result<bool, String> {
+    if unsafe { !AXIsProcessTrusted() } {
+        return Ok(false);
+    }
+    let pointer = unsafe { AXUIElementCreateApplication(pid) };
+    if pointer.is_null() {
+        return Err("应用已退出".into());
+    }
+    let app = unsafe { CFType::wrap_under_create_rule(pointer) };
+    unsafe {
+        AXUIElementSetMessagingTimeout(pointer, 0.25);
+    }
+    let status = unsafe {
+        AXUIElementSetAttributeValue(
+            app.as_CFTypeRef(),
+            CFString::new("AXFrontmost").as_concrete_TypeRef(),
+            CFBoolean::true_value().as_CFTypeRef(),
+        )
+    };
+    match status {
+        0 => Ok(true),
+        // Unsupported/not-implemented cannot have dispatched this setter.
+        -25205 | -25208 => Ok(false),
+        _ => Err(format!(
+            "原生激活结果待核对（辅助功能错误 {status}），请先读取前台应用"
+        )),
+    }
+}
+
 pub fn execute(
     pid: i32,
     request: &Value,
@@ -193,7 +287,8 @@ pub fn execute(
                     *truncated = true;
                     return;
                 }
-                let (mut node, enabled) = identity(&element);
+                let (mut node, enabled, geometry) = identity(&element);
+                node["frame"] = json!(geometry);
                 node["path"] = json!(path);
                 // NSSecureTextField commonly reports AXTextField + secure subrole.
                 // Freefall prunes the entire secure subtree before reading its value.
@@ -290,12 +385,15 @@ pub fn execute(
                 )
                 .ok_or("界面已变化，请重新读取快照")?;
             }
-            let (current, enabled) = identity(&element);
+            let (current, enabled, geometry) = identity(&element);
             if current != request["identity"] {
                 return Err("界面已变化，请重新读取快照再操作".into());
             }
             if current["role"] == "AXSecureTextField" || current["subrole"] == "AXSecureTextField" {
                 return Err("密码控件请由用户操作".into());
+            }
+            if !frame_matches(&request["frame"], geometry) {
+                return Err("控件位置或尺寸已变化，请重新读取快照再操作".into());
             }
             if !enabled {
                 return Err("控件已禁用，请重新读取界面".into());
@@ -331,6 +429,7 @@ pub fn execute(
             Ok(json!({"done":true,"next":"重新读取应用界面确认操作结果"}))
         }
         "key" => {
+            super::validate_key_chord(request)?;
             let key = request["key"].as_str().ok_or("缺少按键")?.to_lowercase();
             let code = match key.as_str() {
                 "a" => 0,
@@ -417,6 +516,51 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn ax_value(kind: u32, pair: [f64; 2]) -> CFType {
+        let pointer = unsafe { AXValueCreate(kind, pair.as_ptr().cast()) };
+        assert!(!pointer.is_null());
+        unsafe { CFType::wrap_under_create_rule(pointer) }
+    }
+    #[test]
+    fn batched_values_keep_error_slots_and_reject_invalid_shapes() {
+        let first = CFString::new("first");
+        let last = CFString::new("last");
+        let code = -25205i32;
+        let error = unsafe {
+            CFType::wrap_under_create_rule(AXValueCreate(5, (&code as *const i32).cast()))
+        };
+        let array = CFArray::from_copyable(&[
+            first.as_CFTypeRef(),
+            error.as_CFTypeRef(),
+            ptr::null(),
+            last.as_CFTypeRef(),
+        ]);
+        let values = batch_values(&array.as_CFType(), 4).unwrap();
+        assert_eq!(as_string(&values[0]), "first");
+        assert!(values[1].is_none());
+        assert!(values[2].is_none());
+        assert_eq!(as_string(&values[3]), "last");
+        assert!(batch_values(&array.as_CFType(), 3).is_none());
+        assert!(batch_values(&first.as_CFType(), 1).is_none());
+    }
+    #[test]
+    fn geometry_is_typed_finite_positive_and_rechecked_with_tolerance() {
+        let position = ax_value(1, [10.0, 20.0]);
+        let size = ax_value(2, [80.0, 30.0]);
+        assert_eq!(
+            frame(Some(&position), Some(&size)),
+            Some([10.0, 20.0, 80.0, 30.0])
+        );
+        assert!(frame(Some(&size), Some(&position)).is_none());
+        assert!(frame(Some(&position), Some(&ax_value(2, [0.0, 10.0]))).is_none());
+        assert!(frame(Some(&ax_value(1, [f64::NAN, 20.0])), Some(&size)).is_none());
+        let expected = json!([10.0, 20.0, 80.0, 30.0]);
+        assert!(frame_matches(&expected, Some([11.0, 20.0, 80.0, 30.0])));
+        assert!(!frame_matches(&expected, Some([11.1, 20.0, 80.0, 30.0])));
+        assert!(!frame_matches(&expected, None));
+        assert!(frame_matches(&Value::Null, None));
+        assert!(!frame_matches(&json!([1, 2]), Some([1.0, 2.0, 3.0, 4.0])));
+    }
     #[test]
     fn sparse_children_preserve_their_actual_path_indices() {
         let first = CFString::new("first");

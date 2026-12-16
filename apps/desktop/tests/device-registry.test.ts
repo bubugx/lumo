@@ -2,6 +2,8 @@ import { expect, test, vi } from "vitest";
 import { pairingLink, encode64 } from "@lumo/protocol";
 import { DeviceRegistry } from "@lumo/protocol/device-registry";
 import { emptySnapshot } from "@lumo/protocol/device-channel";
+import { DeviceChannel } from "@lumo/protocol/device-channel";
+import type { Snapshot, MobileSession } from "@lumo/protocol/remote-types";
 
 test("failed private registry reads prevent adding a device or overwriting pairings, and can be retried", async () => {
   const link = pairingLink(
@@ -84,4 +86,172 @@ test("a partial restore can retry without duplicating the first device or writin
     "device-second-0002",
   ]);
   expect(repository.writeRegistry).not.toHaveBeenCalled();
+});
+
+async function viewHarness() {
+  const link = pairingLink(
+    "https://relay.example.com",
+    "room".repeat(8),
+    "token".repeat(8),
+    encode64(new Uint8Array(32)),
+  );
+  const repository = {
+    readRegistry: async () =>
+      JSON.stringify({ devices: [{ id: "view-device-0001", name: "电脑", authorized: true }] }),
+    readLink: async () => link,
+    readLegacy: async () => null,
+    writeRegistry: async () => {},
+    writeLink: async () => {},
+    removeLink: async () => {},
+    removeLegacy: async () => {},
+  };
+  const client = new DeviceChannel({
+    name: "QA",
+    randomBytes: (n) => new Uint8Array(n),
+    uuid: () => crypto.randomUUID(),
+    storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+  });
+  const registry = new DeviceRegistry(
+    repository,
+    () => client,
+    () => "unused-device",
+  );
+  registry.setActive(false);
+  await registry.restore();
+  client.update({ status: "connected", authorization: "authorized" });
+  return { registry, client, id: "view-device-0001" };
+}
+const cachedSession = (id: string): MobileSession => ({
+  id,
+  name: id,
+  agentId: "codex",
+  workspaceId: "",
+  created: 1,
+  mode: "single",
+  status: "completed",
+  detailVersion: `epoch:${id === "a" ? 1 : 2}`,
+  messageView: "full",
+  messages: [],
+});
+const cachedSnapshot = (...ids: string[]): Snapshot => ({
+  ...emptySnapshot,
+  capabilities: ["session_cache"],
+  selectedSessionId: ids[0],
+  sessions: ids.map(cachedSession),
+});
+
+test("duplicate switch reads share a request, and a cached view uses its detailed source revision", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a") });
+  let finish!: (value: any) => void;
+  const read = vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = h.registry.viewSession(h.id, "a"),
+    second = h.registry.viewSession(h.id, "a");
+  expect(first).toBe(second);
+  expect(read).toHaveBeenCalledExactlyOnceWith("view_session", {
+    sessionId: "a",
+    version: "epoch:1",
+  });
+  finish({ sessionId: "a", version: "epoch:1", unchanged: true });
+  await first;
+  expect(h.client.state.snapshot.sessions[0].historyVersion).toBe("epoch:1");
+});
+
+test("out-of-order switch responses cannot replace the latest selected conversation", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: { ...emptySnapshot, capabilities: ["session_cache"] } });
+  const replies: ((value: unknown) => void)[] = [];
+  vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        replies.push(resolve);
+      }),
+  );
+  const a = h.registry.viewSession(h.id, "a"),
+    b = h.registry.viewSession(h.id, "b");
+  replies[1]({
+    sessionId: "b",
+    version: "epoch:2",
+    unchanged: false,
+    snapshot: cachedSnapshot("b", "a"),
+  });
+  await b;
+  replies[0]({
+    sessionId: "a",
+    version: "epoch:1",
+    unchanged: false,
+    snapshot: cachedSnapshot("a", "b"),
+  });
+  await a;
+  expect(h.client.state.snapshot.selectedSessionId).toBe("b");
+});
+
+test("revoking authorization while a switch is pending prevents cached transcript revival", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a") });
+  let finish!: (value: any) => void;
+  vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = h.registry.viewSession(h.id, "a");
+  h.client.update({ authorization: "revoked", snapshot: emptySnapshot });
+  finish({ sessionId: "a", version: "epoch:1", unchanged: false, snapshot: cachedSnapshot("a") });
+  await pending;
+  expect(h.client.state.snapshot).toBe(emptySnapshot);
+});
+
+test("legacy hosts still load a snapshot and an explicit refresh bypasses the conditional cache", async () => {
+  const h = await viewHarness();
+  const read = vi.spyOn(h.client, "request").mockResolvedValue(cachedSnapshot("a"));
+  await h.registry.viewSession(h.id, "a");
+  expect(read).toHaveBeenCalledWith("snapshot", { sessionId: "a" });
+  read.mockResolvedValue({
+    sessionId: "a",
+    version: "epoch:1",
+    unchanged: false,
+    snapshot: cachedSnapshot("a"),
+  });
+  await h.registry.viewSession(h.id, "a", true);
+  expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
+});
+
+test("an unchanged receipt arriving after a newer preview cannot mark stale content as fresh", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a") });
+  let finish!: (value: any) => void;
+  const read = vi.spyOn(h.client, "request").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = h.registry.viewSession(h.id, "a");
+  const changed = cachedSnapshot("a");
+  changed.sessions[0] = {
+    ...changed.sessions[0],
+    detailVersion: "epoch:9",
+    messageView: "preview",
+  };
+  h.client.update({ snapshot: changed });
+  const full = cachedSnapshot("a");
+  full.sessions[0].detailVersion = "epoch:9";
+  read.mockResolvedValueOnce({
+    sessionId: "a",
+    version: "epoch:9",
+    unchanged: false,
+    snapshot: full,
+  });
+  finish({ sessionId: "a", version: "epoch:1", unchanged: true });
+  await pending;
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
+  expect(h.client.state.snapshot.sessions[0].historyVersion).toBe("epoch:9");
 });

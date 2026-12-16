@@ -19,4 +19,11 @@
       return pending.splice(0);
     },
   };
+  addEventListener("pageshow", (event) => {
+    if (event.persisted)
+      window.__lumoBrowserEvents.report("lumo-route", {
+        url: location.href,
+        historyRestored: true,
+      });
+  });
 })();

@@ -5,6 +5,7 @@ import { useHub } from "./store";
 import { useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
 import { sessionSubagents } from "./subagents";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 
 export interface TerminalResource {
   id: string;
@@ -98,7 +99,7 @@ export function watchTerminals() {
 export function restoreToolTab(tab: ToolTab) {
   useToolDock.getState().select(tab.id);
   useHub.getState().update({
-    tool: ["plugin", "sources", "side-chat", "subagents"].includes(tab.kind)
+    tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(tab.kind)
       ? "files"
       : (tab.kind as "browser" | "files" | "terminal" | "activity"),
     pluginId: tab.pluginId || "",
@@ -124,11 +125,28 @@ export function openLiveTerminal(terminal: TerminalResource) {
 }
 export function openSources(sessionId: string, attachmentId?: string) {
   const dock = useToolDock.getState();
+  const hub = useHub.getState();
+  const session = hub.sessions.find((item) => item.id === sessionId);
+  const cwd =
+    hub.workspaces.find((item) => item.id === session?.workspaceId)?.path || session?.directory;
+  const tab = dock.openSource({ sessionId, cwd, attachmentId });
+  restoreToolTab(tab);
+}
+export function openConversationTask(sessionId: string, task: Pick<TaskInboxItem, "id" | "title">) {
+  const hub = useHub.getState();
+  const session = hub.sessions.find((item) => item.id === sessionId && !item.archivedAt);
+  if (!session) return;
+  const dock = useToolDock.getState();
+  dock.activateContext(sessionId);
   const tab = dock.open(
-    "sources",
-    { sessionId, attachmentId },
-    dock.tabs.find((t) => t.kind === "sources" && t.sessionId === sessionId)?.id,
+    "task",
+    { sessionId, taskId: task.id, title: task.title },
+    dock.tabs.find(
+      (tab) => tab.kind === "task" && tab.sessionId === sessionId && tab.taskId === task.id,
+    )?.id,
   );
+  if (hub.activeSession !== sessionId)
+    hub.update({ activeSession: sessionId, activeWorkspace: session.workspaceId });
   restoreToolTab(tab);
 }
 export function openSubagents(sessionId: string) {

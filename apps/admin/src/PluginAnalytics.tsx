@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, Input, MessageFeedback } from "@lumo/ui";
 import type { EChartsCoreOption } from "echarts/core";
 import { Chart } from "./AnalyticsChart";
+import {
+  Donut,
+  DistributionToggle,
+  distributionColors,
+  type DistributionView,
+} from "./AnalyticsDistribution";
 import { LoadingState } from "./LoadingState";
 
 const labels = {
@@ -19,6 +25,8 @@ export function PluginAnalytics({ request, days, platform, revision }) {
   const [pluginId, setPluginId] = useState("");
   const [query, setQuery] = useState("");
   const [metric, setMetric] = useState("opens");
+  const [view, setView] = useState<DistributionView>("chart");
+  const [distributionMetric, setDistributionMetric] = useState<"opens" | "toolCalls">("opens");
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<any>({});
   const [catalog, setCatalog] = useState<any[]>([]);
@@ -53,9 +61,20 @@ export function PluginAnalytics({ request, days, platform, revision }) {
   const busy = (!data && !result.error) || result.identity !== identity || result.busy;
   const selected = catalog.find((row) => row.id === pluginId);
   const name = pluginId ? selected?.name || pluginId : "全部插件";
-  const shown = (data?.items || []).filter((row) =>
-    `${row.name} ${row.id} ${row.packageName}`.toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const distributionValue = (row) => (distributionMetric === "opens" ? row.opens : calls(row));
+  const shown = (data?.items || [])
+    .filter((row) =>
+      `${row.name} ${row.id} ${row.packageName}`.toLowerCase().includes(query.trim().toLowerCase()),
+    )
+    .sort((a, b) => distributionValue(b) - distributionValue(a) || a.id.localeCompare(b.id));
+  const colorIds = (data?.items || []).map((row) => row.id).sort();
+  const distributionData = shown.map((row) => ({
+    id: row.id,
+    name: row.name,
+    value: distributionValue(row),
+    color: distributionColors[colorIds.indexOf(row.id) % distributionColors.length],
+  }));
+  const distributionTotal = distributionData.reduce((total, row) => total + row.value, 0);
   const option = useMemo<EChartsCoreOption>(
     () => ({
       color: ["#7769b2"],
@@ -220,10 +239,28 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                 </table>
               </div>
             </details>
-            <h3 className="plugin-ranking-title">
-              各插件使用明细 <small>{shown.length} 个插件 · 点击名称查看趋势</small>
-            </h3>
-            {shown.length ? (
+            <header className="analytics-heading plugin-distribution-heading">
+              <h3>插件使用分布</h3>
+              <DistributionToggle label="插件使用分布" value={view} onChange={setView} />
+            </header>
+            <div className="distribution-controls">
+              <div className="segmented" role="group" aria-label="插件分布指标">
+                {(["opens", "toolCalls"] as const).map((id) => (
+                  <Button
+                    key={id}
+                    aria-pressed={distributionMetric === id}
+                    onClick={() => setDistributionMetric(id)}
+                  >
+                    {labels[id]}
+                  </Button>
+                ))}
+              </div>
+              <span>
+                {shown.length} 个插件 · 点击名称查看趋势
+                {query.trim() && " · 占比按搜索结果计算"}
+              </span>
+            </div>
+            {view === "table" && shown.length ? (
               <div
                 className="table-scroll plugin-usage-table"
                 tabIndex={0}
@@ -239,6 +276,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                       <th>工具调用</th>
                       <th>调用失败</th>
                       <th>工具成功率</th>
+                      <th>{labels[distributionMetric]}占比</th>
                       <th>最近上报使用</th>
                     </tr>
                   </thead>
@@ -262,6 +300,13 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                         <td>{count(row.toolFailed)}</td>
                         <td>{percent(rate(row))}</td>
                         <td>
+                          {percent(
+                            distributionTotal
+                              ? (distributionValue(row) / distributionTotal) * 100
+                              : null,
+                          )}
+                        </td>
+                        <td>
                           {row.lastUsedAt
                             ? new Date(row.lastUsedAt).toLocaleString("zh-CN", {
                                 dateStyle: "short",
@@ -274,14 +319,33 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                   </tbody>
                 </table>
               </div>
+            ) : view === "chart" && distributionTotal ? (
+              <div className="plugin-distribution">
+                <Donut
+                  label={`各插件${labels[distributionMetric]}分布`}
+                  value={count(distributionTotal)}
+                  caption={labels[distributionMetric]}
+                  data={distributionData}
+                  selectedId={pluginId}
+                  onSelect={setPluginId}
+                />
+              </div>
             ) : (
               <Empty
                 size="compact"
-                title={query ? "没有匹配的插件" : "暂无插件"}
+                title={
+                  !shown.length
+                    ? query.trim()
+                      ? "没有匹配的插件"
+                      : "暂无插件"
+                    : `当前范围尚无插件${labels[distributionMetric]}数据`
+                }
                 description={
-                  query
-                    ? "尝试搜索插件名称、标识或包名。"
-                    : "插件登记或客户端首次上报后将在此显示。"
+                  !shown.length
+                    ? query.trim()
+                      ? "尝试搜索插件名称、标识或包名。"
+                      : "插件登记或客户端首次上报后将在此显示。"
+                    : "可切换分布指标或表格查看详情；支持插件明细统计的客户端上报后将显示占比。"
                 }
               />
             )}

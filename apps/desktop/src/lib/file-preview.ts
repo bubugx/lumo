@@ -6,6 +6,7 @@ import { resolvePluginSurface } from "./plugin-surfaces";
 import { canFocusTool } from "./tool-navigation";
 import { call, errorText } from "./bridge";
 import { previewTaskArtifact } from "./task-artifact-preview";
+import { messageArtifacts } from "./message-artifacts";
 
 export async function openConversationImageInSystem(
   sessionId: string,
@@ -41,6 +42,7 @@ export const useFileRequest = create<{
   revision: number;
   diff: boolean;
   diffRunId?: string;
+  artifactMessageId?: string;
   foreground: boolean;
 }>(() => ({ path: "", sessionId: "", revision: 0, diff: false, foreground: false }));
 
@@ -67,6 +69,7 @@ export function openArtifact(
   sessionId = useHub.getState().activeSession,
   source: "user" | "agent" = "user",
   diffRunId?: string,
+  artifactMessageId?: string,
 ) {
   const hub = useHub.getState();
   if (
@@ -105,6 +108,20 @@ export function openArtifact(
     revision: s.revision + 1,
     diff,
     diffRunId,
+    artifactMessageId: !diff
+      ? artifactMessageId ||
+        hub.sessions
+          ?.find((s) => s.id === sessionId)
+          ?.messages.slice()
+          .reverse()
+          .find(
+            (m) =>
+              m.role === "assistant" &&
+              messageArtifacts(m).some(
+                (file) => file.path === path.replaceAll("\\", "/").replace(/^\.\//, ""),
+              ),
+          )?.id
+      : undefined,
     foreground,
   }));
   if (!foreground) return;

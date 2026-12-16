@@ -594,6 +594,12 @@ export const useHub = create<Hub>((set, get) => ({
       };
       try {
         listeners.push(
+          await listen<{ root: string }>(
+            "resources-changed",
+            (event) => void get().scan(event.payload.root),
+          ),
+        );
+        listeners.push(
           await listen<HostDelivery>("host-event", (event) => stream.receive(event.payload)),
         );
         listeners.push(

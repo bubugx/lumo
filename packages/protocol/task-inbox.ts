@@ -1,6 +1,28 @@
-import type { PermissionMode } from "./native-wire";
+import type { Attachment, PermissionMode } from "./native-wire";
 
 export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
+export type TaskSummaryPhase =
+  | "queued"
+  | "preparing"
+  | "connecting"
+  | "generating"
+  | "validating"
+  | "ready"
+  | "error"
+  | "cancelled";
+export type TaskSummaryJob = {
+  id: string;
+  sessionId: string;
+  messageId?: string;
+  sourceName: string;
+  agentName: string;
+  phase: TaskSummaryPhase;
+  revision: number;
+  startedAt: number;
+  updatedAt: number;
+  result?: { title: string; instruction: string };
+  error?: string;
+};
 export type TaskInboxReview = {
   id: string;
   runId?: string;
@@ -30,6 +52,9 @@ export type TaskInboxDraft = {
   title: string;
   instruction: string;
   note: string;
+  /** References selected in the supplementary editor; resolved by the execution host. */
+  mentionIds?: string[];
+  attachments?: (Omit<Attachment, "preview"> & { preview?: string })[];
   workspaceId: string;
   agentId: string;
   profileId: string;
@@ -38,6 +63,13 @@ export type TaskInboxDraft = {
   permissionMode: PermissionMode;
   parameters: Record<string, string>;
 };
+/** The editable Markdown retains reference IDs; readers see their selected labels. */
+export function taskInboxNoteText(note: string) {
+  return note.replace(/\[@ [^\]]+\]/g, (token) => {
+    const label = token.match(/\blabel="([^"]*)"/)?.[1];
+    return label === undefined ? token : `@${label}`;
+  });
+}
 export type TaskInboxSource = {
   kind: "manual" | "schedule" | "channel" | "mcp" | "agent" | "webhook" | "plugin";
   id: string;
@@ -154,7 +186,9 @@ export function taskInboxCanMove(item: TaskInboxItem, target: TaskInboxStage): b
   if (item.state === "dismissed" || item.controlPending) return false;
   const current = taskInboxStage(item);
   if (current === target) return true;
-  if (current === "clarify" || current === "done") return false;
+  if (current === "clarify")
+    return item.state === "pending" && (target === "ready" || target === "running");
+  if (current === "done") return false;
   if (current === "ready")
     return (
       (target === "clarify" && item.state === "pending") ||

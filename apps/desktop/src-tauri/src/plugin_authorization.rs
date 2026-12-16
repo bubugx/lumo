@@ -63,6 +63,7 @@ struct Stamp {
     modified: SystemTime,
     created: Option<SystemTime>,
     identity: u64,
+    changed: (i64, i64),
 }
 fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
     #[cfg(unix)]
@@ -72,11 +73,19 @@ fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
     };
     #[cfg(not(unix))]
     let identity = 0;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0);
     Ok(Stamp {
         len: meta.len(),
         modified: meta.modified().map_err(|e| e.to_string())?,
         created: meta.created().ok(),
         identity,
+        changed,
     })
 }
 static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Value)>>> = OnceLock::new();
@@ -85,6 +94,7 @@ pub(crate) fn read(file: &Path) -> Result<Value, String> {
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| "插件授权缓存不可用")?;
+    // ctime also invalidates same-size in-place writes with restored mtime.
     // Atomic workspace replacement changes the file identity. Re-stat every
     // call so revocations, removals and external saves invalidate immediately.
     for _ in 0..3 {
@@ -154,7 +164,12 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
     let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() else {
         return;
     };
-    if std::fs::metadata(file).ok().and_then(|m| stamp(&m).ok()).as_ref() != Some(&written) {
+    if std::fs::metadata(file)
+        .ok()
+        .and_then(|m| stamp(&m).ok())
+        .as_ref()
+        != Some(&written)
+    {
         return;
     }
     if cache.len() >= 16 {
@@ -166,6 +181,45 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn owned_save_primes_exact_generation_and_restored_mtime_revokes_it() {
+        let dir =
+            std::env::temp_dir().join(format!("lumo-auth-generation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspace.json");
+        let state =
+            serde_json::json!({"plugins":[{"id":"p","enabled":true,"manifest":{}}],"sessions":[],"workspaces":[],"resources":[]});
+        crate::storage::save(&file, &state).unwrap();
+        let expected = stamp(&std::fs::metadata(&file).unwrap()).unwrap();
+        assert!(
+            CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get(&file)
+                .is_some_and(|(saved, _)| *saved == expected),
+            "owned atomic saves seed the exact post-rename generation"
+        );
+        let original = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("true", "true ");
+        std::fs::write(&file, &original).unwrap();
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], true);
+        let revoked = original.replace("true ", "false");
+        assert_eq!(original.len(), revoked.len());
+        std::fs::write(&file, revoked).unwrap();
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        #[cfg(unix)]
+        assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], false);
+        std::fs::write(&file, b"{broken").unwrap();
+        assert!(read(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn projection_omits_heavy_private_fields_and_observes_atomic_revocation() {
         let dir = std::env::temp_dir().join(format!("lumo-plugin-auth-{}", uuid::Uuid::new_v4()));
@@ -188,7 +242,9 @@ mod tests {
         let replacement = dir.join("external.json");
         std::fs::write(&replacement, serde_json::to_vec(&state).unwrap()).unwrap();
         std::fs::rename(replacement, &file).unwrap();
-        assert!(read_current_projection(&file, old_generation).unwrap().is_none());
+        assert!(read_current_projection(&file, old_generation)
+            .unwrap()
+            .is_none());
         assert_eq!(read(&file).unwrap()["plugins"][0]["enabled"], false);
         // Publishing the prior generation cannot resurrect that permission.
         let stale_metadata = std::fs::metadata(&file).unwrap();

@@ -5,41 +5,28 @@ use serde_json::{json, Value};
 
 pub(crate) const PLUGIN: &str = "lumo.skydive";
 
-// Deserialize only installation metadata. Conversation payload and design grants
-// are unrelated to this provider and must not be materialized or queried here.
-// No timestamp/TTL cache: a same-size rewrite revoking permission takes effect
-// on the next read, including between steps of a batch.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct ProviderState {
-    plugins: Vec<Provider>,
-}
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct Provider {
-    id: String,
-    enabled: bool,
-    manifest: Option<Manifest>,
-}
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct Manifest {
-    id: String,
-    permissions: Vec<String>,
-}
+// Reuse the small authorization projection, bound to the exact file generation
+// (including Unix ctime). Every call and pre-write check re-stats the file; no
+// TTL is involved, and same-size/mtime in-place revocations invalidate it too.
 pub(super) fn enabled_at(file: &std::path::Path) -> bool {
-    std::fs::read(file)
+    #[cfg(unix)]
+    let state = crate::plugin_authorization::read(file).ok();
+    // Skydive executes only on macOS. Keep fresh reads on platforms without
+    // the Unix change-time generation used by this projection.
+    #[cfg(not(unix))]
+    let state = std::fs::read(file)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<ProviderState>(&bytes).ok())
-        .is_some_and(|state| {
-            state.plugins.iter().any(|p| {
-                p.id == PLUGIN
-                    && p.enabled
-                    && p.manifest.as_ref().is_some_and(|m| {
-                        m.id == PLUGIN && m.permissions.iter().any(|p| p == "computer.control")
-                    })
-            })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    state.is_some_and(|state| {
+        state["plugins"].as_array().into_iter().flatten().any(|p| {
+            p["id"] == PLUGIN
+                && p["enabled"] == true
+                && p["manifest"]["id"] == PLUGIN
+                && p["manifest"]["permissions"].as_array().is_some_and(|ps| {
+                    ps.iter().all(Value::is_string) && ps.iter().any(|v| v == "computer.control")
+                })
         })
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -49,33 +36,59 @@ pub(super) fn workspace(request: &Value) -> Result<Value, String> {
         rc::Retained,
         runtime::{AnyClass, AnyObject, Bool},
     };
-    use objc2_foundation::{NSArray, NSString};
+    use objc2_foundation::{NSArray, NSString, NSURL};
     objc2::rc::autoreleasepool(|_| unsafe {
         let class = AnyClass::get(c"NSWorkspace").ok_or("原生应用接口不可用")?;
         let workspace: Retained<AnyObject> = msg_send![class, sharedWorkspace];
-        let apps: Retained<NSArray<AnyObject>> = if request["action"] == "list" {
-            msg_send![&*workspace, runningApplications]
+        let mut apps: Vec<Retained<AnyObject>> = if request["action"] == "frontmost" {
+            vec![]
+        } else if request["action"] == "list" {
+            let apps: Retained<NSArray<AnyObject>> = msg_send![&*workspace, runningApplications];
+            apps.to_vec()
         } else {
             let running = AnyClass::get(c"NSRunningApplication").ok_or("原生应用接口不可用")?;
-            let bundle = NSString::from_str(request["bundleId"].as_str().ok_or("缺少应用标识")?);
-            msg_send![running, runningApplicationsWithBundleIdentifier: &*bundle]
+            if let Some(pid) = request["pid"].as_i64() {
+                let app: Option<Retained<AnyObject>> =
+                    msg_send![running, runningApplicationWithProcessIdentifier: pid as i32];
+                app.into_iter().collect()
+            } else {
+                let bundle =
+                    NSString::from_str(request["bundleId"].as_str().ok_or("缺少应用标识")?);
+                let apps: Retained<NSArray<AnyObject>> =
+                    msg_send![running, runningApplicationsWithBundleIdentifier: &*bundle];
+                apps.to_vec()
+            }
         };
+        if apps.is_empty() && request["action"] != "frontmost" && request["action"] != "list" {
+            // A persistent AppKit process can briefly get an empty direct lookup
+            // after activation. Reconcile against the current application list
+            // before any input; bundle and original PID are still checked below.
+            let running: Retained<NSArray<AnyObject>> = msg_send![&*workspace, runningApplications];
+            apps = running.to_vec();
+        }
         let frontmost: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
         let frontmost_bundle: Option<Retained<NSString>> = frontmost
             .as_ref()
             .and_then(|app| msg_send![&**app, bundleIdentifier]);
+        let frontmost_pid: i32 = frontmost
+            .as_ref()
+            .map(|app| msg_send![&**app, processIdentifier])
+            .unwrap_or(-1);
+        if request["action"] == "frontmost" {
+            return Ok(json!({"frontmostPid":frontmost_pid}));
+        }
         let mut listed = Vec::new();
-        for app in apps.to_vec() {
+        for app in apps {
             let policy: isize = msg_send![&*app, activationPolicy];
-            if policy != 0 {
+            if policy != 0 && request["action"] == "list" {
                 continue;
             }
             let bundle: Option<Retained<NSString>> = msg_send![&*app, bundleIdentifier];
             let name: Option<Retained<NSString>> = msg_send![&*app, localizedName];
             let pid: i32 = msg_send![&*app, processIdentifier];
-            let active: Bool = msg_send![&*app, isActive];
+            let active = pid == frontmost_pid;
             let bundle = bundle.map(|s| s.to_string()).unwrap_or_default();
-            let info = json!({"pid":pid,"bundleId":bundle,"name":name.map(|s|s.to_string()).unwrap_or_default(),"active":active.as_bool()});
+            let info = json!({"pid":pid,"bundleId":bundle,"name":name.map(|s|s.to_string()).unwrap_or_default(),"active":active});
             if request["action"] == "list" {
                 listed.push(info);
                 continue;
@@ -89,10 +102,22 @@ pub(super) fn workspace(request: &Value) -> Result<Value, String> {
             {
                 return Err("应用已重新启动，请重新读取界面".into());
             }
+            if request["action"] == "open-activate" {
+                // Freefall #236 uses LaunchServices after an accepted activation
+                // fails to take focus. Use the already-running app's native URL;
+                // the caller still requires this original PID to be frontmost.
+                let url: Option<Retained<NSURL>> = msg_send![&*app, bundleURL];
+                let url = url.ok_or("无法读取目标应用位置，请重新获取应用列表")?;
+                let opened: Bool = msg_send![&*workspace, openURL: &*url];
+                if !opened.as_bool() {
+                    return Err("系统应用打开接口拒绝了激活请求".into());
+                }
+                return Ok(json!({"app":info,"activationVia":"launch-services"}));
+            }
             // Freefall's background lane targets the process, preserving focus.
             if request["action"] == "activate" {
                 let activated: Bool = msg_send![&*app, activateWithOptions: 2usize];
-                if !activated.as_bool() && !active.as_bool() {
+                if !activated.as_bool() && !active && !super::macos::activate(pid)? {
                     return Err("应用无法切换到前台".into());
                 }
             }

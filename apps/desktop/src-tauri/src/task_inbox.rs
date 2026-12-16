@@ -7,7 +7,7 @@ pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
 use crate::host_store::{self, HostStore};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -20,6 +20,10 @@ pub struct Draft {
     pub instruction: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::types::Attachment>,
     #[serde(default)]
     pub workspace_id: String,
     #[serde(default)]
@@ -130,6 +134,26 @@ pub struct Page {
 fn error(e: impl std::fmt::Display) -> String {
     format!("任务收件箱：{e}")
 }
+// Wait only for admission to a fresh write transaction. Never retry a write
+// body, commit, or dispatch: a lost reply must not repeat a task execution.
+fn write_transaction(db: &rusqlite::Connection) -> Result<Transaction<'_>, String> {
+    use std::time::{Duration, Instant};
+    db.busy_timeout(Duration::from_millis(100)).map_err(error)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match Transaction::new_unchecked(db, TransactionBehavior::Immediate) {
+            Ok(tx) => return Ok(tx),
+            Err(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                if Instant::now() >= deadline {
+                    return Err("任务存储正忙，请稍后重试；本次修改尚未保存。".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(failure) => return Err(error(failure)),
+        }
+    }
+}
 pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
     store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_inbox(
       id TEXT PRIMARY KEY,source_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
@@ -146,6 +170,8 @@ fn validate(draft: &Draft) -> Result<(), String> {
         || draft.note.len() > 16 * 1024
         || draft.instruction.contains('\0')
         || draft.note.contains('\0')
+        || draft.mention_ids.len() > 30
+        || draft.mention_ids.iter().any(|id| id.is_empty() || id.len() > 4000 || id.chars().any(char::is_control))
         || [&draft.native_model, &draft.reasoning_effort].into_iter().flatten()
             .any(|value| value.len() > 200 || value.chars().any(char::is_control))
         || !["ask", "auto", "full"].contains(&draft.permission_mode.as_str())
@@ -159,6 +185,23 @@ fn validate(draft: &Draft) -> Result<(), String> {
         })
     {
         return Err("任务名称、说明、权限或参数无效".into());
+    }
+    if draft.attachments.len() > 12
+        || draft.attachments.iter().any(|a| a.size > 20 * 1024 * 1024)
+        || draft.attachments.iter().map(|a| a.size).sum::<u64>() > 50 * 1024 * 1024
+    {
+        return Err("每次最多 12 个附件，单个不能超过 20 MB，总大小不能超过 50 MB".into());
+    }
+    let mut attachment_ids = std::collections::HashSet::new();
+    for a in &draft.attachments {
+        host_store::valid_id(&a.id)?;
+        if !attachment_ids.insert(&a.id) || a.name.is_empty() || a.name.len() > 1024
+            || a.path.is_empty() || a.path.len() > 16000 || a.mime.len() > 200
+            || [&a.name, &a.path, &a.mime].iter().any(|value| value.chars().any(char::is_control))
+            || a.preview.as_ref().is_some_and(|preview| preview.len() > 512 * 1024 || !preview.starts_with("data:image/"))
+        {
+            return Err("任务附件无效，请移除后重新添加".into());
+        }
     }
     for id in [&draft.workspace_id, &draft.agent_id, &draft.profile_id]
         .into_iter()
@@ -199,10 +242,8 @@ pub(crate) fn submit(
     proposal: Proposal,
     source: Source,
 ) -> Result<Item, String> {
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     let item = submit_on(&tx, proposal, source)?;
     tx.commit().map_err(error)?;
     Ok(item)
@@ -349,6 +390,7 @@ pub(crate) fn list(
         }
         item.source.evidence = item.source.evidence.map(|v| v.chars().take(500).collect());
         item.draft.note.clear();
+        item.draft.attachments.clear();
         for value in item.draft.parameters.values_mut() {
             if value.chars().count() > 200 {
                 *value = value.trim().chars().take(200).collect();
@@ -370,10 +412,8 @@ pub(crate) fn update(
     action: &str,
     draft: Option<Draft>,
 ) -> Result<Item, String> {
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     let mut item = get_on(&tx, id)?;
     if item.revision != revision {
         return Err("任务已在其他设备更新，请重新打开后操作".into());
@@ -382,10 +422,20 @@ pub(crate) fn update(
         return Err("任务正在停止，请等待停止回执后操作".into());
     }
     match action {
-        "edit" if item.state == "pending" => {
+        "edit" | "ready" if item.state == "pending" => {
             let next = draft.ok_or("缺少任务内容")?;
             validate(&next)?;
             item.draft = next;
+            if action == "edit" && item.stage.as_deref() == Some("clarify") {
+                item.clarification_required = true;
+            }
+            if action == "ready" {
+                if board::missing(&item) {
+                    return Err("请补充任务说明、执行器、项目和必填参数".into());
+                }
+                item.clarification_required = false;
+                item.clarification_note = None;
+            }
         }
         "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
         "restore" if item.state == "dismissed" => item.state = "pending".into(),
@@ -444,6 +494,8 @@ pub(crate) async fn propose_from_run(
             title: args["title"].as_str().ok_or("缺少任务名称")?.into(),
             instruction: args["instruction"].as_str().ok_or("缺少任务说明")?.into(),
             note: "".into(),
+            mention_ids: vec![],
+            attachments: vec![],
             workspace_id: session["workspaceId"].as_str().unwrap_or("").into(),
             agent_id: session["agentId"].as_str().unwrap_or("").into(),
             profile_id: session["profileId"].as_str().unwrap_or("").into(),

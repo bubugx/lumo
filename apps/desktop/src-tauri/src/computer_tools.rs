@@ -1,10 +1,14 @@
 //! Typed, permission-bound native app tools. Desktop automation never evaluates agent scripts.
 #[cfg(target_os = "macos")]
+mod acting;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod permissions;
 #[cfg(target_os = "macos")]
 mod screenshot;
+#[cfg(target_os = "macos")]
+mod secure;
 pub(crate) mod skydive;
 use serde_json::{json, Value};
 use std::{
@@ -18,8 +22,34 @@ struct Snapshot {
     at: Instant,
     bundle: String,
     pid: Value,
-    nodes: Vec<Value>,
+    nodes: Vec<SnapshotTarget>,
     skydive: bool,
+}
+// Cache only what a later mutation must verify. Observed text values stay in
+// the response and do not need another full copy in the action table.
+#[derive(Clone)]
+struct SnapshotTarget {
+    path: Value,
+    identity: Value,
+    frame: Value,
+}
+impl SnapshotTarget {
+    fn from_node(node: &Value) -> Self {
+        Self {
+            path: node["path"].clone(),
+            identity: json!({"role":node["role"],"subrole":node["subrole"],"name":node["name"],"description":node["description"],"identifier":node["identifier"],"placeholder":node["placeholder"]}),
+            frame: node["frame"].clone(),
+        }
+    }
+}
+fn number_nodes(mut nodes: Vec<Value>, token: &str) -> (Vec<Value>, Vec<SnapshotTarget>) {
+    let mut targets = Vec::with_capacity(nodes.len());
+    for (i, node) in nodes.iter_mut().enumerate() {
+        targets.push(SnapshotTarget::from_node(node));
+        node.as_object_mut().unwrap().remove("path");
+        node["id"] = json!(format!("{token}:{i}"));
+    }
+    (nodes, targets)
 }
 static OPERATIONS: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static SNAPSHOTS: OnceLock<Mutex<HashMap<String, Snapshot>>> = OnceLock::new();
@@ -38,7 +68,7 @@ fn build_schemas() -> Vec<Value> {
         json!({"name":"computer_click","description":"点击最近 computer_snapshot 返回的界面节点。只支持真实可点击的辅助功能控件。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}),
         json!({"name":"computer_fill","description":"填写最近 computer_snapshot 返回的文本控件，支持中文。不能填写密码框。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string","maxLength":20000}},"required":["id","text"],"additionalProperties":false}}),
         json!({"name":"computer_key","description":"向指定应用发送快捷键。key: enter/tab/escape/backspace/delete/left/right/up/down/space/home/end/pageup/pagedown 或单个英文字母数字；modifiers 可选 command/control/option/shift。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","control","option","shift"]},"maxItems":4}},"required":["bundleId","key"],"additionalProperties":false}}),
-        json!({"name":"computer_screenshot","description":"读取当前电脑主屏幕真实截图，供检查应用排版。可能包含其他窗口，需要会话授权和 macOS 屏幕录制授权。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"computer_screenshot","description":"读取当前电脑主屏幕真实截图，供检查应用排版。可能包含其他窗口，需要会话授权、macOS 屏幕录制和辅助功能授权；可识别的密码区域会遮罩，焦点无法核实时返回反馈。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
     ];
     tools.push(json!({"name":"computer_batch","description":"Skydive 插件启用后，按顺序执行最多 16 步 click/fill/key/activate，减少 Agent 往返。节点 id 来自同一最近快照，每步重新核验；失败立即停止，返回 completed 与 failedIndex，绝不自动重试。snapshotBundleId 指定执行后要读取的应用。", "inputSchema":{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","fill","key","activate"]},"id":{"type":"string"},"text":{"type":"string","maxLength":20000},"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["command","control","option","shift"]}}},"required":["action"],"additionalProperties":false}},"snapshotBundleId":{"type":"string"}},"required":["steps"],"additionalProperties":false}}));
     for tool in &mut tools {
@@ -91,6 +121,33 @@ fn installed(app: &AppHandle) -> bool {
     skydive::enabled_at(&hub.file)
 }
 
+// Freefall 2c67a77: loginwindow can handle session chords even when events
+// target a PID. This API sends complete app-scoped chords, not held keys.
+fn validate_key_chord(args: &Value) -> Result<(), String> {
+    let key = args["key"].as_str().unwrap_or("").to_ascii_lowercase();
+    let mut mask = 0u8;
+    for modifier in args["modifiers"].as_array().into_iter().flatten() {
+        mask |= match modifier.as_str() {
+            Some("command") => 1,
+            Some("control") => 2,
+            Some("option") => 4,
+            Some("shift") => 8,
+            _ => 0,
+        };
+    }
+    let session = matches!((key.as_str(), mask), ("q", 3 | 9 | 13) | ("escape", 5 | 13));
+    if session {
+        return Err("不会向应用发送锁屏、注销或强制退出系统快捷键".into());
+    }
+    let app_only = matches!(
+        (key.as_str(), mask),
+        ("space", 1 | 5) | ("tab", 1 | 9) | ("d", 5) | ("3" | "4" | "5", 9 | 11)
+    );
+    if app_only {
+        return Err("指定应用的快捷键不能触发系统应用切换、搜索、Dock 或屏幕截图".into());
+    }
+    Ok(())
+}
 pub async fn dispatch(
     app: &AppHandle,
     run: Arc<crate::engine::Process>,
@@ -102,10 +159,28 @@ pub async fn dispatch(
         .find(|t| t["name"] == method)
         .ok_or("未知电脑工具")?;
     crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    if method == "computer_key" {
+        validate_key_chord(args)?;
+    }
     if method != "computer_batch" {
         authorize(&run, method, args).await?;
         let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
-        return dispatch_one(app, run, method, args, false).await;
+        #[cfg(target_os = "macos")]
+        let _acting = if [
+            "computer_activate",
+            "computer_click",
+            "computer_fill",
+            "computer_key",
+        ]
+        .contains(&method)
+        {
+            Some(acting::claim(&run)?)
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let _acting = None;
+        return dispatch_one(app, run, method, args, false, _acting).await;
     }
     if !installed(app) {
         return Err("批量操作需要安装并启用 Skydive 插件；可继续使用单步 computer 工具".into());
@@ -120,14 +195,30 @@ pub async fn dispatch(
             .find(|t| t["name"] == name)
             .ok_or("批量步骤无效")?;
         crate::plugin_tools::validate_input(&spec["inputSchema"], &input, 0)?;
+        if name == "computer_key" {
+            validate_key_chord(&input)?;
+        }
     }
     authorize(&run, method, args).await?;
     let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
+    #[cfg(target_os = "macos")]
+    let _acting = Some(acting::claim(&run)?);
+    #[cfg(not(target_os = "macos"))]
+    let _acting = None;
     let mut completed = Vec::new();
     let mut failure = None;
     for (index, step) in steps.iter().enumerate() {
         let method = format!("computer_{}", step["action"].as_str().unwrap());
-        match dispatch_one(app, run.clone(), &method, &step_args(step), true).await {
+        match dispatch_one(
+            app,
+            run.clone(),
+            &method,
+            &step_args(step),
+            true,
+            _acting.clone(),
+        )
+        .await
+        {
             Ok(result) => completed.push(json!({"index":index,"result":result})),
             Err(error) => {
                 failure = Some((index, error));
@@ -143,6 +234,7 @@ pub async fn dispatch(
             "computer_snapshot",
             &json!({"bundleId":bundle}),
             false,
+            None,
         )
         .await
         {
@@ -185,6 +277,7 @@ async fn dispatch_one(
     method: &str,
     args: &Value,
     preserve: bool,
+    _operation: Option<Arc<std::fs::File>>,
 ) -> Result<Value, String> {
     let started = Instant::now();
     let mut fast = args["backend"] != "computer-use";
@@ -231,8 +324,9 @@ async fn dispatch_one(
         fast = fast && snap.skydive;
         request["bundleId"] = json!(snap.bundle);
         request["pid"] = snap.pid.clone();
-        request["path"] = node["path"].clone();
-        request["identity"] = json!({"role":node["role"],"subrole":node["subrole"],"name":node["name"],"description":node["description"],"identifier":node["identifier"],"placeholder":node["placeholder"]});
+        request["path"] = node.path.clone();
+        request["frame"] = node.frame.clone();
+        request["identity"] = node.identity.clone();
     }
     if !["apps", "screenshot"].contains(&action) {
         request["bundleId"]
@@ -268,7 +362,7 @@ async fn dispatch_one(
     }
     #[cfg(target_os = "macos")]
     if action == "screenshot" {
-        return screenshot::screenshot().await;
+        return screenshot::screenshot(app).await;
     }
     let mut fallback_reason: Option<String> = None;
     let mut result;
@@ -279,8 +373,23 @@ async fn dispatch_one(
             // failed mutation through the legacy lane: it may already have happened.
             let input = request.clone();
             let (sender, receiver) = tokio::sync::oneshot::channel();
+            let executing = run.clone();
+            let provider_file = app.state::<crate::Hub>().file.clone();
+            let operation = _operation.clone();
             app.run_on_main_thread(move || {
-                let _ = sender.send(skydive::workspace(&input));
+                let _operation = operation;
+                let outcome = if input["action"] == "activate" {
+                    if *executing.done.borrow() || *executing.cancel.borrow() {
+                        Err("任务已结束".into())
+                    } else if !skydive::enabled_at(&provider_file) {
+                        Err("Skydive 插件已停用".into())
+                    } else {
+                        skydive::workspace(&input)
+                    }
+                } else {
+                    skydive::workspace(&input)
+                };
+                let _ = sender.send(outcome);
             })
             .map_err(|_| "原生应用接口调度失败")?;
             match receiver.await.map_err(|_| "原生应用接口任务中断")? {
@@ -302,6 +411,62 @@ async fn dispatch_one(
     {
         result = script(&request).await?;
     }
+    #[cfg(target_os = "macos")]
+    if action == "activate" || (!fast && ["click", "fill", "key"].contains(&action)) {
+        // Freefall #236: an approval can move focus to a prompt. The legacy
+        // driver requests activation; confirm it before forwarding any input.
+        // Skydive's PID-directed background lane keeps its existing focus.
+        // Activation acceptance is asynchronous. Only an explicit activation
+        // may try LaunchServices after a timeout; input is never replayed.
+        let pid = result["app"]["pid"].as_i64().ok_or("应用进程标识无效")?;
+        let reopened = confirm_foreground(
+            pid,
+            request["bundleId"].clone(),
+            action == "activate",
+            [Duration::from_millis(500), Duration::from_secs(1)],
+            |input| {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                let executing = run.clone();
+                let provider_file = app.state::<crate::Hub>().file.clone();
+                let operation = _operation.clone();
+                async move {
+                    app.run_on_main_thread(move || {
+                        let _operation = operation;
+                        let outcome = if input["action"] == "open-activate" {
+                            if *executing.done.borrow() || *executing.cancel.borrow() {
+                                Err("任务已结束".into())
+                            } else if fast && !skydive::enabled_at(&provider_file) {
+                                Err("Skydive 插件已停用".into())
+                            } else {
+                                skydive::workspace(&input)
+                            }
+                        } else {
+                            skydive::workspace(&input)
+                        };
+                        let _ = sender.send(outcome);
+                    })
+                    .map_err(|_| "原生应用接口调度失败")?;
+                    receiver.await.map_err(|_| "原生应用接口任务中断")?
+                }
+            },
+            || {
+                if *run.done.borrow() || *run.cancel.borrow() {
+                    Err("任务已结束".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .await?;
+        result["app"]["active"] = json!(true);
+        if action == "activate" {
+            result["activated"] = json!(true);
+        }
+        if reopened {
+            result["activationVia"] = json!("launch-services");
+        }
+    }
+
     request["compact"] = json!(fast);
 
     #[cfg(target_os = "macos")]
@@ -310,7 +475,11 @@ async fn dispatch_one(
         let input = request.clone();
         let provider_file = app.state::<crate::Hub>().file.clone();
         let executing = run.clone();
+        let operation = _operation.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
+            // Keep the OS input lease if the awaiting RPC is dropped while AX
+            // finishes on this blocking thread. Cancellation still stops writes.
+            let _operation = operation;
             if *executing.done.borrow() || *executing.cancel.borrow() {
                 return Err("任务已结束".into());
             }
@@ -330,18 +499,18 @@ async fn dispatch_one(
         if outcome.is_err() && ["click", "fill", "key"].contains(&action) {
             invalidate(&key)?;
         }
-        let value = outcome?;
-        result
-            .as_object_mut()
-            .unwrap()
-            .extend(value.as_object().unwrap().clone());
+        let Value::Object(value) = outcome? else {
+            return Err("应用没有返回有效的界面数据".into());
+        };
+        result.as_object_mut().unwrap().extend(value);
     }
     if action == "snapshot" {
         let token = uuid::Uuid::new_v4().to_string();
         let nodes = result["nodes"]
-            .as_array()
-            .cloned()
+            .as_array_mut()
+            .map(std::mem::take)
             .ok_or("应用没有返回界面节点")?;
+        let (nodes, targets) = number_nodes(nodes, &token);
         let mut map = SNAPSHOTS
             .get_or_init(Default::default)
             .lock()
@@ -358,21 +527,11 @@ async fn dispatch_one(
                 at: Instant::now(),
                 bundle: request["bundleId"].as_str().unwrap().into(),
                 pid: result["app"]["pid"].clone(),
-                nodes: nodes.clone(),
+                nodes: targets,
                 skydive: fast,
             },
         );
-        result["nodes"] = Value::Array(
-            nodes
-                .into_iter()
-                .enumerate()
-                .map(|(i, mut n)| {
-                    n.as_object_mut().unwrap().remove("path");
-                    n["id"] = json!(format!("{token}:{i}"));
-                    n
-                })
-                .collect(),
-        );
+        result["nodes"] = Value::Array(nodes);
     }
     if !preserve && ["activate", "click", "fill", "key"].contains(&action) {
         SNAPSHOTS
@@ -387,4 +546,215 @@ async fn dispatch_one(
     }
     result["durationMs"] = json!(started.elapsed().as_secs_f64() * 1000.0);
     Ok(result)
+}
+
+// Input and observation share foreground confirmation. Only an explicit
+// activation can reopen an app; it still has to become the same original PID.
+#[cfg(target_os = "macos")]
+async fn confirm_foreground<F, Fut, Check>(
+    pid: i64,
+    bundle: Value,
+    allow_reopen: bool,
+    timeouts: [Duration; 2],
+    mut workspace: F,
+    before_probe: Check,
+) -> Result<bool, String>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+    Check: Fn() -> Result<(), String>,
+{
+    let mut deadline = Instant::now() + timeouts[0];
+    let mut reopened = false;
+    loop {
+        before_probe()?;
+        let current = workspace(json!({"action":"frontmost"})).await?;
+        if current["frontmostPid"] == pid {
+            return Ok(reopened);
+        }
+        if Instant::now() >= deadline {
+            if allow_reopen && !reopened {
+                before_probe()?;
+                workspace(json!({"action":"open-activate","bundleId":bundle,"pid":pid})).await?;
+                reopened = true;
+                deadline = Instant::now() + timeouts[1];
+                continue;
+            }
+            return Err("激活请求已发送但前台尚未确认，请先读取应用列表；不要重放后续输入".into());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod activation_tests {
+    use super::*;
+    #[tokio::test]
+    async fn accepted_but_unfocused_activation_reopens_once_and_confirms_original_pid() {
+        let mut requests = Vec::new();
+        let mut reopened = false;
+        let result = confirm_foreground(
+            7,
+            json!("owned.app"),
+            true,
+            [Duration::ZERO; 2],
+            |request| {
+                requests.push(request.clone());
+                if request["action"] == "open-activate" {
+                    reopened = true;
+                }
+                let result = json!({"frontmostPid":if reopened {7} else {9}});
+                std::future::ready(Ok(result))
+            },
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+        assert!(result);
+        assert_eq!(
+            requests,
+            vec![
+                json!({"action":"frontmost"}),
+                json!({"action":"open-activate","bundleId":"owned.app","pid":7}),
+                json!({"action":"frontmost"})
+            ]
+        );
+    }
+    #[tokio::test]
+    async fn reopen_cannot_report_success_for_a_different_process_or_repeat_forever() {
+        let mut requests = Vec::new();
+        let result = confirm_foreground(
+            7,
+            json!("owned.app"),
+            true,
+            [Duration::ZERO; 2],
+            |request| {
+                requests.push(request);
+                std::future::ready(Ok(json!({"frontmostPid":8})))
+            },
+            || Ok(()),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r["action"] == "open-activate")
+                .count(),
+            1
+        );
+    }
+    #[tokio::test]
+    async fn input_never_reopens_or_replays_and_cancel_prevents_requests() {
+        let mut requests = Vec::new();
+        let result = confirm_foreground(
+            7,
+            json!("owned.app"),
+            false,
+            [Duration::ZERO; 2],
+            |request| {
+                requests.push(request);
+                std::future::ready(Ok(json!({"frontmostPid":8})))
+            },
+            || Ok(()),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(requests, vec![json!({"action":"frontmost"})]);
+        requests.clear();
+        let cancelled = confirm_foreground(
+            7,
+            json!("owned.app"),
+            true,
+            [Duration::ZERO; 2],
+            |request| {
+                requests.push(request);
+                std::future::ready(Ok(json!({"frontmostPid":7})))
+            },
+            || Err("任务已结束".into()),
+        )
+        .await;
+        assert_eq!(cancelled.unwrap_err(), "任务已结束");
+        assert!(requests.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    #[test]
+    fn system_chords_are_refused_and_normal_app_chords_remain_available() {
+        let names = ["command", "control", "option", "shift"];
+        for key in [
+            "q", "escape", "space", "tab", "d", "3", "4", "5", "c", "v", "right",
+        ] {
+            for mask in 0..16 {
+                let modifiers = names
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1 << bit) != 0)
+                    .map(|(_, name)| *name)
+                    .collect::<Vec<_>>();
+                let refused =
+                    validate_key_chord(&json!({"key":key,"modifiers":modifiers})).is_err();
+                let expected = match key {
+                    "q" => [3, 9, 13].contains(&mask),
+                    "escape" => [5, 13].contains(&mask),
+                    "space" => [1, 5].contains(&mask),
+                    "tab" => [1, 9].contains(&mask),
+                    "d" => mask == 5,
+                    "3" | "4" | "5" => [9, 11].contains(&mask),
+                    _ => false,
+                };
+                assert_eq!(refused, expected, "{key} mask {mask}");
+            }
+        }
+        assert!(validate_key_chord(
+            &json!({"key":"Q","modifiers":["control","command","control"]})
+        )
+        .is_err());
+    }
+    #[test]
+    fn numbering_preserves_public_observation_and_complete_write_identity() {
+        let node = json!({"path":[0,2,4],"role":"AXTextField","subrole":"","name":"查询","description":"Find","identifier":"field","placeholder":"输入","value":"x".repeat(1500),"frame":[10,20,80,30],"enabled":true});
+        let (public, targets) = number_nodes(vec![node.clone()], "token");
+        let mut expected = node.clone();
+        expected.as_object_mut().unwrap().remove("path");
+        expected["id"] = json!("token:0");
+        assert_eq!(public, vec![expected]);
+        assert_eq!(targets[0].path, json!([0, 2, 4]));
+        assert_eq!(targets[0].frame, node["frame"]);
+        for key in [
+            "role",
+            "subrole",
+            "name",
+            "description",
+            "identifier",
+            "placeholder",
+        ] {
+            assert_eq!(targets[0].identity[key], node[key]);
+        }
+        assert!(targets[0].identity.get("value").is_none());
+        assert_eq!(number_nodes(vec![], "empty").0, Vec::<Value>::new());
+    }
+    #[test]
+    fn target_identity_ignores_value_changes_but_detects_renames_and_geometry() {
+        let first = json!({"path":[0,3],"role":"AXTextField","name":"before","value":"one","frame":[1,2,3,4]});
+        let mut changed = first.clone();
+        changed["value"] = json!("two");
+        assert_eq!(
+            SnapshotTarget::from_node(&first).identity,
+            SnapshotTarget::from_node(&changed).identity
+        );
+        changed["name"] = json!("after");
+        assert_ne!(
+            SnapshotTarget::from_node(&first).identity,
+            SnapshotTarget::from_node(&changed).identity
+        );
+        changed["frame"] = json!([9, 2, 3, 4]);
+        assert_ne!(
+            SnapshotTarget::from_node(&first).frame,
+            SnapshotTarget::from_node(&changed).frame
+        );
+    }
 }

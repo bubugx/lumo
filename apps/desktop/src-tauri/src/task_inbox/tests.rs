@@ -70,6 +70,8 @@ fn proposal(key: &str) -> Proposal {
             title: "修复连接反馈".into(),
             instruction: "复现后修复".into(),
             note: "".into(),
+            mention_ids: vec![],
+            attachments: vec![],
             workspace_id: "".into(),
             agent_id: "codex".into(),
             profile_id: "".into(),
@@ -189,6 +191,49 @@ fn ready_proposal(key: &str) -> Proposal {
     let mut value = proposal(key);
     value.project_required = false;
     value
+}
+
+#[test]
+fn task_save_waits_for_writer_without_replaying_or_overwriting_a_new_revision() {
+    let (_dir, store) = store();
+    let first = submit(&store, ready_proposal("busy-save"), source()).unwrap();
+    let writer = store.connection().unwrap();
+    let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).unwrap();
+    let worker = store.clone();
+    let id = first.id.clone();
+    let mut draft = first.draft.clone();
+    draft.note = "保存时不丢失补充说明".into();
+    let job = std::thread::spawn(move || update(&worker, &id, 1, "edit", Some(draft)));
+    // Longer than the previous fixed five-second SQLite busy timeout.
+    std::thread::sleep(std::time::Duration::from_millis(5300));
+    tx.commit().unwrap();
+    let saved = job.join().unwrap().expect("save must resume after the writer releases");
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.draft.note, "保存时不丢失补充说明");
+    assert!(update(&store, &saved.id, 1, "edit", Some(first.draft)).unwrap_err().contains("其他设备更新"));
+    assert_eq!(get_on(&store.connection().unwrap(), &saved.id).unwrap().revision, 2);
+}
+
+#[test]
+fn saving_clarification_and_confirming_readiness_are_distinct_atomic_actions() {
+    let (_dir, store) = store();
+    let mut request = proposal("clarify-edit");
+    request.clarification_required = true;
+    let first = submit(&store, request, source()).unwrap();
+    let mut draft = first.draft.clone();
+    draft.note = "保留当前编辑".into();
+    let saved = update(&store, &first.id, first.revision, "edit", Some(draft.clone())).unwrap();
+    assert_eq!(saved.stage.as_deref(), Some("clarify"));
+    assert!(update(&store, &saved.id, saved.revision, "ready", Some(draft.clone())).is_err());
+    assert_eq!(get_on(&store.connection().unwrap(), &saved.id).unwrap().revision, saved.revision);
+    draft.workspace_id = "confirmed-project".into();
+    let ready = update(&store, &saved.id, saved.revision, "ready", Some(draft)).unwrap();
+    assert_eq!(ready.stage.as_deref(), Some("ready"));
+    assert_eq!(ready.revision, saved.revision + 1);
+    assert!(!ready.clarification_required);
+    assert_eq!(ready.draft.note, "保留当前编辑");
+    assert_eq!(ready.draft.workspace_id, "confirmed-project");
+    assert!(ready.session_id.is_none());
 }
 
 #[test]
@@ -677,4 +722,86 @@ fn native_model_and_reasoning_are_preserved_in_task_admission() {
     let job: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(job["request"]["nativeModel"], "gpt-5.4");
     assert_eq!(job["request"]["reasoningEffort"], "high");
+}
+
+#[test]
+fn supplementary_inputs_survive_storage_and_reach_first_continue_and_rework_turns() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["resources"] = json!([
+        {"id":"selected-skill","kind":"skill","name":"任务验收技能","path":dir.path().join(".lumo/skills/qa/SKILL.md"),"content":"TASK_SELECTED_SKILL_BODY","enabled":false},
+        {"id":"selected-mcp","kind":"mcp","name":"任务 MCP","path":dir.path().join(".lumo/mcp/qa.json"),"content":"{\"mcpServers\":{\"task-qa\":{\"command\":\"fixture-only\"}}}","enabled":false}
+    ]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(4, 4).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let picture = crate::attachments::save(dir.path(), "task.png", bytes.get_ref()).unwrap();
+    let document = crate::attachments::save(dir.path(), "notes.txt", b"TASK_FILE_CONTENT").unwrap();
+    let mut proposal = ready_proposal("supplementary-inputs");
+    proposal.draft.workspace_id = "project".into();
+    proposal.draft.note = r#"TASK_SUPPLEMENTARY_NOTE [@ id="resource:selected-skill" label="任务验收技能"]"#.into();
+    proposal.draft.mention_ids = vec!["resource:selected-skill".into(), "resource:selected-mcp".into()];
+    proposal.draft.attachments = vec![picture.clone(), document];
+    let pending = submit(&store, proposal, source()).unwrap();
+    let reopened = HostStore::open(dir.path()).unwrap();
+    let restored = get_on(&reopened.connection().unwrap(), &pending.id).unwrap();
+    assert_eq!(restored.draft.attachments.len(), 2);
+    assert_eq!(restored.draft.mention_ids, pending.draft.mention_ids);
+    assert!(list(&store, None, 0, 30).unwrap().items[0].draft.attachments.is_empty());
+    let (started, _) = dispatch::start(&store, &file, &restored.id, restored.revision, restored.draft.clone(), |_| unreachable!()).unwrap();
+    let assert_job = |run: &str| {
+        let rows: Vec<String> = store.connection().unwrap().prepare("SELECT document FROM host_queue_jobs").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        let job = rows.iter().map(|raw| serde_json::from_str::<Value>(raw).unwrap()).find(|job| job["request"]["runId"] == run).unwrap();
+        assert!(job["request"]["instructions"].as_str().unwrap().contains("TASK_SELECTED_SKILL_BODY"));
+        assert!(job["request"]["mcpServers"].as_array().unwrap().iter().any(|server| server["name"] == "task-qa"));
+        assert_eq!(job["request"]["attachments"][0]["path"], picture.path);
+        assert_eq!(job["request"]["attachments"].as_array().unwrap().len(), 2);
+        assert!(job["request"]["prompt"].as_str().unwrap().contains("TASK_SUPPLEMENTARY_NOTE"));
+        assert!(job["request"]["prompt"].as_str().unwrap().contains("@任务验收技能"));
+        assert!(!job["request"]["prompt"].as_str().unwrap().contains("[@ id="));
+    };
+    assert_job(started.run_id.as_ref().unwrap());
+    complete_queue(&store, &started);
+    let review = get_on(&store.connection().unwrap(), &started.id).unwrap();
+    let mut change = action(&review, "supplementary-rework", "rework");
+    change.note = Some("继续检查附件内容".into());
+    let (reworked, _) = dispatch::rework(&store, &file, &change).unwrap();
+    assert_job(reworked.run_id.as_ref().unwrap());
+    store.connection().unwrap().execute("UPDATE host_queue SET status='cancelled' WHERE session_id=?1", [reworked.session_id.as_ref().unwrap()]).unwrap();
+    store.connection().unwrap().execute("UPDATE host_queue_jobs SET state='cancelled' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1)", [reworked.session_id.as_ref().unwrap()]).unwrap();
+    let ready = get_on(&store.connection().unwrap(), &started.id).unwrap();
+    assert_eq!(ready.stage.as_deref(), Some("ready"));
+    let (continued, _) = dispatch::start(&store, &file, &ready.id, ready.revision, ready.draft.clone(), |_| unreachable!()).unwrap();
+    assert_job(continued.run_id.as_ref().unwrap());
+}
+
+#[test]
+fn supplementary_inputs_reject_limits_missing_files_and_references_from_another_project() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut proposal = ready_proposal("invalid-inputs");
+    proposal.draft.workspace_id = "project".into();
+    let attachment = crate::attachments::save(dir.path(), "notes.txt", b"task input").unwrap();
+    proposal.draft.attachments = vec![attachment.clone(); 13];
+    assert!(submit(&store, proposal, source()).unwrap_err().contains("最多 12"));
+    let mut proposal = ready_proposal("missing-input");
+    proposal.draft.workspace_id = "project".into();
+    proposal.draft.attachments = vec![attachment.clone()];
+    let pending = submit(&store, proposal, source()).unwrap();
+    std::fs::remove_file(&attachment.path).unwrap();
+    assert!(dispatch::start(&store, &file, &pending.id, pending.revision, pending.draft.clone(), |_| unreachable!()).unwrap_err().contains("附件已丢失"));
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["resources"] = json!([{"id":"foreign-skill","kind":"skill","path":"/another-project/.lumo/skills/foreign/SKILL.md"}]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut draft = pending.draft;
+    draft.attachments.clear();
+    draft.mention_ids = vec!["resource:foreign-skill".into()];
+    assert!(dispatch::start(&store, &file, &pending.id, pending.revision, draft, |_| unreachable!()).unwrap_err().contains("不属于执行项目"));
+    assert_eq!(get_on(&store.connection().unwrap(), &pending.id).unwrap().state, "pending");
+    let count: i64 = store.connection().unwrap().query_row("SELECT COUNT(*) FROM host_queue_jobs", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 0);
+    let legacy: Draft = serde_json::from_value(json!({"title":"旧任务","instruction":"继续工作"})).unwrap();
+    assert!(legacy.mention_ids.is_empty() && legacy.attachments.is_empty());
 }

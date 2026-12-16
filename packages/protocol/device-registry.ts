@@ -1,6 +1,6 @@
 import { parsePairingLink, isPairingInvitation } from "./index.ts";
 import { DeviceChannel, emptySnapshot } from "./device-channel";
-import type { SavedDevice, ConnectionState, Snapshot } from "./remote-types";
+import type { SavedDevice, ConnectionState, Snapshot, RemoteSessionView } from "./remote-types";
 export interface DeviceRepository {
   readRegistry(): Promise<string | null>;
   writeRegistry(value: string): Promise<void>;
@@ -30,6 +30,7 @@ export class DeviceRegistry {
   private writes = Promise.resolve();
   private generation = 0;
   private foreground = true;
+  private views = new Map<string, { sessionId: string; promise: Promise<void> }>();
   private get current() {
     return this.clients.get(this.state.activeDeviceId || "");
   }
@@ -261,12 +262,55 @@ export class DeviceRegistry {
     if (!client) throw new Error("设备不存在");
     await client.connect(this.links.get(id));
   }
-  async viewSession(id: string, sessionId: string) {
+  viewSession(id: string, sessionId: string, force = false): Promise<void> {
     const client = this.clients.get(id);
-    if (!client) throw new Error("设备不存在");
-    const snapshot = await client.request<Snapshot>("snapshot", { sessionId });
-    if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
-    if (this.clients.get(id) === client) client.update({ snapshot });
+    if (!client) return Promise.reject(new Error("设备不存在"));
+    const running = this.views.get(id);
+    if (!force && running?.sessionId === sessionId) return running.promise;
+    const pairing = client.state.pairing;
+    const current = () =>
+      this.clients.get(id) === client &&
+      client.state.pairing === pairing &&
+      client.state.authorization !== "revoked" &&
+      this.views.get(id) === view;
+    const load = async () => {
+      let snapshot: Snapshot | undefined;
+      if (client.state.snapshot.capabilities?.includes("session_cache")) {
+        const cached = client.state.snapshot.sessions.find((session) => session.id === sessionId);
+        const result = await client.request<RemoteSessionView>("view_session", {
+          sessionId,
+          ...(!force && cached?.messageView === "full"
+            ? { version: cached.historyVersion || cached.detailVersion }
+            : {}),
+        });
+        if (!current()) return;
+        if (result?.sessionId !== sessionId || typeof result.version !== "string")
+          throw Error("电脑返回的会话无效");
+        if (result.unchanged) {
+          const latest = client.state.snapshot.sessions.find((session) => session.id === sessionId);
+          if (
+            latest?.messageView === "full" &&
+            latest.historyVersion === result.version &&
+            latest.detailVersion === result.version
+          )
+            snapshot = { ...client.state.snapshot, selectedSessionId: sessionId };
+          else {
+            // The cache may have been evicted while its conditional read was in flight.
+            const full = await client.request<RemoteSessionView>("view_session", { sessionId });
+            snapshot = full.snapshot;
+          }
+        } else snapshot = result.snapshot;
+      } else snapshot = await client.request<Snapshot>("snapshot", { sessionId });
+      if (!current()) return;
+      if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
+      client.update({ snapshot });
+    };
+    const view = { sessionId, promise: Promise.resolve() as Promise<void> };
+    this.views.set(id, view);
+    view.promise = load().finally(() => {
+      if (this.views.get(id) === view) this.views.delete(id);
+    });
+    return view.promise;
   }
   requestToDevice<T = any>(
     id: string,

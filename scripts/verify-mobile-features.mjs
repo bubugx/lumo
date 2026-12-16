@@ -4,6 +4,14 @@ import {
 } from "./lib/verify-mobile-search.mjs";
 import { build } from "./lib/build-frontend.mjs";
 import { verifyMobileModelSettings } from "./lib/verify-mobile-model-settings.mjs";
+import {
+  createMobileTaskModelFixture,
+  verifyMobileTaskModels,
+} from "./lib/verify-mobile-task-models.mjs";
+import {
+  createMobileSessionSwitchFixture,
+  verifyMobileSessionSwitch,
+} from "./lib/verify-mobile-session-switch.mjs";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { resolve, extname, join } from "node:path";
@@ -11,7 +19,7 @@ import { tmpdir } from "node:os";
 import { randomBytes, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import WebSocket from "ws";
 import { PNG } from "pngjs";
 import { pairingLink, encode64, encryptPacket, decryptPacket } from "@lumo/protocol";
@@ -42,6 +50,9 @@ await build({
     contents: `
     import {useHub,patchSession} from './apps/desktop/src/lib/store';
     import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
+    import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
+    import {call} from './apps/desktop/src/lib/bridge';
+    if(${process.argv.includes("--task-models-only")})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
       globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId};
@@ -51,7 +62,7 @@ await build({
       }
       patchSession(options.sessionId,s=>({...s,status:'completed',messages:[...s.messages,{id:options.clientMessageId || crypto.randomUUID(),role:'user',name:'手机',blocks:[{type:'text',text}],attachments:files,time:Date.now()}]}));
     }});
-    export {dispatchRemote as dispatch,useHub};
+    export {dispatchRemote as dispatch,useHub,useTaskInbox};
   `,
     resolveDir: process.cwd(),
     loader: "ts",
@@ -68,15 +79,18 @@ await build({
     {
       name: "isolated-native-adapter",
       setup(builder) {
-        builder.onResolve({ filter: /^\.\/bridge$/ }, () => ({
-          path: "bridge",
-          namespace: "smoke",
-        }));
+        builder.onResolve(
+          { filter: /^(?:\.\/bridge|\.\/apps\/desktop\/src\/lib\/bridge)$/ },
+          () => ({
+            path: "bridge",
+            namespace: "smoke",
+          }),
+        );
         builder.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
           contents: `
       import {writeFile} from 'node:fs/promises';import {join} from 'node:path';
       export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
-      export async function call(command,args){if(command==='discover_agent_models'){
+      export async function call(command,args){if(globalThis.__mobileSmoke.taskModels){const result=await globalThis.__mobileSmoke.taskModels.native(command,args);if(result.handled)return result.value;}if(command==='discover_agent_models'){
         globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
         await new Promise(resolve=>setTimeout(resolve,250));
         if(globalThis.__mobileSmoke.failModels)throw Error('fixture model discovery unavailable');
@@ -89,7 +103,7 @@ await build({
  }if(command==='host_queue_lease'){globalThis.__mobileSmoke.leases.push(args);return {ok:true};}if(command==='host_queue_remove'||command==='host_queue_control'){
  const hub=globalThis.__mobileSmoke.hub;const session=hub.getState().sessions.find(s=>s.id===args.sessionId);const item=session?.queuedMessages?.find(m=>m.id===args.messageId);
  if(!item||item.queueRevision!==args.revision)throw Error('queue revision mismatch');
- hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
+ hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactFiles?.[args.path] || globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
     `,
           loader: "js",
         }));
@@ -108,10 +122,22 @@ globalThis.__mobileSmoke = {
   modelDiscoveries: [],
   modelRequests: [],
 };
-const { dispatch, useHub } = await import(pathToFileURL(harnessPath));
+const { dispatch, useHub, useTaskInbox } = await import(pathToFileURL(harnessPath));
 globalThis.__mobileSmoke.hub = useHub;
+if (process.argv.includes("--task-models-only"))
+  globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
+if (process.argv.includes("--session-switch-only"))
+  globalThis.__mobileSmoke.sessionSwitch = createMobileSessionSwitchFixture(useHub);
+let fixtureLink;
 const server = createServer(async (req, res) => {
   try {
+    if (req.url === "/__qa" && fixtureLink) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        `<script>localStorage.setItem('lumo.telemetry','false');localStorage.setItem('lumo.pairing',${JSON.stringify(fixtureLink)});location.replace('/');</script>`,
+      );
+      return;
+    }
     let path = resolve(root, "." + new URL(req.url, "http://localhost").pathname);
     if (path !== root && !path.startsWith(root + "/")) throw Error("path");
     if (path === root) path = resolve(root, "index.html");
@@ -212,9 +238,18 @@ verification: try {
           return;
         }
         if (request.type !== "request") return;
+        const sessionSwitch = globalThis.__mobileSmoke.sessionSwitch;
+        if (sessionSwitch)
+          sessionSwitch.requests.push({ method: request.method, args: request.args });
         if (request.method === "agent_models")
           globalThis.__mobileSmoke.modelRequests.push(request.args);
         try {
+          if (
+            sessionSwitch &&
+            ["view_session", "snapshot"].includes(request.method) &&
+            sessionSwitch.failSession === request.args?.sessionId
+          )
+            throw Error("fixture conversation temporarily unavailable");
           if (
             !process.argv.includes("--models-only") &&
             request.method === "send_message" &&
@@ -286,6 +321,16 @@ verification: try {
           } else {
             result = fixtures[request.method] ?? (await dispatch(request));
           }
+          if (sessionSwitch) {
+            sessionSwitch.responses.push({
+              method: request.method,
+              args: request.args,
+              bytes: Buffer.byteLength(JSON.stringify(result ?? null)),
+              unchanged: result?.unchanged,
+            });
+            if (["view_session", "snapshot"].includes(request.method) && request.args?.sessionId)
+              await new Promise((done) => setTimeout(done, sessionSwitch.delay));
+          }
           send({
             type: "response",
             id: request.id,
@@ -294,16 +339,31 @@ verification: try {
         } catch (e) {
           send({ type: "response", id: request.id, error: e.message });
         }
-        send({
-          type: "snapshot",
-          result: await getSnapshot(),
-        });
+        if (!sessionSwitch)
+          send({
+            type: "snapshot",
+            result: await getSnapshot(),
+          });
       })
       .catch((error) => {
         console.error(error);
       });
   });
-  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  fixtureLink = pairingLink(origin, pairing.room, pairing.mobileToken, key);
+  if (
+    (process.argv.includes("--task-models-only") ||
+      process.argv.includes("--session-switch-only")) &&
+    process.argv.includes("--preview")
+  ) {
+    console.log(`Mobile preview: ${address}/__qa`);
+    await new Promise((done) => process.once("SIGINT", done));
+    break verification;
+  }
+  const engine = process.env.LUMO_MOBILE_ENGINE || "chromium";
+  browser = await (engine === "webkit" ? webkit : chromium).launch({
+    headless: true,
+    ...(engine === "webkit" ? {} : { channel: "chrome" }),
+  });
   const context = await browser.newContext({
     viewport: { width: 393, height: 852 },
     deviceScaleFactor: 2,
@@ -348,6 +408,32 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (process.argv.includes("--session-switch-only")) {
+    await verifyMobileSessionSwitch({
+      page,
+      fixture: globalThis.__mobileSmoke.sessionSwitch,
+      useHub,
+      dispatch,
+      send,
+      output: screenshots,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (process.argv.includes("--task-models-only")) {
+    await verifyMobileTaskModels({
+      page,
+      fixture: globalThis.__mobileSmoke.taskModels,
+      smoke: globalThis.__mobileSmoke,
+      useHub,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
   if (process.argv.includes("--models-only")) {
     await verifyMobileModelSettings({
       page,

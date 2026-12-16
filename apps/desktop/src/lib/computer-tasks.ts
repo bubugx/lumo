@@ -29,6 +29,7 @@ import { errorText } from "./bridge";
 type PageState = { page: TaskInboxPage; loading: boolean; error: string; updated: number };
 export const useComputerTasks = create<{ pages: Record<string, PageState> }>(() => ({ pages: {} }));
 const pending = new Map<string, Promise<TaskInboxPage>>();
+const refreshAgain = new Set<string>();
 const clients = new Map<string, TaskInboxClient>();
 export function mapComputerDraft(deviceId: string, draft: TaskInboxDraft): TaskInboxDraft {
   return {
@@ -93,7 +94,10 @@ function sourceTaskArgs(deviceId: string, method: string, args: Record<string, u
 
 export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
   const active = pending.get(deviceId);
-  if (active) return active;
+  if (active) {
+    refreshAgain.add(deviceId);
+    return active;
+  }
   const previous = useComputerTasks.getState().pages[deviceId];
   const publish = (state: PageState) => {
     if (useComputerWorkspace.getState().computers.some((computer) => computer.id === deviceId))
@@ -107,22 +111,28 @@ export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
   });
   const request = (async () => {
     try {
-      let offset = 0;
-      const items = new Map<string, TaskInboxItem>();
-      let counts = { ...emptyInboxPage.counts };
-      for (;;) {
-        const page = await computerRequest<TaskInboxPage>(deviceId, "task_inbox_list", {
-          offset,
-          limit: 100,
-        });
-        counts = page.counts;
-        for (const item of page.items)
-          if (item.state !== "dismissed") items.set(item.id, mapComputerTask(deviceId, item));
-        offset += page.items.length;
-        if (offset >= page.total) break;
-        if (!page.items.length) throw Error("任务列表未取回完整，请刷新。");
-      }
-      const page = { items: [...items.values()], total: items.size, counts };
+      let page: TaskInboxPage;
+      do {
+        refreshAgain.delete(deviceId);
+        let offset = 0;
+        const items = new Map<string, TaskInboxItem>();
+        let counts = { ...emptyInboxPage.counts };
+        for (;;) {
+          const result = await computerRequest<TaskInboxPage>(deviceId, "task_inbox_list", {
+            offset,
+            limit: 100,
+          });
+          counts = result.counts;
+          for (const item of result.items)
+            if (item.state !== "dismissed") items.set(item.id, mapComputerTask(deviceId, item));
+          offset += result.items.length;
+          if (offset >= result.total) break;
+          if (!result.items.length) throw Error("任务列表未取回完整，请刷新。");
+        }
+        page = { items: [...items.values()], total: items.size, counts };
+        // A snapshot notification can arrive while the previous read is in
+        // flight. Finish a fresh read before resolving either caller.
+      } while (refreshAgain.has(deviceId));
       publish({ page, loading: false, error: "", updated: Date.now() });
       return page;
     } catch (error) {
@@ -135,7 +145,10 @@ export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
       if (previous) return previous.page;
       throw error;
     }
-  })().finally(() => pending.delete(deviceId));
+  })().finally(() => {
+    pending.delete(deviceId);
+    refreshAgain.delete(deviceId);
+  });
   pending.set(deviceId, request);
   return request;
 }
@@ -146,6 +159,8 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
       title: item.title,
       instruction: item.instruction,
       note: item.note,
+      mentionIds: item.mentionIds ? [...item.mentionIds] : undefined,
+      attachments: item.attachments ? [...item.attachments] : undefined,
       workspaceId: item.workspaceId,
       agentId: item.agentId,
       profileId: item.profileId,
@@ -259,8 +274,9 @@ export function computerTaskUnavailable(
   return "";
 }
 
-export function useComputerTaskPage() {
-  const scope = useComputerWorkspace((state) => state.scopes.tasks);
+export function useComputerTaskPage(scopeOverride?: string) {
+  const selectedScope = useComputerWorkspace((state) => state.scopes.tasks);
+  const scope = scopeOverride ?? selectedScope;
   const computers = useComputerWorkspace((state) => state.computers);
   const pages = useComputerTasks((state) => state.pages);
   const local = useTaskInbox((state) => state.page);

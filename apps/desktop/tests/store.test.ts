@@ -379,7 +379,15 @@ describe("Agent execution lifecycle", () => {
       await useHub.getState().init();
       expect(useHub.getState().ready).toBe(true);
       expect(useHub.getState().sessions[0].messages[0].status).toBe("thinking");
-      expect(listeners.size).toBe(6);
+      expect([...listeners.keys()].sort()).toEqual([
+        "host-event",
+        "host-record",
+        "host-stream-failure",
+        "pet-open-session",
+        "pet-ready",
+        "pet-visibility-changed",
+        "resources-changed",
+      ]);
       expect(mock.call).not.toHaveBeenCalledWith("run_agent", expect.anything());
     } finally {
       vi.useRealTimers();
@@ -448,6 +456,17 @@ describe("Agent execution lifecycle", () => {
     expect(useHub.getState().sessions[0].messages[0].blocks.at(-1)?.text).toBe(
       "模型服务连接失败（HTTP 502），请检查后继续。",
     );
+    expect(useHub.getState().sessions[0].messages[0].sendError).toBe(
+      "模型服务连接失败（HTTP 502），请检查后继续。",
+    );
+    const failed = useHub.getState().sessions[0].messages[0];
+    handleEvent({
+      sessionId: "task",
+      runId: "r",
+      kind: "done",
+      data: { status: "error", error: "迟到的重复错误" },
+    });
+    expect(useHub.getState().sessions[0].messages[0]).toBe(failed);
     expect(mock.call.mock.calls.filter(([name]) => name === "run_agent")).toHaveLength(0);
   });
   it("does not serialize the transcript for navigation but still persists content changes", async () => {

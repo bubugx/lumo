@@ -296,11 +296,21 @@ impl ProviderAdapter for Codex {
     fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
         Box::pin(async move {
             let data = &v["params"];
+            let method = v["method"].as_str().unwrap_or("");
             let thread = p.thread.lock().await.clone();
             let expected_thread = (!thread.is_empty()).then_some(thread.as_str())
                 .or(p.reused_thread.as_deref()).or(p.request.resume_id.as_deref());
             let event_thread = data["threadId"].as_str()
                 .or_else(|| data["thread"]["id"].as_str());
+            // A pooled draft creates an independent thread. Late or unscoped
+            // output from its predecessor must not bind or finish this thread.
+            if p.connection_reused && p.request.action.as_deref() == Some("textDraft")
+                && v.get("id").is_none()
+                && (method.starts_with("turn/") || method.starts_with("item/") || method == "thread/tokenUsage/updated")
+                && (expected_thread.is_none() || event_thread != expected_thread)
+            {
+                return;
+            }
             // The CLI also streams native subagents on this connection. Their
             // turn IDs and text must not replace the active parent's boundary.
             if event_thread.is_some_and(|id| expected_thread.is_some_and(|thread| id != thread)) {

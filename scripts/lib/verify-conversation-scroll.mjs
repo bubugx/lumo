@@ -175,12 +175,36 @@ export async function verifyConversationScroll(page, output) {
       .locator(".conversation-scroll")
       .evaluate((el) => (el.scrollTop = el.scrollHeight / 3));
     await page.waitForTimeout(150);
-    const top = await page.locator(".conversation-scroll").evaluate((el) => el.scrollTop);
+    const reading = await page.locator(".conversation-scroll").evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll(".messages > .message")].find(
+        (row) => row.getBoundingClientRect().bottom > top,
+      );
+      return {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        anchor: row?.id,
+        offset: row?.getBoundingClientRect().top - top,
+      };
+    });
+    const top = reading.top;
     await page.waitForTimeout(250);
+    const stopped = await page.locator(".conversation-scroll").evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll(".messages > .message")].find(
+        (row) => row.getBoundingClientRect().bottom > top,
+      );
+      return {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        anchor: row?.id,
+        offset: row?.getBoundingClientRect().top - top,
+      };
+    });
     assert.ok(
       Math.abs((await page.locator(".conversation-scroll").evaluate((el) => el.scrollTop)) - top) <
         2,
-      "阅读历史时不能被新输出拖回底部",
+      "阅读历史时不能被新输出拖回底部 " + JSON.stringify({ reading, stopped }),
     );
     assert.equal(await page.locator("#message-scroll-0").count(), 0);
     assert.ok((await page.locator(".messages>.message").count()) < 100);

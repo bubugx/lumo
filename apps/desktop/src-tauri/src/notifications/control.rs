@@ -350,6 +350,8 @@ fn propose(
                 .collect(),
             instruction: text.into(),
             note: "".into(),
+            mention_ids: vec![],
+            attachments: vec![],
             workspace_id: channel.get("controlWorkspaceId").into(),
             agent_id: channel.get("controlAgentId").into(),
             profile_id: "".into(),

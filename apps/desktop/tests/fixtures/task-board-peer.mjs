@@ -83,8 +83,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "thread/start":
     case "thread/resume":
-      thread = value.params?.threadId || thread;
-      log({ kind: value.method, thread });
+      thread = value.params?.threadId || "board-thread-" + process.pid + "-" + ++sequence;
+      log({
+        kind: value.method,
+        thread,
+        selectedSkill: !!value.params?.developerInstructions?.includes(
+          "TASK_COMPOSER_SKILL_CONTENT",
+        ),
+        selectedMcp: !!value.params?.config?.mcp_servers?.["task-composer-qa"],
+      });
       reply({ thread: { id: thread } });
       break;
     case "turn/start": {
@@ -94,20 +101,32 @@ for await (const line of createInterface({ input: process.stdin })) {
         const id = "summary-" + ++sequence;
         reply({ turn: { id } });
         log({ kind: "summary", prompt, thread });
-        notify("turn/started", { turn: { id } });
+        notify("turn/started", { threadId: thread, turn: { id } });
+        const source = JSON.parse(prompt);
+        const slow = process.env.LUMO_QA_SLOW_SUMMARIES === "1";
+        const name = String(source.conversationName);
         const draft = {
-          title: "完善登录页面的错误提示",
+          title: slow ? "整理" + name : "完善登录页面的错误提示",
           instruction:
-            "根据会话完善手机号、密码与网络异常的错误提示，保留已有成果，检查键盘操作和浅色、深色界面。",
+            "根据会话完善手机号、密码与网络异常的错误提示，保留已有成果，检查键盘操作和浅色、深色界面。" +
+            (slow ? name : ""),
         };
-        setTimeout(() => {
-          notify("item/agentMessage/delta", {
-            itemId: id + "-answer",
-            turnId: id,
-            delta: JSON.stringify(draft),
-          });
-          notify("turn/completed", { turn: { id, status: "completed" } });
-        }, 450);
+        const summaryThread = thread;
+        setTimeout(
+          () => {
+            notify("item/agentMessage/delta", {
+              threadId: summaryThread,
+              itemId: id + "-answer",
+              turnId: id,
+              delta: name.includes("SUMMARY_INVALID") ? "invalid output" : JSON.stringify(draft),
+            });
+            notify("turn/completed", {
+              threadId: summaryThread,
+              turn: { id, status: "completed" },
+            });
+          },
+          slow ? 3500 : 450,
+        );
         break;
       }
       const requested = [
@@ -118,7 +137,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const mode = requested === "RELEASE" ? "QUICK" : requested || "QUICK";
       const id = "board-turn-" + process.pid + "-" + ++sequence;
       active = { id, item: id + "-answer", mode, prompt };
-      log({ kind: "turn", turn: id, mode, prompt, thread });
+      log({ kind: "turn", turn: id, mode, prompt, thread, input: value.params.input });
       reply({ turn: { id } });
       notify("turn/started", { turn: { id } });
       text("BOARD_STREAM_" + mode);

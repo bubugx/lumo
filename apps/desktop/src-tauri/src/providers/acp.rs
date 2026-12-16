@@ -1,6 +1,7 @@
 use super::*;
 pub(super) struct Acp;
 impl ProviderAdapter for Acp {
+    fn reusable(&self) -> bool { true }
     fn direct_models(&self, agent: &Agent, cwd: &str, path: &str) -> Option<ModelFuture> {
         if !crate::cursor_models::is_cursor(agent) {
             return None;
@@ -64,7 +65,7 @@ impl ProviderAdapter for Acp {
         Box::pin(async move {
             let r = &p.request;
             let prompt = format!("{}\n\n{}", r.instructions, r.prompt);
-            let init=p.rpc("initialize",json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
+            let init = p.initialize_acp().await?;
             if init["protocolVersion"] != 1 {
                 return Err("ACP 版本不兼容".into());
             }
@@ -76,7 +77,7 @@ impl ProviderAdapter for Acp {
             );
             let mut params = json!({"cwd":r.cwd,"mcpServers":mcp});
             let method = if let Some(id) = &r.resume_id {
-                if init["agentCapabilities"]["loadSession"] != true {
+                if p.reused_thread.is_none() && init["agentCapabilities"]["loadSession"] != true {
                     return Err("该 ACP Agent 不支持恢复，请新建会话".into());
                 }
                 params["sessionId"] = json!(id);
@@ -84,9 +85,9 @@ impl ProviderAdapter for Acp {
             } else {
                 "session/new"
             };
-            let result = start_with_optional_mcp(&p, params, |params| {
+            let result = if let Some(id) = &p.reused_thread { json!({"sessionId":id}) } else { start_with_optional_mcp(&p, params, |params| {
                 acp_session(&p, &init, method, params)
-            }).await?;
+            }).await? };
             if let (Some(expected), Some(actual)) =
                 (r.resume_id.as_deref(), result["sessionId"].as_str())
             {
@@ -149,15 +150,19 @@ impl ProviderAdapter for Acp {
                 "session/update" => {
                     let u = &data["update"];
                     let update = u["sessionUpdate"].as_str().unwrap_or("");
+                    let thread = p.thread.lock().await.clone();
+                    let expected = (!thread.is_empty()).then_some(thread.as_str()).or(p.reused_thread.as_deref());
+                    if expected.is_some_and(|id| data["sessionId"].as_str() != Some(id)) {
+                        return;
+                    }
+                    if update == "available_commands_update" && p.connection_reused && expected.is_none() {
+                        return;
+                    }
                     if update != "available_commands_update" {
                         if !p.acp_prompt_started.load(Ordering::Acquire) {
                             return;
                         }
-                        if let Some(id) = data["sessionId"].as_str() {
-                            if id != p.thread.lock().await.as_str() {
-                                return;
-                            }
-                        }
+                        if data["sessionId"].as_str() != Some(thread.as_str()) { return; }
                     }
                     match update {
                         "agent_message_chunk" => p.emit(

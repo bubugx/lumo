@@ -58,7 +58,7 @@ export function ModelPicker({
   const [refresh, setRefresh] = useState(0);
   const [localError, setError] = useState("");
   const models = catalog?.models || localModels;
-  const profiles = catalog?.profiles || s.profiles;
+  const profiles = agent?.protocol === "acp" ? [] : catalog?.profiles || s.profiles;
   const loading = catalog?.loading ?? localLoading;
   const error = catalog?.error ?? localError;
   const suppliedCatalog = !!catalog;

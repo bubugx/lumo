@@ -11,11 +11,14 @@ vi.mock("../src/lib/bridge", () => ({
 import { useHub, patchSession } from "../src/lib/store";
 import { dispatchRemote, useRemote, remoteClose } from "../src/lib/remote";
 import { invalidateModelCatalogs } from "../src/lib/agent-models";
+import { useTaskInbox, emptyInboxPage } from "../src/lib/task-inbox";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
 beforeEach(async () => {
   invalidateModelCatalogs();
   mock.call.mockReset();
+  useTaskInbox.setState({ page: emptyInboxPage, error: "" });
   await remoteClose(false);
   useHub.setState({
     ...seed,
@@ -39,6 +42,47 @@ beforeEach(async () => {
       : command === "agent_commands"
         ? []
         : null,
+  );
+});
+
+test.each([
+  { runId: "continued" },
+  { stage: "done" },
+  { executionWaiting: "permission" },
+  { controlPending: "stop" },
+])("notifies remote task views when lifecycle metadata changes: %o", async (patch) => {
+  const item = {
+    id: "task",
+    revision: 7,
+    runId: "original",
+    stage: "running",
+    executionStatus: "running",
+  } as TaskInboxItem;
+  const publish = (value: TaskInboxItem) =>
+    useTaskInbox.setState({ page: { ...emptyInboxPage, total: 1, items: [value] } });
+  publish(item);
+  const before = (await request("snapshot")).taskCenterVersion;
+  publish({ ...item, ...patch } as TaskInboxItem);
+  expect((await request("snapshot")).taskCenterVersion).not.toBe(before);
+});
+
+test("task attachments resolve only completed uploads from the current approved connection", async () => {
+  const upload = await request("upload_begin", { name: "notes.txt", size: 3 });
+  await expect(request("task_inbox_import_attachment", { uploadId: upload.id })).rejects.toThrow(
+    "附件已失效",
+  );
+  await request("upload_chunk", { uploadId: upload.id, offset: 0, data: "YWJj" });
+  await request("upload_finish", { uploadId: upload.id });
+  expect(await request("task_inbox_import_attachment", { uploadId: upload.id })).toMatchObject({
+    id: "saved",
+    name: "notes.txt",
+    path: "/local/copied/notes.txt",
+    size: 3,
+  });
+  await remoteClose(false);
+  useRemote.setState({ approved: true });
+  await expect(request("task_inbox_import_attachment", { uploadId: upload.id })).rejects.toThrow(
+    "附件已失效",
   );
 });
 
@@ -867,6 +911,82 @@ test("mobile pages to the earliest message while repeated live snapshots preserv
   );
 });
 
+test("cached conversation switches select the source and return only a version receipt when unchanged", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, (session) => ({
+    ...session,
+    messages: [
+      {
+        id: "cached-message",
+        role: "assistant",
+        name: "Agent",
+        time: 1,
+        status: "completed",
+        blocks: [{ id: "block", type: "text", text: "缓存正文" }],
+      },
+    ],
+  }));
+  const first = await request("view_session", { sessionId: id });
+  expect(first.unchanged).toBe(false);
+  const original = first.snapshot.sessions.find((session: any) => session.id === id);
+  expect(original.messageView).toBe("full");
+  expect(original.blocks).toBeUndefined();
+  expect(original.messages[0].blocks[0].contentVersion).toBeTypeOf("string");
+  const second = await request("view_session", { sessionId: id, version: first.version });
+  expect(second).toEqual({ sessionId: id, version: first.version, unchanged: true });
+  expect((await request("snapshot")).selectedSessionId).toBe(id);
+  expect(JSON.stringify(second).length).toBeLessThan(200);
+});
+
+test("source message updates invalidate cached views and long text even when the preview prefix is unchanged", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const text = "长正文".repeat(8000);
+  patchSession(id, (session) => ({
+    ...session,
+    messages: [
+      {
+        id: "long-reply",
+        role: "assistant",
+        name: "Agent",
+        time: 1,
+        status: "completed",
+        blocks: [{ id: "long-block", type: "text", text: text + "旧结尾" }],
+      },
+    ],
+  }));
+  const first = await request("view_session", { sessionId: id });
+  const block = first.snapshot.sessions.find((s: any) => s.id === id).messages[0].blocks[0];
+  patchSession(id, (session) => ({
+    ...session,
+    messages: session.messages.map((message) => ({
+      ...message,
+      blocks: message.blocks.map((block) => ({ ...block, text: text + "新结尾" })),
+    })),
+  }));
+  const changed = await request("view_session", { sessionId: id, version: first.version });
+  expect(changed.unchanged).toBe(false);
+  expect(changed.version).not.toBe(first.version);
+  const next = changed.snapshot.sessions.find((s: any) => s.id === id).messages[0].blocks[0];
+  expect(next.text).toBe(block.text);
+  expect(next.contentVersion).not.toBe(block.contentVersion);
+});
+
+test("other conversations do not invalidate a cached view and removed conversations cannot be restored", async () => {
+  const first = await request("new_session", { agentId: "codex" });
+  const second = await request("new_session", { agentId: "codex" });
+  const cached = await request("view_session", { sessionId: first.id });
+  patchSession(second.id, (session) => ({ ...session, name: "其他会话更新" }));
+  expect(
+    (await request("view_session", { sessionId: first.id, version: cached.version })).unchanged,
+  ).toBe(true);
+  useHub.setState({
+    sessions: useHub.getState().sessions.filter((session) => session.id !== first.id),
+  });
+  await expect(
+    request("view_session", { sessionId: first.id, version: cached.version }),
+  ).rejects.toThrow("找不到");
+});
+
 test("mobile team decisions require the exact pending question and explicit role consent", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const respond = vi.fn(async () => {});
@@ -1233,6 +1353,54 @@ test("mobile explicit model refresh bypasses the host model cache", async () => 
   expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(1);
   await request("agent_models", { agentId: "codex", refresh: true });
   expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(2);
+});
+
+test("ACP catalogs expose native models without offering unsupported custom providers", async () => {
+  useHub.setState({
+    detections: [{ id: "cursor", installed: true }] as any,
+    profiles: [{ id: "custom", name: "自定义模型", apiKey: "must-not-leave-host" }] as any,
+  });
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models"
+      ? [{ id: "cursor-model", name: "Cursor 模型", isDefault: true }]
+      : null,
+  );
+  const catalog = await request("agent_models", { agentId: "cursor" });
+  expect(catalog.native).toEqual([{ id: "cursor-model", name: "Cursor 模型", isDefault: true }]);
+  expect(catalog.profiles).toEqual([]);
+  expect(JSON.stringify(catalog)).not.toContain("must-not-leave-host");
+  const snapshot = await request("snapshot");
+  expect(snapshot.agents).toContainEqual({ id: "cursor", name: "Cursor", customModels: false });
+  await expect(request("new_session", { agentId: "cursor", profileId: "custom" })).rejects.toThrow(
+    "不支持自定义模型",
+  );
+  expect(useHub.getState().sessions).toHaveLength(0);
+});
+
+test.each(["codex", "claude", "zcode"])(
+  "%s catalogs keep compatible custom provider choices",
+  async (agentId) => {
+    useHub.setState({
+      detections: [{ id: agentId, installed: true }] as any,
+      profiles: [{ id: "custom", name: "自定义模型", apiKey: "private-key" }] as any,
+    });
+    mock.call.mockImplementation(async (command) =>
+      command === "discover_agent_models" ? [] : null,
+    );
+    const catalog = await request("agent_models", { agentId });
+    expect(catalog.profiles).toEqual([{ id: "custom", name: "自定义模型" }]);
+    expect((await request("snapshot")).agents[0].customModels).toBe(true);
+  },
+);
+
+test("failed ACP model discovery offers a working default and a retry", async () => {
+  useHub.setState({ detections: [{ id: "cursor", installed: true }] as any });
+  mock.call.mockRejectedValue(new Error("offline"));
+  const catalog = await request("agent_models", { agentId: "cursor" });
+  expect(catalog.native).toEqual([]);
+  expect(catalog.profiles).toEqual([]);
+  expect(catalog.error).toContain("CLI 默认模型");
+  expect(catalog.error).not.toContain("选择自定义模型");
 });
 
 test("mobile reasoning applies to the advertised CLI default model and rejects custom profiles", async () => {

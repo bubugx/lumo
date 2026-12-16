@@ -5,7 +5,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 use tauri::{
-    webview::{DownloadEvent, PageLoadEvent, WebviewBuilder},
+    webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl,
 };
 use tauri_plugin_opener::OpenerExt;
@@ -84,7 +84,19 @@ fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String
         let Some(url) = data["url"].as_str().filter(|url| http_url(url).is_ok()) else { return; };
         // A queued evaluation can still see the previous document just after
         // navigate(). Its complete state must not finish the new request.
-        if data["loading"] == false && navigations().lock().unwrap().get(&id).is_some_and(|(_, loading)| *loading) { return; }
+        // WebKit's back/forward cache can restore a complete document without a
+        // Finished callback. Only that matching history entry may finish early.
+        let history_restored = data["events"].as_array().is_some_and(|events| events.iter().any(|item|
+            item["type"] == "lumo-route" && item["payload"]["historyRestored"] == true && item["payload"]["url"].as_str() == Some(url)));
+        {
+            let mut entries = navigations().lock().unwrap();
+            if let Some((expected, loading)) = entries.get_mut(&id) {
+                if data["loading"] == false && *loading {
+                    if !history_restored || expected.as_str() != url { return; }
+                    *loading = false;
+                }
+            }
+        }
         event(&app, "browser-state", &tab, json!({"url":url,"title":data["title"],"loading":data["loading"]}));
         if let Some(events) = data["events"].as_array() {
             for item in events.iter().take(8) {
@@ -196,11 +208,39 @@ pub async fn browser_open(
         let download_tab = tab_id.clone();
         let download_label = view_label.clone();
         let page_label = view_label.clone();
+        let popup_app = app.clone();
+        let popup_label = view_label.clone();
+        let popup_tab = tab_id.clone();
         navigations().lock().unwrap().insert(view_label.clone(), (url.to_string(), true));
         let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url)).focused(false)
+  .initialization_script_for_all_frames(include_str!(concat!(env!("OUT_DIR"), "/browser-navigation.js")))
   .initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-events.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-mirror.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-picker.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-tools.js")))
   .on_download(move|_,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));let url = navigations().lock().ok().and_then(|mut entries| entries.get_mut(&download_label).map(|(url,loading)|{*loading=false;url.clone()}));if let Some(url)=url{event(&download_app,"browser-state",&download_tab,json!({"url":url,"loading":false}));}}false})
   .on_navigation(|url| matches!(url.scheme(), "http" | "https"))
+  .on_new_window(move |url, _| {
+      // Tool pages share one visible browser surface. Route target=_blank,
+      // named targets and window.open through it, including cross-origin frames.
+      if let Ok(url) = http_url(url.as_str()) {
+          let app = popup_app.clone();
+          let label = popup_label.clone();
+          let tab = popup_tab.clone();
+          // Dispatch outside the policy callback to avoid re-entering WebKit.
+          tauri::async_runtime::spawn(async move {
+              if let Some(view) = app.get_webview(&label) {
+                  navigations().lock().unwrap().insert(label.clone(), (url.to_string(), true));
+                  event(&app, "browser-state", &tab, json!({"url":url.as_str(),"loading":true}));
+                  if let Err(error) = view.navigate(url.clone()) {
+                      navigations().lock().unwrap().insert(label, (url.to_string(), false));
+                      event(&app, "browser-state", &tab, json!({"url":url.as_str(),"loading":false}));
+                      event(&app, "browser-notice", &tab, json!({"message":format!("无法打开链接：{error}")}));
+                  }
+              }
+          });
+      } else {
+          event(&popup_app, "browser-notice", &popup_tab, json!({"message":"此新窗口链接暂不支持，请使用 HTTP(S) 地址。"}));
+      }
+      NewWindowResponse::Deny
+  })
   .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);if let Some((_,loading))=navigations().lock().unwrap().get_mut(&page_label){*loading=!finished;}event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=sync_browser_state(&page_app,&view,page_tab.clone());if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
         app.get_window("main")
             .ok_or("主窗口不存在")?

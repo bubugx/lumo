@@ -12,6 +12,7 @@ import {
 } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
 import { syncHostProjection, useHub } from "./store";
+import type { HostDelivery } from "./host-stream";
 
 export const emptyInboxPage: TaskInboxPage = {
   items: [],
@@ -62,24 +63,40 @@ export function refreshTaskInbox() {
 }
 let initialized = false;
 let runtimeRefresh: ReturnType<typeof setTimeout> | undefined;
+const executionEvents = new Set([
+  "ready",
+  "status",
+  "approval",
+  "approval_resolved",
+  "error",
+  "done",
+]);
+function scheduleRuntimeRefresh() {
+  if (runtimeRefresh) return;
+  runtimeRefresh = setTimeout(() => {
+    runtimeRefresh = undefined;
+    void refreshTaskInbox();
+  }, 350);
+}
 export async function initTaskInbox() {
   if (!desktop || initialized) return;
   initialized = true;
   await listen("task-inbox-changed", () => {
     void refreshTaskInbox();
   });
+  // Direct conversation turns publish committed agent receipts on host-event.
+  // Streamed output does not change the task lifecycle or need a list query.
+  await listen<HostDelivery>("host-event", ({ payload }) => {
+    if (executionEvents.has(payload.event.kind)) scheduleRuntimeRefresh();
+  });
   await listen<{ kind: string }>("host-record", ({ payload }) => {
     if (
-      !["queue.", "session.", "message.", "agent."].some((prefix) =>
+      ["queue.", "session.", "message.", "command."].some((prefix) =>
         payload.kind.startsWith(prefix),
       ) ||
-      runtimeRefresh
+      (payload.kind.startsWith("agent.") && executionEvents.has(payload.kind.slice(6)))
     )
-      return;
-    runtimeRefresh = setTimeout(() => {
-      runtimeRefresh = undefined;
-      void refreshTaskInbox();
-    }, 350);
+      scheduleRuntimeRefresh();
   });
   await refreshTaskInbox();
 }
@@ -87,6 +104,8 @@ export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
   title: item?.title || "",
   instruction: item?.instruction || "",
   note: item?.note || "",
+  mentionIds: item?.mentionIds ? [...item.mentionIds] : undefined,
+  attachments: item?.attachments ? [...item.attachments] : undefined,
   workspaceId: item?.workspaceId || "",
   agentId: item?.agentId || useHub.getState().detections.find((d) => d.installed)?.id || "",
   profileId: item?.profileId || "",
@@ -148,7 +167,7 @@ export type TaskInboxClient = {
   remove(items: TaskInboxItem[]): Promise<void>;
   update(
     item: TaskInboxItem,
-    action: "edit" | "dismiss" | "restore" | "delete",
+    action: "edit" | "ready" | "dismiss" | "restore" | "delete",
     draft?: TaskInboxDraft,
   ): Promise<TaskInboxItem>;
   start(item: TaskInboxItem, draft: TaskInboxDraft): Promise<TaskInboxItem>;
@@ -283,7 +302,8 @@ export function createTaskInboxClient(backend: {
       };
       if (stage === "clarify") return place(await api.action(item, { action: "clarify", note }));
       if (stage === "running") {
-        const full = await api.get(item.id);
+        let full = await api.get(item.id);
+        if (current === "clarify") full = await api.action(full, { action: "ready" });
         const moved =
           current === "review"
             ? await api.review(item, "changes", note)
@@ -308,7 +328,7 @@ export function createTaskInboxClient(backend: {
     },
     async update(
       item: TaskInboxItem,
-      action: "edit" | "dismiss" | "restore" | "delete",
+      action: "edit" | "ready" | "dismiss" | "restore" | "delete",
       draft?: TaskInboxDraft,
     ) {
       const updated = await invoke<TaskInboxItem>("task_inbox_update", {

@@ -30,7 +30,7 @@ import {
   useComputerWorkspace,
 } from "../lib/computer-workspace";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
-import { ComputerIndexStatus, ComputerScopePicker } from "./ComputerScopePicker";
+import { ComputerIndexStatus } from "./ComputerScopePicker";
 import { refreshComputerSchedules, useComputerSchedules } from "../lib/computer-schedules";
 
 const icons = {
@@ -81,13 +81,10 @@ export function GlobalSearch({
       resources: state.resources,
       schedules: state.schedules,
       workspaces: state.workspaces,
-      page: state.page,
     })),
   );
   const computers = useComputerWorkspace();
-  const section =
-    data.page === "inbox" ? "tasks" : data.page === "schedules" ? "schedules" : "sessions";
-  const computerScope = computers.scopes[section];
+  const computerScope = computers.scopes.sessions;
   const navigation = useMemo(
     () => computerNavigation(computerScope, sessions, data.workspaces, computers),
     [computerScope, sessions, data.workspaces, computers],
@@ -277,12 +274,7 @@ export function GlobalSearch({
         action?.();
       }}
     >
-      {computers.computers.length > 0 && (
-        <div className="computer-search-scope">
-          <ComputerScopePicker section={section} />
-          <ComputerIndexStatus section={section} />
-        </div>
-      )}
+      {computers.computers.length > 0 && <ComputerIndexStatus />}
       <div className="global-search-field lumo-composite-field">
         <Search size={18} aria-hidden="true" />
         <Input

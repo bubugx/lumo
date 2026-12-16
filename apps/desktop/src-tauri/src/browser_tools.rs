@@ -59,6 +59,7 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::skills::online::tools());
     items
 }
 async fn handle(
@@ -89,7 +90,7 @@ async fn handle(
     let mut command = None;
     if matches!(
         request["method"].as_str(),
-        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch")
+        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch" | "skills_install")
     ) {
         if request["callId"].is_null() {
             return Ok(Json(json!({"error":"工具写操作缺少请求标识"})));
@@ -157,6 +158,10 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name.starts_with("skills_") {
+        let run = app.state::<crate::Hub>().runs.lock().await.get(session_run).cloned().ok_or("任务已结束")?;
+        return crate::skills::online::dispatch(app, run, name, args).await;
+    }
     if name.starts_with("schedule_") { return crate::schedule_tools::dispatch(app,session_run,name,args).await; }
     if name == "task_inbox_propose" { return crate::task_inbox::propose_from_run(app,session_run,args).await; }
     if name.starts_with("browser_") {

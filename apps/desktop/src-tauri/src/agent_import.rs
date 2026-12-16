@@ -515,6 +515,122 @@ mod tests {
         assert!(again.imported.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(unix)]
+    #[test]
+    fn imports_linked_agent_skill_packages_and_records_the_shared_copy() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("lumo-import-links-{}", uuid::Uuid::new_v4()));
+        let source = root.join("agent");
+        let package = root.join("shared/linked-skill");
+        let library = root.join("library");
+        fs::create_dir_all(source.join("skills")).unwrap();
+        fs::create_dir_all(package.join("assets")).unwrap();
+        fs::write(
+            package.join("SKILL.md"),
+            "---\nname: linked-skill\n---\nRead references/guide.md",
+        )
+        .unwrap();
+        fs::write(package.join("assets/guide.md"), "LINKED_REFERENCE_RETAINED").unwrap();
+        symlink("assets", package.join("references")).unwrap();
+        symlink("missing-repository", package.join(".git")).unwrap();
+        symlink(&package, source.join("skills/linked-skill")).unwrap();
+
+        let preview = scan(&source, &library).unwrap();
+        assert_eq!(preview.items.len(), 1);
+        let ids = vec![preview.items[0].id.clone()];
+        let result = apply(preview, &ids, &library).unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.imported.len(), 1);
+        let resource = &result.imported[0];
+        let target = Path::new(&resource.path).parent().unwrap();
+        assert!(target.ends_with(".lumo/skills/linked-skill"));
+        assert_eq!(
+            fs::read_to_string(target.join("references/guide.md")).unwrap(),
+            "LINKED_REFERENCE_RETAINED"
+        );
+        assert!(fs::symlink_metadata(target.join("references"))
+            .unwrap()
+            .is_dir());
+        assert_eq!(
+            fs::read_link(source.join("skills/linked-skill")).unwrap(),
+            package
+        );
+        assert_eq!(
+            fs::read_link(package.join("references")).unwrap(),
+            Path::new("assets")
+        );
+        assert_eq!(
+            fs::read_to_string(package.join("assets/guide.md")).unwrap(),
+            "LINKED_REFERENCE_RETAINED"
+        );
+        assert!(fs::symlink_metadata(package.join(".git"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let preview = scan(&source, &library).unwrap();
+        assert!(preview.items[0].already_imported);
+        let again = apply(preview, &ids, &library).unwrap();
+        assert_eq!(again.skipped, 1);
+        assert!(again.imported.is_empty());
+        assert!(again.errors.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_skill_links_report_the_package_and_path_without_blocking_other_imports() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "lumo-import-invalid-links-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let source = root.join("agent");
+        let library = root.join("library");
+        for name in ["valid", "broken"] {
+            let package = source.join("skills").join(name);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(
+                package.join("SKILL.md"),
+                format!("---\nname: {name}\n---\nInstructions"),
+            )
+            .unwrap();
+        }
+        symlink("missing.md", source.join("skills/broken/guide.md")).unwrap();
+        let preview = scan(&source, &library).unwrap();
+        let ids = preview
+            .items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        let result = apply(preview, &ids, &library).unwrap();
+        assert_eq!(result.imported.len(), 1);
+        assert_eq!(result.imported[0].name, "valid");
+        assert_eq!(result.errors.len(), 1);
+        assert!(result.errors[0].contains("broken："));
+        assert!(result.errors[0].contains("guide.md"));
+        assert!(!library.join(".lumo/skills/broken").exists());
+        let preview = scan(&source, &library).unwrap();
+        assert!(
+            !preview
+                .items
+                .iter()
+                .find(|item| item.name == "broken")
+                .unwrap()
+                .already_imported
+        );
+        assert!(
+            preview
+                .items
+                .iter()
+                .find(|item| item.name == "valid")
+                .unwrap()
+                .already_imported
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn reads_claude_json_and_nested_rules_and_does_not_read_history() {
         let root = std::env::temp_dir().join(format!("lumo-import-{}", uuid::Uuid::new_v4()));

@@ -1,4 +1,4 @@
-import { mergeHistory } from "./message-history";
+import { HistoryCache } from "./message-history";
 import type { Snapshot, ConnectionState } from "./remote-types";
 import { parsePairingLink, encryptPacket, decryptPacket, type RemoteMessage } from "./index.ts";
 import {
@@ -59,6 +59,7 @@ export class DeviceChannel {
   private probeFailures = 0;
   private lastPeerMessage = 0;
   private peerVersion = 0;
+  private history = new HistoryCache();
   private invitationSocket?: DeviceSocket;
   async resolveInvitation(link: string): Promise<string> {
     if (!isPairingInvitation(link)) {
@@ -253,11 +254,12 @@ export class DeviceChannel {
     };
   };
   update(p: Partial<ConnectionState>) {
+    if (p.snapshot === emptySnapshot || p.authorization === "revoked") this.history.clear();
     this.state = {
       ...this.state,
       ...p,
       ...(p.snapshot && p.snapshot !== emptySnapshot
-        ? { snapshot: mergeHistory(this.state.snapshot, p.snapshot) }
+        ? { snapshot: this.history.merge(this.state.snapshot, p.snapshot) }
         : {}),
     };
     for (const fn of this.listeners) fn(this.state);

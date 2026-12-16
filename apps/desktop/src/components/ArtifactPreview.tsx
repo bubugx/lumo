@@ -58,7 +58,8 @@ export function ArtifactLink({
       href="#"
       onClick={(e) => {
         e.preventDefault();
-        openArtifact(path, false, sessionId);
+        const messageId = e.currentTarget.closest("article.message")?.id.replace(/^message-/, "");
+        openArtifact(path, false, sessionId, "user", undefined, messageId);
       }}
     >
       {children}

@@ -89,6 +89,7 @@ export function ModelOptions({
   onModel,
   onEffort,
   onRefresh,
+  customModels = true,
 }: {
   kind: "model" | "effort";
   catalog?: RemoteModelOptions;
@@ -100,6 +101,7 @@ export function ModelOptions({
   onModel: (value: string) => void;
   onEffort: (value: string) => void;
   onRefresh: () => void;
+  customModels?: boolean;
 }) {
   const model = selectedReasoningModel(catalog, value);
   const efforts = model?.supportedReasoningEfforts || [];
@@ -108,7 +110,7 @@ export function ModelOptions({
       ? [
           { id: "", name: "跟随 CLI 默认" },
           ...(catalog?.native || []).map((item) => ({ id: "native:" + item.id, name: item.name })),
-          ...(catalog?.profiles || []).map((item) => ({
+          ...(customModels ? catalog?.profiles || [] : []).map((item) => ({
             id: "custom:" + item.id,
             name: item.name,
           })),

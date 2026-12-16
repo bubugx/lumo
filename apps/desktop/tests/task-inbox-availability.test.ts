@@ -73,6 +73,17 @@ describe("task execution preflight", () => {
     ).toContain("无法在其他会话中继续");
   });
 
+  it("requires incompatible custom model settings to be corrected before execution", () => {
+    const cursor = {
+      ...context(),
+      agents: [{ id: "codex", command: "cursor-agent", protocol: "acp" as const }],
+    };
+    expect(taskInboxExecutionUnavailable({ ...task, profileId: "custom" }, cursor)).toContain(
+      "不支持自定义模型",
+    );
+    expect(taskInboxExecutionUnavailable(task, cursor)).toBe("");
+  });
+
   it("prevents a second execution while native stopping is pending", () => {
     expect(
       taskInboxExecutionUnavailable({ ...task, controlPending: "stop-command" }, context()),

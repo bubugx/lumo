@@ -2612,6 +2612,11 @@ pub fn run() {
             };
             let file =
                 data_home::initialize(&destination, &previous).map_err(std::io::Error::other)?;
+            // The bundled tool instructions remain available even if the
+            // user's shared library cannot currently accept new files.
+            if let Err(error) = skills::online::install_builtin(&destination.to_string_lossy()) {
+                eprintln!("无法写入内置 find-skills 共享包：{error}");
+            }
             let diagnostics = diagnostics::Diagnostics::new(destination.clone());
             diagnostics.startup();
             diagnostics.phase("startup_data_home", setup_started);
@@ -2888,6 +2893,9 @@ pub fn run() {
             task_inbox::connections::task_inbox_resources,
             task_inbox::summary::task_inbox_summarize,
             task_inbox::summary::task_inbox_cancel_summary,
+            task_inbox::summary::task_inbox_summary_start,
+            task_inbox::summary::task_inbox_summary_list,
+            task_inbox::summary::task_inbox_summary_dismiss,
             schedule_tools::schedule_tool_reply,
             host_queue::host_queue_enqueue,
             host_queue::host_queue_schedule,

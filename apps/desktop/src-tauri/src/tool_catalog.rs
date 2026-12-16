@@ -8,10 +8,11 @@ use std::{collections::{BTreeMap, BTreeSet}, io::{BufRead,Read,Write}, path::Pat
 const MAX_LOADED:usize=24;
 const MAX_MODULES:usize=4;
 const MAX_LOAD_BYTES:usize=48*1024;
-pub(crate) const INSTRUCTIONS:&str="\nLumo 工具通过 lumo_tools 提供：先 tools_search 查模块，再 tools_load 读取参数与 instructions 并遵守。只读用 tools_read，写入用 tools_call，准确填写 module/tool/arguments；加载不扩大授权。DeferExecuteTool 的 toolName 用 MCP 入口名，module/tool 放 arguments。不可用时如实说明，不假称执行。模块：lumo 能力指南；task_inbox 任务收件箱提案；schedules 定时任务；devices 多电脑协作（并行任务先查设备）；design 设计稿；browser 网页验收；terminal 持续服务；requirements 需求；office 办公文件；computer 本机应用；memory 记忆；knowledge 知识。\n";
+pub(crate) const INSTRUCTIONS:&str="\nLumo 用 lumo_tools：tools_search 查模块，tools_load 加载并遵守参数与指引。只读 tools_read，写入 tools_call，使用 module/tool/arguments；加载不扩大授权。DeferExecuteTool 的 toolName 用 MCP 入口名，module/tool 放 arguments。不可用须如实说明。模块：lumo 能力指南；task_inbox 任务收件箱提案；schedules 定时任务；devices 多电脑协作（并行任务先查设备）；design 设计稿；browser 网页验收；terminal 持续服务；requirements 需求；office 办公文件；computer 本机应用；memory 记忆；knowledge 知识；skills 内置 find-skills，按需联网查找安装技能。\n";
 fn module_instructions(id:&str)->&'static str {
  match id {
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
+  "skills"=>crate::skills::online::INSTRUCTIONS,
   "memory"=>"用 tools_read 调用 memory_search，再用 memory_read 核对证据。记忆与摘要可能过期，不能替代当前核验或扩大授权。写入用 tools_call，仅使用本轮 sourceRunId。memory_remember 的 content 与 quote 使用准确用户原话，改写或推断需确认。修正旧偏好时先检索，用 supersedes 指向同范围的旧事实。memory_summarize 简述结果、验证、经验和未完成事项，如实区分成功与失败。禁止保存密钥、临时要求、思考过程或工具日志。",
   "schedules"=>"用 schedule_list 查询现有计划，按当前用户目标用 schedule_create 创建定时任务。创建成功后核对返回 ID 和 nextRun；回执不确定时查询原计划，不更换 requestId 重建。日历时间按本机时区，默认继承当前会话的执行器、模型和项目，未来执行请求批准。",
   "task_inbox"=>"定时检查或用户要求收集后续工作时，用 task_inbox_propose 提交结构化任务提案。每个独立问题一项，附真实依据和必要参数，不自行实施。提案进入收件箱等待用户确认，成功提交不表示已经执行。",
@@ -26,10 +27,40 @@ fn module_instructions(id:&str)->&'static str {
 #[derive(Clone)]
 struct Module { id:String, label:String, description:String, source:Value, tools:Vec<Value>, declared:Vec<Value> }
 #[derive(Default)]
-struct Gateway { sources:Vec<Value>, loaded:BTreeMap<String,BTreeSet<String>>, browser_client:std::sync::OnceLock<reqwest::Client> }
+struct Gateway { sources:Vec<Value>, loaded:BTreeMap<String,BTreeSet<String>>, browser_client:std::sync::OnceLock<reqwest::Client>, timings:bool }
 fn brief(text:&str,max:usize)->String {text.chars().take(max).collect()}
 fn output(value:Value)->Value { json!({"content":[{"type":"text","text":value.to_string()}]}) }
 fn error(message:impl AsRef<str>)->Value {json!({"isError":true,"content":[{"type":"text","text":message.as_ref()}]})}
+// Snapshot bodies can be large. Retain validated JSON text through the gateway
+// instead of allocating the complete node tree and serializing it again.
+fn present<'de,D,T>(deserializer:D)->Result<Option<T>,D::Error>
+where D:serde::Deserializer<'de>, T:serde::Deserialize<'de> {T::deserialize(deserializer).map(Some)}
+#[derive(serde::Deserialize)]
+struct BrowserReply {
+ #[serde(default,deserialize_with="present")]
+ error:Option<Value>,
+ result:Option<Box<serde_json::value::RawValue>>,
+}
+#[derive(serde::Deserialize)]
+struct ImagePresence {
+ #[serde(default,deserialize_with="present")]
+ image:Option<serde::de::IgnoredAny>,
+}
+fn browser_reply(bytes:&[u8],raw_snapshot:bool)->Result<Value,String> {
+ // Keep other tools on their existing formatter and parsing path.
+ if !raw_snapshot {
+  let value:Value=serde_json::from_slice(bytes).map_err(|_|"工具回执无效，执行结果待核对")?;
+  return Ok(if value.get("error").is_some(){error(value["error"].as_str().unwrap_or("工具失败"))}else{crate::browser_tools::tool_result(value["result"].clone())});
+ }
+ let reply:BrowserReply=serde_json::from_slice(bytes).map_err(|_|"工具回执无效，执行结果待核对")?;
+ if let Some(value)=reply.error {return Ok(error(value.as_str().unwrap_or("工具失败")));}
+ let Some(raw)=reply.result else {return Ok(crate::browser_tools::tool_result(Value::Null));};
+ if raw_snapshot && serde_json::from_str::<ImagePresence>(raw.get()).is_ok_and(|value|value.image.is_none()) {
+  return Ok(json!({"content":[{"type":"text","text":raw.get()}]}));
+ }
+ let result:Value=serde_json::from_str(raw.get()).map_err(|_|"工具回执无效，执行结果待核对")?;
+ Ok(crate::browser_tools::tool_result(result))
+}
 fn rpc_request(method:&str)->Value {json!({"id":1,"method":method})}
 fn protocol(req:&Value)->Value {json!({"protocolVersion":req["params"]["protocolVersion"].as_str().filter(|v|["2024-11-05","2025-03-26","2025-06-18"].contains(v)).unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"lumo-tools","version":"1.0.0"}})}
 pub(crate) fn entry_tools()->Value { let mut tools = json!([
@@ -45,13 +76,25 @@ pub(crate) fn entry_tools()->Value { let mut tools = json!([
  tools
 }
 impl Gateway {
- fn catalog(&self)->Result<Vec<Module>,String> {
-  let mut modules=vec![lumo::module()];
+ fn catalog(&self)->Result<Vec<Module>,String> { self.catalog_for(None) }
+ // Resolve only the requested module, without retaining authorization state.
+ // Discovery and the capability guide still need the complete live catalog.
+ fn catalog_for(&self,selected:Option<&str>)->Result<Vec<Module>,String> {
+  let mut modules=if selected.is_none_or(|id|id=="lumo"){vec![lumo::module()]}else{vec![]};
   for source in &self.sources {
    let a=&source["args"];
+   if let Some(id)=selected {
+    let relevant=match a[0].as_str().unwrap_or("") {
+     "--browser-mcp"=>matches!(id,"schedules"|"team_context"|"task_inbox"|"devices"|"browser"|"terminal"|"office"|"computer"|"skills"),
+     "--memory-mcp"=>id=="memory", "--knowledge-mcp"=>id=="knowledge",
+     "--plugin-mcp"=>id.starts_with("plugin:"), _=>return Err("未识别的内置工具来源".into())
+    };
+    if !relevant {continue;}
+   }
    match a[0].as_str().unwrap_or("") {
     "--browser-mcp"=>{
-     for (id,label,description,prefix) in [("schedules","定时任务","定时任务计划查询和创建 schedule automation recurring timer 定时 计划 自动化 巡检","schedule_"),("team_context","协作共享上下文","角色任务上下文按需召回、原始目标、历史、成员交接、验收、产物和阶段记录 team context recall search 共享 上下文 交接 召回","team_context_"),("task_inbox","任务收件箱","提交检查发现与后续建议，等待用户确认后执行 task inbox proposal queue 待办 收件箱 提案 队列","task_inbox_"),("devices","多电脑协作","跨设备任务派发、电脑协同、远程执行、等待结果 devices collaboration dispatch wait 电脑 设备 协作 派活","device_"),("browser","工具浏览器","网页预览、页面快照、点击、填写、滚动 browser webpage 浏览器 网页 验收","browser_"),("terminal","后台终端","持续开发服务、终端进程、读取日志、输入 terminal shell 终端 命令","terminal_"),("office","办公文件","创建可编辑的 Word DOCX 文档、PowerPoint PPTX 演示文稿、Excel XLSX 工作簿 office ppt spreadsheet 报告 表格","office_"),("computer","电脑应用","macOS 本机应用操作、界面读取、点击、输入、快捷键和截图 computer desktop app 电脑 应用","computer_")] {
+     for (id,label,description,prefix) in [("skills","网络技能","内置 find-skills，联网搜索 skills.sh 社区技能索引和 GitHub 技能仓库，查看来源与完整技能包，安装到 Lumo 共享目录 find skill skills discover search install online network 技能 发现 查找 搜索 安装 网络","skills_"),("schedules","定时任务","定时任务计划查询和创建 schedule automation recurring timer 定时 计划 自动化 巡检","schedule_"),("team_context","协作共享上下文","角色任务上下文按需召回、原始目标、历史、成员交接、验收、产物和阶段记录 team context recall search 共享 上下文 交接 召回","team_context_"),("task_inbox","任务收件箱","提交检查发现与后续建议，等待用户确认后执行 task inbox proposal queue 待办 收件箱 提案 队列","task_inbox_"),("devices","多电脑协作","跨设备任务派发、电脑协同、远程执行、等待结果 devices collaboration dispatch wait 电脑 设备 协作 派活","device_"),("browser","工具浏览器","网页预览、页面快照、点击、填写、滚动 browser webpage 浏览器 网页 验收","browser_"),("terminal","后台终端","持续开发服务、终端进程、读取日志、输入 terminal shell 终端 命令","terminal_"),("office","办公文件","创建可编辑的 Word DOCX 文档、PowerPoint PPTX 演示文稿、Excel XLSX 工作簿 office ppt spreadsheet 报告 表格","office_"),("computer","电脑应用","macOS 本机应用操作、界面读取、点击、输入、快捷键和截图 computer desktop app 电脑 应用","computer_")] {
+      if selected.is_some_and(|selected|selected!=id){continue;}
       let tools=crate::browser_tools::tools().as_array().unwrap().iter().filter(|t|t["name"].as_str().is_some_and(|n|n.starts_with(prefix))).cloned().collect();
       let tools:Vec<Value>=tools;
       if !tools.is_empty(){modules.push(Module{id:id.into(),label:label.into(),description:description.into(),source:source.clone(),tools,declared:vec![]});}
@@ -69,6 +112,7 @@ impl Gateway {
      for p in data["plugins"].as_array().into_iter().flatten() {
       if p["enabled"]!=true || crate::plugin_tools::validate(&p["manifest"]).is_err() || !p["manifest"]["contributes"]["agentTools"].is_array(){continue;}
       let Some(pid)=p["id"].as_str() else {continue};
+      if selected.is_some_and(|id|id!=format!("plugin:{pid}")){continue;}
       let prefix=format!("{}_",pid.replace(['.','-'],"_"));
       let tools=available.iter().filter(|t|t["name"].as_str().is_some_and(|n|n.starts_with(&prefix))).cloned().collect();
       let declared=p["manifest"]["contributes"]["agentTools"].as_array().unwrap().iter().map(|t|json!({"name":format!("{prefix}{}",t["name"].as_str().unwrap_or("")),"description":brief(t["description"].as_str().unwrap_or(""),140)})).collect();
@@ -178,8 +222,8 @@ impl Gateway {
      let _=self.browser_client.set(client);
     }
     let client=self.browser_client.get().ok_or("工具连接不可用")?;
-    let value=client.post(a[1].as_str().unwrap()).bearer_auth(m.source["env"]["LUMO_BROWSER_CAPABILITY"].as_str().unwrap_or("")).json(&json!({"method":name,"args":args["arguments"],"callId":id})).send().await.map_err(|_|"工具通信中断，执行结果可能待核对；不要盲目重发写操作")?.error_for_status().map_err(|_|"任务已结束或工具连接失效")?.json::<Value>().await.map_err(|_|"工具回执无效，执行结果待核对")?;
-    return Ok(if value.get("error").is_some(){error(value["error"].as_str().unwrap_or("工具失败"))}else{crate::browser_tools::tool_result(value["result"].clone())});
+    let bytes=client.post(a[1].as_str().unwrap()).bearer_auth(m.source["env"]["LUMO_BROWSER_CAPABILITY"].as_str().unwrap_or("")).json(&json!({"method":name,"args":args["arguments"],"callId":id})).send().await.map_err(|_|"工具通信中断，执行结果可能待核对；不要盲目重发写操作")?.error_for_status().map_err(|_|"任务已结束或工具连接失效")?.bytes().await.map_err(|_|"工具回执无效，执行结果待核对")?;
+    return browser_reply(&bytes,name=="computer_snapshot");
    }
    _=>return Err("未知工具来源".into())
   }.ok_or("工具没有返回回执")?;
@@ -193,14 +237,24 @@ impl Gateway {
    "tools/call"=>{
     let name=req["params"]["name"].as_str().unwrap_or("");
     let args=&req["params"]["arguments"];
+    let started=std::time::Instant::now();
+    let mut catalog_ms=0.0;
+    let mut dispatch_ms=0.0;
     let outcome=async {
      let specs=entry_tools();let spec=specs.as_array().unwrap().iter().find(|t|t["name"]==name).ok_or("未知工具入口")?;
      crate::plugin_tools::validate_input(&spec["inputSchema"],args,0)?;
      if name=="tools_load" && matches!(args["action"].as_str(),Some("reset"|"status"|"unload")){return self.load(args,&[]).map(output);}
-     let modules=self.catalog()?;
-     match name {"tools_search"=>self.search(args,&modules).map(output),"tools_load"=>self.load(args,&modules).map(output),"tools_call"|"tools_read"=>self.call(args,&modules,id,name=="tools_read").await,_=>Err("未知工具入口".into())}
+     let catalog_started=std::time::Instant::now();
+     let modules=if name=="tools_search" || (args["module"]=="lumo" && args["tool"]=="lumo_guide") {self.catalog()}else{self.catalog_for(args["module"].as_str())}?;
+     catalog_ms=catalog_started.elapsed().as_secs_f64()*1000.0;
+     let dispatch_started=std::time::Instant::now();
+     let result=match name {"tools_search"=>self.search(args,&modules).map(output),"tools_load"=>self.load(args,&modules).map(output),"tools_call"|"tools_read"=>self.call(args,&modules,id,name=="tools_read").await,_=>Err("未知工具入口".into())};
+     dispatch_ms=dispatch_started.elapsed().as_secs_f64()*1000.0;
+     result
     }.await;
-    outcome.unwrap_or_else(error)
+    let mut result=outcome.unwrap_or_else(error);
+    if self.timings {result["_meta"]["lumoTimingsMs"]=json!({"catalog":catalog_ms,"dispatch":dispatch_ms,"total":started.elapsed().as_secs_f64()*1000.0});}
+    result
    }
    _=>return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}))
   };
@@ -219,7 +273,7 @@ pub(crate) fn inject(servers:&mut Vec<Value>)->Result<(),String> {
 pub fn serve_cli()->bool {
  if std::env::args().nth(1).as_deref()!=Some("--tools-mcp"){return false;}
  let sources=std::env::var("LUMO_TOOL_SOURCES").ok().filter(|s|s.len()<256*1024).and_then(|s|serde_json::from_str::<Vec<Value>>(&s).ok()).unwrap_or_default();
- let mut gateway=Gateway{sources,..Default::default()};
+ let mut gateway=Gateway{sources,timings:std::env::var("LUMO_MCP_TIMINGS").as_deref()==Ok("1"),..Default::default()};
  let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tool runtime");
  let mut input=std::io::stdin().lock();let mut output=std::io::stdout().lock();
  loop{let mut line=String::new();if (&mut input).take(1024*1024+1).read_line(&mut line).unwrap_or(0)==0 || line.len()>1024*1024{break;}
@@ -231,6 +285,47 @@ pub fn serve_cli()->bool {
 
 #[cfg(test)]
 mod tests {
+ #[test]
+ fn raw_snapshots_preserve_values_errors_and_image_receipts() {
+  let long="中文\n\"界面".repeat(500);
+  for value in [
+   json!({"nodes":[{"value":long,"frame":[1.25,-2.,3.,4.],"enabled":true}],"truncated":false}),
+   json!({"nodes":[],"image":{"mimeType":"image/png","data":"YWJj"},"receipt":"original"}),
+   json!({"image":null,"captured":false}), json!({"image":{"mimeType":"other","data":"YWJj"}}),
+   Value::Null, json!([1,"text",null]), json!(42),
+  ] {
+   let bytes=serde_json::to_vec(&json!({"result":value})).unwrap();
+   let expected=crate::browser_tools::tool_result(value);
+   for raw in [false,true] {
+    assert_eq!(browser_reply(&bytes,raw).unwrap(),expected);
+   }
+  }
+  for failure in [Value::Null,json!("authoritative failure"),json!({"code":17}),json!(false)] {
+   let bytes=serde_json::to_vec(&json!({"error":failure,"result":{"nodes":[1]}})).unwrap();
+   assert_eq!(browser_reply(&bytes,true).unwrap(),error(failure.as_str().unwrap_or("工具失败")));
+  }
+  assert_eq!(browser_reply(b"{}",true).unwrap(),crate::browser_tools::tool_result(Value::Null));
+  for invalid in [b"{broken".as_slice(), b"{\"result\":{\"nodes\":[}}", b"{\"result\":1} trailing", b"\xff"] {
+   assert!(browser_reply(invalid,true).is_err());
+  }
+ }
+
+ #[tokio::test]
+ async fn online_skills_are_discoverable_with_bundled_instructions_and_install_is_a_write() {
+  let mut gateway=Gateway{sources:vec![json!({"args":["--browser-mcp","http://127.0.0.1:1/rpc"]})],..Default::default()};
+  let found=payload(&call(&mut gateway,"tools_search",json!({"query":"find-skills 网络技能"})).await);
+  assert!(found["modules"].as_array().unwrap().iter().any(|module|module["module"]=="skills"));
+  let loaded=payload(&call(&mut gateway,"tools_load",json!({"module":"skills"})).await);
+  assert_eq!(loaded["tools"].as_array().unwrap().len(),3);
+  assert_eq!(loaded["instructions"],crate::skills::online::INSTRUCTIONS);
+  let install=loaded["tools"].as_array().unwrap().iter().find(|tool|tool["name"]=="skills_install").unwrap();
+  assert_eq!(install["annotations"]["readOnlyHint"],false);
+  let denied=call(&mut gateway,"tools_read",json!({"module":"skills","tool":"skills_install","arguments":{"source":"owner/repo","skill":"sample","commit":"1234567890abcdef1234567890abcdef12345678"}})).await;
+  assert_eq!(denied["result"]["isError"],true);
+  gateway.sources.clear();
+  let revoked=call(&mut gateway,"tools_load",json!({"module":"skills"})).await;
+  assert_eq!(revoked["result"]["isError"],true);
+ }
  use super::*;
  #[tokio::test]
  async fn browser_transport_reuses_connections_and_refreshes_credentials() {
@@ -246,15 +341,31 @@ mod tests {
   })).with_state(observed.clone());
   let server=tokio::spawn(async move {axum::serve(listener,router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();});
   let mut gateway=Gateway{sources:vec![json!({"args":["--browser-mcp",format!("http://{address}/rpc")],"env":{"LUMO_BROWSER_CAPABILITY":"first"}})],..Default::default()};
+  let root=std::env::temp_dir().join(format!("lumo-unrelated-catalog-{}",uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&root).unwrap();
+  std::fs::write(root.join("workspace.json"),b"{broken").unwrap();
+  gateway.sources.push(json!({"args":["--plugin-mcp",root,"session"]}));
+  gateway.sources.push(json!({"args":["--knowledge-mcp","unused","invalid JSON"]}));
+  let discovery=call(&mut gateway,"tools_search",json!({})).await;
+  assert_eq!(discovery["result"]["isError"],true,"discovery still validates all sources");
+  let relevant=call(&mut gateway,"tools_load",json!({"module":"plugin:lumo.figma"})).await;
+  assert_eq!(relevant["result"]["isError"],true,"a malformed relevant source still fails closed");
   let loaded=call(&mut gateway,"tools_load",json!({"module":"browser","tools":["browser_snapshot"]})).await;
   assert_ne!(loaded["result"]["isError"],true);
   let first=call(&mut gateway,"tools_call",json!({"module":"browser","tool":"browser_snapshot","arguments":{}})).await;
   assert_ne!(first["result"]["isError"],true);
+  assert!(first["result"].get("_meta").is_none(),"timing metadata is opt-in");
+  gateway.timings=true;
   gateway.sources[0]["env"]["LUMO_BROWSER_CAPABILITY"]=json!("second");
   let second=call(&mut gateway,"tools_call",json!({"module":"browser","tool":"browser_snapshot","arguments":{}})).await;
   assert_ne!(second["result"]["isError"],true);
+  assert!(second["result"]["_meta"]["lumoTimingsMs"]["catalog"].is_number());
   let invalid=call(&mut gateway,"tools_call",json!({"module":"browser","tool":"browser_snapshot","arguments":{"unreviewed":true}})).await;
   assert_eq!(invalid["result"]["isError"],true);
+  gateway.sources.remove(0);
+  let revoked=call(&mut gateway,"tools_call",json!({"module":"browser","tool":"browser_snapshot","arguments":{}})).await;
+  assert_eq!(revoked["result"]["isError"],true,"removing the requested source takes effect on the next call");
+  std::fs::remove_dir_all(root).unwrap();
   let entries=observed.lock().unwrap();assert_eq!(entries.len(),2);
   assert_eq!(entries[0].0,entries[1].0,"both requests should share the same TCP connection");
   assert_eq!(entries[0].1,"Bearer first");assert_eq!(entries[1].1,"Bearer second");

@@ -32,13 +32,20 @@ impl LumoEditorSurface {
     fn target(&self, point: NSPoint) -> Option<Retained<NSView>> {
         let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
         let child = self.subviews().firstObject()?;
+        // Wry hides the WKWebView, while this full-window container stays in the
+        // native hierarchy. Falling back to the container would swallow clicks
+        // after a tab hides or the main renderer reloads.
+        if child.isHiddenOrHasHiddenAncestor() {
+            return None;
+        }
         let input = self.ivars().borrow();
         if input.passthrough || !contains(child.frame(), local)
             || !input.rectangles.iter().any(|region| contains(*region, local))
         {
             return None;
         }
-        unsafe { msg_send![super(self), hitTest: point] }
+        let target: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+        target.filter(|view| !std::ptr::eq(&**view, &**self))
     }
 }
 

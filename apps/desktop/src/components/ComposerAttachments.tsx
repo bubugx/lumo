@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -10,21 +17,45 @@ export function useComposerAttachments(
   sessionId: string | undefined,
   editor: RefObject<RichEditorHandle | null>,
   notify: (message: string) => void,
+  options?: {
+    value: Attachment[];
+    onChange: (attachments: Attachment[]) => void;
+    importFile?: (input: File | string) => Promise<Attachment>;
+  },
 ) {
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [localAttachments, setLocalAttachments] = useState<Attachment[]>([]);
+  const attachments = options?.value || localAttachments;
+  const current = useRef({ attachments, options });
+  current.current = { attachments, options };
+  const setAttachments = useCallback((update: SetStateAction<Attachment[]>) => {
+    const next = typeof update === "function" ? update(current.current.attachments) : update;
+    current.current.attachments = next;
+    if (current.current.options) current.current.options.onChange(next);
+    else setLocalAttachments(next);
+  }, []);
   const [pending, setPending] = useState(0);
   const queue = useRef(Promise.resolve());
   const currentSession = useRef(sessionId);
   currentSession.current = sessionId;
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const addAttachments = (inputs: (File | string)[]) => {
+    if (!alive.current || !inputs.length) return;
+    const importFile = options?.importFile;
     setPending((count) => count + 1);
     queue.current = queue.current.then(async () => {
       try {
         const loaded: Attachment[] = [];
         const directories = new Set<string>();
         for (const input of inputs) {
-          if (typeof input === "string") {
+          if (importFile) loaded.push(await importFile(input));
+          else if (typeof input === "string") {
             const entry = await call<{ path: string; directory: boolean }>(
               "inspect_attachment_path",
               { path: input },
@@ -47,6 +78,7 @@ export function useComposerAttachments(
             );
           }
         }
+        if (!alive.current) return;
         if (currentSession.current !== sessionId) {
           notify("已切换会话，请在目标会话重新添加文件");
           return;
@@ -66,9 +98,9 @@ export function useComposerAttachments(
           return merged;
         });
       } catch (error) {
-        notify(errorText(error));
+        if (alive.current) notify(errorText(error));
       } finally {
-        setPending((count) => count - 1);
+        if (alive.current) setPending((count) => count - 1);
       }
     });
   };
@@ -90,17 +122,19 @@ export function ComposerAttachments({
   importing,
   onRemove,
   sessionId,
+  disabled = false,
 }: {
   attachments: Attachment[];
   importing: boolean;
   onRemove: (id: string) => void;
   sessionId?: string;
+  disabled?: boolean;
 }) {
   return (
     <ComposerAttachmentList
       attachments={attachments}
       importing={importing}
-      onRemove={onRemove}
+      onRemove={disabled ? undefined : onRemove}
       renderImage={(attachment) => (
         <ImagePreviewDialog
           name={attachment.name}

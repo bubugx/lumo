@@ -14,6 +14,10 @@ import { verifyNovemberFixes } from "./lib/verify-november-fixes.mjs";
 import { verifyInteractionPerformance } from "./lib/verify-interaction-performance.mjs";
 import { verifyDesignReference } from "./lib/verify-design-reference.mjs";
 import { verifyConversationScroll } from "./lib/verify-conversation-scroll.mjs";
+import { verifyHistoryViewport } from "./lib/verify-history-viewport.mjs";
+import { verifyConversationLayout } from "./lib/verify-conversation-layout.mjs";
+import { verifyConversationTabLayout } from "./lib/verify-conversation-tab-layout.mjs";
+import { verifyConversationTask } from "./lib/verify-conversation-task.mjs";
 import { profileConversationRender } from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
@@ -27,11 +31,14 @@ const previewImage = new PNG({ width: 1200, height: 800 });
 previewImage.data.fill(160);
 const previewPng = PNG.sync.write(previewImage).toString("base64");
 const output = resolve(
-  process.env.LUMO_INTERACTION_PERF
-    ? "work/interaction-performance/browser"
-    : "work/deploy/conversation-fixes",
+  process.env.LUMO_CONVERSATION_QA_OUTPUT ||
+    (process.env.LUMO_INTERACTION_PERF
+      ? "work/interaction-performance/browser"
+      : "work/deploy/conversation-fixes"),
 );
-const screenshot = resolve("work/deploy/screenshots");
+const screenshot = resolve(
+  process.env.LUMO_CONVERSATION_QA_SCREENSHOTS || "work/deploy/screenshots",
+);
 await mkdir(screenshot, { recursive: true });
 const snapshot = {
   version: 1,
@@ -62,7 +69,41 @@ const snapshot = {
   page: "workbench",
   petEnabled: false,
 };
-await build({
+const conversationTaskDemo = {
+  id: "conversation-task-demo",
+  title: "优化会话中的任务跟进体验",
+  instruction:
+    "在当前会话中查看任务详情、核对交付并跟进修改。右侧工具窗口打开后，保留左侧的阅读位置。",
+  note: "完成后请核对明暗主题、窄面板和持续输出时的表现。",
+  workspaceId: "a",
+  agentId: "codex",
+  profileId: "",
+  permissionMode: "ask",
+  parameters: {},
+  revision: 1,
+  state: "started",
+  stage: "review",
+  executionStatus: "completed",
+  executionLinked: true,
+  sessionId: "qa",
+  runId: "task-demo-run",
+  projectRequired: false,
+  requiredParameters: [],
+  createdAt: 1797418800000,
+  updatedAt: 1797418800000,
+  reviews: [],
+  resources: [],
+  source: {
+    kind: "manual",
+    id: "task-demo-source",
+    name: "当前会话",
+    eventId: "",
+    sessionId: "qa",
+    evidence: "用户希望在会话中查看、管理和跟进关联任务。",
+  },
+};
+const buildFixture = process.env.LUMO_CONVERSATION_QA_SKIP_BUILD ? async () => {} : build;
+await buildFixture({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
   build: {
@@ -90,49 +131,80 @@ await build({
           return `export const getCurrentWindow=()=>({onDragDropEvent:async fn=>{window.__qaNativeDrop=fn;return()=>{delete window.__qaNativeDrop;}},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});`;
         if (id !== "\0qa-bridge") return;
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
-  const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
-  export async function call(command,args={}){
-   window.__calls.push({command,args});
-   if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
-   if(command==='plugin_design'&&window.__qaDesign){if(args.action==='list')return [window.__qaDesign];if(args.action==='get')return window.__qaDesign;throw Error('Unexpected design action '+args.action);}
-   if(command==='mcp_inspect')throw Error('QA 离线服务：连接不可用');
-   if(command==='inspect_attachment_path')return {path:args.path,directory:args.path.endsWith('/folder')};
-   if(command==='import_attachment')return {id:crypto.randomUUID(),name:args.name,path:'/fixture/'+args.name,mime:'text/plain',size:10};
-   if(command==='import_attachment_path')return {id:crypto.randomUUID(),name:args.path.split('/').pop(),path:args.path,mime:'text/plain',size:10};
-   if(command==='list_session_artifacts')return args.paths.map(path=>({path}));
-   if(command==='search_workspace_files')return [{name:'方案.html',path:'.lumo/sessions/test/artifacts/方案.html',directory:false}];
-   if(command==='search_project_files')return [{id:'directory:/qa/a/folder',name:'folder/',kind:'directory',description:'/qa/a/folder'}];
-   if(command==='load_state')return structuredClone(snapshot);
-   if(command==='host_event_head')return 0;
-   if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
-   if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels')return [];
-   if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
-   if(command==='claim_onboarding')return false;
-   if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
-   if(command==='library_directory')return '/qa/library';
-   if(command==='terminal_open')return {bytes:[],start:0,end:0};
-   if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending'].includes(command))return [];
-   if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
-   if(command==='load_model_key')return 'qa-saved-model-key';
-   if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
-   if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
-   if(command==='project_git_info')return {repository:true,branch:'main'};
-   if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
-   if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
-   if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
-   if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command))return 'export const answer = 42;\\n';
-   if(command==='git_file_original')return 'export const answer = 1;\\n';
-   if(command==='client_update_check')return {phase:'latest',currentVersion:'0.1.13',downloaded:0};
-   if(command==='steer_agent'){if(window.__steerUnsupported)throw Error('unsupported');return;}
-   if(command==='stop_agent'){setTimeout(()=>window.__qa.event({sessionId:'qa',runId:args.runId,kind:'done',data:{status:'cancelled'}}),20);return;}
-   if(command==='run_agent'){
-    window.__request=args.request;
-    if(window.__goalAuto){const turn=window.__goalTurns=(window.__goalTurns||0)+1;setTimeout(()=>{window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'text',data:{id:'answer',text:turn===1?'第一轮已实现，继续验证。':'验收通过。\\n<lumo-goal>complete</lumo-goal>'}});window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'done',data:{status:'completed'}});},40);return;}
-    if(window.__autoComplete)setTimeout(()=>{window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'text',data:{id:'answer',text:'执行完成'}});window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'done',data:{status:'completed'}});},60);
-    return;
+const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
+export async function call(command,args={}){
+ window.__calls.push({command,args});
+ if(command==='task_inbox_list'){const items=window.__qaTaskItems||[];return {items:structuredClone(items),total:items.length,counts:{pending:items.filter(i=>i.state==='pending').length,started:items.filter(i=>i.state==='started').length,dismissed:0}};}
+ if(command==='task_inbox_get'){
+   if(window.__qaTaskGetError)throw Error(window.__qaTaskGetError);
+   const item=structuredClone((window.__qaTaskItems||[]).find(i=>i.id===args.id));
+   if(window.__qaTaskDelay)await new Promise(r=>setTimeout(r,window.__qaTaskDelay));
+   if(!item)throw Error('任务不存在或已移除');return item;
+ }
+ if(command==='task_inbox_resources')return {resources:[]};
+ if(command==='task_inbox_action'||command==='task_inbox_update'){
+   const request=args.request||args;const item=window.__qaTaskItems.find(i=>i.id===request.id);
+   if(request.revision!==item.revision)throw Error('任务已更新，请刷新后重试');
+   Object.assign(item,request.draft||{},{revision:item.revision+1,updatedAt:Date.now()});
+   if(request.action==='accept'){item.stage='done';item.reviews.push({id:crypto.randomUUID(),verdict:'accept',note:'交付已确认。',at:Date.now()});}
+   if(request.action==='rework'){item.stage='running';item.executionStatus='running';item.reviews.push({id:crypto.randomUUID(),verdict:'rework',note:request.note,at:Date.now()});}
+   return structuredClone(item);
+ }
+ if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
+ if(command==='plugin_design'&&window.__qaDesign){if(args.action==='list')return [window.__qaDesign];if(args.action==='get')return window.__qaDesign;throw Error('Unexpected design action '+args.action);}
+ if(command==='mcp_inspect')throw Error('QA 离线服务：连接不可用');
+ if(command==='inspect_attachment_path')return {path:args.path,directory:args.path.endsWith('/folder')};
+ if(command==='import_attachment')return {id:crypto.randomUUID(),name:args.name,path:'/fixture/'+args.name,mime:'text/plain',size:10};
+ if(command==='import_attachment_path')return {id:crypto.randomUUID(),name:args.path.split('/').pop(),path:args.path,mime:'text/plain',size:10};
+ if(command==='list_session_artifacts')return args.paths.map(path=>({path}));
+ if(command==='search_workspace_files')return [{name:'方案.html',path:'.lumo/sessions/test/artifacts/方案.html',directory:false}];
+ if(command==='search_project_files')return [{id:'directory:/qa/a/folder',name:'folder/',kind:'directory',description:'/qa/a/folder'}];
+ if(command==='load_state'){
+    const value=structuredClone(snapshot);
+    if(location.search.includes('conversation-task-demo')){
+      window.__qaTaskItems=[${JSON.stringify(conversationTaskDemo)}];
+      value.sessions[0].status='completed';
+      value.sessions[0].messages=Array.from({length:41},(_,index)=>({id:'task-demo-message-'+index,role:index%2?'user':'assistant',name:index%2?'你':'Codex',time:1797418800000+index,status:'completed',runId:'task-demo-run',blocks:[{id:'task-demo-text-'+index,type:'text',text:index===40?'已完成任务详情整合，可在右侧核对目标、交付结果和关联资源。':'消息 '+index+'\\n\\n'+('会话与任务共同保留当前工作上下文。').repeat(22)}]}));
+    }
+    if(location.search.includes('artifact-demo')){
+      const make=(id,role,text,runId)=>({id,role,name:role==='user'?'你':'Agent',time:Date.now(),status:'completed',runId,blocks:[{id:id+'-text',type:'text',text}]});
+      value.sessions[0].messages=[make('demo-user-a','user','整理最初的设计方案'),make('demo-a','assistant','[最初方案](first.md)','demo-run-a'),make('demo-user-b','user','完善方案并交付审查说明'),make('demo-b','assistant','[完善方案](second.md) [审查说明](review.md)','demo-run-b')];
+      value.sessions[0].status='completed';
+      window.__qaArtifactTexts={'first.md':'# 第一轮方案\\n\\n这是第一轮的产物。','second.md':'# 第二轮方案\\n\\n这是第二轮的第一个产物。','review.md':'# 第二轮审查\\n\\n这是第二轮的另一个产物。'};
+    }
+    return value;
    }
-   return null;
-  }`;
+ if(command==='host_event_head')return 0;
+ if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
+   if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels'||command==='task_inbox_summary_list')return [];
+ if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
+ if(command==='claim_onboarding')return false;
+ if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
+ if(command==='library_directory')return '/qa/library';
+ if(command==='terminal_open')return {bytes:[],start:0,end:0};
+ if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending'].includes(command))return [];
+ if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
+ if(command==='load_model_key')return 'qa-saved-model-key';
+ if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
+ if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
+ if(command==='project_git_info')return {repository:true,branch:'main'};
+ if(command==='read_chat_attachment'){const text=window.__qaSourceTexts?.[args.attachmentId] || '# 上传资料\\n\\n用户上传的文件。';return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
+ if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
+ if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
+ if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
+ if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command))return window.__qaArtifactTexts?.[args.path] || 'export const answer = 42;\\n';
+ if(command==='git_file_original')return 'export const answer = 1;\\n';
+ if(command==='client_update_check')return {phase:'latest',currentVersion:'0.1.13',downloaded:0};
+ if(command==='steer_agent'){if(window.__steerUnsupported)throw Error('unsupported');return;}
+ if(command==='stop_agent'){setTimeout(()=>window.__qa.event({sessionId:'qa',runId:args.runId,kind:'done',data:{status:'cancelled'}}),20);return;}
+ if(command==='run_agent'){
+  window.__request=args.request;
+  if(window.__goalAuto){const turn=window.__goalTurns=(window.__goalTurns||0)+1;setTimeout(()=>{window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'text',data:{id:'answer',text:turn===1?'第一轮已实现，继续验证。':'验收通过。\\n<lumo-goal>complete</lumo-goal>'}});window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'done',data:{status:'completed'}});},40);return;}
+  if(window.__autoComplete)setTimeout(()=>{window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'text',data:{id:'answer',text:'执行完成'}});window.__qa.event({sessionId:args.request.sessionId,runId:args.request.runId,kind:'done',data:{status:'completed'}});},60);
+  return;
+ }
+ return null;
+}`;
       },
       transform(code, id) {
         if (
@@ -198,7 +270,7 @@ await build({
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';window.__qa={hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity};`
+            `\nObject.defineProperty(window,'Notification',{configurable:true,value:Object.assign(function(){},{permission:'denied',requestPermission:async()=> 'denied'})});\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';import{useTheme}from'./lib/theme';import{useTaskInbox,refreshTaskInbox,requestSessionTask}from'./lib/task-inbox';window.__qa={theme:useTheme,hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,inbox:useTaskInbox,refreshTaskInbox,requestSessionTask};`
           );
         return code;
       },
@@ -222,9 +294,16 @@ const server = createServer(async (req, res) => {
   }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
+if (process.env.LUMO_CONVERSATION_QA_SERVE) {
+  console.log(`Conversation preview: http://127.0.0.1:${server.address().port}`);
+  await new Promise((done) => process.once("SIGINT", done));
+  server.close();
+  process.exit(0);
+}
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const results = [];
 let page;
+let verified = false;
 try {
   page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
   page.setDefaultTimeout(10000);
@@ -245,7 +324,13 @@ try {
   await page.waitForFunction(
     () => window.__qa.hub.getState().ready && window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_TITLE_QA) {
+  if (process.env.LUMO_HISTORY_VIEWPORT_QA === "1") {
+    await verifyHistoryViewport(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_CONVERSATION_TASK_QA === "1") {
+    await verifyConversationTask(page, screenshot, `http://127.0.0.1:${server.address().port}`);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_TITLE_QA) {
     await verifySessionTitles(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_LOCAL_SHAPE_PERF) {
@@ -290,6 +375,16 @@ try {
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_DESIGN_REFERENCE_QA === "1") {
     await verifyDesignReference(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_TAB_LAYOUT_QA === "1") {
+    await verifyConversationTabLayout(page, screenshot);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_CONVERSATION_LAYOUT_QA === "1") {
+    await verifyConversationLayout(page, screenshot);
+    if (process.env.LUMO_SCROLL_QA === "1") {
+      await page.evaluate(() => window.__qa.theme.getState().set({ mode: "light" }));
+      await verifyConversationScroll(page, screenshot);
+    }
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_SCROLL_QA === "1") {
     await verifyConversationScroll(page, screenshot);
@@ -1525,6 +1620,7 @@ try {
     );
     console.log("PASS all conversation acceptance checks");
   }
+  verified = true;
 } catch (error) {
   if (page) {
     await page.screenshot({
@@ -1547,5 +1643,11 @@ try {
   throw error;
 } finally {
   await browser.close();
+  if (verified && process.env.LUMO_CONVERSATION_QA_KEEP_SERVING === "1") {
+    console.log(
+      `QA verified; preview: http://127.0.0.1:${server.address().port}/?${process.env.LUMO_CONVERSATION_TASK_QA ? "conversation-task-demo" : "artifact-demo"}=1`,
+    );
+    await new Promise((done) => process.once("SIGINT", done));
+  }
   server.close();
 }

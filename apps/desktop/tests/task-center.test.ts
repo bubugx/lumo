@@ -3,6 +3,8 @@ import { useHub } from "../src/lib/store";
 import { manageTaskCenter, remoteSchedule, scheduleRevision } from "../src/lib/task-center";
 import { saveScheduledTask, runScheduledTask } from "../src/lib/schedules";
 import type { ScheduledTask } from "../src/lib/types";
+import { taskInbox } from "../src/lib/task-inbox";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 vi.mock("../src/lib/schedules", () => ({
   isScheduledTaskBusy: () => false,
   scheduledRunResult: () => undefined,
@@ -42,6 +44,59 @@ beforeEach(() => {
 });
 afterEach(() => useHub.setState(previous, true));
 describe("remote task center trust boundary", () => {
+  test("legacy mobile start confirms saved clarification using the caller revision before dispatch", async () => {
+    const entry = {
+      id: "clarification",
+      revision: 9,
+      state: "pending",
+      stage: "clarify",
+      clarificationRequired: true,
+    } as TaskInboxItem;
+    const draft = {
+      title: "已补全任务",
+      instruction: "执行隔离验收",
+      workspaceId: "project",
+      agentId: "codex",
+      profileId: "",
+      note: "",
+      permissionMode: "ask" as const,
+      parameters: {},
+    };
+    const ready = {
+      ...entry,
+      stage: "ready",
+      revision: 10,
+      clarificationRequired: false,
+    } as TaskInboxItem;
+    const read = vi.spyOn(taskInbox, "get").mockImplementation(async () => ({ ...entry }));
+    const update = vi.spyOn(taskInbox, "update").mockResolvedValue(ready);
+    const start = vi.spyOn(taskInbox, "start").mockResolvedValue(ready);
+    try {
+      await manageTaskCenter("task_inbox_action", {
+        id: entry.id,
+        revision: 7,
+        action: "start",
+        draft,
+      });
+      expect(update).toHaveBeenCalledWith(expect.objectContaining({ revision: 7 }), "ready", draft);
+      expect(start).toHaveBeenCalledWith(ready, draft);
+      start.mockClear();
+      update.mockRejectedValueOnce(Error("任务已在其他设备更新"));
+      await expect(
+        manageTaskCenter("task_inbox_action", {
+          id: entry.id,
+          revision: 6,
+          action: "start",
+          draft,
+        }),
+      ).rejects.toThrow("其他设备更新");
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      update.mockRestore();
+      start.mockRestore();
+    }
+  });
   test("output destination roundtrips through mobile settings and participates in revision checks", async () => {
     const task: ScheduledTask = {
       ...settings,
@@ -96,6 +151,56 @@ describe("remote task center trust boundary", () => {
     await expect(
       manageTaskCenter("schedule_action", { id: task.id, revision, action: "run" }),
     ).rejects.toThrow("已更新");
+    expect(runScheduledTask).not.toHaveBeenCalled();
+  });
+  test("saving a complete mobile form clears the previous Agent's optional model fields across JSON", async () => {
+    const task: ScheduledTask = {
+      ...settings,
+      nativeModel: "old-model",
+      reasoningEffort: "high",
+      id: "model-reset-plan",
+      enabled: false,
+      nextRun: Date.now() + 60000,
+      runs: [],
+    };
+    useHub.getState().update({
+      schedules: [task],
+      detections: [{ id: "cursor", installed: true }],
+    });
+    const args = JSON.parse(
+      JSON.stringify({
+        id: task.id,
+        revision: scheduleRevision(task),
+        action: "save",
+        draft: {
+          ...settings,
+          agentId: "cursor",
+          nativeModel: undefined,
+          reasoningEffort: undefined,
+        },
+      }),
+    );
+    await manageTaskCenter("schedule_action", args);
+    const saved = useHub.getState().schedules![0];
+    expect(saved.agentId).toBe("cursor");
+    expect(saved.nativeModel).toBeUndefined();
+    expect(saved.reasoningEffort).toBeUndefined();
+    expect(saved.enabled).toBe(false);
+    expect(saved.prompt).toBe(settings.prompt);
+  });
+  test("remote plans reject ACP custom providers before saving or creating an execution", async () => {
+    useHub.getState().update({
+      detections: [{ id: "cursor", installed: true }],
+      profiles: [{ id: "custom", name: "自定义模型" } as any],
+    });
+    await expect(
+      manageTaskCenter("schedule_action", {
+        id: "invalid-cursor-plan",
+        action: "create",
+        draft: { ...settings, agentId: "cursor", profileId: "custom" },
+      }),
+    ).rejects.toThrow("不支持自定义模型");
+    expect(saveScheduledTask).not.toHaveBeenCalled();
     expect(runScheduledTask).not.toHaveBeenCalled();
   });
   test("summary omits full prompt and revision while detail preserves the edit snapshot", () => {

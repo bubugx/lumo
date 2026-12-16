@@ -76,6 +76,8 @@ import { connection, type MobileSession, type MobileAttachment } from "./connect
 import { pickAttachments } from "./attachments";
 import { MessageContent } from "./MessageContent";
 import { MessageImage } from "./MessageImage";
+import { conversationCache, type ConversationPosition } from "./conversation-cache";
+import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 const statusLabel = (s: string) =>
   ({
     thinking: "执行中",
@@ -177,10 +179,43 @@ function Mobile() {
   const followMessages = useRef(true);
   const scrollPosition = useRef({ y: 0, height: 0 });
   const historyAnchor = useRef<{ y: number; height: number } | null>(null);
+  const scrollScope = useRef("");
+  const restorePosition = useRef<ConversationPosition | undefined>(undefined);
+  const webMessageScroll = useRef<ReturnType<typeof createConversationScroll> | undefined>(
+    undefined,
+  );
+  const nativeViewport = useRef({ width: 0, height: 0 });
+  const nativeScrollFrame = useRef<number | undefined>(undefined);
+  const nativeScrollGesture = useRef(false);
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
   const { tab, setTab, sessionId, setSessionId, back } = useMobileNavigation();
+  const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
+  const followNativeBottom = () => {
+    if (nativeScrollFrame.current !== undefined) return;
+    nativeScrollFrame.current = requestAnimationFrame(() => {
+      nativeScrollFrame.current = undefined;
+      if (scrollScope.current === scrollKey && followMessages.current)
+        messageScroll.current?.scrollToEnd({ animated: false });
+    });
+  };
+  useEffect(
+    () => () => {
+      if (nativeScrollFrame.current !== undefined) cancelAnimationFrame(nativeScrollFrame.current);
+      nativeScrollFrame.current = undefined;
+    },
+    [scrollKey],
+  );
+  if (scrollScope.current !== scrollKey) {
+    const saved = conversationCache.view(state.activeDeviceId || "", sessionId).position;
+    scrollScope.current = scrollKey;
+    restorePosition.current = saved;
+    followMessages.current = saved?.follow ?? true;
+    historyAnchor.current = null;
+    nativeScrollGesture.current = false;
+    scrollPosition.current = saved ? { y: saved.y, height: saved.height } : { y: 0, height: 0 };
+  }
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const contentTab = tab === "search" ? previousTab.current : tab;
@@ -228,11 +263,8 @@ function Mobile() {
     const frame = requestAnimationFrame(measureMore);
     return () => cancelAnimationFrame(frame);
   }, [picker, width, height, viewportTop]);
-  useEffect(() => {
-    followMessages.current = true;
-    historyAnchor.current = null;
-    scrollPosition.current = { y: 0, height: 0 };
-    setShowLatest(false);
+  useLayoutEffect(() => {
+    setShowLatest(!followMessages.current);
     setSendError("");
   }, [sessionId, state.activeDeviceId]);
   const [scanning, setScanning] = useState(false);
@@ -361,7 +393,10 @@ function Mobile() {
       .finally(() => setBusy(false));
   };
   useEffect(() => {
-    const dispose = connection.subscribe(setState);
+    const dispose = connection.subscribe((next) => {
+      conversationCache.reconcile(next);
+      setState(next);
+    });
     void connection
       .restore()
       .then(() => deviceCoordinator.restore().catch(() => {}))
@@ -449,14 +484,39 @@ function Mobile() {
         ]
       : [],
   );
+  const currentMessages = current?.messageView === "preview" ? [] : current?.messages || [];
   const messages = coordinationTurns.length
     ? coordinationTurns.reduce((rows, turn) => {
         const position = rows.findIndex((message) => message.time > turn.time);
         return position < 0
           ? [...rows, turn]
           : [...rows.slice(0, position), turn, ...rows.slice(position)];
-      }, current?.messages || [])
-    : current?.messages || [];
+      }, currentMessages)
+    : currentMessages;
+  const scrollReady = current?.messageView !== "preview" && messages.length > 0;
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !scrollReady) return;
+    const viewport = messageScroll.current?.getScrollableNode() as HTMLElement | undefined;
+    const body = viewport?.firstElementChild as HTMLElement | undefined;
+    if (!viewport || !body) return;
+    viewport.style.overflowAnchor = "none";
+    const controller = createConversationScroll(viewport, body, {
+      rowSelector: '[id^="conversation-message-"]',
+      initial: restorePosition.current,
+      onChange: (position) => {
+        followMessages.current = position.follow;
+        scrollPosition.current = { y: position.y, height: position.height };
+        setShowLatest(!position.follow);
+        conversationCache.view(deviceId || "", sessionId).position = position;
+      },
+    });
+    restorePosition.current = undefined;
+    webMessageScroll.current = controller;
+    return () => {
+      controller.destroy();
+      webMessageScroll.current = undefined;
+    };
+  }, [scrollKey, scrollReady, contentTab]);
   const canManageSession = (session: MobileSession) =>
     state.snapshot.sessions.some((item) => item.id === session.id);
   const visibleOutgoing = outgoing.filter(
@@ -541,6 +601,8 @@ function Mobile() {
     const latest = connection.state.snapshot.sessions.find((s) => s.id === sessionId);
     if (
       historyInFlight.current === `${state.activeDeviceId}:${sessionId}` ||
+      latest?.messageView === "preview" ||
+      (latest?.detailVersion && latest.historyVersion !== latest.detailVersion) ||
       !latest?.messages.length ||
       (latest.messageTotal || 0) <= latest.messages.length
     )
@@ -977,7 +1039,6 @@ function Mobile() {
     if (busy) return;
     if (tab === "search") setPickerState(null);
     clearFiles();
-    followMessages.current = true;
     setSessionId(session.id);
     setTab("new");
     setDraft("");
@@ -988,7 +1049,6 @@ function Mobile() {
       await connection.viewSession(targetDeviceId, id);
       await connection.switchDevice(targetDeviceId);
       previousDevice.current = targetDeviceId;
-      followMessages.current = true;
       setSessionId(id);
       setTab("new");
       setDraft("");
@@ -1397,11 +1457,12 @@ function Mobile() {
             deviceId={deviceId || ""}
             snapshot={state.snapshot}
             connected={connected}
+            authorized={state.authorization !== "revoked"}
             onOpenSession={(id) => {
               setSessionId(id);
               setTab("new");
               void connection
-                .request("snapshot", { sessionId: id })
+                .viewSession(deviceId || "", id)
                 .catch((e) => warn((e as Error).message));
             }}
           />
@@ -1433,14 +1494,56 @@ function Mobile() {
                     styles.emptyChatScroll,
                 ]}
                 keyboardShouldPersistTaps="handled"
-                maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-                onLayout={() => {
-                  if (followMessages.current)
-                    messageScroll.current?.scrollToEnd({ animated: false });
+                maintainVisibleContentPosition={
+                  Platform.OS === "web" || followMessages.current
+                    ? undefined
+                    : { minIndexForVisible: 0 }
+                }
+                onLayout={(event) => {
+                  if (Platform.OS === "web") {
+                    webMessageScroll.current?.reconcile();
+                    return;
+                  }
+                  nativeViewport.current = event.nativeEvent.layout;
+                  if (restorePosition.current && !restorePosition.current.follow)
+                    messageScroll.current?.scrollTo({
+                      y: restorePosition.current.y,
+                      animated: false,
+                    });
+                  else if (followMessages.current) followNativeBottom();
                 }}
-                scrollEventThrottle={100}
+                scrollEventThrottle={16}
+                onScrollBeginDrag={() => {
+                  nativeScrollGesture.current = true;
+                  followMessages.current = false;
+                }}
+                onScrollEndDrag={(event) => {
+                  nativeScrollGesture.current = Math.abs(event.nativeEvent.velocity?.y || 0) > 0;
+                }}
+                onMomentumScrollBegin={() => {
+                  nativeScrollGesture.current = true;
+                }}
+                onMomentumScrollEnd={() => {
+                  nativeScrollGesture.current = false;
+                }}
                 onScroll={(event) => {
+                  if (scrollScope.current !== scrollKey || restorePosition.current) return;
                   const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+                  if (Platform.OS === "web") {
+                    if (
+                      contentOffset.y < Math.max(640, layoutMeasurement.height * 2) &&
+                      !followMessages.current
+                    )
+                      loadHistory();
+                    return;
+                  }
+                  // Native anchoring can emit an intermediate offset while content
+                  // or keyboard geometry is changing. It is not a user scroll.
+                  if (
+                    contentSize.height !== scrollPosition.current.height ||
+                    layoutMeasurement.height !== nativeViewport.current.height
+                  )
+                    return;
                   const previousY = scrollPosition.current.y;
                   scrollPosition.current = {
                     y: contentOffset.y,
@@ -1448,9 +1551,15 @@ function Mobile() {
                   };
                   const atBottom =
                     contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
-                  if (contentOffset.y < previousY - 2) followMessages.current = false;
-                  else if (atBottom && !historyAnchor.current) followMessages.current = true;
+                  if (nativeScrollGesture.current) {
+                    if (contentOffset.y < previousY - 2) followMessages.current = false;
+                    else if (atBottom && !historyAnchor.current) followMessages.current = true;
+                  }
                   setShowLatest(!atBottom);
+                  conversationCache.view(state.activeDeviceId || "", sessionId).position = {
+                    ...scrollPosition.current,
+                    follow: followMessages.current,
+                  };
                   if (
                     contentOffset.y < Math.max(640, layoutMeasurement.height * 2) &&
                     !followMessages.current
@@ -1458,20 +1567,48 @@ function Mobile() {
                     loadHistory();
                 }}
                 onContentSizeChange={(_, nextHeight) => {
+                  if (Platform.OS === "web") {
+                    webMessageScroll.current?.reconcile();
+                    return;
+                  }
+                  const saved = restorePosition.current;
+                  if (saved && current?.messageView !== "preview") {
+                    restorePosition.current = undefined;
+                    scrollPosition.current = { y: saved.y, height: nextHeight };
+                    if (saved.follow) followNativeBottom();
+                    else messageScroll.current?.scrollTo({ y: saved.y, animated: false });
+                    scrollPosition.current.height = nextHeight;
+                    return;
+                  }
                   const anchor = historyAnchor.current;
                   if (anchor && nextHeight !== anchor.height) {
                     historyAnchor.current = null;
-                    if (Platform.OS === "web")
-                      messageScroll.current?.scrollTo({
-                        y: anchor.y + nextHeight - anchor.height,
-                        animated: false,
-                      });
                   } else if (followMessages.current) {
-                    messageScroll.current?.scrollToEnd({ animated: false });
+                    followNativeBottom();
                   }
                   scrollPosition.current.height = nextHeight;
                 }}
               >
+                {!!sessionLoadError && !!messages.length && (
+                  <View accessibilityRole="alert" style={{ paddingVertical: 8, gap: 4 }}>
+                    <Text style={styles.smallMuted}>
+                      会话暂时无法更新，已保留上次内容。{sessionLoadError}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="重新同步会话"
+                      style={{ minHeight: 44, justifyContent: "center" }}
+                      onPress={() => {
+                        setSessionLoadError("");
+                        void refreshSession(sessionId, deviceId || "").catch((error) =>
+                          setSessionLoadError(error.message),
+                        );
+                      }}
+                    >
+                      <Text style={styles.smallMuted}>重新同步</Text>
+                    </Pressable>
+                  </View>
+                )}
                 {current && messages.length ? (
                   <>
                     {!!current.messages.length &&
@@ -1496,6 +1633,7 @@ function Mobile() {
                     {messages.map((m) => (
                       <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
                         <View
+                          nativeID={`conversation-message-${m.id}`}
                           style={[styles.message, m.role === "user" && { alignSelf: "flex-end" }]}
                         >
                           <View
@@ -1644,7 +1782,10 @@ function Mobile() {
                       </React.Fragment>
                     ))}
                   </>
-                ) : (!sessionId || current) && !currentOldRun && !visibleOutgoing.length ? (
+                ) : (!sessionId || current) &&
+                  current?.messageView !== "preview" &&
+                  !currentOldRun &&
+                  !visibleOutgoing.length ? (
                   <View style={styles.emptyChat}>
                     <View style={styles.emptyChatIcon}>
                       <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
@@ -1724,6 +1865,10 @@ function Mobile() {
                     followMessages.current = true;
                     historyAnchor.current = null;
                     setShowLatest(false);
+                    if (Platform.OS === "web") {
+                      webMessageScroll.current?.bottom();
+                      return;
+                    }
                     messageScroll.current?.scrollToEnd({
                       animated: !reduceMotion,
                     });
@@ -3173,6 +3318,10 @@ function Mobile() {
                         <ModelOptions
                           kind={presentedPicker === "effort" ? "effort" : "model"}
                           catalog={models}
+                          customModels={
+                            state.snapshot.agents.find((agent) => agent.id === agentId)
+                              ?.customModels !== false
+                          }
                           value={selectedModel}
                           effort={selectedEffort}
                           loading={modelLoading}

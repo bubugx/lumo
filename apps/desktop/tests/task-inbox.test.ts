@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TaskInboxDraft, TaskInboxItem, TaskInboxPage } from "@lumo/protocol/task-inbox";
+import {
+  taskInboxCanMove,
+  type TaskInboxDraft,
+  type TaskInboxItem,
+  type TaskInboxPage,
+} from "@lumo/protocol/task-inbox";
 
 const fixture = vi.hoisted(() => ({
   call: vi.fn(),
@@ -87,6 +92,41 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("offers clarification transitions to collect missing information without permitting fabricated completion", () => {
+    const clarification = item("clarify", {
+      stage: "clarify",
+      projectRequired: true,
+      workspaceId: "",
+    });
+    expect(taskInboxCanMove(clarification, "ready")).toBe(true);
+    expect(taskInboxCanMove(clarification, "running")).toBe(true);
+    expect(taskInboxCanMove(clarification, "review")).toBe(false);
+    expect(taskInboxCanMove(clarification, "done")).toBe(false);
+  });
+  it("confirms clarification before starting the actual run when moved to running", async () => {
+    const clarification = item("clarify", { stage: "clarify", clarificationRequired: true });
+    fixture.call.mockImplementation(async (command: string, args: any) => {
+      if (command === "task_inbox_list") return page([]);
+      if (command === "task_inbox_get") return clarification;
+      if (command === "task_inbox_action")
+        return item(args.request.id, {
+          revision: 8,
+          stage: args.request.action === "ready" ? "ready" : "running",
+        });
+      if (command === "task_inbox_start")
+        return item(args.id, { revision: 9, state: "started", stage: "running", runId: "new-run" });
+      throw Error(command);
+    });
+    await taskInbox.move(clarification, "running");
+    expect(
+      mutations().map(([command, args]) => [command, args.request?.action ?? args.revision]),
+    ).toEqual([
+      ["task_inbox_get", undefined],
+      ["task_inbox_action", "ready"],
+      ["task_inbox_start", 8],
+      ["task_inbox_action", "reorder"],
+    ]);
+  });
   it("keeps task identity and revision when attaching metadata from a different resource", async () => {
     fixture.call.mockImplementation(async (command: string) => {
       if (command === "task_inbox_list") return page([]);
@@ -286,12 +326,23 @@ it("loads complete task instructions and model settings before a board drop star
     note: "必须保留补充验收要求",
     nativeModel: "native-model",
     reasoningEffort: "high",
+    mentionIds: ["resource:skill", "resource:mcp"],
+    attachments: [
+      {
+        id: "picture",
+        name: "截图.png",
+        path: "/imports/picture.png",
+        mime: "image/png",
+        size: 100,
+      },
+    ],
   });
   const summary = {
     ...full,
     instruction: full.instruction.slice(0, 500),
     note: "",
     truncated: true,
+    attachments: [],
   };
   const started = item(full.id, {
     ...full,
@@ -314,5 +365,7 @@ it("loads complete task instructions and model settings before a board drop star
     note: full.note,
     nativeModel: full.nativeModel,
     reasoningEffort: full.reasoningEffort,
+    mentionIds: full.mentionIds,
+    attachments: full.attachments,
   });
 });

@@ -44,16 +44,19 @@ const MessageText = memo(function MessageText({
   assistant,
   remote = false,
   streaming = false,
+  mentionNames,
 }: {
   text: string;
   assistant: boolean;
   remote?: boolean;
   streaming?: boolean;
+  mentionNames?: readonly string[];
 }) {
   return (
     <MessageMarkdown
       remote={remote}
       streaming={streaming}
+      mentionNames={mentionNames}
       text={(assistant
         ? messageText(visibleAssistantText(text))
         : executionMessage(text)?.objective || text
@@ -114,6 +117,27 @@ export const MessageView = memo(function MessageView({
     }),
   );
   const s = useHub.getState();
+  const mentionNames = useMemo(
+    () =>
+      m.role === "user"
+        ? [
+            ...s.resources.map((resource) => resource.name),
+            ...s.roles.map((role) => role.name),
+            ...s.plugins.map((plugin) => plugin.manifest.name),
+            ...(m.mentionIds || []).flatMap((id) => {
+              const path = /^(file|directory):(.+)$/.exec(id);
+              if (!path) return [];
+              const name =
+                path[2]
+                  .replace(/[\\/]+$/, "")
+                  .split(/[\\/]/)
+                  .pop() || "";
+              return path[1] === "directory" ? [name + "/", name] : [name];
+            }),
+          ]
+        : undefined,
+    [m.role, m.mentionIds, s.resources, s.roles, s.plugins],
+  );
   const trackedTask = useTaskInbox((state) =>
     state.page.items.find(
       (item) => item.source.sessionId === ownerId && item.source.eventId === m.id,
@@ -305,6 +329,7 @@ export const MessageView = memo(function MessageView({
                     assistant={m.role === "assistant"}
                     remote={!!m.deviceExecution}
                     streaming={m.status === "thinking"}
+                    mentionNames={mentionNames}
                   />
                 ))
               ) : (

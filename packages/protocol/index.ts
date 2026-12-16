@@ -32,6 +32,7 @@ import { gcm } from "@noble/ciphers/aes";
 export const PROTOCOL_VERSION = 1;
 export const REMOTE_METHODS = [
   "snapshot",
+  "view_session",
   "message_history",
   "new_session",
   "send_message",

@@ -5,15 +5,35 @@ import { mkdir, mkdtemp, writeFile, readFile, copyFile, rm } from "node:fs/promi
 import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
+import { chromium } from "playwright";
 import { build } from "./lib/build-frontend.mjs";
+const fixtureRoot = resolve(import.meta.dirname, "../plugins/skydive/tests");
 const outputArg = process.argv.indexOf("--output");
 assert(outputArg >= 0 && process.argv[outputArg + 1], "Pass --output <artifact directory>");
 const output = resolve(process.argv[outputArg + 1]);
+const profile = process.argv.includes("--release") ? "release" : "debug";
 await mkdir(output, { recursive: true });
-const temp = await mkdtemp(join(tmpdir(), "lumo-skydive-"));
-const identifier = "studio.lumo.qa.skydive-" + Date.now();
+const replayArg = process.argv.indexOf("--replay");
+const replay =
+  replayArg >= 0 ? JSON.parse(await readFile(resolve(process.argv[replayArg + 1]), "utf8")) : null;
+const temp = replay?.temp || (await mkdtemp(join(tmpdir(), "lumo-skydive-")));
+const identifier = replay?.identifier || "studio.lumo.qa.skydive-" + Date.now();
+const fixtureBundle = identifier + ".fixture";
+const otherBundle = identifier + ".other";
 const state = join(homedir(), ".lumo/instances", identifier);
 const proof = join(temp, "fixture-proof.json");
+await writeFile(
+  proof + ".options.json",
+  JSON.stringify({
+    onlySnapshots:
+      process.argv.includes("--snapshots-only") || process.argv.includes("--screenshots-only"),
+    onlyScreenshots: process.argv.includes("--screenshots-only"),
+    secureScreenshots: process.argv.includes("--secure-screenshots"),
+    latestSafety: process.argv.includes("--latest-safety"),
+    browserSafetyOnly: process.argv.includes("--browser-safety-only"),
+    chromeBundle: process.env.SKYDIVE_QA_CHROME ? "studio.lumo.qa.skydive-chrome" : "",
+  }),
+);
 async function run(command, args, options = {}) {
   await new Promise((done, fail) => {
     const p = spawn(command, args, { stdio: "inherit", ...options });
@@ -25,28 +45,82 @@ let finish;
 const done = new Promise((r) => {
   finish = r;
 });
+let chrome, chromePage;
+let rivalRequested = false,
+  rivalFinish;
 const server = createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
+  if (req.url === "/host-action") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ rival: rivalRequested }));
+    rivalRequested = false;
+    return;
+  }
+  if (req.url === "/run-rival") {
+    rivalRequested = true;
+    const result = await new Promise((resolve) => {
+      rivalFinish = resolve;
+    });
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(result));
+    return;
+  }
+  if (req.url === "/chrome-fixture") {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      '<title>Skydive owned browser fixture</title><h1>Skydive web probe</h1><label>Skydive web query<input aria-label="Skydive web query" id="query"></label><button id="submit">Submit Skydive web probe</button><input type="password" value="SKYDIVE_CHROME_SECRET"><output id="result">Ready</output><script>window.proof={count:0,query:""};document.querySelector("#submit").onclick=()=>{window.proof={count:window.proof.count+1,query:document.querySelector("#query").value};document.querySelector("#result").textContent=JSON.stringify(window.proof)}</script>',
+    );
+    return;
+  }
+  if (req.url?.startsWith("/chrome-sensitive-case")) {
+    const password = new URL(req.url, "http://localhost").searchParams.get("focus") === "password";
+    const cdp = await chrome.newCDPSession(chromePage);
+    const { windowId } = await cdp.send("Browser.getWindowForTarget");
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "fullscreen" } });
+    await chromePage.locator(password ? 'input[type="password"]' : "#query").focus();
+    await chromePage.waitForTimeout(200);
+    const proof = await chromePage.evaluate(() => {
+      const rect = document.querySelector('input[type="password"]').getBoundingClientRect();
+      return {
+        focusedPassword: document.activeElement.type === "password",
+        passwordCenter: [rect.x + rect.width / 2, rect.y + rect.height / 2],
+        screen: [screen.width, screen.height],
+        inner: [innerWidth, innerHeight],
+      };
+    });
+    await cdp.detach();
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(proof));
+    return;
+  }
+  if (req.url === "/chrome-proof") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(await chromePage.evaluate(() => window.proof)));
+    return;
+  }
   let body = "";
   for await (const c of req) body += c;
   res.end("ok");
   if (req.url === "/result") finish(JSON.parse(body));
+  if (req.url === "/rival-result") rivalFinish?.(JSON.parse(body));
 });
-await new Promise((r) => server.listen(0, "127.0.0.1", r));
+await new Promise((r) =>
+  server.listen(replay ? Number(new URL(replay.endpoint).port) : 0, "127.0.0.1", r),
+);
 const endpoint = `http://127.0.0.1:${server.address().port}`;
 const fixtureApp = join(temp, "Skydive Fixture.app");
 await mkdir(join(fixtureApp, "Contents/MacOS"), { recursive: true });
 await writeFile(
   join(fixtureApp, "Contents/Info.plist"),
-  `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>fixture</string><key>CFBundleIdentifier</key><string>studio.lumo.qa.skydive-fixture</string><key>CFBundleName</key><string>Skydive Fixture</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`,
+  `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>fixture</string><key>CFBundleIdentifier</key><string>${fixtureBundle}</string><key>CFBundleName</key><string>Skydive Fixture</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`,
 );
 await run("swiftc", [
-  resolve("plugins/skydive/tests/Fixture.swift"),
+  join(fixtureRoot, "Fixture.swift"),
   "-o",
   join(fixtureApp, "Contents/MacOS/fixture"),
 ]);
 const dist = join(temp, "dist");
-await mkdir(dist);
+await mkdir(dist, { recursive: true });
 await writeFile(
   join(dist, "index.html"),
   '<meta charset="utf-8"><h1>Skydive 原生验收</h1><p id="status">正在安装插件并验证…</p><script src="test.js"></script>',
@@ -55,11 +129,22 @@ const agent = {
   id: "codex",
   name: "Skydive QA",
   command: process.execPath,
-  args: [resolve("plugins/skydive/tests/fixtures/peer.mjs")],
+  args: [join(fixtureRoot, "fixtures/peer.mjs")],
   protocol: "codex",
-  env: { SKYDIVE_QA_STATE: state, SKYDIVE_QA_ENDPOINT: endpoint, SKYDIVE_FIXTURE_PROOF: proof },
+  env: {
+    SKYDIVE_QA_SNAPSHOT_SAMPLES: process.env.SKYDIVE_QA_SNAPSHOT_SAMPLES || "40",
+    SKYDIVE_QA_COMPAT_BUNDLES: process.env.SKYDIVE_QA_COMPAT_BUNDLES || "[]",
+    SKYDIVE_QA_CHROME_BUNDLE: process.env.SKYDIVE_QA_CHROME ? "studio.lumo.qa.skydive-chrome" : "",
+    SKYDIVE_QA_BUNDLE: fixtureBundle,
+    SKYDIVE_QA_OTHER_BUNDLE: otherBundle,
+    SKYDIVE_QA_STATE: state,
+    SKYDIVE_QA_ENDPOINT: endpoint,
+    SKYDIVE_FIXTURE_PROOF: proof,
+    SKYDIVE_QA_CANDIDATE: process.env.SKYDIVE_QA_CANDIDATE || "0",
+    SKYDIVE_QA_ACTIVATION_ROUNDS: process.env.SKYDIVE_QA_ACTIVATION_ROUNDS || "12",
+  },
 };
-const source = `(async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/skydive"))}});plugin.enabled=true;const snapshot={version:1,resources:[],plugins:[plugin],workspaces:[{id:'qa',name:'Skydive QA',path:${JSON.stringify(temp)}}],sessions:[{id:'qa',name:'Skydive QA',workspaceId:'qa',agentId:'codex',messages:[],status:'idle',permissionMode:'full',created:Date.now()}],agents:[${JSON.stringify(agent)}],roles:[],profiles:[]};await invoke('save_state',{snapshot});await invoke('run_agent',{request:{runId:'skydive-native-qa',sessionId:'qa',cwd:${JSON.stringify(temp)},prompt:'验证 Skydive 插件与 Computer Use 对照',agent:${JSON.stringify(agent)},permissionMode:'full'}});document.querySelector('#status').textContent='正在通过真实 MCP 执行对照测试…';}catch(error){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(error.stack||error)})})}})();`;
+const source = `(async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/skydive"))}});plugin.enabled=true;const plugins=[plugin];${process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN ? `const other=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/figma"))}});other.enabled=true;plugins.push(other);` : ""}const snapshot={version:1,resources:[],plugins,workspaces:[{id:'qa',name:'Skydive QA',path:${JSON.stringify(temp)}}],sessions:[{id:'qa',name:'Skydive QA',workspaceId:'qa',agentId:'codex',messages:[],status:'idle',permissionMode:'full',created:Date.now()}],agents:[${JSON.stringify(agent)}],roles:[],profiles:[]};snapshot.sessions.push({...snapshot.sessions[0],id:'rival',name:'Skydive rival'});await invoke('save_state',{snapshot});await invoke('run_agent',{request:{runId:'skydive-native-qa',sessionId:'qa',cwd:${JSON.stringify(temp)},prompt:'验证 Skydive 插件与 Computer Use 对照',agent:${JSON.stringify(agent)},permissionMode:'full'}});document.querySelector('#status').textContent='正在通过真实 MCP 执行对照测试…';setInterval(async()=>{const action=await(await fetch(${JSON.stringify(endpoint + "/host-action")})).json();if(action.rival){const agent=${JSON.stringify(agent)};agent.env={...agent.env,SKYDIVE_QA_RIVAL:'1'};await invoke('run_agent',{request:{runId:'skydive-rival-qa',sessionId:'rival',cwd:${JSON.stringify(temp)},prompt:'验证电脑输入互斥',agent,permissionMode:'full'}})}},100);}catch(error){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(error.stack||error)})})}})();`;
 await build({
   stdin: { contents: source, resolveDir: process.cwd(), loader: "js" },
   bundle: true,
@@ -77,34 +162,103 @@ await writeFile(
     app: { windows: [{ label: "main", title: "Skydive 电脑操作验收", width: 800, height: 500 }] },
   }),
 );
-let native, fixture;
+let native, fixture, distractor;
 try {
-  await run(
-    process.execPath,
-    [
-      resolve("node_modules/@tauri-apps/cli/tauri.js"),
-      "build",
-      "--debug",
-      "--no-bundle",
-      "--config",
-      config,
-    ],
-    { cwd: resolve("apps/desktop") },
+  await run(process.execPath, [resolve("plugins/skydive/build.mjs")]);
+  if (process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN)
+    await run(process.execPath, [resolve("plugins/figma/build.mjs")]);
+  if (!replay)
+    await run(
+      process.execPath,
+      [
+        resolve("node_modules/@tauri-apps/cli/tauri.js"),
+        "build",
+        ...(profile === "debug" ? ["--debug"] : []),
+        "--no-bundle",
+        "--config",
+        config,
+      ],
+      { cwd: resolve("apps/desktop") },
+    );
+  const binary = replay?.binary || join(output, "lumo-skydive-qa");
+  if (!replay) await copyFile(resolve(`apps/desktop/src-tauri/target/${profile}/lumo`), binary);
+  await writeFile(
+    join(output, "replay.json"),
+    JSON.stringify(
+      { temp, identifier, endpoint, binary, profile: replay?.profile || profile },
+      null,
+      2,
+    ) + "\n",
   );
-  const binary = join(temp, "lumo-skydive-qa");
-  await copyFile(resolve("apps/desktop/src-tauri/target/debug/lumo"), binary);
   fixture = spawn(join(fixtureApp, "Contents/MacOS/fixture"), [], {
-    env: { ...process.env, SKYDIVE_FIXTURE_PROOF: proof },
+    env: {
+      ...process.env,
+      SKYDIVE_FIXTURE_PROOF: proof,
+      SKYDIVE_QA_CANDIDATE: process.env.SKYDIVE_QA_CANDIDATE || "0",
+    },
     stdio: "inherit",
   });
+  fixture.on("exit", (code, signal) => console.error("FIXTURE_EXIT", code, signal));
+  const distractorApp = join(temp, "Skydive Other.app");
+  await mkdir(join(distractorApp, "Contents/MacOS"), { recursive: true });
+  await copyFile(
+    join(fixtureApp, "Contents/MacOS/fixture"),
+    join(distractorApp, "Contents/MacOS/fixture"),
+  );
+  await writeFile(
+    join(distractorApp, "Contents/Info.plist"),
+    (await readFile(join(fixtureApp, "Contents/Info.plist"), "utf8")).replace(
+      fixtureBundle,
+      otherBundle,
+    ),
+  );
+  distractor = spawn(join(distractorApp, "Contents/MacOS/fixture"), [], { stdio: "inherit" });
+  distractor.on("exit", (code, signal) => console.error("OTHER_EXIT", code, signal));
+  if (process.env.SKYDIVE_QA_CHROME) {
+    chrome = await chromium.launchPersistentContext(join(temp, "chrome-profile"), {
+      executablePath: process.env.SKYDIVE_QA_CHROME,
+      headless: false,
+      args: ["--force-renderer-accessibility", "--no-proxy-server"],
+    });
+    chromePage = chrome.pages()[0];
+    await chromePage.goto(endpoint + "/chrome-fixture");
+  }
   native = spawn(binary, [], { stdio: "inherit" });
   let timer;
   const result = await Promise.race([
     done,
     new Promise((_, fail) => {
-      timer = setTimeout(() => fail(Error("Native acceptance timeout")), 180000);
+      timer = setTimeout(() => fail(Error("Native acceptance timeout")), 480000);
     }),
   ]).finally(() => clearTimeout(timer));
+  // Release binaries embed their initial Agent environment. Replay options
+  // travel through the fixture file so an added browser cannot silently skip.
+  if (
+    process.env.SKYDIVE_QA_CHROME &&
+    !process.argv.includes("--snapshots-only") &&
+    !process.argv.includes("--screenshots-only")
+  ) {
+    try {
+      if (!process.argv.includes("--browser-safety-only")) {
+        assert(result.chrome?.samples?.length > 0, "Chrome replay did not execute browser samples");
+        assert.equal(
+          result.chrome?.workflows?.length,
+          8,
+          "Chrome replay missed DOM-verified workflows",
+        );
+      }
+      if (process.argv.includes("--latest-safety"))
+        assert.equal(
+          result.browserPasswordScreenshots?.length,
+          2,
+          "Chrome password checks were skipped",
+        );
+    } catch (error) {
+      result.passed = false;
+      result.harnessError = String(error.stack || error);
+    }
+  }
+  result.buildProfile = replay?.profile || profile;
   if (result.runs?.length) {
     const quantile = (xs, q) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * q) - 1];
     result.summary = {};
@@ -157,8 +311,10 @@ try {
   assert(result.passed, JSON.stringify(result));
   console.log("SKYDIVE_NATIVE_PASS", JSON.stringify(result.summary));
 } finally {
+  await chrome?.close();
   native?.kill();
   fixture?.kill();
+  distractor?.kill();
   server.close();
   await rm(state, { recursive: true, force: true });
 }

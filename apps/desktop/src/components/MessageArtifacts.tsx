@@ -89,7 +89,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
             key={file.path}
             className="message-artifact-card"
             title={file.path}
-            onClick={() => openArtifact(file.path, false, sessionId)}
+            onClick={() => openArtifact(file.path, false, sessionId, "user", undefined, message.id)}
           >
             <span className="message-artifact-icon">
               <Icon size={22} />

@@ -6,6 +6,7 @@ import { ModelPicker } from "./ModelPicker";
 import { ComputerModelPicker } from "./ComputerModelPicker";
 import { useComputerConnection } from "./ComputerConversation";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
+import { TaskInboxComposer } from "./TaskInboxComposer";
 
 export function TaskInboxFields({
   draft,
@@ -13,12 +14,14 @@ export function TaskInboxFields({
   disabled,
   onChange,
   computerId,
+  onImportingChange,
 }: {
   draft: TaskInboxDraft;
   item?: TaskInboxItem;
   disabled: boolean;
   onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
   computerId?: string;
+  onImportingChange: (importing: boolean) => void;
 }) {
   const hub = useHub();
   const remote = useComputerConnection(computerId || "")?.snapshot;
@@ -77,6 +80,9 @@ export function TaskInboxFields({
                 .map((workspace) => ({ value: workspace.id, label: workspace.name })),
             ]}
           />
+          {item?.projectRequired && !draft.workspaceId && (
+            <small className="inbox-field-hint">请选择执行项目后确认任务。</small>
+          )}
         </div>
         <div className="inbox-field">
           <span>执行器</span>
@@ -85,7 +91,9 @@ export function TaskInboxFields({
             value={draft.agentId}
             disabled={disabled}
             onValueChange={(value) => {
+              if (value === draft.agentId) return;
               onChange("agentId", value);
+              onChange("profileId", "");
               onChange("nativeModel", undefined);
               onChange("reasoningEffort", undefined);
             }}
@@ -122,19 +130,13 @@ export function TaskInboxFields({
           }}
         />
       )}
-      <label className="inbox-field">
-        <span>
-          补充说明<small>可选</small>
-        </span>
-        <Textarea
-          value={draft.note}
-          maxLength={16000}
-          onChange={(event) => onChange("note", event.target.value)}
-          aria-label="补充说明"
-          placeholder="补充范围、验收要求或注意事项…"
-          disabled={disabled}
-        />
-      </label>
+      <TaskInboxComposer
+        draft={draft}
+        disabled={disabled}
+        computerId={computerId}
+        onChange={onChange}
+        onImportingChange={onImportingChange}
+      />
       {[...new Set([...(item?.requiredParameters || []), ...Object.keys(draft.parameters)])].map(
         (key) => (
           <label className="inbox-field" key={key}>
@@ -165,23 +167,21 @@ export function TaskInboxFields({
                 : "完全访问"}
           </span>
         </summary>
-        <div className="inbox-field-grid">
-          <div className="inbox-field">
-            <span>操作权限</span>
-            <Select
-              label="操作权限"
-              value={draft.permissionMode}
-              disabled={disabled}
-              onValueChange={(value) =>
-                onChange("permissionMode", value as TaskInboxDraft["permissionMode"])
-              }
-              options={[
-                { value: "ask", label: "请求批准" },
-                { value: "auto", label: "自动审批" },
-                { value: "full", label: "完全访问" },
-              ]}
-            />
-          </div>
+        <div className="inbox-field">
+          <span>操作权限</span>
+          <Select
+            label="操作权限"
+            value={draft.permissionMode}
+            disabled={disabled}
+            onValueChange={(value) =>
+              onChange("permissionMode", value as TaskInboxDraft["permissionMode"])
+            }
+            options={[
+              { value: "ask", label: "请求批准" },
+              { value: "auto", label: "自动审批" },
+              { value: "full", label: "完全访问" },
+            ]}
+          />
         </div>
       </details>
     </div>

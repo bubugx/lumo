@@ -30,6 +30,8 @@ pub fn propose(
             title: input.title,
             instruction: input.instruction,
             note: "".into(),
+            mention_ids: vec![],
+            attachments: vec![],
             workspace_id: input.project_id,
             agent_id: "".into(),
             profile_id: "".into(),

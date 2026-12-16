@@ -52,10 +52,8 @@ pub(super) fn from_session(
     {
         return Err("会话执行设置已改变，请重新打开创建任务窗口")?;
     }
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     if linked {
         let existing: Option<String> = tx.query_row(
             "SELECT id FROM task_inbox WHERE state!='dismissed' AND json_extract(document,'$.sessionId')=?1 LIMIT 1",
@@ -149,10 +147,8 @@ pub(super) fn resource(
         selected["sessionId"] = json!(session_id);
         Some(selected)
     };
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     let mut item = get_on(&tx, id)?;
     if item.revision != revision || item.state == "dismissed" || item.control_pending.is_some() {
         return Err("任务已更新，请刷新任务后重试")?;

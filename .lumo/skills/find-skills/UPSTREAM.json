@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/vercel-labs/skills",
+  "path": "skills/find-skills",
+  "revision": "aa68c188ed117887708f51c7cc051a837e2f955f",
+  "license": "MIT",
+  "adaptation": "Lumo native skills tools and shared resource destinations; original instructions in references/upstream-SKILL.md"
+}

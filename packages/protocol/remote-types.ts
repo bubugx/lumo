@@ -63,7 +63,18 @@ export type RemoteAgentSelection = {
   profileId?: string;
   reasoningEffort?: string;
 };
+export type RemoteSessionView = {
+  sessionId: string;
+  version: string;
+  unchanged: boolean;
+  snapshot?: Snapshot;
+};
 export type MobileSession = {
+  /** Source revision and fidelity of the last received transcript window. */
+  detailVersion?: string;
+  messageView?: "full" | "preview";
+  /** Local revision of the retained complete transcript. Never sent as authority. */
+  historyVersion?: string;
   executionToken?: string;
   scheduleId?: string;
   deviceTask?: { id: string; error?: string };
@@ -141,7 +152,7 @@ export type MobileSession = {
     name: string;
     role: string;
     text: string;
-    blocks?: (import("./activity").ToolBlock & { truncated?: boolean })[];
+    blocks?: (import("./activity").ToolBlock & { truncated?: boolean; contentVersion?: string })[];
     time: number;
     status?: string;
     failed?: boolean;
@@ -178,7 +189,7 @@ export type Snapshot = {
   capabilities?: string[];
   roles?: { id: string; name: string; agentId: string }[];
   sessions: MobileSession[];
-  agents: { id: string; name: string }[];
+  agents: { id: string; name: string; customModels?: boolean }[];
   workspaces: { id: string; name: string; pinnedAt?: number }[];
   updated: number;
 };

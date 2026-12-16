@@ -9,6 +9,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
@@ -101,7 +102,51 @@ export function ArtifactScope({
   sessionId: string;
   children: React.ReactNode;
 }) {
-  const [selected, setSelected] = useState<Artifact>();
+  const [selected, setSelected] = useState<Artifact & { messageId: string; time: number }>();
+  const [showFiles, setShowFiles] = useState(false);
+  const [search, setSearch] = useState("");
+  const session = connection.state.snapshot.sessions.find((s) => s.id === sessionId);
+  const groups: {
+    round: number;
+    title: string;
+    files: (Artifact & { messageId: string; time: number })[];
+  }[] = [];
+  let round = 0;
+  let title = "Agent 交付";
+  const runs = new Map<string, { round: number; title: string }>();
+  for (const row of session?.messages || [message]) {
+    if (row.role === "user") {
+      round++;
+      title = row.text.replace(/\s+/g, " ").slice(0, 80) || "本轮需求";
+    }
+    if (row.role !== "assistant") continue;
+    if (row.runId && !runs.has(row.runId))
+      runs.set(row.runId, { round: Math.max(1, round), title });
+    if (!row.artifacts?.length) continue;
+    const owner = runs.get(row.runId || "");
+    const number = owner?.round || Math.max(1, round);
+    let group = groups.find((g) => g.round === number);
+    if (!group) {
+      group = { round: number, title: owner?.title || title, files: [] };
+      groups.push(group);
+    }
+    for (const file of row.artifacts) {
+      if (!group.files.some((f) => f.path === file.path))
+        group.files.push({ ...file, messageId: row.id, time: row.time });
+    }
+  }
+  const allFiles = groups.flatMap((g) => g.files);
+  const selectedIndex = allFiles.findIndex(
+    (f) => f.path === selected?.path && f.messageId === selected.messageId,
+  );
+  const selectFile = (file: NonNullable<typeof selected>) => {
+    setOffset(0);
+    setDisplayReady(false);
+    setError("");
+    setBusy(true);
+    setSelected(file);
+    setShowFiles(false);
+  };
   const [data, setData] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -121,8 +166,8 @@ export function ArtifactScope({
     pairing?.server,
     pairing?.room,
     sessionId,
-    message.id,
-    message.time,
+    selected?.messageId || message.id,
+    selected?.time || message.time,
   ]);
   useEffect(() => {
     setSelected(undefined);
@@ -173,7 +218,7 @@ export function ArtifactScope({
       const request = (position: number) =>
         connection.request<ArtifactPage>("get_message_artifact", {
           sessionId,
-          messageId: message.id,
+          messageId: selected.messageId,
           path: selected.path,
           offset: position,
           format,
@@ -181,7 +226,7 @@ export function ArtifactScope({
       if (html && paged) {
         const metadata = await connection.request<{ bytes: number }>("get_message_artifact", {
           sessionId,
-          messageId: message.id,
+          messageId: selected.messageId,
           path: selected.path,
           offset: 0,
           format: "metadata",
@@ -251,11 +296,17 @@ export function ArtifactScope({
     const path = pathOf(href);
     if (!path) return;
     setOffset(0);
+    setDisplayReady(false);
+    setError("");
+    setBusy(true);
+    setShowFiles(false);
     setSelected(
-      message.artifacts?.find((a) => a.path === path) || {
+      allFiles.find((a) => a.path === path && a.messageId === message.id) || {
         path,
         name: path.split("/").pop() || path,
         extension: path.split(".").pop()?.toUpperCase() || "",
+        messageId: message.id,
+        time: message.time,
       },
     );
   };
@@ -294,7 +345,7 @@ export function ArtifactScope({
             if (stamp !== generation.current) return;
             const page: ArtifactPage = await connection.request("get_message_artifact", {
               sessionId,
-              messageId: message.id,
+              messageId: selected.messageId,
               path: selected.path,
               offset: position,
               format: paged && (!html || plain) ? "binary" : undefined,
@@ -397,41 +448,170 @@ export function ArtifactScope({
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
             </View>
-            {busy && <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />}{" "}
-            {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
-            {displayReady && (
-              <ArtifactBody
-                key={offset}
-                data={data}
-                uri={previewUri}
-                file={selected}
-                plain={plain}
-              />
-            )}
-            {downloadBusy && (
-              <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
-            )}
-            {displayReady && (offset > 0 || nextOffset !== null) && (
-              <View style={s.header}>
-                {offset > 0 && (
-                  <Pressable
-                    accessibilityRole="button"
-                    style={s.action}
-                    onPress={() => setOffset(0)}
-                  >
-                    <Text style={s.text}>回到开头</Text>
-                  </Pressable>
+            <View style={s.navigation}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="查看全部会话产物"
+                accessibilityState={{ expanded: showFiles }}
+                onPress={() => setShowFiles((v) => !v)}
+                style={[s.action, { flexDirection: "row", gap: 6, flex: 1 }]}
+              >
+                <Ionicons name="documents-outline" size={18} color={colors.text} />
+                <Text style={s.text}>会话产物 · {allFiles.length}</Text>
+                <Ionicons
+                  name={showFiles ? "chevron-up" : "chevron-down"}
+                  size={16}
+                  color={colors.muted}
+                />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="上一个产物"
+                disabled={selectedIndex <= 0}
+                onPress={() => selectFile(allFiles[selectedIndex - 1])}
+                style={[s.action, selectedIndex <= 0 && { opacity: 0.35 }]}
+              >
+                <Ionicons name="chevron-back" size={20} color={colors.text} />
+              </Pressable>
+              <Text style={s.muted}>
+                {selectedIndex < 0 ? "" : `${selectedIndex + 1} / ${allFiles.length}`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="下一个产物"
+                disabled={selectedIndex < 0 || selectedIndex >= allFiles.length - 1}
+                onPress={() => selectFile(allFiles[selectedIndex + 1])}
+                style={[
+                  s.action,
+                  (selectedIndex < 0 || selectedIndex >= allFiles.length - 1) && { opacity: 0.35 },
+                ]}
+              >
+                <Ionicons name="chevron-forward" size={20} color={colors.text} />
+              </Pressable>
+            </View>
+            {showFiles ? (
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: 16, gap: 14 }}
+                keyboardShouldPersistTaps="handled"
+                accessibilityLabel="按对话轮次分组的产物"
+              >
+                <TextInput
+                  accessibilityLabel="搜索会话产物"
+                  placeholder="搜索产物或本轮需求…"
+                  placeholderTextColor={colors.muted}
+                  value={search}
+                  onChangeText={setSearch}
+                  style={[
+                    s.text,
+                    {
+                      minHeight: 44,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: 8,
+                      paddingHorizontal: 12,
+                    },
+                  ]}
+                />
+                {[...groups]
+                  .reverse()
+                  .map((group) => ({
+                    ...group,
+                    files: group.files.filter((file) =>
+                      `${file.name} ${file.path} ${group.title}`
+                        .toLocaleLowerCase()
+                        .includes(search.toLocaleLowerCase()),
+                    ),
+                  }))
+                  .filter((group) => group.files.length)
+                  .map((group) => (
+                    <View key={group.round} style={{ gap: 8 }}>
+                      <Text style={s.text}>
+                        第 {group.round} 轮 · {group.files.length} 个产物
+                      </Text>
+                      <Text numberOfLines={1} ellipsizeMode="tail" style={s.muted}>
+                        {group.title}
+                      </Text>
+                      {group.files.map((file) => (
+                        <Pressable
+                          key={`${file.messageId}:${file.path}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`切换产物 ${file.name}`}
+                          accessibilityState={{
+                            selected:
+                              selected.path === file.path && selected.messageId === file.messageId,
+                          }}
+                          onPress={() => selectFile(file)}
+                          style={[
+                            s.card,
+                            selected.path === file.path &&
+                              selected.messageId === file.messageId && {
+                                borderColor: colors.accent,
+                              },
+                          ]}
+                        >
+                          <Ionicons
+                            name="document-text-outline"
+                            size={20}
+                            color={colors.secondary}
+                          />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text numberOfLines={2} style={s.text}>
+                              {file.name}
+                            </Text>
+                            <Text style={s.muted}>{file.extension}</Text>
+                          </View>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ))}
+                {!groups.some((group) =>
+                  group.files.some((file) =>
+                    `${file.name} ${file.path} ${group.title}`
+                      .toLocaleLowerCase()
+                      .includes(search.toLocaleLowerCase()),
+                  ),
+                ) && <Text style={s.muted}>没有匹配的产物</Text>}
+              </ScrollView>
+            ) : (
+              <>
+                {busy && <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />}{" "}
+                {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
+                {displayReady && (
+                  <ArtifactBody
+                    key={offset}
+                    data={data}
+                    uri={previewUri}
+                    file={selected}
+                    plain={plain}
+                  />
                 )}
-                {nextOffset !== null && (
-                  <Pressable
-                    accessibilityRole="button"
-                    style={s.action}
-                    onPress={() => setOffset(nextOffset)}
-                  >
-                    <Text style={s.text}>下一段</Text>
-                  </Pressable>
+                {downloadBusy && (
+                  <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
                 )}
-              </View>
+                {displayReady && (offset > 0 || nextOffset !== null) && (
+                  <View style={s.header}>
+                    {offset > 0 && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={s.action}
+                        onPress={() => setOffset(0)}
+                      >
+                        <Text style={s.text}>回到开头</Text>
+                      </Pressable>
+                    )}
+                    {nextOffset !== null && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={s.action}
+                        onPress={() => setOffset(nextOffset)}
+                      >
+                        <Text style={s.text}>下一段</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                )}
+              </>
             )}
           </View>
         </Modal>
@@ -527,6 +707,14 @@ const s = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
     minHeight: 56,
+  },
+  navigation: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    minHeight: 48,
   },
   action: {
     minWidth: 44,

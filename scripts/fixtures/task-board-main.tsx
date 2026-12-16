@@ -7,11 +7,17 @@ import { TaskInboxPage } from "../../apps/desktop/src/components/TaskInbox";
 import { Conversation } from "../../apps/desktop/src/components/Conversation";
 import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
 import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
+import { taskSummaryChecks } from "./task-summary-checks";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { initial } from "../../apps/desktop/src/lib/hub-defaults";
 import { useHub } from "../../apps/desktop/src/lib/store";
-import { initTaskInbox, taskInbox, refreshTaskInbox } from "../../apps/desktop/src/lib/task-inbox";
-import { initializeTheme } from "../../apps/desktop/src/lib/theme";
+import {
+  initTaskInbox,
+  taskInbox,
+  refreshTaskInbox,
+  useTaskInbox,
+} from "../../apps/desktop/src/lib/task-inbox";
+import { initializeTheme, useTheme } from "../../apps/desktop/src/lib/theme";
 import { useExecutionFloat } from "../../apps/desktop/src/lib/execution-float-state";
 import { refreshSessionDeliveries } from "../../apps/desktop/src/lib/session-deliveries";
 import type { Plugin } from "../../apps/desktop/src/lib/types";
@@ -87,6 +93,16 @@ const field = (name: string) =>
   );
 const fill = async (name: string, text: string) => {
   const element = await until(() => field(name), "field " + name);
+  if (element.isContentEditable) {
+    const editor = (
+      element as unknown as {
+        editor: { commands: { setContent: (value: string, options: object) => void } };
+      }
+    ).editor;
+    editor.commands.setContent(text, { contentType: "markdown" });
+    await sleep(70);
+    return;
+  }
   const prototype =
     element.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, text);
@@ -130,7 +146,8 @@ const start = async (entry: TaskInboxItem) =>
   taskInbox.start(entry, draft(entry.title, entry.instruction, entry.workspaceId));
 const open = async (entry: TaskInboxItem) => {
   await close();
-  await click("查看任务：" + entry.title);
+  const target = await until(() => card(entry.id), "task card " + entry.id);
+  await click("查看任务：" + entry.title, target);
 };
 const ids: Record<string, string> = {};
 const tab = async (name: string) => {
@@ -304,6 +321,15 @@ async function creation() {
   await open(clarification);
   await fill("任务说明", "BOARD_QUICK：已确认只验证隔离项目。");
   await click("保存任务");
+  await until(
+    async () => (await item(clarification.id)).revision > clarification.revision,
+    "clarification saved",
+  );
+  check(
+    taskInboxStage(await item(clarification.id)) === "clarify",
+    "Saving must preserve the clarification decision",
+  );
+  await click("确认待执行");
   const clarified = await stage(clarification.id, "ready");
   check(
     !clarified.clarificationRequired &&
@@ -327,7 +353,6 @@ async function creation() {
     const title = "列内新增" + label;
     await fill("任务名称", title);
     await fill("任务说明", "BOARD_QUICK 列内新增真实状态验收");
-    if (target === "clarify") await fill("待澄清内容", "请确认只需处理隔离测试项目");
     if (target === "review" || target === "done")
       await fill("交付依据", "离线交付文档：用户手工登记，无自动执行。");
     await click("创建任务");
@@ -386,24 +411,44 @@ async function creation() {
 
 async function dragCard(id: string, destination: Element) {
   const source = await until(() => card(id), "draggable " + id);
-  const draggable = source.matches("[draggable=true]")
-    ? source
-    : source.querySelector<HTMLElement>("[draggable=true]") || source;
-  const transfer = new DataTransfer();
-  draggable.dispatchEvent(
-    new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+  destination.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const from = source.getBoundingClientRect();
+  const to = destination.getBoundingClientRect();
+  const start = { clientX: from.x + 30, clientY: from.y + 20 };
+  source.dispatchEvent(
+    new PointerEvent("pointerdown", {
+      ...start,
+      bubbles: true,
+      pointerId: 1,
+      button: 0,
+      isPrimary: true,
+    }),
   );
-  await sleep(100);
-  destination.dispatchEvent(
-    new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }),
-  );
-  await sleep(100);
-  destination.dispatchEvent(
-    new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
-  );
-  draggable.dispatchEvent(
-    new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: transfer }),
-  );
+  const nativeCapture = source.setPointerCapture;
+  // Synthetic pointers cannot establish browser capture; real input is checked
+  // separately by the native mouse QA path below.
+  source.setPointerCapture = () => {};
+  try {
+    document.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        pointerId: 1,
+        clientX: to.x + to.width / 2,
+        clientY: to.y + Math.min(60, to.height / 2),
+      }),
+    );
+    await sleep(50);
+    document.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        pointerId: 1,
+        clientX: to.x + to.width / 2,
+        clientY: to.y + Math.min(60, to.height / 2),
+      }),
+    );
+  } finally {
+    source.setPointerCapture = nativeCapture;
+  }
   await sleep(200);
 }
 
@@ -1440,7 +1485,10 @@ async function emptyState() {
   );
   await click("取消");
   await click("在待澄清新建任务");
-  await until(() => field("待澄清内容"), "column header action retained clarify stage");
+  await until(
+    () => named("创建阶段")?.textContent?.includes("待澄清"),
+    "column header action retained clarify stage",
+  );
   await click("取消");
   await click("任务筛选");
   const filterWidth = document.querySelector(".inbox-filter-menu")!.getBoundingClientRect().width;
@@ -1480,7 +1528,875 @@ async function emptyState() {
   };
 }
 
+const nativePointerEvents: {
+  kind: string;
+  target?: string;
+  taskId?: string;
+  x: number;
+  y: number;
+}[] = [];
+document.addEventListener("pointerdown", (event) => {
+  if (event.isTrusted)
+    nativePointerEvents.push({
+      kind: "down",
+      target: (event.target as HTMLElement).className,
+      taskId: (event.target as HTMLElement).closest<HTMLElement>("[data-task-id]")?.dataset.taskId,
+      x: event.clientX,
+      y: event.clientY,
+    });
+});
+document.addEventListener("pointerup", (event) => {
+  if (event.isTrusted)
+    nativePointerEvents.push({
+      kind: "up",
+      target: (event.target as HTMLElement).className,
+      taskId: (event.target as HTMLElement).closest<HTMLElement>("[data-task-id]")?.dataset.taskId,
+      x: event.clientX,
+      y: event.clientY,
+    });
+});
+
+async function editing() {
+  const incomplete = await taskInbox.submit(draft("澄清任务：必填项目", "BOARD_QUICK", ""), true);
+  await until(() => card(incomplete.id), "incomplete clarification card");
+  await open(incomplete);
+  check(
+    named("确认并执行")?.disabled && named("确认待执行")?.disabled,
+    "Incomplete clarification can execute",
+  );
+  check(
+    document.getElementById("inbox-execution-hint")?.textContent?.includes("请选择执行项目"),
+    "Missing project has no actionable hint",
+  );
+  await fill("补充说明", "编辑保存后继续保留待澄清状态");
+  await click("保存任务");
+  const saved = await until(async () => {
+    const current = await item(incomplete.id);
+    return current.revision > incomplete.revision ? current : undefined;
+  }, "saved clarification");
+  check(
+    saved.note.includes("编辑保存") && saved.stage === "clarify",
+    "Save lost note or changed clarification without confirmation",
+  );
+  await capture("clarify-required-project");
+  const projectPicker = named("执行项目")!;
+  projectPicker.focus();
+  projectPicker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  const option = await until(
+    () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
+        node.textContent?.includes("验收项目甲"),
+      ),
+    "project option",
+  );
+  option.focus();
+  option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await until(
+    () => named("确认待执行") && !named("确认待执行")!.disabled,
+    "confirmation enabled after project selection",
+  );
+  await click("确认待执行");
+  const ready = await stage(incomplete.id, "ready");
+  check(
+    !ready.sessionId && ready.workspaceId === "project-a",
+    "Ready confirmation started an execution or lost project",
+  );
+  await close();
+  const immediate = await taskInbox.create(
+    draft("澄清任务：确认后直接执行"),
+    "clarify",
+    undefined,
+    undefined,
+    "确认隔离项目与验收范围",
+  );
+  await open(immediate);
+  await click("确认并执行");
+  const completed = await stage(immediate.id, "review");
+  check(
+    completed.sessionId && !completed.clarificationRequired,
+    "Direct clarification execution failed",
+  );
+  await close();
+  const menu = await taskInbox.create(
+    draft("澄清任务：菜单确认"),
+    "clarify",
+    undefined,
+    undefined,
+    "按已填写内容执行",
+  );
+  const menuTrigger = await until(() => named("管理任务：" + menu.title), "task menu trigger");
+  menuTrigger.focus();
+  menuTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const menuItem = await until(
+    () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (node) => node.textContent === "移至待执行",
+      ),
+    "clarification move menu",
+  );
+  check(menuItem.getAttribute("aria-disabled") !== "true", "Clarification move menu is disabled");
+  menuItem.click();
+  await stage(menu.id, "ready");
+  return {
+    savedTask: saved.id,
+    confirmedTask: ready.id,
+    executedTask: completed.id,
+    menuTask: menu.id,
+    errors,
+  };
+}
+
+async function prepareNativeDrag({ scenario }: { scenario: string }) {
+  await close();
+  let entry: TaskInboxItem;
+  if (scenario === "ready-running") entry = await item(ids.nativeDrag);
+  else if (scenario === "missing-ready")
+    entry = await taskInbox.submit(draft("真实拖动：补全必填项", "BOARD_QUICK", ""), true);
+  else
+    entry = await taskInbox.create(
+      draft("真实拖动：澄清后执行", "BOARD_HOLD"),
+      "clarify",
+      undefined,
+      undefined,
+      "已填写隔离项目与执行要求",
+    );
+  ids.nativeDrag = entry.id;
+  const target =
+    scenario === "ready-running" ? "running" : scenario === "invalid-review" ? "review" : "ready";
+  const source = await until(() => card(entry.id), "native drag source card");
+  const scroller = document.querySelector<HTMLElement>(".inbox-board-scroll")!;
+  scroller.scrollLeft = 0;
+  source.scrollIntoView({ block: "nearest", inline: "nearest" });
+  await getCurrentWindow().setFocus();
+  await sleep(250);
+  const from = source.getBoundingClientRect();
+  const to = column(target)!.getBoundingClientRect();
+  const scale = await getCurrentWindow().scaleFactor();
+  const origin = await getCurrentWindow().innerPosition();
+  const outer = await getCurrentWindow().outerSize();
+  nativePointerEvents.length = 0;
+  const x = origin.x / scale,
+    y = origin.y / scale + outer.height / scale - innerHeight;
+  return {
+    id: entry.id,
+    target,
+    revision: entry.revision,
+    preview: {
+      left: from.x + to.x + to.width / 2 - (from.x + 40),
+      top: from.y + Math.min(to.bottom - 35, to.y + 180) - (from.y + 25),
+      width: from.width,
+      height: from.height,
+    },
+    coordinates: [
+      x + from.x + 40,
+      y + from.y + 25,
+      x + to.x + to.width / 2,
+      y + Math.min(to.bottom - 35, to.y + 180),
+    ],
+  };
+}
+
+async function checkNativeDrag({
+  id,
+  target,
+  scenario,
+}: {
+  id: string;
+  target: string;
+  scenario: string;
+}) {
+  await until(
+    () =>
+      nativePointerEvents.some((event) => event.kind === "down") &&
+      nativePointerEvents.some((event) => event.kind === "up"),
+    "trusted native pointer input",
+  );
+  check(!document.querySelector(".inbox-task-drag-preview"), "Released drag left a preview");
+  if (scenario === "invalid-review") {
+    check((await item(id)).stage === "clarify", "Invalid drop changed task stage");
+    check(!named("关闭任务详情"), "Invalid drop opened a task as a click");
+    await capture("native-drag-invalid-review");
+  } else if (scenario === "missing-ready") {
+    await until(
+      () =>
+        named("确认并执行")?.disabled &&
+        document.getElementById("inbox-execution-hint")?.textContent?.includes("请选择执行项目"),
+      "incomplete drop opens editable task and missing project hint",
+    );
+    check((await item(id)).stage === "clarify", "Incomplete drag bypassed validation");
+    await capture("native-drag-missing-project");
+    await close();
+  } else {
+    await until(
+      () => card(id)?.closest("[data-board-column]")?.getAttribute("data-board-column") === target,
+      "trusted mouse drag updated board",
+    );
+    check(!named("关闭任务详情"), "Dragging also opened the task as a click");
+    await capture("native-drag-" + scenario);
+    if (target === "running") await taskInbox.action(await item(id), { action: "stop" });
+  }
+  check(errors.length === 0, "Native pointer WebView errors: " + errors.join("\n"));
+  return { id, target, scenario, trustedEvents: [...nativePointerEvents], errors };
+}
+
+async function inspectEditing({
+  theme,
+  width,
+  incomplete,
+}: {
+  theme: "light" | "dark";
+  width: number;
+  incomplete?: boolean;
+}) {
+  await close();
+  useTheme.getState().set({ mode: theme });
+  await until(() => document.documentElement.dataset.theme === theme, "actual theme applied");
+  await getCurrentWindow().setSize(new LogicalSize(width, width === 1050 ? 700 : 940));
+  await sleep(150);
+  const entry = incomplete
+    ? await taskInbox.submit(draft("澄清任务：请选择执行项目", "BOARD_QUICK", ""), true)
+    : await taskInbox.create(
+        draft("澄清任务：确认执行范围", "BOARD_QUICK"),
+        "clarify",
+        undefined,
+        undefined,
+        "确认项目与验收要求后即可开始",
+      );
+  await open(entry);
+  const buttons = ["保存任务", "确认待执行", "确认并执行"].map((label) => named(label));
+  check(buttons.every(Boolean), "Clarification actions are missing");
+  const boxes = buttons.map((button) => button!.getBoundingClientRect());
+  check(
+    boxes.every((box) => box.top >= 0 && box.bottom <= innerHeight && box.right <= innerWidth),
+    "Clarification actions overflow the viewport",
+  );
+  check(
+    document.documentElement.scrollWidth <= innerWidth + 1,
+    "Task detail overflows horizontally",
+  );
+  check(
+    !!named("确认并执行")?.disabled === !!incomplete,
+    "Direct execution does not reflect required fields",
+  );
+  if (!incomplete) named("确认并执行")!.focus();
+  await capture(`clarification-${theme}-${width}${incomplete ? "-required" : ""}`);
+  return {
+    theme,
+    width,
+    height: innerHeight,
+    taskId: entry.id,
+    incomplete: !!incomplete,
+    buttonsVisible: true,
+  };
+}
+
+async function checkKeyboardExecution({ id }: { id: string }) {
+  const completed = await until(
+    () =>
+      useTaskInbox
+        .getState()
+        .page.items.find((entry) => entry.id === id && entry.stage === "review" && entry.sessionId),
+    "native Enter starts and completes clarified task",
+    10000,
+  );
+  check(errors.length === 0, "Keyboard execution errors: " + errors.join("\n"));
+  return {
+    id,
+    runId: completed.runId,
+    sessionId: completed.sessionId,
+    nativeKeyboard: true,
+    errors,
+  };
+}
+
+async function statusSync() {
+  const cases = [];
+  const cached = (id: string) =>
+    useTaskInbox.getState().page.items.find((entry) => entry.id === id);
+  const cachedStage = (id: string, target: string, runId?: string) =>
+    until(
+      () => {
+        const entry = cached(id);
+        return entry && taskInboxStage(entry) === target && (!runId || entry.runId === runId)
+          ? entry
+          : undefined;
+      },
+      `automatic task cache ${id} -> ${target}`,
+      8000,
+    );
+  const boardStage = (id: string, target: string) =>
+    until(
+      () => card(id)?.closest("[data-board-column]")?.getAttribute("data-board-column") === target,
+      `automatic board card ${id} -> ${target}`,
+      8000,
+    );
+  for (const previous of ["review", "done"] as const) {
+    const created = await start(await create(`原会话继续执行（${previous}）`));
+    let entry = await cachedStage(created.id, "review");
+    if (previous === "done") entry = await taskInbox.review(entry, "approve", "初始结果已验收");
+    await boardStage(entry.id, previous);
+    const originalRun = entry.runId;
+    const sessionId = entry.sessionId!;
+    useHub
+      .getState()
+      .update({ page: "workbench", activeSession: sessionId, activeWorkspace: "project-a" });
+    const editor = await until(
+      () => document.querySelector<HTMLElement>(".conversation .tiptap"),
+      "outer conversation composer",
+    );
+    editor.focus();
+    document.execCommand("insertText", false, "BOARD_HOLD：继续完成原任务并检查状态同步");
+    const sentAt = performance.now();
+    await click("发送任务");
+    const running = await cachedStage(entry.id, "running");
+    const latency = Math.round(performance.now() - sentAt);
+    check(
+      running.runId && running.runId !== originalRun,
+      "Continuation did not select the new actual execution run",
+    );
+    await until(
+      () => document.body.innerText.includes("BOARD_STREAM_HOLD"),
+      "real continuation started",
+    );
+    useHub.getState().update({ page: "inbox" });
+    await boardStage(entry.id, "running");
+    await open(running);
+    await until(
+      () => document.querySelector(".inbox-task-detail-header")?.textContent?.includes("执行中"),
+      "task detail shows running",
+    );
+    await capture(`status-${previous}-running`);
+    await close();
+    useHub.getState().update({ page: "workbench", activeSession: sessionId });
+    void useHub
+      .getState()
+      .send("BOARD_RELEASE：完成本轮状态验收", [], { sessionId, immediate: true });
+    const completed = await cachedStage(entry.id, "review");
+    useHub.getState().update({ page: "inbox" });
+    await boardStage(entry.id, "review");
+    const full = await item(entry.id);
+    check(
+      full.runId === completed.runId && full.sessionId === sessionId,
+      "Task continuation changed conversation identity",
+    );
+    if (previous === "done")
+      check(
+        full.reviews.some((review) => review.verdict === "accept" && review.runId === originalRun),
+        "Continuation lost the earlier review history",
+      );
+    cases.push({
+      previous,
+      taskId: entry.id,
+      sessionId,
+      originalRun,
+      continuedRun: running.runId,
+      finalRun: full.runId,
+      runningLatencyMs: latency,
+      finalStage: full.stage,
+    });
+  }
+  check(errors.length === 0, "WebView errors: " + errors.join("\n"));
+  return { cases, manualRefreshes: 0, errors };
+}
+
+const supplementaryEditor = () =>
+  document.querySelector<HTMLElement>('[contenteditable="true"][aria-label="补充说明"]') as
+    (HTMLElement & { editor: any }) | null;
+
+async function composerPrepare() {
+  const marker = "TASK_COMPOSER_EXECUTION_" + Date.now();
+  const entry = await taskInbox.create(
+    draft("补充说明：图片与资源验收", "BOARD_QUICK " + marker),
+    "clarify",
+  );
+  await open(entry);
+  const element = await until(() => supplementaryEditor(), "supplementary rich editor");
+  element.scrollIntoView({ block: "center" });
+  element.editor.commands.setContent("请结合图片与文件验收任务。", { contentType: "markdown" });
+  const resources = await until(() => {
+    const selected = useHub
+      .getState()
+      .resources.filter((resource) => resource.path.includes("task-composer"));
+    return selected.some((resource) => resource.kind === "skill") &&
+      selected.some((resource) => resource.kind === "mcp")
+      ? selected
+      : undefined;
+  }, "scanned task project skill and MCP");
+  useHub.getState().update({
+    resources: useHub
+      .getState()
+      .resources.map((resource) =>
+        resources.some((entry) => entry.id === resource.id)
+          ? { ...resource, enabled: false }
+          : resource,
+      ),
+  });
+  await sleep(100);
+  for (const kind of ["skill", "mcp"]) {
+    const query = resources.find((resource) => resource.kind === kind)!.name;
+    element.editor.commands.setTextSelection(element.editor.state.doc.content.size - 1);
+    element.editor.view.focus();
+    await sleep(100);
+    element.editor.commands.insertContent(" @" + query);
+    let option: HTMLElement;
+    try {
+      option = await until(
+        () =>
+          [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+            option.textContent?.includes(query),
+          ),
+        "@ task resource " + query,
+      );
+    } catch (error) {
+      await capture("task-composer-reference-failure");
+      throw Error(
+        String(error) +
+          "\nEditor: " +
+          element.outerHTML +
+          "\nResources: " +
+          JSON.stringify(resources.map(({ id, name, path, kind }) => ({ id, name, path, kind }))) +
+          "\nActive: " +
+          document.activeElement?.outerHTML,
+      );
+    }
+    if (kind === "mcp") await capture("task-composer-reference-menu");
+    option.click();
+    await until(() => !document.querySelector(".mention-popup"), "resource suggestion closed");
+  }
+  check(
+    element.querySelectorAll('[data-type="mention"]').length === 2,
+    "Skill and MCP mentions were not inserted",
+  );
+  element.focus();
+  element.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }),
+  );
+  check(!(await item(entry.id)).sessionId, "Enter in supplementary form started a task");
+  const transfer = new DataTransfer();
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 360;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#edf2f7";
+  context.fillRect(0, 0, 640, 360);
+  context.fillStyle = "#ffffff";
+  context.fillRect(24, 24, 592, 312);
+  context.fillStyle = "#2459b8";
+  context.fillRect(24, 24, 592, 52);
+  context.fillStyle = "#ffffff";
+  context.font = "20px system-ui";
+  context.fillText("Task attachment acceptance", 44, 58);
+  context.fillStyle = "#253044";
+  context.fillText("Image and document context", 44, 116);
+  context.fillStyle = "#d9e6fb";
+  context.fillRect(44, 142, 552, 110);
+  context.fillStyle = "#4074c9";
+  context.fillRect(64, 166, 116, 64);
+  const bytes = Uint8Array.from(atob(canvas.toDataURL("image/png").split(",")[1]), (c) =>
+    c.charCodeAt(0),
+  );
+  transfer.items.add(new File([bytes], "task-paste.png", { type: "image/png" }));
+  element.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }),
+  );
+  await until(() => named("移除附件 task-paste.png"), "pasted image thumbnail");
+  await click("移除附件 task-paste.png");
+  check(!named("移除附件 task-paste.png"), "Image removal failed");
+  element.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }),
+  );
+  await until(() => named("预览 task-paste.png"), "pasted image reimport");
+  const files = new DataTransfer();
+  files.items.add(
+    new File(["TASK_COMPOSER_FILE_CONTENT"], "task-drop.txt", { type: "text/plain" }),
+  );
+  document
+    .querySelector(".inbox-composer")!
+    .dispatchEvent(new DragEvent("drop", { dataTransfer: files, bubbles: true, cancelable: true }));
+  await until(() => named("移除附件 task-drop.txt"), "dropped file card");
+  await until(() => !named("保存任务")?.disabled, "file imports finished");
+  await click("保存任务");
+  const saved = await item(entry.id);
+  check(
+    saved.mentionIds?.length === 2 && saved.attachments?.length === 2,
+    "Supplementary inputs were not stored",
+  );
+  check(
+    resources.filter((resource) => saved.mentionIds!.includes("resource:" + resource.id)).length ===
+      2,
+    "Stored mention IDs differ from selected resources",
+  );
+  await close();
+  await open(saved);
+  const restored = await until(() => supplementaryEditor(), "reopened supplementary editor");
+  check(
+    restored.querySelectorAll('[data-type="mention"]').length === 2,
+    "Reopening lost rich resource references",
+  );
+  check(
+    named("预览 task-paste.png") && named("移除附件 task-drop.txt"),
+    "Reopening lost attachments",
+  );
+  await click("预览 task-paste.png");
+  await until(() => document.querySelector(".image-viewer img"), "full image preview");
+  await capture("task-composer-image-preview");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await click("关闭图片预览", dialog);
+  await until(() => !document.querySelector('[role="dialog"]'), "image preview closed");
+  await capture("task-composer-saved");
+  await click("添加文件或图片");
+  const project = useHub
+    .getState()
+    .workspaces.find((workspace) => workspace.id === saved.workspaceId)!.path;
+  return {
+    id: saved.id,
+    marker,
+    path: project + "/task-file.txt",
+    mentionIds: saved.mentionIds,
+    syntheticPasteAndDrop: true,
+    saveAndReopen: true,
+    enterIsNewline: true,
+  };
+}
+
+async function composerExecute(prepared: { id: string; marker: string }) {
+  await until(() => named("移除附件 task-file.txt"), "real native file picker imported task file");
+  await until(() => !named("确认并执行")?.disabled, "imports finished before confirmation");
+  await click("保存任务");
+  const saved = await item(prepared.id);
+  check(saved.attachments?.length === 3, "Native file selection did not persist");
+  await close();
+  await open(saved);
+  const restored = await until(() => supplementaryEditor(), "second restored task editor");
+  restored.editor.commands.setTextSelection(restored.editor.state.doc.content.size - 1);
+  restored.editor.view.focus();
+  await sleep(100);
+  restored.editor.commands.insertContent(" 重新打开后继续补充要求。");
+  // Programmatic Tiptap updates occur outside React's discrete input event.
+  // Allow the parent draft to commit before clicking the execution button.
+  await sleep(100);
+  await click("确认并执行");
+  const completed = await stage(prepared.id, "review");
+  const session = useHub.getState().sessions.find((session) => session.id === completed.sessionId);
+  const first = session?.messages.find((message) => message.role === "user");
+  check(
+    first?.mentionIds?.length === 2 && first.attachments?.length === 3,
+    "Execution conversation lost supplementary inputs",
+  );
+  check(completed.note.includes("重新打开后"), "Editing after reopen lost note");
+  const demo = await taskInbox.create(
+    {
+      ...draft("补充说明：布局与预览", "BOARD_QUICK"),
+      note: completed.note,
+      mentionIds: completed.mentionIds,
+      attachments: completed.attachments,
+    },
+    "clarify",
+  );
+  await close();
+  check(errors.length === 0, "Task composer page errors: " + errors.join("\n"));
+  return {
+    ...prepared,
+    id: demo.id,
+    executedTask: completed.id,
+    sessionId: completed.sessionId,
+    nativeFilePicker: true,
+    attachments: saved.attachments.map((attachment) => ({
+      name: attachment.name,
+      size: attachment.size,
+    })),
+    errors,
+  };
+}
+
+async function composerLayout({
+  id,
+  theme,
+  width,
+}: {
+  id: string;
+  theme: "light" | "dark";
+  width: number;
+}) {
+  await close();
+  useTheme.getState().set({ mode: theme });
+  await getCurrentWindow().setSize(new LogicalSize(width, width === 1050 ? 700 : 940));
+  await until(
+    () => document.documentElement.dataset.theme === theme && innerWidth === width,
+    "task composer theme and viewport",
+  );
+  await open(await item(id));
+  const element = await until(() => supplementaryEditor(), "task composer layout editor");
+  element.scrollIntoView({ block: "center" });
+  await sleep(120);
+  const rect = document.querySelector(".inbox-composer")!.getBoundingClientRect();
+  check(
+    rect.width >= 250 && rect.right <= innerWidth && rect.left >= 0,
+    "Task composer overflows window",
+  );
+  const actions = ["保存任务", "确认待执行", "确认并执行"].map((label) =>
+    named(label)!.getBoundingClientRect(),
+  );
+  check(
+    actions.every((rect) => rect.bottom <= innerHeight && rect.right <= innerWidth),
+    "Task footer obscured by rich editor",
+  );
+  await capture(`task-composer-${theme}-${width}`);
+  return { theme, width, editorWidth: rect.width, footerVisible: true, attachments: 3, errors };
+}
+
+async function refinedTaskForm() {
+  await close();
+  useTheme.getState().set({ mode: "light" });
+  await click("在待澄清新建任务");
+  const modal = document.querySelector(".task-inbox-create-modal")!;
+  check(!modal.querySelector(".inbox-create-validation"), "Empty form shows a title warning");
+  check(named("创建任务", modal)?.disabled, "Empty title must still prevent creation");
+  const stageRect = named("创建阶段", modal)!.getBoundingClientRect();
+  const titleLabel = field("任务名称")!.closest(".inbox-field")!;
+  const stageToTitleGap = titleLabel.getBoundingClientRect().top - stageRect.bottom;
+  check(stageToTitleGap >= 19, "Creation stage is touching the task name");
+  await fill("任务名称", "表单精简：保留补充说明与操作权限");
+  await fill("任务说明", "BOARD_QUICK 验证精简后的任务表单");
+  await fill("补充说明", "统一输入补充要求，不再单独填写待澄清内容。");
+  check(!field("待澄清内容"), "Removed clarification input is still present");
+  const settings = modal.querySelector<HTMLDetailsElement>(".inbox-execution-settings")!;
+  check(
+    modal.querySelectorAll('[aria-label="操作权限"]').length === 1 &&
+      settings &&
+      !settings.open &&
+      settings.querySelector("summary")?.textContent?.includes("请求批准"),
+    "Task permission must have one control in a collapsed section with its current value",
+  );
+  settings.querySelector("summary")!.click();
+  await until(() => settings.open, "execution settings expanded");
+  const permission = named("操作权限", modal)!;
+  permission.focus();
+  permission.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  const auto = await until(
+    () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent === "自动审批",
+      ),
+    "auto permission option",
+  );
+  auto.focus();
+  auto.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await until(() => permission.textContent?.includes("自动审批"), "permission selected");
+  settings.querySelector("summary")!.click();
+  check(!settings.open, "Execution settings cannot collapse after selection");
+  check(
+    settings.querySelector("summary")?.textContent?.includes("自动审批"),
+    "Collapsed settings did not update the selected permission",
+  );
+  const composer = modal.querySelector(".inbox-composer")!;
+  const inputRect = composer.getBoundingClientRect();
+  const attach = named("添加文件或图片", modal)!;
+  const attachRect = attach.getBoundingClientRect();
+  check(
+    attachRect.left >= inputRect.left &&
+      attachRect.right <= inputRect.right &&
+      attachRect.top >= inputRect.top &&
+      attachRect.bottom <= inputRect.bottom &&
+      !attach.textContent?.trim(),
+    "Attachment entry must be an icon inside the supplementary input",
+  );
+  check(
+    !modal.querySelector(".inbox-composer-hint") && !modal.textContent?.includes("Enter 换行"),
+    "Supplementary input still shows redundant help text",
+  );
+  await capture("refined-create-form-light");
+  await click("创建任务", modal);
+  const listed = await until(
+    async () => (await all()).find((entry) => entry.title === "表单精简：保留补充说明与操作权限"),
+    "clarification task created without separate input",
+  );
+  // Board summaries omit the supplementary note. Verify the saved full detail.
+  const created = await item(listed.id);
+  check(
+    taskInboxStage(created) === "clarify" &&
+      created.permissionMode === "auto" &&
+      created.note.includes("统一输入补充要求"),
+    "Refined form lost the task stage, permission, or note",
+  );
+  await close();
+  return {
+    taskId: created.id,
+    stageToTitleGap,
+    clarificationInputRemoved: true,
+    attachmentIconInsideInput: true,
+    permissionControls: 1,
+    permissionCollapsedByDefault: true,
+    emptyTitleWarningRemoved: true,
+    permissionSaved: created.permissionMode,
+    stage: taskInboxStage(created),
+    errors,
+  };
+}
+
+async function refinedTaskFormLayout({
+  id,
+  theme,
+  width,
+}: {
+  id: string;
+  theme: "light" | "dark";
+  width: number;
+}) {
+  await close();
+  useTheme.getState().set({ mode: theme });
+  await getCurrentWindow().setSize(new LogicalSize(width, width === 1050 ? 700 : 940));
+  await until(
+    () => document.documentElement.dataset.theme === theme && innerWidth === width,
+    "task form theme and viewport",
+  );
+  const inspect = async (root: Element) => {
+    const composer = root.querySelector<HTMLElement>(".inbox-composer")!;
+    const title = root.querySelector<HTMLElement>('[aria-label="任务名称"]')!;
+    const instruction = root.querySelector<HTMLElement>('[aria-label="任务说明"]')!;
+    const note = root.querySelector<HTMLElement>('[aria-label="补充说明"]')!;
+    const background = getComputedStyle(composer).backgroundColor;
+    check(background === getComputedStyle(title).backgroundColor, "Input backgrounds differ");
+    check(background !== "rgba(0, 0, 0, 0)", "Supplementary input has no background");
+    const gaps = [...root.querySelectorAll<HTMLElement>(".inbox-field")]
+      .filter(visible)
+      .map((group) => {
+        const label = group.querySelector<HTMLElement>(":scope > span")!;
+        const control = label.nextElementSibling!;
+        return control.getBoundingClientRect().top - label.getBoundingClientRect().bottom;
+      });
+    check(
+      gaps.every((gap) => Math.abs(gap - 8) <= 1),
+      "Field labels have inconsistent spacing",
+    );
+    const resting = getComputedStyle(composer).borderColor;
+    for (const element of [title, instruction, note]) {
+      element.focus({ preventScroll: true });
+      check(
+        getComputedStyle(element).outlineStyle === "none" &&
+          getComputedStyle(composer).outlineStyle === "none" &&
+          getComputedStyle(composer).boxShadow === "none",
+        "Focused input has an outer ring or shadow",
+      );
+    }
+    check(getComputedStyle(composer).borderColor !== resting, "Editor focus has no visible state");
+    const settings = root.querySelector<HTMLDetailsElement>(".inbox-execution-settings")!;
+    check(!settings.open, "Permission is expanded by default");
+    const rect = composer.getBoundingClientRect();
+    check(rect.right <= innerWidth && rect.left >= 0, "Supplementary input overflows window");
+    note.scrollIntoView({ block: "center" });
+    return { background, labelGaps: gaps, composerWidth: rect.width, outerFocusRing: false };
+  };
+  await click("在待澄清新建任务");
+  const modal = document.querySelector(".task-inbox-create-modal")!;
+  const create = await inspect(modal);
+  await capture(`task-form-create-${theme}-${width}`);
+  await click("取消", modal);
+  await until(() => !document.querySelector(".task-inbox-create-modal"), "creation dialog closed");
+  await open(await item(id));
+  const detail = document.querySelector(".inbox-task-detail")!;
+  const edit = await inspect(detail);
+  check(
+    field("补充说明")?.textContent?.includes("统一输入补充要求"),
+    "Reopening lost supplementary text",
+  );
+  await capture(`task-form-edit-${theme}-${width}`);
+  await close();
+  check(errors.length === 0, "Task form page errors: " + errors.join("\n"));
+  return { theme, width, create, edit, saveAndReopen: true, errors };
+}
+
+async function prepareDragFeedback({ scenario }: { scenario: string }) {
+  await close();
+  useTheme.getState().set({
+    mode: scenario === "cancel" ? "dark" : "light",
+    motion: scenario === "cancel" ? "reduce" : "system",
+  });
+  await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+  await until(() => innerWidth === 1440, "drag feedback viewport");
+  return prepareNativeDrag({ scenario });
+}
+
+async function inspectDragFeedback({
+  id,
+  scenario,
+  preview: expected,
+}: {
+  id: string;
+  scenario: string;
+  preview: { left: number; top: number; width: number; height: number };
+}) {
+  const preview = await until(
+    () => {
+      const element = document.querySelector<HTMLElement>(".inbox-task-drag-preview");
+      if (!element) return;
+      const rect = element.getBoundingClientRect();
+      return Math.abs(rect.left - expected.left) <= 1.5 && Math.abs(rect.top - expected.top) <= 1.5
+        ? element
+        : undefined;
+    },
+    "card preview follows trusted pointer to target",
+    15000,
+  );
+  const source = card(id)!;
+  const rect = preview.getBoundingClientRect();
+  check(
+    Math.abs(rect.width - expected.width) <= 1 &&
+      Math.abs(rect.height - expected.height) <= 1 &&
+      preview.textContent?.includes(source.querySelector(".inbox-task-title")!.textContent!) &&
+      preview.textContent?.includes("Codex"),
+    "Dragged preview lost card geometry or content",
+  );
+  check(
+    getComputedStyle(preview).pointerEvents === "none" &&
+      preview.getAttribute("aria-hidden") === "true" &&
+      Number(getComputedStyle(source).opacity) < 0.5 &&
+      document.elementFromPoint(rect.left + 5, rect.top + 5)?.closest("[data-board-column]"),
+    "Drag preview blocks hit testing or has no source placeholder",
+  );
+  check(
+    scenario === "invalid-review"
+      ? !document.querySelector(".inbox-column.drop-active")
+      : !!document.querySelector(".inbox-column.drop-active"),
+    "Drag feedback does not match destination validity",
+  );
+  await capture("drag-preview-" + scenario);
+  return {
+    scenario,
+    pointerError: { x: rect.left - expected.left, y: rect.top - expected.top },
+    width: rect.width,
+    height: rect.height,
+    pointerEvents: getComputedStyle(preview).pointerEvents,
+    reducedMotion: document.documentElement.dataset.motion === "reduce",
+    sourcePlaceholder: true,
+  };
+}
+
 const jobs: Record<string, (args: any) => Promise<unknown>> = {
+  ...taskSummaryChecks({ click, fill, capture, all, until, errors }),
+  composerDebug: async () => ({
+    html: supplementaryEditor()?.outerHTML,
+    active: document.activeElement?.outerHTML,
+    suggestions: document.querySelector(".mention-popup")?.outerHTML,
+    resources: useHub
+      .getState()
+      .resources.filter((resource) => resource.path.includes("task-composer"))
+      .map(({ id, name, path, kind }) => ({ id, name, path, kind })),
+    workspace: useHub.getState().workspaces,
+  }),
+  composerPrepare,
+  composerExecute,
+  composerLayout,
+  refinedTaskForm,
+  refinedTaskFormLayout,
+  prepareDragFeedback,
+  inspectDragFeedback,
+  editing,
+  prepareNativeDrag,
+  checkNativeDrag,
+  inspectEditing,
+  checkKeyboardExecution,
+  statusSync,
   emptyState,
   seed,
   layout,

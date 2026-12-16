@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const sources = [
   ["browser-events", "js"],
+  ["browser-navigation", "js"],
   ["browser-mirror", "js"],
   ["browser-picker", "js"],
   ["browser-tools", "js"],

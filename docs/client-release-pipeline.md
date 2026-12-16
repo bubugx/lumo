@@ -2,6 +2,29 @@
 
 本流程管理桌面客户端版本、四个平台的构建产物、GitHub Release、官网下载清单与桌面签名更新。服务端部署、移动端版本号和 npm 插件发布继续使用各自的版本与入口。
 
+## 流程与职责
+
+入口是 `.github/workflows/client-release.yml`：固定来源 SHA、校验版本及成功的主分支 Verify，判断本次是否需要构建或同步，并将决定写入 Actions Summary。普通功能提交没有改变桌面版本时，到这里结束。
+
+实际发布调用 `.github/workflows/client-release-build.yml`。只有需要构建或同步的运行进入发布并发组；检查构建使用独立的并发组。这样普通 Verify 完成事件不再排在一小时的构建后面，也不会占用正式发布的等待位置。正式发布仍串行执行，既有防版本回退检查继续生效。GitHub 的并发组不保证 FIFO，并且只保留一个等待运行；应在当前版本完成发布和官网同步后，再合并下一份版本 PR。
+
+```mermaid
+flowchart TD
+  A[主分支 Verify 成功 / tag / 手动运行] --> P[计划：固定 SHA、版本、验证记录]
+  P -->|版本未变化| N[记录无需发布，结束]
+  P -->|新构建| F[macOS 证书与更新密钥实际签名预检]
+  F --> B[四平台并行构建]
+  P -->|复用成功归档| R[检查运行身份、四平台成功记录和归档有效期]
+  B --> V[汇总：来源、大小、哈希、签名校验]
+  R --> V
+  V --> G[草稿上传、核对附件、公开 Release]
+  P -->|已公开版本 / sync| S[官网同步]
+  G -->|publish| S
+  S --> E[公网下载、验签、更新接口验收]
+```
+
+产品构建始终 checkout 计划中经过验证的 SHA。汇总与官网同步另外 checkout 计划中的 `tooling_sha`，并在该目录安装其冻结依赖。自动发布使用刚通过 Verify 的来源提交作为工具版本，避免主分支在验证结束前又有新提交时，依赖尚未验证的新工具而失败。手动恢复使用本次工作流提交中的工具，该提交也必须有成功的主分支 Verify。修复发布脚本后可以恢复旧版本，无须改变旧 tag 或重新编译客户端。汇总仍从产品源码目录读取移动版本，所有平台的 `release-source.json` 必须匹配原始产品 SHA。
+
 ## 正常发布
 
 1. 功能 PR 使用 Conventional Commits 的 squash 标题合并，例如 `fix: correct task recovery`、`feat: add task filters`。`fix` 默认递增 patch，`feat` 默认递增 minor，破坏性变更遵循 Release Please 的 SemVer 规则；普通文档和维护提交通常不单独触发版本递增。
@@ -9,7 +32,7 @@
 3. 主分支验证成功后，`Prepare release` 自动创建或更新一份草稿 Release PR。它更新 `apps/desktop/version.txt`、桌面 package、Tauri、Cargo、Cargo.lock、Release Please manifest，以及 `docs/releases/<version>.json` 更新说明。移动端和插件版本不随之修改。
 4. 核对版本与说明，将 Release PR 标为可评审并合并。机器人通过 `GITHUB_TOKEN` 写入分支后显式 dispatch `Verify`，保证验证属于该分支的实际 HEAD，不依赖机器人写入再次触发 push 事件。
 5. 合并后的 `Verify` 成功时，`Client release` 检测桌面版本是否相对第一父提交改变。普通主分支提交不会重发同一版本。目标 SHA 必须在当前 `main` 历史中，并有本仓库同一 SHA 的成功 `Verify` push 记录。
-6. 四个平台固定 checkout 该 SHA 后构建。正式桌面更新签名必须与仓库公钥匹配；每个平台输出 `release-source.json`，记录 SHA、桌面和移动版本、平台、检查或正式构建类型、构建时的服务 origin。
+6. 正式新构建先在 macOS runner 解码、导入既有 P12，核对固定证书指纹，并对小文件实际签名；更新私钥也对小文件签名，使用既有公钥验证内容和签名绑定的版本。失败时停止四平台编译。四个平台固定 checkout 产品 SHA 后构建，每个平台输出 `release-source.json`，记录 SHA、桌面和移动版本、平台、检查或正式构建类型、构建时的服务 origin。
 7. 汇总步骤要求所有平台齐全，逐一核对来源、版本、服务地址、文件大小、SHA-256，以及三种桌面更新的签名和签名绑定的版本。验证后生成 `release-provenance.json`，保存源提交和全部附件的哈希清单。
 8. 所有产物验证成功后才创建 `v<version>` tag 和草稿 Release。上传后再次核对完整附件清单，再公开 Release。创建 tag 与发布由同一流水线执行，不依赖 `GITHUB_TOKEN` 推送 tag 去触发另一个工作流。
 9. 官网同步从已公开 Release 重新读取并核对元数据、附件哈希及源 tag，然后登记下载清单与签名更新。最后实际下载产物核对 SHA-256、验签，并检查官网清单、旧版本更新接口和当前版本的 204 响应。
@@ -44,6 +67,8 @@
 
 服务器继续使用现有 `/opt/lumo` 目录、`lumo-api-1` 容器和部署账号权限。签名与官网同步的配置在构建前检查，缺少配置会停止，不生成替代密钥。
 
+macOS 预检使用临时 keychain，并在成功或失败后清理。预检和构建都继续使用 `apps/desktop/src-tauri/macos-signing.json` 中的固定身份。预检不会保存 P12、签名私钥或其密码到日志、附件和源码。
+
 ## 手动检查和失败恢复
 
 在 Actions → Client release → Run workflow，工作流分支选择 `main`，`ref` 填已经通过主分支验证的完整 SHA 或 tag。留空时使用本次运行对应的主分支提交。
@@ -57,6 +82,8 @@
 
 构建失败时可重跑失败 job；同一 workflow run 已成功的平台产物保留 14 天。上传失败时，已创建的同源 tag 与草稿继续使用；草稿中的不完整或不匹配附件可以替换。正式公开后，附件不允许删除、替换或改变源提交。
 
+例如，只有 macOS Intel 构建失败时，在该运行选择 **Re-run failed jobs**。不要选择 Re-run all jobs，否则会主动重编译另外三个已经成功的平台。
+
 四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 保持原始源 SHA，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行属于本仓库主分支、其工作流提交通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
 
 这一恢复入口使用当前已通过主分支 Verify 的工作流提交中的发布工具，客户端版本配置和产物仍固定在原源 SHA；因此发布脚本修复后可以恢复既有版本，无需重新编译。`mode=sync` 配合原运行 ID，也可以使用已验证的新工具修复既有版本的分发。GitHub 的按标签查询不返回草稿；发布器会另外分页查找草稿，同标签有多个草稿时稳定恢复最早的一个。
@@ -64,6 +91,56 @@
 官网同步失败后优先重跑 `sync` job，或者用 `mode=sync`、`ref=v<version>` 发起新运行。下载清单发布与更新数据库登记均可重试；旧运行不能把较新官网下载或签名更新清单回退。两个登记步骤不承诺跨文件系统与 SQLite 的分布式事务，部分完成时以相同版本重试收敛。
 
 如果已经公开的安装包确实需要修改，创建新版本；不要移动已有 tag，也不要覆盖公开附件。
+
+| 失败位置 | 恢复入口 | 是否重新编译 |
+| --- | --- | --- |
+| 版本计划或配置检查 | 修复实际配置后重新运行相同 ref | 尚未开始编译 |
+| 签名预检 | 恢复原 P12、对应密码或更新密钥后重跑失败 job | 预检成功后才开始 |
+| 某个平台构建 | 原运行 Re-run failed jobs | 只重跑失败平台 |
+| 汇总、GitHub API 或上传 | 原运行重跑失败 job；发布工具已修复时使用 `artifact_run_id` | 复用成功归档 |
+| 公开 Release 后官网同步 | `mode=sync`、`ref=v<version>` | 否；无需旧构建归档 |
+| 归档已过期或缺失 | 从同一已验证源码重新构建 | 是；不能跳过来源和签名校验 |
+
+复用归档时，计划阶段要求旧运行为本仓库主分支的已完成 Client release，工作流来源提交通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持改造前的直接构建 job 和改造后的可复用工作流 job。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
+
+GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 时，最多尝试三次，单次重试等待不超过 5 秒。普通权限 403、404、较长限流直接失败，错误保留 HTTP 状态和 GitHub request ID。POST、PATCH 和上传不做盲目重试；重跑发布步骤时先读取既有草稿和附件，再补齐缺失内容。
+
+遇到 `Resource not accessible by integration` 时，核对失败请求、job 的实际 token 权限、仓库规则与限流状态。不能仅凭 YAML 中的 `contents: write` 就判断仓库一定接受写入。恢复方式是先修复实际权限问题，再复用已验证归档；不要通过移动 tag 或覆盖公开附件绕过错误。历史 0.1.70 的 403 未取得足够证据定位到某一条仓库规则，本次不将其宣称为已重现并修复。
+
+## 构建速度与缓存
+
+| 平台 | Runner | 构建与缓存 |
+| --- | --- | --- |
+| macOS ARM64 | `macos-26`，Apple Silicon | 原生 `aarch64-apple-darwin`，消除此前 Intel 到 ARM64 的交叉构建；Rust 依赖缓存 |
+| macOS Intel | `macos-26-intel` | 原生 `x86_64-apple-darwin`，沿用已有 Rust 缓存 key |
+| Windows x64 | `windows-2025` | 原生 MSVC，沿用已有 Rust 缓存 key |
+| Android ARM64 | `ubuntu-24.04` | JDK 17、固定 SDK / NDK / CMake 版本；缓存项目 `.tools/gradle`，启用 Gradle build cache |
+
+Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢出。pnpm 使用冻结 lockfile 和 store 缓存。Rust 禁用 release 增量编译；缓存按系统、架构、目标和依赖区分，不合并 Verify 的测试 profile 与 release profile。正式安装包、更新归档和 APK 已经压缩，Actions 上传使用 `compression-level: 0`，避免再次压缩消耗 CPU。
+
+缓存可被淘汰，依赖、Rust 版本和 runner 镜像变化也可能使其失效。冷构建仍需完整编译。ARM64 原生构建与 Gradle 缓存的实际提速，要以修改后的首次冷运行和后续热运行测量；不能把历史的汇总或同步耗时当作四平台构建耗时。
+
+暂不改变现有 Rust 的 `opt-level=s`、thin LTO、`codegen-units=1`，也不删除模型、渲染和其他运行功能来缩短编译。构建速度优化集中在 runner、缓存、排队和失败恢复。
+
+## 近期故障与耗时审查（2026-12-16）
+
+核对了公开 GitHub API 中最近 30 次 Client release 运行及代表性运行的 job / step 时间，同时核对仓库发布记录和保留的 0.1.70 错误日志。以下为客户端构建 step 的实际耗时，包含前端、原生编译及打包，不将整个 step 都记为 Rust 编译时间。
+
+| 发布 / 运行 | ARM64 macOS | Intel macOS | Windows | Android | 结果与原因 |
+| --- | --- | --- | --- | --- | --- |
+| [0.1.65 / 48594417055](https://github.com/bubugx/lumo/actions/runs/48594417055) | 44:11 | 48:02 | 17:53 | 6:03 | 发布成功；整轮 56:33，两个 macOS 均使用 Intel runner，尚无 Rust 构建缓存步骤 |
+| [0.1.66 / 49092522873](https://github.com/bubugx/lumo/actions/runs/49092522873) | 45:48 | 26:11 | 18:20 | 4:15 | 发布成功；整轮 49:19，ARM64 仍为 Intel 交叉构建 |
+| [0.1.69 / 49435855381](https://github.com/bubugx/lumo/actions/runs/49435855381) | 未开始 | 未开始 | 19:35 | 0:44 后失败 | macOS 证书导入失败；Android 在构建 step 失败，公开注解未给出足够细节，未猜测其具体原因 |
+| [0.1.70 / 49693649130](https://github.com/bubugx/lumo/actions/runs/49693649130) | 45:47 | 38:51 | 19:38 | 4:04 | 四平台构建成功；后续 Release 创建 403，重复尝试后人工恢复。更早一轮另发生过证书导入失败和 Vite 约 2 GiB 堆溢出 |
+| [0.1.71 / 49713236429](https://github.com/bubugx/lumo/actions/runs/49713236429) | 52:52 | 34:32 | 10:38 | 6:10 | 四平台与汇总验签成功，发布步骤失败；整轮 59:41。仓库根 API 尾斜杠问题已由既有 `5291074` 修复 |
+
+另一个[普通主分支运行 49714953472](https://github.com/bubugx/lumo/actions/runs/49714953472) 于 04:02:36 UTC 创建，计划 job 到 04:49:37 UTC 才开始：等待 **47 分 01 秒**，实际计划只运行 **20 秒**，构建、发布与同步全部跳过。此前全工作流的 `client-release` 并发组把无须发布的计划也锁在长构建后面；入口与实际发布分离直接消除了这类排队。
+
+0.1.71 的 ARM64 job 还用了 2:54 保存 Rust 缓存。因此不能把“配置缓存”视为已经证明提速；必须比较命中情况、恢复和保存开销。Windows 同轮的构建 step 为 10:38，低于此前多轮约 18–20 分钟，但版本和 runner 同时变化，不能把全部差异归因于缓存。
+
+已经合入远端的修复（`b62b24d`、`431d61b`）包括归档恢复、分页查找草稿、组件型 Release Please 分支发现，以及生成元数据的 Prettier 格式化。本轮在保留这些修复后继续优化，不重复创建版本 PR 或重新发布历史版本。
+
+判断一次发布成功，应同时确认该运行确实执行了 `release` 和需要的 `sync`，二者成功，附件和公网验收记录完整。仅有计划 job 成功、其余全部跳过的绿色运行，表示“本次无须发布”。
 
 ## 本地归档与既有手动入口
 
@@ -95,4 +172,6 @@ Actions 保留 `release-metadata` 和 `distribution-verification` 两份产物�
 
 本地回归测试使用真实 Ed25519 签名与临时文件，模拟 GitHub 接口和分发服务，覆盖版本漂移、混合来源、错误公钥、上传中断、公开附件不可覆盖、源 tag 冲突、旧版本发布和官网回退、分发下载损坏及更新接口不一致。`actionlint` 检查工作流语法与表达式。
 
-实际 GitHub 多平台构建、仓库 Secrets 和服务器 SSH 权限，需要在合并后由首次工作流验证；本地模拟不等同于真实发布或客户端安装验收。
+本轮本地执行 `node --experimental-strip-types --test scripts/tests/*.test.mjs`：69 项，68 通过，1 项既有持久证书集成检查按默认条件跳过，0 失败。新增验证使用真实 Tauri 临时密钥签名，拒绝错误公钥和损坏私钥；覆盖归档过期 / 缺失、可复用 job 名称、主分支持续推进时的工具固定、旧版本同步的工具验证、读取重试上限和写入不盲重试。发布相关脚本的 ESLint、全部变更文件的 Prettier、四个工作流的 actionlint 1.7.12 校验均通过。actionlint 本轮禁用了未安装的 ShellCheck 集成，不将其记作 ShellCheck 验证。
+
+实际 GitHub 多平台构建、仓库 Secrets 和服务器 SSH 权限，需要在合并后由首次工作流验证；本地模拟不等同于真实发布或客户端安装验收。尤其是原生 ARM64 runner、Gradle 热缓存和持久 P12 的 CI 预检，尚不能依据本地测试宣称已有线上提速或首次发布成功率保证。

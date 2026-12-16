@@ -79,6 +79,7 @@ pub struct Process {
     next: Arc<AtomicU64>,
     connection: Arc<Connection>,
     reused_thread: Option<String>,
+    connection_reused: bool,
     successful: AtomicBool,
     outcome_claimed: AtomicBool,
     pub cancel: watch::Sender<bool>,
@@ -92,6 +93,7 @@ pub struct Process {
     driver_started: AtomicBool,
     acp_prompt_started: AtomicBool,
     driver_done: watch::Sender<bool>,
+    lease_returned: watch::Sender<bool>,
     previous: Mutex<std::collections::HashSet<String>>,
     event_ids: Mutex<std::collections::HashSet<String>>,
     claude_message: Mutex<String>,
@@ -436,6 +438,14 @@ impl Process {
         *initialized = Some(value.clone());
         Ok(value)
     }
+    async fn initialize_acp(&self) -> Result<Value, String> {
+        let mut initialized = self.connection.initialized.lock().await;
+        if let Some(value) = initialized.as_ref() { return Ok(value.clone()); }
+        let value = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
+        if value["protocolVersion"] != 1 { return Err("ACP 版本不兼容".into()); }
+        *initialized = Some(value.clone());
+        Ok(value)
+    }
     async fn initialize_claude(&self) -> Result<Value, String> {
         let mut initialized = self.connection.initialized.lock().await;
         if let Some(value) = initialized.as_ref() {
@@ -575,12 +585,24 @@ pub(crate) async fn text_draft(
     cancel: Option<watch::Receiver<bool>>,
     key: Option<String>,
 ) -> Result<String, String> {
+    text_draft_with_progress(request, path, cancel, key, None, false).await
+}
+pub(crate) async fn text_draft_with_progress(
+    request: RunRequest,
+    path: String,
+    cancel: Option<watch::Receiver<bool>>,
+    key: Option<String>,
+    progress: Option<EventSink>,
+    reuse: bool,
+) -> Result<String, String> {
     let limit = if cancel.is_some() { 512 * 1024 } else { 10_000 };
     let deadline = Duration::from_secs(if cancel.is_some() { 120 } else { 48 });
     let text = Arc::new(std::sync::Mutex::new(Vec::<(Value, String)>::new()));
     let buffer = text.clone();
     let (finished, mut result) = watch::channel(None);
-    let sink = Arc::new(move |event: AgentEvent| match event.kind.as_str() {
+    let sink = Arc::new(move |event: AgentEvent| {
+      if let Some(progress) = &progress { progress(event.clone()); }
+      match event.kind.as_str() {
         "text" => {
             let Some(chunk) = event.data["text"].as_str() else { return };
             let mut buffer = buffer.lock().unwrap();
@@ -598,10 +620,24 @@ pub(crate) async fn text_draft(
         }
         "done" => { finished.send_replace(Some(event.data)); }
         _ => {}
-    });
+    }});
     let started = std::time::Instant::now();
-    let process = timeout(deadline, launch_with_sink(request, key, path, sink))
-        .await.map_err(|_| "Agent 启动超时，请重试")??;
+    let cancelled = async {
+        if let Some(mut cancel) = cancel {
+            let _ = cancel.wait_for(|value| *value).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(cancelled);
+    // Cancellation also covers preparation/startup. launch_context has no
+    // suspension point between spawning a child and registering its supervisor.
+    let process = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err("已停止生成".into()),
+        process = timeout(deadline, launch_context(request, key, path, sink, None, reuse, None)) =>
+            process.map_err(|_| "Agent 启动超时，请重试")??,
+    };
     let outcome = timeout(deadline.saturating_sub(started.elapsed()), async {
         execute(process.clone()).await?;
         let outcome = result.wait_for(Option::is_some).await.map_err(|_| "Agent 已断开")?;
@@ -616,12 +652,16 @@ pub(crate) async fn text_draft(
     });
     let outcome = tokio::select! {
         result = outcome => result.unwrap_or_else(|_| Err("Agent 生成超时，请重试".into())),
-        _ = async {
-            if let Some(mut cancel) = cancel { let _ = cancel.wait_for(|value| *value).await; }
-            else { std::future::pending::<()>().await; }
-        } => Err("已停止生成".into()),
+        _ = &mut cancelled => Err("已停止生成".into()),
     };
-    let _ = timeout(Duration::from_secs(2), process.stop_probe()).await;
+    if outcome.is_ok() && reuse {
+        let mut returned = process.lease_returned.subscribe();
+        if timeout(Duration::from_secs(2), returned.wait_for(|value| *value)).await.is_err() {
+            process.connection.close();
+        }
+    } else {
+        let _ = timeout(Duration::from_secs(2), process.stop_probe()).await;
+    }
     outcome
 }
 
@@ -694,7 +734,10 @@ async fn launch_context(
         .map(|root| crate::agent_storage::prepare_agent(std::path::Path::new(root), &req.agent))
         .transpose()?
         .flatten();
-    let pool_key = if allow_pool && adapter.reusable() {
+    let fresh = req.action.as_deref() == Some("textDraft");
+    // Claude stream-json retains one conversation per process. Independent
+    // drafts may only share transports which can create a fresh native session.
+    let pool_key = if allow_pool && adapter.reusable() && (!fresh || matches!(req.agent.protocol.as_str(), "codex" | "acp")) {
         let configuration = crate::agent_storage::connection_stamp(&req.agent, &prepared)?;
         let native_stamp = native_context.as_ref().map(|fence| fence.stamp());
         if let Some(stamp) = &native_stamp {
@@ -710,7 +753,7 @@ async fn launch_context(
     };
     if let Some((identity, slot)) = &pool_key {
         if let Some((connection, thread)) =
-            crate::provider_connections::take(identity, slot, req.resume_id.as_deref(), &req.session_id)
+            crate::provider_connections::take(identity, slot, req.resume_id.as_deref(), &req.session_id, fresh)
         {
             req.profile = connection.effective_profile.clone();
             req.mcp_servers = connection.effective_mcp.clone();
@@ -929,6 +972,8 @@ fn make_process(
     adapter: &'static dyn providers::ProviderAdapter,
     native_context: Option<Arc<dyn context::NativeContext>>,
 ) -> Arc<Process> {
+    let reused_connection = reused_thread.is_some();
+    let reused_thread = reused_thread.filter(|thread| !thread.is_empty());
     let (cancel, cancel_guard) = watch::channel(false);
     let (done, _) = watch::channel(false);
     let proc = Arc::new(Process {
@@ -952,6 +997,7 @@ fn make_process(
         secrets: connection.secrets.clone(),
         connection: connection.clone(),
         reused_thread,
+        connection_reused: reused_connection,
         successful: AtomicBool::new(false),
         outcome_claimed: AtomicBool::new(false),
         finishing: AtomicBool::new(false),
@@ -959,6 +1005,7 @@ fn make_process(
         driver_started: AtomicBool::new(false),
         acp_prompt_started: AtomicBool::new(false),
         driver_done: watch::channel(false).0,
+        lease_returned: watch::channel(false).0,
         previous: Mutex::new(Default::default()),
         event_ids: Mutex::new(Default::default()),
         claude_message: Mutex::new(String::new()),
@@ -971,7 +1018,7 @@ fn make_process(
         turn: Mutex::new(String::new()),
     });
     *connection.current.lock().unwrap() = Arc::downgrade(&proc);
-    proc.emit("connection",json!({"reused":proc.reused_thread.is_some(),"pid":connection.pid,"connectionId":connection.id}));
+    proc.emit("connection",json!({"reused":reused_connection,"pid":connection.pid,"connectionId":connection.id}));
     proc
 }
 fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
@@ -1020,10 +1067,11 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
         if reusable {
             let thread = p.thread.lock().await.clone();
             let (identity, slot) = pool_key.unwrap();
-            crate::provider_connections::release(p.connection.clone(), identity, slot, thread);
+            crate::provider_connections::release(p.connection.clone(), identity, slot, thread, p.request.action.as_deref() == Some("textDraft"));
         } else {
             p.connection.close();
         }
+        p.lease_returned.send_replace(true);
     });
 }
 fn json_to_toml_provider(provider: &Value) -> Result<String, String> {

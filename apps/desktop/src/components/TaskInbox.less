@@ -472,6 +472,8 @@
     border: 1px solid var(--border);
     border-radius: 7px;
     background: var(--surface);
+    touch-action: none;
+    user-select: none;
   }
   .inbox-task-card.selected {
     border-color: var(--input-border);
@@ -481,7 +483,30 @@
     background: var(--hover);
   }
   .inbox-task-card.dragging {
-    opacity: 0.4;
+    opacity: 0.35;
+  }
+  .inbox-task-drag-preview {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1000;
+    pointer-events: none;
+    border-color: var(--input-border);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+    transition: none;
+    will-change: transform;
+  }
+  .inbox-task-drag-preview .inbox-task-menu {
+    right: 9px;
+    bottom: 9px;
+    color: var(--muted);
+  }
+  .inbox-board-scroll.is-dragging,
+  .inbox-board-scroll.is-dragging .inbox-task-open {
+    cursor: grabbing;
+  }
+  .inbox-board.compact ~ .inbox-task-drag-preview .inbox-task-open {
+    padding-block: 7px;
   }
   .inbox-task-card > .lumo-checkbox {
     flex-shrink: 0;
@@ -839,63 +864,12 @@
   .inbox-task-facts > span:nth-child(odd) {
     color: var(--muted);
   }
-  .inbox-fields {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-  .inbox-field {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-    font-size: 12px;
-  }
-  .inbox-field > span {
-    font-weight: 500;
-  }
-  .inbox-field small {
-    margin-left: 6px;
-    font-size: 11px;
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .inbox-field input,
-  .inbox-field textarea {
-    width: 100%;
-    font-size: 13px;
-  }
-  .inbox-field textarea {
-    min-height: 76px;
-    resize: vertical;
-    line-height: 1.7;
-  }
   .inbox-field .inbox-instruction {
     min-height: 160px;
   }
-  .inbox-field-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-  }
-  .inbox-execution-settings {
-    border-top: 1px solid var(--border);
-    padding-top: 12px;
-    font-size: 12px;
-  }
-  .inbox-execution-settings summary {
-    cursor: pointer;
-    color: var(--text-secondary);
-  }
-  .inbox-execution-settings summary > span {
-    float: right;
-    font-size: 11px;
-  }
-  .inbox-execution-settings .inbox-field-grid {
-    margin-top: 16px;
-  }
   .inbox-editor-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
@@ -1035,6 +1009,66 @@
     }
   }
 }
+.task-board-page.task-inbox-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  container-type: inline-size;
+
+  .inbox-task-detail,
+  .inbox-task-detail.session-view {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    border-left: 0;
+  }
+  .inbox-detail-topline {
+    flex-wrap: wrap;
+  }
+  .inbox-detail-topline > div {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .inbox-open-management {
+    font-size: 11px;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  .inbox-task-detail-header {
+    padding-inline: 16px;
+  }
+  .inbox-detail-tabs {
+    padding-inline: 16px;
+    gap: 16px;
+  }
+  .inbox-detail-document,
+  .inbox-editor-fields,
+  .inbox-editor-footer,
+  .inbox-review-content {
+    padding-inline: 16px;
+  }
+  .inbox-panel-refresh-error {
+    margin: 0;
+    padding: 8px 16px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  @container (max-width: 560px) {
+    .inbox-field-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .inbox-editor-actions,
+    .inbox-review-actions {
+      flex-wrap: wrap;
+    }
+  }
+}
+
 :root[data-theme="dark"] .task-board-page {
   --inbox-attention: #d5b179;
 }
@@ -1150,40 +1184,129 @@
     margin-top: 4px;
   }
 }
+:is(.task-board-page, .task-inbox-create-modal) {
+  .inbox-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+  }
+  .inbox-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+  }
+  .inbox-field > span {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+  .inbox-field small {
+    margin: 0;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .inbox-field input,
+  .inbox-field textarea {
+    width: 100%;
+    font-size: 13px;
+  }
+  .inbox-field textarea {
+    min-height: 76px;
+    resize: vertical;
+    line-height: 1.7;
+  }
+  .inbox-field-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+  .inbox-fields .model-picker--form {
+    margin: 0;
+  }
+  .inbox-fields .model-control-label {
+    line-height: 20px;
+    font-weight: 500;
+  }
+  .inbox-execution-settings {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    font-size: 12px;
+  }
+  .inbox-execution-settings summary {
+    min-height: 28px;
+    padding-block: 4px;
+    line-height: 20px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+  .inbox-execution-settings summary > span {
+    float: right;
+    margin-left: 12px;
+    font-size: 11px;
+  }
+  .inbox-execution-settings > .inbox-field {
+    margin-top: 12px;
+  }
+  .inbox-composer {
+    border: 1px solid var(--ui-field-border);
+    background: var(--ui-field-background);
+    border-radius: var(--ui-radius);
+    box-shadow: none;
+    min-width: 0;
+  }
+  .inbox-composer:focus-within {
+    border-color: var(--text-secondary);
+    outline: none;
+  }
+  .inbox-composer .tiptap {
+    font-size: 13px;
+    min-height: 88px;
+    max-height: 240px;
+    padding: 9px 3px;
+  }
+  .inbox-composer-toolbar {
+    display: flex;
+    align-items: center;
+    padding-top: 4px;
+  }
+  .inbox-composer-toolbar .icon-button {
+    width: 30px;
+    height: 30px;
+    color: var(--text-secondary);
+  }
+  .inbox-composer-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.6;
+  }
+}
 .modal.task-inbox-create-modal {
   width: min(630px, calc(100vw - 32px));
   max-height: 90vh;
 }
-.modal.task-inbox-create-modal .modal-body > div {
+.modal.task-inbox-create-modal .modal-body {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
-.modal.task-inbox-create-modal .inbox-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.modal.task-inbox-create-modal .inbox-field {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 12px;
-}
-.modal.task-inbox-create-modal .inbox-field-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-}
-.modal.task-inbox-create-modal textarea {
-  min-height: 76px;
-  line-height: 1.7;
+.modal.task-inbox-create-modal .modal-body > .inbox-field {
+  margin: 0;
 }
 .modal.task-inbox-create-modal .inbox-instruction {
   min-height: 150px;
 }
-.modal.task-inbox-create-modal .inbox-execution-settings .inbox-field-grid {
-  margin-top: 14px;
+@media (max-width: 600px) {
+  .modal.task-inbox-create-modal .inbox-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .modal.task-inbox-rework-modal {
   width: min(500px, calc(100vw - 32px));

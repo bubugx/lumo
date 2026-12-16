@@ -1,6 +1,10 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
+  reconcileConversationScroll,
+  preserveConversationScroll,
+} from "@lumo/ui/conversation-scroll";
+import {
   historyIndexAt,
   historyOffsets,
   historyViewportRange,
@@ -25,6 +29,7 @@ export const MessageHistory = memo(function MessageHistory({
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
   const measured = useRef(new Map<string, number>());
+  const [, setGeometryRevision] = useState(0);
   const [width, setWidth] = useState(850);
   const [range, setRange] = useState(() => ({
     first: historyWindowStart(messages),
@@ -42,7 +47,6 @@ export const MessageHistory = memo(function MessageHistory({
     target === undefined ? range : historyViewportRange(offsets, offsets[target], 800);
   const first = Math.min(focused.first, Math.max(0, last - 2));
   const end = Math.min(last, focused.end);
-  const anchor = useRef<{ id: string; top: number } | "bottom" | undefined>(undefined);
   const pointerRow = useRef<string | undefined>(undefined);
   const updateRange = useRef<() => void>(() => {});
   const indexOf = (node: Node | null | undefined) => {
@@ -65,23 +69,21 @@ export const MessageHistory = memo(function MessageHistory({
     if (!forward && !backward && end - first < 96) return;
 
     const currentOffsets = historyOffsets(messages, measured.current, width);
-    const rows = host.current!.children;
-    let low = 1;
-    let high = end - first + 1;
+    const rows = host.current!.querySelectorAll<HTMLElement>(":scope > article.message");
+    let low = 0;
+    let high = rows.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
       if (rows[middle].getBoundingClientRect().bottom <= viewportTop) low = middle + 1;
       else high = middle;
     }
     const row = rows[low];
-    const visible =
-      row.getBoundingClientRect().top < viewportTop + height ? indexOf(row) : undefined;
+    const rowBounds = row?.getBoundingClientRect();
+    const visible = rowBounds && rowBounds.top < viewportTop + height ? indexOf(row) : undefined;
     const estimate = currentOffsets[first] + viewportTop - before.bottom;
     const index = visible ?? historyIndexAt(currentOffsets, estimate);
     const position =
-      visible === undefined
-        ? estimate
-        : currentOffsets[index] + viewportTop - row.getBoundingClientRect().top;
+      visible === undefined ? estimate : currentOffsets[index] + viewportTop - rowBounds!.top;
     let next = historyViewportRange(currentOffsets, position, height);
     if (atEnd) next = { first: Math.min(next.first, historyWindowStart(messages)), end: Infinity };
 
@@ -99,15 +101,18 @@ export const MessageHistory = memo(function MessageHistory({
         next.end = Math.max(next.end, keep + 1);
       }
     if (first === next.first && end === Math.min(last, next.end)) return;
-    anchor.current = atEnd
-      ? "bottom"
-      : {
-          id: messages[index].id,
-          top:
-            visible === undefined
-              ? currentOffsets[index] - position
-              : row.getBoundingClientRect().top - viewportTop,
-        };
+    preserveConversationScroll(
+      viewport,
+      atEnd
+        ? "bottom"
+        : {
+            id: `message-${messages[index].id}`,
+            offset:
+              visible === undefined
+                ? currentOffsets[index] - position
+                : rowBounds!.top - viewportTop,
+          },
+    );
     flushSync(() => setRange(next));
   };
 
@@ -151,9 +156,24 @@ export const MessageHistory = memo(function MessageHistory({
     const viewport = node?.closest<HTMLElement>(".conversation-scroll");
     if (!node || !viewport) return;
     const rows = Array.from(node.querySelectorAll<HTMLElement>(":scope > .message"));
+    let frame = 0;
+    const refresh = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        // Height changes do not necessarily emit scroll events. Recompute the
+        // spacers and visible range together, outside ResizeObserver delivery.
+        flushSync(() => setGeometryRevision((revision) => revision + 1));
+        updateRange.current();
+      });
+    };
     const measure = (row: HTMLElement) => {
       const height = row.getBoundingClientRect().height;
-      if (height > 0) measured.current.set(row.id.slice(8), height + 30);
+      const id = row.id.slice(8);
+      if (height > 0 && Math.abs((measured.current.get(id) || 0) - height - 30) > 0.5) {
+        measured.current.set(id, height + 30);
+        refresh();
+      }
     };
     const resize = new ResizeObserver((entries) =>
       entries.forEach((entry) => measure(entry.target as HTMLElement)),
@@ -162,17 +182,16 @@ export const MessageHistory = memo(function MessageHistory({
       measure(row);
       resize.observe(row);
     }
-    const previous = anchor.current;
-    anchor.current = undefined;
-    if (previous === "bottom") viewport.scrollTop = viewport.scrollHeight;
-    else if (previous) {
-      const row = rows.find((row) => row.id === `message-${previous.id}`);
-      if (row)
-        viewport.scrollTop +=
-          row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - previous.top;
-    }
-    return () => resize.disconnect();
+    return () => {
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [messages[first]?.id, messages[end - 1]?.id, first, end]);
+
+  useLayoutEffect(() => {
+    const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
+    if (viewport) reconcileConversationScroll(viewport);
+  });
 
   return (
     <div className="messages message-history" ref={host}>

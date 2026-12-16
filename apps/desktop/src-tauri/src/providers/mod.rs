@@ -161,6 +161,14 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
     let method = v["method"].as_str().unwrap_or("");
     let params = &v["params"];
     if v.get("id").is_some() {
+        if p.request.action.as_deref() == Some("textDraft") {
+            // Draft generation has no interactive approval owner or tool scope.
+            let response = if matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval" | "item/tool/requestUserInput" | "session/request_permission" | "mcpServer/elicitation/request") {
+                approval::rpc_response(v, false, None).ok()
+            } else { None }.unwrap_or_else(|| json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Draft generation cannot use client tools"}}));
+            let _ = p.write(response).await;
+            return true;
+        }
         if matches!(
             method,
             "item/commandExecution/requestApproval"

@@ -21,7 +21,7 @@ pub fn save(path: &Path, value: &Value) -> Result<(), String> {
 pub(crate) struct PreparedSave {
     temporary: PathBuf,
     path: PathBuf,
-    written: fs::Metadata,
+    written: fs::File,
     committed: bool,
 }
 
@@ -35,7 +35,11 @@ impl PreparedSave {
                 .and_then(|file| file.sync_all())
                 .map_err(|e| e.to_string())?;
         }
-        crate::plugin_authorization::remember(&self.path, &self.written, value);
+        // fstat the owned file after rename: rename can update ctime. A later
+        // atomic writer has a different inode, so remember still rejects it.
+        if let Ok(metadata) = self.written.metadata() {
+            crate::plugin_authorization::remember(&self.path, &metadata, value);
+        }
         Ok(())
     }
 }
@@ -72,7 +76,7 @@ pub(crate) fn prepare_save(path: &Path, value: &Value) -> Result<PreparedSave, S
             file.write_all(&bytes).map_err(|e| e.to_string())?;
         }
         file.sync_all().map_err(|e| e.to_string())?;
-        let written = file.metadata().map_err(|e| e.to_string())?;
+        let written = file;
         Ok(PreparedSave { temporary: tmp.clone(), path: path.to_path_buf(), written, committed: false })
     })();
     if result.is_err() {

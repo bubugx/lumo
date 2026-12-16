@@ -1,7 +1,15 @@
 import { create } from "zustand";
 
 export type ToolKind =
-  "browser" | "files" | "terminal" | "activity" | "plugin" | "sources" | "side-chat" | "subagents";
+  | "browser"
+  | "files"
+  | "terminal"
+  | "activity"
+  | "plugin"
+  | "sources"
+  | "side-chat"
+  | "subagents"
+  | "task";
 export interface FileTab {
   id: string;
   path: string;
@@ -26,8 +34,12 @@ export interface ToolTab {
   shell?: boolean;
   terminalId?: string;
   attachmentId?: string;
+  sourceRevision?: number;
+  artifactMessageId?: string;
+  artifactRevision?: number;
   textReferences?: import("./text-references").TextReference[];
   sideSessionId?: string;
+  taskId?: string;
 }
 const names: Record<ToolKind, string> = {
   browser: "新标签页",
@@ -38,6 +50,7 @@ const names: Record<ToolKind, string> = {
   sources: "来源",
   "side-chat": "侧边聊天",
   subagents: "子智能体",
+  task: "任务详情",
 };
 export const useToolDock = create<{
   context: string;
@@ -57,8 +70,9 @@ export const useToolDock = create<{
     options?: Partial<Omit<ToolTab, "id" | "kind">>,
   ) => ToolTab | undefined;
   select: (id: string) => void;
+  openSource: (source: Pick<ToolTab, "cwd" | "sessionId" | "attachmentId">) => ToolTab;
   openFile: (
-    file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId">,
+    file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId" | "artifactMessageId">,
     foreground?: boolean,
   ) => void;
   selectFile: (viewerId: string, fileId: string) => void;
@@ -132,22 +146,63 @@ export const useToolDock = create<{
   select(id) {
     if (get().tabs.some((t) => t.id === id && t.sessionId === get().context)) set({ activeId: id });
   },
-  openFile({ cwd, sessionId, path, diff, diffRunId, reveal }, foreground = true) {
+  openSource({ cwd, sessionId, attachmentId }) {
+    const state = get();
+    const viewer = state.tabs.find(
+      (tab) =>
+        tab.sessionId === sessionId &&
+        (tab.kind === "files" || tab.kind === "sources") &&
+        (!cwd || !tab.cwd || tab.cwd === cwd),
+    );
+    const tab: ToolTab = {
+      ...viewer,
+      id: viewer?.id || crypto.randomUUID(),
+      kind: "files",
+      title: names.files,
+      sessionId,
+      cwd: cwd || viewer?.cwd,
+      attachmentId: attachmentId || viewer?.attachmentId,
+      sourceRevision: (viewer?.sourceRevision || 0) + 1,
+    };
+    set({
+      tabs: viewer
+        ? state.tabs.map((item) => (item.id === viewer.id ? tab : item))
+        : [...state.tabs, tab],
+      activeId: state.context === sessionId ? tab.id : state.activeId,
+    });
+    return tab;
+  },
+  openFile(
+    { cwd, sessionId, path, diff, diffRunId, reveal, view, artifactMessageId },
+    foreground = true,
+  ) {
     set((state) => {
       const viewer = state.tabs.find(
-        (tab) => tab.kind === "files" && tab.sessionId === sessionId && tab.cwd === cwd,
+        (tab) =>
+          (tab.kind === "files" || tab.kind === "sources") &&
+          tab.sessionId === sessionId &&
+          (tab.cwd === cwd || (!tab.cwd && !!tab.sourceRevision)),
       );
       const files = viewer?.files ?? [];
       const existing = files.find((file) => file.path === path && file.diffRunId === diffRunId);
       const file = existing
-        ? { ...existing, diff, reveal, view: undefined }
-        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal };
+        ? foreground
+          ? { ...existing, diff, reveal, view }
+          : existing
+        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal, view };
       const next: ToolTab = {
+        ...viewer,
         id: viewer?.id ?? crypto.randomUUID(),
         kind: "files",
         title: names.files,
         cwd,
         sessionId,
+        artifactMessageId:
+          foreground || !viewer
+            ? artifactMessageId || viewer?.artifactMessageId
+            : viewer.artifactMessageId,
+        artifactRevision:
+          (viewer?.artifactRevision || 0) + (foreground && artifactMessageId ? 1 : 0),
         files: existing
           ? files.map((item) => (item.id === file.id ? file : item))
           : [...files, file],

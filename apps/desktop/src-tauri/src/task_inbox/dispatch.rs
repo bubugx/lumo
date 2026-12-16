@@ -5,6 +5,49 @@ use crate::{
 };
 use std::path::Path;
 
+fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), String> {
+    let workspace = snapshot["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == draft.workspace_id);
+    for mention in &draft.mention_ids {
+        if let Some(id) = mention.strip_prefix("resource:") {
+            let resource = snapshot["resources"].as_array().into_iter().flatten().find(|r| r["id"] == id)
+                .ok_or("引用资源已移除，请重新选择后执行")?;
+            let path = Path::new(resource["path"].as_str().unwrap_or_default());
+            let in_root = |root: &str| !root.is_empty() && path.starts_with(root) && path != Path::new(root);
+            if !in_root(snapshot["libraryRoot"].as_str().unwrap_or_default())
+                && !workspace.is_some_and(|w| in_root(w["path"].as_str().unwrap_or_default()))
+            {
+                return Err("引用资源不属于执行项目或共享库，请重新选择".into());
+            }
+        } else if !mention.starts_with("directory:") {
+            return Err("任务引用类型不支持，请重新选择 Skill、MCP、规则或知识库".into());
+        }
+    }
+    if !draft.attachments.is_empty() {
+        let root = file.parent().ok_or("任务数据目录不可用")?.join("attachments").canonicalize().map_err(error)?;
+        for attachment in &draft.attachments {
+            let path = Path::new(&attachment.path).canonicalize().map_err(|_| format!("附件已丢失：{}，请重新添加", attachment.name))?;
+            let metadata = path.metadata().map_err(error)?;
+            if !path.starts_with(&root) || !metadata.is_file() || metadata.len() != attachment.size {
+                return Err(format!("任务附件无效：{}，请重新添加", attachment.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn user_message(id: &str, body_id: &str, time: u64, text: String, draft: &Draft) -> Value {
+    // The editor keeps IDs in Markdown for reopening; execution text shows labels.
+    let tokens = regex::Regex::new(r#"\[@ [^\]]+\]"#).unwrap();
+    let label = regex::Regex::new(r#"\blabel="([^"]*)""#).unwrap();
+    let text = tokens.replace_all(&text, |token: &regex::Captures<'_>| {
+        label.captures(&token[0]).and_then(|value| value.get(1))
+            .map(|value| format!("@{}", value.as_str())).unwrap_or_else(|| token[0].to_string())
+    });
+    json!({"id":id,"role":"user","name":"你","time":time,
+        "blocks":[{"id":body_id,"type":"text","text":text}],
+        "mentionIds":draft.mention_ids,"attachments":draft.attachments})
+}
+
 pub(super) fn start(
     store: &HostStore,
     file: &Path,
@@ -15,7 +58,7 @@ pub(super) fn start(
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
     let snapshot = host_snapshot::load_compact(file, store)?;
-    let mut db = store.connection()?;
+    let db = store.connection()?;
     let mut item = get_on(&db, id)?;
     if item.control_pending.is_some() {
         return Err("任务正在停止，请等待停止回执后操作".into());
@@ -46,6 +89,7 @@ pub(super) fn start(
     {
         return Err("请补充任务说明、执行器、项目和必填参数".into());
     }
+    validate_inputs(file, &snapshot, &draft)?;
     let agent = snapshot["agents"]
         .as_array()
         .into_iter()
@@ -98,7 +142,7 @@ pub(super) fn start(
         }
     }
     text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
-    let message = json!({"id":message_id,"role":"user","name":"你","time":time,"blocks":[{"id":format!("inbox.body.{id}"),"type":"text","text":text}]});
+    let message = user_message(&message_id, &format!("inbox.body.{id}"), time, text, &draft);
     let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
     if draft.workspace_id.is_empty() {
         session["directory"] = json!(cwd);
@@ -134,7 +178,7 @@ pub(super) fn start(
         retry: false,
         queued: true,
     })?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(error)?;
+    let tx = write_transaction(&db)?;
     let current = get_on(&tx, id)?;
     if current.state == "started" { return Ok((current, vec![])); }
     if current.revision != item.revision || current.control_pending.is_some() {
@@ -230,7 +274,7 @@ fn continue_turn(
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
     let snapshot = host_snapshot::load_compact(file, store)?;
-    let mut db = store.connection()?;
+    let db = store.connection()?;
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&db, request)? {
             return Ok((prior, vec![]));
@@ -313,7 +357,11 @@ fn continue_turn(
         )
     };
     text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
-    let message = json!({"id":message_id,"role":"user","name":"你","time":time,"blocks":[{"id":format!("inbox.body.{next}"),"type":"text","text":text}]});
+    validate_inputs(file, &snapshot, &draft)?;
+    if review.is_some() && !draft.note.trim().is_empty() {
+        text.push_str(&format!("\n\n补充要求：\n{}", draft.note.trim()));
+    }
+    let message = user_message(&message_id, &format!("inbox.body.{next}"), time, text, &draft);
     let mut logical = session.clone();
     for message in logical["messages"].as_array_mut().into_iter().flatten() {
         crate::transcript_payload::expand_message(file.parent().ok_or("会话目录不可用")?, message)?;
@@ -364,7 +412,7 @@ fn continue_turn(
         require_confirmation: false,
         replay: false,
     };
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(error)?;
+    let tx = write_transaction(&db)?;
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
     }

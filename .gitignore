@@ -44,7 +44,10 @@ deploy.env
 *.db-wal
 *.db-shm
 .data/
-/.lumo/
+/.lumo/*
+!/.lumo/skills/
+/.lumo/skills/*
+!/.lumo/skills/find-skills/
 /exports/
 /scripts/cleanup-local-storage.mjs
 /scripts/verify-office-installed-refresh.mjs

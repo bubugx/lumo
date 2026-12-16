@@ -83,6 +83,7 @@ await run(
       ? ["--init-script", resolve(root, "scripts/gradle-mirrors.init.gradle")]
       : []),
     "--no-daemon",
+    ...(env.LUMO_GRADLE_BUILD_CACHE === "1" ? ["--build-cache"] : []),
     "--console",
     "plain",
     ":app:assembleRelease",

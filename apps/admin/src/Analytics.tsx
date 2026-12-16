@@ -3,6 +3,12 @@ import { Button, Empty, Slider } from "@lumo/ui";
 import { ArrowUpRight, ShieldCheck } from "lucide-react";
 import type { EChartsCoreOption } from "echarts/core";
 import { Chart } from "./AnalyticsChart";
+import {
+  Donut,
+  DistributionToggle,
+  distributionColors,
+  type DistributionView,
+} from "./AnalyticsDistribution";
 import { PluginAnalytics } from "./PluginAnalytics";
 import "./analytics.less";
 
@@ -35,62 +41,12 @@ const features = {
   feature_plugin: "插件打开",
   feature_knowledge: "知识库检索",
 };
-const colors = ["#7769b2", "#527d6d", "#b28446", "#6184a5", "#9d758b"];
+const colors = distributionColors;
 const sum = (rows, metric) =>
   (rows || []).reduce((n, row) => n + (row.metric === metric ? row.value : 0), 0);
 const number = (value) => value.toLocaleString("zh-CN");
 const time = (value) =>
   new Date(value).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-
-function Donut({ data, label, value, caption }) {
-  const total = data.reduce((n, item) => n + item.value, 0);
-  return (
-    <div className="donut-layout">
-      <div className="donut-visual">
-        <Chart
-          label={label}
-          option={{
-            color: data.map((item) => item.color),
-            tooltip: { trigger: "item", renderMode: "richText", valueFormatter: number },
-            series: [
-              {
-                type: "pie",
-                radius: ["68%", "85%"],
-                center: ["50%", "50%"],
-                label: { show: false },
-                emphasis: { scale: false },
-                data: total
-                  ? data
-                  : [
-                      {
-                        value: 1,
-                        name: "暂无数据",
-                        itemStyle: { color: "#eceef1" },
-                        tooltip: { show: false },
-                      },
-                    ],
-              },
-            ],
-          }}
-        />
-        <div className="donut-center" aria-hidden="true">
-          <strong>{value}</strong>
-          <span>{caption}</span>
-        </div>
-      </div>
-      <ul className="chart-legend" aria-label={label}>
-        {data.map((item) => (
-          <li key={item.name}>
-            <span className="legend-dot" style={{ background: item.color }} />
-            <span>{item.name}</span>
-            <strong>{number(item.value)}</strong>
-            <small>{total ? `${((item.value / total) * 100).toFixed(1)}%` : "—"}</small>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
 
 export default function Analytics({
   stats,
@@ -105,6 +61,7 @@ export default function Analytics({
 }) {
   const [metric, setMetric] = useState("active_users");
   const [selectedDay, setSelectedDay] = useState("");
+  const [agentView, setAgentView] = useState<DistributionView>("chart");
   const daily = useMemo(
     () =>
       Array.from({ length: stats.range.days }, (_, i) => {
@@ -236,6 +193,16 @@ export default function Analytics({
       ),
       color: colors[i],
     }));
+  const agentData = Object.entries(metrics)
+    .filter(([key]) => key.startsWith("agent_"))
+    .map(([id, name], index) => ({
+      id,
+      name: name.replace(/ 执行$/, ""),
+      value: sum(stats.days, id),
+      color: distributionColors[index],
+    }))
+    .sort((a, b) => b.value - a.value);
+  const agentTotal = agentData.reduce((n, row) => n + row.value, 0);
 
   return (
     <div className="analytics-content" aria-busy={busy}>
@@ -473,6 +440,51 @@ export default function Analytics({
           </details>
         </section>
       </div>
+      <section className="card agent-distribution" aria-labelledby="agent-distribution-title">
+        <header className="analytics-heading">
+          <h2 id="agent-distribution-title">Agent 使用分布</h2>
+          <DistributionToggle label="Agent 使用分布" value={agentView} onChange={setAgentView} />
+        </header>
+        {agentView === "table" ? (
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Agent 使用明细">
+            <table aria-label="Agent 使用明细">
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>执行次数</th>
+                  <th>执行占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {agentData.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.name}</td>
+                    <td>{number(row.value)}</td>
+                    <td>{agentTotal ? `${((row.value / agentTotal) * 100).toFixed(1)}%` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : agentTotal ? (
+          <Donut
+            label="各 Agent 执行次数分布"
+            value={number(agentTotal)}
+            caption="执行次数"
+            data={agentData}
+          />
+        ) : (
+          <Empty
+            size="compact"
+            title="当前范围尚无 Agent 使用数据"
+            description="支持 Agent 分类统计的客户端上报后，将显示各执行器的使用占比。"
+          />
+        )}
+        <p className="chart-note">
+          {actualPlatform} · 近 {actualDays} 天 · 按 Agent 执行次数统计，共 {number(agentTotal)}{" "}
+          次。 关闭匿名统计的设备不计入；此处展示使用次数，不代表活跃用户数或任务成功率。
+        </p>
+      </section>
       <PluginAnalytics request={request} days={days} platform={platform} revision={stats} />
       <section className="card pending-summary">
         <div>

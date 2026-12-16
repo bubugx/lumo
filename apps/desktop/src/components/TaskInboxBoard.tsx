@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Empty } from "@lumo/ui";
 import {
   Check,
@@ -37,7 +37,7 @@ export function inboxStageName(item: TaskInboxItem) {
   return taskInboxStatus(item);
 }
 export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
-  return taskInboxCanMove(item, target) && !(inboxStage(item) === "review" && target === "running");
+  return taskInboxCanMove(item, target);
 }
 
 type BoardProps = {
@@ -64,42 +64,166 @@ type BoardProps = {
   onRework: (item: TaskInboxItem) => void;
 };
 
+function TaskCardContent({
+  item,
+  agentName,
+  projectName,
+}: Pick<BoardProps, "agentName" | "projectName"> & { item: TaskInboxItem }) {
+  return (
+    <>
+      <span className="inbox-task-title">{item.title || "未命名任务"}</span>
+      <span className="inbox-task-context">
+        <Folder size={11} />
+        {projectName(item.workspaceId)}
+      </span>
+      <span
+        className={`inbox-task-meta${item.executionWaiting || inboxStage(item) === "clarify" ? " attention" : ""}`}
+      >
+        <span>{agentName(item.agentId)}</span>
+        <span>·</span>
+        <span
+          className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
+        >
+          {inboxStageName(item)}
+        </span>
+      </span>
+    </>
+  );
+}
+
 export function TaskInboxBoard(props: BoardProps) {
   const [dragged, setDragged] = useState<TaskInboxItem>();
   const [drop, setDrop] = useState<{ stage: InboxBoardStage; before?: string }>();
+  const gesture = useRef<
+    | {
+        item: TaskInboxItem;
+        pointerId: number;
+        x: number;
+        y: number;
+        element: HTMLElement;
+        bounds: DOMRect;
+        started: boolean;
+      }
+    | undefined
+  >(undefined);
+  const preview = useRef<HTMLDivElement>(null);
+  const suppressClick = useRef(false);
   const canMove = (item: TaskInboxItem, stage: InboxBoardStage) =>
     !props.isReadOnly?.(item) &&
     canMoveInboxTask(item, stage) &&
-    (stage !== "running" || inboxStage(item) === "running" || props.canExecute(item));
+    (stage !== "running" ||
+      inboxStage(item) === "running" ||
+      inboxStage(item) === "clarify" ||
+      props.canExecute(item));
   const draggingValid = (stage: InboxBoardStage) =>
     !props.busy && !!dragged && canMove(dragged, stage);
   const clear = () => {
+    const active = gesture.current;
+    gesture.current = undefined;
+    if (active?.element.hasPointerCapture(active.pointerId))
+      active.element.releasePointerCapture(active.pointerId);
     setDragged(undefined);
     setDrop(undefined);
   };
-  const dragOver = (event: DragEvent, stage: InboxBoardStage) => {
-    if (!draggingValid(stage)) {
-      event.dataTransfer.dropEffect = "none";
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-inbox-card]");
+  const destination = (x: number, y: number, item: TaskInboxItem) => {
+    const hit = document.elementFromPoint(x, y);
+    const column = hit?.closest<HTMLElement>("[data-board-column]");
+    const stage = column?.dataset.boardColumn as InboxBoardStage | undefined;
+    if (!stage || props.busy || !canMove(item, stage)) return;
+    const target = hit?.closest<HTMLElement>("[data-inbox-card]");
     let before = target?.dataset.inboxCard;
-    if (target && event.clientY > target.getBoundingClientRect().top + target.offsetHeight / 2) {
+    if (target && y > target.getBoundingClientRect().top + target.offsetHeight / 2) {
       before = target.nextElementSibling?.getAttribute("data-inbox-card") || undefined;
     }
-    if (before === dragged?.id) return;
-    setDrop({ stage, before });
-    const scroller = event.currentTarget.closest<HTMLElement>(".inbox-board-scroll");
-    if (scroller) {
-      const bounds = scroller.getBoundingClientRect();
-      if (event.clientX < bounds.left + 36) scroller.scrollLeft -= 20;
-      else if (event.clientX > bounds.right - 36) scroller.scrollLeft += 20;
-    }
+    if (before === item.id) return;
+    return { stage, before };
   };
+  const callbacks = useRef({ destination, clear, props });
+  callbacks.current = { destination, clear, props };
+  useEffect(() => {
+    let frame: number | undefined;
+    let pointer: { x: number; y: number } | undefined;
+    const cancelFrame = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      pointer = undefined;
+    };
+    const paint = () => {
+      frame = undefined;
+      const active = gesture.current;
+      if (!active || !pointer) return;
+      const { x, y } = pointer;
+      if (preview.current)
+        preview.current.style.transform = `translate3d(${active.bounds.left + x - active.x}px, ${active.bounds.top + y - active.y}px, 0)`;
+      const next = callbacks.current.destination(x, y, active.item);
+      setDrop((previous) =>
+        previous?.stage === next?.stage && previous?.before === next?.before ? previous : next,
+      );
+      const scroller = active.element.closest<HTMLElement>(".inbox-board-scroll");
+      if (scroller) {
+        const bounds = scroller.getBoundingClientRect();
+        if (x < bounds.left + 36) scroller.scrollLeft -= 20;
+        else if (x > bounds.right - 36) scroller.scrollLeft += 20;
+      }
+    };
+    const move = (event: PointerEvent) => {
+      const active = gesture.current;
+      if (!active || active.pointerId !== event.pointerId) return;
+      if (!active.started) {
+        if (Math.hypot(event.clientX - active.x, event.clientY - active.y) < 6) return;
+        active.started = true;
+        active.element.setPointerCapture(event.pointerId);
+        suppressClick.current = true;
+        setDragged(active.item);
+      }
+      event.preventDefault();
+      pointer = { x: event.clientX, y: event.clientY };
+      frame ??= requestAnimationFrame(paint);
+    };
+    const finish = (event: PointerEvent) => {
+      const active = gesture.current;
+      if (!active || active.pointerId !== event.pointerId) return;
+      const target = active.started
+        ? callbacks.current.destination(event.clientX, event.clientY, active.item)
+        : undefined;
+      cancelFrame();
+      callbacks.current.clear();
+      if (target) callbacks.current.props.onMove(active.item, target.stage, target.before);
+    };
+    const cancel = () => {
+      cancelFrame();
+      suppressClick.current = !!gesture.current?.started;
+      callbacks.current.clear();
+    };
+    const lostCapture = (event: PointerEvent) => {
+      if (gesture.current?.pointerId === event.pointerId) cancel();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
+    const hidden = () => {
+      if (document.hidden) cancel();
+    };
+    document.addEventListener("pointermove", move, { passive: false });
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", cancel);
+    document.addEventListener("lostpointercapture", lostCapture);
+    document.addEventListener("keydown", escape);
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("blur", cancel);
+    return () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", finish);
+      document.removeEventListener("pointercancel", cancel);
+      document.removeEventListener("lostpointercapture", lostCapture);
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("blur", cancel);
+      cancel();
+    };
+  }, []);
   return (
-    <div className="inbox-board-scroll">
+    <div className={`inbox-board-scroll${dragged ? " is-dragging" : ""}`}>
       <div className={`inbox-board${props.compact ? " compact" : ""}`}>
         {inboxStages
           .filter((stage) => props.visibleStages.includes(stage.id))
@@ -115,17 +239,6 @@ export function TaskInboxBoard(props: BoardProps) {
                 data-board-column={stage.id}
                 aria-label={stage.label}
                 aria-disabled={invalid || undefined}
-                onDragOver={(event) => dragOver(event, stage.id)}
-                onDrop={(event) => {
-                  if (props.busy || !dragged || !canMove(dragged, stage.id)) return;
-                  event.preventDefault();
-                  props.onMove(
-                    dragged,
-                    stage.id,
-                    drop?.stage === stage.id ? drop.before : undefined,
-                  );
-                  clear();
-                }}
               >
                 <header className="inbox-column-heading">
                   <span className={`inbox-stage-icon ${stage.id}`}>
@@ -190,19 +303,38 @@ export function TaskInboxBoard(props: BoardProps) {
                         data-task-id={item.id}
                         className={`inbox-task-card${props.selectedId === item.id ? " selected" : ""}${dragged?.id === item.id ? " dragging" : ""}${drop?.stage === stage.id && drop.before === item.id ? " drop-before" : ""}`}
                         role="listitem"
-                        draggable={
-                          !readOnly && !props.busy && !props.selecting && !item.controlPending
-                        }
-                        onDragStart={(event) => {
-                          if ((event.target as HTMLElement).closest("input,[role=menuitem]")) {
-                            event.preventDefault();
+                        draggable={false}
+                        onPointerDown={(event) => {
+                          suppressClick.current = false;
+                          if (
+                            event.button !== 0 ||
+                            !event.isPrimary ||
+                            gesture.current ||
+                            readOnly ||
+                            props.busy ||
+                            props.selecting ||
+                            item.controlPending ||
+                            (event.target as HTMLElement).closest(
+                              "input,.inbox-task-menu,[role=menuitem]",
+                            )
+                          )
                             return;
-                          }
-                          event.dataTransfer.setData("text/plain", item.id);
-                          event.dataTransfer.effectAllowed = "move";
-                          setDragged(item);
+                          gesture.current = {
+                            item,
+                            pointerId: event.pointerId,
+                            x: event.clientX,
+                            y: event.clientY,
+                            element: event.currentTarget,
+                            bounds: event.currentTarget.getBoundingClientRect(),
+                            started: false,
+                          };
                         }}
-                        onDragEnd={clear}
+                        onClickCapture={(event) => {
+                          if (!suppressClick.current) return;
+                          suppressClick.current = false;
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
                       >
                         {props.selecting && (
                           <Checkbox
@@ -221,22 +353,11 @@ export function TaskInboxBoard(props: BoardProps) {
                               : props.onOpen(item)
                           }
                         >
-                          <span className="inbox-task-title">{item.title || "未命名任务"}</span>
-                          <span className="inbox-task-context">
-                            <Folder size={11} />
-                            {props.projectName(item.workspaceId)}
-                          </span>
-                          <span
-                            className={`inbox-task-meta${item.executionWaiting || stage.id === "clarify" ? " attention" : ""}`}
-                          >
-                            <span>{props.agentName(item.agentId)}</span>
-                            <span>·</span>
-                            <span
-                              className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
-                            >
-                              {inboxStageName(item)}
-                            </span>
-                          </span>
+                          <TaskCardContent
+                            item={item}
+                            agentName={props.agentName}
+                            projectName={props.projectName}
+                          />
                         </Button>
                         {!props.selecting && (
                           <div className="inbox-task-menu">
@@ -326,6 +447,29 @@ export function TaskInboxBoard(props: BoardProps) {
             );
           })}
       </div>
+      {dragged && gesture.current && (
+        <div
+          ref={preview}
+          className="inbox-task-card inbox-task-drag-preview"
+          aria-hidden="true"
+          style={{
+            width: gesture.current.bounds.width,
+            height: gesture.current.bounds.height,
+            transform: `translate3d(${gesture.current.bounds.left}px, ${gesture.current.bounds.top}px, 0)`,
+          }}
+        >
+          <div className="inbox-task-open">
+            <TaskCardContent
+              item={dragged}
+              agentName={props.agentName}
+              projectName={props.projectName}
+            />
+          </div>
+          <span className="inbox-task-menu">
+            <MoreHorizontal size={14} />
+          </span>
+        </div>
+      )}
     </div>
   );
 }

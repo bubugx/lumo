@@ -1,38 +1,35 @@
 import { ErrorState, Empty } from "@lumo/ui";
-import { Button as UiButton, SearchInput } from "@lumo/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { File, Files, Image, Search } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Files } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
-import { executionOverview } from "../lib/execution-overview";
+import type { SourceFile } from "../lib/execution-overview";
 import {
   openChatImagePreview,
   openConversationImageInSystem,
   previewKind,
 } from "../lib/file-preview";
-import type { ToolTab } from "../lib/tool-dock";
-import { useToolDock } from "../lib/tool-dock";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { RevealFileButton } from "./RevealFileButton";
 import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 import "../tool-workbench.less";
 
-export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boolean }) {
-  const session = useHub((s) => s.sessions.find((t) => t.id === tab.sessionId));
-  const sources = useMemo(() => executionOverview(session).sources, [session?.messages]);
-  const [search, setSearch] = useState("");
-  const selected = sources.find((s) => s.id === tab.attachmentId) || sources[0];
+export function SourcePreview({
+  sessionId,
+  selected,
+  visible,
+}: {
+  sessionId?: string;
+  selected?: SourceFile;
+  visible: boolean;
+}) {
   const [text, setText] = useState(""),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(false);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");
   const kind = previewKind(selected?.name || "");
   const attachmentId = selected?.id;
-  const sessionId = session?.id;
-  const filtered = sources.filter((source) =>
-    source.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
-  );
   const readAsset = useCallback(async () => {
     if (!attachmentId || !sessionId) throw Error("来源不存在");
     await useHub.getState().save();
@@ -46,9 +43,7 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
     return openChatImagePreview(sessionId, attachmentId);
   }, [attachmentId, sessionId]);
   const fileReference =
-    selected && session
-      ? { cwd: "", path: selected.name, sessionId: session.id, readAsset }
-      : undefined;
+    selected && sessionId ? { cwd: "", path: selected.name, sessionId, readAsset } : undefined;
   useEffect(() => {
     const update = () => setDark(document.documentElement.dataset.theme === "dark");
     window.addEventListener("lumo:theme-change", update);
@@ -77,7 +72,7 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
     };
   }, [readAsset, kind]);
   return (
-    <div className="source-workbench">
+    <div className="source-workbench source-preview">
       <section className="source-viewer" aria-label="来源预览">
         {selected ? (
           <>
@@ -89,7 +84,7 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
                 </small>
               </div>
               <div className="source-viewer-actions">
-                <RevealFileButton sessionId={session?.id} attachmentId={selected.id} />
+                <RevealFileButton sessionId={sessionId} attachmentId={selected.id} />
                 <FileReferenceButton target={fileReference} disabled={loading} />
               </div>
             </header>
@@ -145,49 +140,6 @@ export function SourceWorkbench({ tab, visible }: { tab: ToolTab; visible: boole
           />
         )}
       </section>
-      <aside aria-label="来源列表">
-        <header className="source-list-heading">
-          <strong>资料来源</strong>
-          <span>{sources.length}</span>
-        </header>
-        <SearchInput
-          className="source-search"
-          aria-label="搜索来源"
-          placeholder="搜索来源"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <div className="source-list">
-          {filtered.map((source) => (
-            <UiButton
-              key={source.id}
-              aria-pressed={selected?.id === source.id}
-              onClick={() => useToolDock.getState().patch(tab.id, { attachmentId: source.id })}
-              title={source.name}
-            >
-              {source.preview ? (
-                <img src={source.preview} alt="" />
-              ) : source.mime.startsWith("image/") ? (
-                <Image size={18} />
-              ) : (
-                <File size={18} />
-              )}
-              <span className="source-item-copy">
-                <strong>{source.name}</strong>
-                <small>{(source.size / 1024).toFixed(1)} KB</small>
-              </span>
-            </UiButton>
-          ))}
-          {!filtered.length && search && (
-            <Empty
-              image={<Search />}
-              size="compact"
-              title="没有匹配的来源"
-              description="试试其他文件名。"
-            />
-          )}
-        </div>
-      </aside>
     </div>
   );
 }

@@ -155,6 +155,10 @@
   font-weight: 600;
   letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .donut-center span {
   font-size: 11px;
@@ -173,6 +177,27 @@
   gap: 7px;
   padding: 7px 0;
   font-size: 12px;
+}
+.legend-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-legend .legend-select {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  padding: 7px 8px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.5;
+  &[aria-pressed="true"] {
+    background: var(--soft);
+  }
 }
 .legend-dot {
   height: 7px;
@@ -322,14 +347,52 @@
     height: 158px;
     flex-basis: 136px;
   }
+  .task-card .donut-layout {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
   .pending-summary {
     align-items: start;
     flex-direction: column;
   }
 }
-.plugin-analytics {
+.plugin-analytics,
+.agent-distribution {
   margin-top: 16px;
   min-width: 0;
+}
+.distribution-toggle {
+  flex-shrink: 0;
+}
+.agent-distribution .chart-legend {
+  max-width: 500px;
+}
+.plugin-distribution-heading {
+  margin-top: 24px;
+  h3 {
+    margin: 0;
+    font-size: 13px;
+  }
+}
+.distribution-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+  > span {
+    color: var(--muted);
+    font-size: 11px;
+  }
+}
+.plugin-distribution .chart-legend {
+  max-width: 620px;
+  max-height: 280px;
+  overflow-y: auto;
+  min-width: min(280px, 100%);
+  li {
+    padding: 0;
+  }
 }
 .plugin-analytics-controls {
   display: flex;

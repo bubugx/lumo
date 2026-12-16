@@ -1,8 +1,9 @@
 import { releaseBase } from "../github-release.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 
 export function githubClient(
   repository,
-  { token = process.env.GH_TOKEN, fetch: request = fetch } = {},
+  { token = process.env.GH_TOKEN, fetch: request = fetch, sleep = delay } = {},
 ) {
   releaseBase(repository, "v0.0.0");
   return async (
@@ -10,7 +11,7 @@ export function githubClient(
     { method = "GET", body, binary = false, missing = false, upload = false } = {},
   ) => {
     const origin = upload ? "https://uploads.github.com" : "https://api.github.com";
-    const response = await request(`${origin}/repos/${repository}${path ? `/${path}` : ""}`, {
+    const options = {
       method,
       headers: {
         Accept: binary ? "application/octet-stream" : "application/vnd.github+json",
@@ -26,13 +27,55 @@ export function githubClient(
           : {}),
       },
       ...(body !== undefined ? { body: Buffer.isBuffer(body) ? body : JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(upload || binary ? 300_000 : 30_000),
-    });
-    if (response.status === 404 && missing) return undefined;
-    if (!response.ok)
-      throw Error(`GitHub ${method} ${path.split("?")[0]} failed (HTTP ${response.status})`);
-    if (response.status === 204) return undefined;
-    return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
+    };
+    // Retry reads only. An interrupted POST may already have created a release
+    // or an asset; publication recovery reconciles those writes against GitHub.
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await request(`${origin}/repos/${repository}${path ? `/${path}` : ""}`, {
+          ...options,
+          signal: AbortSignal.timeout(upload || binary ? 300_000 : 30_000),
+        });
+        if (response.status === 404 && missing) return undefined;
+        if (response.ok) {
+          if (response.status === 204) return undefined;
+          return binary ? Buffer.from(await response.arrayBuffer()) : await response.json();
+        }
+      } catch (error) {
+        if (
+          method !== "GET" ||
+          attempt >= 2 ||
+          !["TypeError", "TimeoutError", "AbortError"].includes(error.name)
+        )
+          throw error;
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      const retryAfter = response.headers.get("retry-after");
+      const retrySeconds = retryAfter === null ? 2 ** attempt : Number(retryAfter);
+      const transient =
+        [429, 500, 502, 503, 504].includes(response.status) ||
+        (response.status === 403 &&
+          (retryAfter !== null || response.headers.get("x-ratelimit-remaining") === "0"));
+      if (
+        method === "GET" &&
+        attempt < 2 &&
+        transient &&
+        Number.isFinite(retrySeconds) &&
+        retrySeconds >= 0 &&
+        retrySeconds <= 5
+      ) {
+        await response.body?.cancel();
+        await sleep(retrySeconds * 1000);
+        continue;
+      }
+      const requestId = response.headers.get("x-github-request-id");
+      await response.body?.cancel();
+      throw Error(
+        `GitHub ${method} ${path.split("?")[0]} failed (HTTP ${response.status})${requestId ? `; request ${requestId}` : ""}${response.status === 403 ? "; check token permissions, repository rules and API rate limits" : ""}`,
+      );
+    }
   };
 }
 
@@ -96,9 +139,22 @@ export async function requireReusableBuild(api, repository, runId) {
   for (const platform of ["mac-arm64", "mac-x64", "windows-x64", "android"]) {
     if (
       !jobs.some(
-        (job) => job.name.startsWith(`build (${platform},`) && job.conclusion === "success",
+        (job) =>
+          (job.name.startsWith(`build (${platform},`) ||
+            job.name.includes(`/ build (${platform},`)) &&
+          job.conclusion === "success",
       )
     )
       throw Error(`Artifact reuse requires a successful ${platform} build`);
+  }
+  const artifacts = [];
+  for (let page = 1; ; page++) {
+    const batch = await api(`actions/runs/${runId}/artifacts?per_page=100&page=${page}`);
+    artifacts.push(...batch.artifacts);
+    if (batch.artifacts.length < 100) break;
+  }
+  for (const platform of ["mac-arm64", "mac-x64", "windows-x64", "android"]) {
+    if (!artifacts.some((artifact) => artifact.name === `client-${platform}` && !artifact.expired))
+      throw Error(`Artifact reuse requires an unexpired client-${platform} archive`);
   }
 }

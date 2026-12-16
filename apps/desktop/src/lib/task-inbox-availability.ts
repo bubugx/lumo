@@ -2,7 +2,7 @@ import type { TaskInboxDraft, TaskInboxItem } from "@lumo/protocol/task-inbox";
 import type { Agent, Detection, Profile, Session, Workspace } from "./types";
 
 type ExecutionContext = {
-  agents: Pick<Agent, "id" | "command">[];
+  agents: (Pick<Agent, "id" | "command"> & Partial<Pick<Agent, "protocol">>)[];
   detections: Pick<Detection, "id" | "installed" | "readiness">[];
   workspaces: Pick<Workspace, "id" | "hidden">[];
   profiles: Pick<Profile, "id">[];
@@ -31,6 +31,8 @@ export function taskInboxExecutionUnavailable(
     return "关联项目已移除，请重新选择执行项目。";
   if (draft.profileId && !context.profiles.some((entry) => entry.id === draft.profileId))
     return "模型配置已移除，请重新选择模型。";
+  if (draft.profileId && agent.protocol === "acp")
+    return "当前执行器不支持自定义模型，请重新选择模型或执行器。";
   if (draft.state === "started") {
     const session = context.sessions.find((entry) => entry.id === draft.sessionId);
     if (!session || (session.inboxId !== draft.id && !draft.executionLinked))

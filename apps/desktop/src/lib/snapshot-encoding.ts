@@ -1,42 +1,59 @@
-let worker: Worker | undefined;
 let sequence = 0;
-const pending = new Map<
-  number,
-  { resolve: (bytes: ArrayBuffer) => void; reject: (error: Error) => void }
->();
+type EncodingJob = {
+  snapshot: unknown;
+  gzip: boolean;
+  resolve: (bytes: ArrayBuffer) => void;
+  reject: (error: Error) => void;
+};
+const waiting: EncodingJob[] = [];
+let active: EncodingJob | undefined;
+
+function pump() {
+  if (active) return;
+  const job = waiting.shift();
+  if (!job) return;
+  active = job;
+  const id = ++sequence;
+  let worker: Worker | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const finish = (result: { bytes: ArrayBuffer } | { error: unknown }) => {
+    if (active !== job) return;
+    clearTimeout(timeout);
+    if (worker) {
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      worker.terminate();
+    }
+    active = undefined;
+    if ("bytes" in result) job.resolve(result.bytes);
+    else job.reject(result.error instanceof Error ? result.error : Error(String(result.error)));
+    queueMicrotask(pump);
+  };
+  try {
+    // WebKit 618 retains native CompressionStream allocations in a long-lived
+    // worker after each large save. End the worker after transferring its result
+    // so those allocations are released, including on errors and timeouts.
+    worker = new Worker(new URL("./snapshot.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = ({
+      data,
+    }: MessageEvent<{ id: number; bytes?: ArrayBuffer; error?: string }>) => {
+      if (data.id !== id) return;
+      finish(data.bytes ? { bytes: data.bytes } : { error: Error(data.error || "状态序列化失败") });
+    };
+    worker.onerror = () => finish({ error: Error("状态保存线程不可用") });
+    worker.onmessageerror = () => finish({ error: Error("无法读取状态保存结果") });
+    timeout = setTimeout(() => finish({ error: Error("状态保存超时，请重试") }), 120_000);
+    worker.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
+  } catch (error) {
+    finish({ error });
+  }
+}
+
 /** JSON encoding and UTF-8 conversion of large histories must not block typing.
- * save() already serializes writes; transferred bytes avoid a second IPC encode. */
+ * Serialize worker jobs too: transcript archives and explicit saves can overlap.
+ * Only the active job clones its history; transferred bytes avoid another IPC encode. */
 export function encodeSnapshot(snapshot: unknown, gzip = false): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
-    try {
-      if (!worker) {
-        worker = new Worker(new URL("./snapshot.worker.ts", import.meta.url), { type: "module" });
-        worker.onmessage = ({
-          data,
-        }: MessageEvent<{ id: number; bytes?: ArrayBuffer; error?: string }>) => {
-          const job = pending.get(data.id);
-          if (!job) return;
-          pending.delete(data.id);
-          if (data.bytes) job.resolve(data.bytes);
-          else job.reject(Error(data.error || "状态序列化失败"));
-        };
-        worker.onerror = () => {
-          for (const job of pending.values()) job.reject(Error("状态保存线程不可用"));
-          pending.clear();
-          worker?.terminate();
-          worker = undefined;
-        };
-      }
-      const id = ++sequence;
-      pending.set(id, { resolve, reject });
-      try {
-        worker.postMessage({ id, snapshot, gzip });
-      } catch (error) {
-        pending.delete(id);
-        throw error;
-      }
-    } catch (error) {
-      reject(error instanceof Error ? error : Error(String(error)));
-    }
+    waiting.push({ snapshot, gzip, resolve, reject });
+    pump();
   });
 }

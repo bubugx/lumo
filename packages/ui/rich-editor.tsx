@@ -97,6 +97,7 @@ export const RichEditor = forwardRef<
     value: string;
     label?: string;
     autoFocus?: boolean;
+    disabled?: boolean;
     submitOnEnter?: boolean;
     onChange: (value: string, mentionIds: string[]) => void;
     onSubmit: () => void;
@@ -117,6 +118,7 @@ export const RichEditor = forwardRef<
       value,
       label = "任务输入",
       autoFocus = false,
+      disabled = false,
       submitOnEnter = true,
       onChange,
       onSubmit,
@@ -415,6 +417,7 @@ export const RichEditor = forwardRef<
     const editorRef = useRef<ReturnType<typeof useEditor>>(null);
     const editor = useEditor({
       shouldRerenderOnTransaction: false,
+      editable: !disabled,
       autofocus: autoFocus ? "end" : false,
       enableInputRules: false,
       extensions: [
@@ -633,6 +636,10 @@ export const RichEditor = forwardRef<
       },
     });
     editorRef.current = editor;
+    useEffect(() => {
+      editor?.setEditable(!disabled, false);
+      if (disabled) closeSuggestions();
+    }, [editor, disabled]);
     useEffect(() => () => clearTimeout(compositionTimer.current), []);
     useEffect(() => {
       if (editor && value !== emitted.current && !composing.current) {

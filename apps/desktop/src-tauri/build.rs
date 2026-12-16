@@ -1,6 +1,7 @@
 fn main() {
     for source in [
         "browser-events",
+        "browser-navigation",
         "browser-mirror",
         "browser-picker",
         "browser-tools",

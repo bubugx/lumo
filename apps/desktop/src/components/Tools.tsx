@@ -20,6 +20,7 @@ import {
   Minimize2,
   PanelRightClose,
   Bot,
+  ListTodo,
 } from "lucide-react";
 import { errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
@@ -29,8 +30,8 @@ const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default:
 const FileWorkbench = lazyView(() =>
   import("./FileWorkbench").then((m) => ({ default: m.FileWorkbench })),
 );
-const SourceWorkbench = lazyView(() =>
-  import("./SourceWorkbench").then((m) => ({ default: m.SourceWorkbench })),
+const TaskInboxPanel = lazyView(() =>
+  import("./TaskInbox").then((m) => ({ default: m.TaskInboxPanel })),
 );
 import { mirrorTabs, restoreToolTab, useTerminals } from "../lib/tool-resources";
 import { ToolHistory } from "./ToolHistory";
@@ -82,7 +83,7 @@ export function ToolPanel({
     }
     if (hub.tool)
       hub.update({
-        tool: ["plugin", "sources", "side-chat", "subagents"].includes(active.kind)
+        tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(active.kind)
           ? "files"
           : (active.kind as "browser" | "files" | "terminal" | "activity"),
         pluginId: active.pluginId || "",
@@ -137,7 +138,7 @@ export function ToolPanel({
   }, [sessionId, workspace]);
   const sync = (tab: ToolTab) =>
     useHub.getState().update({
-      tool: ["plugin", "sources", "side-chat", "subagents"].includes(tab.kind)
+      tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(tab.kind)
         ? "files"
         : (tab.kind as "browser" | "files" | "terminal" | "activity"),
       pluginId: tab.pluginId || "",
@@ -150,6 +151,12 @@ export function ToolPanel({
   };
   const launch = (id: string, kind: ToolKind, extra: Partial<ToolTab> = {}) => {
     const dock = useToolDock.getState();
+    if (kind === "sources") {
+      const tab = dock.openSource({ cwd, sessionId, attachmentId: extra.attachmentId });
+      dock.close(id);
+      sync(tab);
+      return;
+    }
     const viewer =
       kind === "files" &&
       dock.tabs.find(
@@ -192,7 +199,8 @@ export function ToolPanel({
     }
     if (
       selected?.kind === kind ||
-      (["sources", "side-chat", "subagents"].includes(selected?.kind || "") && kind === "files")
+      (["sources", "side-chat", "subagents", "task"].includes(selected?.kind || "") &&
+        kind === "files")
     )
       return;
     const prior = dock.tabs
@@ -210,12 +218,18 @@ export function ToolPanel({
       (!cwd && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))
     )
       return;
-    useToolDock
-      .getState()
-      .openFile(
-        { cwd, sessionId, path: files.path, diff: files.diff, diffRunId: files.diffRunId },
-        files.foreground && page === "workbench",
-      );
+    useToolDock.getState().openFile(
+      {
+        cwd,
+        sessionId,
+        path: files.path,
+        diff: files.diff,
+        diffRunId: files.diffRunId,
+        artifactMessageId: files.artifactMessageId,
+        view: files.artifactMessageId ? "preview" : undefined,
+      },
+      files.foreground && page === "workbench",
+    );
   }, [files.revision, cwd, directoryReady]);
   useEffect(() => {
     const dock = useToolDock.getState();
@@ -354,9 +368,11 @@ export function ToolPanel({
                   ? Globe
                   : tab.kind === "files"
                     ? Folder
-                    : tab.kind === "subagents"
-                      ? Bot
-                      : Terminal;
+                    : tab.kind === "task"
+                      ? ListTodo
+                      : tab.kind === "subagents"
+                        ? Bot
+                        : Terminal;
               return (
                 <div key={tab.id} className={"dock-tab " + (tab.id === activeId ? "active" : "")}>
                   <UiButton
@@ -467,12 +483,22 @@ export function ToolPanel({
                 ) : tab.kind === "side-chat" ? (
                   <SideChat tab={tab} visible={visible} />
                 ) : tab.kind === "sources" ? (
-                  <SourceWorkbench tab={tab} visible={visible} />
+                  <FileWorkbench
+                    cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
+                    tab={tab}
+                    visible={visible}
+                  />
                 ) : tab.kind === "subagents" ? (
                   <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
                 ) : tab.kind === "activity" ? (
                   <ToolHistory sessionId={tab.sessionId} />
-                ) : tab.cwd || (tab.kind === "files" && !!tab.files?.length) ? (
+                ) : tab.kind === "task" && tab.taskId ? (
+                  <TaskInboxPanel
+                    taskId={tab.taskId}
+                    visible={visible}
+                    onClose={() => close(tab)}
+                  />
+                ) : tab.cwd || tab.kind === "files" ? (
                   tab.kind === "terminal" ? (
                     <TerminalTool
                       visible={visible && !mirrored}
@@ -482,7 +508,11 @@ export function ToolPanel({
                       shell={tab.shell}
                     />
                   ) : (
-                    <FileWorkbench cwd={tab.cwd || ""} tab={tab} visible={visible} />
+                    <FileWorkbench
+                      cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
+                      tab={tab}
+                      visible={visible}
+                    />
                   )
                 ) : (
                   <div className="tool-empty">{error || "请先关联项目，再打开文件或终端"}</div>

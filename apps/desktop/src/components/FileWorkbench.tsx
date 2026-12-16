@@ -27,6 +27,9 @@ import {
 } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
+import { executionOverview } from "../lib/execution-overview";
+import { SourcePreview } from "./SourceWorkbench";
 import { sessionBusy } from "../lib/sessions";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import { initialFileView, previewKind, type CheckpointFilePreview } from "../lib/file-preview";
@@ -197,7 +200,10 @@ export function FileWorkbench({
     if (extensionEnabled && visible) setExtensionStarted(true);
   }, [extensionEnabled, visible]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
-  const [filesWidth, setFilesWidth] = useState(230);
+  const [preferredFilesWidth, setFilesWidth] = useState(230);
+  const [workbenchWidth, setWorkbenchWidth] = useState(window.innerWidth);
+  const sidebarMax = Math.min(480, Math.max(130, workbenchWidth * 0.65));
+  const filesWidth = Math.min(preferredFilesWidth, sidebarMax);
   const [terminalId, setTerminalId] = useState<string>();
   const [terminalVisible, setTerminalVisible] = useState(false);
   const editorArea = useRef<HTMLDivElement>(null);
@@ -217,10 +223,13 @@ export function FileWorkbench({
     if (!node) return;
     const measure = () => {
       if (node.clientHeight > 0) setEditorAreaHeight(node.clientHeight);
+      const width = node.closest<HTMLElement>(".file-workbench")?.clientWidth;
+      if (width) setWorkbenchWidth(width);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    if (node.closest(".file-workbench")) observer.observe(node.closest(".file-workbench")!);
     return () => observer.disconnect();
   }, []);
   const terminalRegion = useId();
@@ -245,7 +254,46 @@ export function FileWorkbench({
   const [changes, setChanges] = useState<Changed[]>([]);
   const [branch, setBranch] = useState("");
   const [filter, setFilter] = useState("");
-  const [list, setList] = useState<"files" | "changes">("files");
+  const [list, setList] = useState<"files" | "changes" | "artifacts" | "sources">(
+    tab.sourceRevision || tab.kind === "sources"
+      ? "sources"
+      : tab.artifactMessageId
+        ? "artifacts"
+        : "files",
+  );
+  const sourceMode = list === "sources";
+  const sourceSession = useHub((state) => state.sessions.find((item) => item.id === sessionId));
+  const sources = useMemo(
+    () => [...executionOverview(sourceSession).sources].sort((a, b) => b.time - a.time),
+    [sourceSession?.messages],
+  );
+  const selectedSource = sources.find((source) => source.id === tab.attachmentId) || sources[0];
+  const filteredSources = sources.filter((source) =>
+    source.name.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
+  );
+  const artifacts = useSessionArtifacts(sessionId, cwd, visible && list === "artifacts");
+  useEffect(() => {
+    if (tab.artifactMessageId) {
+      setList("artifacts");
+      setFilesCollapsed(false);
+      setFilter("");
+    }
+  }, [tab.artifactRevision]);
+  useEffect(() => {
+    if (tab.sourceRevision) {
+      setList("sources");
+      setFilesCollapsed(false);
+      setFilter("");
+      setToolsPanel(undefined);
+    }
+  }, [tab.sourceRevision]);
+  const listModes = [
+    { id: "artifacts", label: "产物" },
+    { id: "sources", label: "来源" },
+    { id: "files", label: "文件" },
+    { id: "changes", label: `变更 ${changes.length}` },
+  ] as const;
+  const listPanel = useId();
   const [searchResults, setSearchResults] = useState<Entry[]>([]);
   const [searching, setSearching] = useState(false);
   useEffect(() => {
@@ -285,6 +333,7 @@ export function FileWorkbench({
   const selected = active?.path ?? "";
   const extensionWanted =
     extensionEnabled &&
+    !sourceMode &&
     (!!toolsPanel ||
       !!panelLayout.panel ||
       panelLayout.pending ||
@@ -531,6 +580,7 @@ export function FileWorkbench({
   const activeHasChanges =
     !!active && (changedPaths.has(active.path) || !!active.dirty || !!active.diffRunId);
   const selectFile = (file: FileTab) => {
+    if (sourceMode) setList(tab.artifactMessageId ? "artifacts" : "files");
     useToolDock.getState().selectFile(tab.id, file.id);
     // Selecting the current tab must also bring it back from native extension details.
     if (file.id === active?.id && extensionActive) {
@@ -680,7 +730,7 @@ export function FileWorkbench({
                       role="tab"
                       id={"file-tab-" + file.id}
                       aria-controls={"file-pane-" + file.id}
-                      aria-selected={current}
+                      aria-selected={current && !sourceMode}
                       tabIndex={current ? 0 : -1}
                       title={file.path}
                       onClick={() => selectFile(file)}
@@ -779,8 +829,8 @@ export function FileWorkbench({
                     viewerId={tab.id}
                     cwd={cwd}
                     sessionId={sessionId}
-                    active={!extensionActive && file.id === active?.id}
-                    visible={visible && !extensionActive && file.id === active?.id}
+                    active={!extensionActive && !sourceMode && file.id === active?.id}
+                    visible={visible && !sourceMode && !extensionActive && file.id === active?.id}
                     refresh={refresh}
                     refreshVersion={refreshVersion}
                     terminalButton={file.id === active?.id ? terminalButton : null}
@@ -888,7 +938,10 @@ export function FileWorkbench({
                   />
                 </Suspense>
               )}
-              {!active && !extensionActive && (
+              {sourceMode && (
+                <SourcePreview sessionId={sessionId} selected={selectedSource} visible={visible} />
+              )}
+              {!sourceMode && !active && !extensionActive && (
                 <>
                   <FileToolbar
                     empty
@@ -942,10 +995,10 @@ export function FileWorkbench({
           </div>
           {!filesCollapsed && (fixedNativeLayout || !nativeSidebar) && (
             <ResizeHandle
-              label="调整项目文件列表宽度"
+              label="调整产物与来源列表宽度"
               value={filesWidth}
-              min={170}
-              max={480}
+              min={Math.min(170, sidebarMax)}
+              max={sidebarMax}
               reverse={layout.files === "right"}
               onChange={setFilesWidth}
               onCollapse={() => setFilesCollapsed(true)}
@@ -957,17 +1010,47 @@ export function FileWorkbench({
             data-native-placeholder={(fixedNativeLayout && nativeSidebar) || undefined}
             data-panel-overlay={(nativeSidebar && panelLayout.keepFiles) || undefined}
             style={{ width: filesCollapsed && !nativeSidebar ? 34 : filesWidth }}
-            aria-label="项目文件列表"
+            aria-label="文件列表"
           >
             <div className="workspace-file-sidebar-header">
               {!filesCollapsed && (
-                <div className="workspace-list-modes" role="group" aria-label="文件列表范围">
-                  <UiButton aria-pressed={list === "files"} onClick={() => setList("files")}>
-                    文件
-                  </UiButton>
-                  <UiButton aria-pressed={list === "changes"} onClick={() => setList("changes")}>
-                    变更 {changes.length}
-                  </UiButton>
+                <div
+                  className="workspace-list-modes"
+                  role="tablist"
+                  aria-label="文件列表范围"
+                  onKeyDown={(event) => {
+                    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                    event.preventDefault();
+                    const current = listModes.findIndex((mode) => mode.id === list);
+                    const index =
+                      event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? listModes.length - 1
+                          : (current + (event.key === "ArrowRight" ? 1 : -1) + listModes.length) %
+                            listModes.length;
+                    const mode = listModes[index].id;
+                    setList(mode);
+                    setFilter("");
+                    document.getElementById(`${listPanel}-${mode}`)?.focus({ preventScroll: true });
+                  }}
+                >
+                  {listModes.map((mode) => (
+                    <UiButton
+                      key={mode.id}
+                      role="tab"
+                      id={`${listPanel}-${mode.id}`}
+                      aria-controls={listPanel}
+                      aria-selected={list === mode.id}
+                      tabIndex={list === mode.id ? 0 : -1}
+                      onClick={() => {
+                        setList(mode.id);
+                        setFilter("");
+                      }}
+                    >
+                      {mode.label}
+                    </UiButton>
+                  ))}
                 </div>
               )}
               {!filesCollapsed && layoutButton}
@@ -983,13 +1066,26 @@ export function FileWorkbench({
             {!filesCollapsed && (
               <>
                 <UiInput
-                  aria-label="筛选文件"
-                  placeholder="筛选文件…"
+                  aria-label={
+                    list === "artifacts" ? "搜索会话产物" : sourceMode ? "搜索来源" : "筛选文件"
+                  }
+                  placeholder={
+                    list === "artifacts"
+                      ? "搜索产物或本轮需求…"
+                      : sourceMode
+                        ? "搜索来源文件…"
+                        : "筛选文件…"
+                  }
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 />
-                <div className="workspace-file-tree">
-                  {listError && (
+                <div
+                  className="workspace-file-tree"
+                  role="tabpanel"
+                  id={listPanel}
+                  aria-labelledby={`${listPanel}-${list}`}
+                >
+                  {listError && list !== "artifacts" && !sourceMode && (
                     <>
                       <MessageFeedback>{listError}</MessageFeedback>
                       <p className="workspace-list-empty">暂时无法读取目录，请刷新重试。</p>
@@ -1021,6 +1117,107 @@ export function FileWorkbench({
                     ) : (
                       renderTree("")
                     )
+                  ) : list === "artifacts" ? (
+                    <div className="conversation-artifact-list" aria-label="按对话轮次分组的产物">
+                      {artifacts.loading && (
+                        <p className="workspace-list-empty" role="status">
+                          正在读取会话产物…
+                        </p>
+                      )}
+                      {artifacts.error && (
+                        <MessageFeedback>
+                          部分产物暂时无法读取，请重新打开产物列表重试。
+                        </MessageFeedback>
+                      )}
+                      {artifacts.groups.map((group) => {
+                        const files = group.files.filter((file) =>
+                          `${file.name} ${file.path} ${group.title}`
+                            .toLocaleLowerCase()
+                            .includes(filter.toLocaleLowerCase()),
+                        );
+                        if (!files.length) return null;
+                        return (
+                          <section key={group.id} aria-label={`第 ${group.round} 轮产物`}>
+                            <header title={group.title}>
+                              <strong>第 {group.round} 轮</strong>
+                              <span>{files.length} 个产物</span>
+                              <small>{group.title}</small>
+                            </header>
+                            {files.map((file) => (
+                              <UiButton
+                                key={file.path}
+                                className="workspace-artifact-row"
+                                title={file.path}
+                                aria-pressed={
+                                  sameArtifactPath(selected, file.path, cwd) &&
+                                  tab.artifactMessageId === file.messageId
+                                }
+                                onClick={() => {
+                                  useToolDock.getState().openFile({
+                                    cwd,
+                                    sessionId,
+                                    path: file.path,
+                                    view: "preview",
+                                    artifactMessageId: file.messageId,
+                                  });
+                                }}
+                              >
+                                <FileTypeIcon path={file.path} />
+                                <span>
+                                  <strong>{file.name}</strong>
+                                  <small>{file.extension}</small>
+                                </span>
+                              </UiButton>
+                            ))}
+                          </section>
+                        );
+                      })}
+                      {!artifacts.loading &&
+                        !artifacts.groups.some((group) =>
+                          group.files.some((file) =>
+                            `${file.name} ${file.path} ${group.title}`
+                              .toLocaleLowerCase()
+                              .includes(filter.toLocaleLowerCase()),
+                          ),
+                        ) && (
+                          <p className="workspace-list-empty">
+                            {filter ? "没有匹配的产物" : "本会话暂无交付产物"}
+                          </p>
+                        )}
+                    </div>
+                  ) : sourceMode ? (
+                    <div className="conversation-source-list" aria-label="来源列表">
+                      {filteredSources.map((source) => (
+                        <UiButton
+                          key={source.id}
+                          className="workspace-artifact-row"
+                          title={source.name}
+                          aria-pressed={source.id === selectedSource?.id}
+                          onClick={() =>
+                            useToolDock.getState().patch(tab.id, { attachmentId: source.id })
+                          }
+                        >
+                          {source.preview ? (
+                            <img
+                              className="workspace-source-thumbnail"
+                              src={source.preview}
+                              alt=""
+                            />
+                          ) : (
+                            <FileTypeIcon path={source.name} />
+                          )}
+                          <span>
+                            <strong>{source.name}</strong>
+                            <small>{(source.size / 1024).toFixed(1)} KB</small>
+                          </span>
+                        </UiButton>
+                      ))}
+                      {!filteredSources.length && (
+                        <p className="workspace-list-empty">
+                          {filter ? "没有匹配的来源" : "本会话暂无来源文件"}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     changes
                       .filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()))
@@ -1041,7 +1238,9 @@ export function FileWorkbench({
                     <p className="workspace-list-empty">没有文件变更</p>
                   )}
                 </div>
-                {branch && <div className="workspace-branch">{branch}</div>}
+                {branch && !sourceMode && list !== "artifacts" && (
+                  <div className="workspace-branch">{branch}</div>
+                )}
               </>
             )}
           </aside>

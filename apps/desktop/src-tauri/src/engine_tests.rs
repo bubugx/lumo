@@ -7,6 +7,8 @@ mod acp_history;
 mod mcp_approval;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
+#[path = "engine_tests/draft_pool.rs"]
+mod draft_pool;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "engine_tests/native_context.rs"]
 mod native_context;

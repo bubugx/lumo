@@ -1888,13 +1888,14 @@ export function createHubRuntime(get: () => Hub) {
       );
       patchMessages(sessionId, runId, (m) => {
         let blocks = m.blocks;
-        if (data.error && status !== "cancelled")
+        const failure = data.error && status !== "cancelled" ? agentFailureText(data.error) : "";
+        if (failure)
           blocks = [
             ...blocks,
             {
               id: uid(),
               type: "text",
-              text: agentFailureText(data.error),
+              text: failure,
             },
           ];
         if (data.result && m.id === message?.id && !blocks.some((b) => b.type === "text" && b.text))
@@ -1902,6 +1903,7 @@ export function createHubRuntime(get: () => Hub) {
         return {
           ...m,
           status,
+          sendError: status === "error" ? failure || m.sendError : undefined,
           finishedAt: Date.now(),
           approval: undefined,
           blocks,

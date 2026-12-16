@@ -34,32 +34,28 @@ import { computerReference } from "../lib/computer-identity";
 import { manageComputerSession, newComputerSession } from "../lib/computer-workspace";
 import { ComputerSessionContext } from "./ComputerSessionContext";
 import { errorText } from "../lib/bridge";
+import {
+  manualOrder,
+  orderProjectSessions,
+  retainRunningSessionOrders,
+  type SidebarOrders,
+} from "../lib/sidebar-order";
 
 const activity = (s: NavigationSession) => s.activity;
 const sessionBusy = (s: NavigationSession) => s.busy;
 
 const orderKey = "lumo.sidebar-order.v1";
-type Orders = Record<string, string[]>;
-
-function readOrders(): Orders {
+function readOrders(): SidebarOrders {
   try {
     const value = JSON.parse(localStorage.getItem(orderKey) || "{}");
     return Object.fromEntries(
       Object.entries(value).filter(
         ([, ids]) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
       ),
-    ) as Orders;
+    ) as SidebarOrders;
   } catch {
     return {};
   }
-}
-
-function manualOrder<T>(items: T[], getId: (item: T) => string, order?: string[]) {
-  if (!order?.length) return items;
-  const positions = new Map(order.map((id, index) => [id, index]));
-  return [...items].sort(
-    (a, b) => (positions.get(getId(a)) ?? order.length) - (positions.get(getId(b)) ?? order.length),
-  );
 }
 
 type SortTarget = { id: string; scope: string; after: boolean };
@@ -205,6 +201,32 @@ export const SessionList = memo(function SessionList({
     sessionBusy,
     activity,
   );
+  const projectSessions = new Map(
+    projects.map(({ workspace, sessions }) => [
+      "workspace:" + workspace.id,
+      sessions.filter((session) => !session.pinnedAt),
+    ]),
+  );
+  const runningSessionKey = JSON.stringify(
+    [...projectSessions]
+      .map(([scope, sessions]) => [
+        scope,
+        sessions.filter(sessionBusy).map((session) => session.id),
+      ])
+      .filter(([, ids]) => ids.length),
+  );
+  useLayoutEffect(() => {
+    setOrders((current) => {
+      const next = retainRunningSessionOrders(projectSessions, current);
+      if (next === current) return current;
+      try {
+        localStorage.setItem(orderKey, JSON.stringify(next));
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, [runningSessionKey]);
   const sortedProjects = [
     ...manualOrder(
       projects.filter(({ workspace }) => workspace.pinnedAt),
@@ -282,20 +304,18 @@ export const SessionList = memo(function SessionList({
     if (scope === "pinnedProjects" || scope === "projects") return projectOrders[scope];
     if (scope === "pinnedChats") return pinned.map((chat) => chat.id);
     if (scope === "recentChats") return recent.map((chat) => chat.id);
-    const chats =
-      projects.find((project) => "workspace:" + project.workspace.id === scope)?.sessions || [];
-    return manualOrder(
-      chats.filter((chat) => !chat.pinnedAt),
+    return orderProjectSessions(projectSessions.get(scope) || [], orders[scope]).map(
       (chat) => chat.id,
-      orders[scope],
-    ).map((chat) => chat.id);
+    );
   };
   const move = (scope: string, sourceId: string, targetId: string, after: boolean) => {
     const order = orderForScope(scope);
     if (sourceId === targetId || !order.includes(sourceId) || !order.includes(targetId)) return;
     const next = order.filter((id) => id !== sourceId);
     next.splice(next.indexOf(targetId) + Number(after), 0, sourceId);
-    if (next.some((id, index) => id !== order[index])) saveOrder(scope, next);
+    const chats = projectSessions.get(scope);
+    const normalized = chats ? orderProjectSessions(chats, next).map((chat) => chat.id) : next;
+    if (normalized.some((id, index) => id !== order[index])) saveOrder(scope, normalized);
   };
   const paintTarget = (list: HTMLElement, current: SortGesture) => {
     const next = dropTarget(list, current);
@@ -449,14 +469,13 @@ export const SessionList = memo(function SessionList({
               </UiButton>
             </div>
             {projectsOpen &&
-              sortedProjects.map(({ workspace: w, sessions: chats }) => {
+              sortedProjects.map(({ workspace: w }) => {
                 const open = !collapsed.includes(w.id);
                 const all = showAll.includes(w.id);
                 const projectScope = w.pinnedAt ? "pinnedProjects" : "projects";
                 const chatScope = "workspace:" + w.id;
-                chats = manualOrder(
-                  chats.filter((t) => !t.pinnedAt),
-                  (t) => t.id,
+                const chats = orderProjectSessions(
+                  projectSessions.get(chatScope) || [],
                   orders[chatScope],
                 );
                 const chatOrder = chats.map((t) => t.id);

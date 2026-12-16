@@ -16,6 +16,7 @@ struct Idle {
     identity: String,
     slot: String,
     thread: String,
+    fresh: bool,
     released: Instant,
 }
 fn entries() -> &'static Mutex<Vec<Idle>> {
@@ -91,7 +92,6 @@ pub(crate) fn identity(request: &RunRequest, path: &str, key: Option<&str>, stam
         "prompt",
         "attachments",
         "resumeId",
-        "action",
         "goal",
         "logicalTurn",
     ] {
@@ -103,7 +103,7 @@ pub(crate) fn identity(request: &RunRequest, path: &str, key: Option<&str>, stam
 }
 pub(crate) fn slot(request: &RunRequest) -> String {
     crate::host_store::fingerprint(
-        &json!({"session":request.session_id,"agent":request.agent.id,"account":request.agent.instance_id,"instructions":request.instructions}),
+        &json!({"session":request.session_id,"agent":request.agent.id,"account":request.agent.instance_id,"instructions":request.instructions,"action":request.action}),
     )
 }
 pub(crate) fn take(
@@ -111,6 +111,7 @@ pub(crate) fn take(
     slot: &str,
     resume: Option<&str>,
     session: &str,
+    fresh: bool,
 ) -> Option<(Arc<Connection>, String)> {
     let mut entries = entries().lock().unwrap();
     entries.retain(|entry| {
@@ -125,11 +126,11 @@ pub(crate) fn take(
     });
     let index = entries
         .iter()
-        .position(|entry| entry.identity == identity && resume == Some(entry.thread.as_str()))?;
+        .position(|entry| entry.identity == identity && entry.fresh == fresh && (fresh || resume == Some(entry.thread.as_str())))?;
     let entry = entries.remove(index);
-    Some((entry.connection, entry.thread))
+    Some((entry.connection, if fresh { String::new() } else { entry.thread }))
 }
-pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: String, thread: String) {
+pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: String, thread: String, fresh: bool) {
     if !connection.alive() || thread.is_empty() {
         connection.close();
         return;
@@ -168,6 +169,7 @@ pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: Strin
             identity,
             slot,
             thread,
+            fresh,
             released: Instant::now(),
         });
     }
@@ -264,6 +266,7 @@ mod tests {
             "nativeModel",
             "reasoningEffort",
             "mcpServers",
+            "action",
         ] {
             let mut value = serde_json::to_value(&request).unwrap();
             value[field] = match field {

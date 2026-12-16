@@ -2,7 +2,7 @@ import { ConversationTask } from "./ConversationTask";
 import { SessionDeliveries } from "./SessionDeliveries";
 import { Subagents } from "./Subagents";
 import { Button as UiButton } from "@lumo/ui";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { File, FilePlus2, Image, ListTree, Plus, Terminal } from "lucide-react";
 import { useHub } from "../lib/store";
 import { openArtifact } from "../lib/file-preview";
@@ -54,12 +54,15 @@ export function ActivityFloat() {
   const ref = useRef<HTMLElement>(null);
   const reopenWidth = useRef<number>(undefined);
   useEffect(watchTerminals, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = ref.current?.closest<HTMLElement>(".workbench");
     if (!host) return;
     let frame = 0;
     let previousWidth = host.getBoundingClientRect().width;
     const update = (width: number) => {
+      // A hidden tab has no layout; it is not a compact conversation. Keep
+      // its responsive state until there is a visible width to measure.
+      if (width <= 0) return;
       const messageWidth =
         Number.parseFloat(getComputedStyle(host.querySelector(".messages") || host).maxWidth) ||
         850;
@@ -91,6 +94,9 @@ export function ActivityFloat() {
         `${Math.max(200, Math.min(292, gutter - 32))}px`,
       );
     };
+    // Restore the overview's reserved space before the returning tab paints,
+    // including when the window was resized while another page was active.
+    update(previousWidth);
     // Changing overlay visibility and CSS variables during observer delivery
     // can resize the chat again in the same layout pass in WebKit.
     const observer = new ResizeObserver(([entry]) => {
@@ -105,7 +111,7 @@ export function ActivityFloat() {
       host.style.removeProperty("--execution-float-width");
       host.style.removeProperty("--execution-float-inset");
     };
-  }, []);
+  }, [page]);
   useEffect(() => {
     reopenWidth.current = undefined;
     useExecutionFloat.getState().reset();

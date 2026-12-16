@@ -330,10 +330,8 @@ pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String>
 }
 pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot: Option<&Value>) -> Result<(Item, Vec<StoredEvent>), String> {
     validate_action(request)?;
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     if let Some(prior) = replay(&tx, request)? {
         return Ok((prior, vec![]));
     }
@@ -425,6 +423,7 @@ fn reorder_on(tx: &Transaction<'_>, item: &mut Item, before: Option<&str>) -> Re
     };
     peers.insert(position, item.clone());
     for (index, mut peer) in peers.into_iter().enumerate() {
+        if peer.order == Some(index as i64) { continue; }
         peer.order = Some(index as i64);
         if peer.id == item.id {
             item.order = peer.order
@@ -441,10 +440,8 @@ pub(super) fn pause_for_control(
     request: &Action,
 ) -> Result<(Item, Vec<StoredEvent>), String> {
     validate_action(request)?;
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     if let Some(prior) = replay(&tx, request)? {
         return Ok((prior, vec![]));
     }
@@ -545,10 +542,8 @@ async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), Str
     }
 }
 fn release_failed_control(store: &HostStore, request: &Action) -> Result<(), String> {
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     if let Ok(mut item) = get_on(&tx, &request.id) {
         if item.control_pending.as_deref() == Some(request.command_id.as_str()) {
             item.control_pending = None;
@@ -630,10 +625,8 @@ pub(super) fn record(
         session_id: None,
         evidence: Some(evidence.into()),
     };
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
     let mut item = submit_on(&tx, proposal, source)?;
     if item.recorded_stage.is_some() {
         return Ok(item);

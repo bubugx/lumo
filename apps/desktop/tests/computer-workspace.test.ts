@@ -74,10 +74,12 @@ import {
 } from "../src/lib/computer-schedules";
 import {
   mapComputerTask,
+  computerTaskDraft,
   routedTaskInbox,
   useComputerTasks,
   computerTaskPageSnapshot,
   isComputerSessionExecution,
+  refreshComputerTasks,
 } from "../src/lib/computer-tasks";
 
 const device = (id: string, extra = {}): SavedDevice =>
@@ -132,6 +134,37 @@ beforeEach(() => {
   useComputerTasks.setState({ pages: {} });
   useComputerSchedules.setState({ pages: {} });
   useHub.setState({ ...seed, sessions: [], schedules: [], save: vi.fn(async () => {}) });
+});
+
+test("remote tasks read the newest receipt when a notification arrives during a pending refresh", async () => {
+  let finish!: (value: unknown) => void;
+  const task = (stage: string, runId: string) => ({
+    id: "task",
+    revision: 7,
+    state: "started",
+    stage,
+    runId,
+    source: { kind: "manual" },
+  });
+  const page = (stage: string, runId: string) => ({
+    items: [task(stage, runId)],
+    total: 1,
+    counts: { pending: 0, started: 1, dismissed: 0 },
+  });
+  mock.request
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValue(page("running", "continued"));
+  const first = refreshComputerTasks("B");
+  const updated = refreshComputerTasks("B");
+  finish(page("review", "original"));
+  await Promise.all([first, updated]);
+  expect(mock.request).toHaveBeenCalledTimes(2);
+  expect(useComputerTasks.getState().pages.B.page.items[0]).toMatchObject({
+    id: computerObjectId("B", "task"),
+    runId: "continued",
+    stage: "running",
+  });
+  expect(useComputerTasks.getState().pages.C).toBeUndefined();
 });
 
 test("computer entry requires a known authorized other host, dedupes pairings, and retains offline access", () => {
@@ -388,6 +421,50 @@ test("aggregate board movement never sends another host's reorder ID, and remova
   expect(useComputerTasks.getState().pages).toEqual({});
   expect(useComputerSchedules.getState().pages).toEqual({});
   await expect(computerRequest("B", "send_message")).rejects.toThrow("已失效");
+});
+
+test("remote task editing retains source references and attachment paths when routing the draft", async () => {
+  const source = {
+    id: "task-with-inputs",
+    revision: 3,
+    state: "pending",
+    stage: "ready",
+    title: "带资源任务",
+    instruction: "完成任务",
+    note: "补充说明",
+    agentId: "codex",
+    workspaceId: "source-project",
+    profileId: "",
+    permissionMode: "ask",
+    parameters: {},
+    source: { kind: "manual" },
+    mentionIds: ["resource:source-skill"],
+    attachments: [
+      {
+        id: "picture",
+        path: "/source/attachments/picture.png",
+        name: "picture.png",
+        mime: "image/png",
+        size: 100,
+      },
+    ],
+  } as any;
+  const item = mapComputerTask("B", source);
+  mock.request.mockImplementation(async (_id, method) =>
+    method === "task_inbox_list"
+      ? { items: [source], total: 1, counts: { pending: 1, started: 0, dismissed: 0 } }
+      : source,
+  );
+  await routedTaskInbox.update(item, "edit", computerTaskDraft("B", item));
+  expect(
+    mock.request.mock.calls.find(([, method]) => method === "task_inbox_update")?.[2].draft,
+  ).toMatchObject({
+    workspaceId: "source-project",
+    agentId: "codex",
+    mentionIds: source.mentionIds,
+    attachments: source.attachments,
+  });
+  expect(mock.call).not.toHaveBeenCalledWith("import_attachment", expect.anything());
 });
 
 test("attention includes unlinked remote conversations once and preserves the single-computer task view", () => {

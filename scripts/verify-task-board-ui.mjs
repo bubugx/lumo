@@ -3,37 +3,91 @@
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execute = promisify(execFile);
 
 const emptyOnly = process.argv.includes("--empty-only");
 const connectionsRun = process.argv.includes("--connections");
+const statusSyncRun = process.argv.includes("--status-sync");
+const editingRun = process.argv.includes("--editing");
+const refinementsRun = process.argv.includes("--refinements");
+const formsRun = process.argv.includes("--forms");
+const composerRun = process.argv.includes("--composer") || refinementsRun || formsRun;
+const summaryRun = process.argv.includes("--summary");
 const output = resolve(
-  connectionsRun
-    ? "work/qa/task-connections"
-    : emptyOnly
-      ? "work/qa/task-board-empty"
-      : "work/qa/task-board",
+  process.env.LUMO_TASK_BOARD_QA_OUTPUT ||
+    (summaryRun
+      ? "work/qa/task-summary"
+      : composerRun
+        ? "work/qa/task-composer"
+        : editingRun
+          ? "work/qa/task-editing"
+          : statusSyncRun
+            ? "work/qa/task-status-sync"
+            : connectionsRun
+              ? "work/qa/task-connections"
+              : emptyOnly
+                ? "work/qa/task-board-empty"
+                : "work/qa/task-board"),
 );
-const identifier = connectionsRun
-  ? "studio.lumo.qa.task-connections"
-  : emptyOnly
-    ? "studio.lumo.qa.task-board-empty"
-    : "studio.lumo.qa.task-board";
-const applicationName = connectionsRun
-  ? "Lumo Task Connections QA"
-  : emptyOnly
-    ? "Lumo Task Board Empty QA"
-    : "Lumo Task Board QA";
+const identifier = summaryRun
+  ? "studio.lumo.qa.task-summary"
+  : composerRun
+    ? "studio.lumo.qa.task-composer"
+    : editingRun
+      ? "studio.lumo.qa.task-editing"
+      : statusSyncRun
+        ? "studio.lumo.qa.task-status-sync"
+        : connectionsRun
+          ? "studio.lumo.qa.task-connections"
+          : emptyOnly
+            ? "studio.lumo.qa.task-board-empty"
+            : "studio.lumo.qa.task-board";
+const applicationName = summaryRun
+  ? "Lumo Task Summary QA"
+  : composerRun
+    ? "Lumo Task Composer QA"
+    : editingRun
+      ? "Lumo Task Editing QA"
+      : statusSyncRun
+        ? "Lumo Task Status Sync QA"
+        : connectionsRun
+          ? "Lumo Task Connections QA"
+          : emptyOnly
+            ? "Lumo Task Board Empty QA"
+            : "Lumo Task Board QA";
 const qaBundle = join(output, applicationName + ".app");
 const qaExecutable = join(qaBundle, "Contents/MacOS/lumo");
 const instance = join(homedir(), ".lumo/instances", identifier);
 const temp = await mkdtemp(join(tmpdir(), "lumo-task-board-"));
-const project = join(temp, "project");
+const project = join(await realpath(temp), "project");
 await mkdir(project, { recursive: true });
+if (composerRun) {
+  await mkdir(join(project, ".lumo/skills/task-composer-skill"), { recursive: true });
+  await mkdir(join(project, ".lumo/mcp"), { recursive: true });
+  await writeFile(
+    join(project, ".lumo/skills/task-composer-skill/SKILL.md"),
+    "---\nname: task-composer-skill\ndescription: Task supplementary input acceptance\n---\nTASK_COMPOSER_SKILL_CONTENT\n",
+  );
+  await writeFile(
+    join(project, ".lumo/mcp/task-composer-mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "task-composer-qa": {
+          command: process.execPath,
+          args: [resolve("apps/desktop/tests/fixtures/mcp-inventory-peer.mjs")],
+        },
+      },
+    }),
+  );
+  await writeFile(join(project, "task-file.txt"), "TASK_COMPOSER_FILE_CONTENT");
+}
 await mkdir(output, { recursive: true });
 const log = join(output, "turns.jsonl");
 const pending = [];
@@ -47,6 +101,18 @@ const broker = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const path = new URL(req.url, "http://local").pathname;
+  if ((editingRun || composerRun || summaryRun) && path === "/inspect") {
+    try {
+      const request = JSON.parse(body);
+      const result = await rpc(request.kind, request.args || {});
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ result }));
+    } catch (error) {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: String(error) }));
+    }
+    return;
+  }
   if (path.startsWith("/capture/")) {
     const name = path.slice(9).replace(/[^a-zA-Z0-9_-]/g, "");
     const state = JSON.parse(body);
@@ -55,6 +121,24 @@ const broker = createServer(async (req, res) => {
       join(output, name + ".layout.json"),
       JSON.stringify({ ...state, html: undefined }, null, 2),
     );
+    if ((editingRun || composerRun || summaryRun) && native) {
+      try {
+        const { stdout } = await execute(
+          "swift",
+          [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--window"],
+          { timeout: 20000 },
+        );
+        const id = stdout.trim();
+        assert(/^\d+$/.test(id), "Isolated QA window not found");
+        const path = join(output, name + ".png");
+        await execute("screencapture", ["-x", "-o", "-l", id, path], { timeout: 10000 });
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ path }));
+        return;
+      } catch (error) {
+        console.log("Native screenshot unavailable:", String(error));
+      }
+    }
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify({
@@ -74,7 +158,11 @@ const broker = createServer(async (req, res) => {
           command: process.execPath,
           args: [resolve("apps/desktop/tests/fixtures/task-board-peer.mjs")],
           protocol: "codex",
-          env: { LUMO_QA_BOARD_LOG: log, LUMO_QA_BOARD_PROJECT: project },
+          env: {
+            LUMO_QA_BOARD_LOG: log,
+            LUMO_QA_BOARD_PROJECT: project,
+            ...(summaryRun ? { LUMO_QA_SLOW_SUMMARIES: "1" } : {}),
+          },
           description: "Controlled protocol fixture; no model billing",
           color: "#777777",
         },
@@ -243,7 +331,189 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (emptyOnly) {
+    if (summaryRun) {
+      const prepared = await rpc("summaryPrepare");
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-enter"],
+        { timeout: 20000 },
+      );
+      pass("原生键盘关闭弹窗并切换页面，后台进度保留且不创建任务", {
+        ...prepared,
+        ...(await rpc("summaryBackground")),
+      });
+      pass("完成主动提醒、审查编辑保留、确认后只创建一次", await rpc("summaryReview"));
+      pass("宿主注册幂等、来源冲突拒绝、16份草稿上限与关闭清理", await rpc("summaryRegistry"));
+      const concurrent = await rpc("summaryConcurrent");
+      pass("并发整理按来源隔离，超过两个排队，排队可停止", concurrent);
+      ready = false;
+      await rpc("summaryReload");
+      await until(() => ready, "summary WebView reload", 45000);
+      pass("页面重载恢复宿主草稿，来源和结果不串线", await rpc("summaryRecovered", concurrent));
+      pass("生成失败可重新生成或手动填写，停止后不被晚到结果恢复", await rpc("summaryRecovery"));
+      for (const scenario of [
+        { theme: "light", width: 1440, height: 940 },
+        { theme: "dark", width: 1440, height: 940 },
+        { theme: "dark", width: 1050, height: 700 },
+      ])
+        pass(
+          "后台草稿与审查布局 " + scenario.theme + " " + scenario.width,
+          await rpc("summaryLayout", scenario),
+        );
+      pass("减少动态效果、进度浮层收起与完成自动展开", await rpc("summaryMotion"));
+      const logEntries = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const drafts = logEntries.filter((entry) => entry.kind === "summary");
+      assert(drafts.length >= 6);
+      for (const entry of drafts) {
+        const data = JSON.parse(entry.prompt);
+        assert(data.conversation.every((message) => !message.text.includes("WRONG_SOURCE")));
+      }
+      pass("真实 Agent 子进程草稿输入与新原生会话记录", {
+        drafts: drafts.length,
+        processes: new Set(drafts.map((entry) => entry.pid)).size,
+        nativeSessions: new Set(drafts.map((entry) => entry.thread)).size,
+      });
+    } else if (formsRun) {
+      const form = await rpc("refinedTaskForm");
+      pass("新建表单间距、背景、无外框焦点、单一折叠权限及保存恢复", form);
+      for (const scenario of [
+        { theme: "light", width: 1440 },
+        { theme: "dark", width: 1440 },
+        { theme: "light", width: 1050 },
+        { theme: "dark", width: 1050 },
+      ])
+        pass(
+          "新建与编辑表单布局：" + JSON.stringify(scenario),
+          await rpc("refinedTaskFormLayout", { ...scenario, id: form.taskId }),
+        );
+    } else if (composerRun) {
+      if (refinementsRun)
+        pass(
+          "新建任务精简表单、单一权限、框内附件入口与澄清阶段保存",
+          await rpc("refinedTaskForm"),
+        );
+      const prepared = await rpc("composerPrepare");
+      await execute(
+        "swift",
+        [
+          resolve("scripts/fixtures/task-board-input.swift"),
+          String(native.pid),
+          "--choose-file",
+          prepared.path,
+        ],
+        { timeout: 20000 },
+      );
+      const inputs = await rpc("composerExecute", prepared);
+      const turns = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry.kind === "turn");
+      const first = turns.find((entry) => entry.prompt.includes(inputs.marker));
+      assert(
+        first?.input?.some((block) => block.type === "localImage"),
+        "Task image did not reach native Codex input",
+      );
+      assert(
+        first?.prompt.includes("TASK_COMPOSER_FILE_CONTENT"),
+        "Task file did not reach native executor",
+      );
+      const configuration = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find((entry) => entry.kind === "thread/start" && entry.selectedSkill);
+      assert(
+        configuration?.selectedMcp,
+        "Selected task skill and MCP did not reach native configuration",
+      );
+      pass("任务补充说明资源引用、粘贴拖入、保存恢复和真实执行", inputs);
+      for (const scenario of [
+        { theme: "light", width: 1440 },
+        { theme: "dark", width: 1440 },
+        { theme: "light", width: 1050 },
+      ])
+        pass(
+          "补充说明布局与附件预览：" + JSON.stringify(scenario),
+          await rpc("composerLayout", { ...scenario, id: inputs.id }),
+        );
+      if (refinementsRun) {
+        for (const scenario of [
+          "clarify-ready",
+          "ready-running",
+          "cancel",
+          "invalid-review",
+          "missing-ready",
+        ]) {
+          const drag = await rpc("prepareDragFeedback", { scenario });
+          const pointer = execute(
+            "swift",
+            [
+              resolve("scripts/fixtures/task-board-input.swift"),
+              String(native.pid),
+              ...drag.coordinates.map(String),
+              scenario === "cancel" ? "--hold-cancel" : "--hold",
+            ],
+            { timeout: 30000 },
+          );
+          const inspection = rpc("inspectDragFeedback", { ...drag, scenario });
+          const results = await Promise.allSettled([pointer, inspection]);
+          for (const result of results) if (result.status === "rejected") throw result.reason;
+          pass("真实鼠标拖动卡片跟随：" + scenario, results[1].value);
+          if (scenario === "cancel") drag.target = "clarify";
+          pass(
+            "松手或取消后预览清理及真实状态：" + scenario,
+            await rpc("checkNativeDrag", { ...drag, scenario }),
+          );
+        }
+      }
+    } else if (editingRun) {
+      pass("澄清任务保存、必填提示、明确确认与直接启动", await rpc("editing"));
+      for (const scenario of ["clarify-ready", "ready-running", "missing-ready", "cancel"]) {
+        const drag = await rpc("prepareNativeDrag", { scenario });
+        if (scenario === "cancel") drag.target = "clarify";
+        await writeFile(join(output, "drag-" + scenario + ".json"), JSON.stringify(drag, null, 2));
+        await new Promise((done, reject) => {
+          const child = spawn(
+            "swift",
+            [
+              resolve("scripts/fixtures/task-board-input.swift"),
+              String(native.pid),
+              ...drag.coordinates.map(String),
+              ...(scenario === "cancel" ? ["--cancel"] : []),
+            ],
+            { stdio: "inherit" },
+          );
+          child.on("error", reject);
+          child.on("exit", (code) =>
+            code === 0 ? done() : reject(Error("Native pointer drag failed: " + code)),
+          );
+        });
+        pass("真实鼠标跨列拖动：" + scenario, await rpc("checkNativeDrag", { ...drag, scenario }));
+      }
+      pass("会话续跑状态自动同步回归", await rpc("statusSync"));
+      let visual;
+      for (const scenario of [
+        { theme: "light", width: 1440, incomplete: true },
+        { theme: "dark", width: 1440 },
+        { theme: "light", width: 1050 },
+      ]) {
+        visual = await rpc("inspectEditing", scenario);
+        pass("澄清任务操作可见与布局：" + JSON.stringify(scenario), visual);
+      }
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-enter"],
+        { timeout: 20000 },
+      );
+      pass("原生键盘 Enter 确认并执行", await rpc("checkKeyboardExecution", { id: visual.taskId }));
+    } else if (statusSyncRun) {
+      pass("原会话续跑自动同步任务状态、卡片、详情与审核，不手动刷新", await rpc("statusSync"));
+    } else if (emptyOnly) {
       pass("五列空状态、动态空状态、阶段新增与筛选恢复", await rpc("emptyState"));
     } else {
       const seed = await rpc("seed");

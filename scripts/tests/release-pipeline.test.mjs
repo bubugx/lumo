@@ -563,11 +563,16 @@ test("artifact recovery accepts publication failures only after all trusted plat
     name: `build (${platform}, runner)`,
     conclusion: "success",
   }));
+  const artifacts = Object.keys(platforms).map((platform) => ({
+    name: `client-${platform}`,
+    expired: false,
+  }));
   let changes = {};
   let verified = true;
   const api = async (path) => {
     if (path === "actions/runs/41") return { ...run, ...changes };
     if (path.startsWith("actions/runs/41/jobs?")) return { jobs };
+    if (path.startsWith("actions/runs/41/artifacts?")) return { artifacts };
     if (path.startsWith("actions/workflows/verify.yml/runs?"))
       return {
         workflow_runs: verified ? [{ ...run, event: "push", conclusion: "success" }] : [],
@@ -575,6 +580,14 @@ test("artifact recovery accepts publication failures only after all trusted plat
     throw Error("Unexpected recovery API call: " + path);
   };
   await requireReusableBuild(api, repository, "41");
+  for (const job of jobs) job.name = `clients / ${job.name}`;
+  await requireReusableBuild(api, repository, "41");
+  artifacts[0].expired = true;
+  await assert.rejects(requireReusableBuild(api, repository, "41"), /unexpired client-mac-arm64/);
+  artifacts[0].expired = false;
+  const missingArtifact = artifacts.pop();
+  await assert.rejects(requireReusableBuild(api, repository, "41"), /unexpired client-android/);
+  artifacts.push(missingArtifact);
   for (changes of [
     { head_repository: { full_name: "fork/lumo" } },
     { head_branch: "untrusted" },
@@ -779,6 +792,13 @@ test("publication recovery validates the previous build run and keeps the origin
           conclusion: "success",
         })),
       };
+    if (path.startsWith("actions/runs/41/artifacts?"))
+      return {
+        artifacts: Object.keys(platforms).map((platform) => ({
+          name: `client-${platform}`,
+          expired: false,
+        })),
+      };
     return baseApi(path);
   };
   const result = await planRelease(options);
@@ -798,4 +818,135 @@ test("artifact reuse rejects check mode, archive imports and malformed run IDs",
     { mode: "publish", source: "build", artifact_run_id: "41\nother=value" },
   ])
     await assert.rejects(planRelease({ ...options, event: { inputs } }), /Artifact reuse requires/);
+});
+
+test("sync validates the current tooling commit and does not require expired build archives", async (t) => {
+  const { options, calls } = await planFixture(t, { mode: "sync" });
+  const sourceSha = options.git("rev-parse", "HEAD^");
+  options.event.inputs.ref = sourceSha;
+  options.event.inputs.artifact_run_id = "41";
+  const baseApi = options.api;
+  let verifiedTooling = true;
+  options.api = async (path) => {
+    if (path.startsWith("git/ref/")) return { object: { type: "commit", sha: sourceSha } };
+    if (path.startsWith("actions/workflows/verify.yml/runs?")) {
+      const requestedSha = new URLSearchParams(path.split("?")[1]).get("head_sha");
+      return {
+        workflow_runs:
+          !verifiedTooling && requestedSha === options.workflowSha
+            ? []
+            : [
+                {
+                  head_sha: requestedSha,
+                  head_branch: "main",
+                  event: "push",
+                  status: "completed",
+                  conclusion: "success",
+                  head_repository: { full_name: repository },
+                },
+              ],
+      };
+    }
+    return baseApi(path);
+  };
+  const result = await planRelease(options);
+  assert.equal(result.build, false);
+  assert.equal(result.sync, true);
+  assert.equal(result.sha, sourceSha);
+  assert.equal(
+    calls.some((path) => path.startsWith("actions/runs/41")),
+    false,
+  );
+  verifiedTooling = false;
+  await assert.rejects(planRelease(options), /No successful main Verify/);
+});
+
+test("GitHub reads retry transient HTTP and network errors, with a bounded delay", async () => {
+  for (const failure of [
+    () => new Response("unavailable", { status: 503 }),
+    () => new Response("limited", { status: 429, headers: { "retry-after": "2" } }),
+    () => new Response("limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
+    () => {
+      throw new TypeError("fetch failed");
+    },
+  ]) {
+    let attempts = 0;
+    const delays = [];
+    const api = githubClient(repository, {
+      fetch: async () => (++attempts < 3 ? failure() : Response.json({ ok: true })),
+      sleep: async (milliseconds) => {
+        delays.push(milliseconds);
+      },
+    });
+    assert.deepEqual(await api("releases/latest"), { ok: true });
+    assert.equal(attempts, 3);
+    assert.equal(delays.length, 2);
+    assert.ok(delays.every((milliseconds) => milliseconds <= 5000));
+  }
+});
+
+test("automatic releases keep verified tooling when main has advanced to an unverified commit", async (t) => {
+  const { options } = await planFixture(t, { mode: "publish" });
+  const sourceSha = options.workflowSha;
+  const git = options.git;
+  options.git = (...args) =>
+    args[0] === "show" && args[1] === `${sourceSha}^:apps/desktop/package.json`
+      ? JSON.stringify({ version: "0.1.69" })
+      : git(...args);
+  const api = options.api;
+  options.api = async (path) => {
+    assert.ok(!path.includes("b".repeat(40)), "Must not depend on newer, unverified main");
+    if (path === "actions/runs/42")
+      return {
+        head_sha: sourceSha,
+        head_branch: "main",
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        head_repository: { full_name: repository },
+        path: ".github/workflows/verify.yml",
+      };
+    if (path.startsWith("releases/tags/")) return undefined;
+    return api(path);
+  };
+  const result = await planRelease({
+    ...options,
+    eventName: "workflow_run",
+    workflowSha: "b".repeat(40),
+    event: { workflow_run: { head_sha: sourceSha, id: 42 } },
+  });
+  assert.equal(result.build, true);
+  assert.equal(result.sha, sourceSha);
+  assert.equal(result.tooling_sha, sourceSha);
+});
+
+test("GitHub permission errors, long rate limits and writes fail without blind retries", async () => {
+  for (const [method, status, headers] of [
+    ["GET", 403, {}],
+    ["GET", 404, {}],
+    ["GET", 429, { "retry-after": "60" }],
+    ["POST", 503, {}],
+    ["PATCH", 502, {}],
+  ]) {
+    let attempts = 0;
+    const api = githubClient(repository, {
+      fetch: async () => {
+        attempts++;
+        return new Response("failed", { status, headers });
+      },
+      sleep: async () => assert.fail("Must not retry"),
+    });
+    await assert.rejects(api("releases", { method }), new RegExp(`HTTP ${status}`));
+    assert.equal(attempts, 1);
+  }
+  let attempts = 0;
+  const unavailable = githubClient(repository, {
+    fetch: async () => {
+      attempts++;
+      return new Response(null, { status: 502 });
+    },
+    sleep: async () => {},
+  });
+  await assert.rejects(unavailable("releases/latest"), /HTTP 502/);
+  assert.equal(attempts, 3);
 });

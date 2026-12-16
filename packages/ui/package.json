@@ -7,6 +7,7 @@
     ".": "./index.tsx",
     "./plugin-icon": "./plugin-icon.tsx",
     "./dom": "./dom.ts",
+    "./conversation-scroll": "./conversation-scroll.ts",
     "./style.less": "./style.less",
     "./visual-annotation": "./visual-annotation.tsx",
     "./select": "./select.tsx",
