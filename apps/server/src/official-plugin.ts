@@ -61,6 +61,7 @@ export async function publishOfficialPlugin({
     "@lumo-app/team-console": "lumo.team-console",
     "@lumo-app/workflow-studio": "lumo.workflow-studio",
     "@lumo-app/git-workspace": "lumo.git-workspace",
+    "@lumo-app/skydive": "lumo.skydive",
   };
   if (
     !Object.hasOwn(official, packageName) ||

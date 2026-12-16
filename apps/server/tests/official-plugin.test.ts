@@ -17,6 +17,7 @@ for (const [packageName, pluginId, pluginName] of [
   ["@lumo-app/deploy", "lumo.deploy", "部署空间"],
   ["@lumo-app/office", "lumo.office", "协作办公室"],
   ["@lumo-app/team-console", "lumo.team-console", "团队执行台"],
+  ["@lumo-app/skydive", "lumo.skydive", "Skydive 电脑操作"],
 ])
   test(`${pluginName}: official releases require published npm metadata, verified payload and publisher ownership`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "lumo-official-"));
@@ -36,7 +37,8 @@ for (const [packageName, pluginId, pluginName] of [
         version: string;
         name: string;
         permissions: string[];
-        panel: string;
+        panel?: string;
+        entry?: string;
         contributes?: Record<string, { id: string; label: string }>;
         minimumClientVersion?: string;
       } = {
@@ -54,6 +56,12 @@ for (const [packageName, pluginId, pluginName] of [
           "execution.projects",
           "storage",
         ];
+      if (pluginId === "lumo.skydive") {
+        delete manifest.panel;
+        manifest.entry = "index.js";
+        manifest.permissions = ["computer.control"];
+        manifest.minimumClientVersion = "0.1.71";
+      }
       if (pluginId === "lumo.team-console") {
         manifest.permissions = ["session.read"];
         manifest.contributes = { tool: { id: "team-console", label: "团队执行台" } };
@@ -106,7 +114,11 @@ for (const [packageName, pluginId, pluginName] of [
       await mkdir(pkg);
       await writeFile(join(pkg, "lumo.plugin.json"), JSON.stringify(manifest));
       await writeFile(join(pkg, "package.json"), JSON.stringify(metadata));
-      await writeFile(join(pkg, "panel.html"), "<h1>Official</h1>");
+      const entry = manifest.entry || "panel.html";
+      await writeFile(
+        join(pkg, entry),
+        manifest.entry ? 'export const backend = "skydive";' : "<h1>Official</h1>",
+      );
       const packagePath = join(dir, "official.tgz");
       const pack = () => tarCreate({ cwd: dir, gzip: true, file: packagePath }, ["package"]);
       await pack();
@@ -196,7 +208,10 @@ for (const [packageName, pluginId, pluginName] of [
       );
       await app.close();
       app = null;
-      await writeFile(join(pkg, "panel.html"), "<h1>Different content</h1>");
+      await writeFile(
+        join(pkg, entry),
+        manifest.entry ? 'export const backend = "changed";' : "<h1>Different content</h1>",
+      );
       await pack();
       bytes = await readFile(packagePath);
       dist.integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
