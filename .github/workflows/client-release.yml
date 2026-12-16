@@ -27,6 +27,10 @@ on:
         description: Archive branch or SHA (archive source only)
         type: string
         default: ""
+      artifact_run_id:
+        description: Reuse four successful platform builds from a completed main run
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       mode: ${{ steps.plan.outputs.mode }}
       source: ${{ steps.plan.outputs.source }}
+      artifact_run_id: ${{ steps.plan.outputs.artifact_run_id }}
       build: ${{ steps.plan.outputs.build }}
       sync: ${{ steps.plan.outputs.sync }}
     steps:
@@ -114,7 +119,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'build'
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -253,18 +258,30 @@ jobs:
     if: >-
       always() && needs.plan.result == 'success' &&
       needs.plan.outputs.build == 'true' && needs.plan.outputs.mode != 'check' &&
-      ((needs.plan.outputs.source == 'build' && needs.build.result == 'success') ||
+      ((needs.plan.outputs.source == 'build' &&
+      (needs.build.result == 'success' ||
+      (needs.plan.outputs.artifact_run_id != '' && needs.build.result == 'skipped'))) ||
       (needs.plan.outputs.source == 'archive' && needs.hosted.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
       issues: write
       pull-requests: read
+    env:
+      RELEASE_TOOLS: ${{ needs.plan.outputs.artifact_run_id != '' && 'work/release-tooling' || '.' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Use verified workflow tooling for publication recovery
+        if: needs.plan.outputs.artifact_run_id != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: work/release-tooling
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -276,6 +293,8 @@ jobs:
         with:
           pattern: client-*
           path: work/downloaded
+          run-id: ${{ needs.plan.outputs.artifact_run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Assemble and verify all platforms from the same source
         env:
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
@@ -293,13 +312,13 @@ jobs:
               mv "work/downloaded/client-$platform" "work/release-builds/$platform"
             fi
           done
-          node --experimental-strip-types scripts/assemble-github-release.mjs "$TAG" "$GITHUB_REPOSITORY"
+          node --experimental-strip-types "$RELEASE_TOOLS/scripts/assemble-github-release.mjs" "$TAG" "$GITHUB_REPOSITORY"
       - name: Create the source tag and publish without overwriting public assets
         env:
           GH_TOKEN: ${{ github.token }}
           LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           MODE: ${{ needs.plan.outputs.mode }}
-        run: node --experimental-strip-types scripts/publish-github-release.mjs
+        run: node --experimental-strip-types "$RELEASE_TOOLS/scripts/publish-github-release.mjs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -322,10 +341,19 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
+    env:
+      RELEASE_TOOLS: ${{ needs.plan.outputs.artifact_run_id != '' && 'work/release-tooling' || '.' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Use verified workflow tooling for distribution recovery
+        if: needs.plan.outputs.artifact_run_id != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: work/release-tooling
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -347,6 +375,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n' > "$HOME/.ssh/config"
       - name: Register downloads and signed updates, then verify public distribution
+        working-directory: ${{ env.RELEASE_TOOLS }}
         env:
           GH_TOKEN: ${{ github.token }}
           LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
@@ -355,7 +384,7 @@ jobs:
           LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
-          LUMO_CLIENT_OUTPUT: work/published-release
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/published-release
           TAG: ${{ needs.plan.outputs.tag }}
         run: pnpm run release --tag "$TAG" --verify
       - name: Remove the deployment identity

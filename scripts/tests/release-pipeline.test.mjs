@@ -10,6 +10,7 @@ import { assembleRelease, platforms, releaseBase } from "../github-release.mjs";
 import { validateReleaseSource } from "../release-source.mjs";
 import {
   githubClient,
+  requireReusableBuild,
   requireVerifiedMain,
   tagCommit,
   verifiedMainRun,
@@ -249,6 +250,7 @@ function fakeGitHub() {
   const state = {
     sourceSha: undefined,
     release: undefined,
+    extraReleases: [],
     assets: [],
     calls: [],
     nextId: 10,
@@ -276,7 +278,16 @@ function fakeGitHub() {
     }
     if (path === "releases/latest") return state.latest;
     if (path === "releases/tags/" + tag)
-      return state.release ? { ...state.release, assets: state.assets } : undefined;
+      return state.release && !state.release.draft
+        ? { ...state.release, assets: state.assets }
+        : undefined;
+    if (path.startsWith("releases?per_page=")) {
+      const page = Number(new URLSearchParams(path.split("?")[1]).get("page"));
+      return [...state.extraReleases, ...(state.release ? [state.release] : [])].slice(
+        (page - 1) * 100,
+        page * 100,
+      );
+    }
     if (path === "releases" && method === "POST") {
       state.release = { id: 1, ...options.body, prerelease: false };
       return state.release;
@@ -359,6 +370,28 @@ test("an interrupted upload leaves a draft that can be completed at the same sou
   assert.equal(fixture.state.release.draft, true);
   assert.equal(fixture.state.sourceSha, sha);
   assert.equal((await fixture.publish()).status, "published");
+  assert.equal(
+    fixture.state.calls.filter((call) => call.path === "releases" && call.method === "POST").length,
+    1,
+  );
+});
+
+test("publication finds paginated drafts and consistently resumes the oldest matching draft", async (t) => {
+  const fixture = await publication(t);
+  await fixture.publish("draft");
+  fixture.state.extraReleases = Array.from({ length: 100 }, (_, index) => ({
+    id: 100 + index,
+    tag_name: index === 0 ? tag : `v0.0.${index}`,
+    draft: true,
+  }));
+  assert.equal((await fixture.publish()).status, "published");
+  assert.equal(fixture.state.release.id, 1);
+  assert.equal(fixture.state.extraReleases[0].draft, true);
+  assert.ok(fixture.state.calls.some((call) => call.path === "releases?per_page=100&page=2"));
+  assert.equal(
+    fixture.state.calls.filter((call) => call.path === "releases" && call.method === "POST").length,
+    1,
+  );
 });
 
 test("draft mode retains privacy until a later verified publication", async (t) => {
@@ -516,6 +549,52 @@ test("tag resolution handles annotated tags and treats API failures as failures"
   await assert.rejects(api("releases/tags/" + tag, { missing: true }), /HTTP 403/);
 });
 
+test("artifact recovery accepts publication failures only after all trusted platform builds succeeded", async () => {
+  const run = {
+    head_repository: { full_name: repository },
+    head_branch: "main",
+    head_sha: sha,
+    path: ".github/workflows/client-release.yml",
+    event: "workflow_run",
+    status: "completed",
+    conclusion: "failure",
+  };
+  const jobs = Object.keys(platforms).map((platform) => ({
+    name: `build (${platform}, runner)`,
+    conclusion: "success",
+  }));
+  let changes = {};
+  let verified = true;
+  const api = async (path) => {
+    if (path === "actions/runs/41") return { ...run, ...changes };
+    if (path.startsWith("actions/runs/41/jobs?")) return { jobs };
+    if (path.startsWith("actions/workflows/verify.yml/runs?"))
+      return {
+        workflow_runs: verified ? [{ ...run, event: "push", conclusion: "success" }] : [],
+      };
+    throw Error("Unexpected recovery API call: " + path);
+  };
+  await requireReusableBuild(api, repository, "41");
+  for (changes of [
+    { head_repository: { full_name: "fork/lumo" } },
+    { head_branch: "untrusted" },
+    { path: ".github/workflows/other.yml" },
+    { event: "pull_request" },
+    { status: "in_progress" },
+  ])
+    await assert.rejects(requireReusableBuild(api, repository, "41"), /completed Client release/);
+  changes = {};
+  verified = false;
+  await assert.rejects(requireReusableBuild(api, repository, "41"), /No successful main Verify/);
+  verified = true;
+  jobs[0].conclusion = "failure";
+  await assert.rejects(requireReusableBuild(api, repository, "41"), /successful mac-arm64 build/);
+  await assert.rejects(
+    requireReusableBuild(api, repository, "41/../../"),
+    /Invalid artifact run ID/,
+  );
+});
+
 test("source validation requires all version and build-kind fields", () => {
   const source = {
     schemaVersion: 1,
@@ -653,4 +732,70 @@ test("ordinary main changes do not re-release the unchanged desktop version", as
   assert.equal(result.build, false);
   assert.equal(result.sync, false);
   assert.deepEqual(calls, []);
+});
+
+test("publication recovery validates the previous build run and keeps the original source", async (t) => {
+  const { options } = await planFixture(t, { mode: "publish" });
+  const sourceSha = options.git("rev-parse", "HEAD^");
+  const baseApi = options.api;
+  options.event.inputs.artifact_run_id = "41";
+  options.event.inputs.ref = sourceSha;
+  let unverifiedTooling = false;
+  options.api = async (path) => {
+    if (path.startsWith("releases/tags/")) return undefined;
+    if (path.startsWith("git/ref/")) return { object: { type: "commit", sha: sourceSha } };
+    if (path.startsWith("actions/workflows/verify.yml/runs?")) {
+      const requestedSha = new URLSearchParams(path.split("?")[1]).get("head_sha");
+      return {
+        workflow_runs:
+          unverifiedTooling && requestedSha === options.workflowSha
+            ? []
+            : [
+                {
+                  head_sha: requestedSha,
+                  head_branch: "main",
+                  event: "push",
+                  status: "completed",
+                  conclusion: "success",
+                  head_repository: { full_name: repository },
+                },
+              ],
+      };
+    }
+    if (path === "actions/runs/41")
+      return {
+        head_repository: { full_name: repository },
+        head_branch: "main",
+        head_sha: sourceSha,
+        path: ".github/workflows/client-release.yml",
+        event: "workflow_run",
+        status: "completed",
+        conclusion: "failure",
+      };
+    if (path.startsWith("actions/runs/41/jobs?"))
+      return {
+        jobs: Object.keys(platforms).map((platform) => ({
+          name: `build (${platform}, runner)`,
+          conclusion: "success",
+        })),
+      };
+    return baseApi(path);
+  };
+  const result = await planRelease(options);
+  assert.equal(result.artifact_run_id, "41");
+  assert.equal(result.sha, sourceSha);
+  assert.equal(result.build, true);
+  assert.equal(result.sync, true);
+  unverifiedTooling = true;
+  await assert.rejects(planRelease(options), /No successful main Verify/);
+});
+
+test("artifact reuse rejects check mode, archive imports and malformed run IDs", async (t) => {
+  const { options } = await planFixture(t);
+  for (const inputs of [
+    { mode: "check", source: "build", artifact_run_id: "41" },
+    { mode: "publish", source: "archive", artifact_run_id: "41" },
+    { mode: "publish", source: "build", artifact_run_id: "41\nother=value" },
+  ])
+    await assert.rejects(planRelease({ ...options, event: { inputs } }), /Artifact reuse requires/);
 });

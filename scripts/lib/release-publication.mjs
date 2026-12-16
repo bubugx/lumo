@@ -51,6 +51,23 @@ export function assetMatches(actual, expected) {
   );
 }
 
+async function publicationRelease(api, tag) {
+  const published = await api(`releases/tags/${tag}`, { missing: true });
+  if (published) return published;
+  // GitHub's tag endpoint excludes drafts. Resume a stable draft rather than
+  // creating a new one after every interrupted upload.
+  let draft;
+  for (let page = 1; ; page++) {
+    const releases = await api(`releases?per_page=100&page=${page}`);
+    for (const release of releases) {
+      if (release.tag_name !== tag) continue;
+      if (!release.draft) return release;
+      if (!draft || release.id < draft.id) draft = release;
+    }
+    if (releases.length < 100) return draft;
+  }
+}
+
 export async function publishRelease({ api, directory, repository, sourceSha, mode, notes }) {
   if (!["draft", "publish"].includes(mode))
     throw Error("Publication mode must be draft or publish");
@@ -83,7 +100,7 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
   const existingSha = await tagCommit(api, tag);
   if (existingSha && existingSha !== sourceSha)
     throw Error("Release tag belongs to a different source commit");
-  let release = await api(`releases/tags/${tag}`, { missing: true });
+  let release = await publicationRelease(api, tag);
   if (release && !existingSha) throw Error("Existing release has no matching source tag");
   const listAssets = async () => {
     const assets = [];
