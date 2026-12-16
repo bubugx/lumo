@@ -74,3 +74,31 @@ export async function requireVerifiedMain(api, repository, sha, runId) {
   if (!runs.workflow_runs.some((run) => verifiedMainRun(run, repository, sha)))
     throw Error(`No successful main Verify run for ${sha}; wait for verification before releasing`);
 }
+
+export async function requireReusableBuild(api, repository, runId) {
+  if (!/^[1-9]\d*$/.test(String(runId))) throw Error("Invalid artifact run ID");
+  const run = await api(`actions/runs/${runId}`);
+  if (
+    run.head_repository?.full_name !== repository ||
+    run.path !== ".github/workflows/client-release.yml" ||
+    run.head_branch !== "main" ||
+    !["workflow_run", "workflow_dispatch"].includes(run.event) ||
+    run.status !== "completed"
+  )
+    throw Error("Artifact reuse requires a completed Client release run on this repository's main");
+  await requireVerifiedMain(api, repository, run.head_sha);
+  const jobs = [];
+  for (let page = 1; ; page++) {
+    const batch = await api(`actions/runs/${runId}/jobs?filter=all&per_page=100&page=${page}`);
+    jobs.push(...batch.jobs);
+    if (batch.jobs.length < 100) break;
+  }
+  for (const platform of ["mac-arm64", "mac-x64", "windows-x64", "android"]) {
+    if (
+      !jobs.some(
+        (job) => job.name.startsWith(`build (${platform},`) && job.conclusion === "success",
+      )
+    )
+      throw Error(`Artifact reuse requires a successful ${platform} build`);
+  }
+}
