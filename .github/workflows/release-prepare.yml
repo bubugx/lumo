@@ -61,17 +61,24 @@ jobs:
         if: steps.pending.outputs.exists == 'true'
         with:
           ref: ${{ steps.pending.outputs.branch }}
+      - uses: pnpm/action-setup@v4
+        if: steps.pending.outputs.exists == 'true'
       - uses: actions/setup-node@v4
         if: steps.pending.outputs.exists == 'true'
         with:
           node-version: 22
-      - name: Synchronize the Cargo lockfile and versioned update notes
+          cache: pnpm
+      - name: Install the locked release formatting tools
+        if: steps.pending.outputs.exists == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Synchronize and format desktop release metadata
         id: metadata
         if: steps.pending.outputs.exists == 'true'
         env:
           RELEASE_BRANCH: ${{ steps.pending.outputs.branch }}
         run: |
           node scripts/desktop-release-version.mjs --write
+          pnpm exec prettier --write apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json .release-please-manifest.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add apps/desktop/version.txt apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock .release-please-manifest.json docs/releases
