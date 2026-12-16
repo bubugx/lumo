@@ -11,7 +11,7 @@ use std::{
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 
-pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     git_index(cwd, args, None)
 }
 
@@ -154,7 +154,7 @@ pub(super) fn commit_tree(cwd: &Path, tree: &str, parents: &[String]) -> Result<
     git(cwd, &args)
 }
 
-pub(super) fn snapshot(
+pub(crate) fn snapshot(
     cwd: &Path,
     parent: &str,
     scratch: &Path,
@@ -190,7 +190,7 @@ pub(super) fn merge(cwd: &Path, base: &str, commits: &[String]) -> Result<String
     Ok(current)
 }
 
-pub(super) fn create(cwd: &Path, path: &Path, commit: &str) -> Result<(), String> {
+pub(crate) fn create(cwd: &Path, path: &Path, commit: &str) -> Result<(), String> {
     if path.exists() {
         if head(path)? != commit {
             return Err("已有工作副本与本次输入版本不匹配，未重置现场".into());
@@ -216,7 +216,7 @@ pub(super) fn retain(cwd: &Path, namespace: &str, commit: &str) -> Result<(), St
     Ok(())
 }
 
-pub(super) fn root(cwd: &Path) -> Result<PathBuf, String> {
+pub(crate) fn root(cwd: &Path) -> Result<PathBuf, String> {
     let root = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
     let requested = dunce::canonicalize(cwd).map_err(|_| "项目目录不可访问")?;
     let actual = dunce::canonicalize(&root).map_err(|_| "Git 项目目录不可访问")?;

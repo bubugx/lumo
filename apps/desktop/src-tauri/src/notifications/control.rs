@@ -341,6 +341,7 @@ fn propose(
     let proposal = crate::task_inbox::Proposal {
         idempotency_key: incoming.id.clone(),
         draft: crate::task_inbox::Draft {
+            automation: None,
             title: text
                 .split_whitespace()
                 .collect::<Vec<_>>()

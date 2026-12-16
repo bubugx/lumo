@@ -48,7 +48,7 @@ function LocalScheduleRunDetails({
     sessionBusy(session);
   const delivery = run.result || scheduledRunResult(session);
   const cwd =
-    s.workspaces.find((w) => w.id === session?.workspaceId)?.path || session?.directory || "";
+    session?.directory || s.workspaces.find((w) => w.id === session?.workspaceId)?.path || "";
   const [preview, setPreview] = useState(initialPath);
   const previewSection = useRef<HTMLElement>(null);
   useEffect(() => {

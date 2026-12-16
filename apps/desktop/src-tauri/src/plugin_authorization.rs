@@ -50,6 +50,7 @@ struct Session {
     id: Value,
     name: Value,
     directory: Value,
+    inbox_id: Value,
     archived_at: Value,
     workspace_id: Value,
     profile_id: Value,
@@ -150,7 +151,7 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
     };
     let selected = serde_json::json!({
         "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest"])).collect::<Vec<_>>(),
-        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","archivedAt","workspaceId","profileId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
+        "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","inboxId","archivedAt","workspaceId","profileId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
         "profiles":snapshot["profiles"].as_array().into_iter().flatten().map(|p|fields(p,&["id","name","protocol","model","baseUrl"])).collect::<Vec<_>>(),
         "roles":snapshot["roles"].as_array().into_iter().flatten().map(|r|fields(r,&["id","name","identity"])).collect::<Vec<_>>(),
         "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"]
@@ -181,6 +182,23 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn cold_and_cached_projections_keep_task_workspace_identity_without_transcripts() {
+        let dir = std::env::temp_dir().join(format!("lumo-auth-task-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspace.json");
+        let state = json!({"sessions":[{"id":"task-session","inboxId":"task","directory":"/isolated/work","messages":[{"text":"PRIVATE_TRANSCRIPT"}]}]});
+        std::fs::write(&file, state.to_string()).unwrap();
+        let cold = read(&file).unwrap();
+        crate::storage::save(&file, &state).unwrap();
+        let cached = read(&file).unwrap();
+        for projection in [cold, cached] {
+            assert_eq!(projection["sessions"][0]["inboxId"], "task");
+            assert_eq!(projection["sessions"][0]["directory"], "/isolated/work");
+            assert!(!projection.to_string().contains("PRIVATE_TRANSCRIPT"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn owned_save_primes_exact_generation_and_restored_mtime_revokes_it() {
         let dir =

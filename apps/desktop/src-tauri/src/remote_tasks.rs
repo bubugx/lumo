@@ -327,6 +327,7 @@ pub async fn dispatch(
                 let _ = crate::stop_agent(app.state::<Hub>(), run).await;
             } else {
                 crate::respond_approval(
+                    app.clone(),
                     app.state::<Hub>(),
                     run,
                     str_arg(&args, "approvalId")?.into(),

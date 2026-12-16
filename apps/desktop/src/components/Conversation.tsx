@@ -325,7 +325,7 @@ export const Conversation = memo(function Conversation({
     setCommands(base);
     if (desktop && project)
       void call<AgentCommand[]>("agent_commands", {
-        cwd: project.path,
+        cwd: session?.directory || project.path,
         protocol: agent?.protocol || "",
       })
         .then((items) => {
@@ -339,7 +339,7 @@ export const Conversation = memo(function Conversation({
     return () => {
       disposed = true;
     };
-  }, [agent?.id, project?.id]);
+  }, [agent?.id, project?.id, session?.directory]);
   useEffect(() => {
     const compose = (e: Event) => {
       const draft = (e as CustomEvent<string | import("../lib/plugin-composer").PluginDraft>)
@@ -772,7 +772,7 @@ export const Conversation = memo(function Conversation({
 
                 {project ? (
                   <ProjectOpenMenu
-                    project={project}
+                    project={session?.directory ? { ...project, path: session.directory } : project}
                     onChange={() =>
                       void s.addWorkspace(project.filePath ? "file" : "directory", true)
                     }
@@ -789,9 +789,13 @@ export const Conversation = memo(function Conversation({
                 )}
                 {project && (
                   <ProjectGitBranch
-                    key={JSON.stringify([project.id, project.path, session?.id])}
+                    key={JSON.stringify([
+                      project.id,
+                      session?.directory || project.path,
+                      session?.id,
+                    ])}
                     projectId={project.id}
-                    projectPath={project.path}
+                    projectPath={session?.directory || project.path}
                     sessionId={session?.id}
                     busy={busy}
                   />
@@ -917,7 +921,7 @@ export const Conversation = memo(function Conversation({
                             label: "项目文件与目录",
                             search: (query: string, offset: number, limit: number) =>
                               call<MentionCandidate[]>("search_project_files", {
-                                cwd: project.path,
+                                cwd: session?.directory || project.path,
                                 query,
                                 offset,
                                 limit,

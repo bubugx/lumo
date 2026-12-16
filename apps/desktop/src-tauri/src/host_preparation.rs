@@ -198,10 +198,11 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         .filter(|role| role["id"].as_str().is_some_and(|id| mentions.contains(&id)))
         .collect::<Vec<_>>();
     let mut addressed = mentioned_roles.iter().copied().filter(|role| !string(role, "agentId").is_empty());
-    let role = addressed.next();
+    let explicit_role = addressed.next();
     if addressed.next().is_some() {
         return Err("单 Agent 会话每条消息可指派一个角色".into());
     }
+    let role = explicit_role.or_else(|| session["inboxId"].is_string().then(|| array(config, "roles").iter().find(|role| array(session, "roleIds").contains(&role["id"]))).flatten());
     if role.is_some_and(|role|role["archivedAt"].is_number()) {
         return Err("该角色已归档，请先恢复角色后再开始新的对话执行".into());
     }
@@ -506,9 +507,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
 }
 
 #[tauri::command]
-pub async fn host_prepare_single(state: tauri::State<'_, crate::Hub>, input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
+pub async fn host_prepare_single(state: tauri::State<'_, crate::Hub>, mut input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
     let file = state.file.clone();
-    tauri::async_runtime::spawn_blocking(move || prepare_with_history(input, file.parent()))
+    let store = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || { crate::task_inbox::automation::bind_preparation(&store, &mut input)?; prepare_with_history(input, file.parent()) })
         .await
         .map_err(|_| "任务准备线程未完成")?
 }
@@ -524,8 +526,10 @@ pub async fn host_prepare_single_fast(
     };
     let bytes = bytes.clone();
     let file = state.file.clone();
+    let store = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let input = serde_json::from_slice(&bytes).map_err(|_| "任务准备数据无效")?;
+        let mut input = serde_json::from_slice(&bytes).map_err(|_| "任务准备数据无效")?;
+        crate::task_inbox::automation::bind_preparation(&store, &mut input)?;
         prepare_with_history(input, file.parent())
     })
     .await

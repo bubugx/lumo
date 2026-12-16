@@ -128,7 +128,7 @@ export function openSources(sessionId: string, attachmentId?: string) {
   const hub = useHub.getState();
   const session = hub.sessions.find((item) => item.id === sessionId);
   const cwd =
-    hub.workspaces.find((item) => item.id === session?.workspaceId)?.path || session?.directory;
+    session?.directory || hub.workspaces.find((item) => item.id === session?.workspaceId)?.path;
   const tab = dock.openSource({ sessionId, cwd, attachmentId });
   restoreToolTab(tab);
 }

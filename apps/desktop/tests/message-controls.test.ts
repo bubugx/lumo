@@ -41,3 +41,10 @@ test("literal code samples and unrelated custom elements remain visible", () => 
     "`<lumo-title>示例</lumo-title>`",
   );
 });
+
+test("hides automatic task protocol while keeping quoted examples", () => {
+  expect(visibleAssistantText("成果已保存。\n<lumo-task>review</lumo-task>")).toBe("成果已保存。");
+  expect(visibleAssistantText("`<lumo-task>continue</lumo-task>`")).toBe(
+    "`<lumo-task>continue</lumo-task>`",
+  );
+});

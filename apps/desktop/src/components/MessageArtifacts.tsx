@@ -17,7 +17,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
   const cwd = useHub((s) => {
     const session = s.sessions.find((t) => t.id === sessionId);
     return (
-      s.workspaces.find((w) => w.id === session?.workspaceId)?.path || session?.directory || ""
+      session?.directory || s.workspaces.find((w) => w.id === session?.workspaceId)?.path || ""
     );
   });
   const candidates = runMessageArtifacts(message, session, desktop ? "" : cwd) || [];

@@ -196,7 +196,7 @@ export class PluginDispatcher {
       )
         throw Error("此设计稿无法添加到当前会话");
       const cwd =
-        state.workspaces.find((w) => w.id === session?.workspaceId)?.path || session?.directory;
+        session?.directory || state.workspaces.find((w) => w.id === session?.workspaceId)?.path;
       if (!cwd) throw Error("交付文件所属会话目录不可用");
       if (method === "artifact.reveal") {
         await this.dependencies.call("reveal_workspace_file", {

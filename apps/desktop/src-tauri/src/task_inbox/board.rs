@@ -106,6 +106,7 @@ fn linked_on(db: &Connection, item: &Item) -> Result<bool, String> {
 }
 pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String> {
     item.execution_waiting = None;
+    item.management.waiting_suspended = false;
     item.execution_linked = linked_on(db, item)?;
     if item.state == "started" {
         if let Some(session) = item.session_id.as_deref() {
@@ -161,6 +162,10 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
                     let waiting:Option<String>=db.query_row("SELECT a.data FROM host_events a WHERE a.command_id=?1 AND a.kind='agent.approval' AND NOT EXISTS(SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved' AND json_extract(r.data,'$.id')=json_extract(a.data,'$.id') AND r.sequence>a.sequence) ORDER BY a.sequence DESC LIMIT 1",[run],|r|r.get(0)).optional().map_err(error)?;
                     if let Some(raw) = waiting {
                         let value: Value = serde_json::from_str(&raw).map_err(error)?;
+                        let quiet: bool = db.query_row("SELECT NOT EXISTS(SELECT 1 FROM host_events WHERE command_id=?1 AND kind IN ('agent.tool','agent.text','agent.thought','agent.approval_resolved') AND sequence>(SELECT MAX(sequence) FROM host_events WHERE command_id=?1 AND kind='agent.approval' AND json_extract(data,'$.id')=?2))", params![run,value["id"].as_str()], |r| r.get(0)).map_err(error)?;
+                        // Response publication is batched; reserve the slot before the process resumes.
+                        let resuming: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM task_automation_answers WHERE run_id=?1 AND request_id=?2 AND state IN ('sending','resolved'))", params![run,value["id"].as_str()], |r| r.get(0)).map_err(error)?;
+                        item.management.waiting_suspended = value["schedulerSuspended"] == true && quiet && !resuming;
                         item.execution_waiting = Some(
                             if value["question"] == true {
                                 "question"
@@ -223,6 +228,10 @@ pub(super) fn delete_on(db: &Connection, item: &Item) -> Result<(), String> {
     db.execute("INSERT OR IGNORE INTO task_inbox_deleted SELECT source_id,idempotency_key,fingerprint,?2 FROM task_inbox WHERE id=?1",params![item.id,host_store::now() as i64]).map_err(error)?;
     db.execute("DELETE FROM task_inbox WHERE id=?1", [&item.id])
         .map_err(error)?;
+    db.execute("DELETE FROM task_automation_notices WHERE task_id=?1", [&item.id]).map_err(error)?;
+    if let Some(session) = item.session_id.as_deref() {
+        db.execute("DELETE FROM task_automation_answers WHERE run_id IN (SELECT command_id FROM host_commands WHERE session_id=?1)", [session]).map_err(error)?;
+    }
     // Keep only content-free command receipts. Permanent task deletion must
     // not leave copies of its instructions or review notes in the replay log.
     let clean = deleted_receipt(item);
@@ -239,6 +248,10 @@ fn deleted_receipt(item: &Item) -> Item {
     clean.draft.instruction.clear();
     clean.draft.note.clear();
     clean.draft.parameters.clear();
+    clean.draft.automation = None;
+    clean.management = Default::default();
+    clean.draft.mention_ids.clear();
+    clean.draft.attachments.clear();
     clean.original = None;
     clean.source = Source {
         kind: "manual".into(),
@@ -297,6 +310,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
     }
     if ![
         "clarify", "ready", "accept", "rework", "stop", "delete", "reorder",
+        "archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue",
     ]
     .contains(&request.action.as_str())
         || request
@@ -310,6 +324,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
 }
 fn current(db: &Connection, request: &Action) -> Result<Item, String> {
     let item = get_on(db, &request.id)?;
+    if super::cleanup::pending(&item) { return Err("工作区正在保存或恢复，请等待完成".into()); }
     if item.revision != request.revision {
         return Err("任务已在其他设备更新，请重新打开后操作".into());
     }
@@ -364,7 +379,10 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
             }
         }
         "reorder" => reorder_on(&tx, &mut item, request.before_id.as_deref())?,
-        "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {}
+        "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {
+            item.draft.automation.get_or_insert_with(Default::default).enabled = false;
+            item.management.resumed_approval = None;
+        }
         "delete" => {
             let mut events = vec![];
             if let Some(snapshot) = snapshot {
@@ -575,6 +593,7 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
             return Err(failure);
         }
     }
+    if request.action == "delete" { super::automation::cleanup_before_delete(&app, &request).await?; }
     let next = app.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();

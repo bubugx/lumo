@@ -472,6 +472,39 @@ async fn project_binding_agent_scope_receipts_and_git_run_records() {
     assert!(history::start(&file, &request).await.is_none());
 }
 
+#[tokio::test]
+async fn task_worktrees_keep_plugin_reads_and_branch_writes_out_of_the_source_project() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("source");
+    let tree = fixture.0.join("task-tree");
+    let root = fixture.0.join("app");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    setup(&source);
+    git(&source, &["worktree", "add", "-b", "lumo/tasks/isolated", tree.to_str().unwrap(), "HEAD"]);
+    let data = json!({
+        "plugins":[{"id":PLUGIN,"enabled":true,"manifest":{"permissions":[READ,WRITE]}}],
+        "workspaces":[{"id":"project","path":source}],
+        "sessions":[{"id":"task-session","workspaceId":"project","inboxId":"task","directory":tree,"permissionMode":"auto"}]
+    });
+    let store = HostStore::open(&root.join("host-runtime")).unwrap();
+    let project_key = binding_key(Some(&data["workspaces"][0]), None);
+    let task_key = binding_key(Some(&data["workspaces"][0]), Some(&data["sessions"][0]));
+    assert_ne!(project_key, task_key);
+    binding(&root, &project_key, "set", Some(&source)).unwrap();
+    binding(&root, &task_key, "set", Some(&source)).unwrap();
+    let context = execute(&root, &store, &data, PLUGIN, "task-session", "context", &json!({}), false).await.unwrap();
+    assert_eq!(context["repository"]["root"], json!(tree));
+    assert_eq!(context["repository"]["branch"], "lumo/tasks/isolated");
+    assert_eq!(agent(&root, &data, "task-session", "context", &json!({})).await.unwrap()["repository"]["root"], json!(tree));
+    let repo = &context["repository"];
+    let args = json!({"repositoryId":repo["id"],"expectedHead":repo["head"],"expectedBranch":repo["branch"],"expectedVersion":repo["version"],"commandId":"task-branch","operation":"branchCreate","branch":"task/checked","checkout":true});
+    agent(&root, &data, "task-session", "write", &args).await.unwrap();
+    assert_eq!(git(&tree, &["branch", "--show-current"]), "task/checked");
+    assert_eq!(git(&source, &["branch", "--show-current"]), "main");
+    assert!(execute(&root, &store, &data, PLUGIN, "task-session", "unbind", &json!({}), false).await.unwrap_err().contains("独立工作区"));
+}
+
 #[test]
 fn credentials_are_redacted_from_remote_error_urls() {
     let error =

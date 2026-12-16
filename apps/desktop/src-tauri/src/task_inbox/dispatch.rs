@@ -18,7 +18,7 @@ fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), S
             {
                 return Err("引用资源不属于执行项目或共享库，请重新选择".into());
             }
-        } else if !mention.starts_with("directory:") {
+        } else if !mention.starts_with("directory:") && !snapshot["roles"].as_array().into_iter().flatten().any(|role| role["id"] == *mention && !role["archivedAt"].is_number()) {
             return Err("任务引用类型不支持，请重新选择 Skill、MCP、规则或知识库".into());
         }
     }
@@ -53,13 +53,14 @@ pub(super) fn start(
     file: &Path,
     id: &str,
     revision: u64,
-    draft: Draft,
+    mut draft: Draft,
     directory: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
     let snapshot = host_snapshot::load_compact(file, store)?;
     let db = store.connection()?;
     let mut item = get_on(&db, id)?;
+    if item.management.archived_at.is_some() { return Err("请先恢复归档任务再执行".into()); }
     if item.control_pending.is_some() {
         return Err("任务正在停止，请等待停止回执后操作".into());
     }
@@ -78,6 +79,9 @@ pub(super) fn start(
     if item.revision != revision || item.state != "pending" {
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
+    super::automation::snapshot_rules(store, &mut item, &draft)?;
+    let saved_draft = draft.clone();
+    super::roles::apply(&snapshot, &mut item, &mut draft)?;
     if item.clarification_required
         || draft.instruction.trim().is_empty()
         || draft.agent_id.is_empty()
@@ -111,8 +115,9 @@ pub(super) fn start(
     let session_id = format!("inbox-thread-{id}");
     let run_id = format!("inbox-run-{id}");
     let message_id = format!("inbox.message.{id}");
-    let (cwd, file_path) = if draft.workspace_id.is_empty() {
-        (directory(&session_id)?, None)
+    let (source, file_path) = if draft.workspace_id.is_empty() {
+        let _ = directory(&session_id)?;
+        (String::new(), None)
     } else {
         let workspace = snapshot["workspaces"]
             .as_array()
@@ -130,6 +135,11 @@ pub(super) fn start(
             workspace["filePath"].as_str().map(String::from),
         )
     };
+    let workspace = super::workspace::prepare(file, &item, &source, &session_id)?;
+    let cwd = workspace.path.clone();
+    item.management.workspace = Some(workspace);
+    item.management.attempt += 1;
+    item.management.checkpoint_error = None;
     let time = host_store::now();
     let mut text = draft.instruction.trim().to_owned();
     if !draft.note.trim().is_empty() {
@@ -144,9 +154,8 @@ pub(super) fn start(
     text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
     let message = user_message(&message_id, &format!("inbox.body.{id}"), time, text, &draft);
     let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
-    if draft.workspace_id.is_empty() {
-        session["directory"] = json!(cwd);
-    }
+    session["directory"] = json!(cwd);
+    if let Some(role) = item.management.role.as_ref().and_then(|r| r.id.as_ref()) { session["roleIds"] = json!([role]); }
     if let Some(path) = file_path {
         session["filePath"] = json!(path);
     }
@@ -166,7 +175,7 @@ pub(super) fn start(
         .map(|k| (k.into(), snapshot[k].clone()))
         .collect(),
     );
-    let prepared = host_preparation::prepare(SingleTurnPreparation {
+    let mut prepared = host_preparation::prepare(SingleTurnPreparation {
         configuration,
         session: logical,
         agent_id: draft.agent_id.clone(),
@@ -178,6 +187,8 @@ pub(super) fn start(
         retry: false,
         queued: true,
     })?;
+    item.management.rules_run = Some(run_id.clone());
+    super::automation::instructions(&item, &mut prepared.request);
     let tx = write_transaction(&db)?;
     let current = get_on(&tx, id)?;
     if current.state == "started" { return Ok((current, vec![])); }
@@ -216,7 +227,7 @@ pub(super) fn start(
     if let Some(event) = creation.event {
         events.insert(0, event);
     }
-    item.draft = draft;
+    item.draft = saved_draft;
     item.state = "started".into();
     item.session_id = Some(session_id);
     item.run_id = Some(run_id);
@@ -269,7 +280,7 @@ fn continue_turn(
     file: &Path,
     id: &str,
     revision: u64,
-    draft: Draft,
+    mut draft: Draft,
     review: Option<&super::board::Action>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
@@ -281,6 +292,7 @@ fn continue_turn(
         }
     }
     let mut item = get_on(&db, id)?;
+    if item.management.archived_at.is_some() { return Err("请先恢复归档任务".into()); }
     if let Some(request) = review {
         if request.run_id != item.run_id {
             return Err("执行轮次已更新，请重新查看交付后提出修改".into());
@@ -321,7 +333,13 @@ fn continue_turn(
     {
         return Err("模型配置已移除".into());
     }
-    let cwd = if draft.workspace_id.is_empty() {
+    super::automation::snapshot_rules(store, &mut item, &draft)?;
+    let saved_draft = draft.clone();
+    super::roles::apply(&snapshot, &mut item, &mut draft)?;
+    let cwd = if let Some(workspace) = &item.management.workspace {
+        if workspace.status != "ready" { return Err("工作区已释放，请保留成果并创建新的后续任务".into()); }
+        workspace.path.clone()
+    } else if draft.workspace_id.is_empty() {
         session["directory"]
             .as_str()
             .ok_or("会话目录不可用")?
@@ -340,7 +358,9 @@ fn continue_turn(
         }
         directory.to_string_lossy().into_owned()
     };
-    item.draft = draft.clone();
+    item.draft = saved_draft;
+    item.management.attempt += 1;
+    item.management.checkpoint_error = None;
     if item.clarification_required || super::board::missing(&item) {
         return Err("请先补全任务执行信息".into());
     }
@@ -389,7 +409,7 @@ fn continue_turn(
         .map(|k| (k.into(), snapshot[k].clone()))
         .collect(),
     );
-    let prepared = host_preparation::prepare(SingleTurnPreparation {
+    let mut prepared = host_preparation::prepare(SingleTurnPreparation {
         configuration,
         session: logical,
         agent_id: draft.agent_id.clone(),
@@ -401,6 +421,8 @@ fn continue_turn(
         retry: false,
         queued: true,
     })?;
+    item.management.rules_run = Some(run_id.clone());
+    super::automation::instructions(&item, &mut prepared.request);
     let spec = PreparedTurn {
         request: prepared.request,
         assistant: prepared.assistant,

@@ -3,7 +3,16 @@
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -12,6 +21,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execute = promisify(execFile);
 
+const automationRun = process.argv.includes("--automation");
 const emptyOnly = process.argv.includes("--empty-only");
 const connectionsRun = process.argv.includes("--connections");
 const statusSyncRun = process.argv.includes("--status-sync");
@@ -22,52 +32,75 @@ const composerRun = process.argv.includes("--composer") || refinementsRun || for
 const summaryRun = process.argv.includes("--summary");
 const output = resolve(
   process.env.LUMO_TASK_BOARD_QA_OUTPUT ||
-    (summaryRun
-      ? "work/qa/task-summary"
-      : composerRun
-        ? "work/qa/task-composer"
-        : editingRun
-          ? "work/qa/task-editing"
-          : statusSyncRun
-            ? "work/qa/task-status-sync"
-            : connectionsRun
-              ? "work/qa/task-connections"
-              : emptyOnly
-                ? "work/qa/task-board-empty"
-                : "work/qa/task-board"),
+    (automationRun
+      ? "work/qa/task-automation"
+      : summaryRun
+        ? "work/qa/task-summary"
+        : composerRun
+          ? "work/qa/task-composer"
+          : editingRun
+            ? "work/qa/task-editing"
+            : statusSyncRun
+              ? "work/qa/task-status-sync"
+              : connectionsRun
+                ? "work/qa/task-connections"
+                : emptyOnly
+                  ? "work/qa/task-board-empty"
+                  : "work/qa/task-board"),
 );
-const identifier = summaryRun
-  ? "studio.lumo.qa.task-summary"
-  : composerRun
-    ? "studio.lumo.qa.task-composer"
-    : editingRun
-      ? "studio.lumo.qa.task-editing"
-      : statusSyncRun
-        ? "studio.lumo.qa.task-status-sync"
-        : connectionsRun
-          ? "studio.lumo.qa.task-connections"
-          : emptyOnly
-            ? "studio.lumo.qa.task-board-empty"
-            : "studio.lumo.qa.task-board";
-const applicationName = summaryRun
-  ? "Lumo Task Summary QA"
-  : composerRun
-    ? "Lumo Task Composer QA"
-    : editingRun
-      ? "Lumo Task Editing QA"
-      : statusSyncRun
-        ? "Lumo Task Status Sync QA"
-        : connectionsRun
-          ? "Lumo Task Connections QA"
-          : emptyOnly
-            ? "Lumo Task Board Empty QA"
-            : "Lumo Task Board QA";
+const identifier = automationRun
+  ? "studio.lumo.qa.task-automation"
+  : summaryRun
+    ? "studio.lumo.qa.task-summary"
+    : composerRun
+      ? "studio.lumo.qa.task-composer"
+      : editingRun
+        ? "studio.lumo.qa.task-editing"
+        : statusSyncRun
+          ? "studio.lumo.qa.task-status-sync"
+          : connectionsRun
+            ? "studio.lumo.qa.task-connections"
+            : emptyOnly
+              ? "studio.lumo.qa.task-board-empty"
+              : "studio.lumo.qa.task-board";
+const applicationName = automationRun
+  ? "Lumo Task Automation QA"
+  : summaryRun
+    ? "Lumo Task Summary QA"
+    : composerRun
+      ? "Lumo Task Composer QA"
+      : editingRun
+        ? "Lumo Task Editing QA"
+        : statusSyncRun
+          ? "Lumo Task Status Sync QA"
+          : connectionsRun
+            ? "Lumo Task Connections QA"
+            : emptyOnly
+              ? "Lumo Task Board Empty QA"
+              : "Lumo Task Board QA";
 const qaBundle = join(output, applicationName + ".app");
 const qaExecutable = join(qaBundle, "Contents/MacOS/lumo");
 const instance = join(homedir(), ".lumo/instances", identifier);
-const temp = await mkdtemp(join(tmpdir(), "lumo-task-board-"));
+const scratchRoot = process.env.LUMO_QA_TEMP_ROOT || tmpdir();
+await mkdir(scratchRoot, { recursive: true });
+const temp = await mkdtemp(join(scratchRoot, "lumo-task-board-"));
 const project = join(await realpath(temp), "project");
 await mkdir(project, { recursive: true });
+await execute("git", ["init", "-q", project]);
+await writeFile(join(project, ".gitignore"), ".lumo/\n");
+await writeFile(join(project, "baseline.txt"), "original project baseline\n");
+await execute("git", ["-C", project, "add", "."]);
+await execute("git", [
+  "-C",
+  project,
+  "-c",
+  "user.name=Lumo QA",
+  "-c",
+  "user.email=qa@local.invalid",
+  "commit",
+  "-qm",
+  "QA baseline",
+]);
 if (composerRun) {
   await mkdir(join(project, ".lumo/skills/task-composer-skill"), { recursive: true });
   await mkdir(join(project, ".lumo/mcp"), { recursive: true });
@@ -101,7 +134,35 @@ const broker = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const path = new URL(req.url, "http://local").pathname;
-  if ((editingRun || composerRun || summaryRun) && path === "/inspect") {
+  if (path === "/role-selection-started" && automationRun) {
+    const { title } = JSON.parse(body);
+    const entries = (await readFile(log, "utf8").catch(() => ""))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify(
+        entries.some((entry) => entry.kind === "role-selection" && entry.task === title),
+      ),
+    );
+    return;
+  }
+  if (path === "/activate" && native) {
+    try {
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--activate"],
+        { timeout: 20000 },
+      );
+      res.end("ok");
+    } catch (error) {
+      res.statusCode = 500;
+      res.end(String(error));
+    }
+    return;
+  }
+  if ((editingRun || composerRun || summaryRun || automationRun) && path === "/inspect") {
     try {
       const request = JSON.parse(body);
       const result = await rpc(request.kind, request.args || {});
@@ -121,7 +182,7 @@ const broker = createServer(async (req, res) => {
       join(output, name + ".layout.json"),
       JSON.stringify({ ...state, html: undefined }, null, 2),
     );
-    if ((editingRun || composerRun || summaryRun) && native) {
+    if ((editingRun || composerRun || summaryRun || automationRun) && native) {
       try {
         const { stdout } = await execute(
           "swift",
@@ -152,11 +213,18 @@ const broker = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify({
+        automation: automationRun,
         agent: {
           id: "codex",
           name: "Codex",
           command: process.execPath,
-          args: [resolve("apps/desktop/tests/fixtures/task-board-peer.mjs")],
+          args: [
+            resolve(
+              automationRun
+                ? "apps/desktop/tests/fixtures/task-automation-peer.mjs"
+                : "apps/desktop/tests/fixtures/task-board-peer.mjs",
+            ),
+          ],
           protocol: "codex",
           env: {
             LUMO_QA_BOARD_LOG: log,
@@ -331,7 +399,85 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (summaryRun) {
+    if (automationRun) {
+      pass(
+        "真实宿主：等待切换、两次授权、原现场恢复、依赖验收",
+        await rpc("automationLoop", {}, 150000),
+      );
+      pass(
+        "角色自动选择、指定、直接回退、有限接续与阻塞",
+        await rpc("automationPolicies", {}, 150000),
+      );
+      const management = await rpc("automationManagement", {}, 150000);
+      await assert.rejects(access(management.deletedPath));
+      pass("批量预检、自定义队列门禁、归档恢复与清理", management);
+      for (const scenario of [
+        { theme: "light", width: 1440, height: 940 },
+        { theme: "dark", width: 1440, height: 940 },
+        { theme: "dark", width: 1050, height: 700 },
+      ])
+        pass(
+          "自动调度界面 " + scenario.theme + " " + scenario.width,
+          await rpc("automationLayout", scenario),
+        );
+      await rpc("automationKeyboardPrepare");
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-enter"],
+        { timeout: 20000 },
+      );
+      const keyboard = await rpc("automationKeyboardOpened");
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-escape"],
+        { timeout: 20000 },
+      );
+      pass("原生键盘、弹窗焦点恢复与减少动态", {
+        ...keyboard,
+        ...(await rpc("automationKeyboardClosed")),
+      });
+      const before = await rpc("automationBeforeRestart");
+      const turnsBefore = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter((line) => line.includes('"kind":"turn"')).length;
+      await stop();
+      ready = false;
+      native = launch();
+      await until(() => ready, "automation restart", 90000);
+      pass("重启持久化与防重复执行", await rpc("automationAfterRestart", before));
+      const entries = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(entries.filter((entry) => entry.kind === "turn").length, turnsBefore);
+      assert(entries.some((entry) => entry.kind === "role-selection"));
+      assert(
+        entries.some(
+          (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V1"),
+        ),
+      );
+      assert(
+        entries.some(
+          (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V2"),
+        ),
+      );
+      const approvals = entries.filter((entry) => entry.kind === "approval-response");
+      assert.equal(approvals.length, 2);
+      assert.deepEqual(
+        approvals.map((entry) => entry.index),
+        [1, 2],
+      );
+      assert(approvals.every((entry) => entry.cwd.includes("task-workspaces")));
+      assert.equal(
+        await readFile(join(project, "baseline.txt"), "utf8"),
+        "original project baseline\n",
+      );
+      pass("子进程证据：规则快照、独立现场、两次授权且原项目不被修改", {
+        processes: new Set(entries.map((entry) => entry.pid)).size,
+        approvals: approvals.length,
+      });
+    } else if (summaryRun) {
       const prepared = await rpc("summaryPrepare");
       await execute(
         "swift",

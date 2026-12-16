@@ -1,9 +1,17 @@
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 
 export function taskInboxNeedsAttention(item: TaskInboxItem) {
-  if (item.state === "dismissed") return false;
+  if (item.state === "dismissed" || item.management?.archivedAt) return false;
+  if (
+    item.management?.error ||
+    item.management?.checkpointError ||
+    item.management?.workspace?.error
+  )
+    return true;
+  if (item.management?.resumedApproval) return false;
   return (
-    ["clarify", "ready", "review"].includes(taskInboxStage(item)) ||
+    ["clarify", "review"].includes(taskInboxStage(item)) ||
+    (taskInboxStage(item) === "ready" && !item.automation?.enabled) ||
     !!item.executionWaiting ||
     item.executionStatus === "error"
   );

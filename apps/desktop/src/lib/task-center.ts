@@ -148,6 +148,8 @@ export async function manageTaskCenter(
   method: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  if (method === "task_automation_settings") return call(method);
+  if (method === "task_automation_save") return call(method, { settings: args.settings });
   if (method === "task_inbox_list")
     return call(method, { state: args.state, offset: args.offset, limit: 30 });
   if (method === "task_inbox_get") return taskInbox.get(String(args.id || ""));
@@ -214,11 +216,11 @@ export async function manageTaskCenter(
         args.remove === true,
       );
     }
-    if (!["edit", "ready", "dismiss", "restore", "delete"].includes(String(args.action)))
+    if (!["edit", "ready", "dismiss", "restore", "delete", "policy"].includes(String(args.action)))
       throw Error("任务操作无效");
     return taskInbox.update(
       item,
-      args.action as "edit" | "ready" | "dismiss" | "restore" | "delete",
+      args.action as "edit" | "ready" | "dismiss" | "restore" | "delete" | "policy",
       args.draft as TaskInboxDraft | undefined,
     );
   }

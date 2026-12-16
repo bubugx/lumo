@@ -914,3 +914,19 @@ fn quoted_and_natural_language_credentials_are_redacted() {
         assert!(!sanitize(text, 1000).contains("PRIVATE_VALUE"));
     }
 }
+
+
+#[test]
+fn task_worktrees_recall_the_original_project_scope() {
+    let fixture = Fixture::new();
+    let mut source = snapshot("本项目以后请先运行检查");
+    source["sessions"][0]["workspaceId"] = json!("project");
+    source["sessions"][0]["inboxId"] = json!("task");
+    source["workspaces"] = json!([{"id":"project","name":"项目","path":"/original-project"}]);
+    for (id, path) in [("task-a", "/task-workspaces/a/work"), ("task-b", "/task-workspaces/b/work")] {
+        let mut run = request(id, path);
+        prepare(&fixture.0, &mut run, &source).unwrap();
+        assert_eq!(fixture.store().turn(id).unwrap().unwrap().scope, scope("/original-project"));
+        assert!(run.mcp_servers.iter().any(|server| server["name"] == "lumo_memory" && server["args"][2] == scope("/original-project")));
+    }
+}

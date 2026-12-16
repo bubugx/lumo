@@ -535,3 +535,48 @@ test("a delayed read cannot restore a removed membership, even after the same co
   expect(mock.snapshots.get("B").snapshot.sessions).toEqual([]);
   expect(computerDraft("B", "same").text).toBe("controller-authored draft");
 });
+
+test("task automation role and dependency IDs stay bound to the source computer", async () => {
+  const source = {
+    id: "automated",
+    revision: 2,
+    state: "pending",
+    stage: "ready",
+    title: "auto",
+    instruction: "do it",
+    note: "",
+    agentId: "codex",
+    workspaceId: "",
+    profileId: "",
+    permissionMode: "ask",
+    parameters: {},
+    source: { kind: "manual" },
+    automation: {
+      enabled: false,
+      roleMode: "specified",
+      roleId: "writer",
+      dependencies: ["parent"],
+      columnId: "business",
+      rules: "source rules",
+      maxAttempts: 3,
+    },
+  } as any;
+  const item = mapComputerTask("B", source);
+  expect(item.automation).toMatchObject({
+    roleId: computerObjectId("B", "writer"),
+    dependencies: [computerObjectId("B", "parent")],
+  });
+  mock.request.mockImplementation(async (_id, method) =>
+    method === "task_inbox_list"
+      ? { items: [source], total: 1, counts: { pending: 1, started: 0, dismissed: 0 } }
+      : source,
+  );
+  await routedTaskInbox.update(item, "policy", computerTaskDraft("B", item));
+  expect(
+    mock.request.mock.calls.find(([, method]) => method === "task_inbox_update")?.[2].draft
+      .automation,
+  ).toEqual(source.automation);
+  const foreign = computerTaskDraft("B", item);
+  foreign.automation!.dependencies = [computerObjectId("C", "parent")];
+  await expect(routedTaskInbox.update(item, "policy", foreign)).rejects.toThrow("另一台电脑");
+});

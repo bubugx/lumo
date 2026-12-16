@@ -819,8 +819,11 @@ async fn provider_account_login(
 async fn run_agent(
     app: AppHandle,
     state: State<'_, Hub>,
-    request: RunRequest,
+    mut request: RunRequest,
 ) -> Result<(), String> {
+    let automation = app.state::<Arc<task_inbox::automation::Runtime>>();
+    let _admission = automation.gate.lock().await;
+    task_inbox::automation::guard_request(&state.host, &mut request)?;
     let store = state.host.clone();
     let id = request.run_id.clone();
     let session = request.session_id.clone();
@@ -833,13 +836,14 @@ async fn run_agent(
     if matches!(claimed, host_store::Claim::Existing(_)) {
         return Ok(());
     }
+    drop(_admission);
     let id = request.run_id.clone();
     let store = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || store.transition(&id, "running", &Value::Null))
         .await
         .map_err(|e| e.to_string())??;
     let id = request.run_id.clone();
-    let result = launch_agent(app, &state, request).await;
+    let result = launch_agent(app.clone(), &state, request).await;
     if result.is_err() {
         let store = state.host.clone();
         // Receipts intentionally omit raw startup errors, which can include
@@ -1254,6 +1258,7 @@ async fn set_session_permission(
 }
 #[tauri::command]
 async fn respond_approval(
+    app: AppHandle,
     state: State<'_, Hub>,
     run_id: String,
     id: String,
@@ -1261,6 +1266,7 @@ async fn respond_approval(
     answer: Option<String>,
     allow_screen_capture_for_run: Option<bool>,
 ) -> Result<(), String> {
+    if task_inbox::automation::defer_answer(&app, &run_id, &id, allow, answer.clone(), allow_screen_capture_for_run.unwrap_or(false)).await? { return Ok(()); }
     let p = state
         .runs
         .lock()
@@ -2652,6 +2658,7 @@ pub fn run() {
             app.manage(Arc::new(host_team_runtime::Runtime::default()));
             app.manage(Arc::new(host_execution::Runtime::default()));
             app.manage(Arc::new(host_queue_runtime::Runtime::default()));
+            app.manage(Arc::new(task_inbox::automation::Runtime::default()));
             app.manage(
                 host_authority::Policies::new(vec![control_mcp::authority_policy()])
                     .map_err(std::io::Error::other)?,
@@ -2688,6 +2695,7 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
             }
             host_queue_runtime::start_all(app.handle().clone());
+            task_inbox::automation::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
             notifications::control::start(app.handle().clone());
             memory::start_worker(app.handle().clone());
@@ -2881,6 +2889,8 @@ pub fn run() {
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
             task_inbox::task_inbox_list,
+            task_inbox::automation::task_automation_settings,
+            task_inbox::automation::task_automation_save,
             task_inbox::task_inbox_get,
             task_inbox::task_inbox_submit,
             task_inbox::task_inbox_plugin_propose,

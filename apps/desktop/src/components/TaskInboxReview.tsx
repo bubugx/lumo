@@ -65,6 +65,11 @@ function LocalTaskInboxReview({
         />
       ) : (
         <>
+          {item.management?.workspace?.status === "released" && (
+            <p className="inbox-muted" role="status">
+              执行现场已释放，结果摘要与持久成果仍保留。查看原路径中的文件和差异前，请在任务更多操作中恢复工作区。
+            </p>
+          )}
           <div className="inbox-review-status">
             {stage === "done" ? <Check size={15} /> : <Clock3 size={15} />}
             <span>{stage === "done" ? "交付已通过审核" : "本轮执行已结束，等待你审核"}</span>

@@ -80,7 +80,11 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
         .collect::<Vec<_>>()
         .join("\n");
     let text = sanitize(&text, 8000);
-    let sc = scope(&request.cwd);
+    // Task worktrees share the original project's recall scope across tasks and cleanup.
+    let project_path = session.filter(|s| s["inboxId"].is_string())
+        .and_then(|s| snapshot["workspaces"].as_array()?.iter().find(|w| w["id"] == s["workspaceId"]))
+        .and_then(|w| w["path"].as_str()).filter(|path| !path.is_empty());
+    let sc = scope(project_path.unwrap_or(&request.cwd));
     let collect = settings.enabled && source.is_some() && !text.trim().is_empty();
     if collect {
         let ignored: bool = store

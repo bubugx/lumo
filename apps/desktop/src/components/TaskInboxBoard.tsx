@@ -11,9 +11,10 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import type { TaskInboxItem, TaskWorkflowColumn } from "@lumo/protocol/task-inbox";
 import { taskInboxStage, taskInboxStatus, taskInboxCanMove } from "@lumo/protocol/task-inbox";
 import { Menu } from "./Select";
+import { computerReference } from "../lib/computer-identity";
 
 export type InboxBoardStage = "clarify" | "ready" | "running" | "review" | "done";
 export const inboxStages: { id: InboxBoardStage; label: string }[] = [
@@ -42,6 +43,9 @@ export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
 
 type BoardProps = {
   items: TaskInboxItem[];
+  columns?: TaskWorkflowColumn[];
+  workflowOwner?: string;
+  onQueue?: (item: TaskInboxItem, columnId?: string) => void;
   isReadOnly?: (item: TaskInboxItem) => boolean;
   selectedId?: string;
   checked: string[];
@@ -57,7 +61,7 @@ type BoardProps = {
   onOpen: (item: TaskInboxItem) => void;
   onCreate: (stage: InboxBoardStage) => void;
   onCheck: (id: string) => void;
-  onSelectColumn: (stage: InboxBoardStage) => void;
+  onSelectColumn: (items: TaskInboxItem[]) => void;
   onHide: (stage: InboxBoardStage) => void;
   onDelete: (items: TaskInboxItem[]) => void;
   onMove: (item: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => void;
@@ -79,7 +83,7 @@ function TaskCardContent({
       <span
         className={`inbox-task-meta${item.executionWaiting || inboxStage(item) === "clarify" ? " attention" : ""}`}
       >
-        <span>{agentName(item.agentId)}</span>
+        <span>{item.management?.role?.name || agentName(item.agentId)}</span>
         <span>·</span>
         <span
           className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
@@ -87,6 +91,11 @@ function TaskCardContent({
           {inboxStageName(item)}
         </span>
       </span>
+      {item.automation?.enabled && !item.management?.archivedAt && (
+        <span className="inbox-task-automation-label">
+          自动执行 · 第 {item.management?.attempt || 0} 轮
+        </span>
+      )}
     </>
   );
 }
@@ -222,21 +231,38 @@ export function TaskInboxBoard(props: BoardProps) {
       cancel();
     };
   }, []);
+  const columns = [
+    ...inboxStages.map((stage) => ({ ...stage, columnId: "" })),
+    ...(props.columns || []).map((column) => ({
+      id: column.stage,
+      label: column.name,
+      columnId: column.id,
+    })),
+  ];
+  const columnFor = (item: TaskInboxItem) =>
+    computerReference(item.id)?.deviceId !== props.workflowOwner
+      ? ""
+      : props.columns?.find(
+          (column) => column.id === item.automation?.columnId && column.stage === inboxStage(item),
+        )?.id || "";
   return (
     <div className={`inbox-board-scroll${dragged ? " is-dragging" : ""}`}>
       <div className={`inbox-board${props.compact ? " compact" : ""}`}>
-        {inboxStages
+        {columns
           .filter((stage) => props.visibleStages.includes(stage.id))
           .map((stage) => {
-            const items = props.items.filter((item) => inboxStage(item) === stage.id);
+            const items = props.items.filter(
+              (item) => inboxStage(item) === stage.id && columnFor(item) === stage.columnId,
+            );
             const invalid = !!dragged && !draggingValid(stage.id);
             const EmptyIcon = props.filtered ? Search : Inbox;
             return (
               <section
-                key={stage.id}
+                key={stage.columnId || stage.id}
                 className={`inbox-column${invalid ? " drop-disabled" : ""}${drop?.stage === stage.id ? " drop-active" : ""}`}
                 data-stage={stage.id}
-                data-board-column={stage.id}
+                data-board-column={stage.columnId ? undefined : stage.id}
+                data-workflow-column={stage.columnId || undefined}
                 aria-label={stage.label}
                 aria-disabled={invalid || undefined}
               >
@@ -258,7 +284,7 @@ export function TaskInboxBoard(props: BoardProps) {
                   <Button
                     className="icon-button"
                     aria-label={`在${stage.label}新建任务`}
-                    disabled={props.busy}
+                    disabled={props.busy || !!stage.columnId}
                     onClick={() => props.onCreate(stage.id)}
                   >
                     <Plus size={15} />
@@ -270,17 +296,18 @@ export function TaskInboxBoard(props: BoardProps) {
                       {
                         label: "新建任务",
                         onSelect: () => props.onCreate(stage.id),
-                        disabled: props.busy,
+                        disabled: props.busy || !!stage.columnId,
                       },
                       {
                         label: "选择本列任务",
-                        onSelect: () => props.onSelectColumn(stage.id),
+                        onSelect: () =>
+                          props.onSelectColumn(items.filter((item) => !props.isReadOnly?.(item))),
                         disabled: !items.some((item) => !props.isReadOnly?.(item)) || props.busy,
                       },
                       {
                         label: "隐藏此列",
                         onSelect: () => props.onHide(stage.id),
-                        disabled: props.visibleStages.length === 1,
+                        disabled: props.visibleStages.length === 1 || !!stage.columnId,
                       },
                       {
                         label: "永久删除本列任务",
@@ -314,6 +341,7 @@ export function TaskInboxBoard(props: BoardProps) {
                             props.busy ||
                             props.selecting ||
                             item.controlPending ||
+                            !!item.management?.archivedAt ||
                             (event.target as HTMLElement).closest(
                               "input,.inbox-task-menu,[role=menuitem]",
                             )
@@ -385,6 +413,33 @@ export function TaskInboxBoard(props: BoardProps) {
                                         onSelect: () =>
                                           props.onMove(item, stage.id, items[stageIndex + 2]?.id),
                                       },
+                                      ...(props.onQueue &&
+                                      computerReference(item.id)?.deviceId ===
+                                        props.workflowOwner &&
+                                      !item.management?.archivedAt
+                                        ? [
+                                            ...(item.automation?.columnId
+                                              ? [
+                                                  {
+                                                    label: "移回默认队列",
+                                                    disabled: props.busy,
+                                                    onSelect: () => props.onQueue?.(item),
+                                                  },
+                                                ]
+                                              : []),
+                                            ...(props.columns || [])
+                                              .filter(
+                                                (column) =>
+                                                  column.stage === inboxStage(item) &&
+                                                  column.id !== columnFor(item),
+                                              )
+                                              .map((column) => ({
+                                                label: `移入${column.name}`,
+                                                disabled: props.busy,
+                                                onSelect: () => props.onQueue?.(item, column.id),
+                                              })),
+                                          ]
+                                        : []),
                                       ...inboxStages
                                         .filter((target) => target.id !== stage.id)
                                         .map((target) => ({
@@ -425,7 +480,13 @@ export function TaskInboxBoard(props: BoardProps) {
                         size="compact"
                         className="inbox-column-empty"
                         image={<EmptyIcon size={28} strokeWidth={1.5} />}
-                        title={props.filtered ? "没有匹配的任务" : emptyColumn[stage.id]}
+                        title={
+                          props.filtered
+                            ? "没有匹配的任务"
+                            : stage.columnId
+                              ? `暂无${stage.label}任务`
+                              : emptyColumn[stage.id]
+                        }
                       >
                         {props.filtered && (
                           <Button

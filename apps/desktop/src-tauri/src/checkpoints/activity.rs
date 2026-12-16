@@ -92,7 +92,7 @@ impl Lease {
     }
 }
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(super) struct Exclusive {
+pub(crate) struct Exclusive {
     _lock: platform::Lock,
 }
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -180,6 +180,15 @@ pub(super) fn exclusive(root: &str, git_dir: &str) -> Result<Exclusive, String> 
         return Err("此工作区正在由另一个恢复操作或执行进程使用".into());
     }
     Ok(Exclusive { _lock: lock })
+}
+/// Hold registered Agent and PTY writers out while removing a task worktree.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) fn cleanup(root: &str) -> Result<Option<Exclusive>, String> {
+    let Some(scope) = discover(root)? else { return Ok(None::<Exclusive>); };
+    let lock = platform::Lock::open(scope)?;
+    if !lock.try_exclusive()? { return Err("工作区仍有活动执行或终端，现场已保留".into()); }
+    platform::clear(&lock.db()?)?;
+    Ok(Some(Exclusive { _lock: lock }))
 }
 /// Ref-only collection starts when idle, then permits new shared Agent/PTY
 /// leases. A separate type prevents its lock being used for file restoration.

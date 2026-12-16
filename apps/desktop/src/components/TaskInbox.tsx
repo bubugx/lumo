@@ -14,6 +14,7 @@ import {
 import {
   Activity,
   ArrowUpRight,
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -36,6 +37,8 @@ import {
   taskInboxStage,
   taskSourceLabel,
   type TaskInboxDraft,
+  type TaskInboxAction,
+  type TaskAutomationSettings,
   type TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
@@ -71,6 +74,11 @@ import {
   inboxStageName,
   type InboxBoardStage,
 } from "./TaskInboxBoard";
+import {
+  TaskAutomationToolbar,
+  TaskAutomationFields,
+  TaskWorkspaceDetails,
+} from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
@@ -83,7 +91,7 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { ResizeHandle } from "./ResizeHandle";
 import "./TaskInbox.less";
 
-type View = "all" | "attention" | "running" | "review" | "done";
+type View = "all" | "attention" | "running" | "review" | "done" | "archived";
 type DetailTab = "task" | "session" | "review" | "source" | "resources";
 type Preferences = {
   hidden: InboxBoardStage[];
@@ -111,6 +119,7 @@ function preferences(): Preferences {
 }
 const viewNames: Record<View, string> = {
   all: "全部任务",
+  archived: "已归档",
   attention: "需要我处理",
   running: "执行中的任务",
   review: "待审核",
@@ -174,6 +183,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     [activityOpen, setActivityOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
+  const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
+  const [batchResults, setBatchResults] = useState<{ title: string; result: string }[]>();
   const [importingResources, setImportingResources] = useState(false);
   const request = useRef(0),
     active = useRef(0),
@@ -209,7 +220,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             summary.controlPending !== opened.controlPending ||
             summary.stage !== opened.stage ||
             summary.executionStatus !== opened.executionStatus ||
-            summary.executionWaiting !== opened.executionWaiting)
+            summary.executionWaiting !== opened.executionWaiting ||
+            summary.management?.workspace?.retainedCommit !==
+              opened.management?.workspace?.retainedCommit ||
+            summary.management?.checkpointError !== opened.management?.checkpointError ||
+            summary.management?.notificationError !== opened.management?.notificationError)
         ) {
           const full = await taskInbox.get(opened.id);
           if (request.current === token && itemRef.current?.id === full.id) setItem(full);
@@ -369,17 +384,104 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     if (!entries.length || pending.current) return;
     if (
       !(await confirmAction(
-        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联执行会话将同步归档。`,
+        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联执行会话将同步归档。工作区先备份再清理；无法安全清理时保留任务并给出原因，正式成果继续保留。`,
         { title: "永久删除任务", confirmText: "永久删除", danger: true },
       ))
     )
       return;
     await perform("delete", async () => {
-      await taskInbox.remove(entries);
-      const ids = entries.map((entry) => entry.id);
-      if (itemRef.current && ids.includes(itemRef.current.id)) setItem(undefined);
-      setChecked((previous) => previous.filter((id) => !ids.includes(id)));
-      message(`已永久删除 ${entries.length} 项任务。`, "success");
+      const removed: string[] = [];
+      const results: { title: string; result: string }[] = [];
+      for (const entry of entries) {
+        try {
+          await taskInbox.remove([entry]);
+          removed.push(entry.id);
+          results.push({ title: entry.title, result: "已删除任务，正式成果保留" });
+        } catch (error) {
+          results.push({ title: entry.title, result: errorText(error) });
+        }
+      }
+      if (itemRef.current && removed.includes(itemRef.current.id)) setItem(undefined);
+      setChecked((previous) => previous.filter((id) => !removed.includes(id)));
+      if (removed.length === entries.length)
+        message(`已永久删除 ${removed.length} 项任务。`, "success");
+      else setBatchResults(results);
+    });
+  };
+
+  const manage = (entry: TaskInboxItem, action: TaskInboxAction["action"], note?: string) =>
+    void perform(action, async () => {
+      const updated = await taskInbox.action(entry, { action, note });
+      replace(updated);
+      setDraft(inboxDraft(updated));
+    });
+  const batch = async (
+    action: "start" | "archive" | "unarchive" | "enable-auto" | "pause-auto" | "release",
+  ) => {
+    const entries = items.filter((entry) => checked.includes(entry.id));
+    const names = {
+      start: "开始执行",
+      archive: "归档",
+      unarchive: "恢复",
+      "enable-auto": "允许自动执行",
+      "pause-auto": "暂停自动执行",
+      release: "释放工作区",
+    };
+    const preview = entries.map((entry) => {
+      let reason = isComputerSessionExecution(entry) ? "请在原会话处理" : "";
+      if (entry.controlPending) reason = "等待停止回执";
+      if (["archive", "release"].includes(action) && taskInboxStage(entry) === "running")
+        reason = "执行仍在进行，请先停止";
+      if (action === "archive" && entry.management?.archivedAt) reason = "已经归档";
+      if (action === "unarchive" && !entry.management?.archivedAt) reason = "任务未归档";
+      if (action === "release" && !entry.management?.workspace) reason = "没有独立工作区";
+      if (["start", "enable-auto"].includes(action) && !reason)
+        reason =
+          taskInboxMissing(entry) ||
+          (action === "start" ? taskInboxExecutionUnavailable(entry, hub) : "");
+      if (action === "release" && entry.management?.workspace?.status === "released")
+        reason = "现场已经释放";
+      if (action === "release" && taskInboxStage(entry) !== "done" && !entry.management?.archivedAt)
+        reason = "请先验收或归档，以便保存成果后释放";
+      if (action === "start" && (entry.management?.archivedAt || taskInboxStage(entry) !== "ready"))
+        reason = "需要处于未归档的待执行阶段";
+      return { entry, reason };
+    });
+    const eligible = preview.filter((value) => !value.reason);
+    const skipped = preview
+      .filter((value) => value.reason)
+      .map(({ entry, reason }) => `${entry.title}：${reason}`)
+      .join("\n");
+    if (
+      !(await confirmAction(
+        `${names[action]}：可处理 ${eligible.length} 项，跳过 ${preview.length - eligible.length} 项。${action === "unarchive" ? "恢复后自动执行保持暂停。" : action === "release" ? "将先保存成果并检查工作区归属、修改和活动进程，无法安全释放的任务会保留现场。" : ""}${skipped ? `\n\n跳过事项：\n${skipped}` : ""}`,
+        { title: "批量操作预检", confirmText: names[action] },
+      ))
+    )
+      return;
+    await perform("batch", async () => {
+      const results: { title: string; result: string }[] = [];
+      for (const { entry, reason } of preview) {
+        if (reason) {
+          results.push({ title: entry.title, result: `跳过：${reason}` });
+          continue;
+        }
+        try {
+          const full = await taskInbox.get(entry.id);
+          // Keep the preflight revision so a concurrent edit is reported per task.
+          full.revision = entry.revision;
+          const updated =
+            action === "start"
+              ? await taskInbox.start(full, inboxDraft(full))
+              : await taskInbox.action(full, { action });
+          replace(updated);
+          results.push({ title: entry.title, result: "已完成" });
+        } catch (reason) {
+          results.push({ title: entry.title, result: errorText(reason) });
+        }
+      }
+      setBatchResults(results);
+      setChecked([]);
     });
   };
   const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
@@ -483,8 +585,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     ),
   ];
   const matchesView = (entry: TaskInboxItem, scope: View) =>
-    scope === "all" ||
-    (scope === "attention" ? isAttention(entry) : taskInboxStage(entry) === scope);
+    scope === "archived"
+      ? !!entry.management?.archivedAt
+      : !entry.management?.archivedAt &&
+        (scope === "all" ||
+          (scope === "attention" ? isAttention(entry) : taskInboxStage(entry) === scope));
   const visible = items
     .filter(
       (entry) =>
@@ -505,7 +610,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
     : undefined;
-  const editable = !!item && item.state === "pending" && !item.recordedStage;
+  const editable =
+    !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
   const executionUnavailable = item
     ? taskInboxExecutionUnavailable({ ...item, ...draft }, hub)
     : "";
@@ -531,6 +637,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     { id: "running", icon: Activity },
     { id: "review", icon: Check },
     { id: "done", icon: Check },
+    { id: "archived", icon: Archive },
   ];
   const detail = item && (
     <section
@@ -574,6 +681,39 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <Menu
               label="任务更多操作"
               items={[
+                {
+                  label: item.management?.archivedAt ? "恢复归档任务" : "归档任务",
+                  disabled: !!busy || taskInboxStage(item) === "running",
+                  onSelect: () =>
+                    manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
+                },
+                {
+                  label: item.automation?.enabled ? "暂停自动执行" : "允许自动执行",
+                  disabled: !!busy || !!item.management?.archivedAt,
+                  onSelect: () =>
+                    manage(item, item.automation?.enabled ? "pause-auto" : "enable-auto"),
+                },
+                {
+                  label: "恢复工作区",
+                  disabled: !!busy || item.management?.workspace?.status !== "released",
+                  onSelect: () => manage(item, "restore-workspace"),
+                },
+                {
+                  label: "释放工作区",
+                  disabled:
+                    !!busy ||
+                    !item.management?.workspace ||
+                    item.management.workspace.status === "released" ||
+                    taskInboxStage(item) === "running",
+                  onSelect: () => {
+                    void confirmAction(
+                      "释放前会保存成果并核对活动进程、忽略文件和归属；检查失败时保留现场。",
+                      { title: "释放任务工作区", confirmText: "检查并释放" },
+                    ).then((confirmed) => {
+                      if (confirmed) manage(item, "release");
+                    });
+                  },
+                },
                 {
                   label: "永久删除任务",
                   danger: true,
@@ -720,21 +860,91 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   <span>当前状态</span>
                   <span>{inboxStageName(item)}</span>
                 </div>
-                {taskInboxStage(item) === "ready" && item.executionLinked && (
-                  <Button
-                    className="primary"
-                    disabled={!!busy || !!executionUnavailable}
-                    loading={busy === "start"}
-                    onClick={start}
-                  >
-                    继续执行
-                  </Button>
-                )}
+                {taskInboxStage(item) === "ready" &&
+                  item.executionLinked &&
+                  !item.management?.archivedAt && (
+                    <Button
+                      className="primary"
+                      disabled={!!busy || !!executionUnavailable}
+                      loading={busy === "start"}
+                      onClick={start}
+                    >
+                      继续执行
+                    </Button>
+                  )}
                 {executionUnavailable && taskInboxStage(item) === "ready" && (
                   <p className="inbox-muted" role="status">
                     {executionUnavailable}
                   </p>
                 )}
+              </>
+            )}
+            <TaskWorkspaceDetails item={item} />
+            {!item.management?.archivedAt && (
+              <>
+                {!editable && (
+                  <>
+                    <TaskAutomationFields
+                      draft={draft}
+                      item={item}
+                      disabled={!!busy}
+                      onChange={change}
+                    />
+                    <Button
+                      className="secondary"
+                      disabled={!!busy}
+                      loading={busy === "policy"}
+                      onClick={() =>
+                        void perform("policy", async () => {
+                          const updated = await taskInbox.update(item, "policy", draft);
+                          replace(updated);
+                          setDraft(inboxDraft(updated));
+                        })
+                      }
+                    >
+                      保存后续执行策略
+                    </Button>
+                  </>
+                )}
+                {remoteComputer ===
+                  (["local", "all"].includes(computerPage.scope)
+                    ? undefined
+                    : computerPage.scope) &&
+                  !!automationSettings &&
+                  (!!item.automation?.columnId ||
+                    automationSettings.columns.some(
+                      (column) => column.stage === taskInboxStage(item),
+                    )) && (
+                    <div className="inbox-field">
+                      <span>任务队列</span>
+                      <Select
+                        label="任务队列"
+                        disabled={!!busy}
+                        value={item.automation?.columnId || ""}
+                        onValueChange={(value) => manage(item, "queue", value)}
+                        options={[
+                          { value: "", label: "默认队列" },
+                          ...(item.automation?.columnId &&
+                          !automationSettings.columns.some(
+                            (column) =>
+                              column.id === item.automation?.columnId &&
+                              column.stage === taskInboxStage(item),
+                          )
+                            ? [
+                                {
+                                  value: item.automation.columnId,
+                                  label: "原业务队列（阶段已变化）",
+                                  disabled: true,
+                                },
+                              ]
+                            : []),
+                          ...automationSettings.columns
+                            .filter((column) => column.stage === taskInboxStage(item))
+                            .map((column) => ({ value: column.id, label: column.name })),
+                        ]}
+                      />
+                    </div>
+                  )}
               </>
             )}
           </div>
@@ -802,7 +1012,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         {tab === "review" && (
           <TaskInboxReview
             item={item}
-            busy={!!busy}
+            busy={!!busy || !!item.management?.archivedAt}
             reworkUnavailable={taskInboxExecutionUnavailable(item, hub)}
             onAccept={() =>
               void perform("accept", async () => {
@@ -944,6 +1154,18 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     );
   return (
     <ConversationSessionScope value={item?.sessionId}>
+      {batchResults && (
+        <Modal title="批量操作结果" onClose={() => setBatchResults(undefined)}>
+          <div className="inbox-batch-results">
+            {batchResults.map((entry, index) => (
+              <div key={index}>
+                <strong>{entry.title}</strong>
+                <span>{entry.result}</span>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
       <div
         className={`task-inbox-page task-board-page${prefs.sidebar ? "" : " sidebar-collapsed"}`}
       >
@@ -1075,6 +1297,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <ComputerScopePicker section="tasks" />
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
             <span className="inbox-header-spacer" />
+            <TaskAutomationToolbar
+              deviceId={
+                ["local", "all"].includes(computerPage.scope) ? undefined : computerPage.scope
+              }
+              version={version}
+              onSettings={setAutomationSettings}
+            />
             <Popover
               label="任务筛选"
               className="inbox-filter-menu"
@@ -1275,6 +1504,23 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 />
                 已选 {checked.length} 项
               </label>
+              <Select
+                label="批量任务操作"
+                value=""
+                disabled={!checked.length || !!busy}
+                onValueChange={(value) => {
+                  if (value) void batch(value as Parameters<typeof batch>[0]);
+                }}
+                options={[
+                  { value: "", label: "批量操作…" },
+                  { value: "start", label: "开始执行" },
+                  { value: "enable-auto", label: "允许自动执行" },
+                  { value: "pause-auto", label: "暂停自动执行" },
+                  { value: "archive", label: "归档" },
+                  { value: "unarchive", label: "恢复归档" },
+                  { value: "release", label: "释放工作区" },
+                ]}
+              />
               <Button
                 className="secondary"
                 disabled={!checked.length || !!busy}
@@ -1310,6 +1556,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             ) : (
               <TaskInboxBoard
                 items={visible}
+                columns={automationSettings?.columns}
+                workflowOwner={
+                  ["local", "all"].includes(computerPage.scope) ? undefined : computerPage.scope
+                }
+                onQueue={(entry, columnId) => manage(entry, "queue", columnId || "")}
                 isReadOnly={isComputerSessionExecution}
                 selectedId={item?.id}
                 checked={checked}
@@ -1335,16 +1586,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       : [...previous, id],
                   )
                 }
-                onSelectColumn={(stage) => {
+                onSelectColumn={(entries) => {
                   setSelecting(true);
-                  setChecked(
-                    visible
-                      .filter(
-                        (entry) =>
-                          taskInboxStage(entry) === stage && !isComputerSessionExecution(entry),
-                      )
-                      .map((entry) => entry.id),
-                  );
+                  setChecked(entries.map((entry) => entry.id));
                 }}
                 onHide={(stage) => updatePrefs({ hidden: [...prefs.hidden, stage] })}
                 onDelete={(entries) => void remove(entries)}

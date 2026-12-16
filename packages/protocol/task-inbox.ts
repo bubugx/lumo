@@ -1,6 +1,55 @@
 import type { Attachment, PermissionMode } from "./native-wire";
 
 export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
+export type TaskAutomation = {
+  enabled: boolean;
+  roleMode: "auto" | "specified" | "direct";
+  roleId?: string;
+  dependencies: string[];
+  columnId?: string;
+  rules: string;
+  maxAttempts: number;
+};
+export type TaskWorkflowColumn = {
+  id: string;
+  name: string;
+  stage: TaskInboxStage;
+  automatic: boolean;
+};
+export type TaskAutomationSettings = {
+  revision: number;
+  enabled: boolean;
+  concurrency: number;
+  maxWaiting: number;
+  rules: string;
+  notificationChannelIds: string[];
+  columns: TaskWorkflowColumn[];
+  retentionDays?: number;
+};
+export type TaskWorkspace = {
+  path: string;
+  source: string;
+  kind: "directory" | "worktree";
+  status: "ready" | "released" | "cleanup-error" | "releasing" | "restoring";
+  baseCommit?: string;
+  retainedCommit?: string;
+  outputRoot: string;
+  error?: string;
+};
+export type TaskManagement = {
+  archivedAt?: number;
+  attempt: number;
+  error?: string;
+  rulesSnapshot: string;
+  role?: { id?: string; name: string; version: number; reason: string };
+  workspace?: TaskWorkspace;
+  checkpointRun?: string;
+  notificationError?: string;
+  checkpointError?: string;
+  waitingSuspended?: boolean;
+  waitingReason?: string;
+  resumedApproval?: string;
+};
 export type TaskSummaryPhase =
   | "queued"
   | "preparing"
@@ -34,7 +83,21 @@ export type TaskInboxAction = {
   id: string;
   revision: number;
   commandId: string;
-  action: "clarify" | "ready" | "accept" | "rework" | "stop" | "delete" | "reorder";
+  action:
+    | "clarify"
+    | "ready"
+    | "accept"
+    | "rework"
+    | "stop"
+    | "delete"
+    | "reorder"
+    | "archive"
+    | "unarchive"
+    | "release"
+    | "restore-workspace"
+    | "enable-auto"
+    | "pause-auto"
+    | "queue";
   note?: string;
   beforeId?: string;
   runId?: string;
@@ -49,6 +112,7 @@ export type TaskInboxProposal = {
 };
 
 export type TaskInboxDraft = {
+  automation?: TaskAutomation;
   title: string;
   instruction: string;
   note: string;
@@ -79,6 +143,7 @@ export type TaskInboxSource = {
   evidence?: string;
 };
 export type TaskInboxItem = TaskInboxDraft & {
+  management?: TaskManagement;
   original?: TaskInboxDraft;
   id: string;
   revision: number;
@@ -140,7 +205,13 @@ export function taskInboxMissing(
   return parameter ? `请补充${parameter}` : "";
 }
 export function taskInboxStatus(item: TaskInboxItem) {
+  if (item.management?.workspace?.status === "releasing") return "正在保存并释放现场";
+  if (item.management?.workspace?.status === "restoring") return "正在恢复现场";
+  if (item.management?.archivedAt) return "已归档";
   if (item.state === "dismissed") return "已清理";
+  if (item.management?.resumedApproval) return "已处理 · 等待继续";
+  if (item.management?.error) return "自动执行待处理";
+  if (item.management?.waitingReason) return item.management.waitingReason;
   const stage = taskInboxStage(item);
   if (stage === "done") return "已完成";
   if (stage === "review") return "待审核";
@@ -183,7 +254,8 @@ export function taskInboxStage(item: TaskInboxItem): TaskInboxStage {
 
 /** This controls affordances only. Native actions recheck revisions and actual execution. */
 export function taskInboxCanMove(item: TaskInboxItem, target: TaskInboxStage): boolean {
-  if (item.state === "dismissed" || item.controlPending) return false;
+  if (item.state === "dismissed" || item.controlPending || item.management?.archivedAt)
+    return false;
   const current = taskInboxStage(item);
   if (current === target) return true;
   if (current === "clarify")

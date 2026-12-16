@@ -434,8 +434,8 @@ export function createRemote(channel: string) {
               ? runMessageArtifacts(
                   m,
                   session,
-                  hub.workspaces.find((workspace) => workspace.id === session.workspaceId)?.path ||
-                    session.directory,
+                  session.directory ||
+                    hub.workspaces.find((workspace) => workspace.id === session.workspaceId)?.path,
                 )?.slice(0, 30)
               : undefined,
             fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
@@ -676,7 +676,11 @@ export function createRemote(channel: string) {
     }
     if (request.method === "desktop_ping") return { ok: true };
     if (request.method === "task_inbox_import_attachment") return uploads.files([args.uploadId])[0];
-    if (request.method?.startsWith("task_inbox_") || request.method?.startsWith("schedule_"))
+    if (
+      request.method?.startsWith("task_inbox_") ||
+      request.method?.startsWith("task_automation_") ||
+      request.method?.startsWith("schedule_")
+    )
       return manageTaskCenter(request.method, args);
     if (request.method === "find_device_task") {
       if (typeof args.taskId !== "string") throw new Error("协作任务标识无效");
@@ -1001,8 +1005,8 @@ export function createRemote(channel: string) {
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const workspaceId = session?.workspaceId || args.workspaceId;
       const cwd =
-        hub.workspaces.find((workspace) => workspace.id === workspaceId)?.path ||
-        session?.directory;
+        session?.directory ||
+        hub.workspaces.find((workspace) => workspace.id === workspaceId)?.path;
       const models = await discoverModels(agent, cwd, args.refresh === true).then(
         (native) => ({ native, error: undefined }),
         () => ({
@@ -1207,8 +1211,8 @@ export function createRemote(channel: string) {
       if (typeof args.messageId !== "string" || typeof args.path !== "string")
         throw Error("产物请求无效");
       const cwd =
-        hub.workspaces.find((w) => w.id === session.workspaceId)?.path ||
         session.directory ||
+        hub.workspaces.find((w) => w.id === session.workspaceId)?.path ||
         (await call<string>("session_directory", { id: session.id }));
       if (!cwd) throw Error("此会话缺少文件工作目录");
       return artifacts.page(
@@ -1249,8 +1253,8 @@ export function createRemote(channel: string) {
       if (!message || !file || !messageChangesReady(message, session))
         throw Error("此变更不属于当前消息");
       const cwd =
-        hub.workspaces.find((w) => w.id === session.workspaceId)?.path ||
         session.directory ||
+        hub.workspaces.find((w) => w.id === session.workspaceId)?.path ||
         (await call<string>("session_directory", { id: session.id }));
       if (!cwd) throw Error("此会话缺少文件工作目录");
       const offset = Number(args.offset ?? 0);

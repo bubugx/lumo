@@ -67,6 +67,7 @@ fn proposal(key: &str) -> Proposal {
     Proposal {
         idempotency_key: key.into(),
         draft: Draft {
+            automation: None,
             title: "修复连接反馈".into(),
             instruction: "复现后修复".into(),
             note: "".into(),
@@ -592,6 +593,14 @@ fn concurrent_edit_and_clear_cannot_overwrite() {
 }
 
 fn launch_fixture(dir: &Directory) -> std::path::PathBuf {
+    if !dir.path().join(".git").exists() {
+        let git = crate::host_team::workcopy::git;
+        git(dir.path(), &["init", "-q"]).unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "*\n!.gitignore\n!baseline.txt\n").unwrap();
+        std::fs::write(dir.path().join("baseline.txt"), "original baseline").unwrap();
+        git(dir.path(), &["add", ".gitignore", "baseline.txt"]).unwrap();
+        git(dir.path(), &["commit", "-qm", "baseline"]).unwrap();
+    }
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../../packages/protocol/fixtures/single-turn-preparation-v1.json"
     ))
@@ -804,4 +813,225 @@ fn supplementary_inputs_reject_limits_missing_files_and_references_from_another_
     assert_eq!(count, 0);
     let legacy: Draft = serde_json::from_value(json!({"title":"旧任务","instruction":"继续工作"})).unwrap();
     assert!(legacy.mention_ids.is_empty() && legacy.attachments.is_empty());
+}
+
+
+#[test]
+fn automation_dependencies_are_versioned_and_cycles_are_rejected() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let a = submit(&store, ready_proposal("dep-a"), source()).unwrap();
+    let b = submit(&store, ready_proposal("dep-b"), source()).unwrap();
+    let mut draft = b.draft.clone();
+    draft.automation = Some(automation::Policy { dependencies: vec![a.id.clone()], ..Default::default() });
+    let b = update(&store, &b.id, b.revision, "policy", Some(draft)).unwrap();
+    assert_eq!(get_on(&store.connection().unwrap(), &b.id).unwrap().management.waiting_reason.as_deref(), Some("等待前置任务验收"));
+    let mut draft = a.draft.clone(); draft.automation = Some(automation::Policy { dependencies: vec![b.id.clone()], ..Default::default() });
+    assert!(update(&store, &a.id, a.revision, "policy", Some(draft)).unwrap_err().contains("循环"));
+    assert!(automation::manage_on(&store, &file, &action(&b, "stale-enable", "enable-auto")).is_ok());
+    assert!(automation::manage_on(&store, &file, &action(&b, "old-pause", "pause-auto")).is_err());
+}
+
+#[test]
+fn archive_restore_is_idempotent_and_never_enables_automation() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let item = submit(&store, ready_proposal("archive-auto"), source()).unwrap();
+    let item = automation::manage_on(&store, &file, &action(&item, "enable-auto", "enable-auto")).unwrap();
+    let request = action(&item, "archive-auto", "archive");
+    let archived = automation::manage_on(&store, &file, &request).unwrap();
+    assert!(archived.management.archived_at.is_some()); assert!(!archived.draft.automation.as_ref().unwrap().enabled);
+    assert_eq!(automation::manage_on(&store, &file, &request).unwrap().revision, archived.revision);
+    let restored = automation::manage_on(&store, &file, &action(&archived, "restore-auto", "unarchive")).unwrap();
+    assert!(restored.management.archived_at.is_none()); assert!(!restored.draft.automation.as_ref().unwrap().enabled);
+    let enabled = automation::manage_on(&store, &file, &action(&restored, "enable-legacy-auto", "enable-auto")).unwrap();
+    let cleared = update(&store, &enabled.id, enabled.revision, "dismiss", None).unwrap();
+    let recovered = update(&store, &cleared.id, cleared.revision, "restore", None).unwrap();
+    assert!(!recovered.draft.automation.as_ref().unwrap().enabled);
+}
+
+#[test]
+fn isolated_worktree_retains_code_and_bundle_without_changing_original() {
+    let (dir, store) = store(); let (file, mut item) = started_fixture(&dir, &store, "saved-worktree");
+    let workspace = item.management.workspace.clone().unwrap();
+    assert_ne!(std::path::Path::new(&workspace.path), dir.path());
+    std::fs::write(std::path::Path::new(&workspace.path).join("baseline.txt"), "task changed").unwrap();
+    complete_queue(&store, &item);
+    item = get_on(&store.connection().unwrap(), &item.id).unwrap();
+    workspace::checkpoint(&file, &mut item).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
+    let commit = item.management.workspace.as_ref().unwrap().retained_commit.clone().unwrap();
+    assert!(std::path::Path::new(&workspace.output_root).join(format!("task-source-{commit}.bundle")).is_file());
+    item.stage = Some("done".into());
+    workspace::release(&file, &mut item).unwrap();
+    assert!(!std::path::Path::new(&workspace.path).exists());
+    assert_eq!(crate::host_team::workcopy::git(dir.path(), &["show", &format!("{commit}:baseline.txt")]).unwrap(), "task changed");
+}
+
+#[test]
+fn worktree_cleanup_refuses_unsaved_ignored_files_and_foreign_manifests() {
+    let (dir, store) = store(); let (file, mut item) = started_fixture(&dir, &store, "guard-cleanup");
+    complete_queue(&store, &item);
+    item = get_on(&store.connection().unwrap(), &item.id).unwrap(); item.stage = Some("done".into());
+    let work = item.management.workspace.clone().unwrap(); let path = std::path::Path::new(&work.path);
+    std::fs::write(path.join("ignored-unique.txt"), "do not lose").unwrap();
+    assert!(workspace::release(&file, &mut item).unwrap_err().contains("忽略")); assert!(path.exists());
+    std::fs::write(path.parent().unwrap().join("manifest.json"), "{}").unwrap();
+    assert!(workspace::release(&file, &mut item).unwrap_err().contains("清单")); assert!(path.exists());
+}
+
+#[test]
+fn ordinary_workspace_cannot_lose_files_outside_the_artifacts_folder() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let mut item = submit(&store, ready_proposal("ordinary"), source()).unwrap();
+    item.session_id = Some("ordinary-session".into()); item.run_id = Some("ordinary-run".into());
+    let work = workspace::prepare(&file, &item, "", "ordinary-session").unwrap();
+    std::fs::write(std::path::Path::new(&work.path).join("important.txt"), "unique work").unwrap();
+    item.management.workspace = Some(work.clone()); item.stage = Some("done".into());
+    workspace::release(&file, &mut item).unwrap();
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&work.output_root).join("workspace/ordinary-run/important.txt")).unwrap(), "unique work");
+    assert!(!std::path::Path::new(&work.path).exists());
+}
+
+#[test]
+fn external_proposals_cannot_opt_into_automatic_execution() {
+    let (_dir, store) = store(); let mut proposal = ready_proposal("external-auto");
+    proposal.draft.automation = Some(automation::Policy { enabled: true, ..Default::default() });
+    let mut external = source(); external.kind = "plugin".into();
+    assert!(submit(&store, proposal, external).unwrap_err().contains("只能提案"));
+}
+
+#[test]
+fn restart_never_replays_an_unconfirmed_approval_delivery() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let mut item = submit(&store, ready_proposal("approval-recover"), source()).unwrap();
+    item.management.resumed_approval = Some("old-request".into());
+    write_on(&store.connection().unwrap(), &item).unwrap();
+    store.connection().unwrap().execute("INSERT INTO task_automation_answers VALUES('run','old-request','{}','sending')", []).unwrap();
+    automation::recover_answers(&store).unwrap();
+    let item = get_on(&store.connection().unwrap(), &item.id).unwrap();
+    assert!(item.management.resumed_approval.is_none()); assert!(item.management.error.unwrap().contains("旧授权不会重放"));
+    assert!(!item.draft.automation.unwrap().enabled);
+    assert!(automation::manage_on(&store, &file, &action(&submit(&store, ready_proposal("other"), source()).unwrap(), "bad", "unknown")).is_err());
+}
+
+
+#[test]
+fn selected_role_reaches_actual_executor_model_and_instructions() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["roles"] = json!([{"id":"writer","name":"文档专家","identity":"ROLE_SPECIALIST_INSTRUCTIONS","agentId":"codex","profileId":"","nativeModel":"specialist-model","configurationVersion":4}]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut item = submit(&store, ready_proposal("role-executor"), source()).unwrap();
+    item.management.role = Some(roles::Choice { id: Some("writer".into()), name: "old".into(), version: 1, reason: "指定".into() });
+    write_on(&store.connection().unwrap(), &item).unwrap();
+    let (started, _) = dispatch::start(&store, &file, &item.id, item.revision, item.draft.clone(), |session| { let path = dir.path().join("chats").join(session); std::fs::create_dir_all(&path).unwrap(); Ok(path.to_string_lossy().into()) }).unwrap();
+    assert_eq!(started.management.role.as_ref().unwrap().version, 4);
+    let raw: String = store.connection().unwrap().query_row("SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1", [started.run_id.as_deref()], |row| row.get(0)).unwrap();
+    let job: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(job["request"]["nativeModel"], "specialist-model");
+    assert!(job["request"]["instructions"].as_str().unwrap().contains("ROLE_SPECIALIST_INSTRUCTIONS"));
+}
+
+#[test]
+fn new_conversation_runs_get_current_rules_even_when_projection_already_points_at_them() {
+    let (dir, store) = store(); let (_file, started) = started_fixture(&dir, &store, "conversation-policy");
+    complete_queue(&store, &started);
+    let config = automation::Settings { rules: "LATEST_TASK_RULE".into(), ..Default::default() };
+    let db = store.connection().unwrap();
+    db.execute("INSERT INTO task_automation_settings VALUES(1,0,?1)", [serde_json::to_string(&config).unwrap()]).unwrap();
+    let raw: String = db.query_row("SELECT document FROM host_queue_jobs LIMIT 1", [], |r| r.get(0)).unwrap();
+    let value: Value = serde_json::from_str(&raw).unwrap();
+    let mut request: crate::types::RunRequest = serde_json::from_value(value["request"].clone()).unwrap();
+    request.run_id = "new-conversation-run".into(); request.instructions = "manual input".into();
+    let time = host_store::now() + 1000;
+    db.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES('new-conversation-run',?1,'agent.run','test','running',?2,?2)", params![started.session_id,time as i64]).unwrap();
+    assert_eq!(get_on(&db, &started.id).unwrap().run_id.as_deref(), Some("new-conversation-run"));
+    automation::guard_request(&store, &mut request).unwrap();
+    assert!(request.instructions.contains("LATEST_TASK_RULE"));
+    let after = get_on(&db, &started.id).unwrap();
+    assert_eq!(after.management.rules_run.as_deref(), Some("new-conversation-run"));
+    assert_eq!(after.management.attempt, 2);
+    request.instructions = "manual input".into();
+    automation::guard_request(&store, &mut request).unwrap();
+    assert!(request.instructions.contains("LATEST_TASK_RULE"));
+    assert_eq!(get_on(&db, &started.id).unwrap().management.attempt, 2);
+    request.cwd = dir.path().to_string_lossy().into();
+    assert!(automation::guard_request(&store, &mut request).is_err());
+}
+
+#[test]
+fn cleanup_reconciles_a_removed_worktree_after_crash_without_losing_the_retained_commit() {
+    let (dir, store) = store(); let (file, started) = started_fixture(&dir, &store, "cleanup-restart");
+    complete_queue(&store, &started);
+    let mut item = get_on(&store.connection().unwrap(), &started.id).unwrap();
+    item = board::apply(&store, &action(&item, "accept-before-cleanup", "accept")).unwrap();
+    let work = item.management.workspace.as_ref().unwrap().path.clone();
+    std::fs::write(std::path::Path::new(&work).join("baseline.txt"), "retained across crash").unwrap();
+    let mut captured = item.clone();
+    workspace::release(&file, &mut captured).unwrap();
+    let retained = captured.management.workspace.as_ref().unwrap().retained_commit.clone();
+    item.management.workspace.as_mut().unwrap().status = "releasing".into();
+    write_on(&store.connection().unwrap(), &item).unwrap();
+    cleanup::recover(&store, &file).unwrap();
+    let saved = get_on(&store.connection().unwrap(), &item.id).unwrap();
+    assert_eq!(saved.management.workspace.as_ref().unwrap().status, "released");
+    assert_eq!(saved.management.workspace.as_ref().unwrap().retained_commit, retained);
+    let restored = automation::manage_on(&store, &file, &action(&saved, "restore-crash", "restore-workspace")).unwrap();
+    assert_eq!(restored.management.workspace.as_ref().unwrap().status, "ready");
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&work).join("baseline.txt")).unwrap(), "retained across crash");
+    assert!(!restored.draft.automation.unwrap().enabled);
+}
+
+#[test]
+fn a_missing_ordinary_workspace_is_not_silently_replaced_with_an_empty_directory() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let mut item = submit(&store, ready_proposal("missing-ordinary"), source()).unwrap();
+    item.session_id = Some("missing-session".into()); item.run_id = Some("missing-run".into());
+    let work = workspace::prepare(&file, &item, "", "missing-session").unwrap();
+    std::fs::remove_dir_all(&work.path).unwrap(); item.management.workspace = Some(work.clone());
+    write_on(&store.connection().unwrap(), &item).unwrap();
+    cleanup::recover(&store, &file).unwrap();
+    let saved = get_on(&store.connection().unwrap(), &item.id).unwrap();
+    assert_eq!(saved.management.workspace.as_ref().unwrap().status, "cleanup-error");
+    assert!(!std::path::Path::new(&work.path).exists());
+}
+
+
+#[test]
+fn only_confirmed_quiet_approval_waits_release_the_logical_execution_slot() {
+    let (dir, store) = store(); let (_file, started) = started_fixture(&dir, &store, "suspension");
+    let db = store.connection().unwrap();
+    db.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'agent.run','fixture','running',1,1)", params![started.run_id, started.session_id]).unwrap();
+    for (id, safe) in [("unsafe", false), ("safe", true)] {
+        db.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'agent.approval',?3,1)", params![started.run_id,started.session_id,json!({"id":id,"schedulerSuspended":safe}).to_string()]).unwrap();
+        assert_eq!(get_on(&db, &started.id).unwrap().management.waiting_suspended, safe);
+    }
+    let (_, other) = started_fixture(&dir, &store, "approval-slot-contender");
+    db.execute("INSERT INTO task_automation_answers VALUES(?1,'safe','{}','pending')", [started.run_id.as_deref()]).unwrap();
+    assert!(get_on(&db, &started.id).unwrap().management.waiting_suspended);
+    assert!(automation::can_claim_on(&db, other.session_id.as_deref().unwrap()).unwrap());
+    for state in ["sending", "resolved"] {
+        db.execute("UPDATE task_automation_answers SET state=?1", [state]).unwrap();
+        assert!(!get_on(&db, &started.id).unwrap().management.waiting_suspended);
+        assert!(!automation::can_claim_on(&db, other.session_id.as_deref().unwrap()).unwrap());
+    }
+    db.execute("UPDATE task_automation_answers SET state='pending'", []).unwrap();
+    db.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'agent.tool',?3,2)", params![started.run_id,started.session_id,json!({"id":"parallel-tool","status":"running"}).to_string()]).unwrap();
+    let busy = get_on(&db, &started.id).unwrap();
+    assert_eq!(busy.execution_waiting.as_deref(), Some("permission"));
+    assert!(!busy.management.waiting_suspended);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn workspace_cleanup_keeps_the_site_while_a_registered_terminal_is_active() {
+    let (dir, store) = store(); let (file, started) = started_fixture(&dir, &store, "active-terminal-cleanup");
+    let workspace = started.management.workspace.as_ref().unwrap();
+    let lease = crate::checkpoints::activity::terminal(&workspace.path, started.session_id.as_deref().unwrap()).unwrap().unwrap();
+    complete_queue(&store, &started);
+    let mut item = get_on(&store.connection().unwrap(), &started.id).unwrap(); item.stage = Some("done".into());
+    assert!(workspace::release(&file, &mut item).unwrap_err().contains("活动"));
+    assert!(std::path::Path::new(&workspace.path).is_dir());
+    lease.complete().unwrap();
+    workspace::release(&file, &mut item).unwrap();
+    assert!(!std::path::Path::new(&workspace.path).exists());
 }

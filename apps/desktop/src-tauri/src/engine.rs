@@ -190,6 +190,7 @@ impl Process {
             .unwrap()
             .observe(kind, &data, std::time::Instant::now());
         let mut data = data;
+        if kind == "approval" { data["schedulerSuspended"] = json!(self.checkpoint_safe()); }
         if kind == "text" {
             let title = self.title_stream.lock().unwrap().filter(&mut data);
             if let Some(title) = title { self.emit("session_title", json!({"title":title})); }

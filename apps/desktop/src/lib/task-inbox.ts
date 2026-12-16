@@ -9,6 +9,7 @@ import {
   type TaskInboxPage,
   type TaskInboxStage,
   type TaskInboxResource,
+  type TaskAutomationSettings,
 } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
 import { syncHostProjection, useHub } from "./store";
@@ -23,6 +24,25 @@ export const useTaskInbox = create<{ page: TaskInboxPage; error: string }>(() =>
   page: emptyInboxPage,
   error: "",
 }));
+export const useTaskAutomation = create<{ settings?: TaskAutomationSettings; error: string }>(
+  () => ({ error: "" }),
+);
+export async function refreshTaskAutomation() {
+  try {
+    useTaskAutomation.setState({
+      settings: await call<TaskAutomationSettings>("task_automation_settings"),
+      error: "",
+    });
+  } catch (error) {
+    useTaskAutomation.setState({ error: String(error) });
+  }
+}
+export async function saveTaskAutomation(settings: TaskAutomationSettings) {
+  const saved = await call<TaskAutomationSettings>("task_automation_save", { settings });
+  useTaskAutomation.setState({ settings: saved, error: "" });
+  await refreshTaskInbox();
+  return saved;
+}
 let refresh: Promise<void> | undefined;
 let refreshAgain = false;
 async function listAllInboxItems(): Promise<TaskInboxPage> {
@@ -83,6 +103,7 @@ export async function initTaskInbox() {
   initialized = true;
   await listen("task-inbox-changed", () => {
     void refreshTaskInbox();
+    void refreshTaskAutomation();
   });
   // Direct conversation turns publish committed agent receipts on host-event.
   // Streamed output does not change the task lifecycle or need a list query.
@@ -99,8 +120,10 @@ export async function initTaskInbox() {
       scheduleRuntimeRefresh();
   });
   await refreshTaskInbox();
+  await refreshTaskAutomation();
 }
 export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
+  automation: item?.automation ? structuredClone(item.automation) : undefined,
   title: item?.title || "",
   instruction: item?.instruction || "",
   note: item?.note || "",
@@ -167,7 +190,7 @@ export type TaskInboxClient = {
   remove(items: TaskInboxItem[]): Promise<void>;
   update(
     item: TaskInboxItem,
-    action: "edit" | "ready" | "dismiss" | "restore" | "delete",
+    action: "edit" | "ready" | "dismiss" | "restore" | "delete" | "policy",
     draft?: TaskInboxDraft,
   ): Promise<TaskInboxItem>;
   start(item: TaskInboxItem, draft: TaskInboxDraft): Promise<TaskInboxItem>;
@@ -328,7 +351,7 @@ export function createTaskInboxClient(backend: {
     },
     async update(
       item: TaskInboxItem,
-      action: "edit" | "ready" | "dismiss" | "restore" | "delete",
+      action: "edit" | "ready" | "dismiss" | "restore" | "delete" | "policy",
       draft?: TaskInboxDraft,
     ) {
       const updated = await invoke<TaskInboxItem>("task_inbox_update", {

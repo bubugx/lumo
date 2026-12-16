@@ -27,6 +27,7 @@ pub fn propose(
     let proposal = Proposal {
         idempotency_key: input.request_id.clone(),
         draft: Draft {
+            automation: None,
             title: input.title,
             instruction: input.instruction,
             note: "".into(),

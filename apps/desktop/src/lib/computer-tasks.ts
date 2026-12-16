@@ -34,6 +34,15 @@ const clients = new Map<string, TaskInboxClient>();
 export function mapComputerDraft(deviceId: string, draft: TaskInboxDraft): TaskInboxDraft {
   return {
     ...draft,
+    automation: draft.automation
+      ? {
+          ...draft.automation,
+          roleId: draft.automation.roleId
+            ? computerObjectId(deviceId, draft.automation.roleId)
+            : undefined,
+          dependencies: draft.automation.dependencies.map((id) => computerObjectId(deviceId, id)),
+        }
+      : undefined,
     ...Object.fromEntries(
       (["workspaceId", "agentId", "profileId"] as const).map((key) => [
         key,
@@ -64,6 +73,15 @@ export function mapComputerTask(deviceId: string, item: TaskInboxItem): TaskInbo
 function sourceDraft(deviceId: string, draft: TaskInboxDraft) {
   return {
     ...draft,
+    automation: draft.automation
+      ? {
+          ...draft.automation,
+          roleId: draft.automation.roleId
+            ? sourceObjectId(draft.automation.roleId, deviceId)
+            : undefined,
+          dependencies: draft.automation.dependencies.map((id) => sourceObjectId(id, deviceId)),
+        }
+      : undefined,
     ...Object.fromEntries(
       (["workspaceId", "agentId", "profileId"] as const).map((key) => [
         key,
@@ -156,6 +174,7 @@ export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
 export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskInboxDraft {
   if (item)
     return {
+      automation: item.automation ? structuredClone(item.automation) : undefined,
       title: item.title,
       instruction: item.instruction,
       note: item.note,

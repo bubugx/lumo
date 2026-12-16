@@ -2,6 +2,10 @@
 //! conversation and native queue job in the same transaction.
 mod board;
 mod dispatch;
+mod cleanup;
+pub(crate) mod automation;
+mod workspace;
+mod roles;
 pub(crate) mod connections;
 pub(crate) mod summary;
 #[cfg(test)]
@@ -16,6 +20,8 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<automation::Policy>,
     pub title: String,
     pub instruction: String,
     #[serde(default)]
@@ -57,6 +63,8 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(default)]
+    pub management: automation::Management,
     #[serde(flatten)]
     pub draft: Draft,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,10 +167,13 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       id TEXT PRIMARY KEY,source_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
       state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
       UNIQUE(source_id,idempotency_key));
-      CREATE INDEX IF NOT EXISTS task_inbox_state ON task_inbox(state,created_at DESC);").map_err(error)
+      CREATE INDEX IF NOT EXISTS task_inbox_state ON task_inbox(state,created_at DESC);
+      CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
+      .and_then(|_| automation::schema(store))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
+    if let Some(policy) = &draft.automation { automation::validate_policy(policy)?; }
     if draft.title.trim().is_empty()
         || draft.title.chars().count() > 160
         || draft.title.chars().any(char::is_control)
@@ -221,6 +232,7 @@ fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
         .ok_or("任务不存在，请刷新收件箱")?;
     let mut item: Item = serde_json::from_str(&raw).map_err(error)?;
     board::project_on(db, &mut item)?;
+    automation::project_on(db, &mut item)?;
     Ok(item)
 }
 fn write_on(db: &rusqlite::Connection, item: &Item) -> Result<(), String> {
@@ -278,6 +290,10 @@ pub(crate) fn submit_on(
     {
         return Err("来源或必填参数无效".into());
     }
+    if source.kind != "manual" && proposal.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+        return Err("外部来源只能提案，自动执行需用户在任务中心开启".into());
+    }
+    automation::validate_dependencies(tx, "", proposal.draft.automation.as_ref())?;
     let hash = host_store::fingerprint(&json!({"proposal":proposal,"source":source}));
     board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &hash)?;
     let previous: Option<(String, String)> = tx
@@ -296,6 +312,7 @@ pub(crate) fn submit_on(
     }
     let now = host_store::now();
     let item = Item {
+        management: Default::default(),
         original: Some(proposal.draft.clone()),
         draft: proposal.draft,
         id: uuid::Uuid::new_v4().to_string(),
@@ -421,10 +438,22 @@ pub(crate) fn update(
     if item.control_pending.is_some() {
         return Err("任务正在停止，请等待停止回执后操作".into());
     }
+    if cleanup::pending(&item) { return Err("工作区正在保存或恢复，请等待完成".into()); }
     match action {
+        "policy" if item.management.archived_at.is_none() => {
+            let next = draft.ok_or("缺少执行策略")?;
+            if let Some(policy) = &next.automation {
+                automation::validate_policy(policy)?;
+                if policy.enabled && item.execution_linked && item.management.workspace.is_none() { return Err("历史会话尚无隔离现场，请创建独立任务后开启自动执行".into()); }
+            }
+            automation::validate_dependencies(&tx, id, next.automation.as_ref())?;
+            item.draft.automation = next.automation;
+            item.management.error = None;
+        }
         "edit" | "ready" if item.state == "pending" => {
             let next = draft.ok_or("缺少任务内容")?;
             validate(&next)?;
+            automation::validate_dependencies(&tx, id, next.automation.as_ref())?;
             item.draft = next;
             if action == "edit" && item.stage.as_deref() == Some("clarify") {
                 item.clarification_required = true;
@@ -438,7 +467,10 @@ pub(crate) fn update(
             }
         }
         "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
-        "restore" if item.state == "dismissed" => item.state = "pending".into(),
+        "restore" if item.state == "dismissed" => {
+            item.state = "pending".into();
+            if let Some(policy) = item.draft.automation.as_mut() { policy.enabled = false; }
+        }
         "delete" if item.state != "started" && !board::is_active_on(&tx, &item)? => {
             board::delete_on(&tx, &item)?;
             tx.commit().map_err(error)?;
@@ -454,6 +486,7 @@ pub(crate) fn update(
     Ok(item)
 }
 pub(crate) fn changed(app: &AppHandle) {
+    automation::wake(app);
     let _ = app.emit("task-inbox-changed", ());
 }
 pub(crate) fn tools() -> Vec<Value> {
@@ -491,6 +524,7 @@ pub(crate) async fn propose_from_run(
         let schedule = session["scheduleId"].as_str();
         let request = args["requestId"].as_str().ok_or("缺少请求标识")?;
         let draft = Draft {
+            automation: None,
             title: args["title"].as_str().ok_or("缺少任务名称")?.into(),
             instruction: args["instruction"].as_str().ok_or("缺少任务说明")?.into(),
             note: "".into(),
@@ -652,27 +686,20 @@ pub async fn task_inbox_start(
     revision: u64,
     draft: Draft,
 ) -> Result<Item, String> {
-    let next = app.clone();
-    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        dispatch::start(&hub.host, &hub.file, &id, revision, draft, |session| {
-            crate::managed_directory(&hub, "chats", session)
-        })
-    })
-    .await
-    .map_err(error)??;
-    crate::host_execution::publish(&app, events);
-    if let Some(session) = &item.session_id {
-        crate::host_queue_runtime::start(app.clone(), session.clone());
-    }
-    changed(&app);
-    Ok(item)
+    automation::start_item(&app, id, revision, draft, false).await
 }
 
 #[tauri::command]
 pub async fn task_inbox_action(app: AppHandle, request: board::Action) -> Result<Item, String> {
-    board::task_inbox_action(app, request).await
+    if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue"].contains(&request.action.as_str()) {
+        return automation::manage(&app, request).await;
+    }
+    if request.action == "rework" {
+        return automation::rework(&app, request).await;
+    }
+    let runtime = app.state::<std::sync::Arc<automation::Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    board::task_inbox_action(app.clone(), request).await
 }
 #[tauri::command]
 pub async fn task_inbox_record(

@@ -4,7 +4,7 @@ pub(crate) mod context;
 pub mod governance;
 pub mod collaboration;
 pub(crate) mod role_policy;
-mod workcopy;
+pub(crate) mod workcopy;
 mod review;
 mod visual;
 

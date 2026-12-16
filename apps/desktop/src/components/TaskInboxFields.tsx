@@ -6,6 +6,7 @@ import { ModelPicker } from "./ModelPicker";
 import { ComputerModelPicker } from "./ComputerModelPicker";
 import { useComputerConnection } from "./ComputerConversation";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
+import { TaskAutomationFields } from "./TaskAutomation";
 import { TaskInboxComposer } from "./TaskInboxComposer";
 
 export function TaskInboxFields({
@@ -156,6 +157,7 @@ export function TaskInboxFields({
           </label>
         ),
       )}
+      <TaskAutomationFields draft={draft} item={item} disabled={disabled} onChange={onChange} />
       <details className="inbox-execution-settings">
         <summary>
           执行设置

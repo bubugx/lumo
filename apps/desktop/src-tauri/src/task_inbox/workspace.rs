@@ -1,0 +1,460 @@
+use super::*;
+use crate::host_team::workcopy;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub path: String,
+    pub source: String,
+    pub kind: String,
+    pub status: String,
+    pub base_commit: Option<String>,
+    pub git_dir: Option<String>,
+    pub retained_commit: Option<String>,
+    pub output_root: String,
+    pub error: Option<String>,
+}
+
+fn owned_root(file: &Path, id: &str) -> Result<PathBuf, String> {
+    host_store::valid_id(id)?;
+    let root = file
+        .parent()
+        .ok_or("应用目录不可用")?
+        .join("task-workspaces");
+    if root.exists()
+        && std::fs::symlink_metadata(&root)
+            .map_err(error)?
+            .file_type()
+            .is_symlink()
+    {
+        return Err("任务工作区根目录不能是符号链接".into());
+    }
+    std::fs::create_dir_all(&root).map_err(error)?;
+    let task = root.join(id);
+    if task.exists()
+        && std::fs::symlink_metadata(&task)
+            .map_err(error)?
+            .file_type()
+            .is_symlink()
+    {
+        return Err("任务工作区不能是符号链接".into());
+    }
+    std::fs::create_dir_all(&task).map_err(error)?;
+    Ok(task.canonicalize().map_err(error)?)
+}
+
+fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, String> {
+    let root = owned_root(file, &item.id)?;
+    let path = PathBuf::from(&workspace.path);
+    if path != root.join("work") || path.is_symlink() {
+        return Err("工作区归属不匹配，未修改目录".into());
+    }
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(error)?)
+            .map_err(error)?;
+    if manifest["taskId"] != item.id
+        || manifest["path"] != workspace.path
+        || manifest["source"] != workspace.source
+    {
+        return Err("工作区清单不匹配，未修改目录".into());
+    }
+    let session = item.session_id.as_deref().unwrap_or("");
+    if !session.is_empty()
+        && PathBuf::from(&workspace.output_root) != output_root(file, &workspace.source, session)?
+    {
+        return Err("成果目录与任务归属不匹配，未修改目录".into());
+    }
+    if workspace.kind == "worktree" && path.exists() {
+        let current = workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?;
+        if workspace.git_dir.as_deref() != Some(current.as_str()) {
+            return Err("工作区 Git 归属已改变，现场已保留".into());
+        }
+    }
+    Ok(path)
+}
+fn output_root(file: &Path, source: &str, session: &str) -> Result<PathBuf, String> {
+    host_store::valid_id(session)?;
+    let base = if source.is_empty() {
+        file.parent().ok_or("应用目录不可用")?.to_path_buf()
+    } else {
+        PathBuf::from(source)
+    };
+    let components: Vec<&str> = if source.is_empty() {
+        vec!["chats", session, "artifacts"]
+    } else {
+        vec![".lumo", "sessions", session, "artifacts"]
+    };
+    let mut path = base;
+    for component in components {
+        path.push(component);
+        if path.is_symlink() {
+            return Err("任务持久成果目录不能通过符号链接重定向".into());
+        }
+        std::fs::create_dir_all(&path).map_err(error)?;
+    }
+    Ok(path)
+}
+
+pub(super) fn prepare(
+    file: &Path,
+    item: &Item,
+    source: &str,
+    session: &str,
+) -> Result<Workspace, String> {
+    let root = owned_root(file, &item.id)?;
+    if item.management.workspace.is_none() && root.join("manifest.json").is_file() {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(error)?)
+                .map_err(error)?;
+        if saved["taskId"] == item.id && saved["source"] == source {
+            if let Ok(workspace) = serde_json::from_value::<Workspace>(saved["workspace"].clone()) {
+                let mut recovered = item.clone();
+                recovered.management.workspace = Some(workspace.clone());
+                if verify(file, &recovered, &workspace)?.is_dir() {
+                    return Ok(workspace);
+                }
+            }
+        }
+    }
+    if let Some(existing) = &item.management.workspace {
+        let path = verify(file, item, existing)?;
+        if existing.status == "ready" && path.is_dir() {
+            return Ok(existing.clone());
+        }
+    }
+    let path = root.join("work");
+    let mut copy_budget = 512 * 1024 * 1024;
+    if path.exists() {
+        return Err("发现尚未登记的任务现场，请先核对工作区；未覆盖文件".into());
+    }
+    let (kind, base) = if source.is_empty() {
+        std::fs::create_dir(&path).map_err(error)?;
+        if let (Some(existing), Some(run)) =
+            (&item.management.workspace, &item.management.checkpoint_run)
+        {
+            copy_files(
+                &Path::new(&existing.output_root).join("workspace").join(run),
+                &path,
+                &mut copy_budget,
+            )?;
+        }
+        ("directory", None)
+    } else {
+        let source = workcopy::root(Path::new(source))?;
+        let base =
+            workcopy::git(&source, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| {
+                "项目需要一个已提交的 Git 基线才能创建独立工作区；普通任务请选择独立任务"
+            })?;
+        let input = item
+            .management
+            .workspace
+            .as_ref()
+            .and_then(|w| w.retained_commit.as_ref())
+            .unwrap_or(&base);
+        workcopy::create(&source, &path, input)?;
+        workcopy::git(
+            &path,
+            &["checkout", "-B", &format!("lumo/tasks/{}", item.id), input],
+        )?;
+        ("worktree", Some(input.clone()))
+    };
+    let output = output_root(file, source, session)?;
+    std::fs::create_dir_all(&output).map_err(error)?;
+    if item
+        .management
+        .workspace
+        .as_ref()
+        .is_some_and(|workspace| workspace.status == "released")
+        && !source.is_empty()
+    {
+        let artifacts = crate::data_paths::artifacts(&path, session)?;
+        for entry in std::fs::read_dir(&output).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            let name = entry.file_name();
+            let name_text = name.to_string_lossy();
+            if name_text.starts_with("task-source-") && name_text.ends_with(".bundle")
+                || name_text == "workspace"
+            {
+                continue;
+            }
+            copy_files(&entry.path(), &artifacts.join(&name), &mut copy_budget)?;
+        }
+    }
+    let workspace = Workspace {
+        path: path.to_string_lossy().into(),
+        source: source.into(),
+        kind: kind.into(),
+        status: "ready".into(),
+        base_commit: base,
+        git_dir: if kind == "worktree" {
+            Some(workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?)
+        } else {
+            None
+        },
+        retained_commit: item
+            .management
+            .workspace
+            .as_ref()
+            .and_then(|w| w.retained_commit.clone()),
+        output_root: output.to_string_lossy().into(),
+        error: None,
+    };
+    save_manifest(file, item, &workspace)?;
+    Ok(workspace)
+}
+
+fn save_manifest(file: &Path, item: &Item, workspace: &Workspace) -> Result<(), String> {
+    crate::storage::save(
+        &owned_root(file, &item.id)?.join("manifest.json"),
+        &json!({"taskId":item.id,"path":workspace.path,"source":workspace.source,"runId":item.run_id,"checkpointRun":item.management.checkpoint_run,"workspace":workspace}),
+    )
+}
+
+pub(super) fn recover(file: &Path, item: &Item) -> Result<(Workspace, Option<String>), String> {
+    let root = owned_root(file, &item.id)?;
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(error)?)
+            .map_err(error)?;
+    let mut workspace: Workspace =
+        serde_json::from_value(raw["workspace"].clone()).map_err(error)?;
+    verify(file, item, &workspace)?;
+    let run = raw["checkpointRun"].as_str().map(str::to_owned);
+    if Path::new(&workspace.path).exists() {
+        let restoring = item
+            .management
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.status == "restoring");
+        workspace.error = if restoring && workspace.status == "ready" {
+            None
+        } else {
+            Some("上次现场操作中断，文件仍在保留；可重新检查后重试".into())
+        };
+        workspace.status = "ready".into();
+    } else {
+        if workspace.kind == "worktree" {
+            let commit = workspace
+                .retained_commit
+                .as_ref()
+                .ok_or("现场缺失且没有保留版本，请核对项目与备份")?;
+            if !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || ![40, 64].contains(&commit.len())
+            {
+                return Err("保留版本无效，未自动重建现场".into());
+            }
+            let bundle =
+                Path::new(&workspace.output_root).join(format!("task-source-{commit}.bundle"));
+            if !bundle.is_file() {
+                return Err("现场缺失且 Git bundle 不可用，请核对项目与备份".into());
+            }
+            workcopy::git(
+                Path::new(&workspace.source),
+                &["bundle", "verify", bundle.to_str().ok_or("备份路径无效")?],
+            )?;
+        } else {
+            let run = run
+                .as_deref()
+                .ok_or("现场缺失且没有完整目录快照，请核对备份")?;
+            if !Path::new(&workspace.output_root)
+                .join("workspace")
+                .join(run)
+                .is_dir()
+            {
+                return Err("目录快照不可用，未自动创建空现场".into());
+            }
+        }
+        workspace.status = "released".into();
+        workspace.error = None;
+    }
+    Ok((workspace, run))
+}
+
+fn copy_files(source: &Path, destination: &Path, budget: &mut u64) -> Result<(), String> {
+    if !source.exists() && !source.is_symlink() {
+        return Ok(());
+    }
+    if destination.is_symlink() {
+        return Err("持久成果位置不能是符号链接".into());
+    }
+    let meta = std::fs::symlink_metadata(source).map_err(error)?;
+    if meta.file_type().is_symlink() {
+        return Err("成果中存在符号链接，请先保存实际文件；现场已保留".into());
+    }
+    if meta.is_dir() {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or("成果目录过多，请手动导出后释放")?;
+        std::fs::create_dir_all(destination).map_err(error)?;
+        for entry in std::fs::read_dir(source).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            copy_files(&entry.path(), &destination.join(entry.file_name()), budget)?;
+        }
+    } else if meta.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() > 1 {
+                return Err("成果含有硬链接，请先导出实际文件；现场已保留".into());
+            }
+        }
+        *budget = budget
+            .checked_sub(meta.len().max(1))
+            .ok_or("成果超过 512 MB，请手动导出后释放工作区")?;
+        if destination.is_symlink() {
+            return Err("持久成果位置不能是符号链接".into());
+        }
+        if destination.exists() {
+            if std::fs::metadata(destination).map_err(error)?.len() != meta.len() {
+                return Err("持久成果已有同名不同内容，请核对后重新保存；现场已保留".into());
+            }
+            if std::fs::read(source).map_err(error)? != std::fs::read(destination).map_err(error)? {
+                return Err("持久成果已有同名不同内容，请核对后重新保存；现场已保留".into());
+            }
+        } else {
+            std::fs::copy(source, destination).map_err(error)?;
+        }
+    } else {
+        return Err("成果包含特殊文件，请先导出；现场已保留".into());
+    }
+    Ok(())
+}
+
+pub(super) fn checkpoint(file: &Path, item: &mut Item) -> Result<(), String> {
+    let Some(workspace) = item.management.workspace.clone() else {
+        return Ok(());
+    };
+    if workspace.status != "ready" {
+        return Ok(());
+    }
+    let path = verify(file, item, &workspace)?;
+    let session = item.session_id.as_deref().ok_or("缺少工作区所属会话")?;
+    let artifacts = crate::data_paths::artifacts(&path, session)?;
+    let mut copy_budget = 512 * 1024 * 1024;
+    copy_files(
+        &artifacts,
+        Path::new(&workspace.output_root),
+        &mut copy_budget,
+    )?;
+    if workspace.kind == "directory" {
+        let run = item.run_id.as_deref().ok_or("缺少成果轮次")?;
+        copy_files(
+            &path,
+            &Path::new(&workspace.output_root)
+                .join("workspace")
+                .join(run),
+            &mut copy_budget,
+        )?;
+    }
+    if workspace.kind == "worktree" {
+        let base = workspace
+            .retained_commit
+            .as_ref()
+            .or(workspace.base_commit.as_ref())
+            .ok_or("缺少工作区输入版本")?;
+        let (commit, _) =
+            workcopy::snapshot(&path, base, &owned_root(file, &item.id)?.join("index"))?;
+        workcopy::git(
+            &path,
+            &[
+                "update-ref",
+                &format!("refs/lumo/tasks/{}", item.id),
+                &commit,
+            ],
+        )?;
+        let bundle = Path::new(&workspace.output_root).join(format!("task-source-{commit}.bundle"));
+        if !bundle.exists() {
+            workcopy::git(
+                &path,
+                &[
+                    "bundle",
+                    "create",
+                    bundle.to_str().ok_or("成果路径编码无效")?,
+                    &format!("refs/lumo/tasks/{}", item.id),
+                ],
+            )?;
+        }
+        workcopy::git(
+            &path,
+            &[
+                "bundle",
+                "verify",
+                bundle.to_str().ok_or("成果路径编码无效")?,
+            ],
+        )?;
+        item.management.workspace.as_mut().unwrap().retained_commit = Some(commit);
+    }
+    item.management.checkpoint_run = item.run_id.clone();
+    item.management.checkpoint_error = None;
+    save_manifest(file, item, item.management.workspace.as_ref().unwrap())?;
+    Ok(())
+}
+
+pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
+    let workspace = item
+        .management
+        .workspace
+        .clone()
+        .ok_or("此任务没有独立工作区")?;
+    if workspace.status == "released" {
+        return Ok(());
+    }
+    if workspace.status != "ready" {
+        return Err("工作区状态尚未核对完成，请先检查备份和归属，现场已保留".into());
+    }
+    let path = verify(file, item, &workspace)?;
+    if !path.exists() {
+        let (saved, run) = recover(file, item)?;
+        item.management.workspace = Some(saved);
+        item.management.checkpoint_run = run;
+        return Ok(());
+    }
+    if item.stage.as_deref() != Some("done") && item.management.archived_at.is_none() {
+        return Err("先验收成果再释放现场；未完成任务的工作区会继续保留".into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let _lease = crate::checkpoints::activity::cleanup(&workspace.path)?;
+    let before = workspace.retained_commit.clone();
+    checkpoint(file, item)?;
+    if workspace.kind == "worktree" {
+        if let Some(before) = before.filter(|_| item.stage.as_deref() == Some("done")) {
+            let after = item
+                .management
+                .workspace
+                .as_ref()
+                .and_then(|w| w.retained_commit.as_ref())
+                .unwrap();
+            if workcopy::git(&path, &["rev-parse", &format!("{before}^{{tree}}")])?
+                != workcopy::git(&path, &["rev-parse", &format!("{after}^{{tree}}")])?
+            {
+                return Err("验收后工作区仍有变更，请重新核对成果再释放".into());
+            }
+        }
+        let ignored = workcopy::git(
+            &path,
+            &["ls-files", "--others", "--ignored", "--exclude-standard"],
+        )?;
+        let artifacts = format!(
+            ".lumo/sessions/{}/artifacts/",
+            item.session_id.as_deref().ok_or("缺少会话")?
+        );
+        if ignored.lines().any(|name| !name.starts_with(&artifacts)) {
+            return Err("工作区存在未保存的忽略文件，请导出或移除后再释放".into());
+        }
+        if !workcopy::git(&path, &["submodule", "status", "--recursive"])?.is_empty() {
+            return Err("工作区包含子模块，请手动保存子模块内容后处理现场".into());
+        }
+        // The host has retained and compared the exact tree; force only removes this owned, saved copy.
+        workcopy::git(
+            Path::new(&workspace.source),
+            &["worktree", "remove", "--force", "--", &workspace.path],
+        )?;
+    } else {
+        std::fs::remove_dir_all(&path).map_err(error)?;
+    }
+    let saved = item.management.workspace.as_mut().unwrap();
+    saved.status = "released".into();
+    saved.error = None;
+    save_manifest(file, item, item.management.workspace.as_ref().unwrap())?;
+    Ok(())
+}

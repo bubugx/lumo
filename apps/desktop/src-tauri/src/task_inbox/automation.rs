@@ -1,0 +1,1302 @@
+use super::*;
+use crate::host_store::fingerprint;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Notify};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Policy {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "auto_role")]
+    pub role_mode: String,
+    #[serde(default)]
+    pub role_id: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    #[serde(default)]
+    pub column_id: Option<String>,
+    #[serde(default)]
+    pub rules: String,
+    #[serde(default = "attempts")]
+    pub max_attempts: u32,
+}
+fn auto_role() -> String {
+    "auto".into()
+}
+fn attempts() -> u32 {
+    3
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            role_mode: auto_role(),
+            role_id: None,
+            dependencies: vec![],
+            column_id: None,
+            rules: String::new(),
+            max_attempts: attempts(),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Management {
+    pub checkpoint_run: Option<String>,
+    pub archived_at: Option<u64>,
+    pub attempt: u32,
+    pub error: Option<String>,
+    pub rules_snapshot: String,
+    pub rules_run: Option<String>,
+    pub role_policy: String,
+    pub role: Option<super::roles::Choice>,
+    pub workspace: Option<super::workspace::Workspace>,
+    pub waiting_reason: Option<String>,
+    pub waiting_suspended: bool,
+    pub resumed_approval: Option<String>,
+    pub checkpoint_error: Option<String>,
+    pub notification_error: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Column {
+    pub id: String,
+    pub name: String,
+    pub stage: String,
+    pub automatic: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    pub revision: u64,
+    pub enabled: bool,
+    pub concurrency: u32,
+    pub max_waiting: u32,
+    pub rules: String,
+    pub notification_channel_ids: Vec<String>,
+    pub columns: Vec<Column>,
+    pub retention_days: Option<u32>,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            enabled: false,
+            concurrency: 2,
+            max_waiting: 4,
+            rules: String::new(),
+            notification_channel_ids: vec![],
+            columns: vec![],
+            retention_days: None,
+        }
+    }
+}
+#[derive(Default)]
+pub struct Runtime {
+    pub(crate) gate: Mutex<()>,
+    wake: Notify,
+}
+
+pub(super) fn schema(store: &HostStore) -> Result<(), String> {
+    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_automation_settings(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,document TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_automation_notices(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,state TEXT NOT NULL,document TEXT);
+      CREATE TABLE IF NOT EXISTS task_automation_answers(run_id TEXT NOT NULL,request_id TEXT NOT NULL,document TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run_id,request_id));").map_err(error)
+}
+pub(super) fn settings(store: &HostStore) -> Result<Settings, String> {
+    settings_on(&store.connection()?)
+}
+fn settings_on(db: &rusqlite::Connection) -> Result<Settings, String> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT document FROM task_automation_settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error)?;
+    raw.map(|s| serde_json::from_str(&s).map_err(error))
+        .transpose()
+        .map(|s| s.unwrap_or_default())
+}
+pub(super) fn validate_dependencies(
+    db: &rusqlite::Connection,
+    id: &str,
+    policy: Option<&Policy>,
+) -> Result<(), String> {
+    let Some(policy) = policy else {
+        return Ok(());
+    };
+    let mut pending = policy.dependencies.clone();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(next) = pending.pop() {
+        if next == id {
+            return Err("任务依赖形成循环，请移除循环依赖".into());
+        }
+        if !visited.insert(next.clone()) {
+            continue;
+        }
+        let raw: String = db
+            .query_row(
+                "SELECT document FROM task_inbox WHERE id=?1 AND state!='dismissed'",
+                [&next],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)?
+            .ok_or("前置任务不存在或已删除，请重新选择")?;
+        let dep: Item = serde_json::from_str(&raw).map_err(error)?;
+        if let Some(policy) = dep.draft.automation {
+            pending.extend(policy.dependencies);
+        }
+    }
+    Ok(())
+}
+pub(super) fn validate_policy(policy: &Policy) -> Result<(), String> {
+    if !["auto", "specified", "direct"].contains(&policy.role_mode.as_str())
+        || !(1..=20).contains(&policy.max_attempts)
+        || policy.dependencies.len() > 40
+        || policy.rules.len() > 16000
+        || policy.rules.contains('\0')
+    {
+        return Err("任务自动执行策略无效".into());
+    }
+    for id in policy
+        .dependencies
+        .iter()
+        .chain(policy.role_id.iter())
+        .chain(policy.column_id.iter())
+    {
+        host_store::valid_id(id)?;
+    }
+    if policy.role_mode == "specified" && policy.role_id.is_none() {
+        return Err("请选择负责角色".into());
+    }
+    Ok(())
+}
+fn validate_settings(value: &Settings) -> Result<(), String> {
+    if !(1..=8).contains(&value.concurrency)
+        || !(1..=16).contains(&value.max_waiting)
+        || value.rules.len() > 32000
+        || value.rules.contains('\0')
+        || value.columns.len() > 20
+        || value.notification_channel_ids.len() > 20
+        || value
+            .retention_days
+            .is_some_and(|n| !(1..=365).contains(&n))
+    {
+        return Err("调度并发、规则、通知或保留期限无效".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for column in &value.columns {
+        host_store::valid_id(&column.id)?;
+        if !ids.insert(&column.id)
+            || ["clarify", "ready", "running", "review", "done"].contains(&column.id.as_str())
+            || !["clarify", "ready", "running", "review", "done"].contains(&column.stage.as_str())
+            || column.name.trim().is_empty()
+            || column.name.chars().count() > 30
+            || column.name.chars().any(char::is_control)
+        {
+            return Err("自定义队列名称、标识或阶段类别无效".into());
+        }
+    }
+    for id in &value.notification_channel_ids {
+        host_store::valid_id(id)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn task_automation_settings(app: AppHandle) -> Result<Settings, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    tauri::async_runtime::spawn_blocking(move || settings(&store))
+        .await
+        .map_err(error)?
+}
+#[tauri::command]
+pub async fn task_automation_save(
+    app: AppHandle,
+    mut settings: Settings,
+) -> Result<Settings, String> {
+    validate_settings(&settings)?;
+    let store = app.state::<crate::Hub>().host.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Settings, String> {
+        let db = store.connection()?; let tx = write_transaction(&db)?;
+        let revision: i64 = tx.query_row("SELECT revision FROM task_automation_settings WHERE id=1", [], |r| r.get(0)).optional().map_err(error)?.unwrap_or(0);
+        if settings.revision != revision as u64 { return Err("调度设置已更新，请重新载入后保存".into()); }
+        // A removed queue must be empty; migration is an explicit per-task action.
+        let previous = settings_on(&tx)?;
+        for column in previous.columns.iter().filter(|c| !settings.columns.iter().any(|n| n.id == c.id && n.stage == c.stage)) {
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM task_inbox WHERE json_extract(document,'$.automation.columnId')=?1", [&column.id], |r| r.get(0)).map_err(error)?;
+            if count > 0 { return Err("自定义队列仍有任务，请先移出再删除队列".into()); }
+        }
+        settings.revision += 1;
+        tx.execute("INSERT INTO task_automation_settings VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,document=excluded.document", params![settings.revision as i64, serde_json::to_string(&settings).map_err(error)?]).map_err(error)?;
+        tx.commit().map_err(error)?; Ok(settings)
+    }).await.map_err(error)??;
+    changed(&app);
+    wake(&app);
+    Ok(result)
+}
+
+pub(super) fn all(store: &HostStore) -> Result<Vec<Item>, String> {
+    all_on(&store.connection()?)
+}
+fn all_on(db: &rusqlite::Connection) -> Result<Vec<Item>, String> {
+    let mut q = db.prepare("SELECT id FROM task_inbox WHERE state!='dismissed' ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 10000").map_err(error)?;
+    let ids = q
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    ids.iter().map(|id| get_on(db, id)).collect()
+}
+fn occupied(items: &[Item], except: Option<&str>) -> usize {
+    items
+        .iter()
+        .filter(|item| {
+            Some(item.id.as_str()) != except
+                && item.management.archived_at.is_none()
+                && item.stage.as_deref() == Some("running")
+                && (item.execution_waiting.is_none() || !item.management.waiting_suspended)
+        })
+        .count()
+}
+fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String> {
+    if occupied(items, Some(&item.id)) >= config.concurrency as usize {
+        return Err("执行槽位已满，等待当前任务结束后继续".into());
+    }
+    if !item.draft.workspace_id.is_empty()
+        && items.iter().any(|other| {
+            other.id != item.id
+                && other.draft.workspace_id == item.draft.workspace_id
+                && other.stage.as_deref() == Some("running")
+                && (other.execution_waiting.is_none() || !other.management.waiting_suspended)
+        })
+    {
+        return Err("同一项目已有写入任务，等待它结束后继续".into());
+    }
+    Ok(())
+}
+pub(super) fn wait_reason(item: &Item, items: &[Item], config: &Settings) -> Option<String> {
+    let policy = item.draft.automation.as_ref()?;
+    for id in &policy.dependencies {
+        if id == &item.id {
+            return Some("依赖不能指向任务本身".into());
+        }
+        if !items
+            .iter()
+            .any(|other| other.id == *id && other.stage.as_deref() == Some("done"))
+        {
+            return Some("等待前置任务验收".into());
+        }
+    }
+    if let Some(id) = &policy.column_id {
+        if let Some(column) = config.columns.iter().find(|c| c.id == *id) {
+            if item.stage.as_deref() == Some(column.stage.as_str()) && !column.automatic {
+                return Some(format!("等待{}确认", column.name));
+            }
+        }
+    }
+    None
+}
+pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(), String> {
+    item.management.waiting_reason = None;
+    item.management.notification_error = db.query_row("SELECT state FROM task_automation_notices WHERE task_id=?1 ORDER BY rowid DESC LIMIT 1", [&item.id], |r| r.get::<_, String>(0)).optional().map_err(error)?.filter(|state| ["error", "unknown"].contains(&state.as_str())).map(|_| "部分通知未确认送达，请在任务中心处理；可到消息通知设置检查渠道".into());
+    if item.management.archived_at.is_some() {
+        return Ok(());
+    }
+    if item.management.resumed_approval.is_some() {
+        item.management.waiting_reason = Some("已处理请求，等待执行槽位后继续".into());
+        return Ok(());
+    }
+    if item.stage.as_deref() != Some("ready") {
+        return Ok(());
+    }
+    if let Some(policy) = &item.draft.automation {
+        for id in &policy.dependencies {
+            let raw: Option<String> = db
+                .query_row("SELECT document FROM task_inbox WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(error)?;
+            let done = raw
+                .and_then(|raw| serde_json::from_str::<Item>(&raw).ok())
+                .is_some_and(|mut dep| {
+                    board::project_on(db, &mut dep).is_ok() && dep.stage.as_deref() == Some("done")
+                });
+            if !done {
+                item.management.waiting_reason = Some("等待前置任务验收".into());
+                return Ok(());
+            }
+        }
+        let config = settings_on(db)?;
+        if let Some(column) = config
+            .columns
+            .iter()
+            .find(|c| Some(&c.id) == policy.column_id.as_ref())
+        {
+            if item.stage.as_deref() == Some(column.stage.as_str()) && !column.automatic {
+                item.management.waiting_reason = Some(format!("等待{}确认", column.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn role_policy(draft: &Draft) -> String {
+    draft
+        .automation
+        .as_ref()
+        .map(|p| format!("{}:{}", p.role_mode, p.role_id.as_deref().unwrap_or("")))
+        .unwrap_or_default()
+}
+pub(super) fn snapshot_rules(
+    store: &HostStore,
+    item: &mut Item,
+    draft: &Draft,
+) -> Result<(), String> {
+    let config = settings(store)?;
+    item.management.rules_snapshot = format!(
+        "{}\n{}",
+        config.rules,
+        draft
+            .automation
+            .as_ref()
+            .map(|p| p.rules.as_str())
+            .unwrap_or("")
+    )
+    .trim()
+    .into();
+    item.management.error = None;
+    item.management.waiting_reason = None;
+    Ok(())
+}
+
+pub async fn start_item(
+    app: &AppHandle,
+    id: String,
+    revision: u64,
+    draft: Draft,
+    automatic: bool,
+) -> Result<Item, String> {
+    let runtime = app.state::<Arc<Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    let hub = app.state::<crate::Hub>();
+    let store = hub.host.clone();
+    let file = hub.file.clone();
+    let config = settings(&store)?;
+    let items = all(&store)?;
+    let item = items
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("任务不存在")?;
+    if item.revision != revision || item.management.archived_at.is_some() {
+        return Err("任务已更新或归档，请重新查看".into());
+    }
+    if item.stage.as_deref() == Some("running") {
+        return Ok(item.clone());
+    }
+    if let Err(reason) = capacity(item, &items, &config) {
+        return if automatic { Ok(item.clone()) } else { Err(reason) };
+    }
+    if config.max_waiting > 0
+        && items
+            .iter()
+            .filter(|i| i.execution_waiting.is_some())
+            .count()
+            >= config.max_waiting as usize
+    {
+        if automatic {
+            return Ok(item.clone());
+        }
+        return Err("保留的等待进程已达上限，请先处理待办".into());
+    }
+    validate(&draft)?;
+    validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
+    let mut candidate = item.clone();
+    candidate.draft = draft.clone();
+    if let Some(reason) = wait_reason(&candidate, &items, &config) {
+        return Err(reason);
+    }
+    if automatic
+        && (!config.enabled
+            || !draft.automation.as_ref().is_some_and(|p| p.enabled)
+            || item.management.error.is_some())
+    {
+        return Err("此任务尚未允许自动执行".into());
+    }
+    let choice = super::roles::choose(app, &draft).await?;
+    let next = app.clone();
+    let task_id = id.clone();
+    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        let db = store.connection()?;
+        let tx = write_transaction(&db)?;
+        let mut item = get_on(&tx, &task_id)?;
+        if item.revision != revision || item.management.archived_at.is_some() {
+            return Err("角色准备期间任务已更新，未开始执行".into());
+        }
+        if automatic {
+            let latest = settings_on(&tx)?;
+            if !latest.enabled || !item.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+                return Ok((item, vec![]));
+            }
+            let fresh = all_on(&tx)?;
+            if wait_reason(&item, &fresh, &latest).is_some()
+                || capacity(&item, &fresh, &latest).is_err()
+                || fresh.iter().filter(|i| i.execution_waiting.is_some()).count() >= latest.max_waiting as usize
+            {
+                return Ok((item, vec![]));
+            }
+        }
+        item.management.role = Some(choice);
+        item.management.role_policy = role_policy(&draft);
+        snapshot_rules(&store, &mut item, &draft)?;
+        write_on(&tx, &item)?;
+        tx.commit().map_err(error)?;
+        dispatch::start(&store, &file, &task_id, revision, draft, |session| {
+            crate::managed_directory(&hub, "chats", session)
+        })
+    })
+    .await
+    .map_err(error)??;
+    crate::host_execution::publish(app, events);
+    if let Some(session) = &item.session_id {
+        crate::host_queue_runtime::start(app.clone(), session.clone());
+    }
+    changed(app);
+    Ok(item)
+}
+
+pub(super) async fn cleanup_before_delete(
+    app: &AppHandle,
+    request: &board::Action,
+) -> Result<(), String> {
+    let next = app.clone();
+    let request = request.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = next.state::<crate::Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        let terminals = hub.terminals.lock().map_err(error)?;
+        let db = hub.host.connection()?;
+        let tx = write_transaction(&db)?;
+        let mut item = board::command_current(&tx, &request)?;
+        if board::is_active_on(&tx, &item)? {
+            return Err("执行尚未退出，现场已保留".into());
+        }
+        if let Some(workspace) = item
+            .management
+            .workspace
+            .as_ref()
+            .filter(|w| w.status != "released")
+        {
+            if terminals.values().any(|t| {
+                std::path::Path::new(&t.cwd).starts_with(&workspace.path)
+                    && t.output.lock().is_ok_and(|o| o.running())
+            }) {
+                return Err("任务仍有运行终端，请先停止后删除".into());
+            }
+            let archived = item.management.archived_at;
+            item.management.archived_at = Some(host_store::now());
+            tx.commit().map_err(error)?;
+            workspace::release(&hub.file, &mut item)?;
+            item.management.archived_at = archived;
+            let tx = write_transaction(&db)?;
+            board::command_current(&tx, &request)?;
+            write_on(&tx, &item)?;
+            return tx.commit().map_err(error);
+        }
+        tx.commit().map_err(error)
+    })
+    .await
+    .map_err(error)?
+}
+
+/// Queue claims share SQLite's write transaction, including renderer-originated turns.
+pub(crate) fn can_claim_on(db: &rusqlite::Connection, session: &str) -> Result<bool, String> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        return Ok(true);
+    }
+    let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [session], |r| r.get(0)).optional().map_err(error)?;
+    if owner.is_none() {
+        return Ok(true);
+    }
+    let items = all_on(db)?;
+    let Some(item) = items
+        .iter()
+        .find(|item| item.session_id.as_deref() == Some(session))
+    else {
+        return Ok(true);
+    };
+    if item.management.archived_at.is_some()
+        || item
+            .management
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.status != "ready")
+    {
+        return Ok(false);
+    }
+    let mut active = Vec::new();
+    for other in &items {
+        if other.id == item.id
+            || (other.execution_waiting.is_some() && other.management.waiting_suspended)
+        {
+            continue;
+        }
+        let running: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM host_queue_jobs j JOIN host_queue q USING(message_id) WHERE q.session_id=?1 AND j.state='running') OR EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))", [other.session_id.as_deref()], |r| r.get(0)).map_err(error)?;
+        if running {
+            active.push(other.clone());
+        }
+    }
+    Ok(capacity(item, &active, &settings_on(db)?).is_ok())
+}
+pub(crate) fn bind_preparation(
+    store: &HostStore,
+    input: &mut crate::types::SingleTurnPreparation,
+) -> Result<(), String> {
+    let db = store.connection()?;
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        return Ok(());
+    }
+    let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [input.session["id"].as_str()], |r| r.get(0)).optional().map_err(error)?;
+    if let Some(owner) = owner {
+        let item = get_on(&db, &owner)?;
+        if item.management.workspace.is_some() {
+            input.session["inboxId"] = json!(item.id);
+            input.session["roleIds"] = json!(item
+                .management
+                .role
+                .as_ref()
+                .and_then(|role| role.id.as_ref())
+                .into_iter()
+                .collect::<Vec<_>>());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn guard_request(
+    store: &HostStore,
+    request: &mut crate::types::RunRequest,
+) -> Result<(), String> {
+    let db = store.connection()?;
+    let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [&request.session_id], |r| r.get(0)).optional().map_err(error)?;
+    let Some(owner) = owner else {
+        return Ok(());
+    };
+    let item = get_on(&db, &owner)?;
+    let item = &item;
+    if item.management.archived_at.is_some() {
+        return Err("请先恢复归档任务".into());
+    }
+    let Some(workspace) = &item.management.workspace else {
+        return Ok(());
+    };
+    if item.control_pending.is_some() || !can_claim_on(&store.connection()?, &request.session_id)? {
+        return Err("任务正在停止或没有可用执行槽位，请稍后从任务中心继续".into());
+    }
+    let actual = std::path::Path::new(&request.cwd)
+        .canonicalize()
+        .map_err(|_| "任务执行目录已不可用")?;
+    let expected = std::path::Path::new(&workspace.path)
+        .canonicalize()
+        .map_err(|_| "任务工作区已不可用，请先恢复现场")?;
+    if workspace.status != "ready" || actual != expected {
+        return Err("执行目录与任务独立工作区不一致，请回到任务现场继续".into());
+    }
+    // A prepared task turn already carries its immutable policy snapshot.
+    if item.management.rules_run.as_deref() != Some(&request.run_id) {
+        let db = store.connection()?;
+        let tx = write_transaction(&db)?;
+        let mut current = get_on(&tx, &item.id)?;
+        snapshot_rules(store, &mut current, &item.draft)?;
+        current.management.attempt += 1;
+        current.revision += 1;
+        current.management.rules_run = Some(request.run_id.clone());
+        instructions(&current, request);
+        write_on(&tx, &current)?;
+        tx.commit().map_err(error)?;
+    } else if !request.instructions.contains("## 本轮任务规则")
+        && !request.instructions.contains("## 自动任务执行")
+    {
+        instructions(item, request);
+    }
+    Ok(())
+}
+
+pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, String> {
+    let runtime = app.state::<Arc<Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    let hub = app.state::<crate::Hub>();
+    if let Some(prior) = board::command_replay(&hub.host.connection()?, &request)? {
+        return Ok(prior);
+    }
+    let items = all(&hub.host)?;
+    let item = items
+        .iter()
+        .find(|i| i.id == request.id)
+        .ok_or("任务不存在")?;
+    let config = settings(&hub.host)?;
+    capacity(item, &items, &config)?;
+    if request.command_id.starts_with("task-continue-")
+        && (!config.enabled
+            || !item.draft.automation.as_ref().is_some_and(|policy| {
+                policy.enabled && item.management.attempt < policy.max_attempts
+            }))
+    {
+        return Err("自动执行已暂停或轮数已用完".into());
+    }
+    let key = role_policy(&item.draft);
+    if key != item.management.role_policy
+        || item.management.role.is_none()
+        || item
+            .draft
+            .automation
+            .as_ref()
+            .is_some_and(|policy| policy.role_mode != "auto")
+    {
+        let choice = super::roles::choose(app, &item.draft).await?;
+        let db = hub.host.connection()?;
+        let tx = write_transaction(&db)?;
+        let mut current = board::command_current(&tx, &request)?;
+        current.management.role = Some(choice);
+        current.management.role_policy = key;
+        write_on(&tx, &current)?;
+        tx.commit().map_err(error)?;
+    }
+    if request.command_id.starts_with("task-continue-") {
+        let latest = settings(&hub.host)?;
+        let current = get_on(&hub.host.connection()?, &request.id)?;
+        if !latest.enabled || !current.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+            return Ok(current);
+        }
+    }
+    super::board::task_inbox_action(app.clone(), request).await
+}
+
+pub(super) async fn manage(app: &AppHandle, request: board::Action) -> Result<Item, String> {
+    let runtime = app.state::<Arc<Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    let store = app.state::<crate::Hub>().host.clone();
+    let file = app.state::<crate::Hub>().file.clone();
+    let next = app.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || -> Result<Item, String> {
+        let hub = next.state::<crate::Hub>();
+        let terminals = hub.terminals.lock().map_err(error)?;
+        if request.action == "release" {
+            let item = get_on(&store.connection()?, &request.id)?;
+            if let Some(workspace) = &item.management.workspace {
+                if terminals.values().any(|t| {
+                    std::path::Path::new(&t.cwd).starts_with(&workspace.path)
+                        && t.output.lock().is_ok_and(|o| o.running())
+                }) {
+                    return Err("工作区仍有运行终端，请先停止后释放".into());
+                }
+            }
+        }
+        manage_on(&store, &file, &request)
+    })
+    .await
+    .map_err(error)??;
+    changed(app);
+    wake(app);
+    Ok(item)
+}
+pub(super) fn manage_on(
+    store: &HostStore,
+    file: &std::path::Path,
+    request: &board::Action,
+) -> Result<Item, String> {
+    if ["release", "restore-workspace"].contains(&request.action.as_str()) {
+        return super::cleanup::apply(store, file, request);
+    }
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    if let Some(prior) = board::command_replay(&tx, request)? {
+        return Ok(prior);
+    }
+    let mut item = board::command_current(&tx, &request)?;
+    let active = board::is_active_on(&tx, &item)?;
+    match request.action.as_str() {
+        "archive" => {
+            if active {
+                return Err("请先停止任务并确认退出，再归档".into());
+            }
+            item.management.archived_at = Some(host_store::now());
+            item.draft
+                .automation
+                .get_or_insert_with(Default::default)
+                .enabled = false;
+        }
+        "unarchive" => {
+            item.management.archived_at = None;
+            item.draft
+                .automation
+                .get_or_insert_with(Default::default)
+                .enabled = false;
+        }
+        "enable-auto" => {
+            if item.execution_linked && item.management.workspace.is_none() {
+                return Err(
+                    "此任务关联历史会话，请创建独立任务后开启自动执行，原会话现场会保留".into(),
+                );
+            }
+            if item.management.archived_at.is_some() {
+                return Err("请先恢复归档任务".into());
+            }
+            if board::missing(&item) || item.clarification_required {
+                return Err("请先补全并确认任务信息".into());
+            }
+            item.draft
+                .automation
+                .get_or_insert_with(Default::default)
+                .enabled = true;
+            item.management.attempt = 0;
+            item.management.error = None;
+        }
+        "pause-auto" => {
+            item.draft
+                .automation
+                .get_or_insert_with(Default::default)
+                .enabled = false;
+        }
+        "queue" => {
+            let config = settings_on(&tx)?;
+            let id = request.note.as_deref().unwrap_or("");
+            if id.is_empty() {
+                item.draft
+                    .automation
+                    .get_or_insert_with(Default::default)
+                    .column_id = None;
+            } else {
+                let column = config
+                    .columns
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or("自定义队列不存在")?;
+                if item.stage.as_deref() != Some(column.stage.as_str()) {
+                    return Err("只能移入相同真实阶段的队列；状态变更请使用开始或验收操作".into());
+                }
+                item.draft
+                    .automation
+                    .get_or_insert_with(Default::default)
+                    .column_id = Some(id.into());
+            }
+        }
+        _ => return Err("任务管理操作无效".into()),
+    }
+    item.revision += 1;
+    item.updated_at = host_store::now();
+    write_on(&tx, &item)?;
+    board::command_receipt(&tx, &request, &item)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+
+pub fn wake(app: &AppHandle) {
+    if let Some(runtime) = app.try_state::<Arc<Runtime>>() {
+        runtime.wake.notify_one();
+    }
+}
+pub(super) fn instructions(item: &Item, request: &mut crate::types::RunRequest) {
+    if !item.management.rules_snapshot.is_empty() {
+        request.instructions.push_str(&format!(
+            "\n\n## 本轮任务规则\n{}",
+            item.management.rules_snapshot
+        ));
+    }
+    if item.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+        request.instructions.push_str("\n\n## 自动任务执行\n按目标和验收推进，保留实际产出并验证；已有工作不要重复执行。还有可自行完成的工作时，在回复最后输出 <lumo-task>continue</lumo-task>，需要用户信息时输出 <lumo-task>blocked</lumo-task>，本轮已交付并附验证时输出 <lumo-task>review</lumo-task>。这些标记不代表通过用户验收。需要权限时使用正常授权请求，不能用标记代替授权。");
+    }
+}
+pub fn start(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let hub = app.state::<crate::Hub>();
+        let store = hub.host.clone();
+        if let Err(reason) = super::cleanup::recover(&store, &hub.file) {
+            eprintln!("工作区恢复核对失败：{reason}");
+            return;
+        }
+        if let Err(reason) = recover_answers(&store) {
+            eprintln!("授权恢复核对失败：{reason}");
+            return;
+        }
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            let runtime = app.state::<Arc<Runtime>>();
+            tokio::select! { _ = interval.tick() => {}, _ = runtime.wake.notified() => {} }
+            if let Err(reason) = tick(&app).await {
+                eprintln!("任务调度检查失败：{reason}");
+            }
+        }
+    });
+}
+pub(super) fn recover_answers(store: &HostStore) -> Result<(), String> {
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    for mut item in all_on(&tx)? {
+        if item.management.resumed_approval.is_some() {
+            item.management.resumed_approval = None;
+            item.management.error = Some("应用已重启，旧授权不会重放；请核对现场后重新开始".into());
+            item.draft
+                .automation
+                .get_or_insert_with(Default::default)
+                .enabled = false;
+            item.revision += 1;
+            write_on(&tx, &item)?;
+        }
+    }
+    tx.execute("UPDATE task_automation_notices SET state='unknown',document='应用重启，通知是否送达未知；不会自动重复发送' WHERE state='pending'", []).map_err(error)?;
+    tx.execute("UPDATE task_automation_answers SET state='interrupted',document='{}' WHERE state IN ('pending','sending')", []).map_err(error)?;
+    tx.commit().map_err(error)
+}
+
+async fn tick(app: &AppHandle) -> Result<(), String> {
+    let hub = app.state::<crate::Hub>();
+    let store = hub.host.clone();
+    let db_store = store.clone();
+    let items = tauri::async_runtime::spawn_blocking(move || all(&db_store))
+        .await
+        .map_err(error)??;
+    let config = settings(&store)?;
+    if let Some(days) = config.retention_days {
+        for item in items.iter().filter(|i| {
+            i.stage.as_deref() == Some("done")
+                && i.management
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|w| w.status == "ready" && w.error.is_none())
+        }) {
+            let since = item
+                .management
+                .archived_at
+                .or_else(|| {
+                    item.reviews
+                        .iter()
+                        .filter(|r| r.verdict == "accept")
+                        .map(|r| r.at)
+                        .max()
+                })
+                .unwrap_or(item.updated_at);
+            if host_store::now().saturating_sub(since) < u64::from(days) * 86_400_000
+                || items.iter().any(|dep| {
+                    dep.stage.as_deref() != Some("done")
+                        && dep
+                            .draft
+                            .automation
+                            .as_ref()
+                            .is_some_and(|p| p.dependencies.contains(&item.id))
+                })
+            {
+                continue;
+            }
+            let request = board::Action {
+                id: item.id.clone(),
+                revision: item.revision,
+                command_id: format!("task-retain-{}-{}", item.id, item.revision),
+                action: "release".into(),
+                note: None,
+                before_id: None,
+                run_id: item.run_id.clone(),
+            };
+            if let Err(reason) = manage(app, request).await {
+                let db = store.connection()?;
+                let tx = write_transaction(&db)?;
+                let mut current = get_on(&tx, &item.id)?;
+                if let Some(workspace) = current.management.workspace.as_mut() {
+                    workspace.error = Some(reason);
+                }
+                current.revision += 1;
+                write_on(&tx, &current)?;
+                tx.commit().map_err(error)?;
+                changed(app);
+            }
+        }
+    }
+    for item in items.iter().filter(|i| {
+        i.management.workspace.is_some()
+            && i.run_id.is_some()
+            && i.management.checkpoint_error.is_none()
+            && i.run_id != i.management.checkpoint_run
+            && [Some("review"), Some("done")].contains(&i.stage.as_deref())
+    }) {
+        let file = hub.file.clone();
+        let store = store.clone();
+        let id = item.id.clone();
+        let revision = item.revision;
+        let runtime = app.state::<Arc<Runtime>>();
+        let _gate = runtime.gate.lock().await;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let db = store.connection()?;
+            if !db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_inbox WHERE id=?1)",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(error)?
+            {
+                return Ok(());
+            }
+            let mut captured = get_on(&db, &id)?;
+            if captured.revision != revision || board::is_active_on(&db, &captured)? {
+                return Ok(());
+            }
+            let result = workspace::checkpoint(&file, &mut captured);
+            let tx = write_transaction(&db)?;
+            let mut current = get_on(&tx, &id)?;
+            if current.run_id != captured.run_id || board::is_active_on(&tx, &current)? {
+                return Ok(());
+            }
+            match result {
+                Ok(()) => {
+                    current.management.workspace = captured.management.workspace;
+                    current.management.checkpoint_run = captured.management.checkpoint_run;
+                    current.management.checkpoint_error = None;
+                }
+                Err(reason) => current.management.checkpoint_error = Some(reason),
+            }
+            write_on(&tx, &current)?;
+            tx.commit().map_err(error)
+        })
+        .await
+        .map_err(error)?;
+        drop(_gate);
+        if let Err(reason) = result {
+            eprintln!("任务成果保存失败：{reason}");
+        }
+        changed(app);
+    }
+    notify(app, &items, &config).await?;
+    resume_answers(app).await?;
+    if !config.enabled {
+        return Ok(());
+    }
+    for item in &items {
+        if item.management.archived_at.is_some() || item.management.error.is_some() {
+            continue;
+        }
+        if config.enabled
+            && wait_reason(item, &items, &config).is_none()
+            && item.stage.as_deref() == Some("review")
+            && item.draft.automation.as_ref().is_some_and(|p| p.enabled)
+        {
+            let text = item
+                .run_id
+                .as_deref()
+                .map(|run| store.execution_result(run))
+                .transpose()?
+                .flatten()
+                .map(|result| result.text)
+                .unwrap_or_default();
+            if text.trim_end().ends_with("<lumo-task>blocked</lumo-task>") {
+                save_error(
+                    &store,
+                    &item.id,
+                    item.revision,
+                    "任务需要补充信息，请打开执行会话处理后手动继续",
+                )?;
+                changed(app);
+                continue;
+            }
+            if text.trim_end().ends_with("<lumo-task>continue</lumo-task>") {
+                let max = item.draft.automation.as_ref().unwrap().max_attempts;
+                if item.management.attempt >= max {
+                    save_error(
+                        &store,
+                        &item.id,
+                        item.revision,
+                        "自动接续轮数已用完，请检查结果后手动继续",
+                    )?;
+                    changed(app);
+                } else if capacity(item, &items, &config).is_ok() {
+                    let request = board::Action {
+                        id: item.id.clone(),
+                        revision: item.revision,
+                        command_id: format!("task-continue-{}", item.run_id.as_deref().unwrap()),
+                        action: "rework".into(),
+                        note: Some(
+                            "继续原目标和未完成验收项，保留已完成工作，并报告验证结果。".into(),
+                        ),
+                        before_id: None,
+                        run_id: item.run_id.clone(),
+                    };
+                    if let Err(reason) = super::task_inbox_action(app.clone(), request).await {
+                        save_error(&store, &item.id, item.revision, &reason)?;
+                        changed(app);
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+        if item.draft.automation.as_ref().is_some_and(|p| p.enabled)
+            && item.stage.as_deref() == Some("ready")
+            && ![Some("error"), Some("interrupted"), Some("cancelled")]
+                .contains(&item.execution_status.as_deref())
+            && !item.clarification_required
+            && !board::missing(item)
+            && wait_reason(item, &items, &config).is_none()
+        {
+            if capacity(item, &items, &config).is_err() {
+                continue;
+            }
+            if let Err(reason) = start_item(
+                app,
+                item.id.clone(),
+                item.revision,
+                item.draft.clone(),
+                true,
+            )
+            .await
+            {
+                save_error(&store, &item.id, item.revision, &reason)?;
+                changed(app);
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+fn save_error(store: &HostStore, id: &str, revision: u64, reason: &str) -> Result<(), String> {
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    let mut item = get_on(&tx, id)?;
+    if item.revision == revision {
+        item.management.error = Some(reason.chars().take(2000).collect());
+        item.revision += 1;
+        write_on(&tx, &item)?;
+    }
+    tx.commit().map_err(error)
+}
+async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<(), String> {
+    let hub = app.state::<crate::Hub>();
+    for item in items.iter().filter(|i| i.management.archived_at.is_none()) {
+        let kind = if item.execution_waiting.is_some() {
+            "需要处理执行请求"
+        } else if item.management.error.is_some()
+            || item.management.checkpoint_error.is_some()
+            || item
+                .management
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.error.is_some())
+            || item.execution_status.as_deref() == Some("error")
+        {
+            "执行异常待处理"
+        } else if item.stage.as_deref() == Some("review") {
+            "交付等待验收"
+        } else {
+            continue;
+        };
+        let request: Option<String> = if item.execution_waiting.is_some() {
+            hub.host.connection()?.query_row("SELECT json_extract(data,'$.id') FROM host_events WHERE command_id=?1 AND kind='agent.approval' ORDER BY sequence DESC LIMIT 1", [item.run_id.as_deref()], |r| r.get(0)).optional().map_err(error)?
+        } else {
+            None
+        };
+        let key = fingerprint(&json!([
+            item.id,
+            item.run_id,
+            request,
+            kind,
+            item.management.error
+        ]));
+        let db = hub.host.connection()?;
+        if db
+            .execute(
+                "INSERT OR IGNORE INTO task_automation_notices VALUES(?1,?2,'pending',NULL)",
+                params![key, item.id],
+            )
+            .map_err(error)?
+            == 0
+        {
+            continue;
+        }
+        let next = app.clone();
+        let store = hub.host.clone();
+        let mut channels = config.notification_channel_ids.clone();
+        channels.push("system".into());
+        let notice = crate::notifications::Notice {
+            title: format!("Lumo · {} · {kind}", item.draft.title),
+            text: format!(
+                "任务：{}\n{}\n请打开 Lumo 的任务管理 → 需要我处理。",
+                item.draft.title,
+                item.management
+                    .error
+                    .as_deref()
+                    .unwrap_or("现场已保留，其他符合条件的任务可继续。")
+            ),
+        };
+        // Delivery latency must not delay task scheduling. The durable reservation prevents replay.
+        tauri::async_runtime::spawn(async move {
+            let result = crate::notifications::notification_deliver(
+                next.clone(),
+                next.state::<crate::notifications::Notifications>(),
+                format!("task-{key}"),
+                channels,
+                notice,
+            )
+            .await;
+            let (status, doc) = match result {
+                Ok(receipts) => {
+                    let state = if receipts.iter().any(|r| r.status != "sent") {
+                        "error"
+                    } else {
+                        "recorded"
+                    };
+                    (state, serde_json::to_string(&receipts).unwrap_or_default())
+                }
+                Err(reason) => ("unknown", reason),
+            };
+            if let Ok(db) = store.connection() {
+                let _ = db.execute(
+                    "UPDATE task_automation_notices SET state=?2,document=?3 WHERE id=?1",
+                    params![key, status, doc],
+                );
+            }
+            changed(&next);
+        });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer {
+    allow: bool,
+    answer: Option<String>,
+    screen_capture: bool,
+}
+pub async fn defer_answer(
+    app: &AppHandle,
+    run: &str,
+    request: &str,
+    allow: bool,
+    answer: Option<String>,
+    screen_capture: bool,
+) -> Result<bool, String> {
+    let hub = app.state::<crate::Hub>();
+    let items = all(&hub.host)?;
+    let Some(item) = items
+        .iter()
+        .find(|i| i.run_id.as_deref() == Some(run) && i.execution_waiting.is_some())
+    else {
+        return Ok(false);
+    };
+    if item.management.workspace.is_none() {
+        return Ok(false);
+    }
+    let runtime = app.state::<Arc<Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    let db = hub.host.connection()?;
+    let tx = write_transaction(&db)?;
+    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM host_events a WHERE a.command_id=?1 AND a.kind='agent.approval' AND json_extract(a.data,'$.id')=?2 AND NOT EXISTS(SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved' AND json_extract(r.data,'$.id')=?2 AND r.sequence>a.sequence))", params![run,request], |r| r.get(0)).map_err(error)?;
+    if !valid {
+        return Err("请求已更新或已处理，请重新查看".into());
+    }
+    let body = serde_json::to_string(&Answer {
+        allow,
+        answer,
+        screen_capture,
+    })
+    .map_err(error)?;
+    let prior: Option<String> = tx
+        .query_row(
+            "SELECT document FROM task_automation_answers WHERE run_id=?1 AND request_id=?2",
+            params![run, request],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error)?;
+    if prior.as_ref().is_some_and(|p| p != &body) {
+        return Err("该请求已有处理决定，请等待确认".into());
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO task_automation_answers VALUES(?1,?2,?3,'pending')",
+        params![run, request, body],
+    )
+    .map_err(error)?;
+    let mut latest = get_on(&tx, &item.id)?;
+    if latest.run_id.as_deref() != Some(run) || latest.execution_waiting.is_none() {
+        return Err("请求对应的运行已更新，请重新查看".into());
+    }
+    latest.management.resumed_approval = Some(request.into());
+    latest.revision += 1;
+    write_on(&tx, &latest)?;
+    tx.commit().map_err(error)?;
+    changed(app);
+    wake(app);
+    Ok(true)
+}
+async fn resume_answers(app: &AppHandle) -> Result<(), String> {
+    let runtime = app.state::<Arc<Runtime>>();
+    let _gate = runtime.gate.lock().await;
+    let hub = app.state::<crate::Hub>();
+    let items = all(&hub.host)?;
+    for item in items
+        .iter()
+        .filter(|i| i.management.resumed_approval.is_some())
+    {
+        let Some(run) = item.run_id.as_deref() else {
+            continue;
+        };
+        let db = hub.host.connection()?;
+        let (request, answer) = {
+            let tx = write_transaction(&db)?;
+            let fresh = all_on(&tx)?;
+            let Some(current) = fresh.iter().find(|candidate| candidate.id == item.id) else { continue; };
+            if current.run_id.as_deref() != Some(run) || capacity(current, &fresh, &settings_on(&tx)?).is_err() {
+                continue;
+            }
+            let row: Option<(String,String)> = tx.query_row("SELECT request_id,document FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [run], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+            let Some((request, body)) = row else { continue; };
+            let answer: Answer = serde_json::from_str(&body).map_err(error)?;
+            tx.execute("UPDATE task_automation_answers SET state='sending' WHERE run_id=?1 AND request_id=?2 AND state='pending'", params![run,request]).map_err(error)?;
+            tx.commit().map_err(error)?;
+            (request, answer)
+        };
+        let process = hub.runs.lock().await.get(run).cloned();
+        let result = if let Some(process) = process {
+            process
+                .approve_with_screen_capture_scope(
+                    &request,
+                    answer.allow,
+                    answer.answer,
+                    answer.screen_capture,
+                )
+                .await
+        } else {
+            Err("执行进程已结束，请核对后重新开始；旧授权不会重放".into())
+        };
+        let tx = write_transaction(&db)?;
+        let mut latest = get_on(&tx, &item.id)?;
+        if let Err(reason) = result {
+            latest.management.error = Some(reason);
+        }
+        tx.execute("UPDATE task_automation_answers SET state='resolved',document='{}' WHERE run_id=?1 AND request_id=?2", params![run,request]).map_err(error)?;
+        latest.management.resumed_approval = tx.query_row("SELECT request_id FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [run], |r| r.get(0)).optional().map_err(error)?;
+        latest.revision += 1;
+        write_on(&tx, &latest)?;
+        tx.commit().map_err(error)?;
+        changed(app);
+        break;
+    }
+    Ok(())
+}

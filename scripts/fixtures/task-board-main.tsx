@@ -7,6 +7,7 @@ import { TaskInboxPage } from "../../apps/desktop/src/components/TaskInbox";
 import { Conversation } from "../../apps/desktop/src/components/Conversation";
 import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
 import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
+import { taskAutomationChecks } from "./task-automation-checks";
 import { taskSummaryChecks } from "./task-summary-checks";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { initial } from "../../apps/desktop/src/lib/hub-defaults";
@@ -168,15 +169,50 @@ const stillInTaskPage = () =>
     "Task operation navigated away from task board",
   );
 const capture = async (name: string) => {
-  await sleep(250);
+  const activation = await post("/activate", {});
+  check(activation.ok, "Could not activate isolated QA window");
+  await sleep(400);
+  const overlays = [
+    ...document.querySelectorAll<HTMLElement>(
+      ".modal, .modal-shade, .popover-content, .select-content, .menu-content",
+    ),
+  ];
+  if (name.startsWith("automation-settings-") || name.startsWith("automation-board-")) {
+    check(!overlays.some((node) => node.dataset.state === "closed"), "Closed overlay did not exit");
+    for (const node of overlays.filter((node) => node.classList.contains("modal")))
+      check(getComputedStyle(node).opacity === "1", "Modal drawing did not settle");
+  }
   const result = await (
     await post("/capture/" + name, {
       html:
-        document.querySelector('[role="dialog"]')?.outerHTML ||
+        document.querySelector('.modal[data-state="open"]')?.outerHTML ||
+        document.querySelector('[role="dialog"][data-state="open"]')?.outerHTML ||
         document.querySelector(".task-inbox-page")?.outerHTML,
       theme: document.documentElement.dataset.theme,
       width: innerWidth,
       height: innerHeight,
+      rootAttributes: [...document.documentElement.attributes].map((attribute) => [
+        attribute.name,
+        attribute.value,
+      ]),
+      visibility: document.visibilityState,
+      overlays: overlays.map((node) => {
+        const style = getComputedStyle(node);
+        return {
+          className: node.className,
+          state: node.dataset.state,
+          opacity: style.opacity,
+          background: style.backgroundColor,
+          color: style.color,
+          animation: style.animationName,
+          playState: style.animationPlayState,
+          inert: !!node.closest("[inert]"),
+          animations: node.getAnimations().map((animation) => ({
+            playState: animation.playState,
+            currentTime: animation.currentTime,
+          })),
+        };
+      }),
     })
   ).json();
   check(result.path || result.skipped, "Could not capture native task board: " + result.error);
@@ -2373,6 +2409,15 @@ async function inspectDragFeedback({
 }
 
 const jobs: Record<string, (args: any) => Promise<unknown>> = {
+  ...taskAutomationChecks({
+    click,
+    fill,
+    capture,
+    all,
+    until,
+    errors,
+    roleStarted: async (title) => (await post("/role-selection-started", { title })).json(),
+  }),
   ...taskSummaryChecks({ click, fill, capture, all, until, errors }),
   composerDebug: async () => ({
     html: supplementaryEditor()?.outerHTML,
@@ -2432,7 +2477,20 @@ void (async () => {
           ...initial,
           agents: [bootstrap.agent],
           profiles: [],
-          roles: [],
+          roles: bootstrap.automation
+            ? [
+                {
+                  id: "qa-writer",
+                  name: "文档检查专家",
+                  identity: "编写文档并验证输出。AUTOMATION_ROLE_IDENTITY",
+                  agentId: "codex",
+                  profileId: "",
+                  nativeModel: "automation-fixture",
+                  configurationVersion: 3,
+                  mentionIds: [],
+                },
+              ]
+            : [],
           resources: [],
           plugins: [],
           workspaces: [

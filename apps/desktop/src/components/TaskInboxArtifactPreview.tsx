@@ -36,7 +36,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
     return () => observer.disconnect();
   }, []);
   const selected = request?.sessionId === sessionId ? request : undefined;
-  const cwd = workspace?.path || session?.directory || "";
+  const cwd = session?.directory || workspace?.path || "";
   const kind = previewKind(selected?.path || "");
   useEffect(() => {
     if (!selected) return;

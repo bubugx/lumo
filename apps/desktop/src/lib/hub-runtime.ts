@@ -838,8 +838,8 @@ export function createHubRuntime(get: () => Hub) {
     if (role?.archivedAt) throw Error("该角色已归档，请先在角色管理中恢复后再调用");
     const workspace = s.workspaces.find((w) => w.id === session.workspaceId);
     const cwd =
-      workspace?.path ||
       session.directory ||
+      workspace?.path ||
       (await call<string>("session_directory", { id: session.id }));
     if (!cwd) throw new Error("无法创建会话目录");
     if (!workspace && !session.directory)
@@ -901,9 +901,12 @@ export function createHubRuntime(get: () => Hub) {
         historySize > 2 * 1024 * 1024 ? "host_prepare_single_fast" : "host_prepare_single",
         { input },
       );
-      if (addressedRole) {
+      const preparedRole = (plan.assistant as Message).roleId
+        ? s.roles.find((role) => role.id === (plan.assistant as Message).roleId)
+        : addressedRole;
+      if (preparedRole) {
         const context = selectRoleMemoryContext(s.roleRecords || emptyRoleRecords(), {
-          roleId: addressedRole.id,
+          roleId: preparedRole.id,
           workspaceId: session.workspaceId,
           query: messageBody(last),
           budget: 2400,
@@ -2169,8 +2172,8 @@ export function createHubRuntime(get: () => Hub) {
     const s = get();
     const session = s.sessions.find((t) => t.id === s.activeSession);
     return (
-      s.workspaces.find((w) => w.id === session?.workspaceId)?.path ||
       session?.directory ||
+      s.workspaces.find((w) => w.id === session?.workspaceId)?.path ||
       (await call<string>("session_directory", { id: session?.id || "tools" }))
     );
   }

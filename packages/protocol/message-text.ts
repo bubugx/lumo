@@ -1,4 +1,4 @@
-const controlTags = ["lumo-team", "lumo-goal", "lumo-title"];
+const controlTags = ["lumo-team", "lumo-goal", "lumo-title", "lumo-task"];
 const openingTags = controlTags.map((name) => `<${name}>`);
 
 /** Visible assistant prose. Lumo control blocks belong to the host state machine,

@@ -71,8 +71,15 @@ fn project<'a>(data: &'a Value, session: Option<&Value>) -> Option<&'a Value> {
         .find(|w| w["id"] == id)
 }
 
+fn task_directory(session: Option<&Value>) -> Option<&str> {
+    session.filter(|s| s["inboxId"].is_string())
+        .and_then(|s| s["directory"].as_str()).filter(|path| !path.is_empty())
+}
+
 fn binding_key(project: Option<&Value>, session: Option<&Value>) -> String {
-    let scope = if let Some(project) = project {
+    let scope = if task_directory(session).is_some() {
+        json!(["session", session.unwrap()["id"]])
+    } else if let Some(project) = project {
         json!(["project", project["id"]])
     } else if let Some(session) = session {
         json!(["session", session["id"]])
@@ -207,14 +214,19 @@ async fn execute(
     }
     let project = project(data, s);
     let key = binding_key(project, s);
+    let isolated = task_directory(s);
+    if isolated.is_some() && action == "unbind" {
+        return Err("任务代码托管固定使用独立工作区，请在任务现场操作".into());
+    }
     if !agent && action == "unbind" {
         binding(root, &key, "delete", None)?;
         return Ok(Value::Null);
     }
-    let manual = binding(root, &key, "get", None)?;
-    let auto = project
+    // A project-level binding must never redirect an isolated task to the source repository.
+    let manual = if isolated.is_some() { Value::Null } else { binding(root, &key, "get", None)? };
+    let auto = isolated.or_else(|| project
         .and_then(|p| p["path"].as_str())
-        .or_else(|| s.and_then(|s| s["directory"].as_str()));
+        .or_else(|| s.and_then(|s| s["directory"].as_str())));
     let source = if manual.is_string() { "manual" } else { "auto" };
     let configured = manual.as_str().or(auto).map(Path::new);
     let directory = configured.and_then(|path| dunce::canonicalize(path).ok());
@@ -382,7 +394,7 @@ pub async fn project_git_branch(
         None => None,
     };
     let selected = project(&data, active).filter(|p| p["id"] == project_id);
-    let Some(path) = selected.and_then(|p| p["path"].as_str()) else {
+    let Some(path) = selected.and_then(|p| task_directory(active).or_else(|| p["path"].as_str())) else {
         return Ok(Value::Null);
     };
     if !list && switch_to.is_none() {
@@ -481,6 +493,9 @@ pub async fn plugin_git(
         let s = session(&data, &session_id);
         if !session_id.is_empty() && s.is_none() {
             return Err("会话已移除或归档".into());
+        }
+        if task_directory(s).is_some() {
+            return Err("任务代码托管固定使用独立工作区，请在任务现场操作".into());
         }
         let key = binding_key(project(&data, s), s);
         let path = if let Some(project_id) = args["projectId"].as_str() {

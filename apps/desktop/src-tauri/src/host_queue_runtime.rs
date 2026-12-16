@@ -207,6 +207,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
         Ok(id) => id,
         Err(step) => return Ok(step),
     };
+    if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
     let team_table: bool = tx
         .query_row(

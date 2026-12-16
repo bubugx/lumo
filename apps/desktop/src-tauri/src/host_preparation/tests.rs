@@ -353,3 +353,18 @@ fn lumo_reference_requests_read_only_guidance_only_for_the_current_turn() {
     }));
     assert!(!prepare(request).unwrap().request.instructions.contains("## @lumo 能力指南"));
 }
+
+
+#[test]
+fn managed_task_role_continues_without_inventing_a_user_mention() {
+    let mut value = input();
+    value.configuration["roles"] = json!([{"id":"task-writer","name":"任务专家","identity":"TASK_ROLE_CONTINUATION","agentId":value.agent_id,"profileId":"","nativeModel":"specialist"}]);
+    value.session["inboxId"] = json!("task"); value.session["roleIds"] = json!(["task-writer"]);
+    let original = value.session["messages"].clone();
+    let plan = prepare(value).unwrap();
+    assert!(plan.request.instructions.contains("TASK_ROLE_CONTINUATION"));
+    assert_eq!(plan.request.native_model.as_deref(), Some("specialist"));
+    assert_eq!(plan.assistant["roleId"], "task-writer");
+    let user = original.as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap();
+    assert_eq!(plan.request.logical_turn.as_ref().unwrap().user_digest, crate::host_store::fingerprint(&crate::checkpoints::turns::semantic(user).unwrap()));
+}
