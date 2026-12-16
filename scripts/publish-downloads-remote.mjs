@@ -19,6 +19,47 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 if (!Array.isArray(incoming) || !incoming.length) throw Error("Empty download manifest");
+const compare = (left, right) => {
+  if (![left, right].every((version) => /^\d+\.\d+\.\d+$/.test(version)))
+    throw Error("Invalid download version");
+  const a = left.split(".").map(Number),
+    b = right.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
+  return 0;
+};
+let old = [];
+try {
+  old = JSON.parse(await readFile(join(target, "latest.json"), "utf8")).artifacts;
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+for (const item of incoming) {
+  const current = old.find((a) => a.platform === item.platform);
+  if (current && compare(item.version, current.version) < 0)
+    throw Error(`Cannot replace a newer download: ${item.platform}`);
+  if (
+    current &&
+    item.platform !== "android" &&
+    current.version === item.version &&
+    current.sha256 &&
+    item.sha256 !== current.sha256
+  )
+    throw Error("Immutable desktop download conflict");
+}
+if (updates) {
+  let previous;
+  try {
+    previous = JSON.parse(await readFile(join(target, "updates.json"), "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (previous && compare(updates.version, previous.version) < 0)
+    throw Error("Cannot replace a newer signed update manifest");
+  if (previous?.version === updates.version) {
+    const { isDeepStrictEqual } = await import("node:util");
+    if (!isDeepStrictEqual(previous, updates)) throw Error("Immutable signed update conflict");
+  }
+}
 const external =
   /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 let redirects = {};
@@ -86,12 +127,6 @@ const atomic = async (name, value) => {
 };
 if (Object.keys(redirects).length) await atomic("github-redirects.json", redirects);
 if (updates) await atomic("updates.json", updates);
-let old = [];
-try {
-  old = JSON.parse(await readFile(join(target, "latest.json"), "utf8")).artifacts;
-} catch (error) {
-  if (error.code !== "ENOENT") throw error;
-}
 const platforms = new Set(incoming.map((item) => item.platform)),
   merged = [...old.filter((item) => !platforms.has(item.platform)), ...incoming];
 await atomic("latest.json", { artifacts: merged });

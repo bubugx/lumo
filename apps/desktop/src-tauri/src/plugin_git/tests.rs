@@ -37,6 +37,8 @@ fn setup(cwd: &Path) {
     git(cwd, &["config", "user.name", "Lumo Git QA"]);
     git(cwd, &["config", "user.email", "qa@example.test"]);
     git(cwd, &["config", "commit.gpgSign", "false"]);
+    // Checkout and stash assertions compare exact bytes across all platforms.
+    git(cwd, &["config", "core.autocrlf", "false"]);
     fs::create_dir_all(cwd.join("src")).unwrap();
     fs::write(cwd.join("src/base.txt"), "root\n").unwrap();
     git(cwd, &["add", "src"]);

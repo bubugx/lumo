@@ -1,0 +1,98 @@
+name: Prepare release
+
+on:
+  workflow_run:
+    workflows: [Verify, Client release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  proposal:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      ((github.event.workflow_run.name == 'Verify' && github.event.workflow_run.event == 'push') ||
+      github.event.workflow_run.name == 'Client release') &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          token: ${{ github.token }}
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          # Only propose versions here. Tagging and public releases belong to
+          # Client release, after verification and all platform builds succeed.
+          skip-github-release: true
+      - name: Find the pending release branch, including interrupted preparations
+        id: pending
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {data: pulls} = await github.rest.pulls.list({
+              ...context.repo, state: 'open', base: 'main',
+              head: `${context.repo.owner}:release-please--branches--main`,
+            });
+            const pending = pulls.find(pr =>
+              pr.head.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
+              pr.labels.some(label => label.name === 'autorelease: pending'));
+            core.setOutput('exists', Boolean(pending));
+      - uses: actions/checkout@v4
+        if: steps.pending.outputs.exists == 'true'
+        with:
+          ref: release-please--branches--main
+      - uses: actions/setup-node@v4
+        if: steps.pending.outputs.exists == 'true'
+        with:
+          node-version: 22
+      - name: Synchronize the Cargo lockfile and versioned update notes
+        id: metadata
+        if: steps.pending.outputs.exists == 'true'
+        run: |
+          node scripts/desktop-release-version.mjs --write
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add apps/desktop/version.txt apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock .release-please-manifest.json docs/releases
+          if ! git diff --cached --quiet; then
+            git commit -m 'chore: synchronize desktop release metadata'
+            git push origin HEAD:release-please--branches--main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Explicitly verify the bot branch
+        if: steps.pending.outputs.exists == 'true'
+        uses: actions/github-script@v7
+        env:
+          RELEASE_HEAD: ${{ steps.metadata.outputs.sha }}
+        with:
+          script: |
+            // Dispatch on the branch so the checks belong to its actual HEAD,
+            // including when GITHUB_TOKEN wrote the release PR and its commit.
+            const {data} = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'verify.yml',
+              branch: 'release-please--branches--main',
+              head_sha: process.env.RELEASE_HEAD, per_page: 20,
+            });
+            const verifiedOrActive = data.workflow_runs.some(run =>
+              run.head_sha === process.env.RELEASE_HEAD &&
+              run.event === 'workflow_dispatch' &&
+              (['queued', 'in_progress', 'waiting', 'pending'].includes(run.status) ||
+              (run.status === 'completed' && run.conclusion === 'success')));
+            if (!verifiedOrActive) await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'verify.yml',
+              ref: 'release-please--branches--main',
+            });

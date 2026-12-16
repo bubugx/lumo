@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { resolve, delimiter } from "node:path";
 import { deploymentEnvironment, deploymentOrigin } from "./deployment-environment.mjs";
 import { macosBuildConfig, verifyMacosApp } from "./macos-signing.mjs";
+import { recordReleaseSource } from "./release-source.mjs";
 const root = resolve(import.meta.dirname, "..");
 const platform = process.argv[2];
 const targets = {
@@ -142,4 +143,13 @@ await run("node", [
   "--preview",
 ]);
 if (platform in targets) await run("node", ["scripts/stage-client-update.mjs", platform]);
+if (platform !== "ios")
+  await recordReleaseSource(
+    platform,
+    resolve(root, env.LUMO_CLIENT_OUTPUT || "apps/web/public/downloads"),
+    {
+      check: env.LUMO_RELEASE_CHECK === "1",
+      publicOrigin: origin,
+    },
+  );
 console.log(`Verified package staged: ${artifact}`);
