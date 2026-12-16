@@ -3,9 +3,14 @@ import {
   type RemoteSchedule,
   type ScheduleSettings,
 } from "@lumo/protocol/task-center";
-import type { TaskInboxDraft } from "@lumo/protocol/task-inbox";
+import type {
+  TaskInboxAction,
+  TaskInboxDraft,
+  TaskInboxItem,
+  TaskInboxProposal,
+} from "@lumo/protocol/task-inbox";
 import { call } from "./bridge";
-import { taskInbox } from "./task-inbox";
+import { refreshTaskInbox, taskInbox } from "./task-inbox";
 import { useHub } from "./store";
 import {
   deleteScheduledTask,
@@ -17,6 +22,14 @@ import {
   setScheduledTaskEnabled,
 } from "./schedules";
 import type { ScheduledTask } from "./types";
+import { listNotificationChannels } from "./notifications";
+import { remoteComposer, remoteMentionIds } from "./remote-composer";
+import {
+  clearScheduledRuns,
+  refreshScheduledRuns,
+  resolveUnacceptedScheduledRun,
+  setScheduleRunRetention,
+} from "./schedules";
 const settings = (task: ScheduledTask): ScheduleSettings =>
   Object.fromEntries(fields.map((key) => [key, task[key]])) as ScheduleSettings;
 export const scheduleRevision = (task: ScheduledTask) =>
@@ -26,17 +39,29 @@ export const scheduleRevision = (task: ScheduledTask) =>
     nextRun: task.nextRun,
     latestRun: task.runs[0]?.id,
   });
-export function remoteSchedule(task: ScheduledTask, detail = false): RemoteSchedule {
+const scheduleViewRevisions = new WeakMap<ScheduledTask, string>();
+function scheduleViewRevision(task: ScheduledTask) {
+  let revision = scheduleViewRevisions.get(task);
+  if (!revision) {
+    revision = crypto.randomUUID();
+    scheduleViewRevisions.set(task, revision);
+  }
+  return revision;
+}
+export function remoteSchedule(task: ScheduledTask, detail = false, runOffset = 0): RemoteSchedule {
   const hub = useHub.getState();
   return {
     ...settings(task),
+    viewRevision: scheduleViewRevision(task),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    runsTotal: task.runs.length,
     prompt: detail ? task.prompt : "",
     id: task.id,
     enabled: task.enabled,
     nextRun: task.nextRun,
     busy: isScheduledTaskBusy(task.id),
     revision: detail ? scheduleRevision(task) : "",
-    runs: task.runs.slice(0, detail ? 50 : 1).map((run) => {
+    runs: task.runs.slice(runOffset, runOffset + (detail ? 50 : 1)).map((run) => {
       const session = hub.sessions.find((s) => s.id === run.sessionId),
         state = scheduledRunState(run, session);
       return {
@@ -67,6 +92,13 @@ function validateSchedule(value: unknown): asserts value is ScheduleSettings {
     [v.nativeModel, v.reasoningEffort].some(
       (value) => value !== undefined && (typeof value !== "string" || value.length > 250),
     ) ||
+    [v.notificationChannelIds, v.mentionIds].some(
+      (ids) =>
+        ids !== undefined &&
+        (!Array.isArray(ids) ||
+          ids.length > 100 ||
+          ids.some((id) => typeof id !== "string" || id.length > 4000)),
+    ) ||
     !["once", "daily", "weekdays", "weekly", "monthly", "interval"].includes(v.frequency) ||
     (v.weekdays !== undefined &&
       (!Array.isArray(v.weekdays) ||
@@ -82,6 +114,27 @@ function validateSchedule(value: unknown): asserts value is ScheduleSettings {
     throw new Error("模型配置已移除");
 }
 const scheduleLocks = new Set<string>();
+async function prepareRemoteSchedule(value: unknown) {
+  validateSchedule(value);
+  const hub = useHub.getState();
+  if (value.notificationChannelIds?.length) {
+    const channels = await listNotificationChannels();
+    if (value.notificationChannelIds.some((id) => !channels.some((channel) => channel.id === id)))
+      throw Error("通知渠道已变化，请重新选择执行电脑上的通知渠道。");
+  }
+  if (value.mentionIds !== undefined || value.prompt.trimStart().startsWith("/")) {
+    const composer = await remoteComposer(hub, {
+      agentId: value.agentId,
+      workspaceId: value.workspaceId,
+    });
+    return {
+      ...value,
+      mentionIds: remoteMentionIds(value.mentionIds || [], composer.catalog),
+      commands: composer.commands,
+    };
+  }
+  return value;
+}
 export async function manageTaskCenter(
   method: string,
   args: Record<string, unknown>,
@@ -90,10 +143,32 @@ export async function manageTaskCenter(
     return call(method, { state: args.state, offset: args.offset, limit: 30 });
   if (method === "task_inbox_get") return taskInbox.get(String(args.id || ""));
   if (method === "task_inbox_submit") {
+    if (args.proposal) {
+      const proposal = args.proposal as TaskInboxProposal;
+      if (typeof proposal.idempotencyKey !== "string" || !proposal.draft)
+        throw Error("任务请求无效");
+      const item = await call<TaskInboxItem>(method, { proposal });
+      await refreshTaskInbox();
+      return item;
+    }
     if (typeof args.idempotencyKey !== "string") throw new Error("缺少任务请求标识");
     return taskInbox.submit(args.draft as TaskInboxDraft, false, args.idempotencyKey);
   }
   if (method === "task_inbox_action") {
+    if (args.request) {
+      const request = args.request as TaskInboxAction;
+      if (
+        typeof request.id !== "string" ||
+        !Number.isSafeInteger(request.revision) ||
+        typeof request.commandId !== "string"
+      )
+        throw Error("任务标识、版本或操作标识无效");
+      const item = await taskInbox.get(request.id);
+      item.revision = request.revision;
+      // Keep the displayed run as well as revision. Native actions validate both.
+      item.runId = request.runId;
+      return taskInbox.action(item, request);
+    }
     if (typeof args.id !== "string" || !Number.isSafeInteger(args.revision))
       throw new Error("任务标识或版本无效");
     const item = await taskInbox.get(args.id);
@@ -104,7 +179,81 @@ export async function manageTaskCenter(
       return taskInbox.update(item, args.action, args.draft as TaskInboxDraft | undefined);
     throw new Error("任务操作无效");
   }
+  if (
+    method === "task_inbox_start" ||
+    method === "task_inbox_update" ||
+    method === "task_inbox_resource"
+  ) {
+    if (typeof args.id !== "string" || !Number.isSafeInteger(args.revision))
+      throw Error("任务标识或版本无效");
+    const item = await taskInbox.get(args.id);
+    item.revision = args.revision as number;
+    if (method === "task_inbox_start") return taskInbox.start(item, args.draft as TaskInboxDraft);
+    if (method === "task_inbox_resource") {
+      if (typeof args.sessionId !== "string" || typeof args.key !== "string")
+        throw Error("关联资源无效");
+      return taskInbox.resource(
+        item,
+        { sessionId: args.sessionId, key: args.key },
+        args.remove === true,
+      );
+    }
+    if (!["edit", "dismiss", "restore", "delete"].includes(String(args.action)))
+      throw Error("任务操作无效");
+    return taskInbox.update(
+      item,
+      args.action as "edit" | "dismiss" | "restore" | "delete",
+      args.draft as TaskInboxDraft | undefined,
+    );
+  }
+  if (method === "task_inbox_record") {
+    const proposal = args.proposal as TaskInboxProposal | undefined;
+    if (
+      !proposal ||
+      typeof proposal.idempotencyKey !== "string" ||
+      (args.stage !== "review" && args.stage !== "done") ||
+      typeof args.evidence !== "string"
+    )
+      throw Error("交付登记无效");
+    return taskInbox.record(proposal.draft, args.stage, args.evidence, proposal.idempotencyKey);
+  }
+  if (method === "task_inbox_from_session") {
+    const proposal = args.proposal as TaskInboxProposal | undefined;
+    if (
+      !proposal ||
+      typeof proposal.idempotencyKey !== "string" ||
+      typeof args.sessionId !== "string"
+    )
+      throw Error("会话关联请求无效");
+    return taskInbox.fromSession(
+      args.sessionId,
+      proposal.draft,
+      args.linked === true,
+      proposal.idempotencyKey,
+      typeof args.messageId === "string" ? args.messageId : undefined,
+    );
+  }
+  if (method === "task_inbox_resources") {
+    if (typeof args.id !== "string") throw Error("任务标识无效");
+    await taskInbox.get(args.id);
+    return call(method, { id: args.id });
+  }
   const hub = useHub.getState();
+  if (method === "schedule_channels")
+    return (await listNotificationChannels()).map(({ id, name, kind, enabled }) => ({
+      id,
+      name,
+      kind,
+      enabled,
+    }));
+  if (method === "schedule_preferences") {
+    if (args.days !== undefined) await setScheduleRunRetention(Number(args.days));
+    return { days: useHub.getState().scheduleRunRetentionDays ?? 30 };
+  }
+  if (method === "schedule_refresh") {
+    await refreshScheduledRuns();
+    return { ok: true };
+  }
   if (method === "schedule_list") {
     const offset = Number(args.offset || 0);
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000)
@@ -113,11 +262,29 @@ export async function manageTaskCenter(
       (a, b) => Number(b.enabled) - Number(a.enabled) || a.nextRun - b.nextRun,
     );
     return {
-      items: tasks.slice(offset, offset + 30).map((task) => remoteSchedule(task)),
+      items: tasks.slice(offset, offset + 30).map((task) => ({
+        ...remoteSchedule(task),
+        ...(args.preview === true
+          ? {
+              prompt: task.prompt.slice(0, 800),
+              promptTruncated: task.prompt.length > 800,
+              revision: scheduleViewRevision(task),
+            }
+          : {}),
+      })),
       total: tasks.length,
     };
   }
   const task = hub.schedules?.find((t) => t.id === args.id);
+  if (method === "schedule_runs") {
+    const offset = Number(args.offset || 0);
+    if (!task || !Number.isSafeInteger(offset) || offset < 0) throw Error("运行记录分页无效");
+    return {
+      items: remoteSchedule(task, true, offset).runs,
+      total: task.runs.length,
+      viewRevision: scheduleViewRevision(task),
+    };
+  }
   if (method === "schedule_get") {
     if (!task) throw new Error("计划已移除");
     return remoteSchedule(task, true);
@@ -146,14 +313,14 @@ export async function manageTaskCenter(
   scheduleLocks.add(key);
   try {
     if (args.action === "create") {
-      validateSchedule(args.draft);
+      const prepared = await prepareRemoteSchedule(args.draft);
       const id =
         typeof args.id === "string" && /^[a-zA-Z0-9_-]{10,100}$/.test(args.id)
           ? args.id
           : undefined;
       if (!id) throw new Error("缺少计划请求标识");
       if (task) {
-        const draft = args.draft;
+        const draft = prepared;
         if (!fields.every((key) => JSON.stringify(task[key]) === JSON.stringify(draft[key])))
           throw new Error("该计划请求标识已用于不同内容，请重新打开计划");
         // The previous IPC may have failed after the renderer adopted the
@@ -162,7 +329,7 @@ export async function manageTaskCenter(
         return remoteSchedule(task, true);
       }
       const created: ScheduledTask = {
-        ...args.draft,
+        ...prepared,
         id,
         enabled: true,
         nextRun: 0,
@@ -174,18 +341,31 @@ export async function manageTaskCenter(
         true,
       );
     }
-    if (!task || args.revision !== scheduleRevision(task))
+    if (
+      !task ||
+      (args.revision !== scheduleRevision(task) &&
+        args.revision !== scheduleViewRevisions.get(task))
+    )
       throw new Error("计划已更新，请重新打开后操作");
     if (args.action === "save") {
-      validateSchedule(args.draft);
-      await saveScheduledTask({ ...task, ...args.draft }, task);
-    } else if (args.action === "toggle") await setScheduledTaskEnabled(task.id, !task.enabled);
+      const draft = await prepareRemoteSchedule(args.draft);
+      await saveScheduledTask({ ...task, ...draft }, task);
+    } else if (args.action === "toggle")
+      await setScheduledTaskEnabled(
+        task.id,
+        typeof args.enabled === "boolean" ? args.enabled : !task.enabled,
+      );
     else if (args.action === "delete") {
       await deleteScheduledTask(task.id);
       return { deleted: true };
     } else if (args.action === "run") {
       if (isScheduledTaskBusy(task.id)) throw new Error("计划仍在执行或排队");
       await runScheduledTask(task.id, true);
+    } else if (args.action === "clear") {
+      await clearScheduledRuns(task.id);
+    } else if (args.action === "resolve") {
+      if (typeof args.runId !== "string") throw Error("请选择需要核对的运行记录。");
+      await resolveUnacceptedScheduledRun(task.id, args.runId);
     } else throw new Error("计划操作无效");
     return remoteSchedule(
       useHub.getState().schedules!.find((t) => t.id === task.id)!,

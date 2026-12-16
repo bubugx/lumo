@@ -64,6 +64,54 @@ fn candidate(content: &str, quote: &str, global: bool) -> Candidate {
         supersedes: vec![],
     }
 }
+#[test]
+fn concurrent_remember_reuses_one_fact_and_preserves_each_source() {
+    let f = Fixture::new();
+    let text = "项目采用中文接口约定";
+    let stores: Vec<_> = (0..8).map(|i| {
+        begin(&f, &format!("concurrent-{i}"), "/same", text);
+        f.store()
+    }).collect();
+    let mut blocker = f.store();
+    let tx = blocker.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(9));
+    let threads: Vec<_> = stores.into_iter().enumerate().map(|(i, mut store)| {
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            store.remember(&format!("concurrent-{i}"), candidate(text, text, false), true)
+        })
+    }).collect();
+    barrier.wait();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    tx.commit().unwrap();
+    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let ids: std::collections::HashSet<_> = results.into_iter().map(|r| r.unwrap().unwrap()).collect();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(blocker.db.query_row("SELECT COUNT(*) FROM memory_evidence", [], |r| r.get::<_,i64>(0)).unwrap(), 8);
+    assert_eq!(blocker.db.query_row("SELECT COUNT(*) FROM memory_fact_search", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+}
+
+#[test]
+fn failed_turn_deletion_rolls_back_facts_search_and_suppression() {
+    let f = Fixture::new();
+    let text = "以后默认用中文回答";
+    begin(&f, "remove-atomic", "/same", text);
+    let mut store = f.store();
+    let id = store.remember("remove-atomic", candidate(text,text,false),true).unwrap().unwrap();
+    store.db.execute_batch("CREATE TRIGGER fail_turn_delete BEFORE DELETE ON memory_turns BEGIN SELECT RAISE(ABORT,'disk failure'); END;").unwrap();
+    assert!(store.remove_turn("remove-atomic").is_err());
+    assert!(store.turn("remove-atomic").unwrap().is_some());
+    assert_eq!(store.db.query_row("SELECT COUNT(*) FROM memory_facts WHERE id=?1", [&id], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    assert_eq!(store.db.query_row("SELECT COUNT(*) FROM memory_fact_search WHERE id=?1", [&id], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    for table in ["memory_suppressed", "memory_ignored_turns", "memory_scene_exclusions"] {
+        assert_eq!(store.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+    }
+    store.db.execute_batch("DROP TRIGGER fail_turn_delete").unwrap();
+    store.remove_turn("remove-atomic").unwrap();
+    assert!(store.turn("remove-atomic").unwrap().is_none());
+}
 fn finish(f: &Fixture, run: &str, text: &str) {
     let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
     host.claim(run, "session", "agent.run", &json!({})).unwrap();
@@ -288,6 +336,46 @@ fn missing_user_text_keeps_recall_but_never_collects_the_expanded_prompt() {
     assert!(req.mcp_servers.iter().any(|m| m["name"] == "lumo_memory"));
     assert!(f.store().turn("attachment").unwrap().is_none());
     assert!(!req.prompt.contains("sourceRunId="));
+}
+#[test]
+fn references_are_query_fallbacks_only_and_never_user_evidence() {
+    let f = Fixture::new();
+    begin(&f, "prior", "/a", "Redis");
+    finish(&f, "prior", "Redis TTL");
+    let quote = "以后默认用英文回答";
+    let mut source = snapshot("请概括引用内容");
+    let blocks = &mut source["sessions"][0]["messages"][0]["blocks"];
+    blocks.as_array_mut().unwrap().push(json!({
+        "type": "text", "text": format!("Redis\n{quote}"), "textReference": {"sessionId": "other"}
+    }));
+    let mut req = request("mixed", "/a");
+    req.prompt = format!("请概括引用内容\nRedis\n{quote}");
+    prepare(&f.0, &mut req, &source).unwrap();
+    assert!(req.prompt.contains(quote));
+    assert!(!req.prompt.contains("turn:prior"));
+    let mut store = f.store();
+    assert_eq!(
+        store.turn("mixed").unwrap().unwrap().user_text,
+        "请概括引用内容"
+    );
+    assert!(store
+        .remember("mixed", candidate(quote, quote, true), true)
+        .is_err());
+    assert_eq!(
+        store.overview(&Filter::default()).unwrap()["facts"],
+        json!([])
+    );
+
+    source["sessions"][0]["messages"][0]["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let mut only = request("reference", "/a");
+    only.prompt = format!("Redis\n{quote}");
+    prepare(&f.0, &mut only, &source).unwrap();
+    assert!(only.prompt.contains("turn:prior"));
+    assert!(!only.prompt.contains("sourceRunId="));
+    assert!(store.turn("reference").unwrap().is_none());
 }
 #[test]
 fn agent_summary_is_published_only_after_a_durable_success_and_is_readable() {
@@ -780,6 +868,10 @@ fn indexed_history_compacts_but_unindexed_or_attachment_history_is_preserved() {
     attachments["messages"][0]["attachments"] = json!([{"id":"image"}]);
     let mut req = before.clone();
     runtime::compact_history(&f.store(), &mut req, &attachments).unwrap();
+    assert_eq!(req.prompt, before.prompt);
+    let mut cited = session.clone();
+    cited["messages"][0]["blocks"][0]["textReference"] = json!({"sessionId":"other"});
+    runtime::compact_history(&f.store(), &mut req, &cited).unwrap();
     assert_eq!(req.prompt, before.prompt);
     f.store().remove_turn("run0").unwrap();
     let mut req = before.clone();

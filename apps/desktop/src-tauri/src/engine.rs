@@ -22,6 +22,8 @@ use tokio::{
 pub(crate) mod context;
 #[path = "providers/mod.rs"]
 mod providers;
+#[path = "engine_history.rs"]
+pub(crate) mod history;
 type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 pub(crate) struct Connection {
@@ -64,6 +66,7 @@ impl Connection {
     }
 }
 pub struct Process {
+    history_capture: std::sync::Mutex<Option<history::Capture>>,
     title_stream: std::sync::Mutex<crate::session_title::Stream>,
     adapter: &'static dyn providers::ProviderAdapter,
     progress: std::sync::Mutex<health::Progress>,
@@ -417,6 +420,9 @@ impl Process {
         if *self.done.borrow() {
             return;
         }
+        if history::capture(self, &v).await {
+            return;
+        }
         self.adapter.incoming(self.clone(), v).await;
     }
     async fn initialize_codex(&self) -> Result<Value, String> {
@@ -567,6 +573,7 @@ pub(crate) async fn text_draft(
     request: RunRequest,
     path: String,
     cancel: Option<watch::Receiver<bool>>,
+    key: Option<String>,
 ) -> Result<String, String> {
     let limit = if cancel.is_some() { 512 * 1024 } else { 10_000 };
     let deadline = Duration::from_secs(if cancel.is_some() { 120 } else { 48 });
@@ -593,7 +600,7 @@ pub(crate) async fn text_draft(
         _ => {}
     });
     let started = std::time::Instant::now();
-    let process = timeout(deadline, launch_with_sink(request, None, path, sink))
+    let process = timeout(deadline, launch_with_sink(request, key, path, sink))
         .await.map_err(|_| "Agent 启动超时，请重试")??;
     let outcome = timeout(deadline.saturating_sub(started.elapsed()), async {
         execute(process.clone()).await?;
@@ -636,16 +643,23 @@ async fn launch_context(
         return Err("工作目录不存在".into());
     }
     validate_request(&req)?;
-    if let Some(global) = req.state_root.as_deref() {
+    // Resolve turn-only metadata after history/queue preparation and before
+    // computing the CLI identity. Never promote these hints to persistent rules.
+    let install = req.resource_installation.take();
+    // The shared library lives beside agent-state, which only holds CLI data.
+    if let Some(global) = req.state_root.as_deref().and_then(|root| std::path::Path::new(root).parent()) {
         // A resumed CLI thread or installer skill can retain an old private
         // destination. Supply the concrete shared paths on installation turns.
-        if crate::resource_policy::installation_request(&req.prompt) {
-            let policy = crate::resource_policy::installation_context(
-                &req.cwd,
-                std::path::Path::new(global),
-            );
+        if install.unwrap_or_else(|| crate::resource_policy::installation_request(&req.prompt)) {
+            let policy = crate::resource_policy::installation_context(&req.cwd, global);
             req.prompt = format!("{}\n\n{}", req.prompt, policy);
         }
+    }
+    if req.request_title.take() == Some(true) && req.action.is_none() {
+        let title = serde_json::from_str::<String>(include_str!("../resources/session-title.json"))
+            .expect("embedded title instructions");
+        req.prompt.push_str("\n\n");
+        req.prompt.push_str(&title);
     }
     if req.state_root.is_some() && !req.session_id.is_empty() {
         let output = crate::data_paths::run_artifacts(
@@ -918,6 +932,7 @@ fn make_process(
     let (cancel, cancel_guard) = watch::channel(false);
     let (done, _) = watch::channel(false);
     let proc = Arc::new(Process {
+        history_capture: Default::default(),
         adapter,
         progress: Default::default(),
         input_guard: std::sync::OnceLock::new(),

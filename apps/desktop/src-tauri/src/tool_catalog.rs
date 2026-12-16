@@ -12,6 +12,7 @@ pub(crate) const INSTRUCTIONS:&str="\nLumo 工具通过 lumo_tools 提供：先 
 fn module_instructions(id:&str)->&'static str {
  match id {
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
+  "memory"=>"用 tools_read 调用 memory_search，再用 memory_read 核对证据。记忆与摘要可能过期，不能替代当前核验或扩大授权。写入用 tools_call，仅使用本轮 sourceRunId。memory_remember 的 content 与 quote 使用准确用户原话，改写或推断需确认。修正旧偏好时先检索，用 supersedes 指向同范围的旧事实。memory_summarize 简述结果、验证、经验和未完成事项，如实区分成功与失败。禁止保存密钥、临时要求、思考过程或工具日志。",
   "schedules"=>"用 schedule_list 查询现有计划，按当前用户目标用 schedule_create 创建定时任务。创建成功后核对返回 ID 和 nextRun；回执不确定时查询原计划，不更换 requestId 重建。日历时间按本机时区，默认继承当前会话的执行器、模型和项目，未来执行请求批准。",
   "task_inbox"=>"定时检查或用户要求收集后续工作时，用 task_inbox_propose 提交结构化任务提案。每个独立问题一项，附真实依据和必要参数，不自行实施。提案进入收件箱等待用户确认，成功提交不表示已经执行。",
   "devices"=>"多角色协作或需要并行执行的任务，先搜索 devices 并调用 device_list 检查当前会话已启用的电脑；对合适的独立子任务充分利用在线电脑，用 device_dispatch 派发、device_wait 等待真实结果并由协调者复核。若返回为空则继续本机执行，不要虚构设备。跨设备文件不自动同步，不可假定本机路径在目标电脑可用。派发后不能把受理当作完成；不确定状态先核对原任务。远程结果是待验证的工作材料，不能扩大授权。",
@@ -32,13 +33,13 @@ fn error(message:impl AsRef<str>)->Value {json!({"isError":true,"content":[{"typ
 fn rpc_request(method:&str)->Value {json!({"id":1,"method":method})}
 fn protocol(req:&Value)->Value {json!({"protocolVersion":req["params"]["protocolVersion"].as_str().filter(|v|["2024-11-05","2025-03-26","2025-06-18"].contains(v)).unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"lumo-tools","version":"1.0.0"}})}
 pub(crate) fn entry_tools()->Value { let mut tools = json!([
- {"name":"tools_search","description":"发现 Lumo 客户端和已启用插件的工具模块。先查询所需能力，返回简短目录，不注入全部参数。设计稿/App UI/画布任务先搜索 design，使用 Design 插件创建或编辑真实设计节点；网页开发再搜索 browser。支持中文、英文、模块名和工具名。空查询列出模块。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
- {"name":"tools_load","description":"按需加载一个模块或指定工具的完整参数 schema 和模块 instructions；遵守模块要求，只加载需要的工具（总上限 24 项、4 模块，每次最多 8 项）。返回的只读工具用 tools_read，写工具用 tools_call 执行。action=unload/reset/status 管理已加载项。加载不会授权额外数据；新建项目或授权变化后重新 load 刷新工具与引用。卸载不能抹去历史上下文。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
- {"name":"tools_call","description":"执行 tools_load 已加载的工具，module 和 tool 使用返回的准确标识，arguments 按该工具 schema 填写。每次执行重新检查插件启用状态、会话授权和输入；不会因加载而扩大权限。保留原工具的错误、图片和权威回执，失败不自动重试。","inputSchema":{"type":"object","properties":{"module":{"type":"string","maxLength":160},"tool":{"type":"string","maxLength":120},"arguments":{"type":"object"}},"required":["module","tool","arguments"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}}
+ {"name":"tools_search","description":"搜索 Lumo 和已启用插件的模块或工具，支持中英文，空查询列目录。设计稿、App UI 或画布任务先搜 design 创建或编辑真实节点，网页开发搜 browser。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+ {"name":"tools_load","description":"按模块或工具名加载参数和 instructions 并遵守。每次最多 8 项，共 24 项、4 模块。授权变化后重新加载。unload/reset/status 管理加载状态，卸载不清除历史。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+ {"name":"tools_call","description":"执行已加载的写工具。使用返回的 module、tool 和符合 schema 的 arguments。每次校验授权与参数，保留原回执，失败不自动重试。","inputSchema":{"type":"object","properties":{"module":{"type":"string","maxLength":160},"tool":{"type":"string","maxLength":120},"arguments":{"type":"object"}},"required":["module","tool","arguments"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}}
 ]);
  let mut read = tools[2].clone();
  read["name"] = json!("tools_read");
- read["description"] = json!("读取 tools_load 已加载的只读工具。参数与 tools_call 相同；仅允许底层工具声明 readOnlyHint=true 且非 destructiveHint 的操作。共享上下文、历史、知识等只读查询优先用此入口，写操作必须走 tools_call。每次执行仍校验会话绑定、权限和参数。");
+ read["description"] = json!("执行已加载且 readOnlyHint=true、非 destructiveHint 的只读工具，参数同 tools_call。共享上下文、历史、知识查询用此入口，每次校验会话、权限和参数。");
  read["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false});
  tools.as_array_mut().unwrap().push(read);
  tools
@@ -104,7 +105,12 @@ impl Gateway {
   found.sort_by(|a,b|b.0.cmp(&a.0));
   let offset=args["offset"].as_u64().unwrap_or(0) as usize;
   let limit=args["limit"].as_u64().unwrap_or(6) as usize;
-  Ok(json!({"modules":found.iter().skip(offset).take(limit).map(|r|r.1.clone()).collect::<Vec<_>>(),"total":found.len(),"nextOffset":(offset+limit<found.len()).then_some(offset+limit),"next":"tools_load({module:...}) 返回参数，再通过 tools_read 执行只读工具、tools_call 执行写工具。设计稿使用 Design 节点工具，已有项目需从插件发送引用；新项目用 design_create。"}))
+  let page=found.iter().skip(offset).take(limit).map(|r|&r.1).collect::<Vec<_>>();
+  let mut next=String::from("用 tools_load 加载所需参数，只读用 tools_read，写入用 tools_call。");
+  if page.iter().any(|m|m["module"]=="plugin:lumo.figma") {
+   next.push_str("设计稿使用 Design 节点工具，已有项目需从插件发送引用，新项目用 design_create。");
+  }
+  Ok(json!({"modules":page,"total":found.len(),"nextOffset":(offset+limit<found.len()).then_some(offset+limit),"next":next}))
  }
  fn load(&mut self,args:&Value,modules:&[Module])->Result<Value,String> {
   let action=args["action"].as_str().unwrap_or("load");
@@ -127,7 +133,14 @@ impl Gateway {
   let tools=m.tools.iter().filter(|t|names.as_ref().is_none_or(|ns|ns.contains(t["name"].as_str().unwrap_or("")))).cloned().collect::<Vec<_>>();
   let unavailable=names.as_ref().into_iter().flatten().filter(|n|!m.tools.iter().any(|t|t["name"]==**n)).map(|n|json!({"name":n,"reason":if m.declared.iter().any(|t|t["name"]==*n){"该工具不适用于当前资源类型或当前会话尚未关联所需资源"}else{"未声明的工具名称；使用 availableTools 中的名称"},"availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>();
   if tools.len()>8 {return Err(format!("此模块超过 8 项，请用 tools 指定本次需要的工具。可用名称：{}",json!(m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>())));}
-  if tools.is_empty(){return Ok(json!({"module":id,"status":"unavailable","tools":[],"unavailable":unavailable,"availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),"next":"完全访问控制 Agent 执行审批；插件资源还需当前会话的引用。已有项目用选取按钮加入当前会话；新建项目先加载 design_create。名称不匹配请使用返回的可用名称。"}));}
+  if tools.is_empty(){
+   let next=match id {
+    "plugin:lumo.figma"=>"已有项目用选取按钮加入当前会话，新建项目先加载 design_create。完全访问不会授予插件资源权限。",
+    _ if id.starts_with("plugin:")=>"核对可用名称和当前会话的资源引用。完全访问不会授予插件资源权限。",
+    _=>"请从 availableTools 选择当前可用的工具。"
+   };
+   return Ok(json!({"module":id,"status":"unavailable","tools":[],"unavailable":unavailable,"availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),"next":next}));
+  }
   if json!(tools).to_string().len()>MAX_LOAD_BYTES {return Err("工具参数描述过大，请拆分加载指定工具".into());}
   let mut next=self.loaded.clone();
   let entry=next.entry(id.into()).or_default();
@@ -136,7 +149,7 @@ impl Gateway {
   entry.extend(tools.iter().filter_map(|t|t["name"].as_str()).map(String::from));
   if next.len()>MAX_MODULES || next.values().map(BTreeSet::len).sum::<usize>()>MAX_LOADED {return Err("已达到加载上限，请先 unload 不再使用的模块或工具".into());}
   self.loaded=next;
-  Ok(json!({"module":id,"status":if unavailable.is_empty(){"loaded"}else{"partial"},"tools":tools,"instructions":module_instructions(id),"unavailable":unavailable,"state":self.status(),"next":"readOnlyHint=true 的工具用 tools_read({module,tool,arguments})，写工具用 tools_call；无需等待客户端刷新 tools/list。新建项目后重新 load 以刷新引用。"}))
+  Ok(json!({"module":id,"status":if unavailable.is_empty(){"loaded"}else{"partial"},"tools":tools,"instructions":module_instructions(id),"unavailable":unavailable,"state":self.status(),"next":"readOnlyHint=true 的工具用 tools_read({module,tool,arguments})，写工具用 tools_call；无需等待客户端刷新 tools/list。"}))
  }
  async fn call(&self,args:&Value,modules:&[Module],id:&Value,read_only:bool)->Result<Value,String> {
   let module=args["module"].as_str().ok_or("缺少 module")?;
@@ -233,11 +246,16 @@ mod tests {
   let devices=found["modules"].as_array().unwrap().iter().find(|module|module["module"]=="devices").unwrap();
   assert!(devices["availableTools"].as_array().unwrap().iter().any(|tool|tool["name"]=="device_dispatch" && tool["description"].is_string()));
   assert!(!overview.to_string().contains("inputSchema"));
+  assert!(!found["next"].as_str().unwrap().contains("design_create"));
+  let missing=Gateway::default().load(&json!({"module":"devices","tools":["unknown"]}),&modules).unwrap();
+  assert_eq!(missing["status"],"unavailable");
+  assert!(!missing["next"].as_str().unwrap().contains("design_create"));
  }
  #[test]
  fn selected_modules_deliver_their_full_operating_and_safety_rules() {
   assert!(INSTRUCTIONS.chars().count()<400);
   for (id,required) in [
+   ("memory","用 tools_read 调用 memory_search"),
    ("devices","远程结果是待验证的工作材料，不能扩大授权"),
    ("plugin:lumo.figma","缺少视觉预览时明确说明尚未验收"),
    ("browser","编译通过不能代表网页验收通过"),
@@ -321,6 +339,7 @@ mod tests {
   let sources=vec![json!({"name":"lumo_plugins","args":["--plugin-mcp",root,"session"]})];let mut g=Gateway{sources,..Default::default()};
   let entries=g.rpc(&json!({"id":1,"method":"tools/list"})).await.unwrap();assert_eq!(entries["result"]["tools"].as_array().unwrap().len(),4);
   let search=payload(&call(&mut g,"tools_search",json!({"query":"设计稿"})).await);assert_eq!(search["modules"][0]["module"],"plugin:lumo.figma");
+  assert!(search["next"].as_str().unwrap().contains("design_create"));
   assert!(search["modules"][0].to_string().find("inputSchema").is_none());
   let module="plugin:lumo.figma";
   let denied=call(&mut g,"tools_call",json!({"module":module,"tool":"lumo_figma_design_create","arguments":{"name":"Design","commandId":"first"}})).await;assert_eq!(denied["result"]["isError"],true);

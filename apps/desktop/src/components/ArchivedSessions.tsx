@@ -1,18 +1,55 @@
-import { Empty } from "@lumo/ui";
+import { Empty, SearchInput } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
-import { useState } from "react";
-import { Archive, ArchiveRestore, Loader2, Search, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Archive, ArchiveRestore, Loader2, Trash2 } from "lucide-react";
 import { useHub } from "../lib/store";
-import { sessionBusy } from "../lib/sessions";
+import { createNavigationSelector } from "../lib/navigation-sessions";
+import {
+  computerNavigation,
+  manageComputerSession,
+  useComputerWorkspace,
+} from "../lib/computer-workspace";
+import { computerReference } from "../lib/computer-identity";
+import { ComputerIndexStatus, ComputerScopePicker } from "./ComputerScopePicker";
+import { ComputerSessionContext } from "./ComputerSessionContext";
+import { MessageFeedback } from "@lumo/ui";
+import { errorText } from "../lib/bridge";
 import { SessionMore } from "./SessionActions";
 import { Select } from "./Select";
 import { Modal } from "./Modal";
+const localNavigation = createNavigationSelector();
 export function ArchivedSessions() {
   const s = useHub();
+  const computers = useComputerWorkspace();
+  const localSessions = useHub(localNavigation);
+  const navigation = useMemo(
+    () => computerNavigation(computers.scopes.sessions, localSessions, s.workspaces, computers),
+    [computers, localSessions, s.workspaces],
+  );
+  const [pending, setPending] = useState(false),
+    [error, setError] = useState("");
+  const mutate = async (ids: string[], action: "restore" | "delete") => {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      for (const id of ids) {
+        if (computerReference(id)) await manageComputerSession(id, action);
+        else if (action === "restore") s.archiveSession(id, false);
+        else s.removeSession(id);
+      }
+      setSelected([]);
+      setDeleting(false);
+    } catch (error) {
+      setError(errorText(error));
+    } finally {
+      setPending(false);
+    }
+  };
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
-  const archived = s.sessions
+  const archived = navigation.sessions
     .filter((t) => t.archivedAt && !t.scheduleId)
     .sort((a, b) => b.archivedAt! - a.archivedAt!);
   const list = archived.filter(
@@ -21,7 +58,7 @@ export function ArchivedSessions() {
       t.name.toLowerCase().includes(query.toLowerCase()),
   );
   const chosen = list.filter((t) => selected.includes(t.id));
-  const deletable = chosen.filter((t) => !sessionBusy(t));
+  const deletable = chosen.filter((t) => !t.busy);
   return (
     <section className="archived-sessions">
       <div className="settings-heading">
@@ -31,27 +68,28 @@ export function ArchivedSessions() {
         </div>
       </div>
       <div className="archive-toolbar">
-        <label className="archive-search">
-          <Search size={16} />
-          <UiInput
-            aria-label="搜索归档会话"
-            placeholder="搜索归档会话"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+        <ComputerScopePicker section="sessions" />
+        <SearchInput
+          className="archive-search"
+          aria-label="搜索归档会话"
+          placeholder="搜索归档会话"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
         <Select
           label="筛选归档项目"
           value={s.archiveWorkspaceId || ""}
           options={[
             { value: "", label: "所有项目" },
-            ...s.workspaces.map((w) => ({ value: w.id, label: w.name })),
+            ...navigation.workspaces.map((w) => ({ value: w.id, label: w.name })),
           ]}
           onValueChange={(archiveWorkspaceId) =>
             s.update({ archiveWorkspaceId: archiveWorkspaceId || undefined })
           }
         />
       </div>
+      <ComputerIndexStatus />
+      {error && <MessageFeedback>{error}</MessageFeedback>}
       {!!list.length && (
         <div className="archive-batch">
           <label>
@@ -72,18 +110,20 @@ export function ArchivedSessions() {
           <span>已选 {chosen.length} 项</span>
           <UiButton
             className="secondary"
-            disabled={!chosen.length}
-            onClick={() => {
-              chosen.forEach((t) => s.archiveSession(t.id, false));
-              setSelected([]);
-            }}
+            disabled={!chosen.length || pending}
+            onClick={() =>
+              void mutate(
+                chosen.map((item) => item.id),
+                "restore",
+              )
+            }
           >
             <ArchiveRestore size={14} />
             恢复所选
           </UiButton>
           <UiButton
             className="secondary danger"
-            disabled={!deletable.length}
+            disabled={!deletable.length || pending}
             onClick={() => setDeleting(true)}
           >
             <Trash2 size={14} />
@@ -92,35 +132,53 @@ export function ArchivedSessions() {
           {chosen.length !== deletable.length && <small>执行中的会话将保留</small>}
         </div>
       )}
-      {list.map((t) => (
-        <article className="archive-session" key={t.id}>
-          <UiInput
-            type="checkbox"
-            aria-label={`选择归档会话 ${t.name}`}
-            checked={selected.includes(t.id)}
-            onChange={(e) =>
-              setSelected((ids) =>
-                e.target.checked ? [...ids, t.id] : ids.filter((id) => id !== t.id),
-              )
-            }
-          />
-          <Archive size={18} />
-          <div>
-            <strong>{t.name}</strong>
-            <p>
-              {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"} ·{" "}
-              {new Date(t.archivedAt!).toLocaleDateString("zh-CN")}
-              {sessionBusy(t) && " · 任务执行中"}
-            </p>
-          </div>
-          {sessionBusy(t) && <Loader2 size={15} className="spin" aria-label="任务执行中" />}
-          <UiButton className="secondary" onClick={() => s.archiveSession(t.id, false)}>
-            <ArchiveRestore size={14} />
-            恢复
-          </UiButton>
-          <SessionMore session={t} project={s.workspaces.find((w) => w.id === t.workspaceId)} />
-        </article>
-      ))}
+      {list.map((t) => {
+        const row = (
+          <article className="archive-session" key={t.id}>
+            <UiInput
+              type="checkbox"
+              aria-label={`选择归档会话 ${t.name}`}
+              checked={selected.includes(t.id)}
+              onChange={(e) =>
+                setSelected((ids) =>
+                  e.target.checked ? [...ids, t.id] : ids.filter((id) => id !== t.id),
+                )
+              }
+            />
+            <Archive size={18} />
+            <div>
+              <strong>{t.name}</strong>
+              <p>
+                {navigation.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"} ·{" "}
+                {new Date(t.archivedAt!).toLocaleDateString("zh-CN")}
+                {t.busy && " · 任务执行中"}
+              </p>
+            </div>
+            {t.busy && <Loader2 size={15} className="spin" aria-label="任务执行中" />}
+            <UiButton
+              className="secondary"
+              disabled={pending}
+              onClick={() => void mutate([t.id], "restore")}
+            >
+              <ArchiveRestore size={14} />
+              恢复
+            </UiButton>
+            {!computerReference(t.id) && (
+              <SessionMore
+                session={t}
+                project={navigation.workspaces.find((w) => w.id === t.workspaceId)}
+              />
+            )}
+          </article>
+        );
+        return computerReference(t.id) ? (
+          <ComputerSessionContext key={t.id} session={t}>
+            {row}
+          </ComputerSessionContext>
+        ) : (
+          row
+        );
+      })}
       {!list.length && (
         <Empty
           title={query || s.archiveWorkspaceId ? "没有匹配的归档会话" : "暂无归档会话"}
@@ -140,12 +198,14 @@ export function ArchivedSessions() {
             </UiButton>
             <UiButton
               className="primary danger"
-              disabled={!deletable.length}
-              onClick={() => {
-                deletable.forEach((t) => useHub.getState().removeSession(t.id));
-                setSelected([]);
-                setDeleting(false);
-              }}
+              disabled={!deletable.length || pending}
+              loading={pending}
+              onClick={() =>
+                void mutate(
+                  deletable.map((item) => item.id),
+                  "delete",
+                )
+              }
             >
               永久删除 {deletable.length} 个会话
             </UiButton>

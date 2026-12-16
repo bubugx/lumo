@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Button } from "@lumo/ui";
+import { ComposerAttachmentList } from "@lumo/ui/composer";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileText, Loader2, X } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import type { Attachment } from "../lib/types";
 import type { RichEditorHandle } from "./RichEditor";
@@ -97,66 +96,34 @@ export function ComposerAttachments({
   onRemove: (id: string) => void;
   sessionId?: string;
 }) {
-  if (!attachments.length && !importing) return null;
   return (
-    <div className="composer-attachments">
-      {attachments.map((attachment) => (
-        <div
-          key={attachment.id}
-          className={`attachment-card ${attachment.preview ? "attachment-image" : ""}`}
-          title={attachment.name}
-        >
-          {attachment.preview ? (
-            <ImagePreviewDialog
-              name={attachment.name}
-              sessionId={sessionId}
-              openInSystem={
-                desktop
-                  ? () => call("open_preview_in_system", { cwd: "", path: attachment.path })
-                  : undefined
-              }
-              trigger={
-                <button
-                  type="button"
-                  className="composer-image-trigger"
-                  aria-label={`预览 ${attachment.name}`}
-                >
-                  <img src={attachment.preview} alt="" />
-                </button>
-              }
+    <ComposerAttachmentList
+      attachments={attachments}
+      importing={importing}
+      onRemove={onRemove}
+      renderImage={(attachment) => (
+        <ImagePreviewDialog
+          name={attachment.name}
+          sessionId={sessionId}
+          openInSystem={
+            desktop
+              ? () => call("open_preview_in_system", { cwd: "", path: attachment.path })
+              : undefined
+          }
+          trigger={
+            <button
+              type="button"
+              className="composer-image-trigger"
+              aria-label={`预览 ${attachment.name}`}
             >
-              <DraftImage attachment={attachment} />
-            </ImagePreviewDialog>
-          ) : (
-            <>
-              <FileText size={23} />
-              <span>
-                {attachment.name}
-                <small>
-                  {attachment.mime.startsWith("image/")
-                    ? "图片"
-                    : `${Math.ceil(attachment.size / 1024)} KB`}
-                </small>
-              </span>
-            </>
-          )}
-          <Button
-            className="icon-button"
-            aria-label={`移除附件 ${attachment.name}`}
-            title={`移除附件 ${attachment.name}`}
-            onClick={() => onRemove(attachment.id)}
-          >
-            <X size={12} />
-          </Button>
-        </div>
-      ))}
-      {importing && (
-        <span className="attachment-loading">
-          <Loader2 className="spin" size={15} />
-          正在添加…
-        </span>
+              <img src={attachment.preview} alt="" />
+            </button>
+          }
+        >
+          <DraftImage attachment={attachment} />
+        </ImagePreviewDialog>
       )}
-    </div>
+    />
   );
 }
 

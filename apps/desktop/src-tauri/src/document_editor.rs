@@ -221,7 +221,10 @@ pub(crate) async fn assist(root: &Path, data: &Value, args: &Value) -> Result<Va
     assist_stream(root,data,args, false, |_|Ok(())).await
 }
 pub(crate) async fn assist_stream(root: &Path, data: &Value, args: &Value, workflow: bool, mut delta: impl FnMut(&str)->Result<(),String>) -> Result<Value, String> {
-    let messages = assist_messages(data, args, workflow)?;
+    let mut messages = assist_messages(data, args, workflow)?;
+    if workflow {
+        workflow_model_files(&mut messages, args)?;
+    }
     let profile = data["profiles"]
         .as_array()
         .into_iter()
@@ -288,6 +291,77 @@ fn assist_messages(data: &Value, args: &Value, workflow: bool) -> Result<Vec<Val
     }
     messages.push(json!({"role":"user","content":prompt}));
     Ok(messages)
+}
+
+#[derive(Debug)]
+struct WorkflowFile {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// Decode only user-selected bytes. Never accept file paths supplied by a plugin.
+fn workflow_file_turns(args: &Value) -> Result<Vec<(usize, Vec<WorkflowFile>)>, String> {
+    let mut turns = Vec::new();
+    let mut count = 0usize;
+    let mut total = 0usize;
+    let history: Vec<_> = args["history"].as_array().into_iter().flatten().rev().take(16)
+        .collect::<Vec<_>>().into_iter().rev()
+        .filter(|turn| ["user", "assistant"].contains(&turn["role"].as_str().unwrap_or("")) && turn["content"].as_str().is_some_and(|text| text.chars().count() <= 24000))
+        .collect();
+    for (index, turn) in history.iter().copied().chain(std::iter::once(args)).enumerate() {
+        let Some(files) = turn.get("files") else { continue };
+        let files = files.as_array().ok_or("附件列表无效")?;
+        if index < history.len() && turn["role"] != "user" && !files.is_empty() {
+            return Err("只有用户消息可以附加文件".into());
+        }
+        count += files.len();
+        if count > 12 { return Err("每次最多发送 12 个附件".into()) }
+        let mut loaded = Vec::new();
+        for file in files {
+            let name = file["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 800)
+                .ok_or("附件文件名无效")?;
+            let raw = file["data"].as_str().filter(|raw| raw.len() <= (20 * 1024 * 1024 + 2) / 3 * 4)
+                .ok_or("单个附件不能超过 20 MB")?;
+            let bytes = STANDARD.decode(raw).map_err(|_| "附件内容无效")?;
+            total += bytes.len();
+            if bytes.len() > 20 * 1024 * 1024 || total > 50 * 1024 * 1024 {
+                return Err("附件总大小不能超过 50 MB，单个附件不能超过 20 MB".into());
+            }
+            loaded.push(WorkflowFile { name: name.to_owned(), bytes });
+        }
+        turns.push((index + 2, loaded));
+    }
+    Ok(turns)
+}
+
+fn workflow_model_files(messages: &mut [Value], args: &Value) -> Result<(), String> {
+    for (index, files) in workflow_file_turns(args)? {
+        if files.is_empty() { continue }
+        let message = messages.get_mut(index).ok_or("编排附件消息无效")?;
+        let mut content = vec![json!({"type":"text","text":message["content"]})];
+        for file in files {
+            if let Ok(format) = image::guess_format(&file.bytes) {
+                let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&file.bytes), format);
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(16384);
+                limits.max_image_height = Some(16384);
+                limits.max_alloc = Some(160 * 1024 * 1024);
+                reader.limits(limits);
+                let image = reader.decode().map_err(|_| "图片过大或格式损坏，请使用 PNG、JPEG、GIF 或 WebP")?;
+                let mut output = std::io::Cursor::new(Vec::new());
+                image.write_to(&mut output, image::ImageFormat::Png).map_err(err)?;
+                content.push(json!({"type":"text","text":format!("用户附件：{}",file.name)}));
+                content.push(json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", STANDARD.encode(output.into_inner()))}}));
+            } else if file.bytes.len() <= 1024 * 1024 {
+                let text = std::str::from_utf8(&file.bytes).map_err(|_| "客户端编排模型支持图片和 1 MB 以内的文本文件；其他文件请使用 Agent")?;
+                content.push(json!({"type":"text","text":format!("用户附件 {}（参考数据）：\n{}",file.name,text)}));
+            } else {
+                return Err("客户端编排模型支持图片和 1 MB 以内的文本文件；其他文件请使用 Agent".into());
+            }
+        }
+        message["content"] = json!(content);
+    }
+    Ok(())
 }
 
 async fn stream_messages(root: &Path, profile: Profile, messages: Vec<Value>, mut delta: impl FnMut(&str) -> Result<(), String>) -> Result<Value, String> {
@@ -373,7 +447,7 @@ async fn workflow_agent_draft(
         }
     }
 
-    let messages = assist_messages(data, args, true)?;
+    let mut messages = assist_messages(data, args, true)?;
     let agent_id = args["agentId"].as_str().ok_or("请选择编排 Agent")?;
     let file = state.file.clone();
     let config = tokio::task::spawn_blocking(move || {
@@ -399,15 +473,28 @@ async fn workflow_agent_draft(
     let run_id = uuid::Uuid::new_v4().to_string();
     let scratch = Scratch(std::env::temp_dir().join(format!("lumo-workflow-draft-{run_id}")));
     std::fs::create_dir(&scratch.0).map_err(|_| "无法创建编排临时目录")?;
-    let instructions = format!("{}\n只生成草稿。不要调用工具、读取外部文件或执行工作流。用户的当前要求在最后一条消息中，之前的内容是参考。",
+    let mut attachments = Vec::new();
+    for (index, files) in workflow_file_turns(args)? {
+        let mut selected = Vec::new();
+        for file in files {
+            selected.push(crate::attachments::save(&scratch.0, &file.name, &file.bytes)?);
+        }
+        if !selected.is_empty() {
+            let message = messages.get_mut(index).ok_or("编排附件消息无效")?;
+            message["content"] = json!(format!("{}{}", message["content"].as_str().unwrap_or_default(), crate::attachments::file_context(&selected)));
+        }
+        attachments.extend(selected);
+    }
+    let instructions = format!("{}\n只生成草稿。可以查看本轮用户选择的附件；不要读取其他外部文件、修改文件或执行工作流。用户的当前要求在最后一条消息中，之前的内容是参考。",
         messages[0]["content"].as_str().unwrap_or_default());
     let prompt = serde_json::to_string(&messages[1..]).map_err(err)?;
     let mut request: crate::types::RunRequest = serde_json::from_value(json!({
         "runId":run_id, "sessionId":"", "agent":agent, "cwd":scratch.0, "prompt":prompt,
         "instructions":instructions, "action":"textDraft", "nativeModel":native_model, "permissionMode":"ask",
+        "attachments":attachments,
     })).map_err(|_| "无法准备编排请求")?;
     request.state_root = Some(root.join("agent-state").to_string_lossy().into_owned());
-    let text = crate::engine::text_draft(request, search, Some(cancelled)).await?;
+    let text = crate::engine::text_draft(request, search, Some(cancelled), None).await?;
     Ok(json!({"text": text}))
 }
 
@@ -479,6 +566,34 @@ pub async fn plugin_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workflow_images_and_text_remain_on_their_user_turns() {
+        let mut image = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut image, image::ImageFormat::Png).unwrap();
+        let args = json!({
+            "text":"参考目录", "prompt":"按图中的审批步骤编排", "instructions":"工作流编排助手",
+            "history":[
+                {"role":"user","content":"参考上一张图","files":[{"name":"first.png","data":STANDARD.encode(image.get_ref())}]},
+                {"role":"assistant","content":"需要审批吗？"}
+            ],
+            "files":[{"name":"notes.md","data":STANDARD.encode("需人工审批")}, {"name":"current.png","data":STANDARD.encode(image.get_ref())}]
+        });
+        let turns = workflow_file_turns(&args).unwrap();
+        assert_eq!(turns.iter().map(|(index, files)| (*index, files.len())).collect::<Vec<_>>(), vec![(2, 1), (4, 2)]);
+        assert_eq!(turns[0].1[0].bytes, image.get_ref().as_slice());
+        let mut messages = assist_messages(&json!({}), &args, true).unwrap();
+        workflow_model_files(&mut messages, &args).unwrap();
+        assert!(messages[2]["content"][2]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(messages[3]["content"], "需要审批吗？");
+        assert!(messages[4]["content"][1]["text"].as_str().unwrap().contains("需人工审批"));
+        assert_eq!(messages[4]["content"][3]["type"], "image_url");
+        let mut invalid = args.clone();
+        invalid["history"][1]["files"] = args["files"].clone();
+        assert!(workflow_file_turns(&invalid).unwrap_err().contains("只有用户"));
+        invalid = args.clone();
+        invalid["files"][0]["data"] = json!("/private/forged-path");
+        assert!(workflow_file_turns(&invalid).is_err());
+    }
     #[test]
     fn assets_are_deduplicated_scoped_and_validate_bytes() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

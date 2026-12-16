@@ -3,7 +3,7 @@ import data from "../../../packages/protocol/fixtures/host-session-mutation-v1.j
 import { projectHostSessions } from "../src/lib/host-sessions";
 import { createHostStream, type StoredHostEvent } from "../src/lib/host-stream";
 import { validateHostSnapshot } from "../src/lib/host-recovery";
-import type { Snapshot } from "../src/lib/types";
+import type { Snapshot, Session } from "../src/lib/types";
 
 const fixture = () =>
   structuredClone(data) as unknown as {
@@ -90,4 +90,21 @@ it("rejects missing mutations, malformed versions and identity collisions withou
   expect(snapshot).toEqual(before);
   for (const hostSessionRevision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
     expect(() => validateHostSnapshot({ ...snapshot, hostSessionRevision })).toThrow();
+});
+
+it("replays archival without deleting messages or creating a second session", () => {
+  const session = { id: "s", messages: [{ id: "kept" }], nativeIds: {} } as unknown as Session;
+  const initial = { sessions: [session], hostSessionRevision: 0 };
+  const event = {
+    sequence: 1,
+    commandId: "archive",
+    sessionId: "s",
+    kind: "session.changed",
+    at: 1,
+    data: { revision: 1, mutation: { create: [], invalidateNative: [], archive: { s: 123 } } },
+  };
+  const projected = projectHostSessions(initial, event);
+  expect(projected.sessions[0].archivedAt).toBe(123);
+  expect(projected.sessions[0].messages).toEqual(session.messages);
+  expect(projectHostSessions(projected, event).sessions).toBe(projected.sessions);
 });

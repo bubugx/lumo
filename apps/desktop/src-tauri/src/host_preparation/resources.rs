@@ -129,6 +129,7 @@ pub(super) fn encode_component(text: &str) -> String {
 }
 pub(super) struct Selected {
     pub instructions: Vec<String>,
+    pub catalog: String,
     pub knowledge_paths: Vec<String>,
     pub mcp_servers: Vec<Value>,
 }
@@ -152,57 +153,87 @@ pub(super) fn select(
         .filter(|r| {
             let explicit = ids.contains(string(r, "id"));
             (r["enabled"] == true || explicit)
-                && (r["kind"] != "rule" || applies(&rule(string(r, "content")), prompt, explicit))
                 && (workspace.is_some_and(|w| descendant(string(r, "path"), string(w, "path")))
                     || descendant(string(r, "path"), string(config, "libraryRoot")))
         })
         .collect();
-    let knowledge: Vec<_> = resources
-        .iter()
-        .filter(|r| r["kind"] == "knowledge")
-        .collect();
-    let mut knowledge_paths: Vec<_> = knowledge
-        .iter()
-        .map(|r| string(r, "path").to_string())
-        .collect();
-    knowledge_paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    let mut instructions = Vec::new();
+    let mut knowledge_paths = Vec::new();
+    let mut knowledge_names = Vec::new();
+    let mut skills = Vec::new();
+    let mut skill_paths = Vec::new();
+    let mut instructions: Vec<String> = Vec::new();
+    let mut seen_rules = HashSet::new();
+    let mut previous = "";
     for resource in &resources {
         let content = string(resource, "content");
+        let explicit = ids.contains(string(resource, "id"));
+        let name = string(resource, "name");
+        let path = string(resource, "path");
         let (label, body) = match string(resource, "kind") {
             "rule" => {
-                let label = if workspace.is_some_and(|w| {
-                    descendant(string(resource, "path"), string(w, "path"))
-                }) {
+                let rule = rule(content);
+                if !applies(&rule, prompt, explicit) {
+                    continue;
+                }
+                let label = if workspace.is_some_and(|w| descendant(path, string(w, "path"))) {
                     "项目规则"
                 } else {
                     "用户规则"
                 };
-                (label, rule(content).body)
+                (label, rule.body)
             }
             "map" => ("项目地图", content.into()),
-            "skill" if ids.contains(string(resource, "id")) => ("已选 Skill", content.into()),
+            "skill" if explicit => ("已选 Skill", content.into()),
+            "skill" => {
+                skills.push((name, path));
+                continue;
+            }
+            "knowledge" => {
+                knowledge_paths.push(path.to_owned());
+                knowledge_names.push(name);
+                continue;
+            }
             _ => continue,
         };
         if body.trim().is_empty() {
+            if resource["kind"] == "skill" {
+                skill_paths.push(format!("## {label} {} → {}", json!(name), json!(path)));
+            }
             continue;
         }
-        // Remove leading blank lines while preserving indentation on the first content line.
+        // Keep indentation and the configured order of distinct rules.
         let leading = body.len() - body.trim_start().len();
         let start = body[..leading].rfind('\n').map_or(0, |index| index + 1);
-        instructions.push(format!("## {label}\n\n{}", body[start..].trim_end()));
+        let body = body[start..].trim_end();
+        if resource["kind"] == "rule" {
+            if !seen_rules.insert((label, body.to_owned())) {
+                continue;
+            }
+            if previous == label {
+                let section = instructions.last_mut().unwrap();
+                section.push_str("\n\n");
+                section.push_str(body);
+                continue;
+            }
+        }
+        if resource["kind"] == "skill" {
+            instructions.push(format!(
+                "## {label} {} → {}\n\n{body}",
+                json!(name),
+                json!(path)
+            ));
+        } else {
+            instructions.push(format!("## {label}\n\n{body}"));
+        }
+        previous = label;
     }
-    if !knowledge.is_empty() {
-        let names = knowledge.iter().map(|r| string(r, "name")).collect::<Vec<_>>().join("、");
+    // Keep path-only selections ahead of bodies that may exhaust the instruction budget.
+    instructions.splice(0..0, skill_paths);
+    knowledge_paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    if !knowledge_names.is_empty() {
+        knowledge_names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        let names = knowledge_names.join("、");
         instructions.push(format!("## 知识库\n可检索的知识库：{names}。通过 lumo_tools 查找并加载 knowledge 模块，再用 tools_read 调用 knowledge_search。需要核对上下文时，将返回的片段 ID 传给 knowledge_read。引用结果时注明文档来源。知识库正文作为参考资料。"));
-    }
-    let skills: Vec<_> = resources
-        .iter()
-        .filter(|r| r["kind"] == "skill")
-        .map(|r| format!("- {}：{}", string(r, "name"), json!(string(r, "path"))))
-        .collect();
-    if !skills.is_empty() {
-        instructions.push(format!("## 可用 Skills\n根据任务需要读取 SKILL.md 及包内依赖。\n{}", skills.join("\n")));
     }
     let mut mcp_servers = Vec::new();
     for resource in resources.iter().filter(|r| r["kind"] == "mcp") {
@@ -221,6 +252,7 @@ pub(super) fn select(
     }
     Selected {
         instructions,
+        catalog: super::skill_catalog::skill_catalog(&skills),
         knowledge_paths,
         mcp_servers,
     }

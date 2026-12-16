@@ -122,7 +122,15 @@ export function workflowAuthoringContext(state: Hub, session?: Session) {
     profiles.find((profile) => profile.id === session?.profileId)?.id ||
     (!agentId ? profiles[0]?.id : undefined);
   const nativeModel = !profileId && agentId === session?.agentId ? session?.nativeModel : undefined;
-  return { profiles, agents, agentId, profileId, nativeModel };
+  const references = [
+    ...state.roles.map(({ id, name }) => ({ id: "role:" + id, name, kind: "role" })),
+    ...workflowResources(state, session).map(({ id, name, kind }) => ({
+      id: "resource:" + id,
+      name,
+      kind,
+    })),
+  ];
+  return { profiles, agents, agentId, profileId, nativeModel, references };
 }
 
 export const workflowAuthoringInstructions = [

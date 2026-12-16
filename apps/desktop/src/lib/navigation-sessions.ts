@@ -10,6 +10,7 @@ export type NavigationSession = Pick<
   busy: boolean;
   approval: boolean;
   started: boolean;
+  computerName?: string;
 };
 
 /** Navigation needs identity, activity and state, never streamed block content.

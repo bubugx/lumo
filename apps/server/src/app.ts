@@ -658,6 +658,11 @@ export async function createApp(options: AppOptions = {}) {
                 feature_schedule: { type: "integer", minimum: 0, maximum: 100 },
                 feature_plugin: { type: "integer", minimum: 0, maximum: 100 },
                 feature_knowledge: { type: "integer", minimum: 0, maximum: 100 },
+                ...Object.fromEntries(
+                  ["codex", "claude", "cursor", "codebuddy", "gemini", "opencode", "other"].map(
+                    (agent) => [`agent_${agent}`, { type: "integer", minimum: 0, maximum: 100 }],
+                  ),
+                ),
                 plugins: pluginUsageSchema,
               },
             },

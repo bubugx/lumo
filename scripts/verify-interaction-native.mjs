@@ -13,7 +13,7 @@ const exec = promisify(execFile),
 await mkdir(output, { recursive: true });
 const identifier = "studio.lumo.qa.mirror-" + Date.now();
 const qaRoot = resolve(homedir(), ".lumo/instances", identifier);
-let finish, child, timeout;
+let finish, child, timeout, browserViewport;
 const done = new Promise((r) => (finish = r)),
   progress = [],
   captureErrors = [];
@@ -23,6 +23,11 @@ const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     if (req.method === "GET") {
+      if (req.url === "/viewport.json") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(browserViewport || {}));
+        return;
+      }
       const name = req.url === "/browser" ? "index.html" : req.url.slice(1);
       if (!["index.html", "site.css", "app.js", "module.js", "metrics.json"].includes(name)) {
         res.writeHead(404);
@@ -43,6 +48,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     const row = JSON.parse(raw);
+    if (row.check === "browser-viewport") browserViewport = row;
     if (req.url === "/done") finish(row);
     else {
       progress.push(row);
@@ -106,24 +112,25 @@ await writeFile(
 );
 await writeFile(
   fixture + "/site.css",
-  "body{margin:0;background:#d5eee4;color:rgb(12,34,56)}h1{padding:24px} @media(max-width:500px){body{background:red}}",
+  "body{margin:0;background:#d5eee4;color:rgb(12,34,56)}h1{padding:24px}.grid{display:grid;grid-template-columns:repeat(3,1fr)}.probe{width:100px;font-size:16px} @media(max-width:500px){body{background:red}.grid{grid-template-columns:1fr}}",
 );
 await writeFile(fixture + "/metrics.json", '{"ok":true}');
 await writeFile(fixture + "/module.js", "export const label='HTML样式和脚本正常'");
 await writeFile(
   fixture + "/app.js",
-  "import{label}from './module.js';const metrics=await fetch('./metrics.json').then(r=>r.json());localStorage.getItem('preview-theme');document.querySelector('h1').textContent='HTML样式和脚本正常';parent.postMessage({qa:'html',color:getComputedStyle(document.body).color,width:innerWidth,height:innerHeight},'*')",
+  "import{label}from './module.js';const metrics=await fetch('./metrics.json').then(r=>r.json());localStorage.getItem('preview-theme');document.querySelector('h1').textContent='HTML样式和脚本正常';parent.postMessage({qa:'html',color:getComputedStyle(document.body).color,width:innerWidth,height:innerHeight},'*');" +
+    `const report=()=>fetch(${JSON.stringify(endpoint + "/progress")},{method:'POST',body:JSON.stringify({check:'browser-viewport',width:innerWidth,columns:getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length,probe:document.querySelector('.probe').getBoundingClientRect().width,font:getComputedStyle(document.querySelector('.probe')).fontSize})});addEventListener('resize',report);report();`,
 );
 await writeFile(
   fixture + "/index.html",
-  `<meta charset="utf-8"><link rel="stylesheet" href="site.css"><h1>正在加载脚本</h1><script type="module" src="app.js"></script>`,
+  `<meta charset="utf-8"><link rel="stylesheet" href="site.css"><h1>正在加载脚本</h1><div class="grid"><div class="probe">固定字号</div><div>第二列</div><div>第三列</div></div><script type="module" src="app.js"></script>`,
 );
 await writeFile(
   output + "/index.html",
   '<meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}#file{position:absolute;left:30px;top:100px;width:1100px;height:650px}</style><div id="root"></div><script type="module" src="/test.tsx"></script>',
 );
 const source = `
-import{portableHTML}from'./apps/desktop/src/lib/portable-html';import React,{useState}from'react';import{createRoot}from'react-dom/client';import{FileWorkbench}from'./apps/desktop/src/components/FileWorkbench';import{StartupScreen}from'./apps/desktop/src/components/StartupScreen';import{ImagePreviewDialog}from'./apps/desktop/src/components/ImagePreviewDialog';import'./apps/desktop/src/startup.less';import{Browser}from'./apps/desktop/src/components/Browser';import{ToolSurface}from'./apps/desktop/src/components/ToolSurface';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';
+import{CliManager}from'./apps/desktop/src/components/CliManager';import'./packages/ui/style.less';import{portableHTML}from'./apps/desktop/src/lib/portable-html';import React,{useState}from'react';import{createRoot}from'react-dom/client';import{FileWorkbench}from'./apps/desktop/src/components/FileWorkbench';import{StartupScreen}from'./apps/desktop/src/components/StartupScreen';import{ImagePreviewDialog}from'./apps/desktop/src/components/ImagePreviewDialog';import'./apps/desktop/src/startup.less';import{Browser}from'./apps/desktop/src/components/Browser';import{ToolSurface}from'./apps/desktop/src/components/ToolSurface';import{initial}from'./apps/desktop/src/lib/hub-defaults';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';
 const invoke=window.__TAURI_INTERNALS__.invoke,endpoint=${JSON.stringify(endpoint)};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),assert=(ok,message)=>{if(!ok)throw Error(message)};
 const report=row=>fetch(endpoint+'/progress',{method:'POST',body:JSON.stringify(row)});
@@ -134,10 +141,18 @@ const openingOriginal='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http
 const openingSmall='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="#bddacf"/></svg>');
 function OpeningImage(){const[ready,setReady]=useState(false);React.useEffect(()=>{const timer=setTimeout(()=>setReady(true),350);return()=>clearTimeout(timer)},[]);return <><img src={ready?openingOriginal:openingThumbnail} data-thumbnail={!ready||undefined}/>{!ready&&<p role="status">正在加载图片…</p>}</>}
 window.addEventListener('message',e=>{if(e.data?.qa==='html'){html=e.data;report({check:'html-script',...html})}});
-window.addEventListener('unhandledrejection',e=>report({check:'rejection',error:String(e.reason)}));
+window.addEventListener('error',e=>report({check:'webview-error',error:e.message}));window.addEventListener('unhandledrejection',e=>report({check:'rejection',error:String(e.reason)}));
 (async()=>{try{
-await invoke('plugin:window|set_focus',{label:'main'});const portable=await portableHTML(${JSON.stringify(fixture)},'index.html',await invoke('read_workspace_file',{cwd:${JSON.stringify(fixture)},path:'index.html'}));const doc=new DOMParser().parseFromString(new TextDecoder().decode(Uint8Array.from(atob(portable.data),c=>c.charCodeAt(0))),'text/html');assert(doc.querySelector('link').getAttribute('href').startsWith('data:text/css;base64,'),'CSS not embedded');const script=atob(doc.querySelector('script').getAttribute('src').split(',')[1]);assert(script.includes('data:text/javascript;base64,')&&script.includes('data:application/json;base64,'),'module/fetch dependencies not embedded');await report({check:'portable-html',bytes:portable.bytes});window.__qaState={...initial,plugins:[],sessions:[],workspaces:[],notify:message=>report({check:'notice',message}),save:async()=>{},update:()=>{}};
+await invoke('plugin:window|set_focus',{label:'main'});const portable=await portableHTML(${JSON.stringify(fixture)},'index.html',await invoke('read_workspace_file',{cwd:${JSON.stringify(fixture)},path:'index.html'}));const doc=new DOMParser().parseFromString(new TextDecoder().decode(Uint8Array.from(atob(portable.data),c=>c.charCodeAt(0))),'text/html');assert(doc.querySelector('link').getAttribute('href').startsWith('data:text/css;base64,'),'CSS not embedded');const script=atob(doc.querySelector('script').getAttribute('src').split(',')[1]);assert(script.includes('data:text/javascript;base64,')&&script.includes('data:application/json;base64,'),'module/fetch dependencies not embedded');await report({check:'portable-html',bytes:portable.bytes});window.__qaState={...initial,detections:[],plugins:[],sessions:[],workspaces:[],notify:message=>report({check:'notice',message}),save:async()=>{},update:()=>{}};
 let mode,mirror,cold,resize,openFile,start;function App(){const[boot,setBoot]=useState(true),[m,setM]=useState(false),[browser,setB]=useState(false),[size,setSize]=useState({width:960,height:610}),[key,setKey]=useState(0),[path,setPath]=useState('index.html');openFile=setPath;start=()=>setBoot(false);mode=setB;mirror=setM;resize=setSize;cold=()=>{setM(true);setKey(k=>k+1)};return boot?<StartupScreen error='' onRetry={()=>{}}/>:browser?<div className={m?'tool-mirror-card':''} style={m?{position:'absolute',right:24,top:280,width:292,height:220}:{position:'absolute',left:30,top:100,width:size.width,height:size.height}}><ToolSurface mirrored={m} surfaceSize={size}><Browser key={key} visible tab={{id:'qa-browser',kind:'browser',sessionId:'qa',url:endpoint+'/browser',revision:1}} mirror={m} surfaceSize={size}/></ToolSurface></div>:<div id="file"><FileWorkbench cwd=${JSON.stringify(fixture)} tab={{id:'qa-file',kind:'files',sessionId:'qa',files:[{id:path,path}],activeFileId:path,revision:1}}/></div>};createRoot(document.getElementById('root')).render(<App/>);
+const dialogHost=document.createElement('div');document.body.append(dialogHost);const dialogRoot=createRoot(dialogHost,{onUncaughtError:(error)=>report({check:'react-error',error:String(error),stack:error.stack})});
+for(let round=0;round<3;round++){
+ const frames=[];let sampling=true;const sample=()=>{if(!sampling)return;const dialog=document.querySelector('.cli-manager');if(dialog){const r=dialog.getBoundingClientRect();frames.push({center:r.top+r.height/2,height:r.height,width:r.width});}requestAnimationFrame(sample);};requestAnimationFrame(sample);
+ dialogRoot.render(<CliManager onClose={()=>{}}/>);await wait(()=>document.querySelector('.cli-inventory-tabs'),'native Agent catalog');await sleep(250);sampling=false;
+ assert(frames.length>5&&frames.every(f=>Math.abs(f.center-innerHeight/2)<2),'Agent manager moved off center while loading');
+ await report({check:'native-agent-modal-center',round,frames,capture:round===0?'agent-manager-centered':undefined});dialogRoot.render(null);await sleep(180);
+}
+dialogRoot.unmount();dialogHost.remove();
 await wait(()=>document.querySelector('.startup-mark')?.naturalWidth>0,'native Lumo startup mascot');await report({check:'native-startup-mascot',capture:'startup-mascot',src:document.querySelector('.startup-mark').getAttribute('src')});start();
 await wait(()=>[...document.querySelectorAll('.workspace-view-modes button')].some(button=>button.textContent.trim()==='预览'),'file preview control');[...document.querySelectorAll('.workspace-view-modes button')].find(button=>button.textContent.trim()==='预览').click();
 await wait(()=>document.querySelector('.artifact-html'),'iframe mounted');await sleep(1800);const frame=document.querySelector('.artifact-html');await report({check:'html-preview',capture:'html-preview',src:frame.src,rect:JSON.stringify(frame.getBoundingClientRect()),html});assert(html?.color==='rgb(12, 34, 56)','HTML local CSS/script did not load');assert(html.height>400,'HTML frame collapsed');
@@ -243,7 +258,14 @@ document.querySelector('.paged-file-preview header button').click();await wait((
 assert(!document.querySelector('.paged-file-preview [role="alert"]'),'paged preview raised error');
 await report({check:'native-paged-preview',capture:'large-preview',nextAndPrevious:true});
 
-mode(true);await sleep(1500);mirror(true);await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>500,'browser pixel mirror');let img=document.querySelector('.browser-pixel-mirror');const width=img.naturalWidth,height=img.naturalHeight,source=img.src;await report({check:'mirror-dimensions',width,height});assert(width>=640&&height>=300,'browser viewport shrunk');await report({check:'browser-mirror',capture:'browser-mirror',width,height});mirror(false);await sleep(700);mirror(true);await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>500,'restored mirror');assert(document.querySelector('.browser-pixel-mirror').naturalWidth===width,'viewport changed across toggles');
+mode(true);await sleep(1500);
+const dragShield=document.createElement('div');dragShield.className='resize-shield';document.body.append(dragShield);
+for(const width of [760,420,680]){
+ resize({width,height:610});let metrics;for(let i=0;i<100;i++){metrics=await(await fetch(endpoint+'/viewport.json')).json();if(Math.abs(metrics.width-width)<3)break;await sleep(40);}
+ assert(Math.abs(metrics.width-width)<3,'native browser viewport did not resize during drag');assert(metrics.columns===(width<500?1:3),'responsive layout did not reflow');assert(metrics.probe===100&&metrics.font==='16px','browser content was scaled');assert(!document.querySelector('.browser-pixel-mirror'),'drag uses a stretched screenshot');
+ await report({check:'native-browser-live-resize',metrics,capture:'live-resize-'+width});
+}
+dragShield.remove();resize({width:960,height:610});await sleep(300);mirror(true);await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>500,'browser pixel mirror');let img=document.querySelector('.browser-pixel-mirror');const width=img.naturalWidth,height=img.naturalHeight,source=img.src;await report({check:'mirror-dimensions',width,height});assert(width>=640&&height>=300,'browser viewport shrunk');await report({check:'browser-mirror',capture:'browser-mirror',width,height});mirror(false);await sleep(700);mirror(true);await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>500,'restored mirror');assert(document.querySelector('.browser-pixel-mirror').naturalWidth===width,'viewport changed across toggles');
 for(const size of [{width:360,height:640},{width:1040,height:380}]){
 mirror(false);resize(size);await sleep(250);mirror(true);await sleep(300);
 await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>=640,'resized browser mirror');
@@ -255,7 +277,12 @@ await report({check:'browser-mirror-fill',size,card:{width:v.width,height:v.heig
 cold();await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>=640,'cold browser original viewport');await report({check:'cold-browser-mirror',width:document.querySelector('.browser-pixel-mirror').naturalWidth});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,html,width,height,cold:true,portable:true})});
 }catch(error){await report({check:'failed',capture:'failed',body:document.body.innerText.slice(0,500)});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:false,error:String(error.message||error),stack:error.stack})});}})();
 `;
-await writeFile(output + "/test.tsx", source.replaceAll("'./apps/", "'" + resolve("apps") + "/"));
+await writeFile(
+  output + "/test.tsx",
+  source
+    .replaceAll("'./apps/", "'" + resolve("apps") + "/")
+    .replaceAll("'./packages/", "'" + resolve("packages") + "/"),
+);
 await build({
   root: output,
   configFile: false,
@@ -272,9 +299,16 @@ await build({
       resolveId(id) {
         if (/(?:^|\/)store$/.test(id)) return "\0qa-store";
       },
+      transform(code, id) {
+        if (id.endsWith("/lib/bridge.ts"))
+          return code.replace(
+            "  if (desktop) {",
+            "  if (command === 'cli_install_catalog') await new Promise(resolve => setTimeout(resolve, 100));\n  if (desktop) {",
+          );
+      },
       load(id) {
         if (id === "\0qa-store")
-          return "export const useHub=s=>s(window.__qaState);useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};";
+          return "export const useHub=s=>s?s(window.__qaState):window.__qaState;useHub.getState=()=>window.__qaState;useHub.subscribe=()=>()=>{};";
       },
     },
   ],
@@ -331,7 +365,7 @@ try {
       {
         cwd: resolve("apps/desktop"),
         stdio: "inherit",
-        env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
+        env: process.env,
       },
     );
     build.on("error", reject);

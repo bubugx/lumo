@@ -235,6 +235,11 @@ export function MessageContent({
             />
           ),
         )}
+        {message.role === "user" && message.executionKind && (
+          <Text style={styles.smallMuted}>
+            {message.executionKind === "goal" ? "目标执行" : "循环执行"}
+          </Text>
+        )}
         <MessageChanges message={message} sessionId={sessionId} />
       </View>
     </ArtifactScope>

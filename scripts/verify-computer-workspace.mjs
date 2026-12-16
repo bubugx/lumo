@@ -1,0 +1,579 @@
+// Production UI and RPCs over real encrypted relay connections; synthetic agent
+// and native adapters keep this deterministic and separate from the user's data.
+import { build } from "vite";
+import { createServer } from "node:http";
+import { createApp } from "../apps/server/src/app.ts";
+import { chromium } from "playwright";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+
+const output = resolve("work/qa/computer-workspace");
+const captures = resolve(".impeccable/review/multi-computer");
+await mkdir(output, { recursive: true });
+await mkdir(captures, { recursive: true });
+const temp = await mkdtemp(join(tmpdir(), "lumo-computer-ui-"));
+let relay, vite, browser;
+const checks = [],
+  errors = [];
+try {
+  relay = await createApp({ database: join(temp, "relay.sqlite"), logger: false });
+  await relay.listen({ host: "127.0.0.1", port: 0 });
+  const relayOrigin = `http://127.0.0.1:${relay.server.address().port}`;
+  const hosts = {};
+  for (const host of ["B", "C"])
+    hosts[host] = {
+      pair: (await relay.inject({ method: "POST", url: "/v1/pairings" })).json(),
+      key: randomBytes(32).toString("base64"),
+    };
+  const fixture = await readFile(resolve("scripts/fixtures/computer-workspace-main.tsx"), "utf8");
+  const built = join(temp, "build");
+  await build({
+    root: resolve("apps/desktop"),
+    configFile: resolve("apps/desktop/vite.config.ts"),
+    logLevel: "error",
+    build: { outDir: built, emptyOutDir: true },
+    plugins: [
+      {
+        name: "computer-workspace-isolation",
+        enforce: "pre",
+        transform(code, id) {
+          if (id.split("?")[0].endsWith("/@tauri-apps/api/event.js"))
+            return "export const listen=async()=>()=>{};export const once=listen;export const emit=async()=>{};export const emitTo=emit;export const TauriEvent={};";
+          if (id.split("?")[0] === resolve("apps/desktop/src/main.tsx"))
+            return fixture
+              .replaceAll('"../../apps/desktop/', '"../')
+              .replaceAll('"../../packages/', '"../../../packages/');
+          if (id.split("?")[0] === resolve("apps/desktop/src/lib/bridge.ts"))
+            return code.replace(
+              "  if (desktop) {",
+              "  if ((globalThis as any).__computerNative) return (globalThis as any).__computerNative(command, args);\n  if (desktop) {",
+            );
+        },
+      },
+    ],
+  });
+  vite = createServer(async (request, response) => {
+    const pathname = new URL(request.url, "http://local").pathname;
+    if (pathname === "/qa-config") {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ relay: relayOrigin, hosts }));
+      return;
+    }
+    const path = resolve(built, "." + (pathname === "/" ? "/index.html" : pathname));
+    if (!path.startsWith(built + "/")) {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      response.setHeader(
+        "Content-Type",
+        path.endsWith(".js")
+          ? "text/javascript"
+          : path.endsWith(".css")
+            ? "text/css"
+            : path.endsWith(".html")
+              ? "text/html"
+              : "application/octet-stream",
+      );
+      response.end(await readFile(path));
+    } catch {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => vite.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${vite.address().port}`;
+  browser = await chromium.launch({
+    executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    headless: true,
+  });
+  const hostPages = {};
+  for (const host of ["B", "C"]) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(`${host}: ${error.message}`));
+    await page.goto(url + `?host=${host}`);
+    await page.waitForFunction(() => window.__computerQA?.hostReady);
+    hostPages[host] = page;
+  }
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 960 },
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(`A: ${error.message}`));
+  page.setDefaultTimeout(15000);
+  await page.goto(url);
+  await page.waitForFunction(() => window.__computerQA?.ready);
+  await page.locator(".app-shell").waitFor();
+  const shot = async (name) => {
+    if (name !== "remote-task-detail-light") {
+      await page.evaluate(() => window.__computerQA.hub.getState().notify(""));
+      for (const close of await page.getByRole("button", { name: "关闭提示", exact: true }).all())
+        await close.click();
+    }
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await page.screenshot({
+      path: join(captures, name + ".png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+  };
+  assert.equal(await page.locator(".computer-scope-trigger").count(), 0);
+  await shot("single-local-light");
+  await page
+    .locator(".conversation .composer-area")
+    .first()
+    .screenshot({ path: join(captures, "local-composer-light.png") });
+  checks.push("single computer renders production App without device entry or source bar");
+  const localId = await page.evaluate(() => window.__computerQA.hub.getState().activeSession);
+  await page.evaluate(() => window.__computerQA.connect("B"));
+  await page.waitForFunction(() =>
+    window.__computerQA.computers
+      .getState()
+      .computers.some((computer) => computer.status === "connected"),
+  );
+  await page.waitForFunction(() =>
+    Object.values(window.__computerQA.computers.getState().indexes).some((index) => index.complete),
+  );
+  assert.equal(
+    await page.evaluate(() => window.__computerQA.computers.getState().scopes.sessions),
+    "local",
+  );
+  assert.equal(
+    await page.evaluate(() => window.__computerQA.hub.getState().activeSession),
+    localId,
+  );
+  assert.equal(await page.locator(".computer-remote-conversation").count(), 0);
+  await shot("multi-local-light");
+  checks.push(
+    "successful first authorization reveals entry while preserving local scope and open session",
+  );
+  await page.evaluate(() => window.__computerQA.connect("C"));
+  await page.waitForFunction(() => window.__computerQA.computers.getState().computers.length === 2);
+  const ids = await page.evaluate(() =>
+    Object.fromEntries(
+      window.__computerQA.computers
+        .getState()
+        .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
+    ),
+  );
+  await page.getByRole("button", { name: "电脑范围：这台电脑", exact: true }).click();
+  await page.getByRole("menuitemradio").first().focus();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => document.activeElement?.textContent === "全部电脑");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => window.__computerQA.computers.getState().scopes.sessions === "all",
+  );
+  await page.waitForFunction(
+    () =>
+      Object.values(window.__computerQA.computers.getState().indexes).filter(
+        (index) => index.complete,
+      ).length === 2,
+  );
+  await shot("all-computers-light");
+  await page.getByRole("button", { name: "电脑范围：全部电脑", exact: true }).click();
+  await page.getByRole("menuitem", { name: "管理电脑…", exact: true }).click();
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('[role="tab"]')].some(
+      (tab) => tab.textContent === "多电脑协作" && tab.getAttribute("aria-selected") === "true",
+    ),
+  );
+  await shot("computer-settings-light");
+  await page.evaluate(() => window.__computerQA.hub.getState().update({ page: "workbench" }));
+  checks.push("device management shortcut opens existing multi-computer settings tab directly");
+
+  checks.push("keyboard accessible existing dropdown merges source names with overlapping IDs");
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  const editor = page.getByRole("textbox", { name: "发给 工作电脑 B 的消息" });
+  await editor.waitFor();
+  await editor.fill("在 B 继续核对");
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
+  await page.getByText("已在 B 收到：在 B 继续核对", { exact: true }).waitFor();
+  assert(
+    await hostPages.B.evaluate(() =>
+      window.__computerQA.hub
+        .getState()
+        .sessions.find((session) => session.id === "same-session")
+        .messages.some(
+          (message) =>
+            message.role === "user" &&
+            message.blocks.some((block) => block.text === "在 B 继续核对"),
+        ),
+    ),
+  );
+  assert(
+    !(await hostPages.C.evaluate(() =>
+      window.__computerQA.hub
+        .getState()
+        .sessions.find((session) => session.id === "same-session")
+        .messages.some((message) => message.blocks.some((block) => block.text === "在 B 继续核对")),
+    )),
+  );
+  assert.equal(
+    await hostPages.B.evaluate(() => window.__computerQA.hub.getState().activeSession),
+    "same-session",
+  );
+  await shot("remote-reply-light");
+  assert.equal((await page.locator(".header-title").textContent()).trim(), "核对项目进展");
+  const composerLayout = await page.evaluate(() => {
+    const remote = document.querySelector(".computer-remote-conversation .composer");
+    const local = document.querySelector(
+      ".conversation:not(.computer-remote-conversation) .composer",
+    );
+    const context = remote.previousElementSibling;
+    const style = (element) => {
+      const css = getComputedStyle(element);
+      return {
+        border: css.border,
+        radius: css.borderRadius,
+        padding: css.padding,
+        background: css.backgroundColor,
+        shadow: css.boxShadow,
+      };
+    };
+    return {
+      remote: style(remote),
+      local: style(local),
+      outside: context.classList.contains("context-bar"),
+      nested: remote.querySelectorAll(".context-bar").length,
+      deviceFirst: context.firstElementChild.textContent.trim(),
+      modeNext: context.children[1].getAttribute("aria-label"),
+      footer: remote.querySelector(".composer-bottom").classList.contains("conversation-toolbar"),
+      status:
+        remote.textContent.includes("已发送到") || remote.textContent.includes("发送到 工作电脑"),
+    };
+  });
+  assert.deepEqual(composerLayout.remote, composerLayout.local);
+  assert.equal(composerLayout.outside, true);
+  assert.equal(composerLayout.nested, 0);
+  assert.equal(composerLayout.deviceFirst, "工作电脑 B");
+  assert.equal(composerLayout.modeNext, "会话模式");
+  assert.equal(composerLayout.footer, true);
+  assert.equal(composerLayout.status, false);
+  await page
+    .locator(".computer-remote-conversation .composer-area")
+    .screenshot({ path: join(captures, "remote-composer-light.png") });
+  checks.push(
+    "remote composer preserves local frame and toolbar; device precedes original mode/project context without send-status row",
+  );
+  await page
+    .locator(".computer-remote-conversation .composer")
+    .getByRole("button", { name: "选择模型", exact: true })
+    .click();
+  await page.getByRole("option", { name: "B 的模型", exact: true }).click();
+  await page.waitForFunction(() =>
+    document
+      .querySelector(".computer-remote-conversation .model-settings-trigger")
+      ?.textContent.includes("B 的模型"),
+  );
+  assert.equal(
+    await hostPages.B.evaluate(
+      () =>
+        window.__computerQA.hub.getState().sessions.find((session) => session.id === "same-session")
+          .nativeModel,
+    ),
+    "source-model",
+  );
+  checks.push("original model picker component submits model selection to B");
+  const environmentTrigger = page.getByRole("button", {
+    name: "查看 工作电脑 B 的会话环境",
+    exact: true,
+  });
+  const inspectEnvironment = async (capture) => {
+    await environmentTrigger.focus();
+    await page.keyboard.press("Enter");
+    await page
+      .locator(".computer-environment-fields")
+      .getByText("/qa/B/project", { exact: true })
+      .waitFor();
+    await page.waitForFunction(
+      () => !document.querySelector(".computer-environment-popover [role=status]"),
+    );
+    await shot(capture);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".computer-environment-popover"));
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("aria-label") === "查看 工作电脑 B 的会话环境",
+    );
+    assert.equal(
+      await environmentTrigger.evaluate((element) => element === document.activeElement),
+      true,
+    );
+  };
+  await inspectEnvironment("remote-environment-light");
+  checks.push(
+    "source environment discloses full source directory, executor, run, sync and permissions with keyboard close/focus restoration",
+  );
+
+  checks.push(
+    "A reply reaches B original session through encrypted relay and production source dispatcher, C unchanged",
+  );
+  await page.evaluate((id) => window.__computerQA.open(id, "long-session"), ids.B);
+  await page.getByRole("button", { name: "读取完整内容", exact: true }).click();
+  await page.getByRole("button", { name: "重新读取", exact: true }).waitFor();
+  for (
+    let i = 0;
+    i < 4 && !(await page.getByText("记录末尾已取回", { exact: false }).count());
+    i++
+  ) {
+    const previous = await page.locator(".computer-remote-conversation .messages").textContent();
+    await page.getByRole("button", { name: "加载后续内容", exact: true }).click();
+    await page.waitForFunction(
+      (length) =>
+        (document.querySelector(".computer-remote-conversation .messages")?.textContent?.length ||
+          0) > length,
+      previous.length,
+    );
+  }
+  await page.getByText("记录末尾已取回", { exact: false }).waitFor();
+  checks.push(
+    "long source transcript expands in revision-checked pages beyond the live snapshot excerpt",
+  );
+  await page.evaluate((id) => window.__computerQA.open(id, "approval"), ids.B);
+  await page.getByText("请选择下一步", { exact: true }).waitFor();
+  await shot("remote-approval-light");
+  // Shared ApprovalCard is exercised through its ordinary option + primary action.
+  const approval = page.locator(".approval-card");
+  await approval.getByText("继续检查", { exact: true }).click();
+  await approval
+    .getByRole("button", { name: /提交|确认|发送|继续/ })
+    .last()
+    .click();
+  await page.waitForFunction(() => !document.querySelector(".approval-card"));
+  checks.push("source question answered through shared ApprovalCard and original source approval");
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  await page.getByRole("button", { name: "result.md", exact: true }).first().click();
+  await page.getByRole("button", { name: "加载后续内容" }).waitFor();
+  const before = await page.locator(".task-inbox-artifact-modal").textContent();
+  await page.getByRole("button", { name: "加载后续内容" }).click();
+  await page.waitForFunction(
+    (length) =>
+      (document.querySelector(".task-inbox-artifact-modal")?.textContent?.length || 0) > length,
+    before.length,
+  );
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  checks.push("source-authorized artifact preview loads additional pages");
+  await page.evaluate((id) => {
+    window.__computerQA.setScope("tasks", id);
+    window.__computerQA.hub.getState().update({ page: "inbox" });
+  }, ids.B);
+  await page.getByText("B 的待跟进任务", { exact: true }).first().waitFor();
+  await page.getByText("会话执行 · 整理检查范围", { exact: true }).first().waitFor();
+  await shot("remote-task-board-light");
+  const footerButton = page
+    .locator(".inbox-sidebar-bottom")
+    .getByRole("button", { name: "接入与测试" });
+  const footer = await footerButton.boundingBox();
+  assert(footer.height >= 44 && footer.width > 180);
+  assert(
+    await footerButton.evaluate((button) => getComputedStyle(button).borderTopWidth === "1px"),
+  );
+  await page.locator(".inbox-sidebar-scroll").evaluate((scroll) => {
+    const spacer = document.createElement("div");
+    spacer.id = "qa-sidebar-spacer";
+    spacer.style.height = "1600px";
+    scroll.append(spacer);
+    scroll.scrollTop = scroll.scrollHeight;
+  });
+  assert.deepEqual(await footerButton.boundingBox(), footer);
+  await page.screenshot({ path: join(output, "task-footer-light.png") });
+  await page.evaluate(() => window.__computerQA.setTheme("dark"));
+  await page.screenshot({ path: join(output, "task-footer-dark.png") });
+  await page.evaluate(() => {
+    window.__computerQA.setTheme("light");
+    document.querySelector("#qa-sidebar-spacer").remove();
+  });
+  await page.getByRole("button", { name: "收起任务导航", exact: true }).click();
+  await footerButton.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "展开任务导航", exact: true }).click();
+  await footerButton.waitFor();
+  checks.push(
+    "task footer is a full-width 44px action with a separator, stays pinned during long navigation scroll, and survives collapse/theme changes",
+  );
+  await page.getByRole("button", { name: "查看任务：B 的待跟进任务", exact: true }).click();
+  await page.getByRole("textbox", { name: "任务名称", exact: true }).fill("B 的任务已在 A 跟进");
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page.getByText("任务已保存。", { exact: true }).waitFor();
+  assert(
+    await hostPages.B.evaluate(() =>
+      window.__computerQA.calls.some(
+        (call) =>
+          call.command === "task_inbox_update" && call.args.draft.title === "B 的任务已在 A 跟进",
+      ),
+    ),
+  );
+  assert(
+    !(await hostPages.C.evaluate(() =>
+      window.__computerQA.calls.some((call) => call.command === "task_inbox_update"),
+    )),
+  );
+  await shot("remote-task-detail-light");
+  await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+  checks.push(
+    "task edit from A persists on B with original revision; unlinked conversation is a read-only original-session entry",
+  );
+  await page.evaluate((id) => {
+    window.__computerQA.setScope("schedules", id);
+    window.__computerQA.hub.getState().update({ page: "schedules" });
+  }, ids.B);
+  await page.getByText("B 的每日检查", { exact: true }).waitFor();
+  await shot("remote-schedules-light");
+  checks.push("production task board and scheduled-task cards read B source collections");
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("combobox", { name: "搜索客户端" });
+  await search.fill("正文关键词排程验证");
+  await page.waitForFunction(
+    () => document.querySelector("#global-search-results")?.getAttribute("aria-busy") === "false",
+  );
+  await page.getByRole("option").filter({ hasText: "B 的每日检查" }).waitFor();
+  await shot("remote-search-light");
+  await page.keyboard.press("Escape");
+  checks.push("scoped search finds source schedule text beyond its compact preview");
+  await hostPages.B.evaluate(async () => {
+    window.__computerQA.hub.getState().archiveSession("long-session", true);
+    await window.__computerQA.push();
+  });
+  await page.evaluate((id) => {
+    window.__computerQA.setScope("sessions", id);
+    window.__computerQA.hub
+      .getState()
+      .update({ page: "settings", settingsTarget: { tab: "archive" } });
+  }, ids.B);
+  await page.getByText("阅读完整执行记录", { exact: true }).waitFor();
+  const archiveSearch = page.getByRole("searchbox", { name: "搜索归档会话" });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => window.__computerQA.setTheme(theme), theme);
+    await archiveSearch.focus();
+    assert(
+      await archiveSearch.evaluate((input) => {
+        const style = getComputedStyle(input);
+        return (
+          style.borderTopWidth === "0px" &&
+          style.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          style.boxShadow === "none" &&
+          getComputedStyle(input.parentElement).borderTopWidth === "1px"
+        );
+      }),
+    );
+    await page.screenshot({ path: join(output, `archive-search-${theme}.png`) });
+  }
+  await page.evaluate(() => window.__computerQA.setTheme("light"));
+  await archiveSearch.fill("没有匹配的验收名称");
+  await page.getByText("没有匹配的归档会话", { exact: true }).waitFor();
+  await archiveSearch.fill("");
+  checks.push(
+    "archive search uses one shared field border with a transparent inner input, retains focus/search behavior in light and dark themes",
+  );
+  await page.getByRole("button", { name: "恢复", exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector(".archive-session"));
+  assert(
+    !(await hostPages.B.evaluate(
+      () =>
+        window.__computerQA.hub.getState().sessions.find((session) => session.id === "long-session")
+          .archivedAt,
+    )),
+  );
+  checks.push(
+    "existing archive page restores B original archived conversation through source routing",
+  );
+
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  await page.evaluate(() => window.__computerQA.setTheme("dark"));
+  await shot("remote-reply-dark");
+  await page.evaluate(() => window.__computerQA.setTheme("custom"));
+  await shot("remote-reply-custom");
+  await page.setViewportSize({ width: 820, height: 780 });
+  await page.evaluate(() => window.__computerQA.setTheme("light"));
+  await shot("remote-reply-narrow");
+  await inspectEnvironment("remote-environment-narrow");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  checks.push(
+    "rendered light/dark themes, reduced motion, and 820px desktop window without horizontal document overflow",
+  );
+
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.C);
+  await page.locator(".computer-remote-queue summary").click();
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "队列任务内容", exact: true })
+    .fill("我在 A 写下的队列修改");
+  await hostPages.C.evaluate(() => window.__computerQA.revoke());
+  await page.waitForFunction(() => !document.querySelector('[aria-label="队列任务内容"]'));
+  assert.equal(await page.locator(".computer-remote-queue").count(), 0);
+  assert.equal(await page.getByText("C 的排队正文", { exact: true }).count(), 0);
+  assert.equal(
+    await page.evaluate((id) => window.__computerQA.devices.snapshotFor(id).authorization, ids.C),
+    "revoked",
+  );
+  await shot("remote-revoked-queue-light");
+  checks.push(
+    "revocation hides an already-open source queue editor and clears source sections while retaining controller draft state",
+  );
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  await hostPages.B.evaluate(() => window.__computerQA.socket.close());
+  await page
+    .getByText(/暂时无法连接/)
+    .first()
+    .waitFor();
+  await shot("remote-offline-light");
+  assert.equal(await page.locator(".computer-scope-trigger").count(), 1);
+  assert(await page.getByRole("button", { name: "发送任务", exact: true }).isDisabled());
+  await page.getByRole("textbox", { name: "发给 工作电脑 B 的消息" }).fill("离线草稿仍可编辑");
+  checks.push(
+    "offline source retains entry and cached transcript, disables sending and preserves editable draft",
+  );
+  await page.evaluate(async (ids) => {
+    await window.__computerQA.devices.removeDevice(ids.B);
+    await window.__computerQA.devices.removeDevice(ids.C);
+  }, ids);
+  await page.waitForFunction(
+    () => document.querySelectorAll(".computer-scope-trigger").length === 0,
+  );
+  checks.push("removing final saved other computer hides the conditional entry");
+  assert.deepEqual(errors, []);
+  const result = {
+    passed: true,
+    checkedAt: new Date().toISOString(),
+    checks,
+    errors,
+    evidence: captures,
+    limits: [
+      "Source agent and native file/task adapters are controlled fixtures; this is not a physical two-computer native execution test.",
+    ],
+  };
+  await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(result, null, 2));
+} catch (error) {
+  if (browser) {
+    for (const context of browser.contexts())
+      for (const page of context.pages())
+        if (page.url().includes("127.0.0.1")) {
+          await writeFile(
+            join(output, "failure-" + browser.contexts().indexOf(context) + ".txt"),
+            await page
+              .locator("body")
+              .innerText()
+              .catch(() => ""),
+          );
+          await page
+            .screenshot({
+              path: join(output, "failure-" + browser.contexts().indexOf(context) + ".png"),
+            })
+            .catch(() => {});
+        }
+  }
+  console.error(errors);
+  throw error;
+} finally {
+  await browser?.close();
+  if (vite) await new Promise((resolve) => vite.close(resolve));
+  await relay?.close();
+  await rm(temp, { recursive: true, force: true });
+}

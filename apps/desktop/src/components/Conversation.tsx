@@ -63,9 +63,11 @@ const RoleForm = lazyView(() => import("./Management").then((m) => ({ default: m
 export const Conversation = memo(function Conversation({
   sessionId,
   embedded = false,
+  hidden = false,
 }: {
   sessionId?: string;
   embedded?: boolean;
+  hidden?: boolean;
 } = {}) {
   const s = useHub(
     useShallow((state) => ({
@@ -315,7 +317,7 @@ export const Conversation = memo(function Conversation({
   }, [embedded]);
   const { scroll, content, atBottom, bottom } = useConversationScroll(session?.id);
   const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
-  const agent = installed.find((a) => a.id === session?.agentId) || installed[0];
+  const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
   const project = s.workspaces.find((w) => w.id === workspaceId);
   useEffect(() => {
     let disposed = false;
@@ -614,6 +616,9 @@ export const Conversation = memo(function Conversation({
   };
   return (
     <section
+      hidden={hidden}
+      inert={hidden}
+      style={hidden ? { display: "none" } : undefined}
       className={`conversation ${!session?.messages.length ? "is-empty" : ""}${embedded ? " embedded-conversation" : ""}`}
       data-session-id={session?.id}
       ref={conversationRef}
@@ -642,15 +647,6 @@ export const Conversation = memo(function Conversation({
           来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
           的协作任务，结果会回传到来源会话。
         </div>
-      )}
-      {session?.inboxId && !embedded && (
-        <UiButton
-          className="plain"
-          style={{ alignSelf: "center", fontSize: 12, marginTop: 8 }}
-          onClick={() => s.update({ page: "inbox", inboxTargetId: session.inboxId })}
-        >
-          来自任务收件箱 · 查看任务与来源
-        </UiButton>
       )}
       <div className="conversation-scroll" ref={scroll}>
         <div className="conversation-content" ref={content}>

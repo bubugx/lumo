@@ -1,0 +1,423 @@
+import { useEffect, useMemo } from "react";
+import { create } from "zustand";
+import type {
+  TaskInboxAction,
+  TaskInboxDraft,
+  TaskInboxItem,
+  TaskInboxPage,
+} from "@lumo/protocol/task-inbox";
+import { computerObjectId, computerReference, sourceObjectId } from "./computer-identity";
+import {
+  computerName,
+  computerRequest,
+  openComputerSession,
+  useComputerWorkspace,
+} from "./computer-workspace";
+import { devices } from "./devices";
+import {
+  emptyInboxPage,
+  createTaskInboxClient,
+  taskInbox,
+  useTaskInbox,
+  type TaskInboxClient,
+} from "./task-inbox";
+import { taskInboxExecutionUnavailable } from "./task-inbox-availability";
+import { useHub } from "./store";
+import { computerSessionSummaries } from "./computer-session-index";
+import { errorText } from "./bridge";
+
+type PageState = { page: TaskInboxPage; loading: boolean; error: string; updated: number };
+export const useComputerTasks = create<{ pages: Record<string, PageState> }>(() => ({ pages: {} }));
+const pending = new Map<string, Promise<TaskInboxPage>>();
+const clients = new Map<string, TaskInboxClient>();
+export function mapComputerDraft(deviceId: string, draft: TaskInboxDraft): TaskInboxDraft {
+  return {
+    ...draft,
+    ...Object.fromEntries(
+      (["workspaceId", "agentId", "profileId"] as const).map((key) => [
+        key,
+        draft[key] ? computerObjectId(deviceId, draft[key]) : "",
+      ]),
+    ),
+  };
+}
+export function mapComputerTask(deviceId: string, item: TaskInboxItem): TaskInboxItem {
+  return {
+    ...item,
+    ...mapComputerDraft(deviceId, item),
+    id: computerObjectId(deviceId, item.id),
+    sessionId: item.sessionId ? computerObjectId(deviceId, item.sessionId) : undefined,
+    source: {
+      ...item.source,
+      sessionId: item.source.sessionId
+        ? computerObjectId(deviceId, item.source.sessionId)
+        : undefined,
+    },
+    original: item.original ? mapComputerDraft(deviceId, item.original) : undefined,
+    resources: item.resources?.map((resource) => ({
+      ...resource,
+      sessionId: computerObjectId(deviceId, resource.sessionId),
+    })),
+  };
+}
+function sourceDraft(deviceId: string, draft: TaskInboxDraft) {
+  return {
+    ...draft,
+    ...Object.fromEntries(
+      (["workspaceId", "agentId", "profileId"] as const).map((key) => [
+        key,
+        sourceObjectId(draft[key], deviceId),
+      ]),
+    ),
+  };
+}
+function sourceTaskArgs(deviceId: string, method: string, args: Record<string, unknown> = {}) {
+  const result = { ...args };
+  for (const key of ["id", "sessionId"] as const)
+    if (typeof result[key] === "string" && result[key])
+      result[key] = sourceObjectId(result[key] as string, deviceId);
+  if (result.draft) result.draft = sourceDraft(deviceId, result.draft as TaskInboxDraft);
+  if (result.proposal) {
+    const proposal = result.proposal as { draft: TaskInboxDraft };
+    result.proposal = { ...proposal, draft: sourceDraft(deviceId, proposal.draft) };
+  }
+  if (result.request) {
+    const request = result.request as TaskInboxAction;
+    const before = computerReference(request.beforeId);
+    if (request.beforeId && (!before || before.deviceId !== deviceId))
+      throw Error("不能通过排序把任务移动到另一台电脑。请在目标电脑范围内排序。");
+    result.request = { ...request, id: sourceObjectId(request.id, deviceId), beforeId: before?.id };
+  }
+  return { method, args: result };
+}
+
+export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
+  const active = pending.get(deviceId);
+  if (active) return active;
+  const previous = useComputerTasks.getState().pages[deviceId];
+  const publish = (state: PageState) => {
+    if (useComputerWorkspace.getState().computers.some((computer) => computer.id === deviceId))
+      useComputerTasks.setState((current) => ({ pages: { ...current.pages, [deviceId]: state } }));
+  };
+  publish({
+    page: previous?.page || emptyInboxPage,
+    loading: true,
+    error: "",
+    updated: previous?.updated || 0,
+  });
+  const request = (async () => {
+    try {
+      let offset = 0;
+      const items = new Map<string, TaskInboxItem>();
+      let counts = { ...emptyInboxPage.counts };
+      for (;;) {
+        const page = await computerRequest<TaskInboxPage>(deviceId, "task_inbox_list", {
+          offset,
+          limit: 100,
+        });
+        counts = page.counts;
+        for (const item of page.items)
+          if (item.state !== "dismissed") items.set(item.id, mapComputerTask(deviceId, item));
+        offset += page.items.length;
+        if (offset >= page.total) break;
+        if (!page.items.length) throw Error("任务列表未取回完整，请刷新。");
+      }
+      const page = { items: [...items.values()], total: items.size, counts };
+      publish({ page, loading: false, error: "", updated: Date.now() });
+      return page;
+    } catch (error) {
+      publish({
+        page: previous?.page || emptyInboxPage,
+        loading: false,
+        error: errorText(error),
+        updated: previous?.updated || 0,
+      });
+      if (previous) return previous.page;
+      throw error;
+    }
+  })().finally(() => pending.delete(deviceId));
+  pending.set(deviceId, request);
+  return request;
+}
+
+export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskInboxDraft {
+  if (item)
+    return {
+      title: item.title,
+      instruction: item.instruction,
+      note: item.note,
+      workspaceId: item.workspaceId,
+      agentId: item.agentId,
+      profileId: item.profileId,
+      nativeModel: item.nativeModel,
+      reasoningEffort: item.reasoningEffort,
+      permissionMode: item.permissionMode,
+      parameters: { ...item.parameters },
+    };
+  const agent = devices.snapshotFor(deviceId)?.snapshot.agents[0];
+  return {
+    title: "",
+    instruction: "",
+    note: "",
+    workspaceId: "",
+    agentId: agent ? computerObjectId(deviceId, agent.id) : "",
+    profileId: "",
+    permissionMode: "ask",
+    parameters: {},
+  };
+}
+
+export function computerTaskClient(deviceId?: string): TaskInboxClient {
+  if (!deviceId || deviceId === "local" || deviceId === "all") return taskInbox;
+  const old = clients.get(deviceId);
+  if (old) return old;
+  const client = createTaskInboxClient({
+    async request<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+      if (!devices.snapshotFor(deviceId)?.snapshot.capabilities?.includes("desktop_workspace_v1"))
+        throw Error(`请更新 ${computerName(deviceId)} 上的 Lumo，以管理完整任务看板。`);
+      const request = sourceTaskArgs(deviceId, method, args);
+      const value = await computerRequest<TaskInboxItem | TaskInboxPage>(
+        deviceId,
+        request.method,
+        request.args,
+      );
+      return (
+        "items" in value
+          ? { ...value, items: value.items.map((item) => mapComputerTask(deviceId, item)) }
+          : mapComputerTask(deviceId, value)
+      ) as T;
+    },
+    refresh: () => refreshComputerTasks(deviceId),
+    listAll: () => refreshComputerTasks(deviceId),
+    draft: (item) => computerTaskDraft(deviceId, item),
+    openSession(item) {
+      const session = computerReference(item.sessionId);
+      if (!session) throw Error("任务尚无执行会话。");
+      openComputerSession(session.deviceId, session.id);
+    },
+  });
+  clients.set(deviceId, client);
+  return client;
+}
+
+export function computerTaskClientFor(item: TaskInboxItem | string) {
+  return computerTaskClient(computerReference(typeof item === "string" ? item : item.id)?.deviceId);
+}
+
+/** Per-item dispatch means an open detail remains bound even when its browsing filter changes. */
+export const routedTaskInbox: TaskInboxClient = {
+  ...taskInbox,
+  get: (id) => computerTaskClientFor(id).get(id),
+  resource: (item, resource, remove) =>
+    computerTaskClientFor(item).resource(item, resource, remove),
+  action: (item, action) => computerTaskClientFor(item).action(item, action),
+  move: (item, stage, beforeId, note) => {
+    // A mixed board may place another computer's card next to this card. Stage
+    // changes stay on the owner; cross-computer ordering has no source meaning.
+    const owner = computerReference(item.id)?.deviceId;
+    const beforeOwner = computerReference(beforeId)?.deviceId;
+    return computerTaskClientFor(item).move(
+      item,
+      stage,
+      owner === beforeOwner && !computerReference(beforeId)?.id.startsWith("view-session/")
+        ? beforeId
+        : undefined,
+      note,
+    );
+  },
+  review: (item, verdict, note) => computerTaskClientFor(item).review(item, verdict, note),
+  reorder: (item, beforeId) => computerTaskClientFor(item).reorder(item, beforeId),
+  update: (item, action, draft) => computerTaskClientFor(item).update(item, action, draft),
+  start: (item, draft) => computerTaskClientFor(item).start(item, draft),
+  openSession: (item) => computerTaskClientFor(item).openSession(item),
+  remove: async (items) => {
+    for (const item of items) await computerTaskClientFor(item).remove([item]);
+  },
+};
+
+export function computerTaskUnavailable(
+  draft: Parameters<typeof taskInboxExecutionUnavailable>[0],
+  hub: Parameters<typeof taskInboxExecutionUnavailable>[1],
+) {
+  const reference =
+    computerReference("id" in draft ? draft.id : draft.agentId) || computerReference(draft.agentId);
+  if (!reference) return taskInboxExecutionUnavailable(draft, hub);
+  const state = devices.snapshotFor(reference.deviceId);
+  if (state?.status !== "connected") return "执行电脑暂时无法连接，请重新连接后操作。";
+  if (!state.snapshot.capabilities?.includes("desktop_workspace_v1"))
+    return "请更新执行电脑上的 Lumo。";
+  if (draft.controlPending) return "停止尚未确认，请先核对原执行。";
+  if (!state.snapshot.agents.some((agent) => agent.id === computerReference(draft.agentId)?.id))
+    return "执行电脑上的执行器不可用，请重新选择。";
+  if (
+    draft.workspaceId &&
+    !state.snapshot.workspaces.some(
+      (workspace) => workspace.id === computerReference(draft.workspaceId)?.id,
+    )
+  )
+    return "执行电脑上的项目尚未同步或已移除。";
+  return "";
+}
+
+export function useComputerTaskPage() {
+  const scope = useComputerWorkspace((state) => state.scopes.tasks);
+  const computers = useComputerWorkspace((state) => state.computers);
+  const pages = useComputerTasks((state) => state.pages);
+  const local = useTaskInbox((state) => state.page);
+  const indexes = useComputerWorkspace((state) => state.indexes);
+  const localSessions = useHub((state) => state.sessions);
+  useEffect(() => {
+    if (scope === "local") return;
+    const selected = computers.filter((computer) => scope === "all" || computer.id === scope);
+    const versions = new Map<string, string | undefined>();
+    const refresh = () => {
+      for (const computer of selected) {
+        const connection = devices.snapshotFor(computer.id);
+        if (connection?.status !== "connected") continue;
+        const version = connection.snapshot.taskCenterVersion;
+        if (!versions.has(computer.id) || versions.get(computer.id) !== version) {
+          versions.set(computer.id, version);
+          void refreshComputerTasks(computer.id).catch(() => {});
+        }
+      }
+    };
+    refresh();
+    return devices.subscribe(refresh);
+  }, [scope, computers]);
+  const page = useMemo(
+    () => computerTaskPageSnapshot(scope),
+    [scope, computers, pages, local, indexes, localSessions],
+  );
+  const read = async () => {
+    if (scope === "local") {
+      const page = await taskInbox.listAll();
+      useTaskInbox.setState({ page });
+      return;
+    }
+    const requests: Promise<unknown>[] = [];
+    if (scope === "local" || scope === "all")
+      requests.push(taskInbox.listAll().then((page) => useTaskInbox.setState({ page })));
+    if (scope !== "local")
+      for (const computer of computers)
+        if ((scope === "all" || computer.id === scope) && computer.status === "connected")
+          requests.push(refreshComputerTasks(computer.id));
+    await Promise.allSettled(requests);
+  };
+  return { scope, page, pages, refresh: read };
+}
+
+export function computerTaskPageSnapshot(scope: string): TaskInboxPage {
+  const local = useTaskInbox.getState().page;
+  const computers = useComputerWorkspace.getState().computers;
+  const pages = useComputerTasks.getState().pages;
+  if (scope === "local" || !computers.length) return local;
+  const items = scope === "all" ? [...local.items] : [];
+  const counts = scope === "all" ? { ...local.counts } : { ...emptyInboxPage.counts };
+  for (const computer of computers)
+    if (scope === "all" || computer.id === scope) {
+      const page = pages[computer.id]?.page;
+      if (!page) continue;
+      items.push(...page.items);
+      for (const key of ["pending", "started", "dismissed"] as const)
+        counts[key] += page.counts[key];
+    }
+  const linked = new Set(
+    items.flatMap((item) => [item.sessionId, item.source.sessionId]).filter(Boolean),
+  );
+  const sources = [
+    ...(scope === "all"
+      ? [{ deviceId: undefined, sessions: computerSessionSummaries(useHub.getState().sessions) }]
+      : []),
+    ...computers
+      .filter((computer) => scope === "all" || computer.id === scope)
+      .map((computer) => ({
+        deviceId: computer.id,
+        sessions: useComputerWorkspace.getState().indexes[computer.id]?.items || [],
+      })),
+  ];
+  for (const source of sources)
+    for (const session of source.sessions) {
+      const sessionId = source.deviceId
+        ? computerObjectId(source.deviceId, session.id)
+        : session.id;
+      if (
+        session.archivedAt ||
+        session.scheduleId ||
+        linked.has(sessionId) ||
+        (!session.busy && session.status !== "approval")
+      )
+        continue;
+      const mapId = (id: string) =>
+        source.deviceId && id ? computerObjectId(source.deviceId, id) : id;
+      items.push({
+        id: source.deviceId
+          ? computerObjectId(source.deviceId, `view-session/${session.id}`)
+          : `view-session/${session.id}`,
+        title: `会话执行 · ${session.name}`,
+        instruction: "在原会话查看执行、回答问题或处理审批。",
+        note: "",
+        parameters: {},
+        revision: 0,
+        source: {
+          kind: "agent",
+          id: "computer-session-execution",
+          name: "会话执行",
+          eventId: session.id,
+          sessionId,
+        },
+        sessionId,
+        workspaceId: mapId(session.workspaceId || ""),
+        agentId: mapId(session.agentId || ""),
+        profileId: mapId(session.profileId || ""),
+        permissionMode: session.permissionMode || "ask",
+        state: "started",
+        stage: "running",
+        executionStatus: session.status,
+        executionWaiting: session.status === "approval" ? "permission" : undefined,
+        projectRequired: false,
+        requiredParameters: [],
+        createdAt: session.created,
+        updatedAt: session.activity,
+      });
+      counts.started++;
+    }
+  return { items, total: items.length, counts };
+}
+
+export function computerTaskCatalog(hub: ReturnType<typeof useHub.getState>, scope: string) {
+  if (scope === "local") return hub;
+  const workspaces = scope === "all" ? [...hub.workspaces] : [];
+  const agents = scope === "all" ? [...hub.agents] : [];
+  for (const computer of useComputerWorkspace.getState().computers)
+    if (scope === "all" || computer.id === scope) {
+      const snapshot = devices.snapshotFor(computer.id)?.snapshot;
+      for (const workspace of snapshot?.workspaces || [])
+        workspaces.push({
+          ...workspace,
+          id: computerObjectId(computer.id, workspace.id),
+          name: scope === "all" ? `${workspace.name} · ${computer.name}` : workspace.name,
+          path: "",
+        });
+      for (const agent of snapshot?.agents || [])
+        agents.push({
+          ...hub.agents[0],
+          ...agent,
+          id: computerObjectId(computer.id, agent.id),
+          name: scope === "all" ? `${agent.name} · ${computer.name}` : agent.name,
+        });
+    }
+  return { ...hub, workspaces, agents };
+}
+
+useComputerWorkspace.subscribe((state) => {
+  const ids = new Set(state.computers.map((computer) => computer.id));
+  const pages = useComputerTasks.getState().pages;
+  if (Object.keys(pages).some((id) => !ids.has(id)))
+    useComputerTasks.setState({
+      pages: Object.fromEntries(Object.entries(pages).filter(([id]) => ids.has(id))),
+    });
+});
+
+/** A view of an unlinked original conversation; never a second native task. */
+export const isComputerSessionExecution = (item: TaskInboxItem) =>
+  item.revision === 0 && item.source.id === "computer-session-execution";

@@ -211,7 +211,7 @@ pub async fn browser_open(
             )
             .map_err(|e| e.to_string())?;
     }
-    browser_layout(app, bounds, visible.unwrap_or(true), tab_id, mirror).await
+    browser_layout(app, bounds, visible.unwrap_or(true), tab_id, mirror, None).await
 }
 #[tauri::command]
 pub async fn browser_layout(
@@ -220,12 +220,13 @@ pub async fn browser_layout(
     visible: bool,
     tab_id: Option<String>,
     mirror: Option<bool>,
+    passthrough: Option<bool>,
 ) -> Result<(), String> {
     let id = label(tab_id.as_deref())?;
-    on_main_thread(app, move |app| layout(app, id, bounds, visible, mirror.unwrap_or(false))).await
+    on_main_thread(app, move |app| layout(app, id, bounds, visible, mirror.unwrap_or(false), passthrough.unwrap_or(false))).await
 }
 
-fn layout(app: &AppHandle, id: String, bounds: Bounds, visible: bool, mirror: bool) -> Result<(), String> {
+fn layout(app: &AppHandle, id: String, bounds: Bounds, visible: bool, mirror: bool, passthrough: bool) -> Result<(), String> {
     if let Some(view) = app.get_webview(&id) {
         let showing_mirror = visible && mirror;
         let changed = if showing_mirror {
@@ -270,6 +271,10 @@ fn layout(app: &AppHandle, id: String, bounds: Bounds, visible: bool, mirror: bo
             }).map_err(|e| e.to_string())?;
             view.show().map_err(|e| e.to_string())?;
             #[cfg(target_os = "macos")]
+            crate::editor_extensions::mac_surface::plugin_layout(&view, width, height, passthrough)?;
+            #[cfg(not(target_os = "macos"))]
+            let _ = passthrough;
+            #[cfg(target_os = "macos")]
             crate::plugin_surface::stack_surface(app, &view, true)?;
         } else {
             view.hide().map_err(|e| e.to_string())?;
@@ -305,6 +310,8 @@ pub async fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(),
         navigations().lock().unwrap().remove(&id);
         if let Some(view) = app.get_webview(&id) {
             let _ = view.hide();
+            #[cfg(target_os = "macos")]
+            crate::editor_extensions::mac_surface::remove(&view)?;
             view.close().map_err(|e| e.to_string())?;
         }
         Ok(())

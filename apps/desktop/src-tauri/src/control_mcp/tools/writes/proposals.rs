@@ -33,6 +33,8 @@ pub fn propose(
             workspace_id: input.project_id,
             agent_id: "".into(),
             profile_id: "".into(),
+            native_model: None,
+            reasoning_effort: None,
             permission_mode: "ask".into(),
             parameters: Default::default(),
         },

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHubRuntime } from "../src/lib/hub-runtime";
+import { acceptRoleMemory, emptyRoleRecords, proposeRoleMemory } from "../src/lib/role-records";
 import type { Hub } from "../src/lib/hub-types";
 import type { Session, Role, TeamTask } from "../src/lib/types";
 const mock = vi.hoisted(() => ({ call: vi.fn().mockResolvedValue(undefined) }));
@@ -221,6 +222,35 @@ function prepareReadyHub() {
   );
   return state;
 }
+
+it.each([
+  ["检查 Redis", true],
+  ["总结内容", false],
+  ["？", false],
+  ["", false],
+])("uses only the user's own words for team role memory with body %j", async (body, match) => {
+  const { hub, runtime } = prepareReadyHub();
+  const proposal = proposeRoleMemory(emptyRoleRecords(), {
+    roleId: "lead",
+    content: "Redis 缓存有效期 3 分钟",
+    scope: { kind: "global" },
+    source: { sessionId: "prior", title: "缓存", createdAt: 1 },
+  });
+  hub.roleRecords = acceptRoleMemory(proposal, proposal.memories[0].id);
+  const user = hub.sessions[0].messages[0];
+  user.blocks[0].text = body;
+  user.blocks.push({
+    id: "ref",
+    type: "text",
+    text: "Redis",
+    textReference: { sessionId: "other" },
+  });
+  await runtime.startTeam("s", "u");
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.sharedContext.objective).toContain("Redis");
+  if (match) expect(spec.members[0].roleMemoryContext.text).toContain("3 分钟");
+  else expect(spec.members[0].roleMemoryContext).toBeUndefined();
+});
 
 it("fixes a copied role execution policy on each prepared attempt", async () => {
   const { hub, runtime } = prepareReadyHub();

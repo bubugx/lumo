@@ -160,7 +160,7 @@
 }
 .management-catalog .import-source-row {
   max-width: none;
-  gap: 8px;
+  gap: 12px;
 }
 .management-catalog .import-source-row > .select-trigger {
   min-width: 0;
@@ -192,7 +192,8 @@
   padding: 5px 10px;
   font-weight: 500;
 }
-.management-catalog .import-tabs button[aria-selected="true"] {
+.management-catalog .import-tabs button[aria-selected="true"],
+.management-catalog .import-tabs button[aria-pressed="true"] {
   background: var(--selection);
   color: var(--selection-text, var(--text));
 }

@@ -70,6 +70,10 @@ export class DeviceRegistry {
     const client = this.makeClient();
     this.clients.set(record.id, client);
     client.subscribe((s) => {
+      if (s.authorization && record.authorized !== (s.authorization === "authorized")) {
+        record.authorized = s.authorization === "authorized";
+        void this.persist().catch(() => {});
+      }
       if (
         s.availability &&
         (!record.availability ||
@@ -118,6 +122,7 @@ export class DeviceRegistry {
             name: item.name.slice(0, 60),
             customName: !!item.customName,
             computerId: item.computerId,
+            authorized: typeof item.authorized === "boolean" ? item.authorized : undefined,
             availability: item.availability?.settings ? item.availability : undefined,
             status: "offline",
           };
@@ -241,6 +246,20 @@ export class DeviceRegistry {
   }
   snapshotFor(id: string) {
     return this.clients.get(id)?.state;
+  }
+  updateSnapshotFor(id: string, snapshot: Snapshot) {
+    const client = this.clients.get(id);
+    if (
+      client?.state.authorization !== "revoked" &&
+      this.records.find((record) => record.id === id)?.authorized !== false
+    )
+      client?.update({ snapshot });
+  }
+  async reconnectDevice(id: string) {
+    await this.restore();
+    const client = this.clients.get(id);
+    if (!client) throw new Error("设备不存在");
+    await client.connect(this.links.get(id));
   }
   async viewSession(id: string, sessionId: string) {
     const client = this.clients.get(id);

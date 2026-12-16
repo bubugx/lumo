@@ -529,7 +529,15 @@ export const useHub = create<Hub>((set, get) => ({
           applyingReplayableOutput = replayableOutputKinds.has(event.kind);
           try {
             if (event.kind === "session.changed") {
-              get().update(projectHostSessions(get(), event));
+              const projected = projectHostSessions(get(), event);
+              get().update({
+                ...projected,
+                ...(projected.sessions.some(
+                  (session) => session.id === get().activeSession && session.archivedAt,
+                )
+                  ? { activeSession: "", activeWorkspace: "" }
+                  : {}),
+              });
               return;
             }
             if (event.kind.startsWith("queue."))
@@ -811,7 +819,7 @@ export const useHub = create<Hub>((set, get) => ({
       get().notify(errorText(e));
     }
   },
-  async scan() {
+  async scan(directory) {
     const s = get();
     const workspace = s.workspaces.find((w) => w.id === s.activeWorkspace);
     try {
@@ -819,7 +827,7 @@ export const useHub = create<Hub>((set, get) => ({
       if (!libraryRoot) return;
       if (get().libraryRoot !== libraryRoot) set({ libraryRoot });
       const session = s.sessions.find((item) => item.id === s.activeSession);
-      const projectRoot = workspace?.path || session?.directory;
+      const projectRoot = directory ?? workspace?.path ?? session?.directory;
       const roots = [...new Set([libraryRoot, ...(projectRoot ? [projectRoot] : [])])];
       const found = (await Promise.all(roots.map(scanResourceRoot))).flat();
       // Another workspace scan or a user toggle may finish while this read is
@@ -1236,7 +1244,11 @@ export const useHub = create<Hub>((set, get) => ({
       id: retry?.id || options.queuedMessageId || options.clientMessageId || uid(),
       role: "user",
       name: "你",
-      blocks: [{ id: uid(), type: "text", text }, ...references.map(referenceBlock)],
+      blocks: [
+        { id: uid(), type: "text", text: executionCommand?.objective || text },
+        ...references.map(referenceBlock),
+      ],
+      executionKind: retry?.executionKind || executionCommand?.kind,
       time: retry?.time || Date.now(),
       attachments,
       mentionIds,

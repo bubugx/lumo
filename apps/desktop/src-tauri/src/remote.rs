@@ -202,6 +202,20 @@ pub struct UsageMetrics {
     feature_plugin: u16,
     #[serde(skip_serializing_if = "zero_counter")]
     feature_knowledge: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_codex: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_claude: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_cursor: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_codebuddy: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_gemini: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_opencode: u16,
+    #[serde(default, skip_serializing_if = "zero_counter")]
+    agent_other: u16,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     plugins: Vec<PluginUsageMetrics>,
 }
@@ -236,6 +250,14 @@ fn usage_payload(
             metrics.feature_schedule,
             metrics.feature_plugin,
             metrics.feature_knowledge,
+            metrics.agent_codex,
+            metrics.agent_claude,
+            metrics.agent_cursor,
+            metrics.agent_codebuddy,
+            metrics.agent_gemini,
+            metrics.agent_opencode,
+            metrics.agent_other,
+
         ]
         .iter()
         .any(|value| *value > 100)

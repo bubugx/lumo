@@ -22,6 +22,20 @@ pub(crate) fn guidance_prompt(text: &str, objective: &str) -> String {
     format!("[执行中补充引导]\n继续完成正在执行的原任务及尚未完成的验收项。以下补充是当前工作的引导和追加要求；除非用户明确取消、替换目标或要求只做某项，不得将原任务缩减为只处理最新消息。有冲突时按用户明确的新要求调整，保留已完成的修改，已完成且验证通过的事项不要重复执行；根据实际进展完成剩余内容并报告整体进展。\n\n原任务：\n{objective}\n\n用户补充：\n{text}")
 }
 
+/// Manual renames and compacted title events live in the saved projection.
+pub(crate) fn refresh_title_request(request: &mut RunRequest, snapshot: &Value) {
+    if request.request_title == Some(true)
+        && snapshot["sessions"].as_array().is_some_and(|sessions| {
+            sessions.iter().any(|s| {
+                s["id"] == request.session_id
+                    && (s["renamed"] == true || s["titleStatus"] == "generated" || s["scheduleId"].is_string())
+            })
+        })
+    {
+        request.request_title = None;
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedTurn {
@@ -417,6 +431,16 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
                 next.spec.request.prompt
             );
         }
+    }
+    // A title can commit after preparation but before the renderer saves it.
+    if next.spec.request.request_title == Some(true)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_events WHERE session_id=?1 AND kind='agent.session_title')",
+            [session],
+            |row| row.get::<_, bool>(0),
+        ).map_err(database)?
+    {
+        next.spec.request.request_title = None;
     }
     next.entry.status = "running".into();
     next.entry.revision += 1;
@@ -885,7 +909,7 @@ async fn capture_files(
     }
     if let Ok(Ok(records)) = tauri::async_runtime::spawn_blocking(move || {
         let mut db = db.connection()?;
-        let tx = db.transaction().map_err(database)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
         let records = receipt(&tx, &session, "queue.files", data)?;
         tx.commit().map_err(database)?;
         Ok::<_, String>(records)
@@ -1341,9 +1365,22 @@ mod tests {
     #[test]
     fn completion_is_idempotent_and_native_resume_uses_latest_queue_result() {
         let f = Fixture::new();
-        add(&f.store, "one", spec("one"));
-        add(&f.store, "two", spec("two"));
-        claimed(&f.store);
+        let mut first = spec("one");
+        first.request.request_title = Some(true);
+        first.request.resource_installation = Some(true);
+        add(&f.store, "one", first);
+        let mut waiting = spec("two");
+        waiting.request.request_title = Some(true);
+        add(&f.store, "two", waiting);
+        assert_eq!(claimed(&f.store).spec.request.request_title, Some(true));
+        f.store.claim("run-one", "s", "agent.run", &json!({})).unwrap();
+        let event = |kind: &str, data| crate::types::AgentEvent {
+            run_id: "run-one".into(), session_id: "s".into(), kind: kind.into(), data,
+        };
+        f.store.record_agent_events(&[
+            event("session_title", json!({"title":"队列标题"})),
+            event("done", json!({"status":"completed"})),
+        ]).unwrap();
         assert!(
             !finish(&f.store, "one", outcome("succeeded", "first result"))
                 .unwrap()
@@ -1353,8 +1390,53 @@ mod tests {
             .unwrap()
             .is_empty());
         let second = claimed(&f.store);
+        assert_eq!(second.spec.request.request_title, None);
         assert_eq!(second.spec.request.resume_id.as_deref(), Some("new-thread"));
         assert_eq!(second.spec.request.prompt, "two");
+    }
+    #[test]
+    fn a_titleless_turn_keeps_the_next_title_request_even_if_another_session_has_a_title() {
+        let f = Fixture::new();
+        for id in ["one", "two"] {
+            let mut turn = spec(id);
+            turn.request.request_title = Some(true);
+            add(&f.store, id, turn);
+        }
+        claimed(&f.store);
+        f.store.claim("other", "other-session", "agent.run", &json!({})).unwrap();
+        f.store.append("other", "agent.session_title", &json!({"title":"其他会话"})).unwrap();
+        finish(&f.store, "one", outcome("succeeded", "strict output")).unwrap();
+        assert_eq!(claimed(&f.store).spec.request.request_title, Some(true));
+    }
+
+    #[test]
+    fn saved_title_or_manual_rename_supersedes_a_pending_queue_request() {
+        let f = Fixture::new();
+        let mut waiting = spec("one");
+        waiting.request.request_title = Some(true);
+        add(&f.store, "one", waiting);
+        let file = f.root.join("workspace.json");
+        for (status, renamed, expected) in [
+            ("pending", false, Some(true)),
+            ("pending", true, None),
+            ("generated", false, None),
+        ] {
+            let mut snapshot = json!({
+                "version":1, "hostEventCursor":f.store.head().unwrap(),
+                "sessions":[
+                    {"id":"other","messages":[],"renamed":true},
+                    {"id":"s","messages":[],"titleStatus":status,"renamed":renamed}
+                ],
+                "workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[]
+            });
+            crate::host_snapshot::save(&file, &f.store, &mut snapshot).unwrap();
+            let saved = crate::host_snapshot::load_compact(&file, &f.store).unwrap();
+            let mut db = f.store.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            let mut request = job(&tx, "one").unwrap().spec.request;
+            refresh_title_request(&mut request, &saved);
+            assert_eq!(request.request_title, expected);
+        }
     }
     #[test]
     fn changed_identity_uses_complete_results_instead_of_another_providers_thread() {

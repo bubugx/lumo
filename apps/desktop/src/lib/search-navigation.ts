@@ -2,12 +2,25 @@ import { useHub } from "./store";
 import { useToolDock } from "./tool-dock";
 import { pluginContributions, resolvePluginSurface } from "./plugin-surfaces";
 import type { SearchTarget } from "./global-search";
+import { computerReference } from "./computer-identity";
+import {
+  leaveComputerSession,
+  newComputerSession,
+  openComputerSession,
+  setComputerScope,
+} from "./computer-workspace";
 
 export function openSearchTarget(target: SearchTarget) {
   const hub = useHub.getState();
   if (target.kind === "settings") {
     hub.update({ page: "settings", archiveWorkspaceId: undefined, settingsTarget: target.target });
   } else if (target.kind === "session") {
+    const remote = computerReference(target.id);
+    if (remote) {
+      openComputerSession(remote.deviceId, remote.id);
+      return;
+    }
+    leaveComputerSession();
     const session = hub.sessions.find((item) => item.id === target.id);
     if (!session) return;
     hub.update({
@@ -19,12 +32,16 @@ export function openSearchTarget(target: SearchTarget) {
   } else if (target.kind === "inbox") {
     hub.update({ page: "inbox" });
   } else if (target.kind === "schedule") {
+    const remote = computerReference(target.id);
+    if (remote) setComputerScope("schedules", remote.deviceId);
     hub.update({ page: "schedules", scheduleTargetId: target.id });
-  } else if (target.kind === "new-chat") hub.newSession();
+  } else if (target.kind === "new-chat") newComputerSession();
   else if (target.kind === "tool") {
+    leaveComputerSession();
     // ToolPanel resolves the session directory before creating file/terminal tabs.
     hub.update({ page: "workbench", tool: target.tool, pluginId: "", pluginSurface: "" });
   } else {
+    leaveComputerSession();
     const plugin = hub.plugins.find((item) => item.id === target.id);
     if (!plugin) return;
     const surface = resolvePluginSurface(plugin, "sidebar");

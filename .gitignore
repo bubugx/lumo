@@ -79,3 +79,5 @@ Desktop.ini
 *.swo
 *~
 *.blend1
+
+/apps/mobile/assets/mermaid-runtime.txt

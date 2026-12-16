@@ -20,6 +20,13 @@ const metrics = {
   launch: "应用启动",
   task_completed: "任务完成",
   task_failed: "任务失败",
+  agent_codex: "Codex 执行",
+  agent_claude: "Claude 执行",
+  agent_cursor: "Cursor 执行",
+  agent_codebuddy: "CodeBuddy 执行",
+  agent_gemini: "Gemini 执行",
+  agent_opencode: "OpenCode 执行",
+  agent_other: "其他 Agent 执行",
 };
 const features = {
   feature_task: "普通任务",

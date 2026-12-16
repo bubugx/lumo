@@ -5,9 +5,17 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "vite";
+import { PNG } from "pngjs";
 
 const repository = resolve(import.meta.dirname, "..");
-const output = join(repository, "work/workflow-native");
+const composerOnly = process.env.LUMO_WORKFLOW_QA_COMPOSER_ONLY === "1";
+const output = resolve(
+  process.env.LUMO_WORKFLOW_QA_OUTPUT || join(repository, "work/workflow-native"),
+);
+const imageBytes = PNG.sync.write(new PNG({ width: 4, height: 4 }));
+const transportImage = composerOnly
+  ? Buffer.concat([imageBytes, Buffer.alloc(7 * 1024 * 1024)])
+  : imageBytes;
 const temp = await mkdtemp(join(tmpdir(), "lumo-workflow-"));
 const project = join(temp, "project");
 const packaged = join(temp, "plugin");
@@ -126,7 +134,7 @@ const pluginQA = String.raw`
     divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
     const resized = await until(() => sidebarElement.clientWidth > width && sidebarElement.clientWidth, "keyboard resizes the node sidebar");
     toggle.click();
-    const request = await until(() => document.querySelector(".assistant-form textarea"), "assistant input");
+    const request = await until(() => document.querySelector(".assistant-form .tiptap"), "assistant input");
     const panel = request.closest(".inspector");
     const log = panel.querySelector(".assistant-log");
     const composer = panel.querySelector(".assistant-form");
@@ -140,25 +148,34 @@ const pluginQA = String.raw`
     }
     if (panel.clientWidth !== resized || getComputedStyle(divider, "::before").width !== "1px") throw Error("Assistant must use the shared sidebar width and thin divider");
     button("创建审核流程").click();
-    await until(() => request.value.includes("先生成初稿"), "starter prompt applied to the composer");
-    enter(request, "QA_NAME_FLOW");
+    await until(() => request.textContent.includes("先生成初稿"), "starter prompt applied to the composer");
+    request.editor.commands.setContent("QA_NAME_FLOW", { contentType: "markdown" });
     toggle.click();
     await until(() => request.closest("[hidden]"), "assistant hidden");
     button("流程设置").click();
     if (panel.clientWidth !== resized) throw Error("Switching to flow settings changed the sidebar width");
     toggle.click();
     await until(() => !request.closest("[hidden]"), "assistant reopened");
-    if (request.value !== "QA_NAME_FLOW") throw Error("Assistant lost its draft when hidden");
+    if (request.textContent !== "QA_NAME_FLOW") throw Error("Assistant lost its draft when hidden");
     divider.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await until(() => panel.clientWidth === width, "double-click resets sidebar width");
     await choose("选择编排 Agent", "验收 Agent author");
     await until(() => !panel.querySelector('.assistant-form > [role="status"]'), "native author models loaded");
     await choose("编排模型", "author workflow model");
     await until(() => !button("发送给 Agent")?.disabled, "authoring request enabled");
+    const transferred = new DataTransfer();
+    const imageBytes = Uint8Array.from(atob("__QA_IMAGE_BASE64__"), char => char.charCodeAt(0));
+    transferred.items.add(new File([imageBytes], "workflow-diagram.png", { type: "image/png" }));
+    request.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transferred }));
+    await until(() => panel.querySelector('.composer-attachments [aria-label="预览 workflow-diagram.png"]'), "pasted image in shared composer");
     button("发送给 Agent").click();
+    await until(() => !request.textContent.trim() && !panel.querySelector('.assistant-form .attachment-card'), "submitted draft cleared");
+    request.editor.commands.insertContent("完成后继续补充");
     const animation = await until(() => document.querySelector(".assistant-diagram span"), "generation animation");
     if (getComputedStyle(animation).animationName !== "assistant-node-pulse") throw Error("Missing generation animation");
     const option = await until(() => button("询问目标环境"), "Agent clarification options");
+    if (!request.textContent.includes("完成后继续补充")) throw Error("Generation cleared the next draft");
+    request.editor.commands.clearContent();
     await choose("编排模型", "继承模型");
     option.click();
     await until(() => document.querySelectorAll(".generated-graph .canvas-card").length === 4, "generated graph reveal");
@@ -267,7 +284,10 @@ const pluginQA = String.raw`
 })();
 `;
 const builtPlugin = await readFile(join(pluginDirectory, "index.js"), "utf8");
-await writeFile(join(packaged, "index.js"), builtPlugin + pluginQA);
+await writeFile(
+  join(packaged, "index.js"),
+  builtPlugin + pluginQA.replace("__QA_IMAGE_BASE64__", imageBytes.toString("base64")),
+);
 
 const peer = join(repository, "apps/desktop/tests/fixtures/workflow-peer.mjs");
 const agents = ["reviewer", "author"].map((runner) => ({
@@ -301,7 +321,9 @@ const server = createServer(async (request, response) => {
     const body = JSON.parse(raw);
     modelRequests.push(body);
     const prompt = body.messages.at(-1).content;
-    const isCapture = body.messages.some((message) => message.content.includes("最终交付通过"));
+    const isCapture = body.messages.some((message) =>
+      JSON.stringify(message.content).includes("最终交付通过"),
+    );
     const data = isCapture
       ? {
           workflow: {
@@ -395,9 +417,14 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { useHub } from "./lib/store";
 import { call } from "./lib/bridge";
+import { Channel } from "@tauri-apps/api/core";
+import { PluginDispatcher } from "./lib/plugins/dispatcher";
+import { NativePluginTransport } from "./lib/plugins/transport";
+import { pluginDocument } from "./lib/plugins/sandbox";
 import { listWorkflows, WORKFLOW_PLUGIN } from "./lib/workflows";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initializeTheme } from "./lib/theme";
+import "@lumo/ui/style.less";
 import "./styles.less";
 import "./theme.less";
 import "./onboarding.less";
@@ -416,6 +443,8 @@ const until = async (predicate, name) => {
   throw Error("Desktop timeout: " + name + " / " + state().notice);
 };
 const report = (path, value) => fetch(${JSON.stringify(endpoint)} + path, { method: "POST", body: JSON.stringify(value) });
+window.addEventListener("error", event => void report("/result", { passed: false, error: "Window error: " + event.message }));
+window.addEventListener("unhandledrejection", event => void report("/result", { passed: false, error: "Unhandled rejection: " + String(event.reason?.stack || event.reason) }));
 const check = (value, label) => { if (!value) throw Error(label) };
 const content = () => session().messages.flatMap(message => message.blocks.map(block => block.text)).join("\\n");
 const agents = ${JSON.stringify(agents)};
@@ -440,6 +469,7 @@ const request = async (extra, optionName = "验收返工流程") => {
 };
 (async () => {
   try {
+    await report("/progress", { checked: "native fixture started" });
     const plugin = await call("install_plugin", { directory: ${JSON.stringify(packaged)} });
     await call("save_model_key", { profileId: "fixture-custom", key: "workflow-fixture-key" });
     const seed = {
@@ -457,10 +487,54 @@ const request = async (extra, optionName = "验收返工流程") => {
     };
     useHub.setState({ ...seed, detect: async () => useHub.setState({ detections, detecting: false }), scan: async () => {} });
     await state().save();
+    if (${composerOnly}) {
+      createRoot(document.getElementById("root")).render(<main><h1>编排附件原生链路验收</h1></main>);
+      const nativePanel = new NativePluginTransport();
+      const dispatcher = new PluginDispatcher(WORKFLOW_PLUGIN, false, {
+        getState: state, syncState: () => state().save(), call,
+        activeJob: () => null, completeJob: () => {},
+        createChannel: () => new Channel(), postEvent: (event, detail) => nativePanel.send({ event, detail }), emit: () => {}, storage: localStorage,
+      });
+      const files = [{ name: "workflow-diagram.png", data: ${JSON.stringify(transportImage.toString("base64"))} }];
+      const request = {
+        requestId: "native-image", agentId: "workflow-author", nativeModel: "author-fixture-model",
+        prompt: "QA_NAME_FLOW", files,
+      };
+      let complete, reject;
+      const completed = new Promise((resolve, fail) => { complete = resolve; reject = fail; });
+      const probe = pluginDocument({ ...plugin, panelHtml: "<p>原生附件通道验收</p>", script:
+        'window.lumo.invoke("workflow.generate",' + JSON.stringify(request) + ').then(result => window.lumo.invoke("qa.probe",{result}), error => window.lumo.invoke("qa.probe",{error:String(error)}));'
+      }, crypto.randomUUID(), false, document, true);
+      await nativePanel.open(probe, async message => {
+        if (message.method === "qa.probe") {
+          nativePanel.send({ id: message.id, result: null });
+          if (message.args.error) reject(Error(message.args.error)); else complete(message.args.result);
+          return;
+        }
+        if (message.event === "runtime.status" && message.phase === "error") reject(Error(message.error));
+        if (!message.id) return;
+        try { nativePanel.send({ id: message.id, result: await dispatcher.invoke(message.method, message.args) }); }
+        catch (error) { nativePanel.send({ id: message.id, error: String(error) }); }
+      });
+      await nativePanel.layout({ x: 20, y: 20, width: 640, height: 400 }, true, 1);
+      const question = await completed;
+      check(question.question === "需要按目标环境分流吗？", JSON.stringify(question));
+      nativePanel.dispose();
+      await report("/progress", { checked: "selected image bytes reached the native Codex app-server protocol" });
+      const generated = await dispatcher.invoke("workflow.generate", {
+        requestId: "custom-image-context", profileId: "fixture-custom", prompt: "询问目标环境",
+        history: [{ role: "user", content: "QA_NAME_FLOW", files }, { role: "assistant", content: question.question }],
+      });
+      check(generated.workflow?.name === "生成的发布流程", JSON.stringify(generated));
+      await report("/result", { passed: true, composer: true, nativeImages: true, nativePluginTransport: true, imageBytes: ${transportImage.length}, customModelImageHistory: true, generated: generated.workflow.name });
+      return;
+    }
     createRoot(document.getElementById("root")).render(<App initialOnboarding={false}/>);
     await until(() => state().ready, "real store startup");
-    await getCurrentWindow().setFocus();
+    await report("/progress", { checked: "native application ready" });
+    void getCurrentWindow().setFocus().catch(() => {});
     const menu = await until(() => document.querySelector('button[title="工作流"], button[aria-label="工作流"]'), "plugin sidebar entry");
+    await report("/progress", { checked: "native plugin entry ready" });
     menu.click();
     if (state().page !== "plugin") state().update({ page: "plugin", pluginId: WORKFLOW_PLUGIN, pluginSurface: "sidebar" });
     const panel = await until(() => window.__workflowQA, "native plugin panel");
@@ -561,10 +635,15 @@ try {
           if (id === join(repository, "apps/desktop/src/App.tsx"))
             return code.replace("void initClientUpdates()", "void 0");
           if (id === join(repository, "apps/desktop/src/lib/plugins/dispatcher.ts"))
-            return code.replace(
-              "    const requestStartedAt = performance.now();",
-              '    if (method === "qa.done") { (window as any).__workflowQA = args; return null; }\n    const requestStartedAt = performance.now();',
-            );
+            return code
+              .replaceAll(
+                "const call = this.dependencies.call;",
+                `const call: PluginDispatcherDependencies["call"] = async (command, args) => { try { return await this.dependencies.call(command, args); } catch (error) { void fetch(${JSON.stringify(endpoint + "/native-error")}, { method: "POST", body: JSON.stringify({ command, error: String(error) }) }); throw error; } };`,
+              )
+              .replace(
+                "    const requestStartedAt = performance.now();",
+                `    if (method === "qa.done") { (window as any).__workflowQA = args; void fetch(${JSON.stringify(endpoint + "/plugin-result")}, { method: "POST", body: JSON.stringify(args) }); return null; }\n    const requestStartedAt = performance.now();`,
+              );
         },
       },
     ],
@@ -629,7 +708,7 @@ try {
   const modelTurns = modelRequests.map((body) => ({
     prompt: body.messages.at(-1).content,
     includesPriorDelivery: body.messages.some((message) =>
-      message.content.includes("最终交付通过"),
+      JSON.stringify(message.content).includes("最终交付通过"),
     ),
   }));
   await writeFile(
@@ -637,43 +716,77 @@ try {
     JSON.stringify({ ...report, modelTurns, turns }, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
-  assert.equal(modelRequests.length, 2);
-  assert.ok(
-    modelRequests[0].messages.some(
-      (message) => message.role === "assistant" && message.content === "需要按目标环境分流吗？",
-    ),
-  );
-  assert.ok(modelRequests[1].messages.some((message) => message.content.includes("最终交付通过")));
-  assert.ok(modelRequests[1].messages.at(-1).content.includes("整理最初的报告任务"));
-  assert.deepEqual(
-    turns.find(({ authoring }) => authoring),
-    { authoring: true, runner: "author", model: "author-fixture-model" },
-  );
-  const executions = turns.filter((turn) => !turn.authoring);
-  assert.deepEqual(
-    executions.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
-    [
-      ["撰写", 1],
-      ["审核", 1],
-      ["撰写", 2],
-      ["审核", 2],
-      ["核对工具", 1],
-      ["交付", 1],
-    ],
-  );
-  assert.ok(executions[0].prompt.includes("请生成带来源的报告"));
-  assert.deepEqual(
-    executions.slice(0, 4).map(({ model }) => model),
-    [
-      "author-fixture-model",
-      "reviewer-fixture-model",
-      "author-fixture-model",
-      "reviewer-fixture-model",
-    ],
-  );
-  console.log(
-    "PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation",
-  );
+  if (composerOnly) {
+    assert.equal(modelRequests.length, 1);
+    assert.ok(
+      modelRequests[0].messages.some(
+        (message) =>
+          Array.isArray(message.content) &&
+          message.content.some(
+            (part) =>
+              part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,"),
+          ),
+      ),
+    );
+    assert.deepEqual(turns, [
+      { authoring: true, runner: "author", model: "author-fixture-model", images: 1 },
+    ]);
+    console.log(
+      "PASS native selected image input and custom model image history through the production dispatcher and model gateway",
+    );
+  } else {
+    assert.equal(modelRequests.length, 2);
+    assert.ok(
+      modelRequests[0].messages.some(
+        (message) => message.role === "assistant" && message.content === "需要按目标环境分流吗？",
+      ),
+    );
+    assert.ok(
+      modelRequests[0].messages.some(
+        (message) =>
+          Array.isArray(message.content) &&
+          message.content.some(
+            (part) =>
+              part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,"),
+          ),
+      ),
+    );
+    assert.ok(
+      modelRequests[1].messages.some((message) =>
+        JSON.stringify(message.content).includes("最终交付通过"),
+      ),
+    );
+    assert.ok(modelRequests[1].messages.at(-1).content.includes("整理最初的报告任务"));
+    assert.deepEqual(
+      turns.find(({ authoring }) => authoring),
+      { authoring: true, runner: "author", model: "author-fixture-model", images: 1 },
+    );
+    const executions = turns.filter((turn) => !turn.authoring);
+    assert.deepEqual(
+      executions.slice(0, 6).map(({ node, attempt }) => [node, attempt]),
+      [
+        ["撰写", 1],
+        ["审核", 1],
+        ["撰写", 2],
+        ["审核", 2],
+        ["核对工具", 1],
+        ["交付", 1],
+      ],
+    );
+    assert.ok(executions[0].prompt.includes("请生成带来源的报告"));
+    assert.deepEqual(
+      executions.slice(0, 4).map(({ model }) => model),
+      [
+        "author-fixture-model",
+        "reviewer-fixture-model",
+        "author-fixture-model",
+        "reviewer-fixture-model",
+      ],
+    );
+    console.log(
+      "PASS native workflow graph, @ mention, Agent and role bindings, real MCP and knowledge retrieval, rework, cancellation",
+    );
+  }
 } finally {
   clearTimeout(timer);
   if (native && native.exitCode === null) {

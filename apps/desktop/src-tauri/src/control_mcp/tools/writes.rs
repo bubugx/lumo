@@ -120,6 +120,7 @@ pub fn create(
             &host_sessions::Mutation {
                 create: vec![session],
                 invalidate_native: vec![],
+            archive: Default::default(),
             },
         )?;
         tx.execute("INSERT INTO control_requests(command_id,family,request_id,kind,fingerprint,session_id) VALUES(?1,?2,?3,'thread.create',?4,?5)",params![command,grant.id,request.request_id,hash,session_id]).map_err(|_| "无法保存创建回执")?;

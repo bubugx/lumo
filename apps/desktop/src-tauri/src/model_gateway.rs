@@ -237,6 +237,19 @@ struct Upstream {
     catalog: Vec<Tool>,
     native: bool,
 }
+
+// Both first-party OpenAI endpoints accept the same routing key. An arbitrary
+// compatible server may reject unknown fields, so don't opt it in or retry.
+fn forward_cache_key(base: &str, from: Api, to: Api, request: &Value, body: &mut Value) {
+    if matches!((from, to), (Api::Responses, Api::Chat) | (Api::Chat, Api::Responses))
+        && request["prompt_cache_key"].as_str().is_some_and(|key| !key.is_empty())
+        && reqwest::Url::parse(base).is_ok_and(|url|
+            url.scheme() == "https" && url.host_str() == Some("api.openai.com")
+        )
+    {
+        body["prompt_cache_key"] = request["prompt_cache_key"].clone();
+    }
+}
 async fn connect(
     state: &Shared,
     from: Api,
@@ -268,6 +281,7 @@ async fn connect(
                 tools,
             )
         };
+        forward_cache_key(&state.profile.base_url, from, *api, request, &mut body);
         body["model"] = json!(state.profile.model);
         #[cfg(test)]
         eprintln!("MODEL_GATEWAY request {:?} bytes={} messages={} tools={} sourceThinking={} sourceEffort={}", api, body.to_string().len(), body["messages"].as_array().map_or(0, Vec::len), body["tools"].as_array().map_or(0, Vec::len), request["thinking"], request["output_config"]["effort"]);

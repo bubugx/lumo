@@ -2,6 +2,8 @@
 //! conversation and native queue job in the same transaction.
 mod board;
 mod dispatch;
+pub(crate) mod connections;
+pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
 use crate::host_store::{self, HostStore};
@@ -24,6 +26,10 @@ pub struct Draft {
     pub agent_id: String,
     #[serde(default)]
     pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default = "ask")]
     pub permission_mode: String,
     #[serde(default)]
@@ -87,6 +93,8 @@ pub struct Item {
     pub execution_linked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_pending: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +146,8 @@ fn validate(draft: &Draft) -> Result<(), String> {
         || draft.note.len() > 16 * 1024
         || draft.instruction.contains('\0')
         || draft.note.contains('\0')
+        || [&draft.native_model, &draft.reasoning_effort].into_iter().flatten()
+            .any(|value| value.len() > 200 || value.chars().any(char::is_control))
         || !["ask", "auto", "full"].contains(&draft.permission_mode.as_str())
         || draft.parameters.len() > 20
         || draft.parameters.iter().any(|(k, v)| {
@@ -269,6 +279,7 @@ pub(crate) fn submit_on(
         execution_waiting: None,
         execution_linked: false,
         control_pending: None,
+        resources: vec![],
     };
     tx.execute(
         "INSERT INTO task_inbox VALUES(?1,?2,?3,?4,'pending',1,?5,?6,?6)",
@@ -378,7 +389,7 @@ pub(crate) fn update(
         }
         "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
         "restore" if item.state == "dismissed" => item.state = "pending".into(),
-        "delete" if !board::is_active_on(&tx, &item)? => {
+        "delete" if item.state != "started" && !board::is_active_on(&tx, &item)? => {
             board::delete_on(&tx, &item)?;
             tx.commit().map_err(error)?;
             return Ok(item);
@@ -420,7 +431,7 @@ pub(crate) async fn propose_from_run(
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         let session = snapshot["sessions"]
             .as_array()
             .into_iter()
@@ -436,6 +447,8 @@ pub(crate) async fn propose_from_run(
             workspace_id: session["workspaceId"].as_str().unwrap_or("").into(),
             agent_id: session["agentId"].as_str().unwrap_or("").into(),
             profile_id: session["profileId"].as_str().unwrap_or("").into(),
+            native_model: None,
+            reasoning_effort: None,
             permission_mode: "ask".into(),
             parameters: serde_json::from_value(
                 args.get("parameters").cloned().unwrap_or(json!({})),
@@ -531,7 +544,7 @@ pub async fn task_inbox_plugin_propose(
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         let plugin = snapshot["plugins"]
             .as_array()
             .into_iter()

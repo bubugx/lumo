@@ -1,0 +1,205 @@
+import type { ComposerFile } from "@lumo/ui/composer";
+import type { MobileAttachment, Snapshot } from "@lumo/protocol/remote-types";
+import { create } from "zustand";
+import { computerObjectId } from "./computer-identity";
+import { computerRequest } from "./computer-workspace";
+import { devices } from "./devices";
+
+export type ComputerDraft = {
+  creationId?: string;
+  text: string;
+  mentionIds: string[];
+  files: ComposerFile[];
+  pending?: {
+    id: string;
+    text: string;
+    mentionIds: string[];
+    attachmentIds: string[];
+    fileIds?: string[];
+  };
+  stop?: { token: string };
+};
+const emptyDraft = (): ComputerDraft => ({ text: "", mentionIds: [], files: [] });
+export const useComputerDrafts = create<{ drafts: Record<string, ComputerDraft> }>(() => ({
+  drafts: {},
+}));
+const draftStorageKey = (key: string) => `lumo.computer-draft.v1:${key}`;
+export function computerDraft(deviceId: string, sessionId: string): ComputerDraft {
+  const key = computerObjectId(deviceId, sessionId || "new");
+  const saved = useComputerDrafts.getState().drafts[key];
+  if (saved) return saved;
+  let draft = emptyDraft();
+  try {
+    const stored = JSON.parse(localStorage.getItem(draftStorageKey(key)) || "null");
+    const strings = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every((item) => typeof item === "string");
+    if (stored && typeof stored.text === "string" && strings(stored.mentionIds)) {
+      const pending = stored.pending;
+      draft = {
+        text: stored.text,
+        mentionIds: stored.mentionIds,
+        files: [],
+        creationId: typeof stored.creationId === "string" ? stored.creationId : undefined,
+        stop: typeof stored.stop?.token === "string" ? { token: stored.stop.token } : undefined,
+        pending:
+          pending &&
+          typeof pending.id === "string" &&
+          typeof pending.text === "string" &&
+          strings(pending.mentionIds) &&
+          strings(pending.attachmentIds) &&
+          (!pending.fileIds || strings(pending.fileIds))
+            ? pending
+            : undefined,
+      };
+    }
+  } catch {
+    // The remote conversation stays usable when local storage is unavailable.
+  }
+  useComputerDrafts.setState((state) => ({ drafts: { ...state.drafts, [key]: draft } }));
+  return draft;
+}
+export function updateComputerDraft(
+  deviceId: string,
+  sessionId: string,
+  update: Partial<ComputerDraft>,
+) {
+  const key = computerObjectId(deviceId, sessionId || "new");
+  const draft = { ...computerDraft(deviceId, sessionId), ...update };
+  useComputerDrafts.setState((state) => ({ drafts: { ...state.drafts, [key]: draft } }));
+  try {
+    const { files: _files, ...persisted } = draft;
+    localStorage.setItem(draftStorageKey(key), JSON.stringify(persisted));
+  } catch {
+    // Keep the live draft even when persistence is full.
+  }
+}
+
+export async function refreshComputerConversation(deviceId: string, sessionId: string) {
+  const snapshot = await computerRequest<Snapshot>(deviceId, "snapshot", { sessionId });
+  devices.updateSnapshotFor(deviceId, snapshot);
+  return snapshot.sessions.find((session) => session.id === sessionId);
+}
+
+export async function uploadComputerFile(
+  deviceId: string,
+  file: ComposerFile,
+  progress?: (received: number, total: number) => void,
+): Promise<MobileAttachment> {
+  const upload = await computerRequest<{ id: string }>(deviceId, "upload_begin", {
+    name: file.name,
+    size: file.size,
+  });
+  try {
+    let received = 0;
+    for (let offset = 0; offset < file.data.length; offset += 196608) {
+      const data = file.data.slice(offset, offset + 196608);
+      const result = await computerRequest<{ received: number }>(deviceId, "upload_chunk", {
+        uploadId: upload.id,
+        offset: received,
+        data,
+      });
+      received = result.received;
+      progress?.(received, file.size);
+    }
+    return await computerRequest<MobileAttachment>(deviceId, "upload_finish", {
+      uploadId: upload.id,
+    });
+  } catch (error) {
+    void computerRequest(deviceId, "upload_remove", { uploadId: upload.id }).catch(() => {});
+    throw error;
+  }
+}
+
+const sends = new Map<string, Promise<void>>();
+export function sendComputerMessage(
+  deviceId: string,
+  sessionId: string,
+  progress?: (message: string) => void,
+  submission?: Pick<ComputerDraft, "text" | "mentionIds" | "files">,
+) {
+  const key = computerObjectId(deviceId, sessionId);
+  const current = sends.get(key);
+  if (current) return current;
+  const operation = (async () => {
+    const current = computerDraft(deviceId, sessionId);
+    if (current.pending) throw Error("上一条消息的发送结果待核对，请先核对原消息。");
+    const draft = submission || current;
+    const attachments: MobileAttachment[] = [];
+    try {
+      for (const file of draft.files)
+        attachments.push(
+          await uploadComputerFile(deviceId, file, (received, total) => {
+            progress?.(
+              `正在传到执行电脑：${file.name} · ${Math.round((received / Math.max(1, total)) * 100)}%`,
+            );
+          }),
+        );
+    } catch (error) {
+      for (const attachment of attachments)
+        void computerRequest(deviceId, "upload_remove", { uploadId: attachment.id }).catch(
+          () => {},
+        );
+      throw error;
+    }
+    const pending = {
+      id: crypto.randomUUID(),
+      text: draft.text,
+      mentionIds: [...draft.mentionIds],
+      attachmentIds: attachments.map((attachment) => attachment.id),
+      fileIds: draft.files.map((file) => file.id),
+    };
+    updateComputerDraft(deviceId, sessionId, { pending });
+    progress?.("正在发送至执行电脑…");
+    await computerRequest(deviceId, "send_message", {
+      sessionId,
+      clientMessageId: pending.id,
+      text: pending.text,
+      mentionIds: pending.mentionIds,
+      attachmentIds: pending.attachmentIds,
+    });
+    acceptComputerMessage(deviceId, sessionId, pending.id);
+    await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+  })().finally(() => sends.delete(key));
+  sends.set(key, operation);
+  return operation;
+}
+
+export function acceptComputerMessage(deviceId: string, sessionId: string, id: string) {
+  const draft = computerDraft(deviceId, sessionId);
+  if (draft.pending?.id !== id) return;
+  const sameText = draft.text === draft.pending.text;
+  for (const uploadId of draft.pending.attachmentIds)
+    void computerRequest(deviceId, "upload_remove", { uploadId }).catch(() => {});
+  updateComputerDraft(deviceId, sessionId, {
+    pending: undefined,
+    files: draft.files.filter((file) => !draft.pending?.fileIds?.includes(file.id)),
+    ...(sameText ? { text: "", mentionIds: [] } : {}),
+  });
+}
+
+export async function reconcileComputerMessage(deviceId: string, sessionId: string) {
+  const pending = computerDraft(deviceId, sessionId).pending;
+  if (!pending) return true;
+  const receipt = await computerRequest<{ accepted: boolean }>(deviceId, "message_receipt", {
+    sessionId,
+    clientMessageId: pending.id,
+  });
+  if (receipt.accepted) acceptComputerMessage(deviceId, sessionId, pending.id);
+  await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+  return receipt.accepted;
+}
+
+/** Retries keep the original identity and immutable payload; this cannot create a second turn. */
+export async function retryComputerMessage(deviceId: string, sessionId: string) {
+  const pending = computerDraft(deviceId, sessionId).pending;
+  if (!pending || (await reconcileComputerMessage(deviceId, sessionId))) return;
+  await computerRequest(deviceId, "send_message", {
+    sessionId,
+    clientMessageId: pending.id,
+    text: pending.text,
+    mentionIds: pending.mentionIds,
+    attachmentIds: pending.attachmentIds,
+  });
+  acceptComputerMessage(deviceId, sessionId, pending.id);
+  await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+}

@@ -323,7 +323,8 @@ export class DeviceChannel {
         name: this.runtime.name,
       });
     socket.onmessage = (event) => {
-      if (this.socket !== socket) return;
+      if (this.socket !== socket || (this.stopped && this.state.authorization === "revoked"))
+        return;
       try {
         const data = JSON.parse(event.data);
         if (data.type === "pong") this.lastPong = Date.now();
@@ -346,11 +347,14 @@ export class DeviceChannel {
         if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value!);
         if (message.type === "consent") {
           this.update({
+            authorization: message.allowed ? "authorized" : "revoked",
+            ...(!message.allowed ? { snapshot: emptySnapshot } : {}),
             status: message.allowed ? "connected" : "offline",
             error: message.allowed ? "" : "桌面拒绝了这次连接",
           });
           if (!message.allowed) {
             this.stopped = true;
+            this.rejectPending("电脑授权已失效，请重新授权后核对原操作。");
             this.clearTimers();
             socket.close();
           }
@@ -369,6 +373,7 @@ export class DeviceChannel {
         }
         if (message.type === "snapshot")
           this.update({
+            authorization: "authorized",
             snapshot: message.result as Snapshot,
             status: "connected",
             error: "",
@@ -398,6 +403,9 @@ export class DeviceChannel {
         const permanent = event.code === 1008 || event.code === 4001 || event.reason === "revoked";
         if (permanent) this.stopped = true;
         this.update({
+          ...(permanent && event.code !== 4001
+            ? { authorization: "revoked" as const, snapshot: emptySnapshot }
+            : {}),
           status: "offline",
           error: permanent
             ? event.code === 4001

@@ -1,4 +1,5 @@
 import { useDesignFocus } from "../design-focus";
+import { composerWireFiles } from "@lumo/ui/composer-files";
 import type { Hub } from "../hub-types";
 import type { Attachment, Resource } from "../types";
 import { wholeFileReference } from "../text-references";
@@ -563,6 +564,15 @@ export class PluginDispatcher {
           )
         )
           throw Error("工作流生成对话无效");
+        const files = composerWireFiles(args.files);
+        const turns = history.map((turn) => ({
+          role: turn.role,
+          content: turn.content,
+          files: composerWireFiles(turn.files),
+        }));
+        if (turns.some((turn) => turn.role !== "user" && turn.files.length))
+          throw Error("只有用户消息可以附加文件");
+        composerWireFiles([...turns.flatMap((turn) => turn.files), ...files]);
         const draftText = draft === undefined ? "" : JSON.stringify(draft);
         if (
           draftText.length > 72_000 ||
@@ -612,7 +622,8 @@ export class PluginDispatcher {
                   providerInstanceId: workflowAgent(agentId, undefined, session).providerInstanceId,
                 }),
             prompt,
-            history,
+            files,
+            history: turns,
             instructions: workflowAuthoringInstructions,
             text:
               workflowAuthoringData(state, session, library, source?.transcript).slice(

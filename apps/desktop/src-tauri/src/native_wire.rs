@@ -46,6 +46,10 @@ pub struct RunRequest {
     pub prompt: String,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_title: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_installation: Option<bool>,
     pub profile: Option<Profile>,
     pub resume_id: Option<String>,
     #[serde(default)]

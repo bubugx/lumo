@@ -40,6 +40,16 @@ export type RemoteModelOptions = {
   profiles: { id: string; name: string }[];
   error?: string;
 };
+export type RemoteSessionEnvironment = {
+  computer?: { id: string; name: string };
+  sessionId: string;
+  project: { id: string; name: string; directory: string };
+  executor: { id: string; name: string; model: string };
+  run: { token: string; status: string; busy: boolean };
+  permissionMode: import("./native-wire").PermissionMode;
+  authorized: boolean;
+  checkedAt: number;
+};
 export type RemoteAgentSelection = {
   agentId: string;
   providerInstanceId?: string;
@@ -47,6 +57,7 @@ export type RemoteAgentSelection = {
   profileId?: string;
 };
 export type MobileSession = {
+  executionToken?: string;
   scheduleId?: string;
   deviceTask?: { id: string; error?: string };
   providerInstanceId?: string;
@@ -117,14 +128,16 @@ export type MobileSession = {
   created: number;
   messageTotal?: number;
   messages: {
+    runId?: string;
     id: string;
     name: string;
     role: string;
     text: string;
-    blocks?: import("./activity").ToolBlock[];
+    blocks?: (import("./activity").ToolBlock & { truncated?: boolean })[];
     time: number;
     status?: string;
     failed?: boolean;
+    executionKind?: "goal" | "loop";
     fileChanges?: {
       path: string;
       status: string;
@@ -146,6 +159,9 @@ export type RemoteApproval = {
   input?: { command?: string | string[]; questions?: unknown[] };
 };
 export type Snapshot = {
+  selectedSessionId?: string;
+  sessionIndexVersion?: string;
+  sessionIndexTotal?: number;
   taskInboxCounts?: Record<"pending" | "started" | "dismissed", number>;
   taskCenterVersion?: string;
   scheduleCount?: number;
@@ -159,6 +175,7 @@ export type Snapshot = {
   updated: number;
 };
 export type ConnectionState = {
+  authorization?: "authorized" | "revoked";
   pairingRequest?: {
     requestId: string;
     deviceName: string;
@@ -175,10 +192,38 @@ export type ConnectionState = {
   error: string;
 };
 export type SavedDevice = {
+  authorized?: boolean;
   availability?: RemoteAvailability;
   id: string;
   name: string;
   customName?: boolean;
   computerId?: string;
   status: ConnectionState["status"];
+};
+
+export type RemoteSessionSummary = Omit<MobileSession, "messages"> & {
+  activity: number;
+  messages?: never;
+};
+export type RemoteSessionIndex = {
+  items: RemoteSessionSummary[];
+  total: number;
+  version: string;
+};
+
+export type RemoteComposerItem = {
+  id: string;
+  name: string;
+  kind?: string;
+  description?: string;
+};
+export type RemoteComposerCommand = {
+  id: string;
+  name: string;
+  description: string;
+  native?: boolean;
+};
+export type RemoteComposerCatalog = {
+  mentions: RemoteComposerItem[];
+  commands: RemoteComposerCommand[];
 };

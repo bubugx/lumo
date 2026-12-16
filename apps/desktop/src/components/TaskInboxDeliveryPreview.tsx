@@ -1,13 +1,28 @@
 import { Button, Empty } from "@lumo/ui";
+import { useEffect } from "react";
 import { Layers } from "lucide-react";
 import { useHub } from "../lib/store";
-import { useTaskDeliveryPreview } from "../lib/task-artifact-preview";
+import { registerTaskArtifactPreview, useTaskDeliveryPreview } from "../lib/task-artifact-preview";
 import { Modal } from "./Modal";
 import { PluginHost } from "./PluginHost";
 
-export function TaskInboxDeliveryPreview({ sessionId }: { sessionId?: string }) {
+export function TaskInboxDeliveryPreview({
+  sessionId,
+  resourceSessionIds = [],
+}: {
+  sessionId?: string;
+  resourceSessionIds?: string[];
+}) {
   const request = useTaskDeliveryPreview((state) => state.request);
-  const selected = request?.sessionId === sessionId ? request : undefined;
+  const sourceKey = [...new Set(resourceSessionIds)].sort().join("\n");
+  useEffect(() => {
+    const cleanups = sourceKey ? sourceKey.split("\n").map(registerTaskArtifactPreview) : [];
+    return () => cleanups.forEach((cleanup) => cleanup());
+  }, [sourceKey]);
+  const selected =
+    request && (request.sessionId === sessionId || resourceSessionIds.includes(request.sessionId))
+      ? request
+      : undefined;
   const plugin = useHub((state) =>
     selected
       ? state.plugins.find((entry) => entry.id === selected.resource.pluginId && entry.enabled)
@@ -23,7 +38,11 @@ export function TaskInboxDeliveryPreview({ sessionId }: { sessionId?: string }) 
     >
       {plugin ? (
         <div className="task-inbox-delivery-host">
-          <PluginHost key={`${plugin.id}:${sessionId}`} plugin={plugin} sessionId={sessionId} />
+          <PluginHost
+            key={`${plugin.id}:${selected.sessionId}`}
+            plugin={plugin}
+            sessionId={selected.sessionId}
+          />
         </div>
       ) : (
         <Empty

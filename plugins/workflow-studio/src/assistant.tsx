@@ -1,15 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUp,
   ArrowUpLeft,
   GitBranch,
+  Plus,
   GitPullRequest,
   Sparkles,
-  Square,
   UserRoundCheck,
   Workflow,
 } from "lucide-react";
-import { Button, MessageFeedback, Textarea } from "@lumo/ui";
+import { Button, MessageFeedback } from "@lumo/ui";
+import {
+  ComposerSurface,
+  ComposerSendButton,
+  ComposerAttachmentList,
+  useComposerFiles,
+  type ComposerFile,
+} from "@lumo/ui/composer";
+import { RichEditor, type RichEditorHandle } from "@lumo/ui/rich-editor";
+import { composerFileHistory } from "@lumo/ui/composer-files";
 import { Select } from "@lumo/ui/select";
 import { invoke, on } from "@lumo/plugin-sdk";
 
@@ -34,10 +42,17 @@ const starterPrompts: any[] = [
   },
 ];
 
+type AssistantTurn = {
+  role: "user" | "assistant";
+  content: string;
+  files?: ComposerFile[];
+  options?: string[];
+};
+
 export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) {
   const source = context.source;
   const agents = context.agents || [];
-  const [turns, setTurns] = useState<any>([]);
+  const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const [input, setInput] = useState(source?.request || "");
   const [agentId, setAgentId] = useState(context.agentId || "");
   const [model, setModel] = useState(() =>
@@ -50,8 +65,13 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
   const [catalog, setCatalog] = useState<any>(null);
   const [phase, setPhase] = useState("");
   const [error, setError] = useState("");
-  const current = useRef<any>(null);
-  const inputRef = useRef<any>(null);
+  const current = useRef<string | null>(null);
+  const submitted = useRef<{ value: string; files: ComposerFile[] } | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<{ content: string; files: ComposerFile[] } | null>(
+    null,
+  );
+  const inputRef = useRef<RichEditorHandle>(null);
+  const { files, setFiles, importing, addFiles, pickFiles, fileInput } = useComposerFiles(setError);
   const log = useRef<any>(null);
   const autoStarted = useRef(false);
   const generatedFromSource = useRef(false);
@@ -94,55 +114,75 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
   }, [turns.length, phase, visible]);
 
   useEffect(() => {
-    if (visible) inputRef.current?.focus({ preventScroll: true });
+    if (visible) inputRef.current?.focus();
   }, [visible]);
 
-  async function send(value) {
-    const prompt = value.trim();
-    if (!prompt || !hasModel || current.current) return;
+  function restoreSubmitted() {
+    const previous = submitted.current;
+    submitted.current = null;
+    if (!previous) return;
+    setInput((draft) =>
+      draft.trim() ? [previous.value, draft].filter(Boolean).join("\n\n") : previous.value,
+    );
+    setFiles((draft) => [...previous.files, ...draft]);
+  }
+
+  async function send(value: string) {
+    const prompt = value.trim() || (files.length ? "请根据附件中的内容创建或修改当前工作流。" : "");
+    if (!prompt || !hasModel || current.current || importing) return;
+    if (prompt.length > 8000) {
+      setError("编排要求不能超过 8000 字，请缩短后重试。");
+      return;
+    }
     const requestId = crypto.randomUUID();
     current.current = requestId;
+    submitted.current = { value, files };
+    setPendingTurn({ content: prompt, files });
+    setInput("");
+    setFiles([]);
     setPhase("thinking");
     setError("");
-    setInput(value);
     try {
-      const history = (turns.length > 16 ? [...turns.slice(0, 2), ...turns.slice(-14)] : turns).map(
-        ({ role, content }) => ({ role, content }),
-      );
+      const wireFiles = (files: ComposerFile[] = []) =>
+        files.map(({ name, data }) => ({ name, data }));
+      const history = composerFileHistory(
+        turns.length > 16 ? [...turns.slice(0, 2), ...turns.slice(-14)] : turns,
+        files,
+      ).map(({ role, content, files }) => ({ role, content, files: wireFiles(files) }));
       const sourceId = generatedFromSource.current ? undefined : source?.id;
       const result = await invoke<any>("workflow.generate", {
         requestId,
         ...(profileId ? { profileId } : { agentId, nativeModel }),
         prompt,
+        files: wireFiles(files),
         history,
         sourceId,
         draft: sourceId ? undefined : draft,
       });
       if (current.current !== requestId) return;
-      if (result.workflow) {
-        generatedFromSource.current = true;
-        setTurns((previous) => [
-          ...previous,
-          { role: "user", content: prompt },
-          { role: "assistant", content: "已更新画布：" + result.workflow.name },
-        ]);
-        setInput("");
-        onWorkflow(result.workflow);
-        return;
-      }
+      submitted.current = null;
       setTurns((previous) => [
         ...previous,
-        { role: "user", content: prompt },
-        { role: "assistant", content: result.question, options: result.options },
+        { role: "user", content: prompt, files },
+        result.workflow
+          ? { role: "assistant", content: "已更新画布：" + result.workflow.name }
+          : { role: "assistant", content: result.question, options: result.options },
       ]);
-      setInput("");
+      if (result.workflow) {
+        generatedFromSource.current = true;
+        onWorkflow(result.workflow);
+      }
     } catch (cause) {
-      if (current.current === requestId) setError(String(cause?.message || cause));
+      if (current.current === requestId) {
+        restoreSubmitted();
+        setError(String(cause?.message || cause));
+      }
     } finally {
       if (current.current === requestId) {
         current.current = null;
+        setPendingTurn(null);
         setPhase("");
-        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => inputRef.current?.focus());
       }
     }
   }
@@ -156,6 +196,8 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
   function stop() {
     const requestId = current.current;
     current.current = null;
+    restoreSubmitted();
+    setPendingTurn(null);
     setPhase("");
     if (requestId) void invoke<any>("workflow.cancelGeneration", { requestId }).catch(() => {});
   }
@@ -188,7 +230,12 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
       group: "自定义模型",
     })),
   );
-  const canSend = hasModel && Boolean(input.trim()) && !phase;
+  const canSend =
+    hasModel &&
+    Boolean(input.trim() || files.length) &&
+    !phase &&
+    !importing &&
+    input.trim().length <= 8000;
   const question = turns.at(-1);
   const inputLabel = turns.length ? "继续对话" : source ? "整理范围" : "描述要编排的工作流";
   return (
@@ -211,7 +258,7 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
                   aria-label={label}
                   onClick={() => {
                     setInput(prompt);
-                    inputRef.current?.focus({ preventScroll: true });
+                    inputRef.current?.focus();
                   }}
                 >
                   <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
@@ -225,10 +272,11 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
             </div>
           </div>
         )}
-        {turns.map(({ role, content }, index) => (
+        {turns.map(({ role, content, files }, index) => (
           <article className={`assistant-turn ${role}`} key={index}>
             <strong>{role === "user" ? "你" : "编排助手"}</strong>
             <p>{content}</p>
+            <ComposerAttachmentList attachments={files || []} />
           </article>
         ))}
         {!phase && question?.options?.length > 0 && (
@@ -249,7 +297,8 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
           <>
             <article className="assistant-turn user">
               <strong>你</strong>
-              <p>{input.trim()}</p>
+              <p>{pendingTurn?.content}</p>
+              <ComposerAttachmentList attachments={pendingTurn?.files || []} />
             </article>
             <div className="assistant-construction" role="status">
               <div className="assistant-diagram" aria-hidden="true">
@@ -289,29 +338,49 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
         {activeCatalog?.failed && (
           <p role="status">暂时无法读取模型列表，可以使用 Agent 默认模型。</p>
         )}
-        <div className="assistant-composer">
-          <Textarea
-            ref={inputRef}
-            rows={2}
-            maxLength={8000}
-            value={phase ? "" : input}
-            disabled={Boolean(phase)}
-            aria-label={inputLabel}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder={turns.length ? "继续对话…" : "描述要创建或修改的流程…"}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229
-              ) {
-                event.preventDefault();
-                if (canSend) void send(input);
-              }
-            }}
+        <ComposerSurface className="assistant-composer" onFiles={addFiles}>
+          {fileInput}
+          <ComposerAttachmentList
+            attachments={files}
+            importing={importing}
+            onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
           />
+          <RichEditor
+            ref={inputRef}
+            value={input}
+            label={inputLabel}
+            scope={visible}
+            onChange={setInput}
+            resources={context.references || []}
+            fileActionsOnly
+            onAdd={() => pickFiles()}
+            onFiles={addFiles}
+            onSubmit={() => {
+              if (canSend) void send(input);
+            }}
+            placeholder={
+              phase
+                ? "继续输入，完成后可发送…"
+                : turns.length
+                  ? "继续对话…"
+                  : "描述流程，或粘贴、拖入图片…"
+            }
+          />
+          {input.trim().length > 8000 && (
+            <p className="assistant-input-error" role="alert">
+              编排要求不能超过 8000 字，请缩短后重试。
+            </p>
+          )}
           <footer>
+            <Button
+              type="button"
+              className="assistant-attach"
+              aria-label="添加文件或图片"
+              title="添加文件或图片"
+              onClick={pickFiles}
+            >
+              <Plus size={18} aria-hidden="true" />
+            </Button>
             <div className="assistant-models">
               {agents.length > 0 && (
                 <Select
@@ -339,27 +408,26 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
                 />
               )}
             </div>
-            {phase ? (
-              <Button
-                type="button"
+            {phase && (
+              <ComposerSendButton
+                busy
                 className="primary assistant-send"
                 aria-label="停止生成"
+                title="停止生成"
                 onClick={stop}
-              >
-                <Square size={13} />
-              </Button>
-            ) : (
-              <Button
+              />
+            )}
+            {!phase && (
+              <ComposerSendButton
                 type="submit"
                 className="primary assistant-send"
                 aria-label="发送给 Agent"
+                title="发送给 Agent"
                 disabled={!canSend}
-              >
-                <ArrowUp size={17} />
-              </Button>
+              />
             )}
           </footer>
-        </div>
+        </ComposerSurface>
       </form>
     </section>
   );

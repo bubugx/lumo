@@ -54,7 +54,7 @@ export const MessageHistory = memo(function MessageHistory({
     const top = topSpacer.current;
     const bottom = bottomSpacer.current;
     const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
-    if (!top || !bottom || !viewport) return;
+    if (!top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth) return;
     const viewportTop = viewport.getBoundingClientRect().top;
     const before = top.getBoundingClientRect();
     const after = bottom.getBoundingClientRect();
@@ -125,7 +125,9 @@ export const MessageHistory = memo(function MessageHistory({
     const stopSelection = () => {
       pointerRow.current = undefined;
     };
-    const resize = new ResizeObserver(() => setWidth(node.clientWidth));
+    const resize = new ResizeObserver(() => {
+      if (node.clientWidth > 0) setWidth(node.clientWidth);
+    });
     resize.observe(node);
     viewport.addEventListener("scroll", scroll, { passive: true });
     node.addEventListener("pointerdown", startSelection);
@@ -150,7 +152,8 @@ export const MessageHistory = memo(function MessageHistory({
     if (!node || !viewport) return;
     const rows = Array.from(node.querySelectorAll<HTMLElement>(":scope > .message"));
     const measure = (row: HTMLElement) => {
-      measured.current.set(row.id.slice(8), row.getBoundingClientRect().height + 30);
+      const height = row.getBoundingClientRect().height;
+      if (height > 0) measured.current.set(row.id.slice(8), height + 30);
     };
     const resize = new ResizeObserver((entries) =>
       entries.forEach((entry) => measure(entry.target as HTMLElement)),

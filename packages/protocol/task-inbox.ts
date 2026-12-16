@@ -33,6 +33,8 @@ export type TaskInboxDraft = {
   workspaceId: string;
   agentId: string;
   profileId: string;
+  nativeModel?: string;
+  reasoningEffort?: string;
   permissionMode: PermissionMode;
   parameters: Record<string, string>;
 };
@@ -66,9 +68,19 @@ export type TaskInboxItem = TaskInboxDraft & {
   recordedEvidence?: string;
   reviews?: TaskInboxReview[];
   executionWaiting?: "question" | "permission";
-  /** Verified against the current session's inboxId, never a proposal source session. */
+  /** Host-verified ownership, including an explicit link to an existing conversation. */
   executionLinked?: boolean;
   controlPending?: string;
+  resources?: TaskInboxResource[];
+};
+export type TaskInboxResource = {
+  key: string;
+  sessionId: string;
+  pluginId: string;
+  pluginName: string;
+  kind: "requirement" | "design" | "deployment";
+  id: string;
+  title: string;
 };
 export type TaskInboxPage = {
   items: TaskInboxItem[];

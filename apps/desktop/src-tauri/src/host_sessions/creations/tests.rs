@@ -49,6 +49,7 @@ fn mutation(id: &str) -> Mutation {
     Mutation {
         create: vec![json!({"id":id,"name":"新任务","messages":[]})],
         invalidate_native: vec![],
+            archive: Default::default(),
     }
 }
 
@@ -145,6 +146,7 @@ fn checkpoint_publication_is_a_barrier_followed_by_replayable_creations() {
         &Mutation {
             create: vec![json!({"id":"restored","messages":[]})],
             invalidate_native: vec!["original".into()],
+            archive: Default::default(),
         },
     )
     .unwrap();

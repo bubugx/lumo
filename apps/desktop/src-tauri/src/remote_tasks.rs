@@ -116,6 +116,7 @@ pub(crate) fn submit(
         &host_sessions::Mutation {
             create: vec![base],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
     )?;
     let spec = PreparedTurn {

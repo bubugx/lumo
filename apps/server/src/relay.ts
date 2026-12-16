@@ -18,7 +18,7 @@ export function registerRelay(app, { db, hash, token, router }) {
   // Kept separate from legacy room expiry migrations: invitation deadlines
   // must survive a restart and can never turn into permanent authorization.
   db.exec(
-    "CREATE TABLE IF NOT EXISTS pairing_lifetimes(room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,expires INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS pairing_lifetimes(room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,expires INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS pairing_lifetimes_expires ON pairing_lifetimes(expires)",
   );
   app.post(
     "/v1/pairings",

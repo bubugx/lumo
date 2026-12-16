@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { preparePluginDraft } from "../src/lib/plugin-composer";
+import { composerFileHistory } from "@lumo/ui/composer-files";
 it("preserves target session and append intent and imports only validated inline attachments", async () => {
   const importer = vi.fn(async (name: string) => ({
     id: "a",
@@ -48,4 +49,32 @@ it("preserves role and requirement references while deduplicating and bounding u
   expect((await preparePluginDraft({ mentionIds: "product" }, "s", vi.fn())).mentionIds).toEqual(
     [],
   );
+});
+it("growing authoring history keeps recent images without blocking the next send", () => {
+  const file = (id: string) => ({
+    id,
+    name: id + ".png",
+    data: "aW1hZ2U=",
+    mime: "image/png",
+    size: 5 * 1024 * 1024,
+  });
+  const first = { content: "最初参考图", files: [file("first")] };
+  expect(composerFileHistory([first], [file("current")])[0].files).toEqual(first.files);
+  const recent = {
+    content: "最近的图",
+    files: Array.from({ length: 8 }, (_, i) => file("recent" + i)),
+  };
+  const current = Array.from({ length: 4 }, (_, i) => file("current" + i));
+  const bounded = composerFileHistory([first, recent], current);
+  expect(bounded[0].files).toEqual([]);
+  expect(bounded[1].files?.map((file) => file.id)).toEqual([
+    "recent2",
+    "recent3",
+    "recent4",
+    "recent5",
+    "recent6",
+    "recent7",
+  ]);
+  expect(first.files).toHaveLength(1);
+  expect(recent.files).toHaveLength(8);
 });

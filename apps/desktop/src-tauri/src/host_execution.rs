@@ -63,11 +63,25 @@ impl Execution {
         self.next_run = None;
         self.detail = detail;
     }
-    fn instructions(&self) -> String {
+    fn instructions(&self) -> &'static str {
         if self.kind == "loop" {
-            return format!("这是循环任务的第 {} 次执行。每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。任务：{}",self.iterations+1,self.objective);
+            return "每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。";
         }
-        format!("当前处于持续目标模式，目标：{}\n持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。",self.objective)
+        "当前处于持续目标模式。持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。"
+    }
+    fn prompt(&self) -> String {
+        if self.kind == "loop" {
+            return format!(
+                "这是循环任务的第 {} 次执行。任务：{}",
+                self.iterations + 1,
+                self.objective
+            );
+        }
+        let mut prompt = format!("目标：{}", self.objective);
+        if self.iterations > 0 {
+            prompt.push_str("\n以上一轮实际结果为基础继续推进。");
+        }
+        prompt
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,6 +114,80 @@ pub struct Workflow {
     pub baseline: Option<Value>,
 }
 impl Workflow {
+    fn turn_request(&self) -> Result<RunRequest, String> {
+        let task = &self.spec.execution;
+        let mut request = self.spec.request.clone();
+        // The renderer supplies initial context only. A resumed thread already
+        // has it. On cold recovery keep the original context and prior outcome.
+        if self.started > 0 {
+            request.run_id = uuid::Uuid::new_v4().to_string();
+            request.resume_id = self.resume_id.clone();
+            request.request_title = None;
+            request.attachments.clear();
+            if request.resume_id.is_some() {
+                request.prompt.clear();
+            } else if !self.prior_text.is_empty() {
+                if !request.prompt.is_empty() {
+                    request.prompt.push_str("\n\n");
+                }
+                request.prompt.push_str("上一轮结果：\n");
+                request.prompt.push_str(&self.prior_text);
+            }
+        }
+        if !request.prompt.is_empty() {
+            request.prompt.push_str("\n\n");
+        }
+        request.prompt.push_str(&task.prompt());
+        request.instructions.push_str("\n\n## 目标与执行要求\n");
+        request.instructions.push_str(task.instructions());
+        if let Some(latest) = self.guidance.last() {
+            if crate::resource_policy::installation_guidance(latest) {
+                request.resource_installation = Some(true);
+            }
+            if let Some(guide) = crate::tool_catalog::lumo::message_instructions(latest) {
+                if !request.instructions.contains(&guide) {
+                    request.instructions.push_str(&format!("\n\n{guide}"));
+                }
+            }
+            let notes = self
+                .guidance
+                .iter()
+                .map(|m| {
+                    m["blocks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|v| v["type"] == "text")
+                        .filter_map(|v| v["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .collect::<Vec<_>>();
+            // Bound older notes without losing the start of a long correction.
+            let budget = 32_000.max(notes.last().map_or(0, |s| s.chars().count()));
+            request.prompt.push_str("\n\n用户补充（以最新要求为准）：\n");
+            request.prompt.push_str(&tail(&notes.join("\n\n"), budget));
+            for message in &self.guidance {
+                if let Some(attachments) = message["attachments"].as_array() {
+                    for raw in attachments {
+                        let attachment: crate::types::Attachment =
+                            serde_json::from_value(raw.clone()).map_err(database)?;
+                        if !request
+                            .attachments
+                            .iter()
+                            .any(|old| old.id == attachment.id)
+                        {
+                            request.attachments.push(attachment)
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(goal) = request.goal.as_mut() {
+            goal["origin"] = json!(task.origin.as_deref().unwrap_or("automatic"));
+        }
+        Ok(request)
+    }
     pub fn view(&self) -> Value {
         json!({"id":self.spec.execution.id,"sessionId":self.spec.request.session_id,"revision":self.revision,
             "lifecycle":if self.cleared {"cleared"}else{self.spec.execution.status.as_str()},
@@ -735,80 +823,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             tokio::select! {_ = wake=>{},_ = tokio::time::sleep(std::time::Duration::from_millis(due.saturating_sub(now()).min(1000)))=>{}};
             continue;
         }
-        let mut request = value.spec.request.clone();
-        if value.started > 0 {
-            request.run_id = uuid::Uuid::new_v4().to_string();
-            request.resume_id = value.resume_id.clone();
-            request.attachments.clear();
-            request.prompt = format!(
-                "{}\n继续以上一轮实际结果为基础推进。{}",
-                value.spec.execution.instructions(),
-                if request.resume_id.is_none() {
-                    format!(
-                        "\n初始上下文：{}\n上一轮结果：{}",
-                        value.spec.request.prompt, value.prior_text
-                    )
-                } else {
-                    String::new()
-                }
-            );
-        }
-        request.instructions = format!(
-            "{}\n\n{}",
-            request.instructions,
-            value.spec.execution.instructions()
-        );
-        if !value.guidance.is_empty() {
-            if let Some(guide) = value.guidance.last().and_then(crate::tool_catalog::lumo::message_instructions) {
-                if !request.instructions.contains(&guide) {
-                    request.instructions.push_str(&format!("\n\n{guide}"));
-                }
-            }
-            let notes = value
-                .guidance
-                .iter()
-                .map(|m| {
-                    m["blocks"]
-                        .as_array()
-                        .map(|b| {
-                            b.iter()
-                                .filter(|v| v["type"] == "text")
-                                .filter_map(|v| v["text"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            request.prompt.push_str(&format!(
-                "\n用户补充（以最新要求为准）：\n{}",
-                tail(&notes, 32000)
-            ));
-            for message in &value.guidance {
-                if let Some(attachments) = message["attachments"].as_array() {
-                    for raw in attachments {
-                        let attachment: crate::types::Attachment =
-                            serde_json::from_value(raw.clone()).map_err(database)?;
-                        if !request
-                            .attachments
-                            .iter()
-                            .any(|old| old.id == attachment.id)
-                        {
-                            request.attachments.push(attachment)
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(goal) = request.goal.as_mut() {
-            goal["origin"] = json!(value
-                .spec
-                .execution
-                .origin
-                .as_deref()
-                .unwrap_or("automatic"));
-        }
+        let mut request = value.turn_request()?;
         let mut message = value.spec.message.clone();
         message["id"] = json!(if value.started == 0 {
             message["id"].as_str().unwrap_or("").to_owned()
@@ -1011,6 +1026,61 @@ mod tests {
             text: text.into(),
             thread: Some("thread".into()),
             goal: None,
+        }
+    }
+    #[test]
+    fn execution_context_is_stable_across_live_and_cold_continuations() {
+        for kind in ["goal", "loop"] {
+            let (root, store) = store();
+            let mut spec = spec();
+            spec.execution.kind = kind.into();
+            spec.execution.origin = Some("user".into());
+            spec.request.instructions = "保留规则".into();
+            spec.request.request_title = Some(true);
+            spec.request.prompt = "既有背景".into();
+            if kind == "goal" {
+                spec.request.goal = Some(json!({"objective":spec.execution.objective}));
+            }
+            let (mut workflow, _) = store.execution_submit(spec).unwrap();
+            let first = workflow.turn_request().unwrap();
+            assert_eq!(first.request_title, Some(true));
+            assert!(first.prompt.contains("既有背景"));
+            assert!(first.instructions.starts_with("保留规则"));
+            assert!(!first.instructions.contains("实现并验证"));
+            assert!(!first.instructions.contains("第 1 次"));
+            workflow.started = 1;
+            workflow = advance(workflow, result("succeeded", "上轮已核实"));
+            let latest = format!("优先修复开头{}末尾核验", "长".repeat(32_000));
+            workflow.guidance.push(json!({"blocks":[{"type":"text","text":latest}]}));
+            let resumed = workflow.turn_request().unwrap();
+            assert_eq!(resumed.resume_id.as_deref(), Some("thread"));
+            assert!(!resumed.prompt.contains("既有背景"));
+            assert!(!resumed.prompt.contains("上轮已核实"));
+            workflow.resume_id = None;
+            workflow.spec.execution.origin = Some("user".into());
+            let cold = workflow.turn_request().unwrap();
+            assert!(cold.prompt.contains("既有背景"));
+            assert!(cold.prompt.contains("上轮已核实"));
+            for next in [&resumed, &cold] {
+                assert_eq!(next.instructions, first.instructions);
+                assert_eq!(next.request_title, None);
+                assert!(next.prompt.ends_with(&latest));
+            }
+            for turn in [&first, &resumed, &cold] {
+                assert_eq!(turn.prompt.matches("实现并验证").count(), 1);
+                assert!(!turn.prompt.contains(workflow.spec.execution.instructions()));
+            }
+            if kind == "goal" {
+                assert!(first.instructions.contains("<lumo-goal>complete</lumo-goal>"));
+                assert_eq!(resumed.goal.unwrap()["origin"], "automatic");
+                assert_eq!(cold.goal.unwrap()["origin"], "user");
+            } else {
+                assert!(first.prompt.contains("第 1 次"));
+                assert!(resumed.prompt.contains("第 2 次"));
+                assert!(cold.prompt.contains("第 2 次"));
+                assert!(!cold.prompt.contains("第 1 次"));
+            }
+            std::fs::remove_dir_all(root).unwrap();
         }
     }
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.69"
+version = "0.1.70"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -38,6 +38,7 @@ sha1 = "0.10"
 base64 = "0.22"
 flate2 = "1"
 tar = "0.4"
+zstd = "0.13"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }

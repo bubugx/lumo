@@ -90,14 +90,18 @@ impl MemoryStore {
         candidate: Candidate,
         automatic: bool,
     ) -> Result<Option<String>, String> {
+        let content = sanitize(&candidate.content, 600);
+        let quote = sanitize(&candidate.quote, 600);
+        // Fence source validation, suppression and deduplication with the write itself.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db, rusqlite::TransactionBehavior::Immediate,
+        ).map_err(err)?;
         let Some(turn) = self.turn(turn_id)? else {
             return Err("记忆来源已清理或不属于当前任务".into());
         };
         if !self.settings()?.enabled {
             return Err("会话记忆已关闭".into());
         }
-        let content = sanitize(&candidate.content, 600);
-        let quote = sanitize(&candidate.quote, 600);
         if content.chars().count() < 5
             || quote.chars().count() < 4
             || !turn.user_text.contains(&quote)
@@ -139,7 +143,6 @@ impl MemoryStore {
             .optional()
             .map_err(err)?;
         let search_terms = crate::knowledge::terms(&content).join(" ");
-        let tx = self.db.transaction().map_err(err)?;
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // Inferred facts require review. Only directly quoted, persistent user preferences auto-activate.
         let trusted = automatic && explicit_preference(&quote) && content == quote;
@@ -182,6 +185,10 @@ impl MemoryStore {
     }
     pub fn remove_fact(&mut self, id: &str) -> Result<(), String> {
         let tx = self.db.transaction().map_err(err)?;
+        Self::remove_fact_on(&tx, id)?;
+        tx.commit().map_err(err)
+    }
+    fn remove_fact_on(tx: &Connection, id: &str) -> Result<(), String> {
         // A deleted/disabled preference must not return through its old scene.
         tx.execute("INSERT INTO memory_scene_exclusions SELECT turn_id,fact_id,'deleted' FROM memory_evidence WHERE fact_id=?1 ON CONFLICT(turn_id,fact_id) DO UPDATE SET reason='deleted'", [id]).map_err(err)?;
         tx.execute(
@@ -193,7 +200,6 @@ impl MemoryStore {
             .map_err(err)?;
         tx.execute("DELETE FROM memory_facts WHERE id=?1", [id])
             .map_err(err)?;
-        tx.commit().map_err(err)?;
         Ok(())
     }
     pub fn update(
@@ -227,8 +233,9 @@ impl MemoryStore {
         tx.commit().map_err(err)
     }
     pub fn remove_turn(&mut self, id: &str) -> Result<(), String> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         let orphaned: Vec<String> = {
-            let mut q=self.db.prepare("SELECT f.id FROM memory_facts f JOIN memory_evidence e ON e.fact_id=f.id WHERE e.turn_id=?1 AND (SELECT count(*) FROM memory_evidence WHERE fact_id=f.id)=1").map_err(err)?;
+            let mut q=tx.prepare("SELECT f.id FROM memory_facts f JOIN memory_evidence e ON e.fact_id=f.id WHERE e.turn_id=?1 AND (SELECT count(*) FROM memory_evidence WHERE fact_id=f.id)=1").map_err(err)?;
             let collected = q
                 .query_map([id], |r| r.get(0))
                 .map_err(err)?
@@ -237,9 +244,8 @@ impl MemoryStore {
             collected
         };
         for fact in orphaned {
-            self.remove_fact(&fact)?;
+            Self::remove_fact_on(&tx, &fact)?;
         }
-        let tx = self.db.transaction().map_err(err)?;
         tx.execute(
             "INSERT OR IGNORE INTO memory_ignored_turns VALUES(?1)",
             [id],

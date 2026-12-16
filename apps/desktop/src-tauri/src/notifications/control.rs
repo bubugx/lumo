@@ -353,6 +353,8 @@ fn propose(
             workspace_id: channel.get("controlWorkspaceId").into(),
             agent_id: channel.get("controlAgentId").into(),
             profile_id: "".into(),
+            native_model: None,
+            reasoning_effort: None,
             permission_mode: "ask".into(),
             parameters: Default::default(),
         },

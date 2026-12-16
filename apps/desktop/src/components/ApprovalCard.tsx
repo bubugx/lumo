@@ -11,9 +11,23 @@ type Question = {
   title: string;
   options: { label: string; description?: string }[];
 };
-export function ApprovalCard({ message }: { message: Message }) {
+export function ApprovalCard({
+  message,
+  onRespond,
+  disabled = false,
+}: {
+  message: Message;
+  onRespond?: (
+    message: Message,
+    allow: boolean,
+    answer?: string,
+    allowScreenCaptureForRun?: boolean,
+  ) => Promise<void>;
+  disabled?: boolean;
+}) {
   const approval = message.approval!;
-  const approve = useHub((s) => s.approve);
+  const localApprove = useHub((s) => s.approve);
+  const approve = onRespond || localApprove;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -30,7 +44,7 @@ export function ApprovalCard({ message }: { message: Message }) {
       }))
     : [{ id: "answer", title: approval.title, options: [] }];
   const respond = async (allow: boolean, allowScreenCaptureForRun = false) => {
-    if (sending) return;
+    if (sending || disabled) return;
     setSending(true);
     setError("");
     try {
@@ -95,7 +109,7 @@ export function ApprovalCard({ message }: { message: Message }) {
                 details={answers[q.id] || ""}
                 onChoice={(value) => setChoices((v) => ({ ...v, [q.id]: value }))}
                 onDetails={(value) => setAnswers((v) => ({ ...v, [q.id]: value }))}
-                disabled={sending}
+                disabled={sending || disabled}
               />
             </section>
           ))}
@@ -104,13 +118,17 @@ export function ApprovalCard({ message }: { message: Message }) {
       {error && <MessageFeedback>{error}</MessageFeedback>}
       <footer className={approval.question ? "decision-footer" : "approval-actions"}>
         {approval.question && <span className="decision-footer-hint">提交后 Agent 将继续执行</span>}
-        <UiButton className="secondary" disabled={sending} onClick={() => void respond(false)}>
+        <UiButton
+          className="secondary"
+          disabled={sending || disabled}
+          onClick={() => void respond(false)}
+        >
           {approval.question ? "取消" : "拒绝"}
         </UiButton>
         {!approval.question && input.tool === "computer_screenshot" && (
           <UiButton
             className="secondary"
-            disabled={sending}
+            disabled={sending || disabled}
             onClick={() => void respond(true, true)}
           >
             本次任务允许截图
@@ -121,6 +139,7 @@ export function ApprovalCard({ message }: { message: Message }) {
           className="primary"
           disabled={
             sending ||
+            disabled ||
             (approval.question &&
               questions.some(
                 (q) => !composeQuestionAnswer(choices[q.id] || "", answers[q.id] || ""),

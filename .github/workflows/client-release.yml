@@ -191,6 +191,7 @@ jobs:
       - name: Build client and record the pinned source
         shell: bash
         env:
+          NODE_OPTIONS: --max-old-space-size=8192
           PLATFORM: ${{ matrix.platform }}
           MODE: ${{ needs.plan.outputs.mode }}
           LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}

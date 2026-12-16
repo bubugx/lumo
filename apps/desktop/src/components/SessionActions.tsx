@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitFork,
   Loader2,
+  ListTodo,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -21,6 +22,7 @@ import {
 import type { Session, Workspace } from "../lib/types";
 import { useHub } from "../lib/store";
 import { sessionBusy } from "../lib/sessions";
+import { requestSessionTask, useTaskInbox } from "../lib/task-inbox";
 import { useProjectApps, openProject } from "../lib/project-apps";
 import { useOverlayScope, useScopeDismiss } from "../lib/overlay-scope";
 export type SessionDialog = { kind: "rename" | "delete" | "deployment"; id: string };
@@ -30,21 +32,35 @@ function Actions({
   project,
   context,
   action,
+  taskTrigger,
 }: {
   session: SessionActionTarget;
   project?: Workspace;
   context?: boolean;
   action: (fn: () => void) => void;
+  taskTrigger: () => HTMLElement | null;
 }) {
   const M = context ? Context : Dropdown;
   const s = useHub.getState();
   const apps = useProjectApps();
+  const linkedTask = useTaskInbox((state) =>
+    state.page.items.find((item) => item.sessionId === session.id),
+  );
   const busy = useHub((state) => {
     const current = state.sessions.find((item) => item.id === session.id);
     return !!current && sessionBusy(current);
   });
   return (
     <>
+      {!session.archivedAt && (
+        <M.Item
+          className="menu-item session-menu-item"
+          onSelect={() => action(() => requestSessionTask(session.id, undefined, taskTrigger()))}
+        >
+          <ListTodo size={15} />
+          <span>{linkedTask ? "查看关联任务" : "跟进为任务…"}</span>
+        </M.Item>
+      )}
       <M.Item
         className="menu-item session-menu-item"
         onSelect={() =>
@@ -167,6 +183,7 @@ export function SessionContext({
 }) {
   const pending = useRef<(() => void) | null>(null);
   const pointer = useRef({ x: -1, y: -1 });
+  const trigger = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   useScopeDismiss(() => {
     pending.current = null;
@@ -181,6 +198,7 @@ export function SessionContext({
       }}
     >
       <Context.Trigger
+        ref={trigger}
         asChild
         onPointerDownCapture={(event) => {
           pointer.current = { x: event.clientX, y: event.clientY };
@@ -238,6 +256,9 @@ export function SessionContext({
             context
             session={session}
             project={project}
+            taskTrigger={() =>
+              trigger.current?.querySelector<HTMLElement>("button, [tabindex]") || trigger.current
+            }
             action={(fn) => {
               pending.current = fn;
             }}
@@ -255,6 +276,7 @@ export function SessionMore({
   project?: Workspace;
 }) {
   const pending = useRef<(() => void) | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const scope = useOverlayScope();
   return (
     <Dropdown.Root
@@ -265,6 +287,7 @@ export function SessionMore({
     >
       <Dropdown.Trigger asChild>
         <UiButton
+          ref={trigger}
           className="icon-button session-more"
           aria-label={`会话操作 ${session.name}`}
           title="会话操作"
@@ -290,6 +313,7 @@ export function SessionMore({
           <Actions
             session={session}
             project={project}
+            taskTrigger={() => trigger.current}
             action={(fn) => {
               pending.current = fn;
             }}

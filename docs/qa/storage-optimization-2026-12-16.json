@@ -1,0 +1,249 @@
+{
+  "reportDate": "2026-12-16",
+  "timezone": "Asia/Shanghai",
+  "baselineCommit": "4c560bf",
+  "baselineIncludesExistingWorkspaceChanges": true,
+  "environment": {
+    "node": "v26.13.0",
+    "sqlite": "3.54.0",
+    "platform": "darwin",
+    "release": "23.4.0",
+    "cpu": "Apple M1 Pro",
+    "memoryBytes": 17179869184,
+    "rust": "1.99.1",
+    "desktopSqlite": "3.54.1",
+    "desktopBuildProfile": "debug"
+  },
+  "server": {
+    "before": {
+      "phase": "before",
+      "at": "2026-12-15T16:14:30.531Z",
+      "environment": {
+        "node": "v26.13.0",
+        "sqlite": "3.54.0",
+        "platform": "darwin",
+        "release": "23.4.0",
+        "cpu": "Apple M1 Pro"
+      },
+      "rowsPerTable": 100000,
+      "cleanup": {
+        "medianMs": 10.920082999999977,
+        "p95Ms": 11.260999999999967,
+        "samples": 31,
+        "plan": [
+          [
+            {
+              "id": 3,
+              "parent": 0,
+              "notused": 216,
+              "detail": "SCAN sessions"
+            }
+          ],
+          [
+            {
+              "id": 3,
+              "parent": 0,
+              "notused": 216,
+              "detail": "SCAN telemetry_receipts"
+            }
+          ],
+          [
+            {
+              "id": 3,
+              "parent": 0,
+              "notused": 216,
+              "detail": "SCAN audit"
+            }
+          ]
+        ]
+      },
+      "concurrent": {
+        "workers": 4,
+        "attempts": 400,
+        "stored": 37,
+        "busyErrors": 363,
+        "elapsedMs": 3.2029159999999592
+      },
+      "integrity": "ok",
+      "foreignKeys": "ok"
+    },
+    "after": {
+      "phase": "after",
+      "at": "2026-12-15T16:26:48.144Z",
+      "environment": {
+        "node": "v26.13.0",
+        "sqlite": "3.54.0",
+        "platform": "darwin",
+        "release": "23.4.0",
+        "cpu": "Apple M1 Pro"
+      },
+      "rowsPerTable": 100000,
+      "cleanup": {
+        "medianMs": 0.0072920000000067375,
+        "p95Ms": 0.027165999999965607,
+        "samples": 31,
+        "plan": [
+          [
+            {
+              "id": 3,
+              "parent": 0,
+              "notused": 189,
+              "detail": "SEARCH sessions USING COVERING INDEX sessions_expires (expires<?)"
+            }
+          ],
+          [
+            {
+              "id": 4,
+              "parent": 0,
+              "notused": 190,
+              "detail": "SEARCH telemetry_receipts USING INDEX telemetry_receipts_created (created<?)"
+            }
+          ],
+          [
+            {
+              "id": 4,
+              "parent": 0,
+              "notused": 188,
+              "detail": "SEARCH audit USING INDEX audit_created (created<?)"
+            }
+          ]
+        ]
+      },
+      "concurrent": {
+        "workers": 4,
+        "attempts": 400,
+        "stored": 400,
+        "busyErrors": 0,
+        "elapsedMs": 45.93487499999998
+      },
+      "integrity": "ok",
+      "foreignKeys": "ok"
+    },
+    "coldStartup": {
+      "before": {
+        "attempts": 80,
+        "success": 9,
+        "errorCounts": {
+          "database is locked": 71
+        }
+      },
+      "after": {
+        "attempts": 80,
+        "success": 80,
+        "errors": []
+      },
+      "afterBusyTimeoutOnly": {
+        "attempts": 80,
+        "success": 68,
+        "errorCounts": {
+          "database is locked": 7,
+          "duplicate column name: review_notes": 5
+        }
+      }
+    }
+  },
+  "desktop": {
+    "before": {
+      "concurrentWrites": {
+        "elapsedMs": 146.019584,
+        "errors": 0,
+        "stored": 320,
+        "workers": 8
+      },
+      "integrity": "ok",
+      "metadataList": {
+        "medianMs": 2.650792,
+        "p95Ms": 3.250917,
+        "payloadBytesPerRow": 900002,
+        "rows": 8,
+        "samples": 101
+      },
+      "profile": "debug",
+      "sqlite": "3.54.1"
+    },
+    "after": {
+      "concurrentWrites": {
+        "elapsedMs": 120.642958,
+        "errors": 0,
+        "stored": 320,
+        "workers": 8
+      },
+      "integrity": "ok",
+      "metadataList": {
+        "medianMs": 0.324292,
+        "p95Ms": 0.486958,
+        "payloadBytesPerRow": 900002,
+        "rows": 8,
+        "samples": 101
+      },
+      "profile": "debug",
+      "sqlite": "3.54.1"
+    }
+  },
+  "regressions": {
+    "memoryConcurrentSameFact": {
+      "before": {
+        "attempts": 8,
+        "success": 1,
+        "foreignKeyErrors": 7
+      },
+      "after": {
+        "attempts": 8,
+        "success": 8,
+        "facts": 1,
+        "evidence": 8
+      }
+    },
+    "memoryDeletionFault": {
+      "before": "source retained but associated fact already deleted",
+      "after": "source, fact, search and suppression changes rolled back"
+    },
+    "independentDatabaseStartup": {
+      "before": "independent open exceeded 1000ms until blocked database released",
+      "after": "independent open completed within 1000ms while first remained blocked"
+    }
+  },
+  "validation": {
+    "rust": {
+      "passed": 922,
+      "failed": 0,
+      "ignored": 43
+    },
+    "javascript": {
+      "passed": 1236,
+      "failed": 0,
+      "skipped": 2
+    },
+    "workspaceTypes": "passed",
+    "changedFilesLint": "passed",
+    "changedFilesFormat": "passed",
+    "nativeContracts": "passed",
+    "architecture": {
+      "violations": 0,
+      "cycles": 0
+    },
+    "native": {
+      "passed": true,
+      "checks": [
+        "distinct-native-processes",
+        "lazy-assets-and-blob-worker",
+        "infinite-loop-contained",
+        "renderer-crash-contained",
+        "runtime-error-contained",
+        "message-flood-contained"
+      ],
+      "maxTickMs": 53,
+      "events": 267
+    },
+    "integrityCheck": "ok",
+    "foreignKeyCheck": "ok"
+  },
+  "limitations": [
+    "Synthetic local workloads, not production SLA or a long soak test.",
+    "No Windows/Linux native run.",
+    "Redis cluster test and persistent certificate test skipped by repository environment conditions.",
+    "Rust ignored entries include subprocess fixtures invoked by parent tests and checks requiring installed authenticated CLIs or model downloads.",
+    "Synchronous server SQLite can block its worker while waiting; busy_timeout is 1000ms per wait; bounded WAL initialization retry also has a 1000ms monotonic deadline.",
+    "New covering and cleanup indexes consume disk space and require a one-time build on existing databases."
+  ]
+}

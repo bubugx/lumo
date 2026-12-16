@@ -9,7 +9,7 @@
 - Client release 固定已通过主分支 Verify 的 SHA，各平台记录来源与构建服务地址。全部附件、桌面签名和来源验证后，才打 tag 并公开 Release。公开附件不可覆盖，草稿可恢复上传。
 - 官网同步单独重试，从公开 Release 校验元数据、来源、附件清单与服务地址后登记，再实际下载、验签和核对更新接口。拒绝旧任务回退官网下载与更新清单。
 
-## 本地验证
+## 准备阶段本地验证（基于 4c560bf）
 
 | 验证 | 结果 |
 | --- | --- |
@@ -42,6 +42,9 @@
 
 已在仓库保存 Actions 创建 PR 的权限；默认 token 保持只读。现有 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`TAURI_SIGNING_PRIVATE_KEY` 已存在，未轮换。已核对 `LUMO_PUBLIC_ORIGIN` 和 `LUMO_UPDATER_PUBLIC_KEY` 与既有部署及发布公钥一致，更新私钥本地签名验证通过，密码为空。
 
-官网同步的四个 Secret 名称已保存。现有本机 SSH 私钥尚未通过部署账号认证，需提供已授权的部署身份或在服务器安装部署公钥，再更新并核验 `LUMO_DEPLOY_SSH_KEY`。GitHub 浏览器连接期间多次超时，主分支 `Verified` 保护规则尚未保存成功。代码保持草稿 PR，未合并、打 tag、公开 Release 或执行官网登记。
+官网同步的四个 Secret 已保存。服务器安装了独立的 CI 部署公钥（使用 `restrict` 限制转发和交互能力），并通过无连接复用、无密码的 SSH 与 Docker / 下载目录访问验证；私钥仅保存在本机签名目录和 GitHub Secret。主分支必需检查及首次主分支检查构建在仓库启用阶段验证，实际状态以仓库设置和 Actions 运行记录为准。
 
 原生检查现按各 runner 的默认 Shell 分组运行；失败输出会摘要到检查注解。Windows 检查与构建统一使用 `windows-2025`。排查发现 Tauri 默认只为应用二进制嵌入 Common Controls v6 manifest，库单元测试因此在启动时缺少激活上下文；现由独立 manifest 资源为应用、库及测试统一嵌入，避免应用重复链接 manifest。后续状态以 PR 的实际检查结果为准。
+
+
+接入期间主分支推进至 `17a363ea3d3ecc29c36eaee31a8b8f07ceaa53a6`，已同步桌面 `0.1.70`、Android `0.1.26` 及其代码，保留主分支新增的 Node 8 GiB 构建内存配置。Release Please 的初始版本和 bootstrap SHA 同步到该手动发布准备基线；本改造不重新发布已有版本。同步后的工作区及原生验证结果见 PR 检查。

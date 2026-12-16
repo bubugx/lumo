@@ -78,4 +78,21 @@ describe("task execution preflight", () => {
       taskInboxExecutionUnavailable({ ...task, controlPending: "stop-command" }, context()),
     ).toContain("正在停止");
   });
+  it("allows a host-verified link to an existing conversation and still rejects a missing one", () => {
+    const followed = {
+      ...task,
+      state: "started" as const,
+      sessionId: "original",
+      executionLinked: true,
+    };
+    expect(
+      taskInboxExecutionUnavailable(followed, {
+        ...context(),
+        sessions: [{ id: "original", inboxId: undefined }],
+      }),
+    ).toBe("");
+    expect(taskInboxExecutionUnavailable(followed, { ...context(), sessions: [] })).toContain(
+      "关联执行会话暂不可用",
+    );
+  });
 });

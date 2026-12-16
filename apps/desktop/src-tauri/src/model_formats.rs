@@ -113,9 +113,8 @@ fn tools(v: &Value, namespace: Option<&str>, out: &mut Vec<Tool>) -> Result<(), 
             &t
         };
         let original = spec["name"].as_str().ok_or("工具缺少名称")?.to_string();
-        // All translated requests use generated names. This also avoids collisions
-        // between namespaces, punctuation, and provider name length limits.
-        let name = format!("lumo_tool_{}", out.len());
+        // Assign provider-safe aliases after flattening the whole catalog.
+        let name = String::new();
         let custom = kind == "custom" && spec.get("input_schema").is_none();
         let description = if custom && spec.get("format").is_some() {
             format!(
@@ -143,6 +142,20 @@ fn rename(name: &str, namespace: Option<&str>, tools: &[Tool]) -> String {
 pub fn normalize(request: &Value, from: Api) -> Result<(Value, Vec<Tool>), String> {
     let mut catalog = vec![];
     tools(&request["tools"], None, &mut catalog)?;
+    // Discovery order can vary across CLI launches. Assign aliases and emit
+    // schemas in one stable order, while keeping the original lookup order for
+    // unqualified historical names shared by more than one namespace.
+    let mut ordered: Vec<_> = catalog.iter_mut().collect();
+    ordered.sort_by(|a, b| (&a.namespace, &a.original).cmp(&(&b.namespace, &b.original)));
+    let definitions = ordered.into_iter().enumerate().map(|(index, tool)| {
+        tool.name = format!("lumo_tool_{index}");
+        let prefix = tool.namespace.as_ref().map(|n| format!("{n}.")).unwrap_or_default();
+        json!({"type":"function","function":{
+            "name":tool.name,
+            "description":format!("{prefix}{}: {}", tool.original, tool.description),
+            "parameters":tool.schema
+        }})
+    }).collect::<Vec<_>>();
     let mut messages = vec![];
     let system = if from == Api::Messages {
         text(&request["system"])
@@ -232,8 +245,8 @@ pub fn normalize(request: &Value, from: Api) -> Result<(Value, Vec<Tool>), Strin
         }
     }
     let mut result = json!({"model":request["model"],"messages":merged,"stream":true});
-    if !catalog.is_empty() {
-        result["tools"]=json!(catalog.iter().map(|t|json!({"type":"function","function":{"name":t.name,"description":format!("{}{}: {}",t.namespace.as_ref().map(|n|format!("{n}.")).unwrap_or_default(),t.original,t.description),"parameters":t.schema}})).collect::<Vec<_>>())
+    if !definitions.is_empty() {
+        result["tools"] = Value::Array(definitions);
     }
     if let Some(limit) = request
         .get("max_tokens")

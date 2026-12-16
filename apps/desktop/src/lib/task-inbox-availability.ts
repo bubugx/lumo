@@ -12,7 +12,9 @@ type ExecutionContext = {
 /** Known missing configuration disables execution before dragging or submitting. */
 export function taskInboxExecutionUnavailable(
   draft: Pick<TaskInboxDraft, "agentId" | "workspaceId" | "profileId"> &
-    Partial<Pick<TaskInboxItem, "id" | "state" | "sessionId" | "controlPending">>,
+    Partial<
+      Pick<TaskInboxItem, "id" | "state" | "sessionId" | "controlPending" | "executionLinked">
+    >,
   context: ExecutionContext,
 ) {
   if (draft.controlPending) return "正在停止当前执行，请稍后再继续。";
@@ -31,7 +33,7 @@ export function taskInboxExecutionUnavailable(
     return "模型配置已移除，请重新选择模型。";
   if (draft.state === "started") {
     const session = context.sessions.find((entry) => entry.id === draft.sessionId);
-    if (!session || session.inboxId !== draft.id)
+    if (!session || (session.inboxId !== draft.id && !draft.executionLinked))
       return "关联执行会话暂不可用，无法在其他会话中继续。";
   }
   return "";

@@ -3,19 +3,25 @@ import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, readFile, writeFile, rm, copyFile, cp, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm, copyFile, cp, readdir, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { constants } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 
 const exec = promisify(execFile);
-const output = resolve("work/editor-extensions-native");
+const requestedOutput = resolve(
+  process.env.LUMO_EDITOR_QA_OUTPUT || "work/editor-extensions-native",
+);
+await mkdir(requestedOutput, { recursive: true });
+const output = await realpath(requestedOutput);
 const project = output + "/project";
 const cachedInstall = process.env.LUMO_EDITOR_QA_CACHED_INSTALL === "1";
 const progressive = process.env.LUMO_EDITOR_QA_PROGRESSIVE === "1";
-const uiOnly = process.env.LUMO_EDITOR_QA_UI_ONLY === "1";
+const notificationsOnly = process.env.LUMO_EDITOR_QA_NOTIFICATIONS_ONLY === "1";
+const uiOnly = notificationsOnly || process.env.LUMO_EDITOR_QA_UI_ONLY === "1";
 const legacyLayout = process.env.LUMO_EDITOR_QA_LEGACY_LAYOUT === "1";
 const startupOnly = process.env.LUMO_EDITOR_QA_STARTUP_ONLY === "1";
 const undoOnly = process.env.LUMO_EDITOR_QA_UNDO_ONLY === "1";
@@ -420,6 +426,42 @@ document.documentElement.dataset.theme='dark';document.documentElement.style.col
  const bridgeReply=await action(id,'install',{path:${JSON.stringify(vsix)}});assert(Number.isInteger(bridgeReply.command),'bridge omitted its command acknowledgement');
  await sleep(500);
  const qaAction=async action=>{const nonce=crypto.randomUUID();await fetch(endpoint+'/ui-command',{method:'POST',body:JSON.stringify({nonce,action})});let reply;await wait(async()=>{reply=await fetch(endpoint+'/ui-result').then(r=>r.json());return reply?.error||reply?.nonce===nonce},action+' UI fixture',200);if(reply.error)throw Error(reply.error);return reply.result;};
+ if(${notificationsOnly}) {
+   const fileBefore=await qaAction('inspect'),origin=(await invoke('editor_extensions_inspect',{id})).timeOrigin;
+   await qaAction('notifications');
+   const contained=async label=>{
+     let observed;
+     await wait(async()=>{
+       observed=await invoke('editor_extensions_inspect',{id});
+       const editor=observed.containers.find(node=>String(node.class).includes('part editor'));
+       const notes=observed.notifications.filter(node=>node.width>0&&node.height>0&&node.display!=='none');
+       return editor&&notes.length&&notes.every(node=>node.x>=editor.x&&node.y>=editor.y&&node.x+node.width<=editor.x+editor.width+1&&node.y+node.height<=editor.y+editor.height+1&&node.scrollWidth<=node.clientWidth+1);
+     },label+' notifications stay inside the visible editor',100);
+     assert(observed.notifications.some(node=>node.text.includes('工作区文件')),'notification text missing');
+     const actions=observed.notifications.filter(node=>node.width>0&&node.display!=='none').flatMap(node=>node.actions).filter(node=>node.width>0&&node.height>0&&node.visibility==='visible'&&Number(node.opacity)>0);
+     assert(actions.some(node=>node.hit),'notification controls are not reachable');
+     await report({check:'native-notifications-'+label,notifications:observed.notifications,editor:observed.containers.find(node=>String(node.class).includes('part editor')),capture:'notifications-'+label});
+   };
+   await sleep(400);await contained('files-right');
+   document.querySelector('[aria-label="调整项目文件列表宽度"]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+   await sleep(250);await contained('files-wide');
+   document.querySelector('[aria-label="折叠文件列表"]').click();
+   await wait(()=>document.querySelector('.workspace-file-sidebar').classList.contains('is-collapsed'),'collapse file list');
+   await contained('files-collapsed');
+   document.querySelector('[aria-label="展开文件列表"]').click();
+   document.querySelector('[aria-label="打开项目终端"]').click();
+   await wait(()=>window.__qaTerminals?.size===1,'terminal opens below notifications');
+   await contained('terminal');
+   const box=document.querySelector('#viewer');box.style.width='640px';box.style.right='auto';
+   await sleep(300);await contained('narrow');
+   document.documentElement.dataset.theme='light';document.documentElement.style.colorScheme='light';
+   await action(id,'theme',{dark:false});await qaAction('notification-center');
+   await sleep(300);await contained('center');
+   const fileAfter=await qaAction('inspect'),after=await invoke('editor_extensions_inspect',{id});
+   await report({check:'notification-editor-preserved',sameOrigin:origin===after.timeOrigin,sameText:fileBefore.text===fileAfter.text,beforeSelection:fileBefore.selection,afterSelection:fileAfter.selection});
+   assert(origin===after.timeOrigin&&fileBefore.text===fileAfter.text,'notification layouts recreated or changed the editor');
+   await invoke('editor_extensions_close',{id});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,notificationsOnly:true,uiOnly:true})});return;
+ }
  if(${resizeOnly}) {
    const fileBefore=await qaAction('inspect');
    const origin=(await invoke('editor_extensions_inspect',{id})).timeOrigin;
@@ -1059,7 +1101,7 @@ await build({
       },
       load(id) {
         if (id === "\0qa-editor-event")
-          return `import{listen as realListen}from'@tauri-apps/api/event';export const listen=(name,callback)=>realListen(name,event=>{if(name==='editor-extensions-state'&&event.payload.phase==='ready'&&!window.__qaDroppedReady){window.__qaDroppedReady=true;return;}callback(event);});`;
+          return `import{listen as realListen}from${JSON.stringify(fileURLToPath(import.meta.resolve("@tauri-apps/api/event")))};export const listen=(name,callback)=>realListen(name,event=>{if(name==='editor-extensions-state'&&event.payload.phase==='ready'&&!window.__qaDroppedReady){window.__qaDroppedReady=true;return;}callback(event);});`;
       },
     },
     {

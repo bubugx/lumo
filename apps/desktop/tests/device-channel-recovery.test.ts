@@ -76,3 +76,62 @@ test("a responsive relay cannot mask an unresponsive desktop", async () => {
     vi.useRealTimers();
   }
 });
+
+test("revoked channel rejects pending reads and ignores packets queued before socket close", async () => {
+  vi.useFakeTimers();
+  const room = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+    key = encode64(new Uint8Array(32));
+  const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  let requestId = "";
+  const socket: DeviceSocket = {
+    readyState: 1,
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    onclose: null,
+    close: vi.fn(),
+    send(raw) {
+      const data = JSON.parse(raw);
+      if (data.type === "packet") {
+        const body = decryptPacket(key, room, data.payload) as { id?: string; method?: string };
+        if (body.method === "snapshot") requestId = body.id!;
+      }
+    },
+  };
+  const channel = new DeviceChannel(
+    {
+      randomBytes,
+      uuid: () => crypto.randomUUID(),
+      name: "Controller",
+      createSocket: () => socket,
+      storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+    },
+    false,
+  );
+  const deliver = (value: object) =>
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "packet",
+        payload: encryptPacket(key, room, value as any, randomBytes),
+      }),
+    } as MessageEvent);
+  try {
+    await channel.connect(pairingLink("http://127.0.0.1:4545", room, "a".repeat(32), key));
+    socket.onopen?.({} as Event);
+    deliver({ type: "snapshot", result: { ...emptySnapshot, updated: 1 } });
+    const pending = channel.request("snapshot");
+    const rejected = expect(pending).rejects.toThrow("授权已失效");
+    deliver({ type: "consent", allowed: false });
+    await rejected;
+    const stale = { ...emptySnapshot, updated: 9, sessions: [{ id: "private", messages: [] }] };
+    deliver({ type: "response", id: requestId, result: stale });
+    deliver({ type: "snapshot", result: stale });
+    expect(channel.state.authorization).toBe("revoked");
+    expect(channel.state.status).toBe("offline");
+    expect(channel.state.snapshot).toEqual(emptySnapshot);
+    expect(socket.close).toHaveBeenCalled();
+  } finally {
+    await channel.forget();
+    vi.useRealTimers();
+  }
+});

@@ -1,5 +1,7 @@
 import {
   memo,
+  Children,
+  isValidElement,
   useEffect,
   useMemo,
   useRef,
@@ -12,6 +14,7 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
 import type { Root, RootContent } from "hast";
+import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
@@ -36,6 +39,12 @@ export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">
       useHub.getState().notify("复制代码失败：" + errorText(error));
     }
   };
+  const child = Children.toArray(children)[0];
+  if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
+    const source = String(child.props.children || "").trimEnd();
+    const language = child.props.className?.replace(/^language-/, "") || "";
+    if (isMermaid(source, language)) return <MermaidDiagram source={source} />;
+  }
   return (
     <div className="markdown-code-block">
       <div className="markdown-code-toolbar">

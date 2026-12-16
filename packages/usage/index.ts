@@ -5,6 +5,16 @@ export const featureMetrics = [
   "feature_plugin",
   "feature_knowledge",
 ] as const;
+export const agentMetrics = [
+  "agent_codex",
+  "agent_claude",
+  "agent_cursor",
+  "agent_codebuddy",
+  "agent_gemini",
+  "agent_opencode",
+  "agent_other",
+] as const;
+export type AgentMetric = (typeof agentMetrics)[number];
 export type FeatureMetric = (typeof featureMetrics)[number];
 export const pluginMetrics = ["opens", "tool_completed", "tool_failed"] as const;
 export type PluginMetric = (typeof pluginMetrics)[number];
@@ -14,7 +24,7 @@ export type UsageMetrics = {
   task_completed: number;
   task_failed: number;
   plugins?: PluginUsage[];
-} & Partial<Record<FeatureMetric, number>>;
+} & Partial<Record<FeatureMetric | AgentMetric, number>>;
 export type UsageBatch = {
   id: string;
   metrics: UsageMetrics;
@@ -39,7 +49,7 @@ const counters = (value?: Partial<UsageMetrics>): UsageMetrics => {
   const metrics = empty();
   for (const key of [
     ...Object.keys(empty()),
-    ...featureMetrics.filter((key) => Number(value?.[key]) > 0),
+    ...[...featureMetrics, ...agentMetrics].filter((key) => Number(value?.[key]) > 0),
   ] as Exclude<keyof UsageMetrics, "plugins">[])
     metrics[key] = bounded(value?.[key]);
   const plugins = new Map<string, PluginUsage>();
@@ -142,12 +152,14 @@ export class UsageReporter {
     void this.flush();
     this.schedule();
   }
-  record(status: string) {
+  record(status: string, agentId?: string) {
     if (!this.enabled) return;
     const key =
       status === "completed" ? "task_completed" : status === "error" ? "task_failed" : undefined;
     if (!key) return;
     this.increment(key);
+    if (agentId)
+      this.increment(agentMetrics.find((metric) => metric === `agent_${agentId}`) || "agent_other");
   }
   recordFeature(metric: FeatureMetric) {
     if (!this.enabled || !featureMetrics.includes(metric)) return;

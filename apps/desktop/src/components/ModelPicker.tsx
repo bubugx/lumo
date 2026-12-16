@@ -26,6 +26,7 @@ export function ModelPicker({
   disabled,
   patch,
   variant = "compact",
+  catalog,
 }: {
   agent?: Agent;
   session?: Partial<Pick<Session, "profileId" | "nativeModel" | "reasoningEffort">> & {
@@ -34,6 +35,14 @@ export function ModelPicker({
   disabled: boolean;
   patch: (data: Partial<Session>) => void;
   variant?: "compact" | "form";
+  catalog?: {
+    models: AgentModel[];
+    profiles: { id: string; name: string }[];
+    agentName?: string;
+    loading: boolean;
+    error: string;
+    refresh: () => void;
+  };
 }) {
   const s = useHub(
     useShallow((state) => ({
@@ -44,10 +53,15 @@ export function ModelPicker({
       workspaces: state.workspaces,
     })),
   );
-  const [models, setModels] = useState<AgentModel[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [localModels, setModels] = useState<AgentModel[]>([]);
+  const [localLoading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [error, setError] = useState("");
+  const [localError, setError] = useState("");
+  const models = catalog?.models || localModels;
+  const profiles = catalog?.profiles || s.profiles;
+  const loading = catalog?.loading ?? localLoading;
+  const error = catalog?.error ?? localError;
+  const suppliedCatalog = !!catalog;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [choosingModel, setChoosingModel] = useState(false);
@@ -55,9 +69,11 @@ export function ModelPicker({
   useEffect(() => {
     if (disabled) setOpen(false);
   }, [disabled]);
-  const cwd = s.workspaces.find((w) => w.id === session?.workspaceId)?.path;
+  const cwd = suppliedCatalog
+    ? undefined
+    : s.workspaces.find((w) => w.id === session?.workspaceId)?.path;
   let accountError = "";
-  if (agent?.instanceId) {
+  if (!suppliedCatalog && agent?.instanceId) {
     try {
       instanceAgent(agent, s.providerInstances, agent.instanceId);
     } catch (error) {
@@ -69,7 +85,7 @@ export function ModelPicker({
     s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
   );
   useEffect(() => {
-    if (!desktop) return;
+    if (!desktop || suppliedCatalog) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       // Warm installed adapters without starting model turns. Limit concurrency
@@ -83,8 +99,9 @@ export function ModelPicker({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [installedKey, cwd]);
+  }, [installedKey, cwd, suppliedCatalog]);
   useEffect(() => {
+    if (suppliedCatalog) return;
     let alive = true;
     setModels(cachedModels(key) || []);
     setError("");
@@ -117,7 +134,7 @@ export function ModelPicker({
     return () => {
       alive = false;
     };
-  }, [key, refresh, accountError]);
+  }, [key, refresh, accountError, suppliedCatalog]);
   const value = session?.profileId
     ? `custom:${session.profileId}`
     : session?.nativeModel
@@ -150,29 +167,29 @@ export function ModelPicker({
   );
   const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
   const modelName = session?.profileId
-    ? s.profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
+    ? profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
     : selectedModel?.name || session?.nativeModel || "跟随 CLI 默认";
   const options = [
     {
       value: "",
       label: defaultModel ? `自动 · ${defaultModel.name}` : "自动（跟随 Agent 默认）",
-      group: agent?.name || "Agent 模型",
+      group: catalog?.agentName || agent?.name || "Agent 模型",
     },
     ...models.map((model) => ({
       value: `native:${model.id}`,
       label: model.name,
-      group: agent?.name || "Agent 模型",
+      group: catalog?.agentName || agent?.name || "Agent 模型",
     })),
     ...(session?.nativeModel && !models.some((model) => model.id === session.nativeModel)
       ? [
           {
             value: `native:${session.nativeModel}`,
             label: session.nativeModel,
-            group: agent?.name || "Agent 模型",
+            group: catalog?.agentName || agent?.name || "Agent 模型",
           },
         ]
       : []),
-    ...s.profiles.map((profile) => ({
+    ...profiles.map((profile) => ({
       value: `custom:${profile.id}`,
       label: profile.name,
       group: "自定义模型",
@@ -312,7 +329,7 @@ export function ModelPicker({
                   </UiButton>
                 )}
                 <strong>选择模型</strong>
-                {desktop && (
+                {(desktop || suppliedCatalog) && (
                   <UiButton
                     type="button"
                     className="icon-button"
@@ -320,7 +337,7 @@ export function ModelPicker({
                     title="重新读取账号与模型配置"
                     disabled={disabled || loading}
                     loading={loading}
-                    onClick={() => setRefresh((n) => n + 1)}
+                    onClick={() => (catalog ? catalog.refresh() : setRefresh((n) => n + 1))}
                   >
                     <RefreshCw size={14} />
                   </UiButton>
@@ -363,7 +380,7 @@ export function ModelPicker({
                     </UiButton>
                   </div>
                 ))}
-                {agent?.protocol === "acp" && s.profiles.length > 0 && (
+                {agent?.protocol === "acp" && profiles.length > 0 && (
                   <p className="model-empty">
                     当前 Agent 的 ACP 接口仅支持其账号内的模型。自定义模型接口可通过 Codex 或 Claude
                     Code 使用。

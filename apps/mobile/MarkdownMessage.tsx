@@ -1,3 +1,5 @@
+import { MermaidDiagram } from "./MermaidDiagram";
+import { isMermaid } from "@lumo/protocol/mermaid";
 import { ArtifactTextLink } from "./ArtifactViewer";
 import { visibleAssistantText } from "@lumo/protocol/message-text";
 import React, { useMemo } from "react";
@@ -59,6 +61,8 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
           ))}
         </View>
       );
+    if (t.type === "code" && isMermaid(token.text, token.lang || ""))
+      return <MermaidDiagram key={i} source={token.text} />;
     if (t.type === "code")
       return (
         <ScrollView key={i} horizontal style={styles.code}>

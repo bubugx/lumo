@@ -98,6 +98,16 @@
         "serde": ["#[serde(default)]"]
       },
       {
+        "name": "request_title",
+        "type": "Option<bool>",
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
+      },
+      {
+        "name": "resource_installation",
+        "type": "Option<bool>",
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
+      },
+      {
         "name": "profile",
         "type": "Option<Profile>"
       },

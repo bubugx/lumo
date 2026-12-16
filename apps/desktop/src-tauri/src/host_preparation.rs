@@ -2,6 +2,7 @@
 //! No credentials, process, saved projection or durable command is mutated.
 mod commands;
 mod resources;
+mod skill_catalog;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -272,7 +273,16 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         let ids = array(last, "mentionIds").iter().chain(array(role, "mentionIds"));
         resource_message["mentionIds"] = json!(ids.collect::<Vec<_>>());
     }
-    let selected = resources::select(config, workspace, &resource_message, &user_text);
+    let blocks = array(last, "blocks").iter().filter(|block| block["type"] == "text");
+    let body = blocks.clone().filter(|block| !block["textReference"].is_object())
+        .map(|block| string(block, "text")).collect::<Vec<_>>().join("\n");
+    let expanded = commands::expand(&body, array(last, "commands"));
+    let command_expanded = expanded != body;
+    // References are task data. Only the request and its project command
+    // select automatic rules or trigger shared resource installation advice.
+    let combined = command_expanded.then(|| format!("{body}\n{expanded}"));
+    let task_text = combined.as_deref().unwrap_or(&body);
+    let selected = resources::select(config, workspace, &resource_message, task_text);
     let mut key = format!(
         "{}{}/{}/{}",
         agent.id,
@@ -324,7 +334,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let mut instructions = vec![
         role.map(|role| format!("## 角色与职责\n你的身份：{}\n{}", string(role, "name"), string(role, "identity")))
             .unwrap_or_else(|| "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。".into()),
+        crate::resource_policy::defaults().to_owned(),
     ];
+    instructions.extend(selected.instructions);
+    let catalog_position = instructions.len();
     if let Some(guide) = crate::tool_catalog::lumo::reference_instructions(&mentions) {
         instructions.push(guide);
     }
@@ -341,9 +354,11 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     if !scope.is_empty() {
         instructions.push(format!("## 项目范围\n{}", scope.join("\n")));
     }
-    if session["titleStatus"] == "pending" && session["renamed"] != true && !session["scheduleId"].is_string() {
-        instructions.push(serde_json::from_str::<String>(include_str!("../resources/session-title.json")).expect("embedded title instructions"));
-    }
+    let native_slash = agent.protocol == "claude" && !command_expanded && expanded.trim().starts_with('/');
+    let request_title = (!native_slash
+        && session["titleStatus"] == "pending"
+        && session["renamed"] != true
+        && !session["scheduleId"].is_string()).then_some(true);
     let requirements = mentions
         .iter()
         .filter_map(|id| id.strip_prefix("requirement:"))
@@ -358,8 +373,15 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     if !design_refs.is_empty() {
         instructions.push(format!("## 引用的 Design 节点\n{}\n用 tools_search 查找 design 模块，再用 tools_load 加载 design_document，通过 tools_read 读取节点和最新 revision。用户要求编辑时，用 tools_load 加载 design_edit，在引用权限内通过 tools_call 执行，每次编辑用唯一 commandId，完成后重新读取验证。", json!(design_refs)));
     }
-    instructions.push(serde_json::from_str::<String>(include_str!("../resources/shared-resources.json")).expect("embedded shared resource policy"));
-    instructions.extend(selected.instructions);
+    // Optional discovery must never displace a rule, an explicit Skill or a reference.
+    let required = instructions.iter().map(|s| s.trim().encode_utf16().count() + 2).sum::<usize>();
+    if !selected.catalog.is_empty() && required + selected.catalog.encode_utf16().count() <= 100_000 {
+        instructions.insert(catalog_position, selected.catalog);
+    } else if required.saturating_sub(2) > 100_000 {
+        // At the hard limit retain the original precedence of project scope
+        // and user references over potentially very large resource bodies.
+        instructions[1..].rotate_left(catalog_position - 1);
+    }
     let instructions = instructions
         .iter()
         .map(|section| section.trim())
@@ -372,19 +394,19 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             (*units <= 100_000).then_some(c)
         })
         .collect::<String>();
-    let blocks = array(last, "blocks").iter().filter(|block| block["type"] == "text");
-    let body = blocks.clone().filter(|block| !block["textReference"].is_object())
-        .map(|block| string(block, "text")).collect::<Vec<_>>().join("\n");
-    let expanded = commands::expand(&body, array(last, "commands"));
-    let command_expanded = expanded != body;
     let expanded_request = std::iter::once(expanded.as_str())
         .chain(blocks.filter(|block| block["textReference"].is_object()).map(|block| string(block, "text")))
         .collect::<Vec<_>>().join("\n");
     let mut prompt = user_text.clone();
+    let prior_messages = &messages[role_context_from.unwrap_or(0)..user];
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
-    if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
-        let prior = transcript(&messages[role_context_from.unwrap_or(0)..user]);
+    if command_expanded {
+        let command_prompt = format!("用户要求执行项目命令：\n{expanded_request}");
+        let prior = if resume_id.is_none() { transcript(prior_messages) } else { String::new() };
+        prompt = if prior.is_empty() { command_prompt } else { format!("{prior}\n\n{command_prompt}") };
+    } else if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
+        let prior = transcript(prior_messages);
         prompt = format!("本次用户请求（完整）：\n{user_text}");
         if !prior.trim().is_empty() {
             prompt = format!("对话上下文（较早内容可能已省略）：\n{prior}\n\n{prompt}");
@@ -393,13 +415,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         let history = transcript(context_messages);
         prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
-    if command_expanded {
-        let command_prompt = format!("用户要求执行项目命令：\n{expanded_request}");
-        prompt = if resume_id.is_some() { command_prompt } else {
-            format!("{}\n\n{command_prompt}", transcript(context_messages))
-        };
-    }
-    if agent.protocol == "claude" && body.trim().starts_with('/') && !command_expanded {
+    if native_slash {
         prompt = user_text.clone();
     }
     let action = if agent.protocol == "codex" {
@@ -453,6 +469,8 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         project_file,
         prompt,
         instructions,
+        request_title,
+        resource_installation: Some(crate::resource_policy::installation_request(task_text)),
         profile: profile.clone(),
         resume_id,
         mcp_servers: selected.mcp_servers,

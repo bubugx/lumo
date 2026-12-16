@@ -222,26 +222,32 @@ fn missing_event_projection_conflicts_and_invalid_batches_do_not_commit() {
         Mutation {
             create: vec![],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
         Mutation {
             create: vec![s.base["sessions"][0].clone()],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
         Mutation {
             create: vec![json!({"id":"bad","messages":null})],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
         Mutation {
             create: vec![json!({"id":"界".repeat(100),"messages":[]})],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
         Mutation {
             create: vec![],
             invalidate_native: vec!["missing".into()],
+            archive: Default::default(),
         },
         Mutation {
             create: vec![],
             invalidate_native: vec!["source".into(), "source".into()],
+            archive: Default::default(),
         },
     ] {
         assert!(publish(&s.store, &s.base, &mutation).is_err());
@@ -376,6 +382,7 @@ fn native_publication_fixture() {
             let mutation = Mutation {
                 create: vec![session],
                 invalidate_native: vec!["restored".into()],
+            archive: Default::default(),
             };
             let mut db = store.connection().unwrap();
             let tx = db

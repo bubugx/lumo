@@ -1,5 +1,6 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Gauge, X, RefreshCw } from "lucide-react";
 import { useHub } from "../lib/store";
@@ -13,19 +14,42 @@ import { call, errorText } from "../lib/bridge";
 import { accountKey, instanceAgent } from "../lib/provider-instances";
 import "../agent-usage.less";
 
+const cachePercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
+
 // Only present measurements that a CLI actually reported. Unsupported account
 // balance endpoints must not turn the UI into a list of unavailable values.
 export function UsageViewer() {
-  const s = useHub();
+  const s = useHub(
+    useShallow(
+      ({ agents, detections, profiles, providerInstances, agentQuotas, usageRecords }) => ({
+        agents,
+        detections,
+        profiles,
+        providerInstances,
+        agentQuotas,
+        usageRecords,
+      }),
+    ),
+  );
   const [open, setOpen] = useState(false);
   const [reading, setReading] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const records = Object.values(s.usageRecords || {});
   const supported = s.agents.filter(
     (a) =>
       ["codex", "claude"].includes(a.protocol) &&
       s.detections.some((d) => d.id === a.id && d.installed),
   );
+  // Without an installed CLI, one historical measurement still enables the trigger.
+  const visible = useMemo(() => {
+    if (supported.length) return true;
+    for (const key in s.usageRecords) {
+      const record = s.usageRecords[key];
+      if (record.scope !== "context" && record.totalTokens !== undefined) return true;
+    }
+    return false;
+  }, [supported.length, s.usageRecords]);
+  if (!visible) return null;
+  const records = open ? Object.values(s.usageRecords || {}) : [];
   const identities = new Map<string, { agentId: string; instanceId?: string }>();
   for (const record of records)
     if (record.scope !== "context" && record.totalTokens !== undefined)
@@ -40,7 +64,7 @@ export function UsageViewer() {
         agentId: instance.agentId,
         instanceId: instance.id,
       });
-  const agents = [...identities].map(([id, identity]) => {
+  const agents = (open ? [...identities] : []).map(([id, identity]) => {
     const instance = (s.providerInstances || []).find(
       (item) => item.id === identity.instanceId && item.agentId === identity.agentId,
     );
@@ -90,7 +114,6 @@ export function UsageViewer() {
       setReading("");
     }
   };
-  if (!agents.length) return null;
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
@@ -147,6 +170,39 @@ export function UsageViewer() {
                   </div>
                 ) : (
                   <p className="usage-muted">暂无任务返回的 Token 用量</p>
+                )}
+                {total.cache && (
+                  <p className="usage-cache">
+                    <strong>缓存读取占比 {cachePercent.format(total.cache.ratio)}</strong>
+                    <span>
+                      读取 {total.cache.read.toLocaleString()} / 输入{" "}
+                      {total.cache.input.toLocaleString()} Token
+                      {total.cache.input < total.input && "（仅含已报告缓存的输入）"}
+                    </span>
+                  </p>
+                )}
+                {total.cache && total.cacheByProfile.length > 1 && (
+                  <details className="usage-cache-profiles">
+                    <summary>按模型配置查看</summary>
+                    {total.cacheByProfile.map(({ profileId, read, input, total: all }) => (
+                      <div key={profileId} className="usage-cache">
+                        <strong>
+                          {profileId
+                            ? s.profiles.find((p) => p.id === profileId)?.name || "已移除的配置"
+                            : "CLI 默认配置"}
+                        </strong>
+                        {input ? (
+                          <span>
+                            {cachePercent.format(read / input)} · {read.toLocaleString()} /{" "}
+                            {input.toLocaleString()} Token
+                            {input < all && "（部分输入）"}
+                          </span>
+                        ) : (
+                          <span>未报告缓存读取量</span>
+                        )}
+                      </div>
+                    ))}
+                  </details>
                 )}
                 {total.cost !== undefined && (
                   <p className="usage-muted">已报告费用：${total.cost.toFixed(4)}</p>

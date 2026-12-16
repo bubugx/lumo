@@ -770,6 +770,7 @@ try {
     await assertHeader();
     await page.getByRole("button", { name: "更多文件操作", exact: true }).click();
     await page.getByRole("menuitem", { name: "搜索项目内容", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "搜索项目内容", exact: true }).focus();
     await page.keyboard.press("Escape");
     await page.locator("[role=menu]").waitFor({ state: "detached" });
     if (width === 320) await page.screenshot({ path: output + "/full-width-header-narrow.png" });
@@ -1464,20 +1465,27 @@ try {
     node.className = "resize-shield";
     document.body.append(node);
   });
-  await page.locator(".browser-pixel-mirror").waitFor();
-  await page.waitForFunction(
-    () =>
-      window.qaCalls.findLast((call) => call.command === "browser_layout")?.args.visible === false,
-  );
-  assert.ok(
-    await page
-      .locator(".browser-pixel-mirror")
-      .evaluate((image) => image.complete && image.naturalWidth > 0),
-  );
+  const liveResize = await page.evaluate(() => /Mac/i.test(navigator.platform));
+  if (!liveResize) await page.locator(".browser-pixel-mirror").waitFor();
+  await page.waitForFunction((live) => {
+    const args = window.qaCalls.findLast((call) => call.command === "browser_layout")?.args;
+    return live ? args?.visible === true && args.passthrough === true : args?.visible === false;
+  }, liveResize);
+  if (!liveResize)
+    assert.ok(
+      await page
+        .locator(".browser-pixel-mirror")
+        .evaluate((image) => image.complete && image.naturalWidth > 0),
+    );
   await page.evaluate(() => {
     document.querySelector(".tool-pane").style.width = "800px";
-    document.querySelector(".resize-shield").remove();
   });
+  await page.waitForFunction((live) => {
+    const args = window.qaCalls.findLast((call) => call.command === "browser_layout")?.args;
+    return !live || (args?.bounds.width <= 800 && args?.visible && args?.passthrough);
+  }, liveResize);
+  if (liveResize) assert.equal(await page.locator(".browser-pixel-mirror").count(), 0);
+  await page.evaluate(() => document.querySelector(".resize-shield").remove());
   await page.waitForFunction(
     () =>
       window.qaCalls.findLast((call) => call.command === "browser_layout")?.args.visible === true,
@@ -1492,7 +1500,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS native browser keeps decoded pixels while resizing and restores without navigation",
+    "PASS native browser updates its live viewport during macOS resize and restores input without navigation",
   );
 } finally {
   await browser.close();

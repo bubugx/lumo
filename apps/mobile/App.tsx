@@ -1,7 +1,11 @@
 import type { PermissionMode } from "@lumo/protocol/native-wire";
+import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
+import { composerToken } from "./composer-catalog";
 import { ProjectGit } from "./ProjectGit";
 import type {
   RemoteAgentSelection,
+  RemoteComposerItem,
+  RemoteComposerCommand,
   RemoteModelOptions,
   Snapshot,
 } from "@lumo/protocol/remote-types";
@@ -28,7 +32,12 @@ import { useAndroidUpdate } from "./client-updates";
 import { useMobileNavigation } from "./navigation";
 import { MobileSearch } from "./MobileSearch";
 import { useLayoutViewportHeight, useVisualViewport } from "./layout-viewport";
-import { isOnDesktop, outgoingByAnchor, type OutgoingMessage } from "./outgoing-message";
+import {
+  isOnDesktop,
+  outgoingByAnchor,
+  shouldQueueOutgoing,
+  type OutgoingMessage,
+} from "./outgoing-message";
 import React, {
   useEffect,
   useLayoutEffect,
@@ -229,12 +238,16 @@ function Mobile() {
   const usage = useUsageMetrics();
   const [draft, setDraftText] = useState("");
   const [mentions, setMentions] = useState<DeviceMention[]>([]);
+  const [references, setReferences] = useState<RemoteComposerItem[]>([]);
+  const [dismissedSuggestion, setDismissedSuggestion] = useState("");
   const [background, setBackground] = useState(false);
   const [caret, setCaret] = useState(0);
   const setDraft = (text: string | ((previous: string) => string)) => {
     setDraftText(text);
     if (typeof text === "string") {
       setMentions([]);
+      setReferences([]);
+      setDismissedSuggestion("");
       setBackground(false);
       setCaret(text.length);
     }
@@ -647,9 +660,66 @@ function Mobile() {
     !current?.deviceTask &&
     !sourceMessageId &&
     !background &&
+    !references.length &&
     !files.length;
+  const supportsComposer =
+    !!state.snapshot.capabilities?.includes("composer_catalog") &&
+    !background &&
+    !sourceMessageId &&
+    !mentions.length;
+  const token =
+    picker === null && (supportsComposer || canMention) ? composerToken(draft, caret) : null;
+  const suggestionKey = token ? JSON.stringify([token.trigger, token.start, token.query]) : "";
+  const activeSuggestion =
+    token &&
+    suggestionKey !== dismissedSuggestion &&
+    (supportsComposer ||
+      (token.trigger === "@" &&
+        state.devices?.some((device) =>
+          device.name.toLowerCase().includes(token.query.toLowerCase()),
+        )))
+      ? token
+      : null;
+  const catalog = useComposerCatalog(
+    supportsComposer && deviceId && agentId
+      ? { deviceId, agentId, workspaceId, sessionId: sessionId || undefined }
+      : undefined,
+    connected,
+    activeSuggestion?.trigger,
+  );
   const mentionToken =
-    canMention && picker === null ? /(?:^|\s)[@＠]([^\s@＠]*)$/u.exec(draft.slice(0, caret)) : null;
+    canMention && activeSuggestion?.trigger === "@" ? ["", activeSuggestion.query] : null;
+  const focusComposer = (position: number) => {
+    composerInput.current?.focus();
+    requestAnimationFrame(() => {
+      const input = composerInput.current;
+      if (Platform.OS === "web")
+        (input as unknown as HTMLTextAreaElement | null)?.setSelectionRange(position, position);
+      else input?.setNativeProps({ selection: { start: position, end: position } });
+    });
+  };
+  const selectComposerSuggestion = (item: RemoteComposerItem | RemoteComposerCommand) => {
+    if (!activeSuggestion) return;
+    if (
+      activeSuggestion.trigger === "@" &&
+      references.length >= 30 &&
+      !references.some((reference) => reference.id === item.id)
+    ) {
+      warn("每条消息最多引用 30 项内容。");
+      return;
+    }
+    const inserted = `${activeSuggestion.trigger}${item.name} `;
+    const next =
+      draft.slice(0, activeSuggestion.start) + inserted + draft.slice(activeSuggestion.end);
+    const position = activeSuggestion.start + inserted.length;
+    setDraftText(next);
+    setCaret(position);
+    if (activeSuggestion.trigger === "@")
+      setReferences((previous) =>
+        previous.some((reference) => reference.id === item.id) ? previous : [...previous, item],
+      );
+    focusComposer(position);
+  };
   const selectDeviceMention = (target: DeviceMention) => {
     if (!mentionToken) return;
     const start = caret - mentionToken[1].length - 1;
@@ -665,6 +735,7 @@ function Mobile() {
     supportsBackground &&
     selectedMode === "single" &&
     !mentions.length &&
+    !references.length &&
     !files.length &&
     !providerInstanceId &&
     !model &&
@@ -918,7 +989,16 @@ function Mobile() {
       setTab("new");
       setDraft("");
     });
-  const submit = () =>
+  const submit = () => {
+    if (draft.trim() === "/new") {
+      newConversation();
+      return;
+    }
+    if (draft.trim() === "/status") {
+      warn(`${agentName} · ${workspaceName} · ${statusLabel(current?.status || "idle")}`);
+      setDraft("");
+      return;
+    }
     void run(async () => {
       if ((!draft.trim() && !files.length) || !deviceId) return;
       setSending(true);
@@ -960,7 +1040,7 @@ function Mobile() {
           void refreshBackground().catch(() => {});
           return;
         }
-        if (mentionToken) throw new Error("请先选择要提及的电脑，或继续输入消息。");
+        if (activeSuggestion) throw new Error("请选择引用或命令，或关闭建议后继续发送。");
         if (
           mentions.length &&
           (!draft.trim() || files.length || current?.busy || current?.deviceTask)
@@ -1003,7 +1083,14 @@ function Mobile() {
           return;
         }
         const attachmentIds = files.map((file) => file.id);
-        const key = JSON.stringify([deviceId, id, draft, sourceMessageId, attachmentIds]);
+        const key = JSON.stringify([
+          deviceId,
+          id,
+          draft,
+          sourceMessageId,
+          attachmentIds,
+          references.map((item) => item.id),
+        ]);
         if (pendingSend.current?.key !== key)
           pendingSend.current = { key, id: Crypto.randomUUID() };
         const supportsReceipt = state.snapshot.capabilities?.includes("send_receipt");
@@ -1014,6 +1101,10 @@ function Mobile() {
           text: draft,
           attachments: files,
           accepted: false,
+          queued:
+            !!state.snapshot.capabilities?.includes("host_queue") &&
+            !sourceMessageId &&
+            shouldQueueOutgoing(current),
           afterId: current?.messages.at(-1)?.id,
           initialIds: supportsReceipt
             ? undefined
@@ -1034,6 +1125,7 @@ function Mobile() {
             text: draft,
             sourceMessageId: sourceMessageId || undefined,
             attachmentIds,
+            ...(references.length ? { mentionIds: references.map((item) => item.id) } : {}),
           });
         } catch (error) {
           const wasReceived = () =>
@@ -1063,6 +1155,7 @@ function Mobile() {
         setSending(false);
       }
     });
+  };
   const copyMessage = (sessionId: string, messageId: string, assistant: boolean) => {
     // Safari requires clipboard.write during the gesture, before network awaits.
     const original = connection
@@ -1322,6 +1415,7 @@ function Mobile() {
           >
             <View style={styles.messageViewport}>
               <ScrollView
+                testID="conversation-message-history"
                 key={`${deviceId}:${sessionId}`}
                 ref={messageScroll}
                 style={{ flex: 1 }}
@@ -1683,19 +1777,63 @@ function Mobile() {
                   <TeamTasks session={current} connected={connected} />
                 )}
                 {state.snapshot.capabilities?.includes("host_queue") && (
-                  <TaskQueue session={current} connected={connected} />
+                  <TaskQueue
+                    session={current}
+                    connected={connected}
+                    pending={visibleOutgoing.filter((turn) => turn.queued)}
+                  />
                 )}
                 <View style={styles.chatComposer}>
-                  {mentionToken && (
-                    <DeviceMentions
-                      devices={state.devices || []}
-                      selected={mentions}
-                      query={mentionToken[1]}
-                      projectName={workspaceName}
-                      agentId={agentId}
-                      onSelect={selectDeviceMention}
+                  {supportsComposer && activeSuggestion && (
+                    <ComposerSuggestions
+                      token={activeSuggestion}
+                      {...catalog}
+                      onSelect={selectComposerSuggestion}
+                      onDismiss={() => setDismissedSuggestion(suggestionKey)}
+                      onRefresh={catalog.refresh}
                     />
                   )}
+                  {!!references.length && (
+                    <ScrollView
+                      horizontal
+                      keyboardShouldPersistTaps="always"
+                      style={{ flexGrow: 0 }}
+                      contentContainerStyle={{ gap: 5, paddingHorizontal: 5 }}
+                    >
+                      {references.map((reference) => (
+                        <Pressable
+                          key={reference.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`移除引用：${reference.name}`}
+                          style={[styles.attachmentChip, { minHeight: 36 }]}
+                          onPress={() => {
+                            setReferences((items) =>
+                              items.filter((item) => item.id !== reference.id),
+                            );
+                            setDraftText((text) => text.replace("@" + reference.name, ""));
+                          }}
+                        >
+                          <Text numberOfLines={1} style={styles.contextText}>
+                            @{reference.name}
+                          </Text>
+                          <Ionicons name="close" size={12} color={colors.muted} />
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  )}
+                  {mentionToken &&
+                    state.devices?.some((device) =>
+                      device.name.toLowerCase().includes(mentionToken[1].toLowerCase()),
+                    ) && (
+                      <DeviceMentions
+                        devices={state.devices || []}
+                        selected={mentions}
+                        query={mentionToken[1]}
+                        projectName={workspaceName}
+                        agentId={agentId}
+                        onSelect={selectDeviceMention}
+                      />
+                    )}
                   {!!mentions.length && (
                     <ScrollView
                       horizontal
@@ -1724,13 +1862,28 @@ function Mobile() {
                       ))}
                     </ScrollView>
                   )}
+                  {current?.execution && (
+                    <Text style={styles.smallMuted}>
+                      {current.execution.kind === "goal" ? "目标执行" : "循环执行"} ·{" "}
+                      {current.execution.status === "active"
+                        ? "进行中"
+                        : current.execution.status === "paused"
+                          ? "已暂停"
+                          : "等待处理"}{" "}
+                      · {current.execution.objective}
+                    </Text>
+                  )}
                   <View style={styles.composerContext}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="会话模式"
                       disabled={busy || !connected}
                       onPress={() => setPicker("mode")}
-                      style={styles.contextButton}
+                      style={[
+                        styles.contextButton,
+                        styles.contextFlexible,
+                        { gap: 4, paddingHorizontal: 4 },
+                      ]}
                     >
                       <Ionicons
                         name={selectedMode === "team" ? "people-outline" : "terminal-outline"}
@@ -1742,33 +1895,54 @@ function Mobile() {
                       </Text>
                       <Ionicons name="chevron-down" size={12} color={colors.muted} />
                     </Pressable>
-                    {selectedMode === "team" ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="添加文件或图片"
+                      style={[styles.iconButton, styles.composerShortcut]}
+                      disabled={
+                        busy ||
+                        !connected ||
+                        !!current?.archivedAt ||
+                        background ||
+                        !!mentions.length
+                      }
+                      onPress={attach}
+                    >
+                      <Ionicons name="attach-outline" size={19} color={colors.accent} />
+                    </Pressable>
+                    {(canMention || supportsComposer) && (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel="查看角色目录"
-                        onPress={() => setPicker("members")}
-                        style={[styles.contextButton, styles.contextFlexible]}
+                        accessibilityLabel="引用内容或电脑"
+                        style={[styles.iconButton, styles.composerShortcut]}
+                        disabled={busy || !connected}
+                        onPress={() => {
+                          const next = draft + (draft && !/\s$/u.test(draft) ? " @" : "@");
+                          setDraftText(next);
+                          setCaret(next.length);
+                          setDismissedSuggestion("");
+                          focusComposer(next.length);
+                        }}
                       >
-                        <Ionicons name="at-outline" size={15} color={colors.accent} />
-                        <Text numberOfLines={1} style={styles.contextText}>
-                          角色 · {roles.length}
-                        </Text>
+                        <Ionicons name="at-outline" size={17} color={colors.secondary} />
                       </Pressable>
-                    ) : (
-                      !current && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="选择项目"
-                          disabled={!connected || busy}
-                          onPress={() => setPicker("workspace")}
-                          style={[styles.contextButton, styles.contextFlexible]}
-                        >
-                          <Ionicons name="folder-outline" size={16} color={colors.secondary} />
-                          <Text numberOfLines={1} style={styles.contextText}>
-                            {workspaceName}
-                          </Text>
-                        </Pressable>
-                      )
+                    )}
+                    {supportsComposer && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="插入命令"
+                        style={[styles.iconButton, styles.composerShortcut]}
+                        disabled={busy || !connected}
+                        onPress={() => {
+                          const next = "/" + (draft ? " " + draft : "");
+                          setDraftText(next);
+                          setCaret(1);
+                          setDismissedSuggestion("");
+                          focusComposer(1);
+                        }}
+                      >
+                        <Ionicons name="code-slash-outline" size={17} color={colors.secondary} />
+                      </Pressable>
                     )}
                     <Pressable
                       accessibilityRole="button"
@@ -1780,6 +1954,38 @@ function Mobile() {
                       <Ionicons name="options-outline" size={17} color={colors.secondary} />
                     </Pressable>
                   </View>
+                  {(selectedMode === "team" || !current) && (
+                    <View style={styles.composerContext}>
+                      {selectedMode === "team" ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="查看角色目录"
+                          onPress={() => setPicker("members")}
+                          style={[styles.contextButton, styles.contextFlexible]}
+                        >
+                          <Ionicons name="at-outline" size={15} color={colors.accent} />
+                          <Text numberOfLines={1} style={styles.contextText}>
+                            角色 · {roles.length}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        !current && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="选择项目"
+                            disabled={!connected || busy}
+                            onPress={() => setPicker("workspace")}
+                            style={[styles.contextButton, styles.contextFlexible]}
+                          >
+                            <Ionicons name="folder-outline" size={16} color={colors.secondary} />
+                            <Text numberOfLines={1} style={styles.contextText}>
+                              {workspaceName}
+                            </Text>
+                          </Pressable>
+                        )
+                      )}
+                    </View>
+                  )}
                   {!!files.length && (
                     <ScrollView
                       horizontal
@@ -1843,42 +2049,14 @@ function Mobile() {
                     </Text>
                   )}
                   <View style={styles.composerLine}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="添加文件或图片"
-                      style={styles.iconButton}
-                      disabled={
-                        busy ||
-                        !connected ||
-                        !!current?.archivedAt ||
-                        background ||
-                        !!mentions.length
-                      }
-                      onPress={attach}
-                    >
-                      <Ionicons name="attach-outline" size={19} color={colors.accent} />
-                    </Pressable>
-                    {canMention && (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="提及电脑"
-                        style={styles.iconButton}
-                        disabled={busy || !connected}
-                        onPress={() => {
-                          const next = draft + (draft && !/\s$/u.test(draft) ? " @" : "@");
-                          setDraftText(next);
-                          setCaret(next.length);
-                          composerInput.current?.focus();
-                        }}
-                      >
-                        <Ionicons name="at-outline" size={17} color={colors.secondary} />
-                      </Pressable>
-                    )}
                     <TextInput
                       ref={composerInput}
                       value={draft}
                       onChangeText={(text) => {
                         setDraftText(text);
+                        setReferences((items) =>
+                          items.filter((item) => text.includes("@" + item.name)),
+                        );
                         if (text.length !== draft.length && caret === draft.length)
                           setCaret(text.length);
                       }}
@@ -1925,7 +2103,7 @@ function Mobile() {
                         !connected ||
                         (!agentId && !mentions.length) ||
                         (background && !backgroundReady) ||
-                        !!mentionToken ||
+                        !!activeSuggestion ||
                         (!!mentions.length &&
                           (!draft.trim() || !!files.length || !!current?.busy)) ||
                         !!current?.archivedAt

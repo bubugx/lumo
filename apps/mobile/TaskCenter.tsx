@@ -274,6 +274,8 @@ export function TaskCenter({
     workspaceId: entry?.workspaceId || "",
     agentId: entry?.agentId || snapshot.agents[0]?.id || "",
     profileId: entry?.profileId || "",
+    nativeModel: entry?.nativeModel,
+    reasoningEffort: entry?.reasoningEffort,
     permissionMode: entry?.permissionMode || "ask",
     parameters: { ...entry?.parameters },
   });

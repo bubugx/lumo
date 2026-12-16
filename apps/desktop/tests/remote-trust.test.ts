@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("../src/lib/store", () => ({
+  syncHostProjection: vi.fn(async () => {}),
   useHub: {
     subscribe: boundary.subscribe,
     getState: () => ({ sessions: [], agents: [], roles: [], workspaces: [], detections: [] }),

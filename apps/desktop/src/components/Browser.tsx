@@ -223,11 +223,11 @@ export function Browser({
     };
   }, [tabId, visible, current, localFile]);
   const setNativeLayout = useCallback(
-    (bounds: typeof hiddenBounds, visible: boolean, mirror = false) => {
+    (bounds: typeof hiddenBounds, visible: boolean, mirror = false, passthrough = false) => {
       const requestId = ++layoutId.current;
       return browserOperation(tabId, () => {
         if (requestId !== layoutId.current) return Promise.resolve();
-        return call("browser_layout", { tabId, bounds, visible, mirror });
+        return call("browser_layout", { tabId, bounds, visible, mirror, passthrough });
       });
     },
     [tabId],
@@ -281,8 +281,9 @@ export function Browser({
         const top = Math.max(rect.top, pane.top, 0);
         const right = Math.min(rect.right, pane.right, window.innerWidth);
         const bottom = Math.min(rect.bottom, pane.bottom, window.innerHeight);
-        const blocked = !!document.querySelector(overlay);
         const dragging = !!document.querySelector(".resize-shield");
+        const passthrough = dragging && /Mac/i.test(navigator.platform);
+        const blocked = !!document.querySelector(overlay) || (dragging && !passthrough);
         const bounds = { x: left, y: top, width: right - left, height: bottom - top };
         const show = element.isConnected && !blocked && bounds.width > 0 && bounds.height > 0;
         const signature = JSON.stringify([show ? bounds : "hidden", dragging]);
@@ -290,7 +291,7 @@ export function Browser({
         lastLayout = signature;
         const version = ++revision;
         void (async () => {
-          if (dragging)
+          if (dragging && !passthrough)
             await (preparing ??= (async () => {
               const source = await call<string | null>("browser_snapshot", { tabId }).catch(
                 () => null,
@@ -304,7 +305,7 @@ export function Browser({
               await painted();
             })());
           if (disposed || revision !== version) return;
-          await setNativeLayout(show ? bounds : hiddenBounds, show, mirror);
+          await setNativeLayout(show ? bounds : hiddenBounds, show, mirror, passthrough);
           if (!dragging) {
             await painted();
             if (disposed || revision !== version) return;
@@ -325,13 +326,15 @@ export function Browser({
     const shell = element.closest(".app-shell");
     if (shell) observer.observe(shell);
     const overlay =
-      ".resize-shield, .modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip)), dialog[open], .lumo-message, .toast";
+      ".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip)), dialog[open], .lumo-message, .toast";
+    const layoutSelector = `${overlay}, .resize-shield`;
     const mutations = new MutationObserver((records) => {
       if (
         records.some((record) =>
           [...record.addedNodes, ...record.removedNodes].some(
             (node) =>
-              node instanceof Element && (node.matches(overlay) || node.querySelector(overlay)),
+              node instanceof Element &&
+              (node.matches(layoutSelector) || node.querySelector(layoutSelector)),
           ),
         )
       )

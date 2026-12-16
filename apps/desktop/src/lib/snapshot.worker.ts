@@ -6,7 +6,7 @@ const snapshotWorker = globalThis as unknown as {
 async function encode(snapshot: unknown, gzip: boolean): Promise<ArrayBuffer> {
   const json = JSON.stringify(snapshot);
   if (!gzip || json.length < 64 * 1024 || typeof CompressionStream !== "function") {
-    return new TextEncoder().encode(json).buffer;
+    return new Blob([json]).arrayBuffer();
   }
   const source = new Blob([json]);
   const stream = source.stream().pipeThrough(new CompressionStream("gzip"));

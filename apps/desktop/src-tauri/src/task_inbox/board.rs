@@ -59,11 +59,14 @@ fn linked_on(db: &Connection, item: &Item) -> Result<bool, String> {
     let Some(session) = item.session_id.as_deref() else {
         return Ok(false);
     };
-    if item.run_id.is_none() || item.state != "started" {
+    if item.state != "started" {
         return Ok(false);
     }
     if item.execution_linked {
         return Ok(true);
+    }
+    if item.run_id.is_none() {
+        return Ok(false);
     }
     // Structural creation deltas are immutable ownership evidence. Source
     // sessions and arbitrary ordinary conversations cannot qualify here.
@@ -248,6 +251,7 @@ fn deleted_receipt(item: &Item) -> Item {
     clean.recorded_evidence = None;
     clean.clarification_note = None;
     clean.reviews.clear();
+    clean.resources.clear();
     clean.required_parameters.clear();
     clean.control_pending = None;
     clean
@@ -320,14 +324,18 @@ fn current(db: &Connection, request: &Action) -> Result<Item, String> {
     }
     Ok(item)
 }
+#[cfg(test)]
 pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String> {
+    apply_with_snapshot(store, request, None).map(|(item, _)| item)
+}
+pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot: Option<&Value>) -> Result<(Item, Vec<StoredEvent>), String> {
     validate_action(request)?;
     let mut db = store.connection()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     if let Some(prior) = replay(&tx, request)? {
-        return Ok(prior);
+        return Ok((prior, vec![]));
     }
     let mut item = current(&tx, request)?;
     match request.action.as_str() {
@@ -360,11 +368,22 @@ pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String>
         "reorder" => reorder_on(&tx, &mut item, request.before_id.as_deref())?,
         "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {}
         "delete" => {
+            let mut events = vec![];
+            if let Some(snapshot) = snapshot {
+                if item.execution_linked {
+                    if let Some(session) = item.session_id.as_deref().filter(|id|
+                        snapshot["sessions"].as_array().is_some_and(|sessions| sessions.iter().any(|s| s["id"] == *id))) {
+                        let committed = crate::host_sessions::commit_archival(&tx,
+                            &format!("inbox.archive.{}", request.command_id), session, snapshot)?;
+                        events.extend(committed.event);
+                    }
+                }
+            }
             delete_on(&tx, &item)?;
             item.control_pending = None;
             receipt(&tx, request, &deleted_receipt(&item))?;
             tx.commit().map_err(error)?;
-            return Ok(item);
+            return Ok((item, events));
         }
         _ => return Err("任务状态已改变，此操作不可用".into()),
     }
@@ -375,7 +394,7 @@ pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String>
     project_on(&tx, &mut item)?;
     receipt(&tx, request, &item)?;
     tx.commit().map_err(error)?;
-    Ok(item)
+    Ok((item, vec![]))
 }
 fn reorder_on(tx: &Transaction<'_>, item: &mut Item, before: Option<&str>) -> Result<(), String> {
     if before == Some(item.id.as_str()) {
@@ -568,7 +587,10 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
         if request.action == "rework" {
             dispatch::rework(&hub.host, &hub.file, &request)
         } else {
-            apply(&hub.host, &request).map(|item| (item, vec![]))
+            let snapshot = if request.action == "delete" {
+                Some(crate::host_snapshot::load_compact(&hub.file, &hub.host)?)
+            } else { None };
+            apply_with_snapshot(&hub.host, &request, snapshot.as_ref())
         }
     })
     .await

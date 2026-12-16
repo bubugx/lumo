@@ -1,4 +1,68 @@
 use super::*;
+
+#[test]
+fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["sessions"] = json!([{"id":"original-chat","name":"原会话","mode":"single","workspaceId":"","agentId":"codex","permissionMode":"ask","messages":[{"id":"original-message","role":"user","blocks":[{"type":"text","text":"原始事项"}]}]}]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let first = connections::from_session(&store, &snapshot, "original-chat", None, true, ready_proposal("follow")).unwrap();
+    assert_eq!(first.session_id.as_deref(), Some("original-chat"));
+    assert!(first.execution_linked);
+    assert_eq!(first.stage.as_deref(), Some("ready"));
+    assert!(first.run_id.is_none());
+    let duplicate = connections::from_session(&store, &snapshot, "original-chat", None, true, ready_proposal("duplicate")).unwrap();
+    assert_eq!(first.id, duplicate.id);
+    let db = store.connection().unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM host_queue", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    db.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES('original-run','original-chat','agent.run','fixture','running',1,1)", []).unwrap();
+    let running = get_on(&db, &first.id).unwrap();
+    assert_eq!(running.stage.as_deref(), Some("running"));
+    assert_eq!(running.run_id.as_deref(), Some("original-run"));
+    db.execute("UPDATE host_commands SET status='succeeded' WHERE command_id='original-run'", []).unwrap();
+    let review = get_on(&db, &first.id).unwrap();
+    assert_eq!(review.stage.as_deref(), Some("review"));
+    let done = board::apply(&store, &action(&review, "accept-follow", "accept")).unwrap();
+    assert_eq!(done.stage.as_deref(), Some("done"));
+    let item = connections::from_session(&store, &snapshot, "original-chat", Some("original-message"), false, ready_proposal("message")).unwrap();
+    assert_eq!(item.state, "pending");
+    assert!(item.session_id.is_none());
+    assert_eq!(item.source.session_id.as_deref(), Some("original-chat"));
+    assert_eq!(item.source.evidence.as_deref(), Some("原始事项"));
+    assert!(connections::from_session(&store, &snapshot, "missing", None, true, ready_proposal("missing")).is_err());
+    assert!(connections::from_session(&store, &snapshot, "original-chat", Some("missing"), false, ready_proposal("missing-message")).is_err());
+}
+
+#[test]
+fn attached_resources_are_authoritative_current_deduplicated_and_revision_guarded() {
+    let (dir, store) = store();
+    let snapshot = json!({"sessions":[{"id":"source"}],"plugins":[{"id":"lumo.requirements","enabled":true,"manifest":{"name":"需求空间","permissions":["requirements.read"],"contributes":{"resourceNavigation":true}}}]});
+    std::fs::write(dir.path().join("workspace.json"), snapshot.to_string()).unwrap();
+    let doc = crate::requirements::execute(dir.path(), "lumo.requirements", "create", &json!({"title":"任务需求","text":"PRIVATE_BODY","commandId":"create-resource"}), "source", Value::Null).unwrap();
+    let key = format!("lumo.requirements:requirement:{}", doc["id"].as_str().unwrap());
+    let first = submit(&store, ready_proposal("resource-task"), source()).unwrap();
+    assert!(connections::resource(&store, dir.path(), &snapshot, &first.id, first.revision, "source", "missing", false).is_err());
+    let attached = connections::resource(&store, dir.path(), &snapshot, &first.id, first.revision, "source", &key, false).unwrap();
+    assert_eq!(attached.resources.len(), 1);
+    assert!(!json!(attached.resources).to_string().contains("PRIVATE_BODY"));
+    assert!(connections::resource(&store, dir.path(), &snapshot, &first.id, first.revision, "source", &key, true).is_err());
+    let duplicate = connections::resource(&store, dir.path(), &snapshot, &attached.id, attached.revision, "source", &key, false).unwrap();
+    assert_eq!(duplicate.revision, attached.revision);
+    crate::requirements::execute(dir.path(), "lumo.requirements", "edit", &json!({"id":doc["id"],"expectedRevision":1,"commandId":"edit-resource","text":"PRIVATE_NEW_BODY"}), "source", Value::Null).unwrap();
+    let current = connections::resolve_resources(dir.path(), &snapshot, &attached);
+    assert_eq!(current["resources"][0]["documentRevision"], 2);
+    assert!(!current.to_string().contains("PRIVATE"));
+    let context = connections::resource_context(&dir.path().join("workspace.json"), &snapshot, &attached).unwrap();
+    assert!(context.contains("任务需求") && context.contains(doc["id"].as_str().unwrap()));
+    let mut disabled = snapshot.clone(); disabled["plugins"][0]["enabled"] = json!(false);
+    assert_eq!(connections::resolve_resources(dir.path(), &disabled, &attached)["resources"][0]["unavailable"], true);
+    let reopened = HostStore::open(dir.path()).unwrap();
+    assert_eq!(get_on(&reopened.connection().unwrap(), &attached.id).unwrap().resources.len(), 1);
+    let removed = connections::resource(&store, dir.path(), &disabled, &attached.id, attached.revision, "source", &key, true).unwrap();
+    assert!(removed.resources.is_empty());
+    assert!(crate::requirements::execute(dir.path(), "lumo.requirements", "get", &json!({"id":doc["id"]}), "source", Value::Null).is_ok());
+}
 fn proposal(key: &str) -> Proposal {
     Proposal {
         idempotency_key: key.into(),
@@ -9,6 +73,8 @@ fn proposal(key: &str) -> Proposal {
             workspace_id: "".into(),
             agent_id: "codex".into(),
             profile_id: "".into(),
+            native_model: None,
+            reasoning_effort: None,
             permission_mode: "ask".into(),
             parameters: BTreeMap::new(),
         },
@@ -571,4 +637,44 @@ fn rejected_native_admission_rolls_back_item_and_conversation() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn deletion_and_archival_commit_together_and_rollback_together() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "archive-delete");
+    let request = action(&started, "archive-delete", "delete");
+    board::pause_for_control(&store, &request).unwrap();
+    let snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let db = store.connection().unwrap();
+    db.execute_batch("CREATE TRIGGER reject_delete BEFORE DELETE ON task_inbox BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(board::apply_with_snapshot(&store, &request, Some(&snapshot)).is_err());
+    assert!(get_on(&db, &started.id).is_ok());
+    let recovered = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    assert!(recovered["sessions"][0]["archivedAt"].is_null());
+    db.execute_batch("DROP TRIGGER reject_delete;").unwrap();
+    let (_, events) = board::apply_with_snapshot(&store, &request, Some(&snapshot)).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "session.changed");
+    assert!(get_on(&db, &started.id).is_err());
+    let recovered = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let session = recovered["sessions"].as_array().unwrap().iter().find(|s| s["id"] == started.session_id.as_ref().unwrap().as_str()).unwrap();
+    assert!(session["archivedAt"].as_u64().unwrap() > 0);
+    assert!(board::apply_with_snapshot(&store, &request, Some(&recovered)).unwrap().1.is_empty());
+}
+
+#[test]
+fn native_model_and_reasoning_are_preserved_in_task_admission() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut proposal = ready_proposal("model-choice");
+    proposal.draft.workspace_id = "project".into();
+    proposal.draft.native_model = Some("gpt-5.4".into());
+    proposal.draft.reasoning_effort = Some("high".into());
+    let item = submit(&store, proposal, source()).unwrap();
+    dispatch::start(&store, &file, &item.id, item.revision, item.draft, |_| unreachable!()).unwrap();
+    let raw: String = store.connection().unwrap().query_row("SELECT document FROM host_queue_jobs LIMIT 1", [], |r| r.get(0)).unwrap();
+    let job: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(job["request"]["nativeModel"], "gpt-5.4");
+    assert_eq!(job["request"]["reasoningEffort"], "high");
 }

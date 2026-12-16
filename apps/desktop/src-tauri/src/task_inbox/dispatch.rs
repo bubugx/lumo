@@ -14,12 +14,9 @@ pub(super) fn start(
     directory: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
-    let snapshot = host_snapshot::load(file, store)?;
+    let snapshot = host_snapshot::load_compact(file, store)?;
     let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
-    let mut item = get_on(&tx, id)?;
+    let mut item = get_on(&db, id)?;
     if item.control_pending.is_some() {
         return Err("任务正在停止，请等待停止回执后操作".into());
     }
@@ -32,7 +29,7 @@ pub(super) fn start(
         if item.revision != revision || item.stage.as_deref() != Some("ready") {
             return Ok((item, vec![]));
         }
-        drop(tx);
+        drop(db);
         return continue_turn(store, file, id, revision, draft, None);
     }
     if item.revision != revision || item.state != "pending" {
@@ -100,8 +97,9 @@ pub(super) fn start(
             text.push_str(&format!("\n{k}：{v}"));
         }
     }
+    text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
     let message = json!({"id":message_id,"role":"user","name":"你","time":time,"blocks":[{"id":format!("inbox.body.{id}"),"type":"text","text":text}]});
-    let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
+    let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
     if draft.workspace_id.is_empty() {
         session["directory"] = json!(cwd);
     }
@@ -136,6 +134,12 @@ pub(super) fn start(
         retry: false,
         queued: true,
     })?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(error)?;
+    let current = get_on(&tx, id)?;
+    if current.state == "started" { return Ok((current, vec![])); }
+    if current.revision != item.revision || current.control_pending.is_some() {
+        return Err("任务已更新，请刷新后执行".into());
+    }
     let creation = host_sessions::commit_creation(
         &tx,
         &format!("inbox.create.{id}"),
@@ -145,6 +149,7 @@ pub(super) fn start(
         &host_sessions::Mutation {
             create: vec![session],
             invalidate_native: vec![],
+            archive: Default::default(),
         },
     )?;
     let spec = PreparedTurn {
@@ -224,17 +229,14 @@ fn continue_turn(
     review: Option<&super::board::Action>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
-    let snapshot = host_snapshot::load(file, store)?;
+    let snapshot = host_snapshot::load_compact(file, store)?;
     let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
     if let Some(request) = review {
-        if let Some(prior) = super::board::command_replay(&tx, request)? {
+        if let Some(prior) = super::board::command_replay(&db, request)? {
             return Ok((prior, vec![]));
         }
     }
-    let mut item = get_on(&tx, id)?;
+    let mut item = get_on(&db, id)?;
     if let Some(request) = review {
         if request.run_id != item.run_id {
             return Err("执行轮次已更新，请重新查看交付后提出修改".into());
@@ -243,7 +245,7 @@ fn continue_turn(
     if item.revision != revision
         || item.control_pending.is_some()
         || !item.execution_linked
-        || super::board::is_active_on(&tx, &item)?
+        || super::board::is_active_on(&db, &item)?
     {
         return Err("任务已更新或仍在执行，请刷新后操作".into());
     }
@@ -257,7 +259,7 @@ fn continue_turn(
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["id"] == session_id && s["inboxId"] == item.id)
+        .find(|s| s["id"] == session_id && (s["inboxId"] == item.id || item.source.id == format!("session:{session_id}")))
         .ok_or("关联会话已移除，请保留任务记录并创建新任务")?;
     let agent = snapshot["agents"]
         .as_array()
@@ -302,7 +304,7 @@ fn continue_turn(
     let run_id = format!("inbox-run-{next}");
     let message_id = format!("inbox.message.{next}");
     let time = host_store::now();
-    let text = if let Some(request) = review {
+    let mut text = if let Some(request) = review {
         format!("请在原任务与原会话中继续修改，保留已完成且验证通过的工作。\n\n任务目标：\n{}\n\n本轮审核修改意见：\n{}\n\n完成后报告修改和验证结果，等待用户重新验收。",draft.instruction,request.note.as_deref().unwrap_or_default())
     } else {
         format!(
@@ -310,10 +312,16 @@ fn continue_turn(
             draft.instruction, draft.note
         )
     };
+    text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
     let message = json!({"id":message_id,"role":"user","name":"你","time":time,"blocks":[{"id":format!("inbox.body.{next}"),"type":"text","text":text}]});
     let mut logical = session.clone();
+    for message in logical["messages"].as_array_mut().into_iter().flatten() {
+        crate::transcript_payload::expand_message(file.parent().ok_or("会话目录不可用")?, message)?;
+    }
     logical["agentId"] = json!(draft.agent_id);
     logical["profileId"] = json!(draft.profile_id);
+    logical["nativeModel"] = json!(draft.native_model);
+    logical["reasoningEffort"] = json!(draft.reasoning_effort);
     logical["permissionMode"] = json!(draft.permission_mode);
     logical["messages"]
         .as_array_mut()
@@ -356,6 +364,15 @@ fn continue_turn(
         require_confirmation: false,
         replay: false,
     };
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(error)?;
+    if let Some(request) = review {
+        if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
+    }
+    let current = get_on(&tx, id)?;
+    if current.revision != revision || current.run_id != item.run_id || current.control_pending.is_some()
+        || super::board::is_active_on(&tx, &current)? || current.stage != item.stage {
+        return Err("任务已更新或仍在执行，请刷新后操作".into());
+    }
     let (_, events) = host_queue::mutate_on(
         &tx,
         &format!("inbox.schedule.{next}"),

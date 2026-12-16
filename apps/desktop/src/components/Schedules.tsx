@@ -25,19 +25,34 @@ import { useHub } from "../lib/store";
 import { uid, errorText } from "../lib/bridge";
 import type { ScheduledTask } from "../lib/types";
 import {
-  runScheduledTask,
-  saveScheduledTask,
-  setScheduledTaskEnabled,
-  deleteScheduledTask,
-  isScheduledTaskBusy,
   scheduledRunState,
   scheduledRunResult,
-  refreshScheduledRuns,
-  resolveUnacceptedScheduledRun,
-  clearScheduledRuns,
   canClearScheduledRun,
   setScheduleRunRetention,
 } from "../lib/schedules";
+import {
+  runComputerScheduledTask as runScheduledTask,
+  saveComputerScheduledTask as saveScheduledTask,
+  setComputerScheduledTaskEnabled as setScheduledTaskEnabled,
+  deleteComputerScheduledTask as deleteScheduledTask,
+  isComputerScheduledTaskBusy as isScheduledTaskBusy,
+  refreshAllComputerScheduledRuns as refreshScheduledRuns,
+  resolveComputerScheduledRun as resolveUnacceptedScheduledRun,
+  clearComputerScheduledRuns as clearScheduledRuns,
+  computerScheduleSource,
+  readComputerSchedule,
+  useComputerSchedulePage,
+} from "../lib/computer-schedules";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
+import { computerName, computerRequest } from "../lib/computer-workspace";
+import { computerTaskCatalog, computerTaskDraft } from "../lib/computer-tasks";
+import {
+  ComputerPageStatus,
+  ComputerScopePicker,
+  useComputerPageStatus,
+} from "./ComputerScopePicker";
+import { ComputerModelPicker } from "./ComputerModelPicker";
+import type { RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { sessionBusy } from "../lib/sessions";
 import { normalizePermissionMode } from "../lib/permission-preferences";
 const permissions = [
@@ -188,7 +203,12 @@ function scheduleNextRun(task: ScheduledTask) {
     : "已暂停";
 }
 export function SchedulesPage() {
-  const s = useHub();
+  const localHub = useHub();
+  const computerPage = useComputerSchedulePage();
+  const computerStatus = useComputerPageStatus("schedules", computerPage.pages);
+  const s = { ...computerTaskCatalog(localHub, "all"), schedules: computerPage.tasks };
+  const remoteScope =
+    computerPage.scope !== "local" && computerPage.scope !== "all" ? computerPage.scope : undefined;
   const [deleting, setDeleting] = useState<ScheduledTask | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -227,15 +247,37 @@ export function SchedulesPage() {
   useEffect(() => {
     if (!s.scheduleTargetId) return;
     const task = s.schedules?.find((item) => item.id === s.scheduleTargetId);
-    if (task) setEditing(task);
+    if (task) openEditor(task);
     s.update({ scheduleTargetId: undefined });
   }, [s.scheduleTargetId]);
+  const openEditor = (task: ScheduledTask) => {
+    if (!computerReference(task.id)) {
+      setEditing(task);
+      return;
+    }
+    void perform(async () => {
+      const full = await readComputerSchedule(task.id);
+      if (full) setEditing(full);
+    }, `edit:${task.id}`);
+  };
+  const showDetail = (task: ScheduledTask) => {
+    if (!computerReference(task.id)) {
+      setDetailTaskId(task.id);
+      return;
+    }
+    void perform(async () => {
+      await readComputerSchedule(task.id);
+      setDetailTaskId(task.id);
+    }, `detail:${task.id}`);
+  };
   const create = () =>
     setEditing({
-      id: uid(),
+      id: remoteScope ? computerObjectId(remoteScope, uid()) : uid(),
       name: "",
       prompt: "",
-      agentId: s.detections.find((d) => d.installed)?.id || "",
+      agentId: remoteScope
+        ? computerTaskDraft(remoteScope).agentId
+        : s.detections.find((d) => d.installed)?.id || "",
       profileId: "",
       workspaceId: "",
       permissionMode: normalizePermissionMode(s.defaultPermissionMode),
@@ -254,6 +296,7 @@ export function SchedulesPage() {
           <p>让 Agent 按计划处理重复的工作。</p>
         </div>
         <div className="schedule-heading-actions">
+          <ComputerScopePicker section="schedules" />
           <UiButton
             className="secondary"
             aria-label="定时任务设置"
@@ -274,8 +317,10 @@ export function SchedulesPage() {
           </UiButton>
         </div>
       </div>
-      {showSettings && <ScheduleSettings onClose={() => setShowSettings(false)} />}
-      {!(s.schedules || []).length && (
+      {showSettings && (
+        <ScheduleSettings computerId={remoteScope} onClose={() => setShowSettings(false)} />
+      )}
+      {!tasks.length && !computerStatus.initial && (
         <Empty title="安排下一件事" description="在指定时间开始任务，或设置定期执行。">
           <UiButton className="secondary" onClick={create}>
             创建定时任务
@@ -288,12 +333,17 @@ export function SchedulesPage() {
           <UiButton
             className="secondary"
             disabled={pending}
-            onClick={() => void perform(() => s.save())}
+            onClick={() =>
+              void perform(() =>
+                computerPage.scope === "local" ? s.save() : refreshScheduledRuns(),
+              )
+            }
           >
-            重试保存当前状态
+            {computerPage.scope === "local" ? "重试保存当前状态" : "重新读取执行电脑"}
           </UiButton>
         </div>
       )}
+      <ComputerPageStatus status={computerStatus} onRetry={() => void refreshScheduledRuns()} />
       <div className="schedule-grid">
         {tasks.slice(currentPage * 5, currentPage * 5 + 5).map((t) => (
           <article className="schedule-card" key={t.id}>
@@ -302,12 +352,15 @@ export function SchedulesPage() {
                 <Clock3 size={17} />
               </span>
               <div className="schedule-title-copy">
-                <UiButton className="schedule-name" onClick={() => setDetailTaskId(t.id)}>
+                <UiButton className="schedule-name" onClick={() => showDetail(t)}>
                   {t.name}
                 </UiButton>
                 <small>
-                  {scheduleFrequency(t)} ·{" "}
-                  {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"}
+                  {scheduleFrequency(t)}
+                  {computerReference(t.id)
+                    ? ` · ${computerName(computerReference(t.id)!.deviceId)}`
+                    : ""}{" "}
+                  · {s.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"}
                 </small>
               </div>
               <span className={`schedule-plan-status${t.enabled ? " is-enabled" : ""}`}>
@@ -341,7 +394,7 @@ export function SchedulesPage() {
                 title={`立即运行 ${t.name}`}
                 disabled={pending || isScheduledTaskBusy(t.id)}
                 loading={pendingAction === `run:${t.id}`}
-                onClick={() => void perform(() => runScheduledTask(t.id, true), `run:${t.id}`)}
+                onClick={() => void perform(() => runScheduledTask(t.id, true, t), `run:${t.id}`)}
               >
                 <Play size={15} />
               </UiButton>
@@ -351,7 +404,7 @@ export function SchedulesPage() {
                 disabled={pending}
                 loading={pendingAction === `toggle:${t.id}`}
                 onClick={() =>
-                  void perform(() => setScheduledTaskEnabled(t.id, !t.enabled), `toggle:${t.id}`)
+                  void perform(() => setScheduledTaskEnabled(t.id, !t.enabled, t), `toggle:${t.id}`)
                 }
               >
                 {t.enabled ? <Pause size={15} /> : <Clock3 size={15} />}
@@ -359,7 +412,7 @@ export function SchedulesPage() {
               <UiButton
                 className="icon-button"
                 title={`编辑 ${t.name}`}
-                onClick={() => setEditing(t)}
+                onClick={() => openEditor(t)}
               >
                 <Pencil size={15} />
               </UiButton>
@@ -383,7 +436,7 @@ export function SchedulesPage() {
               <UiButton
                 className="text-button"
                 aria-label={`查看 ${t.name} 详情`}
-                onClick={() => setDetailTaskId(t.id)}
+                onClick={() => showDetail(t)}
               >
                 查看详情 <ChevronRight size={14} />
               </UiButton>
@@ -499,7 +552,7 @@ export function SchedulesPage() {
                           )
                             return;
                           await perform(async () => {
-                            await clearScheduledRuns(t.id);
+                            await clearScheduledRuns(t.id, t);
                             setHistoryPages((pages) => ({ ...pages, [t.id]: 0 }));
                           }, `clear:${t.id}`);
                         }}
@@ -572,7 +625,14 @@ export function SchedulesPage() {
                             session.directory ||
                             "未关联项目"
                           : "历史项目未记录";
-                        const hasDelivery = !!(result?.text || result?.files.length);
+                        const remoteDelivery = computerScheduleSource(t)?.runs.find(
+                          (run) => run.id === computerReference(r.id)?.id,
+                        )?.resultAvailable;
+                        const hasDelivery = !!(
+                          remoteDelivery ||
+                          result?.text ||
+                          result?.files.length
+                        );
                         return (
                           <li className="schedule-run-row" key={r.id}>
                             <div className="schedule-run-main">
@@ -607,7 +667,10 @@ export function SchedulesPage() {
                               </div>
                               {hasDelivery && (
                                 <p className="schedule-run-preview">
-                                  {result?.text || `${result?.files.length} 个交付文件`}
+                                  {result?.text ||
+                                    (result?.files.length
+                                      ? `${result.files.length} 个交付文件`
+                                      : "执行电脑已保存交付结果，打开详情查看。")}
                                 </p>
                               )}
                               {!hasDelivery && (
@@ -648,7 +711,7 @@ export function SchedulesPage() {
                                   loading={pendingAction === `resolve:${r.id}`}
                                   onClick={() =>
                                     void perform(
-                                      () => resolveUnacceptedScheduledRun(t.id, r.id),
+                                      () => resolveUnacceptedScheduledRun(t.id, r.id, t),
                                       `resolve:${r.id}`,
                                     )
                                   }
@@ -687,7 +750,7 @@ export function SchedulesPage() {
                       disabled={pending || isScheduledTaskBusy(t.id)}
                       loading={pendingAction === `run:${t.id}`}
                       onClick={() =>
-                        void perform(() => runScheduledTask(t.id, true), `run:${t.id}`)
+                        void perform(() => runScheduledTask(t.id, true, t), `run:${t.id}`)
                       }
                     >
                       <Play size={14} />
@@ -701,7 +764,7 @@ export function SchedulesPage() {
               <UiButton className="secondary" onClick={() => setDetailTaskId(null)}>
                 关闭
               </UiButton>
-              <UiButton className="primary" onClick={() => setEditing(t)}>
+              <UiButton className="primary" onClick={() => openEditor(t)}>
                 <Pencil size={14} />
                 编辑任务
               </UiButton>
@@ -722,6 +785,7 @@ export function SchedulesPage() {
           }}
         >
           <ScheduleNotificationPicker
+            computerId={computerReference(notificationTask.id)?.deviceId}
             value={notificationIds}
             onChange={setNotificationIds}
             disabled={pending}
@@ -799,7 +863,7 @@ export function SchedulesPage() {
               loading={pending}
               onClick={() =>
                 void perform(async () => {
-                  await deleteScheduledTask(deleting.id);
+                  await deleteScheduledTask(deleting.id, deleting);
                   setDeleting(null);
                 })
               }
@@ -813,11 +877,35 @@ export function SchedulesPage() {
     </div>
   );
 }
-function ScheduleSettings({ onClose }: { onClose: () => void }) {
+function ScheduleSettings({ onClose, computerId }: { onClose: () => void; computerId?: string }) {
   const retention = useHub((s) => s.scheduleRunRetentionDays ?? 30);
   const [days, setDays] = useState(String(retention));
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(!!computerId);
+  const [loaded, setLoaded] = useState(!computerId);
   const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (computerId)
+      void computerRequest<{ days: number }>(computerId, "schedule_preferences")
+        .then(
+          (value) => {
+            if (active) {
+              setDays(String(value.days));
+              setLoaded(true);
+            }
+          },
+          (error) => {
+            if (active) setError(errorText(error));
+          },
+        )
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    return () => {
+      active = false;
+    };
+  }, [computerId]);
   return (
     <Modal
       title="定时任务设置"
@@ -829,11 +917,13 @@ function ScheduleSettings({ onClose }: { onClose: () => void }) {
         className="schedule-settings-form"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (saving) return;
+          if (saving || loading || !loaded) return;
           setSaving(true);
           setError("");
           try {
-            await setScheduleRunRetention(Number(days));
+            if (computerId)
+              await computerRequest(computerId, "schedule_preferences", { days: Number(days) });
+            else await setScheduleRunRetention(Number(days));
             onClose();
           } catch (error) {
             setError(errorText(error));
@@ -846,7 +936,7 @@ function ScheduleSettings({ onClose }: { onClose: () => void }) {
           执行记录保留时间
           <Select
             label="执行记录保留时间"
-            disabled={saving}
+            disabled={saving || loading}
             value={days}
             onValueChange={setDays}
             options={[
@@ -860,14 +950,23 @@ function ScheduleSettings({ onClose }: { onClose: () => void }) {
         <p className="schedule-settings-help">
           自动清理超过保留时间的已结束记录，进行中和待核对的记录会继续保留。
         </p>
-        <p className="schedule-settings-help">此设置对所有定时任务生效，关联会话与文件会保留。</p>
+        <p className="schedule-settings-help">
+          {computerId
+            ? `此设置对 ${computerName(computerId)} 上的定时任务生效，关联会话与文件会保留。`
+            : "此设置对所有定时任务生效，关联会话与文件会保留。"}
+        </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
           <UiButton type="button" className="secondary" disabled={saving} onClick={onClose}>
             取消
           </UiButton>
-          <UiButton type="submit" className="primary" loading={saving}>
-            {saving ? "正在保存…" : "保存设置"}
+          <UiButton
+            type="submit"
+            className="primary"
+            loading={saving}
+            disabled={loading || !loaded}
+          >
+            {saving ? "正在保存…" : loading ? "正在读取…" : "保存设置"}
           </UiButton>
         </div>
       </ModalForm>
@@ -875,8 +974,17 @@ function ScheduleSettings({ onClose }: { onClose: () => void }) {
   );
 }
 function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => void }) {
-  const s = useHub();
-  const [original, setOriginal] = useState(() => s.schedules?.find((t) => t.id === task.id));
+  const localHub = useHub();
+  const computerId = computerReference(task.id)?.deviceId;
+  const s = computerId ? computerTaskCatalog(localHub, computerId) : localHub;
+  const [original, setOriginal] = useState(() =>
+    computerId
+      ? computerScheduleSource(task)
+        ? task
+        : undefined
+      : s.schedules?.find((t) => t.id === task.id),
+  );
+  const [remoteCatalog, setRemoteCatalog] = useState<RemoteComposerCatalog>();
   const [value, setValue] = useState({
     ...task,
     permissionMode: normalizePermissionMode(task.permissionMode),
@@ -889,9 +997,9 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
   const [commands, setCommands] = useState<AgentCommand[]>([]);
   useEffect(() => {
     let alive = true;
-    const base = builtinCommands(agent?.protocol);
+    const base = computerId ? [] : builtinCommands(agent?.protocol);
     setCommands(base);
-    if (desktop && project)
+    if (desktop && project && !computerId)
       void call<AgentCommand[]>("agent_commands", {
         cwd: project.path,
         protocol: agent?.protocol || "",
@@ -903,15 +1011,32 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
         .catch((e) => {
           if (alive) setError(errorText(e));
         });
+    if (computerId && agent)
+      void computerRequest<RemoteComposerCatalog>(computerId, "composer_catalog", {
+        agentId: computerReference(agent.id)?.id,
+        workspaceId: computerReference(project?.id)?.id || "",
+      }).then(
+        (catalog) => {
+          if (alive) {
+            setRemoteCatalog(catalog);
+            setCommands(catalog.commands);
+          }
+        },
+        (error) => {
+          if (alive) setError(errorText(error));
+        },
+      );
     return () => {
       alive = false;
     };
-  }, [agent?.id, project?.id]);
-  const resources = s.resources.filter(
-    (r) =>
-      (project && r.path.startsWith(project.path + "/")) ||
-      (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")),
-  );
+  }, [agent?.id, project?.id, computerId]);
+  const resources = computerId
+    ? []
+    : s.resources.filter(
+        (r) =>
+          (project && r.path.startsWith(project.path + "/")) ||
+          (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")),
+      );
   return (
     <Modal
       title={task.name ? "编辑定时任务" : "新建定时任务"}
@@ -930,13 +1055,24 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
             await saveScheduledTask({ ...value, commands }, original);
             onClose();
           } catch (e) {
-            if (!original) setOriginal(useHub.getState().schedules?.find((t) => t.id === task.id));
+            if (!original)
+              setOriginal(
+                computerId
+                  ? await readComputerSchedule(task.id).catch(() => undefined)
+                  : useHub.getState().schedules?.find((t) => t.id === task.id),
+              );
             setError(errorText(e));
           } finally {
             setSaving(false);
           }
         }}
       >
+        {computerId && (
+          <p className="form-hint">
+            在 {computerName(computerId)} 调度 · 时间使用{" "}
+            {computerScheduleSource(task)?.timezone || "执行电脑的时区"}
+          </p>
+        )}
         <label>
           任务名称
           <UiInput
@@ -963,12 +1099,19 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               onSubmit={() => {}}
               onFiles={() => setError("定时任务请通过 @ 引用知识库或项目资源")}
               placeholder="输入任务，@ 引用知识库，/ 选择指令或 Skill…"
-              resources={resources.map((r) => ({
-                id: "resource:" + r.id,
-                name: r.name,
-                kind: r.kind,
-                description: r.kind === "knowledge" ? "引用知识库" : "引用 " + r.kind,
-              }))}
+              resources={
+                computerId
+                  ? remoteCatalog?.mentions.map((item) => ({
+                      ...item,
+                      kind: item.kind as import("../lib/mention-suggestions").MentionCandidate["kind"],
+                    }))
+                  : resources.map((r) => ({
+                      id: "resource:" + r.id,
+                      name: r.name,
+                      kind: r.kind,
+                      description: r.kind === "knowledge" ? "引用知识库" : "引用 " + r.kind,
+                    }))
+              }
               commands={commands}
             />
           </div>
@@ -978,7 +1121,9 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
                 .filter((id) => id.startsWith("resource:"))
                 .map((id) => (
                   <span className="context-chip" key={id}>
-                    {s.resources.find((r) => r.id === id.slice(9))?.name || "资源已移除"}
+                    {(computerId
+                      ? remoteCatalog?.mentions.find((item) => item.id === id)?.name
+                      : s.resources.find((r) => r.id === id.slice(9))?.name) || "资源已移除"}
                     <UiButton
                       type="button"
                       title="移除资源引用"
@@ -1002,7 +1147,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               label="定时任务 Agent"
               value={value.agentId}
               options={s.agents
-                .filter((a) => s.detections.some((d) => d.id === a.id && d.installed))
+                .filter((a) => computerId || s.detections.some((d) => d.id === a.id && d.installed))
                 .map((a) => ({ value: a.id, label: a.name }))}
               onValueChange={(agentId) => {
                 if (agentId === value.agentId) return;
@@ -1016,19 +1161,36 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
             />
           </label>
         </div>
-        <ModelPicker
-          agent={agent}
-          variant="form"
-          session={value}
-          disabled={saving}
-          patch={(data) =>
-            patch({
-              ...("profileId" in data ? { profileId: data.profileId! } : {}),
-              ...("nativeModel" in data ? { nativeModel: data.nativeModel } : {}),
-              ...("reasoningEffort" in data ? { reasoningEffort: data.reasoningEffort } : {}),
-            })
-          }
-        />
+        {computerId ? (
+          <ComputerModelPicker
+            deviceId={computerId}
+            agentId={computerReference(value.agentId)?.id || ""}
+            workspaceId={computerReference(value.workspaceId)?.id}
+            nativeModel={value.nativeModel}
+            profileId={computerReference(value.profileId)?.id || ""}
+            disabled={saving}
+            onChange={(model) =>
+              patch({
+                nativeModel: model.nativeModel,
+                profileId: model.profileId ? computerObjectId(computerId, model.profileId) : "",
+              })
+            }
+          />
+        ) : (
+          <ModelPicker
+            agent={agent}
+            variant="form"
+            session={value}
+            disabled={saving}
+            patch={(data) =>
+              patch({
+                ...("profileId" in data ? { profileId: data.profileId! } : {}),
+                ...("nativeModel" in data ? { nativeModel: data.nativeModel } : {}),
+                ...("reasoningEffort" in data ? { reasoningEffort: data.reasoningEffort } : {}),
+              })
+            }
+          />
+        )}
         <div className="schedule-repeat-settings">
           <div className="form-row">
             <label>
@@ -1181,6 +1343,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               />
             </label>
             <ScheduleNotificationPicker
+              computerId={computerId}
               value={value.notificationChannelIds || []}
               disabled={saving}
               onChange={(notificationChannelIds) => patch({ notificationChannelIds })}

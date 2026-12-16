@@ -15,6 +15,8 @@ pub(crate) use creations::{rebase, rebase_owned};
 pub(crate) struct Mutation {
     pub create: Vec<Value>,
     pub invalidate_native: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub archive: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,10 +37,9 @@ fn failure(e: impl std::fmt::Display) -> String {
     format!("本机会话发布失败：{e}")
 }
 
-fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value, String> {
+fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String> {
     crate::host_snapshot::valid_workspace(snapshot)?;
-    let mut result = snapshot.clone();
-    let sessions = result["sessions"].as_array_mut().ok_or("会话列表无效")?;
+    let sessions = snapshot["sessions"].as_array().ok_or("会话列表无效")?;
     let mut ids = BTreeSet::new();
     for session in sessions.iter() {
         let id = session["id"].as_str().ok_or("会话标识无效")?;
@@ -61,16 +62,36 @@ fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value
             return Err("新会话格式无效或标识已存在，未覆盖原会话".into());
         }
     }
-    if mutation.create.is_empty() && mutation.invalidate_native.is_empty() {
+    for (id, at) in &mutation.archive {
+        host_store::valid_id(id)?;
+        if !ids.contains(id) || *at == 0 { return Err("归档会话不存在或时间无效".into()); }
+    }
+    if mutation.create.is_empty() && mutation.invalidate_native.is_empty() && mutation.archive.is_empty() {
         return Err("会话变更为空".into());
     }
+    Ok(())
+}
+fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value, String> {
+    validate_mutation(snapshot, mutation)?;
+    let mut result = snapshot.clone();
+    let sessions = result["sessions"].as_array_mut().ok_or("会话列表无效")?;
+    let invalidated: BTreeSet<_> = mutation.invalidate_native.iter().cloned().collect();
     for session in sessions.iter_mut() {
         if invalidated.contains(session["id"].as_str().unwrap()) {
             session["nativeIds"] = json!({});
             session["nativeContextInvalidated"] = json!({"commandId": command});
         }
     }
-    sessions.extend(mutation.create.iter().cloned());
+    for session in sessions.iter_mut() {
+        if let Some(at) = mutation.archive.get(session["id"].as_str().unwrap()) {
+            session["archivedAt"] = json!(at);
+        }
+    }
+    if mutation.archive.contains_key(result["activeSession"].as_str().unwrap_or("")) {
+        result["activeSession"] = json!("");
+        result["activeWorkspace"] = json!("");
+    }
+    result["sessions"].as_array_mut().unwrap().extend(mutation.create.iter().cloned());
     Ok(result)
 }
 
@@ -100,10 +121,19 @@ pub(crate) fn commit_creation(
     snapshot: &Value,
     mutation: &Mutation,
 ) -> Result<Committed, String> {
-    if mutation.create.is_empty() || !mutation.invalidate_native.is_empty() {
+    if mutation.create.is_empty() || !mutation.invalidate_native.is_empty() || !mutation.archive.is_empty() {
         return Err("增量发布只允许创建会话，不能使已有会话失效".into());
     }
     commit_inner(tx, command, session, kind, snapshot, mutation, false)
+}
+
+pub(crate) fn commit_archival(
+    tx: &Transaction<'_>, command: &str, session: &str, snapshot: &Value,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, "inbox.session.archive", snapshot, &Mutation {
+        create: vec![], invalidate_native: vec![],
+        archive: [(session.to_owned(), host_store::now())].into_iter().collect(),
+    }, false)
 }
 
 fn commit_inner(
@@ -161,7 +191,11 @@ fn commit_inner(
         .checked_add(1)
         .filter(|r| *r <= 9_007_199_254_740_991)
         .ok_or("会话变更版本已超出范围")?;
-    let mut projected = project(snapshot, mutation, command)?;
+    // Creation and archival deltas need no full transcript copy under the writer lock.
+    let projected = if checkpoint { Some(project(snapshot, mutation, command)?) } else {
+        validate_mutation(snapshot, mutation)?;
+        None
+    };
     let at = host_store::now();
     tx.execute(
         "INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,?3,?4,'succeeded',?5,?5)",
@@ -197,7 +231,7 @@ fn commit_inner(
         [revision as i64],
     )
     .map_err(failure)?;
-    if checkpoint {
+    if let Some(mut projected) = projected {
         projected["hostEventCursor"] = json!(event.sequence);
         projected["hostSessionRevision"] = json!(revision);
         tx.execute(

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 const output = resolve("work/deploy/usage-ui");
 await mkdir(output, { recursive: true });
 await mkdir("work/deploy/screenshots", { recursive: true });
+await mkdir("work/agent-install-research", { recursive: true });
 await build({
   stdin: {
     resolveDir: process.cwd(),
@@ -71,6 +72,9 @@ try {
   for (const value of ["1,500", "1,200", "300"])
     await codex.getByText(value, { exact: true }).waitFor();
   await claude.getByText("600", { exact: true }).waitFor();
+  await codex.getByText("缓存读取占比 75%", { exact: true }).waitFor();
+  await codex.getByText("读取 900 / 输入 1,200 Token", { exact: true }).waitFor();
+  assert.equal(await claude.locator(".usage-cache").count(), 0);
   await claude.getByText("已报告费用：$0.0200", { exact: true }).waitFor();
   assert.equal(
     await modal.locator(".usage-agent-card").count(),
@@ -103,8 +107,38 @@ try {
     }),
   );
   await codex.getByText("1,700", { exact: true }).waitFor();
+  await codex.getByText("缓存读取占比 75%", { exact: true }).waitFor();
+  await codex
+    .getByText("读取 900 / 输入 1,200 Token（仅含已报告缓存的输入）", { exact: true })
+    .waitFor();
   await page.evaluate(() => window.__usage.hub.getState().update({ sessions: [] }));
   await codex.getByText("1,700", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const hub = window.__usage.hub;
+    const records = hub.getState().usageRecords;
+    const sample = Object.values(records).find((record) => record.agentId === "codex");
+    hub.setState({
+      profiles: [{ id: "custom", name: "自定义配置" }],
+      usageRecords: {
+        ...records,
+        custom: {
+          ...sample,
+          profileId: "custom",
+          scopeId: "second",
+          inputTokens: 800,
+          totalTokens: 1100,
+          cacheReportedInputTokens: 800,
+          cachedInputTokens: 100,
+        },
+      },
+    });
+  });
+  await codex.getByText("缓存读取占比 50%", { exact: true }).waitFor();
+  await codex.getByText("按模型配置查看", { exact: true }).click();
+  await codex.getByText("CLI 默认配置", { exact: true }).waitFor();
+  await codex.getByText("75% · 900 / 1,200 Token（部分输入）", { exact: true }).waitFor();
+  await codex.getByText("自定义配置", { exact: true }).waitFor();
+  await codex.getByText("12.5% · 100 / 800 Token", { exact: true }).waitFor();
   const query = codex.getByRole("button", { name: "查询 Codex · 默认账号 订阅额度", exact: true });
   await query.click();
   await codex.getByText("可用 8%", { exact: true }).waitFor();
@@ -117,7 +151,7 @@ try {
   );
   await page.evaluate(() => (window.__quotaMode = "error"));
   await query.click();
-  await codex.getByRole("status").getByText("额度服务暂不可用", { exact: true }).waitFor();
+  await page.getByRole("alert").getByText("额度服务暂不可用", { exact: true }).waitFor();
   await codex.getByText("可用 8%", { exact: true }).waitFor();
   for (const [width, height, theme] of [
     [1280, 900, "light"],
@@ -145,7 +179,7 @@ try {
   }
   await page.evaluate(() => (window.__quotaMode = "unavailable"));
   await query.click();
-  await codex.getByRole("status").getByText("此账号不提供订阅额度窗口", { exact: true }).waitFor();
+  await page.getByRole("alert").getByText("此账号不提供订阅额度窗口", { exact: true }).waitFor();
   assert.equal(
     await codex.locator(".usage-quota-list").count(),
     0,
@@ -157,6 +191,36 @@ try {
   await modal.waitFor();
   assert.equal(await page.evaluate(() => window.__quotaCalls), 3, "reopening must not query");
   await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  const trigger = page.getByRole("button", { name: "用量统计", exact: true });
+  await page.evaluate(() => {
+    const hub = window.__usage.hub;
+    window.__ledgerScans = 0;
+    const usageRecords = new Proxy(hub.getState().usageRecords, {
+      ownKeys(target) {
+        window.__ledgerScans++;
+        return Reflect.ownKeys(target);
+      },
+    });
+    hub.setState({ usageRecords });
+  });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+  assert.equal(await page.evaluate(() => window.__ledgerScans), 0, "closed viewer scanned usage");
+  await page.evaluate(() => window.__usage.hub.setState({ detections: [] }));
+  await trigger.click();
+  await codex.getByText("缓存读取占比 50%", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    const hub = window.__usage.hub;
+    const context = Object.values(hub.getState().usageRecords).find((r) => r.scope === "context");
+    hub.setState({ usageRecords: { context } });
+  });
+  await trigger.waitFor({ state: "hidden" });
+  await page.evaluate(() =>
+    window.__usage.hub.setState({ detections: [{ id: "codex", installed: true }] }),
+  );
+  await trigger.waitFor();
   await page.evaluate(() =>
     window.__usage.hub.setState({ usageRecords: {}, detections: [], providerInstances: [] }),
   );
@@ -166,10 +230,14 @@ try {
     passed: true,
     engine: "production UsageViewer/store in Chrome with controlled quota IPC",
     measuredUsage: true,
+    measuredCacheRatio: true,
+    cacheByModelProfile: true,
     contextOnlyCardHidden: true,
     emptyCachedBucketsHidden: true,
     noAutomaticQuery: true,
     lateUsageAfterCompletion: true,
+    closedViewerSkipsLedger: true,
+    historicalUsageWithoutInstalledCli: true,
     chatDeletionPreservesLedger: true,
     measuredQuotaWindows: true,
     transientErrorRetainsDatedResult: true,

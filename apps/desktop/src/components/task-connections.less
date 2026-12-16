@@ -1,0 +1,199 @@
+.conversation-task-link {
+  display: flex;
+  justify-content: center;
+  flex: none;
+  padding: 6px 16px 0;
+  > button {
+    display: flex;
+    gap: 8px;
+    min-height: 28px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 13px;
+    color: var(--muted);
+    > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    > small {
+      flex: none;
+      font-size: 12px;
+      color: var(--text);
+    }
+    > svg {
+      flex: none;
+    }
+  }
+}
+.session-task-form {
+  label:not(.session-task-option) {
+    display: grid;
+    gap: 7px;
+    margin-top: 16px;
+    font-size: 13px;
+  }
+  textarea {
+    resize: vertical;
+    min-height: 120px;
+  }
+}
+.task-summary-status {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  > p {
+    margin: 0;
+  }
+  > button {
+    flex: none;
+    min-height: 28px;
+    font-size: 13px;
+  }
+}
+.task-connection-hint {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.task-connection-error {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.session-task-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 18px 0;
+  font-size: 13px;
+  small {
+    display: block;
+    color: var(--muted);
+    margin-top: 4px;
+    line-height: 1.5;
+  }
+}
+.task-resources {
+  padding: 20px;
+  min-width: 0;
+  > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    > div {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+  }
+  h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .task-resource-list {
+    display: grid;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .task-resource-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .session-delivery-card {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    strong {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: 13px;
+    }
+    small {
+      font-size: 12px;
+    }
+  }
+  .icon-button {
+    flex: none;
+    min-height: 28px;
+    min-width: 28px;
+  }
+  .task-resource-missing {
+    flex: 1;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+  }
+  .task-resource-picker {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    > label {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+    }
+  }
+  .task-resource-choice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px;
+    text-align: left;
+    border-radius: 6px;
+    > span {
+      display: grid;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+    }
+    strong {
+      font-size: 13px;
+      font-weight: 500;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    > svg {
+      flex: none;
+    }
+  }
+  .task-resource-picker-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 12px;
+  }
+}
+.message-task-link {
+  min-height: 28px;
+}
+
+.execution-float .conversation-task-link {
+  position: static;
+  padding: 0;
+  margin: 0;
+}
+.execution-float .conversation-task-link > button {
+  width: 100%;
+  justify-content: flex-start;
+}

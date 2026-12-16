@@ -1,0 +1,171 @@
+{
+  "passed": true,
+  "checkedAt": "2026-12-15T23:01:39.184Z",
+  "checks": [
+    "single computer renders production App without device entry or source bar",
+    "successful first authorization reveals entry while preserving local scope and open session",
+    "device management shortcut opens existing multi-computer settings tab directly",
+    "keyboard accessible existing dropdown merges source names with overlapping IDs",
+    "remote composer preserves local frame and toolbar; device precedes original mode/project context without send-status row",
+    "original model picker component submits model selection to B",
+    "source environment discloses full source directory, executor, run, sync and permissions with keyboard close/focus restoration",
+    "A reply reaches B original session through encrypted relay and production source dispatcher, C unchanged",
+    "long source transcript expands in revision-checked pages beyond the live snapshot excerpt",
+    "source question answered through shared ApprovalCard and original source approval",
+    "source-authorized artifact preview loads additional pages",
+    "task edit from A persists on B with original revision; unlinked conversation is a read-only original-session entry",
+    "production task board and scheduled-task cards read B source collections",
+    "scoped search finds source schedule text beyond its compact preview",
+    "existing archive page restores B original archived conversation through source routing",
+    "rendered light/dark themes, reduced motion, and 820px desktop window without horizontal document overflow",
+    "revocation hides an already-open source queue editor and clears source sections while retaining controller draft state",
+    "offline source retains entry and cached transcript, disables sending and preserves editable draft",
+    "removing final saved other computer hides the conditional entry"
+  ],
+  "errors": [],
+  "evidence": ".impeccable/review/multi-computer",
+  "limits": [
+    "Source agent and native file/task adapters are controlled fixtures; this is not a physical two-computer native execution test."
+  ],
+  "clientDate": "2026-12-16",
+  "timezone": "Asia/Shanghai",
+  "desktopTests": {
+    "files": 105,
+    "passed": 700
+  },
+  "captures": [
+    {
+      "path": ".impeccable/review/multi-computer/all-computers-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "36bf071eab39ada42a2418560ce350c87688c707b922f6de4a144698cea41eff",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/computer-settings-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "71c3c27a00665066bfe2a8429bfa0ed492052676668f10e313702cbf70d42cba",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/local-composer-light.png",
+      "width": 803,
+      "height": 219,
+      "sha256": "d25baf5c405d3b82ff4f25182af06aa11884637ea3475b4535049d4400bff86d",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/multi-local-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "5447e688df2c52cb8902f51636a35f283bee7254061ea93d4d7e834a8c1e02b7",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-approval-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "e95ee510ceaf999a0da9329156aa6b2a17710be43d763a846cce7290d051e5b8",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-composer-light.png",
+      "width": 1127,
+      "height": 205,
+      "sha256": "1d0119e6aab4e938ab5a3c2e47e3c619b9d6619d906e5c360af6ce3b481e8d69",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-environment-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "5f317c70ea1bad19e8900aa22b892b163f40206756bc9b719a883e0d9218c29d",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-environment-narrow.png",
+      "width": 820,
+      "height": 780,
+      "sha256": "3d405c83a0bd080bc4e9fe6849f08b677b9550673fa0f735e8984778a9fae087",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-offline-light.png",
+      "width": 820,
+      "height": 780,
+      "sha256": "5345e1d915bdbcbdff1e28a7c7d1ccb6f430a3e26b2cd091a40e9df747f9dcef",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-reply-custom.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "fcd3c35c054916e1c8c04f3c47569f5d8ec551cf60ab86673f739cffca7c4bc0",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-reply-dark.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "7e2517d3bb90800f20da72caccf3f17ea2788cf039fe7bee830999ba2ec3f969",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-reply-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "85526d9791e890b3db5063985d7143e91a766837d5b5c4f8d5d74c898c1d1d07",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-reply-narrow.png",
+      "width": 820,
+      "height": 780,
+      "sha256": "24ce2976445b23524374646b38b23c13830eed15893517823a2d0d17c6d8a041",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-revoked-queue-light.png",
+      "width": 820,
+      "height": 780,
+      "sha256": "17e9aad15ac9c4a1882a5e660981b1cceb9eb6b51e8a172e3be360fcb436c354",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-schedules-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "725617554f64b853278e2c68d3cb1e13646a58f4d9241205244bf690e797050f",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-search-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "6941f84c2186d61136ccd1828c24cf69165bbcf4bd7aac37bef5eadef981fcf5",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-task-board-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "79f749c07cce0046292653bd98ce99401a8781f351bac5c72680fba412c3b6c5",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/remote-task-detail-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "953645bf01131bc334df927509c142dd95aac2b379c1313d38b4e401efa72053",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    },
+    {
+      "path": ".impeccable/review/multi-computer/single-local-light.png",
+      "width": 1440,
+      "height": 960,
+      "sha256": "da0397f2954ef69d99c1e5c4f5fe4743cab56340972b3eb4950bcb346e4caa89",
+      "origin": "Production Lumo React components rendered by scripts/verify-computer-workspace.mjs in isolated Chrome contexts, synthetic QA data, no image generation."
+    }
+  ]
+}

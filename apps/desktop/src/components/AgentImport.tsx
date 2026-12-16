@@ -7,6 +7,7 @@ import { useHub } from "../lib/store";
 import { call, chooseDirectory, desktop, errorText } from "../lib/bridge";
 import type { Resource } from "../lib/types";
 import { Select } from "./Select";
+import { AgentHistoryImport } from "./AgentHistoryImport";
 type Item = {
   id: string;
   name: string;
@@ -43,6 +44,26 @@ const emptyLabels: Record<string, string> = {
   instruction: "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
 };
 export function AgentImport({ onImported }: { onImported?: () => void }) {
+  const [history, setHistory] = useState(false);
+  return (
+    <div>
+      <div className="import-tabs" role="group" aria-label="导入内容">
+        <UiButton aria-pressed={!history} onClick={() => setHistory(false)}>
+          资源配置
+        </UiButton>
+        <UiButton aria-pressed={history} onClick={() => setHistory(true)}>
+          历史会话
+        </UiButton>
+      </div>
+      {history ? (
+        <AgentHistoryImport onImported={onImported} />
+      ) : (
+        <ResourceImport onImported={onImported} />
+      )}
+    </div>
+  );
+}
+function ResourceImport({ onImported }: { onImported?: () => void }) {
   const hub = useHub();
   const agents = hub.agents.filter((a) => hub.detections.some((d) => d.id === a.id && d.installed));
   const [agentId, setAgentId] = useState("");

@@ -18,7 +18,8 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
     CREATE INDEX IF NOT EXISTS feedback_created ON feedback(created DESC);
     CREATE TABLE IF NOT EXISTS feedback_images (
     id TEXT PRIMARY KEY, feedback_id TEXT NOT NULL REFERENCES feedback(id) ON DELETE CASCADE,
-    name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);`);
+    name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);
+    CREATE INDEX IF NOT EXISTS feedback_images_parent ON feedback_images(feedback_id);`);
   const sweep = () =>
     db.prepare("DELETE FROM feedback WHERE created<?").run(Date.now() - 90 * 86400000);
   sweep();

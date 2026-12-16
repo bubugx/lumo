@@ -8,6 +8,7 @@ vi.mock("../src/lib/bridge", () => ({
   uid: () => "test",
 }));
 vi.mock("../src/lib/store", () => ({
+  syncHostProjection: vi.fn(async () => {}),
   useHub: { getState: () => ({}) },
   patchSession: vi.fn(),
 }));

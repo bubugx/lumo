@@ -32,9 +32,17 @@ use tauri::{
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 const MAX_MESSAGE: usize = 9 * 1024 * 1024;
+// 50 MiB of selected attachments expands to about 67 MiB in base64. Only the
+// workflow generation capability needs this input budget; its dispatcher still
+// restricts the call to the enabled built-in workflow panel and validates files.
+const MAX_WORKFLOW_INPUT: usize = 72 * 1024 * 1024;
 const MAX_PENDING: usize = 16;
 const MAX_RATE: u32 = 64;
 const MAX_OUTGOING_BYTES: usize = 32 * 1024 * 1024;
+
+fn incoming_size_allowed(method: Option<&str>, bytes: usize) -> bool {
+    bytes <= if method == Some("workflow.generate") { MAX_WORKFLOW_INPUT } else { MAX_MESSAGE }
+}
 
 struct Outgoing {
     message: Value,
@@ -276,8 +284,8 @@ async fn socket(
         return StatusCode::CONFLICT.into_response();
     };
     upgrade
-        .max_message_size(MAX_MESSAGE)
-        .max_frame_size(MAX_MESSAGE)
+        .max_message_size(MAX_WORKFLOW_INPUT)
+        .max_frame_size(MAX_WORKFLOW_INPUT)
         .on_upgrade(move |socket| {
             surface.connected.store(true, Ordering::Relaxed);
             relay(socket, surface, receiver)
@@ -291,6 +299,7 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
     let mut rate_window = Instant::now();
     let mut count = 0u32;
     let mut byte_count = 0usize;
+    let mut workflow_bytes = 0usize;
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -318,11 +327,14 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
             }
             message = read.next() => {
                 let raw = match message { Some(Ok(Message::Text(text))) => text, Some(Ok(Message::Pong(_))) => continue, _ => { fault(&surface,"插件进程或通信通道已断开，请重新加载插件"); break; } };
-                if raw.len() > MAX_MESSAGE { fault(&surface,"插件消息超过大小限制"); break; }
-                if rate_window.elapsed() >= Duration::from_secs(1) {rate_window=Instant::now();count=0;byte_count=0;}
-                count+=1;byte_count+=raw.len();
-                if count>MAX_RATE || byte_count>16*1024*1024 { fault(&surface,"插件请求过于频繁，已停止该插件实例"); break; }
+                if raw.len() > MAX_WORKFLOW_INPUT { fault(&surface,"插件消息超过大小限制"); break; }
                 let message: Value = match serde_json::from_str(&raw) { Ok(v) => v, Err(_) => { fault(&surface,"插件消息格式无效"); break; } };
+                let method = message["method"].as_str();
+                if !incoming_size_allowed(method, raw.len()) { fault(&surface,"插件消息超过大小限制"); break; }
+                if rate_window.elapsed() >= Duration::from_secs(1) {rate_window=Instant::now();count=0;byte_count=0;workflow_bytes=0;}
+                count+=1;
+                if method == Some("workflow.generate") { workflow_bytes+=raw.len(); } else { byte_count+=raw.len(); }
+                if count>MAX_RATE || byte_count>16*1024*1024 || workflow_bytes>2*MAX_WORKFLOW_INPUT { fault(&surface,"插件请求过于频繁，已停止该插件实例"); break; }
                 if message["event"] == "runtime.heartbeat" { heartbeat = Instant::now(); continue; }
                 if message["event"] == "runtime.status" {
                     if !matches!(message["phase"].as_str(),Some("data"|"ready"|"error")) {continue;}
@@ -887,6 +899,17 @@ pub fn plugin_surface_close(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_workflow_generation_accepts_the_conversation_attachment_budget() {
+        let attachment_envelope = (50 * 1024 * 1024usize + 2) / 3 * 4 + 1024 * 1024;
+        assert!(incoming_size_allowed(Some("workflow.generate"), attachment_envelope));
+        for method in [None, Some("storage.set"), Some("editor.assist"), Some("workflow.save")] {
+            assert!(incoming_size_allowed(method, MAX_MESSAGE));
+            assert!(!incoming_size_allowed(method, MAX_MESSAGE + 1));
+        }
+        assert!(!incoming_size_allowed(Some("workflow.generate"), MAX_WORKFLOW_INPUT + 1));
+    }
 
     #[tokio::test]
     async fn response_budget_covers_queued_and_serialized_messages_until_released() {

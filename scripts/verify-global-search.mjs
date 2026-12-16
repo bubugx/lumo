@@ -91,6 +91,110 @@ const open = async (query) => {
   );
 };
 const option = (name) => page.getByRole("option").filter({ hasText: name });
+const searchLayout = [];
+const measureSearch = () =>
+  page.evaluate(() =>
+    Object.fromEntries(
+      [".global-search-modal", ".global-search-field", ".global-search-footer"].map((selector) => {
+        const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+        return [selector, { x, y, width, height }];
+      }),
+    ),
+  );
+const checkSearchLayout = async () => {
+  for (const viewport of [
+    { width: 1440, height: 1000 },
+    { width: 1024, height: 600 },
+    { width: 640, height: 360 },
+    { width: 375, height: 667 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await open("");
+    await page.waitForFunction(
+      () => !document.getAnimations().some((animation) => animation.playState === "running"),
+    );
+    const baseline = await measureSearch();
+    await page.evaluate(() => {
+      const frames = [];
+      let frame;
+      const sample = () => {
+        frames.push(
+          [".global-search-modal", ".global-search-field", ".global-search-footer"].flatMap(
+            (selector) => {
+              const { x, y, width, height } = document
+                .querySelector(selector)
+                .getBoundingClientRect();
+              return [x, y, width, height];
+            },
+          ),
+        );
+        frame = requestAnimationFrame(sample);
+      };
+      window.__searchLayout = () => {
+        cancelAnimationFrame(frame);
+        return frames;
+      };
+      sample();
+    });
+    const stable = async (state) => {
+      const bounds = await measureSearch();
+      for (const [selector, rect] of Object.entries(bounds)) {
+        for (const [dimension, value] of Object.entries(rect))
+          assert(
+            Math.abs(value - baseline[selector][dimension]) < 1,
+            `${viewport.width}×${viewport.height} ${state}: ${selector} ${dimension} moved`,
+          );
+        assert(rect.y >= 0 && rect.y + rect.height <= viewport.height + 1);
+        assert(rect.x >= 0 && rect.x + rect.width <= viewport.width + 1);
+      }
+      searchLayout.push({ viewport, state, bounds });
+    };
+    for (const query of ["LUMO_CONTENT_MATCH", "NO_SUCH_SEARCH_RESULT", "设计", ""]) {
+      await search.fill(query);
+      await stable(`input: ${query}`);
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#global-search-results")?.getAttribute("aria-busy") === "false",
+      );
+      await stable(`resolved: ${query}`);
+    }
+    // Keep the input and footer anchored while results overflow, then switch
+    // from the long feature list to shorter categories.
+    await page.getByRole("tab", { name: /^功能/ }).click();
+    const panel = page.locator("#global-search-panel");
+    assert(
+      await panel.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+        return element.scrollTop > 0;
+      }),
+      "Long search results scroll inside their panel",
+    );
+    await stable("scroll long results");
+    for (const category of [/^资源/, /^会话/, /^全部/]) {
+      await page.getByRole("tab", { name: category }).click();
+      await stable(`category: ${category.source}`);
+    }
+    await search.pressSequentially("NO_SUCH_SEARCH_RESULT", { delay: 8 });
+    await page.getByRole("status").filter({ hasText: "没有匹配的结果" }).waitFor();
+    await stable("empty results");
+    await page.screenshot({
+      path: join(artifacts, `search-layout-empty-${viewport.width}x${viewport.height}.png`),
+    });
+    const frames = await page.evaluate(() => window.__searchLayout());
+    for (const frame of frames)
+      assert(
+        frame.every((value, index) => Math.abs(value - frames[0][index]) < 1),
+        "Search bounds must stay stable on every animation frame, including rapid typing",
+      );
+    searchLayout.push({ viewport, sampledFrames: frames.length });
+    await page.keyboard.press("Escape");
+    await search.waitFor({ state: "detached" });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  checks.push(
+    "Search dialog, input and footer keep their bounds through asynchronous results, empty states, category changes and internal scrolling at four viewport sizes.",
+  );
+};
 try {
   await page.goto("http://127.0.0.1:" + server.address().port + "/?startup");
   await page.waitForFunction(() => document.querySelector(".startup-mark")?.naturalWidth > 0);
@@ -564,6 +668,7 @@ try {
   // A normal browser preview cannot refresh native schedule receipts; dismiss
   // its explicit desktop-only notice before capturing the search interface.
   for (const button of await page.locator(".lumo-message-close").all()) await button.click();
+  await checkSearchLayout();
   await open("设计");
   for (const theme of ["light", "dark"]) {
     await page.evaluate((theme) => {
@@ -593,6 +698,7 @@ try {
         checks,
         errors,
         colors,
+        searchLayout,
         limitation:
           "Browser preview uses real production UI/store/navigation; it cannot verify macOS native WKWebView cursor/compositing or native app shortcuts.",
       },

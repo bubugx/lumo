@@ -34,8 +34,91 @@ beforeEach(async () => {
           path: "/local/copied/notes.txt",
           mime: "text/plain",
         }
+      : command === "agent_commands"
+        ? []
+        : null,
+  );
+});
+
+test("mobile catalog exposes scoped metadata and sends only host-validated references and commands", async () => {
+  useHub.setState({
+    workspaces: [{ id: "composer-project", name: "项目", path: "/project" }],
+    roles: [],
+    resources: [
+      {
+        id: "skill",
+        name: "review",
+        kind: "skill",
+        path: "/project/.agents/skills/review/SKILL.md",
+        content: "PRIVATE_SKILL_BODY",
+      },
+      {
+        id: "mcp",
+        name: "project mcp",
+        kind: "mcp",
+        path: "/project/.mcp.json",
+        content: JSON.stringify({
+          mcpServers: { qa: { command: "local", env: { SECRET: "PRIVATE_MCP_SECRET" } } },
+        }),
+      },
+      {
+        id: "other",
+        name: "other project",
+        kind: "skill",
+        path: "/other/SKILL.md",
+        content: "hidden",
+      },
+    ] as any,
+  });
+  mock.call.mockImplementation(async (command) =>
+    command === "agent_commands"
+      ? [
+          {
+            id: "command:qa",
+            name: "qa",
+            description: "项目命令",
+            prompt: "PRIVATE_COMMAND_BODY $ARGUMENTS",
+          },
+        ]
       : null,
   );
+  const scope = { agentId: "codex", workspaceId: "composer-project" };
+  const catalog = await request("composer_catalog", scope);
+  expect(catalog.mentions.map((item: any) => item.id)).toEqual(
+    expect.arrayContaining(["resource:skill", "resource:mcp"]),
+  );
+  expect(JSON.stringify(catalog)).not.toMatch(/PRIVATE_|\/project|other project/);
+  expect(catalog.commands).toContainEqual(expect.objectContaining({ name: "qa" }));
+  await request("composer_catalog", scope);
+  expect(mock.call.mock.calls.filter(([command]) => command === "agent_commands")).toHaveLength(1);
+  await request("composer_catalog", { ...scope, refresh: true });
+  expect(mock.call.mock.calls.filter(([command]) => command === "agent_commands")).toHaveLength(2);
+  const { id } = await request("new_session", scope);
+  await request("send_message", {
+    sessionId: id,
+    text: "/qa task",
+    mentionIds: ["resource:skill", "resource:skill"],
+  });
+  expect(useHub.getState().send).toHaveBeenCalledWith(
+    "/qa task",
+    [],
+    expect.objectContaining({
+      mentionIds: ["resource:skill"],
+      commands: expect.arrayContaining([
+        expect.objectContaining({ prompt: "PRIVATE_COMMAND_BODY $ARGUMENTS" }),
+      ]),
+    }),
+  );
+  await expect(
+    request("send_message", { sessionId: id, text: "task", mentionIds: ["resource:other"] }),
+  ).rejects.toThrow("引用内容已变更");
+  await expect(
+    request("send_message", { sessionId: id, text: "task", mentionIds: "resource:skill" }),
+  ).rejects.toThrow("引用内容已变更");
+  useHub.setState({ resources: [] });
+  await expect(
+    request("send_message", { sessionId: id, text: "task", mentionIds: ["resource:skill"] }),
+  ).rejects.toThrow("引用内容已变更");
 });
 
 test("scheduled executions stay out of the default mobile list but can be opened from task history", async () => {
@@ -1085,4 +1168,184 @@ test("mobile send waits for queue receipt, reports rejection, and deduplicates r
     { ok: true },
   ]);
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+test("desktop creation retries return the durable original session without changing source focus", async () => {
+  const { id: localId } = await request("new_session", { agentId: "codex" });
+  const creationId = crypto.randomUUID();
+  const args = { agentId: "codex", clientSessionId: creationId };
+  expect(await request("new_session", args)).toEqual({ id: creationId });
+  expect(useHub.getState().activeSession).toBe(localId);
+  expect(
+    useHub.getState().sessions.find((session) => session.id === creationId)?.remoteCreationId,
+  ).toBe(creationId);
+  expect(await request("new_session", args)).toEqual({ id: creationId });
+  expect(useHub.getState().sessions.filter((session) => session.id === creationId)).toHaveLength(1);
+  expect(useHub.getState().save).toHaveBeenCalled();
+  await expect(request("new_session", { ...args, clientSessionId: localId })).rejects.toThrow(
+    "已被使用",
+  );
+});
+
+test("desktop stop tokens cannot stop a later execution and receipt checks survive full snapshot limits", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const stop = vi.fn(async () => {});
+  useHub.setState({ stop });
+  patchSession(id, (session) => ({
+    ...session,
+    status: "thinking",
+    messages: [
+      {
+        id: "old-message",
+        runId: "old-run",
+        role: "assistant",
+        blocks: [],
+        time: 1,
+        status: "completed",
+        segmentClosed: true,
+      },
+      { id: "user-durable-id", role: "user", blocks: [], time: 2 },
+      {
+        id: "new-message",
+        runId: "new-run",
+        role: "assistant",
+        blocks: [],
+        time: 3,
+        status: "thinking",
+      },
+    ],
+  }));
+  expect(await request("execution_state", { sessionId: id })).toMatchObject({
+    executionToken: "new-run",
+    busy: true,
+  });
+  await expect(request("stop_run", { sessionId: id, executionToken: "old-run" })).rejects.toThrow(
+    "已变化",
+  );
+  expect(stop).not.toHaveBeenCalled();
+  await request("stop_run", { sessionId: id, executionToken: "new-run" });
+  expect(stop).toHaveBeenCalledExactlyOnceWith(id);
+  expect(
+    await request("message_receipt", { sessionId: id, clientMessageId: "user-durable-id" }),
+  ).toEqual({ accepted: true });
+});
+
+test("two authorized controller channels cannot resolve the same approval twice", async () => {
+  const { createRemote } = await import("../src/lib/remote");
+  const other = createRemote("qa-second-controller");
+  other.useRemote.setState({ approved: true });
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, (session) => ({
+    ...session,
+    status: "approval",
+    messages: [
+      {
+        id: "approval-message",
+        role: "assistant",
+        blocks: [],
+        time: 1,
+        status: "approval",
+        runId: "run",
+        approval: { id: "approval-instance", question: false, title: "确认检查", input: {} },
+      },
+    ],
+  }));
+  let finish!: () => void;
+  const approve = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  useHub.setState({ approve });
+  const args = {
+    sessionId: id,
+    messageId: "approval-message",
+    approvalId: "approval-instance",
+    allow: true,
+  };
+  const first = request("respond_approval", args);
+  await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+  await expect(
+    other.dispatchRemote({ type: "request", method: "respond_approval", args }),
+  ).rejects.toThrow("正在处理");
+  finish();
+  await first;
+  patchSession(id, (session) => ({
+    ...session,
+    messages: session.messages.map((message) => ({
+      ...message,
+      status: "completed",
+      approval: undefined,
+    })),
+  }));
+  await expect(request("respond_approval", args)).rejects.toThrow("已过期");
+  expect(approve).toHaveBeenCalledTimes(1);
+});
+
+test("full transcript paging rejects mixed revisions when the source text changes", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const text = "source output\n".repeat(4000);
+  patchSession(id, (session) => ({
+    ...session,
+    messages: [
+      {
+        id: "long",
+        role: "assistant",
+        blocks: [{ id: "block", type: "text", text }],
+        time: 1,
+        status: "completed",
+      },
+    ],
+  }));
+  const first = await request("get_message", {
+    sessionId: id,
+    messageId: "long",
+    blockId: "block",
+    offset: 0,
+  });
+  expect(first.nextOffset).toBe(32000);
+  patchSession(id, (session) => ({
+    ...session,
+    messages: session.messages.map((message) => ({
+      ...message,
+      blocks: [{ ...message.blocks[0], text: "changed\n" + text }],
+    })),
+  }));
+  await expect(
+    request("get_message", {
+      sessionId: id,
+      messageId: "long",
+      blockId: "block",
+      offset: first.nextOffset,
+      revision: first.revision,
+    }),
+  ).rejects.toThrow("已变化");
+});
+
+test("readonly environment describes the source project directory, executor, run and permissions", async () => {
+  useHub.setState({
+    workspaces: [{ id: "source-project", name: "源项目", path: "/source-B/full/project" }],
+  });
+  mock.call.mockImplementation(async (command) =>
+    command === "desktop_device_info" ? { id: "source-B", name: "源电脑 B" } : null,
+  );
+  const { id } = await request("new_session", {
+    agentId: "codex",
+    workspaceId: "source-project",
+    permissionMode: "ask",
+  });
+  const environment = await request("session_environment", { sessionId: id });
+  expect(environment).toMatchObject({
+    computer: { id: "source-B", name: "源电脑 B" },
+    sessionId: id,
+    project: { id: "source-project", name: "源项目", directory: "/source-B/full/project" },
+    executor: { id: "codex" },
+    run: { busy: false, token: "" },
+    permissionMode: "ask",
+    authorized: true,
+    checkedAt: expect.any(Number),
+  });
+  expect(environment.executor).not.toHaveProperty("command");
+  expect(environment.executor).not.toHaveProperty("env");
 });

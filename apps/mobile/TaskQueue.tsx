@@ -14,9 +14,18 @@ import { Glass, Action } from "./MobileControls";
 import { colors, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
+import type { OutgoingMessage } from "./outgoing-message";
 type Item = NonNullable<MobileSession["queuedMessages"]>[number];
 type Editor = { item: Item; owner: string; text: string };
-export function TaskQueue({ session, connected }: { session?: MobileSession; connected: boolean }) {
+export function TaskQueue({
+  session,
+  connected,
+  pending = [],
+}: {
+  session?: MobileSession;
+  connected: boolean;
+  pending?: OutgoingMessage[];
+}) {
   const [expanded, setExpanded] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -123,7 +132,7 @@ export function TaskQueue({ session, connected }: { session?: MobileSession; con
       if (mounted.current) setBusy(false);
     }
   };
-  if (!session || !items.length) return null;
+  if (!session || (!items.length && !pending.length)) return null;
   return (
     <View style={styles.composerAttachment}>
       <View style={{ paddingVertical: 4 }}>
@@ -142,7 +151,7 @@ export function TaskQueue({ session, connected }: { session?: MobileSession; con
         >
           <Ionicons name="list-outline" size={18} color={colors.accent} />
           <Text style={[styles.contextText, { flex: 1 }]}>
-            待执行任务 · {session.queueCount || items.length}
+            待执行任务 · {(session.queueCount || items.length) + pending.length}
           </Text>
           {busy && <ActivityIndicator size="small" color={colors.accent} />}
           <Ionicons
@@ -156,6 +165,23 @@ export function TaskQueue({ session, connected }: { session?: MobileSession; con
             {session.queueDetail || "队列已暂停，点击任务旁的发送按钮继续"}
           </Text>
         )}
+        {pending.map((turn) => (
+          <View
+            key={turn.id}
+            accessibilityLabel="正在加入待执行队列"
+            style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}
+          >
+            <ActivityIndicator size="small" color={colors.accent} />
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={2} style={styles.contextText}>
+                {turn.text || "附件任务"}
+              </Text>
+              <Text style={styles.smallMuted}>
+                {turn.accepted ? "已接收，正在同步队列…" : "正在加入待执行队列…"}
+              </Text>
+            </View>
+          </View>
+        ))}
         {expanded && (
           <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled">
             {items.map((item, index) => (

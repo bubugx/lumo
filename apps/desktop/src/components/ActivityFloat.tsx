@@ -1,3 +1,4 @@
+import { ConversationTask } from "./ConversationTask";
 import { SessionDeliveries } from "./SessionDeliveries";
 import { Subagents } from "./Subagents";
 import { Button as UiButton } from "@lumo/ui";
@@ -136,6 +137,14 @@ export function ActivityFloat() {
   const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
     <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
+      {session && !session.archivedAt && (
+        <section aria-label="关联任务">
+          <header>
+            <span>关联任务</span>
+          </header>
+          <ConversationTask session={session} />
+        </section>
+      )}
       <section>
         <header>
           <span>输出内容</span>

@@ -1,5 +1,6 @@
 mod file_access;
 mod agent_import;
+mod agent_history;
 mod agent_storage;
 mod agent_usage;
 mod attachments;
@@ -951,13 +952,15 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         let result = tauri::async_runtime::spawn_blocking(move || {
             let snapshot = host_snapshot::load_compact(&file, &host)?;
             let mut next = memory_request;
-            memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, &snapshot)?;
-            Ok::<_, String>(next)
+            host_queue_runtime::refresh_title_request(&mut next, &snapshot);
+            let memory = memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, &snapshot);
+            Ok::<_, String>((next.request_title, memory.map(|()| next)))
         })
         .await;
-        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok(_))));
-        if let Ok(Ok(next)) = result {
-            request = next;
+        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok((_, Ok(_))))));
+        if let Ok(Ok((title, prepared))) = result {
+            request = prepared.unwrap_or(request);
+            request.request_title = title;
         }
     }
     let mut checkpoint_request = request.clone();
@@ -2803,6 +2806,8 @@ pub fn run() {
             library_directory,
             preview_agent_import,
             import_agent_resources,
+            agent_history::preview_agent_history,
+            agent_history::import_agent_history,
             create_resource,
             remove_resource,
             memory::memory_overview,
@@ -2878,6 +2883,11 @@ pub fn run() {
             task_inbox::task_inbox_start,
             task_inbox::task_inbox_action,
             task_inbox::task_inbox_record,
+            task_inbox::connections::task_inbox_from_session,
+            task_inbox::connections::task_inbox_resource,
+            task_inbox::connections::task_inbox_resources,
+            task_inbox::summary::task_inbox_summarize,
+            task_inbox::summary::task_inbox_cancel_summary,
             schedule_tools::schedule_tool_reply,
             host_queue::host_queue_enqueue,
             host_queue::host_queue_schedule,

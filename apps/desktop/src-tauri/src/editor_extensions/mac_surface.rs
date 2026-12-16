@@ -133,7 +133,7 @@ pub(super) fn layout(child: &Webview, regions: Vec<Bounds>, input_regions: Optio
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn remove(child: &Webview) -> Result<(), String> {
+pub(crate) fn remove(child: &Webview) -> Result<(), String> {
     child
         .with_webview(move |webview| unsafe {
             let native = &*(webview.inner() as *const NSView);

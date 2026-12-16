@@ -21,10 +21,11 @@ export function sessionActions(
   return {
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
+      if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
       const agentId = s.detections.find((d) => d.installed)?.id || "codex";
       const remembered = agentSelection(agentId);
       const session: Session = {
-        id: uid(),
+        id: options.id || uid(),
         workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
         name: mode === "team" ? "新的角色任务" : "新的任务",
         titleStatus: "pending",
