@@ -44,7 +44,7 @@ concurrency:
 jobs:
   preflight:
     if: inputs.build && inputs.source == 'build' && inputs.artifact_run_id == '' && inputs.mode != 'check'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -77,7 +77,9 @@ jobs:
       matrix:
         include:
           - platform: mac-arm64
-            runner: macos-26
+            # ARM hosted capacity is not available to every repository. Use the
+            # proven Intel host until a native runner has been verified here.
+            runner: ${{ vars.LUMO_MACOS_ARM64_RUNNER || 'macos-26-intel' }}
             target: aarch64-apple-darwin
           - platform: mac-x64
             runner: macos-26-intel

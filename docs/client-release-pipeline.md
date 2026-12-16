@@ -51,6 +51,7 @@ flowchart TD
 | --- | --- |
 | `LUMO_PUBLIC_ORIGIN` | 客户端内嵌服务与官网的 HTTPS origin |
 | `LUMO_UPDATER_PUBLIC_KEY` | 已分发客户端使用的 Tauri / Minisign 公钥，继续沿用现有密钥 |
+| `LUMO_MACOS_ARM64_RUNNER` | 可选；留空使用已验证可用的 `macos-26-intel` 交叉构建。只有确认本仓库可获得原生 ARM runner 后，才设置为 `macos-26` 等已验证标签 |
 
 配置以下 Actions Secrets：
 
@@ -111,14 +112,16 @@ GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 
 
 | 平台 | Runner | 构建与缓存 |
 | --- | --- | --- |
-| macOS ARM64 | `macos-26`，Apple Silicon | 原生 `aarch64-apple-darwin`，消除此前 Intel 到 ARM64 的交叉构建；Rust 依赖缓存 |
+| macOS ARM64 | 默认 `macos-26-intel`；可通过 `LUMO_MACOS_ARM64_RUNNER` 显式选择已验证的原生 ARM runner | 目标固定为 `aarch64-apple-darwin`，使用 Rust 依赖缓存；默认配置优先保证 runner 可分配 |
 | macOS Intel | `macos-26-intel` | 原生 `x86_64-apple-darwin`，沿用已有 Rust 缓存 key |
 | Windows x64 | `windows-2025` | 原生 MSVC，沿用已有 Rust 缓存 key |
 | Android ARM64 | `ubuntu-24.04` | JDK 17、固定 SDK / NDK / CMake 版本；缓存项目 `.tools/gradle`，启用 Gradle build cache |
 
 Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢出。pnpm 使用冻结 lockfile 和 store 缓存。Rust 禁用 release 增量编译；缓存按系统、架构、目标和依赖区分，不合并 Verify 的测试 profile 与 release profile。正式安装包、更新归档和 APK 已经压缩，Actions 上传使用 `compression-level: 0`，避免再次压缩消耗 CPU。
 
-缓存可被淘汰，依赖、Rust 版本和 runner 镜像变化也可能使其失效。冷构建仍需完整编译。ARM64 原生构建与 Gradle 缓存的实际提速，要以修改后的首次冷运行和后续热运行测量；不能把历史的汇总或同步耗时当作四平台构建耗时。
+签名预检固定使用已验证可用的 Intel runner，不依赖可选的 ARM 构建容量。2026-12-17 的真实运行发现 `macos-26` 预检持续排队、未分配 runner；仓库历史 `3134cc3` 也记录过 ARM hosted 容量不可用。仅凭镜像目录存在该标签不能证明本仓库当前能获得容量，因此默认恢复 Intel，原生 ARM 作为显式配置入口。
+
+缓存可被淘汰，依赖、Rust 版本和 runner 镜像变化也可能使其失效。冷构建仍需完整编译。Gradle 缓存以及可选原生 ARM 构建的实际提速，要以成功分配 runner 后的冷运行和热运行测量；不能把排队、历史汇总或同步耗时当作四平台构建耗时。
 
 暂不改变现有 Rust 的 `opt-level=s`、thin LTO、`codegen-units=1`，也不删除模型、渲染和其他运行功能来缩短编译。构建速度优化集中在 runner、缓存、排队和失败恢复。
 
