@@ -146,7 +146,13 @@ test("official TypeScript sources build and pack the JavaScript entries declared
       `${pkg.name}: entry must name the JavaScript build output`,
     );
     assert(pkg.files.includes(manifest.entry), `${pkg.name}: package files omit the runtime entry`);
-    assert(pkg.files.includes(manifest.panel), `${pkg.name}: package files omit the runtime panel`);
+    // Background plugins intentionally have an entry without a panel or navigation surface.
+    if (manifest.panel) {
+      assert(
+        pkg.files.includes(manifest.panel),
+        `${pkg.name}: package files omit the runtime panel`,
+      );
+    }
   }
 
   const plugin = plugins.find((item) => item.package.name === "@lumo-app/knowledge-studio");

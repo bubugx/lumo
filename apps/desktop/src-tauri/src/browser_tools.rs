@@ -89,7 +89,7 @@ async fn handle(
     let mut command = None;
     if matches!(
         request["method"].as_str(),
-        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key")
+        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch")
     ) {
         if request["callId"].is_null() {
             return Ok(Json(json!({"error":"工具写操作缺少请求标识"})));

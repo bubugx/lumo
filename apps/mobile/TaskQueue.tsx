@@ -172,8 +172,8 @@ export function TaskQueue({
             style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}
           >
             <ActivityIndicator size="small" color={colors.accent} />
-            <View style={{ flex: 1 }}>
-              <Text numberOfLines={2} style={styles.contextText}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} ellipsizeMode="tail" style={styles.contextText}>
                 {turn.text || "附件任务"}
               </Text>
               <Text style={styles.smallMuted}>
@@ -200,9 +200,9 @@ export function TaskQueue({
                   accessibilityLabel={"编辑待执行任务：" + item.text.slice(0, 60)}
                   disabled={busy || !connected}
                   onPress={() => void begin(item)}
-                  style={{ flex: 1, paddingHorizontal: 6, paddingVertical: 8 }}
+                  style={{ flex: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 8 }}
                 >
-                  <Text numberOfLines={2} style={styles.contextText}>
+                  <Text numberOfLines={1} ellipsizeMode="tail" style={styles.contextText}>
                     {item.text || item.attachments?.map((a) => a.name).join("、") || "附件任务"}
                   </Text>
                 </Pressable>

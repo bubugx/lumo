@@ -55,7 +55,10 @@ export class DeviceChannel {
   private active = true;
   private stopped = false;
   private lastPong = 0;
-  private probing = false;
+  private probing?: DeviceSocket;
+  private probeFailures = 0;
+  private lastPeerMessage = 0;
+  private peerVersion = 0;
   private invitationSocket?: DeviceSocket;
   async resolveInvitation(link: string): Promise<string> {
     if (!isPairingInvitation(link)) {
@@ -209,16 +212,29 @@ export class DeviceChannel {
     );
   }
   setActive(active: boolean) {
+    const wasActive = this.active;
     this.active = active;
     if (!active) {
       this.invitationSocket?.close();
       this.invitationSocket = undefined;
       this.clearTimers();
-      if (this.socket && this.socket.readyState < 2) this.socket.close();
+      const socket = this.socket;
+      this.socket = undefined;
+      this.rejectPending("连接已暂停，请返回前台后核对原操作");
+      if (socket && socket.readyState < 2) socket.close();
+      if (this.state.pairing) this.update({ status: "offline", error: "" });
       return;
     }
-    if (this.state.pairing && !this.stopped && (!this.socket || this.socket.readyState > 1))
-      void this.connect().catch(() => this.retryLater());
+    if (!wasActive) this.attempt = 0;
+    if (this.state.pairing && !this.stopped) {
+      if (
+        !this.socket ||
+        this.socket.readyState > 1 ||
+        (this.socket.readyState === 1 && Date.now() - this.lastPong > 50000)
+      )
+        void this.connect().catch(() => this.retryLater());
+      else if (this.state.status === "connected") this.probe(this.socket);
+    }
   }
 
   pending = new Map<
@@ -268,6 +284,9 @@ export class DeviceChannel {
     previous?.close();
     this.rejectPending("连接已重置");
     this.seen.clear();
+    this.probing = undefined;
+    this.probeFailures = 0;
+    this.lastPeerMessage = 0;
     this.update({
       status: "connecting",
       pairing,
@@ -327,7 +346,9 @@ export class DeviceChannel {
         return;
       try {
         const data = JSON.parse(event.data);
-        if (data.type === "pong") this.lastPong = Date.now();
+        // Any received relay traffic proves the transport is alive. Peer
+        // health is tracked separately after authenticated decryption below.
+        this.lastPong = Date.now();
         if (data.type === "ready") {
           this.attempt = 0;
           this.update({ status: "waiting" });
@@ -343,6 +364,9 @@ export class DeviceChannel {
         const message = decryptPacket(pairing.key, pairing.room, data.payload) as RemoteMessage & {
           allowed?: boolean;
         };
+        this.lastPeerMessage = Date.now();
+        this.peerVersion++;
+        this.probeFailures = 0;
         this.seen.add(data.payload.nonce);
         if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value!);
         if (message.type === "consent") {
@@ -400,7 +424,15 @@ export class DeviceChannel {
         this.clearTimers();
         this.socket = undefined;
         this.rejectPending("桌面连接已断开");
-        const permanent = event.code === 1008 || event.code === 4001 || event.reason === "revoked";
+        const temporaryPolicy = [
+          "rate limit",
+          "relay backpressure",
+          "authentication timeout",
+        ].includes(event.reason);
+        const permanent =
+          (event.code === 1008 && !temporaryPolicy) ||
+          event.code === 4001 ||
+          event.reason === "revoked";
         if (permanent) this.stopped = true;
         this.update({
           ...(permanent && event.code !== 4001
@@ -436,8 +468,15 @@ export class DeviceChannel {
   }
 
   private probe(socket: DeviceSocket) {
-    if (this.probing || this.socket !== socket || this.state.status !== "connected") return;
-    this.probing = true;
+    if (
+      this.probing === socket ||
+      this.socket !== socket ||
+      this.state.status !== "connected" ||
+      Date.now() - this.lastPeerMessage < 20000
+    )
+      return;
+    this.probing = socket;
+    const peerVersion = this.peerVersion;
     const ping = this.state.snapshot.capabilities?.includes("desktop_ping");
     const check = ping
       ? this.request("desktop_ping", {}, 8000)
@@ -445,9 +484,19 @@ export class DeviceChannel {
           if (this.socket === socket) this.update({ snapshot });
         });
     void check
-      .catch(() => this.recover(socket))
+      .catch(() => {
+        if (
+          this.socket !== socket ||
+          this.state.status !== "connected" ||
+          this.peerVersion !== peerVersion
+        )
+          return;
+        // One slow response is common during a network handover or a busy
+        // host. Require two failed probes without any authenticated traffic.
+        if (++this.probeFailures >= 2) this.recover(socket);
+      })
       .finally(() => {
-        this.probing = false;
+        if (this.probing === socket) this.probing = undefined;
       });
   }
 

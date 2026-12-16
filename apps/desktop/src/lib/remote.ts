@@ -35,6 +35,7 @@ import { manageTaskCenter } from "./task-center";
 import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
 import { matchConversation } from "./conversation-search";
+import { coalesceBroadcast } from "./remote-broadcast";
 const collaborationBundles = new Map<
   string,
   { at: number; manifest: unknown; bundleBase64: string }
@@ -81,7 +82,9 @@ export function createRemote(channel: string) {
   const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
   const seen = new Set<string>();
   let selectedSession = "";
-  let broadcasting: ReturnType<typeof setTimeout> | undefined;
+  const broadcast = coalesceBroadcast(async () => {
+    if (useRemote.getState().approved) await send({ type: "snapshot", result: snapshot() });
+  });
   let initialized = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
@@ -112,6 +115,7 @@ export function createRemote(channel: string) {
   async function remoteStart(config: RemoteConfig) {
     assertCurrentService(config.server);
     stopped = false;
+    broadcast.cancel();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     connectionId = crypto.randomUUID();
@@ -159,6 +163,7 @@ export function createRemote(channel: string) {
   }
   async function remoteClose(revoke = true) {
     stopped = true;
+    broadcast.cancel();
     sendReceipts.clear();
     connectionId = "";
     clearTimeout(reconnectTimer);
@@ -206,8 +211,7 @@ export function createRemote(channel: string) {
     connectionId = "";
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
-    clearTimeout(broadcasting);
-    broadcasting = undefined;
+    broadcast.cancel();
     useRemote.setState({ approved: false, pending: false, status: "disconnected" });
     await call("remote_disconnect", { channel });
   }
@@ -296,6 +300,7 @@ export function createRemote(channel: string) {
         agentId: session.agentId,
         providerInstanceId: session.providerInstanceId,
         nativeModel: session.nativeModel,
+        reasoningEffort: session.reasoningEffort,
         profileId: session.profileId,
         workspaceId: session.workspaceId,
         created: session.created,
@@ -519,6 +524,7 @@ export function createRemote(channel: string) {
           "message_artifacts",
           "provider_instances",
           "session_agent",
+          "session_reasoning",
           "composer_catalog",
           "session_permission",
           "project_git",
@@ -582,10 +588,10 @@ export function createRemote(channel: string) {
     return instanceAgent(agent, hub.providerInstances, instanceId || undefined);
   }
 
-  function remoteAgentSelection(
+  async function remoteAgentSelection(
     hub: ReturnType<typeof useHub.getState>,
     args: Record<string, unknown>,
-  ): RemoteAgentSelection {
+  ): Promise<RemoteAgentSelection> {
     const agent = remoteAgent(hub, args.agentId, args.providerInstanceId);
     const { nativeModel, profileId } = args;
     if (
@@ -603,11 +609,37 @@ export function createRemote(channel: string) {
     )
       throw Error("自定义模型不可用，请重新选择");
     if (nativeModel && profileId) throw Error("请选择一个模型");
+    const { reasoningEffort } = args;
+    if (
+      reasoningEffort !== undefined &&
+      (typeof reasoningEffort !== "string" ||
+        (reasoningEffort && !/^[a-z][a-z0-9_-]{0,31}$/.test(reasoningEffort)))
+    )
+      throw Error("思考深度无效，请重新选择");
+    if (reasoningEffort) {
+      if (profileId || agent.protocol !== "codex") throw Error("当前模型不支持选择思考深度");
+      const session = hub.sessions.find((item) => item.id === args.sessionId);
+      const cwd =
+        hub.workspaces.find(
+          (workspace) => workspace.id === (session?.workspaceId || args.workspaceId),
+        )?.path || session?.directory;
+      const models = await discoverModels(agent, cwd);
+      const model = nativeModel
+        ? models.find((item) => item.id === nativeModel)
+        : models.find((item) => item.isDefault);
+      if (
+        !model?.supportedReasoningEfforts?.some(
+          (effort) => effort.reasoningEffort === reasoningEffort,
+        )
+      )
+        throw Error("当前模型不支持所选思考深度，请刷新模型列表后重试");
+    }
     return {
       agentId: agent.id,
       providerInstanceId: agent.instanceId || undefined,
       nativeModel: nativeModel || undefined,
       profileId: profileId || "",
+      reasoningEffort: reasoningEffort || undefined,
     };
   }
 
@@ -936,7 +968,7 @@ export function createRemote(channel: string) {
       const cwd =
         hub.workspaces.find((workspace) => workspace.id === workspaceId)?.path ||
         session?.directory;
-      const models = await discoverModels(agent, cwd).then(
+      const models = await discoverModels(agent, cwd, args.refresh === true).then(
         (native) => ({ native, error: undefined }),
         () => ({
           native: [],
@@ -948,7 +980,22 @@ export function createRemote(channel: string) {
         native: models.native
           .filter((model) => model.id.length <= 200)
           .slice(0, 250)
-          .map(({ id, name }) => ({ id, name: name.slice(0, 200) })),
+          .map(({ id, name, isDefault, supportedReasoningEfforts, defaultReasoningEffort }) => ({
+            id,
+            name: name.slice(0, 200),
+            isDefault,
+            supportedReasoningEfforts:
+              agent.protocol === "codex"
+                ? supportedReasoningEfforts
+                    ?.filter((effort) => /^[a-z][a-z0-9_-]{0,31}$/.test(effort.reasoningEffort))
+                    .slice(0, 16)
+                    .map(({ reasoningEffort, description }) => ({
+                      reasoningEffort,
+                      description: description?.slice(0, 200),
+                    }))
+                : undefined,
+            defaultReasoningEffort: agent.protocol === "codex" ? defaultReasoningEffort : undefined,
+          })),
         profiles: hub.profiles
           .slice(0, 100)
           .map(({ id, name }) => ({ id, name: name.slice(0, 200) })),
@@ -970,7 +1017,8 @@ export function createRemote(channel: string) {
           return { id: existing.id };
         }
       }
-      const selection = args.agentId ? remoteAgentSelection(hub, args) : undefined;
+      const selection = args.agentId ? await remoteAgentSelection(hub, args) : undefined;
+      if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
       if (args.workspaceId && !hub.workspaces.some((w) => w.id === args.workspaceId))
         throw new Error("项目不存在");
       const roleIds = validateRoles(
@@ -1064,18 +1112,26 @@ export function createRemote(channel: string) {
     }
     if (request.method === "set_session_agent") {
       if (session.archivedAt) throw Error("请先恢复归档会话");
-      const selection = remoteAgentSelection(hub, args);
-      const changed =
-        session.agentId !== selection.agentId ||
-        (session.providerInstanceId || undefined) !== selection.providerInstanceId ||
-        (session.nativeModel || undefined) !== selection.nativeModel ||
-        (session.profileId || "") !== selection.profileId;
+      const selection = await remoteAgentSelection(hub, args);
+      if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
+      const latest = useHub.getState().sessions.find((item) => item.id === session.id);
+      if (!latest || latest.archivedAt) throw Error("会话已移除或归档，请重新选择");
+      const modelChanged =
+        latest.agentId !== selection.agentId ||
+        (latest.providerInstanceId || undefined) !== selection.providerInstanceId ||
+        (latest.nativeModel || undefined) !== selection.nativeModel ||
+        (latest.profileId || "") !== selection.profileId;
+      const reasoningEffort =
+        args.reasoningEffort !== undefined || modelChanged
+          ? selection.reasoningEffort
+          : latest.reasoningEffort;
+      const changed = modelChanged || latest.reasoningEffort !== reasoningEffort;
       if (!changed) return snapshot();
       patchSession(session.id, (current) => ({
         ...current,
         ...selection,
-        reasoningEffort: undefined,
-        nativeIds: {},
+        reasoningEffort,
+        nativeIds: modelChanged ? {} : current.nativeIds,
       }));
       await useHub.getState().save();
       return snapshot();
@@ -1448,6 +1504,7 @@ export function createRemote(channel: string) {
         return;
       }
       if (["disconnected", "peer_disconnected"].includes(message.type)) {
+        broadcast.cancel();
         useRemote.setState({
           status: message.type === "disconnected" ? "disconnected" : "connected",
           approved: false,
@@ -1508,18 +1565,11 @@ export function createRemote(channel: string) {
         useRemote.setState({ error: "无法验证远程消息，请重新配对。" });
       }
     });
-    useHub.subscribe(() => {
-      if (!useRemote.getState().approved || broadcasting) return;
-      broadcasting = setTimeout(() => {
-        broadcasting = undefined;
-        if (useRemote.getState().approved)
-          void send({ type: "snapshot", result: snapshot() }).catch(() => {});
-      }, 750);
-    });
-    useTaskInbox.subscribe(() => {
-      if (useRemote.getState().approved)
-        void send({ type: "snapshot", result: snapshot() }).catch(() => {});
-    });
+    const scheduleSnapshot = () => {
+      if (useRemote.getState().approved) broadcast.schedule();
+    };
+    useHub.subscribe(scheduleSnapshot);
+    useTaskInbox.subscribe(scheduleSnapshot);
     window.addEventListener("online", () => {
       const config = useRemote.getState().config;
       if (!stopped && config && useRemote.getState().status === "disconnected")

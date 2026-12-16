@@ -10,9 +10,11 @@ vi.mock("../src/lib/bridge", () => ({
 }));
 import { useHub, patchSession } from "../src/lib/store";
 import { dispatchRemote, useRemote, remoteClose } from "../src/lib/remote";
+import { invalidateModelCatalogs } from "../src/lib/agent-models";
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
 beforeEach(async () => {
+  invalidateModelCatalogs();
   mock.call.mockReset();
   await remoteClose(false);
   useHub.setState({
@@ -1122,6 +1124,164 @@ test("mobile can change Agent and model mid-run and branch with chat history", a
     status: "thinking",
     nativeIds: {},
   });
+});
+
+test("mobile model metadata and reasoning settings reach new and existing sessions", async () => {
+  const models = [
+    {
+      id: "reasoning-model",
+      name: "支持思考的模型",
+      isDefault: true,
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [
+        { reasoningEffort: "low", description: "较快" },
+        { reasoningEffort: "high", description: "更深入" },
+      ],
+      privateConfig: "must-not-leave-host",
+    },
+  ];
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models" ? models : null,
+  );
+  const choices = await request("agent_models", { agentId: "codex" });
+  expect(choices.native[0]).toMatchObject({
+    isDefault: true,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+  });
+  expect(JSON.stringify(choices)).not.toContain("must-not-leave-host");
+  const { id } = await request("new_session", {
+    agentId: "codex",
+    nativeModel: "reasoning-model",
+    reasoningEffort: "high",
+  });
+  let snapshot = await request("snapshot", { sessionId: id });
+  expect(snapshot.capabilities).toContain("session_reasoning");
+  expect(snapshot.sessions.find((session: any) => session.id === id).reasoningEffort).toBe("high");
+  patchSession(id, (session) => ({ ...session, nativeIds: { keep: "thread" } }));
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    nativeModel: "reasoning-model",
+    reasoningEffort: "low",
+  });
+  expect(useHub.getState().sessions.find((session) => session.id === id)).toMatchObject({
+    reasoningEffort: "low",
+    nativeIds: { keep: "thread" },
+  });
+  // Existing clients that omit the new field preserve an unchanged selection.
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    nativeModel: "reasoning-model",
+  });
+  expect(useHub.getState().sessions.find((session) => session.id === id)?.reasoningEffort).toBe(
+    "low",
+  );
+  snapshot = await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    nativeModel: "reasoning-model",
+    reasoningEffort: "",
+  });
+  expect(
+    snapshot.sessions.find((session: any) => session.id === id).reasoningEffort,
+  ).toBeUndefined();
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    nativeModel: "reasoning-model",
+    reasoningEffort: "high",
+  });
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    nativeModel: "other-model",
+  });
+  expect(
+    useHub.getState().sessions.find((session) => session.id === id)?.reasoningEffort,
+  ).toBeUndefined();
+});
+
+test.each(["ultra", "high\n", "x".repeat(33)])(
+  "mobile rejects an unsupported or invalid reasoning effort: %s",
+  async (reasoningEffort) => {
+    mock.call.mockImplementation(async (command) =>
+      command === "discover_agent_models"
+        ? [
+            {
+              id: "reasoning-model",
+              name: "模型",
+              supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+            },
+          ]
+        : null,
+    );
+    await expect(
+      request("new_session", { agentId: "codex", nativeModel: "reasoning-model", reasoningEffort }),
+    ).rejects.toThrow("思考深度");
+    expect(useHub.getState().sessions).toHaveLength(0);
+  },
+);
+
+test("mobile explicit model refresh bypasses the host model cache", async () => {
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models" ? [{ id: "model", name: "模型" }] : null,
+  );
+  await request("agent_models", { agentId: "codex" });
+  await request("agent_models", { agentId: "codex" });
+  expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(1);
+  await request("agent_models", { agentId: "codex", refresh: true });
+  expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(2);
+});
+
+test("mobile reasoning applies to the advertised CLI default model and rejects custom profiles", async () => {
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models"
+      ? [
+          {
+            id: "default-model",
+            name: "默认模型",
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+          },
+        ]
+      : null,
+  );
+  const { id } = await request("new_session", { agentId: "codex", reasoningEffort: "high" });
+  const session = useHub.getState().sessions.find((item) => item.id === id);
+  expect(session?.reasoningEffort).toBe("high");
+  expect(session?.nativeModel).toBeUndefined();
+  useHub.setState({ profiles: [{ id: "custom", name: "自定义模型" }] as any });
+  await expect(
+    request("set_session_agent", {
+      sessionId: id,
+      agentId: "codex",
+      profileId: "custom",
+      reasoningEffort: "high",
+    }),
+  ).rejects.toThrow("不支持选择思考深度");
+});
+
+test("authorization revoked while reasoning discovery is pending cannot create a session", async () => {
+  let finish!: (value: unknown) => void;
+  mock.call.mockImplementation((command) =>
+    command === "discover_agent_models"
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : Promise.resolve(null),
+  );
+  const pending = request("new_session", {
+    agentId: "codex",
+    nativeModel: "model",
+    reasoningEffort: "high",
+  });
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+  useRemote.setState({ approved: false });
+  finish([{ id: "model", name: "模型", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }]);
+  await expect(pending).rejects.toThrow("授权已失效");
+  expect(useHub.getState().sessions).toHaveLength(0);
 });
 
 test("mobile send waits for queue receipt, reports rejection, and deduplicates retries", async () => {

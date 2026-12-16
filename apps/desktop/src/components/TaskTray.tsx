@@ -140,9 +140,6 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
                 >
                   <GripVertical size={13} aria-hidden="true" />
                   <span className="queue-index">{i + 1}</span>
-                  {m.queuePending && <small role="status">正在入队…</small>}
-                  {m.queuePreparing && <small>已入队 · 待准备</small>}
-                  {m.teamRequested && <small>完成当前任务后启动团队</small>}
                   <UiButton
                     className="queue-task-text"
                     type="button"
@@ -150,7 +147,24 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
                     disabled={!!busy || !!m.queuePending}
                     onClick={() => void edit(m)}
                   >
-                    {messageBody(m) || m.attachments?.map((a) => a.name).join("、") || "附件任务"}
+                    <span>
+                      {m.queuePending && (
+                        <>
+                          <small role="status">正在入队…</small>{" "}
+                        </>
+                      )}
+                      {m.queuePreparing && (
+                        <>
+                          <small>已入队 · 待准备</small>{" "}
+                        </>
+                      )}
+                      {m.teamRequested && (
+                        <>
+                          <small>完成当前任务后启动团队</small>{" "}
+                        </>
+                      )}
+                      {messageBody(m) || m.attachments?.map((a) => a.name).join("、") || "附件任务"}
+                    </span>
                   </UiButton>
                   <div className="queue-task-actions">
                     <UiButton

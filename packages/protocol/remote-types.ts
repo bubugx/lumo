@@ -36,7 +36,13 @@ export type MobileAttachment = {
   mime: string;
 };
 export type RemoteModelOptions = {
-  native: { id: string; name: string }[];
+  native: {
+    id: string;
+    name: string;
+    isDefault?: boolean;
+    supportedReasoningEfforts?: { reasoningEffort: string; description?: string }[];
+    defaultReasoningEffort?: string;
+  }[];
   profiles: { id: string; name: string }[];
   error?: string;
 };
@@ -55,6 +61,7 @@ export type RemoteAgentSelection = {
   providerInstanceId?: string;
   nativeModel?: string;
   profileId?: string;
+  reasoningEffort?: string;
 };
 export type MobileSession = {
   executionToken?: string;
@@ -62,6 +69,7 @@ export type MobileSession = {
   deviceTask?: { id: string; error?: string };
   providerInstanceId?: string;
   nativeModel?: string;
+  reasoningEffort?: string;
   profileId?: string;
   pinnedAt?: number;
   archivedAt?: number;

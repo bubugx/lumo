@@ -21,7 +21,8 @@
     "deploy.read",
     "deploy.manage",
     "git.read",
-    "git.write"
+    "git.write",
+    "computer.control"
   ],
   "limits": {
     "assetBytes": 2097152,

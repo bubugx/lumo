@@ -212,16 +212,20 @@ a {
   font-weight: 550;
 }
 .execution-mode-summary > span {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted);
   white-space: nowrap;
 }
 .execution-mode-bar > small {
+  flex-shrink: 0;
   white-space: nowrap;
   font-size: 10px;
 }
 .execution-mode-bar > .icon-button {
+  flex-shrink: 0;
   width: 24px;
   height: 25px;
 }

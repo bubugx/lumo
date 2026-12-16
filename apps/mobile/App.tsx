@@ -1,12 +1,13 @@
 import type { PermissionMode } from "@lumo/protocol/native-wire";
 import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
+import { ModelOptions, useModelCatalog } from "./ModelOptions";
+import { reasoningEffortLabel } from "./model-catalog";
 import { ProjectGit } from "./ProjectGit";
 import type {
   RemoteAgentSelection,
   RemoteComposerItem,
   RemoteComposerCommand,
-  RemoteModelOptions,
   Snapshot,
 } from "@lumo/protocol/remote-types";
 import * as Crypto from "expo-crypto";
@@ -110,6 +111,7 @@ function Mobile() {
     | "agent"
     | "account"
     | "model"
+    | "effort"
     | "workspace"
     | "mode"
     | "members"
@@ -258,8 +260,7 @@ function Mobile() {
   const [agent, setAgent] = useState("");
   const [providerInstanceId, setProviderInstanceId] = useState("");
   const [model, setModel] = useState("");
-  const [models, setModels] = useState<RemoteModelOptions>();
-  const [modelError, setModelError] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const pendingSend = useRef<{ key: string; id: string } | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
@@ -285,6 +286,7 @@ function Mobile() {
       setAgent("");
       setProviderInstanceId("");
       setModel("");
+      setReasoningEffort("");
       pendingSend.current = null;
       setWorkspace("");
       setMode("single");
@@ -655,6 +657,22 @@ function Mobile() {
         : ""
     : model;
   const canConfigureAgent = !!state.snapshot.capabilities?.includes("session_agent");
+  const canConfigureReasoning = !!state.snapshot.capabilities?.includes("session_reasoning");
+  const selectedEffort = current ? current.reasoningEffort || "" : reasoningEffort;
+  const {
+    catalog: models,
+    loading: modelLoading,
+    error: modelError,
+    refresh: refreshModels,
+  } = useModelCatalog(
+    deviceId && agentId
+      ? { deviceId, agentId, providerInstanceId: accountId, workspaceId, sessionId: current?.id }
+      : undefined,
+    connected,
+    picker === "model" || picker === "effort" || picker === "composer",
+    state.authorization !== "revoked",
+    deviceId,
+  );
   const canMention =
     !!state.devices?.length &&
     !current?.deviceTask &&
@@ -739,37 +757,11 @@ function Mobile() {
     !files.length &&
     !providerInstanceId &&
     !model &&
+    !reasoningEffort &&
     draftPermission === "ask";
   const backgroundReady =
     backgroundEnabled && availableWorkspaces.some((item) => item.id === workspaceId);
   const agentSettingsDisabled = busy || !connected || !!current?.archivedAt;
-  useEffect(() => {
-    if (picker !== "model" || !agentId || !connected) return;
-    let active = true;
-    setModels(undefined);
-    setModelError("");
-    void connection
-      .request<RemoteModelOptions>("agent_models", {
-        agentId,
-        providerInstanceId: accountId,
-        workspaceId,
-        sessionId: current?.id,
-      })
-      .then(
-        (result) => {
-          if (active) {
-            setModels(result);
-            setModelError(result.error || "");
-          }
-        },
-        (error) => {
-          if (active) setModelError(error.message);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [picker, agentId, accountId, workspaceId, current?.id, connected, state.activeDeviceId]);
   const modelName = selectedModel.startsWith("native:")
     ? models?.native.find((item) => item.id === selectedModel.slice(7))?.name ||
       selectedModel.slice(7)
@@ -789,11 +781,22 @@ function Mobile() {
       setBusy(false);
     }
   };
-  const selectAgentSettings = (nextAgent: string, nextAccount: string, nextModel: string) => {
+  const selectAgentSettings = (
+    nextAgent: string,
+    nextAccount: string,
+    nextModel: string,
+    nextEffort?: string,
+  ) => {
+    const effort =
+      nextEffort ??
+      (nextAgent === agentId && nextAccount === accountId && nextModel === selectedModel
+        ? selectedEffort
+        : "");
     if (!current) {
       setAgent(nextAgent);
       setProviderInstanceId(nextAccount);
       setModel(nextModel);
+      setReasoningEffort(effort);
       finishConfiguration();
       return;
     }
@@ -807,6 +810,7 @@ function Mobile() {
         providerInstanceId: nextAccount,
         nativeModel: nextModel.startsWith("native:") ? nextModel.slice(7) : undefined,
         profileId: nextModel.startsWith("custom:") ? nextModel.slice(7) : undefined,
+        ...(canConfigureReasoning ? { reasoningEffort: effort } : {}),
       };
       const snapshot = await connection.request<Snapshot>("set_session_agent", {
         ...selection,
@@ -1053,6 +1057,7 @@ function Mobile() {
             providerInstanceId: providerInstanceId || undefined,
             ...(model.startsWith("native:") ? { nativeModel: model.slice(7) } : {}),
             ...(model.startsWith("custom:") ? { profileId: model.slice(7) } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             workspaceId: workspace,
             mode,
             permissionMode: draftPermission,
@@ -1863,7 +1868,7 @@ function Mobile() {
                     </ScrollView>
                   )}
                   {current?.execution && (
-                    <Text style={styles.smallMuted}>
+                    <Text numberOfLines={1} ellipsizeMode="tail" style={styles.smallMuted}>
                       {current.execution.kind === "goal" ? "目标执行" : "循环执行"} ·{" "}
                       {current.execution.status === "active"
                         ? "进行中"
@@ -2483,6 +2488,7 @@ function Mobile() {
                               agent: "选择 Agent",
                               account: "选择账号实例",
                               model: "选择模型",
+                              effort: "思考深度",
                               workspace: "选择项目",
                               mode: "会话模式",
                               permission: "访问权限",
@@ -2639,6 +2645,21 @@ function Mobile() {
                                     label: "选择模型",
                                     value: modelName,
                                     icon: "options-outline",
+                                  } as const,
+                                ]
+                              : []),
+                            ...(!background &&
+                            canConfigureReasoning &&
+                            agentId &&
+                            !selectedModel.startsWith("custom:")
+                              ? [
+                                  {
+                                    id: "effort",
+                                    label: "思考深度",
+                                    value: selectedEffort
+                                      ? reasoningEffortLabel(selectedEffort)
+                                      : "自动",
+                                    icon: "sparkles-outline",
                                   } as const,
                                 ]
                               : []),
@@ -2856,6 +2877,7 @@ function Mobile() {
                                 setDraftPermission("ask");
                                 setProviderInstanceId("");
                                 setModel("");
+                                setReasoningEffort("");
                                 setBackground(true);
                                 setPicker(null);
                               }}
@@ -3130,6 +3152,7 @@ function Mobile() {
                           <Pressable
                             key={item.id}
                             accessibilityRole="button"
+                            accessibilityLabel={item.name}
                             style={styles.sheetOption}
                             onPress={() =>
                               selectAgentSettings(
@@ -3146,47 +3169,21 @@ function Mobile() {
                             )}
                           </Pressable>
                         ))
-                      ) : presentedPicker === "model" ? (
-                        <>
-                          {[
-                            { id: "", name: "跟随 CLI 默认" },
-                            ...(models?.native || []).map((item) => ({
-                              id: "native:" + item.id,
-                              name: item.name,
-                            })),
-                            ...(models?.profiles || []).map((item) => ({
-                              id: "custom:" + item.id,
-                              name: item.name,
-                            })),
-                          ].map((item) => (
-                            <Pressable
-                              key={item.id}
-                              accessibilityRole="button"
-                              accessibilityLabel={item.name}
-                              disabled={busy}
-                              accessibilityState={{ selected: selectedModel === item.id }}
-                              style={styles.sheetOption}
-                              onPress={() => selectAgentSettings(agentId, accountId, item.id)}
-                            >
-                              <Text style={styles.sheetOptionText}>{item.name}</Text>
-                              {selectedModel === item.id && (
-                                <Ionicons name="checkmark" size={19} color={colors.accent} />
-                              )}
-                            </Pressable>
-                          ))}
-                          {modelError ? (
-                            <Text accessibilityRole="alert" style={styles.empty}>
-                              {modelError}
-                            </Text>
-                          ) : !models ? (
-                            <ActivityIndicator
-                              accessibilityLabel="正在读取模型"
-                              color={colors.accent}
-                            />
-                          ) : !models.native.length && !models.profiles.length ? (
-                            <Text style={styles.empty}>当前 Agent 使用 CLI 默认模型。</Text>
-                          ) : null}
-                        </>
+                      ) : presentedPicker === "model" || presentedPicker === "effort" ? (
+                        <ModelOptions
+                          kind={presentedPicker === "effort" ? "effort" : "model"}
+                          catalog={models}
+                          value={selectedModel}
+                          effort={selectedEffort}
+                          loading={modelLoading}
+                          error={modelError}
+                          disabled={agentSettingsDisabled}
+                          onModel={(value) => selectAgentSettings(agentId, accountId, value)}
+                          onEffort={(value) =>
+                            selectAgentSettings(agentId, accountId, selectedModel, value)
+                          }
+                          onRefresh={refreshModels}
+                        />
                       ) : presentedPicker === "agent" ? (
                         availableAgents.length ? (
                           availableAgents.map((a) => (

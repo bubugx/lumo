@@ -1,0 +1,196 @@
+import { expect, test, vi } from "vitest";
+import {
+  createModelCatalogCache,
+  modelScopeKey,
+  selectedReasoningModel,
+  type ModelScope,
+} from "../../mobile/model-catalog";
+import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
+
+const scope: ModelScope = { deviceId: "device", agentId: "codex", workspaceId: "project" };
+const catalog: RemoteModelOptions = {
+  native: [
+    {
+      id: "model",
+      name: "模型",
+      isDefault: true,
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+    },
+  ],
+  profiles: [{ id: "profile", name: "自定义模型" }],
+};
+function storage() {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: vi.fn(async (key: string) => data.get(key) || null),
+    setItem: vi.fn(async (key: string, value: string) => {
+      data.set(key, value);
+    }),
+  };
+}
+
+test("reopening a fresh model catalog shares the request and avoids another network round trip", async () => {
+  let finish!: (value: RemoteModelOptions) => void;
+  const request = vi.fn(
+    () =>
+      new Promise<RemoteModelOptions>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const cache = createModelCatalogCache(request);
+  const first = cache.load(scope),
+    second = cache.load(scope);
+  expect(first).toBe(second);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  finish(catalog);
+  await first;
+  expect(cache.fresh(scope)).toBe(true);
+  await cache.load(scope);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+test.each([
+  { deviceId: "other" },
+  { agentId: "other" },
+  { providerInstanceId: "account" },
+  { workspaceId: "other" },
+  { sessionId: "session" },
+])("model catalogs isolate their context: %j", async (change) => {
+  const request = vi.fn(async () => catalog);
+  const cache = createModelCatalogCache(request);
+  await cache.load(scope);
+  const next = { ...scope, ...change };
+  expect(modelScopeKey(next)).not.toBe(modelScopeKey(scope));
+  expect(cache.peek(next)).toBeUndefined();
+  await cache.load(next);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test("model metadata survives a restart without persisting extra discovery fields", async () => {
+  const saved = storage();
+  const cache = createModelCatalogCache(
+    async () =>
+      ({
+        ...catalog,
+        native: [{ ...catalog.native[0], internalCredential: "must-not-persist" }],
+      }) as RemoteModelOptions,
+    saved,
+  );
+  await cache.load(scope);
+  await vi.waitFor(() => expect(saved.setItem).toHaveBeenCalled());
+  expect([...saved.data.values()].join()).not.toContain("must-not-persist");
+  const request = vi.fn(async () => catalog);
+  const restarted = createModelCatalogCache(request, saved);
+  await restarted.restore();
+  expect(restarted.peek(scope)?.native[0].supportedReasoningEfforts).toEqual(
+    catalog.native[0].supportedReasoningEfforts,
+  );
+  await restarted.load(scope);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("stale entries stay visible while refreshing and expire after a day", async () => {
+  let now = 1000,
+    finish!: (value: RemoteModelOptions) => void;
+  const request = vi.fn(async () => catalog);
+  const cache = createModelCatalogCache(request, undefined, () => now);
+  await cache.load(scope);
+  now += 300_001;
+  expect(cache.fresh(scope)).toBe(false);
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const refresh = cache.load(scope);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(cache.peek(scope)?.native[0].id).toBe("model");
+  finish({ native: [{ id: "new", name: "新模型" }], profiles: [] });
+  await refresh;
+  expect(cache.peek(scope)?.native[0].id).toBe("new");
+  now += 86_400_001;
+  expect(cache.peek(scope)).toBeUndefined();
+});
+
+test("failed background refresh preserves the cached catalog and its original timestamp", async () => {
+  let now = 1000;
+  const request = vi.fn(async () => catalog);
+  const cache = createModelCatalogCache(request, undefined, () => now);
+  await cache.load(scope);
+  now += 300_001;
+  request.mockRejectedValueOnce(new Error("offline"));
+  await expect(cache.load(scope)).rejects.toThrow("offline");
+  expect(cache.peek(scope)?.native[0].id).toBe("model");
+  expect(cache.fresh(scope)).toBe(false);
+  request.mockResolvedValueOnce({ native: [], profiles: [], error: "discovery failed" });
+  expect((await cache.load(scope)).native[0].id).toBe("model");
+  expect(cache.fresh(scope)).toBe(false);
+});
+
+test("initial failure is retried and explicit refresh bypasses freshness", async () => {
+  const request = vi.fn(async () => catalog);
+  request.mockRejectedValueOnce(new Error("offline"));
+  const cache = createModelCatalogCache(request);
+  await expect(cache.load(scope)).rejects.toThrow("offline");
+  await cache.load(scope);
+  await cache.load(scope, true);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith(scope, true);
+});
+
+test("revocation discards pending results and removes persisted catalogs for that device", async () => {
+  const saved = storage();
+  let finish!: (value: RemoteModelOptions) => void;
+  const request = vi.fn(async () => catalog);
+  const cache = createModelCatalogCache(request, saved);
+  await cache.load(scope);
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = cache.load(scope, true);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  cache.invalidateDevice(scope.deviceId);
+  finish(catalog);
+  await expect(pending).rejects.toThrow("授权已变化");
+  expect(cache.peek(scope)).toBeUndefined();
+  await vi.waitFor(() => expect([...saved.data.values()]).toEqual(["[]"]));
+  const restarted = createModelCatalogCache(request, saved);
+  await restarted.restore();
+  expect(restarted.peek(scope)).toBeUndefined();
+});
+
+test("unavailable or corrupted storage cannot prevent a live catalog load", async () => {
+  const saved = storage();
+  saved.getItem.mockResolvedValueOnce("not-json");
+  saved.setItem.mockRejectedValue(new Error("full"));
+  const cache = createModelCatalogCache(async () => catalog, saved);
+  expect((await cache.load(scope)).native[0].id).toBe("model");
+});
+
+test("persistent and memory caches retain at most 32 contexts", async () => {
+  const saved = storage();
+  const cache = createModelCatalogCache(async () => catalog, saved);
+  for (let i = 0; i < 35; i++) await cache.load({ ...scope, sessionId: String(i) });
+  expect(cache.peek({ ...scope, sessionId: "0" })).toBeUndefined();
+  expect(cache.peek({ ...scope, sessionId: "34" })).toBeDefined();
+  await vi.waitFor(() => {
+    const entries = JSON.parse([...saved.data.values()][0]);
+    expect(entries).toHaveLength(32);
+    expect(JSON.parse(entries.at(-1)[0]).at(-1)).toBe("34");
+  });
+});
+
+test("reasoning choices follow the selected native or CLI default model and exclude custom profiles", () => {
+  expect(selectedReasoningModel(catalog, "")?.id).toBe("model");
+  expect(selectedReasoningModel(catalog, "native:model")?.supportedReasoningEfforts).toHaveLength(
+    2,
+  );
+  expect(selectedReasoningModel(catalog, "custom:profile")).toBeUndefined();
+  expect(selectedReasoningModel(catalog, "native:removed")).toBeUndefined();
+});

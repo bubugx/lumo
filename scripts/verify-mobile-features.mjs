@@ -3,6 +3,7 @@ import {
   verifyMobileSearchNavigation,
 } from "./lib/verify-mobile-search.mjs";
 import { build } from "./lib/build-frontend.mjs";
+import { verifyMobileModelSettings } from "./lib/verify-mobile-model-settings.mjs";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { resolve, extname, join } from "node:path";
@@ -18,7 +19,9 @@ import { pairingLink, encode64, encryptPacket, decryptPacket } from "@lumo/proto
 // Real mobile production export + desktop dispatch/store + public encrypted relay.
 // Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
 let origin = process.env.LUMO_PUBLIC_ORIGIN || "http://127.0.0.1:4545";
-const temp = await mkdtemp(join(tmpdir(), "lumo-mobile-features-"));
+const temp = await mkdtemp(
+  join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
+);
 let relay;
 if (process.env.LUMO_LOCAL_RELAY === "1") {
   const { createApp } = await import("../apps/server/src/app.ts");
@@ -33,7 +36,7 @@ const root = resolve("apps/mobile/dist");
 const screenshots = resolve(process.env.LUMO_MOBILE_SCREENSHOTS || "work/deploy/screenshots");
 await mkdir(screenshots, { recursive: true });
 const capture = (name) => join(screenshots, name + ".png");
-const harnessPath = resolve("work/deploy/mobile-desktop-harness.mjs");
+const harnessPath = join(temp, "mobile-desktop-harness.mjs");
 await build({
   stdin: {
     contents: `
@@ -73,7 +76,13 @@ await build({
           contents: `
       import {writeFile} from 'node:fs/promises';import {join} from 'node:path';
       export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
-      export async function call(command,args){if(command==='host_team_control'){
+      export async function call(command,args){if(command==='discover_agent_models'){
+        globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
+        await new Promise(resolve=>setTimeout(resolve,250));
+        if(globalThis.__mobileSmoke.failModels)throw Error('fixture model discovery unavailable');
+        return args.agent.instanceId ? [{id:'account-model',name:'账号专属模型',isDefault:true}]
+          : [{id:'qa-model',name:'QA Model',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'},{reasoningEffort:'high'},{reasoningEffort:'xhigh'}]}];
+      }if(command==='host_team_control'){
  const hub=globalThis.__mobileSmoke.hub;const s=hub.getState().sessions.find(s=>s.id===args.sessionId);
  globalThis.__mobileSmoke.teamControls.push(args);
  return {id:s.teamRun.id,sessionId:s.id,revision:(s.teamRun.hostRevision||0)+1,teamRun:{...s.teamRun,hostRevision:(s.teamRun.hostRevision||0)+1,status:args.action==='pause'?'paused':'active'},execution:null,status:args.action==='pause'?'cancelled':'thinking'};
@@ -96,6 +105,8 @@ globalThis.__mobileSmoke = {
   media: [],
   leases: [],
   teamControls: [],
+  modelDiscoveries: [],
+  modelRequests: [],
 };
 const { dispatch, useHub } = await import(pathToFileURL(harnessPath));
 globalThis.__mobileSmoke.hub = useHub;
@@ -119,7 +130,18 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const address = process.env.LUMO_MOBILE_URL || `http://127.0.0.1:${server.address().port}`;
 const headers = { origin, "x-lumo-client": "web" };
 let browser, socket, pairing;
-try {
+verification: try {
+  if (process.argv.includes("--models-only"))
+    useHub.setState({
+      providerInstances: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          agentId: "codex",
+          name: "备用账号",
+          createdAt: Date.now(),
+        },
+      ],
+    });
   pairing = await (await fetch(origin + "/v1/pairings", { method: "POST", headers })).json();
   const key = encode64(randomBytes(32));
   socket = new WebSocket(origin.replace(/^http/, "ws") + "/v1/relay");
@@ -190,8 +212,14 @@ try {
           return;
         }
         if (request.type !== "request") return;
+        if (request.method === "agent_models")
+          globalThis.__mobileSmoke.modelRequests.push(request.args);
         try {
-          if (request.method === "send_message" && !globalThis.__mobileSmoke.sent) {
+          if (
+            !process.argv.includes("--models-only") &&
+            request.method === "send_message" &&
+            !globalThis.__mobileSmoke.sent
+          ) {
             if (!firstSendId) {
               firstSendId = request.args.clientMessageId;
               throw new Error("电脑暂时无法接收，请重试");
@@ -205,7 +233,6 @@ try {
             await new Promise((resolve) => setTimeout(resolve, 500));
           }
           const fixtures = {
-            agent_models: { native: [{ id: "qa-model", name: "QA Model" }], profiles: [] },
             availability_status: availability,
             native_catalog: {
               agents: [{ id: "codex", name: "Codex" }],
@@ -321,6 +348,18 @@ try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (process.argv.includes("--models-only")) {
+    await verifyMobileModelSettings({
+      page,
+      useHub,
+      smoke: globalThis.__mobileSmoke,
+      output: screenshots,
+      send,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
   await more();
   await page.getByText("连接管理", { exact: true }).click();
   await page.getByText("你的桌面，已连接", { exact: true }).waitFor();

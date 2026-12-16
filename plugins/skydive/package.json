@@ -1,0 +1,42 @@
+{
+  "name": "@lumo-app/skydive",
+  "version": "0.1.1",
+  "description": "基于 Freefall 思路的原生后台电脑操作。启用即优先接管 computer 工具，支持批量执行，停用后恢复 Computer Use。",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "lumo.plugin.json",
+    "index.js",
+    "icon.svg",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "lumo": {
+    "publisherId": "sfBTRy3PY3BEaVay6vAk7w",
+    "manifest": {
+      "apiVersion": 1,
+      "id": "lumo.skydive",
+      "name": "Skydive 电脑操作",
+      "version": "0.1.1",
+      "minimumClientVersion": "0.1.71",
+      "description": "基于 Freefall 思路的原生后台电脑操作。启用即优先接管 computer 工具，支持批量执行，停用后恢复 Computer Use。",
+      "permissions": [
+        "computer.control"
+      ],
+      "entry": "index.js",
+      "icon": "icon.svg"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "pnpm run build",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1"
+  }
+}

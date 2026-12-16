@@ -196,4 +196,16 @@
 .execution-float .conversation-task-link > button {
   width: 100%;
   justify-content: flex-start;
+  padding: 0;
+  > span:first-of-type {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+  }
+  > .conversation-task-action {
+    display: grid;
+    place-items: center;
+    flex: 0 0 30px;
+    height: 30px;
+  }
 }

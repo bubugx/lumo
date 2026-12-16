@@ -151,13 +151,25 @@ pub async fn remote_send(
     channel: Option<String>,
 ) -> Result<(), String> {
     let channel = remote_channel(channel)?;
-    let current = relay.0.lock().await;
-    let (tx, _) = current.get(&channel).ok_or("远程连接已断开")?;
+    enqueue(&relay, &channel, packet).await
+}
+async fn enqueue(relay: &Relay, channel: &str, packet: Value) -> Result<(), String> {
     let text = json!({"type":"packet","payload":packet}).to_string();
     if text.len() > 1024 * 1024 {
         return Err("远程消息过大".into());
     }
-    tx.send(text).await.map_err(|e| e.to_string())
+    // Never hold the registry lock while a slow channel waits for space.
+    let tx = relay
+        .0
+        .lock()
+        .await
+        .get(channel)
+        .map(|(tx, _)| tx.clone())
+        .ok_or("远程连接已断开")?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(text))
+        .await
+        .map_err(|_| "远程发送队列繁忙，请稍后核对原操作".to_string())?
+        .map_err(|_| "远程连接已断开".to_string())
 }
 #[tauri::command]
 pub async fn remote_disconnect(
@@ -341,6 +353,38 @@ pub async fn remote_credentials(
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+    #[tokio::test]
+    async fn a_full_channel_does_not_lock_out_other_devices_or_disconnect() {
+        let relay = std::sync::Arc::new(Relay::default());
+        let (tx, mut rx) = mpsc::channel::<String>(1);
+        tx.send("full".into()).await.unwrap();
+        let job = tokio::spawn(std::future::pending());
+        relay.0.lock().await.insert("desktop".into(), (tx, job));
+        let owner = relay.clone();
+        let send = tokio::spawn(async move { enqueue(&owner, "desktop", json!({"v":1})).await });
+        tokio::task::yield_now().await;
+        assert!(!send.is_finished());
+        let mut channels = relay.0.try_lock().expect("backpressure held the connection registry lock");
+        let (_, job) = channels.remove("desktop").unwrap();
+        job.abort();
+        drop(channels);
+        assert_eq!(rx.recv().await.unwrap(), "full");
+        send.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_out_packets_are_not_sent_when_queue_space_returns() {
+        let relay = Relay::default();
+        let (tx, mut rx) = mpsc::channel::<String>(1);
+        tx.send("full".into()).await.unwrap();
+        let job = tokio::spawn(std::future::pending());
+        relay.0.lock().await.insert("desktop".into(), (tx, job));
+        let result = enqueue(&relay, "desktop", json!({"v":1})).await;
+        assert!(result.unwrap_err().contains("队列繁忙"));
+        assert_eq!(rx.recv().await.unwrap(), "full");
+        assert!(rx.try_recv().is_err());
+        relay.0.lock().await.remove("desktop").unwrap().1.abort();
+    }
 
     #[test]
     fn assisted_channels_have_independent_credentials_without_legacy_fallback() {

@@ -22,18 +22,11 @@ export function ConversationTask({ session }: { session: Session }) {
         }
       >
         <ListTodo size={14} aria-hidden="true" />
-        {item ? (
-          <>
-            <span>{item.title}</span>
-            <small>{taskInboxStatus(item)}</small>
-            <ArrowUpRight size={13} />
-          </>
-        ) : (
-          <>
-            <span>跟进为任务</span>
-            <Plus size={13} />
-          </>
-        )}
+        <span>{item ? item.title : "跟进为任务"}</span>
+        {item && <small>{taskInboxStatus(item)}</small>}
+        <span className="conversation-task-action" aria-hidden="true">
+          {item ? <ArrowUpRight size={15} /> : <Plus size={15} />}
+        </span>
       </Button>
     </div>
   );

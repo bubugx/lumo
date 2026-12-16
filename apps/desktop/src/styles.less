@@ -4837,6 +4837,7 @@ html.is-dragging-float iframe {
 }
 .task-tray .queued-message {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 5px;
   margin: 0;
@@ -4862,6 +4863,10 @@ html.is-dragging-float iframe {
   line-height: 1.6;
   padding: 3px;
   overflow: hidden;
+}
+.queue-task-text > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4870,6 +4875,7 @@ html.is-dragging-float iframe {
   align-items: center;
   flex-shrink: 0;
   gap: 2px;
+  margin-left: auto;
 }
 .queue-task-actions .icon-button {
   width: 25px;
@@ -4884,15 +4890,6 @@ html.is-dragging-float iframe {
   }
   .queue-pause-notice .queue-resume {
     margin-left: 24px;
-  }
-  .task-tray .queued-message {
-    flex-wrap: wrap;
-  }
-  .queue-task-text {
-    flex-basis: calc(100% - 50px);
-  }
-  .queue-task-actions {
-    margin-left: auto;
   }
 }
 .task-tray .queued-message form {
