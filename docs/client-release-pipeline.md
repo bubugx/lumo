@@ -83,6 +83,7 @@ pnpm run release --tag v0.1.69 --verify
 
 ```sh
 node scripts/desktop-release-version.mjs --write
+pnpm exec prettier --write apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json .release-please-manifest.json
 node scripts/desktop-release-version.mjs --check
 ```
 
