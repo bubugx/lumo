@@ -977,7 +977,7 @@ fn reviewed_custom_path_is_the_actual_execution_directory_and_survives_delete_cl
     let (mut started, _) = dispatch::start(&store, &file, &item.id, item.revision, draft, |_| Ok("unused".into())).unwrap();
     let workspace = started.management.workspace.clone().unwrap();
     assert!(workspace.custom);
-    assert_eq!(std::path::Path::new(&workspace.path), path.canonicalize().unwrap());
+    assert_eq!(std::path::Path::new(&workspace.path), dunce::canonicalize(&path).unwrap());
     assert_eq!(started.draft.workspace_path, path.to_string_lossy());
     let snapshot = crate::host_snapshot::load(&file, &store).unwrap();
     assert_eq!(snapshot["sessions"][0]["directory"], workspace.path);

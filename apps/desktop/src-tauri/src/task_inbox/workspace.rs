@@ -79,7 +79,7 @@ fn owned_root(file: &Path, id: &str) -> Result<PathBuf, String> {
         return Err("任务工作区不能是符号链接".into());
     }
     std::fs::create_dir_all(&task).map_err(error)?;
-    Ok(task.canonicalize().map_err(error)?)
+    Ok(dunce::canonicalize(task).map_err(error)?)
 }
 
 fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, String> {

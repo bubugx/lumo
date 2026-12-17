@@ -132,7 +132,7 @@ pub(super) fn start(
             .flatten()
             .find(|v| v["id"] == draft.workspace_id && v["hidden"] != true)
             .ok_or("执行项目已移除，请重新选择")?;
-        let root = std::fs::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
+        let root = dunce::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
             .map_err(error)?;
         if !root.is_dir() {
             return Err("项目目录不可用".into());
@@ -366,7 +366,7 @@ fn continue_turn(
             .flatten()
             .find(|w| w["id"] == draft.workspace_id && w["hidden"] != true)
             .ok_or("执行项目已移除")?;
-        let directory = std::fs::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
+        let directory = dunce::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
             .map_err(error)?;
         if !directory.is_dir() {
             return Err("项目目录不可用".into());
