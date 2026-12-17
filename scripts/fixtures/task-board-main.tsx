@@ -2417,6 +2417,10 @@ const jobs: Record<string, (args: any) => Promise<unknown>> = {
     until,
     errors,
     roleStarted: async (title) => (await post("/role-selection-started", { title })).json(),
+    record: async (action, name) => {
+      const result = await post("/record/" + action, { name });
+      check(result.ok, "Native recording " + action);
+    },
   }),
   ...taskSummaryChecks({ click, fill, capture, all, until, errors }),
   composerDebug: async () => ({
@@ -2487,6 +2491,28 @@ void (async () => {
                   profileId: "",
                   nativeModel: "automation-fixture",
                   configurationVersion: 3,
+                  mentionIds: [],
+                },
+                {
+                  id: "qa-reviewer",
+                  name: "质量复核专家",
+                  identity: "核对实际检查与交付。AUTOMATION_REVIEWER_IDENTITY",
+                  agentId: "codex",
+                  profileId: "",
+                  nativeModel: "automation-fixture",
+                  configurationVersion: 2,
+                  avatar: "preset:shield",
+                  mentionIds: [],
+                },
+                {
+                  id: "qa-designer",
+                  name: "交互设计专家",
+                  identity: "完善界面交互与无障碍。AUTOMATION_DESIGNER_IDENTITY",
+                  agentId: "codex",
+                  profileId: "",
+                  nativeModel: "automation-fixture",
+                  configurationVersion: 1,
+                  avatar: "preset:palette",
                   mentionIds: [],
                 },
               ]

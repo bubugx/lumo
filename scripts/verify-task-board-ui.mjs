@@ -23,6 +23,7 @@ const execute = promisify(execFile);
 
 const automationRun = process.argv.includes("--automation");
 const workspacesOnly = process.argv.includes("--workspaces-only");
+const showcaseOnly = process.argv.includes("--showcase-only");
 const emptyOnly = process.argv.includes("--empty-only");
 const connectionsRun = process.argv.includes("--connections");
 const statusSyncRun = process.argv.includes("--status-sync");
@@ -135,12 +136,53 @@ const receipts = new Map();
 let ready = false;
 let failure = "";
 let native;
+let recording;
 const checks = [];
 const broker = createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   let body = "";
   for await (const chunk of req) body += chunk;
   const path = new URL(req.url, "http://local").pathname;
+  if (path === "/record/start" && native) {
+    assert(!recording, "A QA recording is already active");
+    const name = JSON.parse(body).name.replace(/[^a-zA-Z0-9_-]/g, "");
+    const movie = join(output, name + ".mov");
+    await rm(movie, { force: true });
+    recording = spawn(join(output, "window-recorder"), [String(native.pid), movie], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const capture = recording;
+    await new Promise((done, reject) => {
+      let text = "";
+      capture.stdout.on("data", (data) => {
+        text += data;
+        if (text.includes("READY")) done();
+      });
+      capture.stderr.on("data", (data) => {
+        text += data;
+      });
+      capture.once("exit", (code) => reject(Error("Window recorder exited: " + code + " " + text)));
+      capture.once("error", reject);
+    });
+    recording.on("error", (error) => {
+      failure = String(error);
+    });
+    res.end("ok");
+    return;
+  }
+  if (path === "/record/stop" && recording) {
+    const current = recording;
+    recording = undefined;
+    const code = await new Promise((done) => {
+      current.once("exit", done);
+      current.stdin.end("stop\n");
+    });
+    if (code !== 0) {
+      res.statusCode = 500;
+      res.end("Window recording failed: " + code);
+    } else res.end("ok");
+    return;
+  }
   if (path === "/role-selection-started" && automationRun) {
     const { title } = JSON.parse(body);
     const entries = (await readFile(log, "utf8").catch(() => ""))
@@ -406,7 +448,24 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (automationRun && workspacesOnly) {
+    if (automationRun && showcaseOnly) {
+      await execute(
+        "swiftc",
+        [
+          "-parse-as-library",
+          resolve("scripts/fixtures/task-window-record.swift"),
+          "-o",
+          join(output, "window-recorder"),
+        ],
+        { timeout: 60000 },
+      );
+      for (const reduced of [false, true])
+        pass(
+          "角色堆叠与真实任务状态流转 " + (reduced ? "减少动态" : "常规"),
+          await rpc("automationShowcase", { reduced }, 150000),
+        );
+      pass("并发预设、自定义输入校验与原生保存", await rpc("automationConcurrencySettings"));
+    } else if (automationRun && workspacesOnly) {
       const workspace = await rpc(
         "automationWorkspaces",
         {

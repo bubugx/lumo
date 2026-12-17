@@ -15,6 +15,8 @@ import type { TaskInboxItem, TaskWorkflowColumn } from "@lumo/protocol/task-inbo
 import { taskInboxStage, taskInboxStatus, taskInboxCanMove } from "@lumo/protocol/task-inbox";
 import { Menu } from "./Select";
 import { computerReference } from "../lib/computer-identity";
+import { useTaskBoardMotion } from "../lib/task-board-motion";
+import { TaskExecutionRoles } from "./TaskExecutionRoles";
 
 export type InboxBoardStage = "clarify" | "ready" | "running" | "review" | "done";
 export const inboxStages: { id: InboxBoardStage; label: string }[] = [
@@ -101,8 +103,14 @@ function TaskCardContent({
 }
 
 export function TaskInboxBoard(props: BoardProps) {
+  const board = useRef<HTMLDivElement>(null);
   const [dragged, setDragged] = useState<TaskInboxItem>();
   const [drop, setDrop] = useState<{ stage: InboxBoardStage; before?: string }>();
+  useTaskBoardMotion(
+    board,
+    JSON.stringify([props.visibleStages, props.compact, props.filtered, props.selecting]),
+    !!dragged,
+  );
   const gesture = useRef<
     | {
         item: TaskInboxItem;
@@ -246,7 +254,7 @@ export function TaskInboxBoard(props: BoardProps) {
           (column) => column.id === item.automation?.columnId && column.stage === inboxStage(item),
         )?.id || "";
   return (
-    <div className={`inbox-board-scroll${dragged ? " is-dragging" : ""}`}>
+    <div className={`inbox-board-scroll${dragged ? " is-dragging" : ""}`} ref={board}>
       <div className={`inbox-board${props.compact ? " compact" : ""}`}>
         {columns
           .filter((stage) => props.visibleStages.includes(stage.id))
@@ -281,6 +289,11 @@ export function TaskInboxBoard(props: BoardProps) {
                   <span>{stage.label}</span>
                   <small>{items.length}</small>
                   <span className="inbox-column-spacer" />
+                  <TaskExecutionRoles
+                    items={items}
+                    label={`${stage.label}的执行角色`}
+                    onTask={props.onOpen}
+                  />
                   <Button
                     className="icon-button"
                     aria-label={`在${stage.label}新建任务`}
@@ -328,6 +341,7 @@ export function TaskInboxBoard(props: BoardProps) {
                         key={item.id}
                         data-inbox-card={item.id}
                         data-task-id={item.id}
+                        data-execution-state={inboxStageName(item)}
                         className={`inbox-task-card${props.selectedId === item.id ? " selected" : ""}${dragged?.id === item.id ? " dragging" : ""}${drop?.stage === stage.id && drop.before === item.id ? " drop-before" : ""}`}
                         role="listitem"
                         draggable={false}
@@ -343,7 +357,7 @@ export function TaskInboxBoard(props: BoardProps) {
                             item.controlPending ||
                             !!item.management?.archivedAt ||
                             (event.target as HTMLElement).closest(
-                              "input,.inbox-task-menu,[role=menuitem]",
+                              "input,.inbox-task-menu,.inbox-role-stack,[role=menuitem]",
                             )
                           )
                             return;
@@ -387,6 +401,15 @@ export function TaskInboxBoard(props: BoardProps) {
                             projectName={props.projectName}
                           />
                         </Button>
+                        {!props.selecting && (
+                          <div className="inbox-task-role-corner">
+                            <TaskExecutionRoles
+                              items={[item]}
+                              label="任务执行角色"
+                              onTask={props.onOpen}
+                            />
+                          </div>
+                        )}
                         {!props.selecting && (
                           <div className="inbox-task-menu">
                             <Menu

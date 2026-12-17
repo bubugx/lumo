@@ -24,6 +24,7 @@ type QA = {
   until: <T>(fn: () => T | Promise<T>, label: string, timeout?: number) => Promise<NonNullable<T>>;
   errors: string[];
   roleStarted: (title: string) => Promise<boolean>;
+  record: (action: "start" | "stop", name: string) => Promise<void>;
 };
 function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
@@ -110,6 +111,207 @@ export function taskAutomationChecks(qa: QA) {
   const checks: string[] = [];
   const pass = (name: string) => checks.push(name);
   return {
+    async automationShowcase({ reduced }: { reduced: boolean }) {
+      const name = reduced ? "roles-and-motion-reduced" : "roles-and-motion-normal";
+      useTheme.getState().set({ mode: "light", motion: reduced ? "reduce" : "system" });
+      await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+      await saveTaskAutomation({
+        ...(await settings()),
+        enabled: false,
+        concurrency: 3,
+        columns: [],
+      });
+      document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
+      await qa.click("显示设置");
+      const display = document.querySelector(".inbox-display-popover")!;
+      for (const label of [...display.querySelectorAll("label")])
+        if (["待澄清", "已完成"].includes(label.textContent?.trim() || "")) {
+          const input = label.querySelector<HTMLInputElement>("input")!;
+          if (input.checked) input.click();
+        }
+      await qa.click("显示设置");
+      const roles = ["qa-writer", "qa-reviewer", "qa-designer"];
+      const tasks = [];
+      for (const [index, title] of [
+        "编写任务交付说明",
+        "核对结果与检查依据",
+        "完善交互与无障碍",
+      ].entries())
+        tasks.push(
+          await create(
+            `${reduced ? "减少动态" : "常规动效"} · ${title}`,
+            "SHOWCASE",
+            { roleMode: "specified", roleId: roles[index] },
+            "",
+          ),
+        );
+      await refreshTaskInbox();
+      await qa.capture(name + "-before");
+      const effects: {
+        at: number;
+        target: string;
+        duration: number | string | undefined;
+        keyframes: PropertyIndexedKeyframes | Keyframe[] | null;
+      }[] = [];
+      const positions = () =>
+        tasks.flatMap((task) => {
+          const card = document.querySelector<HTMLElement>(`[data-inbox-card="${task.id}"]`);
+          if (!card) return [];
+          const { x, y } = card.getBoundingClientRect();
+          return [{ id: task.id, x, y, state: card.dataset.executionState }];
+        });
+      const before = positions();
+      const samples: { at: number; cards: ReturnType<typeof positions> }[] = [];
+      let frame = 0;
+      let previous = "";
+      const sample = () => {
+        const cards = positions();
+        const value = JSON.stringify(cards);
+        if (value !== previous) samples.push({ at: Date.now(), cards });
+        previous = value;
+        frame = requestAnimationFrame(sample);
+      };
+      let interrupted = false;
+      const nativeAnimate = Element.prototype.animate;
+      Element.prototype.animate = function (frames, options) {
+        if (this.matches("[data-inbox-card], .inbox-status-badge"))
+          effects.push({
+            at: Date.now(),
+            target: this.getAttribute("data-inbox-card") || this.className,
+            duration: typeof options === "number" ? options : options?.duration,
+            keyframes: frames,
+          });
+        if (
+          !interrupted &&
+          this.matches("[data-inbox-card]") &&
+          Array.isArray(frames) &&
+          !String(frames[0]?.transform).startsWith("translate(0px,")
+        ) {
+          interrupted = true;
+          // A real projection refresh before the first paint used to snap a
+          // pending animation to its destination. Keep this ordering covered.
+          queueMicrotask(() => void refreshTaskInbox());
+        }
+        return nativeAnimate.call(this, frames, options);
+      };
+      await qa.record("start", name);
+      frame = requestAnimationFrame(sample);
+      try {
+        await sleep(1000);
+        await saveTaskAutomation({ ...(await settings()), enabled: true });
+        await qa.until(async () => {
+          const current = await Promise.all(tasks.map((task) => get(task.id)));
+          return current.every((task) => task.executionStatus === "running");
+        }, "three different roles truly running together");
+        await refreshTaskInbox();
+        await sleep(220);
+        const running = positions();
+        const sawMovement = (
+          from: ReturnType<typeof positions>,
+          to: ReturnType<typeof positions>,
+        ) =>
+          to.every((end) => {
+            const start = from.find((card) => card.id === end.id)!;
+            return samples.some(({ cards }) =>
+              cards.some(
+                (card) =>
+                  card.id === end.id &&
+                  card.x > Math.min(start.x, end.x) + 1 &&
+                  card.x < Math.max(start.x, end.x) - 1,
+              ),
+            );
+          });
+        if (!reduced) {
+          check(interrupted, "The pending-animation refresh was not exercised");
+          check(
+            sawMovement(before, running),
+            "A running card snapped instead of moving: " +
+              JSON.stringify({ before, running, samples }),
+          );
+          check(
+            effects.every((effect) => effect.duration === 180),
+            "Production CSS time unit was misread",
+          );
+        }
+        const column = document.querySelector<HTMLElement>('[data-board-column="running"]')!;
+        const stack = await qa.until(
+          () => column.querySelector<HTMLButtonElement>(".inbox-role-stack"),
+          "real role stack",
+        );
+        check(
+          stack.querySelectorAll(".identity-avatar").length === 3,
+          "Column did not stack the three actual roles",
+        );
+        stack.click();
+        const popover = await qa.until(
+          () => document.querySelector(".inbox-role-popover"),
+          "roles expanded",
+        );
+        check(
+          popover.querySelectorAll(".inbox-role-group").length === 3,
+          "Role details do not match assignments",
+        );
+        await qa.capture(name + "-roles");
+        stack.click();
+        await sleep(600);
+        for (const task of tasks) await waitStage(qa, task.id, "review");
+        await refreshTaskInbox();
+        await sleep(400);
+        if (!reduced)
+          check(sawMovement(running, positions()), "A review card snapped instead of moving");
+        await qa.capture(name + "-review");
+        const delivered = await get(tasks[0].id);
+        await taskInbox.update(delivered, "policy", {
+          ...inboxDraft(delivered),
+          automation: { ...delivered.automation!, roleMode: "direct", roleId: undefined },
+        });
+        await refreshTaskInbox();
+        const deliveredStack = document.querySelector<HTMLButtonElement>(
+          `[data-inbox-card="${delivered.id}"] .inbox-role-stack`,
+        )!;
+        deliveredStack.click();
+        const recordedRole = await qa.until(
+          () => document.querySelector<HTMLElement>(".inbox-role-popover"),
+          "recorded role remains after next-turn policy changes",
+        );
+        check(
+          recordedRole.innerText.includes("指定角色"),
+          "Changing the next turn's policy relabeled an existing role assignment",
+        );
+        deliveredStack.click();
+        await taskInbox.update(await get(delivered.id), "policy", inboxDraft(delivered));
+        check(
+          reduced
+            ? effects.length === 0
+            : effects.some((effect) => effect.target !== "inbox-status-badge"),
+          "Motion did not follow its preference",
+        );
+        await qa.click("自动调度设置");
+        await qa.capture(name + "-settings");
+        await sleep(1200);
+        await qa.click("取消");
+        for (const task of tasks) await taskInbox.review(await get(task.id), "approve");
+        await sleep(500);
+      } finally {
+        cancelAnimationFrame(frame);
+        Element.prototype.animate = nativeAnimate;
+        await qa.record("stop", name);
+        await saveTaskAutomation({ ...(await settings()), enabled: false });
+      }
+      check(qa.errors.length === 0, qa.errors.join("; "));
+      return {
+        reduced,
+        tasks: tasks.map((task) => task.id),
+        roles,
+        concurrent: 3,
+        effects,
+        samples,
+        interrupted,
+        rolePolicySnapshot: true,
+        recording: name + ".mov",
+        errors: qa.errors,
+      };
+    },
     async automationWorkspaces({
       customPath,
       projectPath,

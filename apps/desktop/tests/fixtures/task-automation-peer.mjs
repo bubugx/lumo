@@ -113,7 +113,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         [
           ...prompt
             .replaceAll("\\_", "_")
-            .matchAll(/AUTOMATION_(APPROVAL|HOLD|CONTINUE|DEPARTING|BUDGET|BLOCKED|QUICK)/g),
+            .matchAll(
+              /AUTOMATION_(APPROVAL|HOLD|CONTINUE|DEPARTING|SHOWCASE|BUDGET|BLOCKED|QUICK)/g,
+            ),
         ].at(-1)?.[1] || "QUICK";
       log({ kind: "turn", turn: id, prompt, cwd, mode: active.mode, instructions, model });
       text("正在处理自动任务 " + active.mode);
@@ -122,6 +124,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         timer = setTimeout(() => finish(), active.prompt.includes("批量") ? 45000 : 9000);
       else if (active.mode === "BLOCKED") timer = setTimeout(() => finish("blocked"), 350);
       else if (active.mode === "DEPARTING") timer = setTimeout(() => finish("continue"), 4000);
+      else if (active.mode === "SHOWCASE") timer = setTimeout(() => finish("review"), 6000);
       else if (active.mode === "BUDGET") timer = setTimeout(() => finish("continue"), 350);
       else if (active.mode === "CONTINUE") {
         const mark = join(cwd, "continued.txt");

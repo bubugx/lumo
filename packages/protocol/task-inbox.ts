@@ -43,6 +43,8 @@ export type TaskManagement = {
   attempt: number;
   error?: string;
   rulesSnapshot: string;
+  /** Policy used for the recorded role assignment, independent of the next turn's draft. */
+  rolePolicy?: string;
   role?: { id?: string; name: string; version: number; reason: string };
   workspace?: TaskWorkspace;
   checkpointRun?: string;

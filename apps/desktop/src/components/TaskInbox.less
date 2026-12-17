@@ -1470,6 +1470,88 @@
   font-size: 11px;
   color: var(--muted);
 }
+.inbox-task-role-corner {
+  position: absolute;
+  right: 32px;
+  bottom: 4px;
+}
+.inbox-role-stack {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px;
+  border-radius: 6px;
+}
+.inbox-role-stack:hover {
+  background: var(--hover);
+}
+.inbox-role-avatars {
+  display: flex;
+  align-items: center;
+  > * + * {
+    margin-left: -8px;
+  }
+  > * {
+    border: 2px solid var(--surface);
+    border-radius: 50%;
+    box-sizing: content-box;
+  }
+}
+.inbox-role-overflow {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+  background: var(--soft);
+  color: var(--text);
+}
+.popover-content.inbox-role-popover {
+  width: 300px;
+  max-height: min(440px, 70vh);
+  overflow-y: auto;
+}
+.inbox-role-heading {
+  display: block;
+  padding: 5px 6px 10px;
+  font-size: 12px;
+}
+.inbox-role-group {
+  padding: 8px 4px;
+  border-top: 1px solid var(--border);
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    padding: 0 4px 6px;
+  }
+}
+.inbox-role-task {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  padding: 8px;
+  gap: 4px;
+  text-align: left;
+  white-space: normal;
+  > span {
+    font-size: 12px;
+  }
+  > small {
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  &:hover {
+    background: var(--hover);
+  }
+}
+.inbox-task-card:has(.inbox-task-role-corner .inbox-role-stack) .inbox-task-automation-label {
+  padding-right: 50px;
+}
 .modal.task-automation-settings-modal {
   width: min(700px, calc(100vw - 32px));
   max-height: 90vh;
