@@ -20,11 +20,7 @@ export function PluginPermissions({
       <p>
         <strong>{plugin.manifest.name}</strong> · {plugin.manifest.version}
       </p>
-      <p>
-        {plugin.enabled
-          ? "插件已启用，可使用下列声明的能力。停用后将停止插件并撤销访问。"
-          : "插件已安装，当前未启用。确认下列权限后启用，即可使用插件。"}
-      </p>
+      <p>{plugin.enabled ? "停用插件会停止运行并撤销访问。" : "启用前请确认以下权限。"}</p>
       {plugin.manifest.permissions.length ? (
         <ul className="plugin-install-permissions">
           {plugin.manifest.permissions.map((permission) => (

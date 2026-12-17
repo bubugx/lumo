@@ -278,10 +278,12 @@ export function McpForm({
   content,
   onSave,
   onCancel,
+  children,
 }: {
   content?: string;
   onSave: (name: string, content: string) => Promise<void>;
   onCancel: () => void;
+  children?: React.ReactNode;
 }) {
   const [source, setSource] = useState(() => {
     try {
@@ -349,6 +351,7 @@ export function McpForm({
         }
       }}
     >
+      {children}
       {jsonMode ? (
         <JsonEditor value={source} onChange={setSource} label="MCP JSON 配置" />
       ) : (

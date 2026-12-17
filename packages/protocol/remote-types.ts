@@ -148,6 +148,13 @@ export type MobileSession = {
   messageTotal?: number;
   messages: {
     runId?: string;
+    agentId?: string;
+    roleId?: string;
+    avatar?: string;
+    finishedAt?: number;
+    agentReadyAt?: number;
+    agentHealth?: { state: string; detail: string; at: number; idleMs: number };
+    agentConfiguration?: { model?: string; provider?: string; reasoningEffort?: string };
     id: string;
     name: string;
     role: string;
@@ -194,6 +201,7 @@ export type Snapshot = {
   updated: number;
 };
 export type ConnectionState = {
+  connectionEpoch?: number;
   authorization?: "authorized" | "revoked";
   pairingRequest?: {
     requestId: string;

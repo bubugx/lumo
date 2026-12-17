@@ -6,7 +6,13 @@ import {
   MessageFeedback,
 } from "@lumo/ui";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import {
+  ResourceScopeControls,
+  ResourceScopeInfo,
+  useResourceScope,
+} from "./ResourceScopeControls";
 import type { SettingsTarget } from "../lib/settings-navigation";
 import {
   BookOpen,
@@ -91,35 +97,57 @@ export async function pickKnowledgeFiles() {
 }
 export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
   const s = useHub();
+  const scopeState = useResourceScope("knowledge");
+  const [editorScope, setEditorScope] = useState<ResourceScope>();
+  const handledTarget = useRef<SettingsTarget | undefined>(undefined);
+  const searchVersion = useRef(0);
   const [filter, setFilter] = useState("");
-  const resources = s.resources.filter(
-    (r) => r.kind === "knowledge" && matchesSearch(filter, r.name, r.path),
-  );
+  const resources = scopeState.visible
+    .map(({ resource }) => resource)
+    .filter((r) => matchesSearch(filter, r.name, r.path));
   const [editing, setEditing] = useState<Resource | null>();
   useEffect(() => {
-    const resource = s.resources.find(
-      (item) => item.id === target?.itemId && item.kind === "knowledge",
+    if (!target?.itemId || handledTarget.current === target) return;
+    const entry = scopeState.entries.find(({ resource }) => resource.id === target.itemId);
+    if (!entry) return;
+    handledTarget.current = target;
+    scopeState.selectResource(entry.resource);
+    setFilter("");
+    setEditorScope(entry.scope);
+    setEditing(entry.resource);
+  }, [target, scopeState]);
+  const beginEdit = (resource?: Resource) => {
+    setEditorScope(
+      resource ? resourceScope(resource, s.libraryRoot, s.workspaces) : scopeState.scope,
     );
-    if (resource) setEditing(resource);
-  }, [target]);
+    setEditing(resource || null);
+  };
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>();
   const [retrieval, setRetrieval] = useState("");
   const [error, setError] = useState("");
-  const rootFor = (resource?: Resource) =>
-    resource
-      ? [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
-          .filter(Boolean)
-          .sort((a, b) => b.length - a.length)
-          .find((p) => resource.path.startsWith(p + "/"))
-      : s.libraryRoot;
-  const persist = async (name: string, sources: KnowledgeSource[], resource?: Resource) => {
+  useEffect(() => {
+    searchVersion.current++;
+    setFilter("");
+    setQuery("");
+    setHits(undefined);
+    setError("");
+  }, [scopeState.view, scopeState.projectId]);
+  const rootFor = (resource: Resource) => resourceScope(resource, s.libraryRoot, s.workspaces).root;
+  const persist = async (
+    name: string,
+    sources: KnowledgeSource[],
+    resource?: Resource,
+    destination = editorScope || scopeState.scope,
+  ) => {
+    const cwd = resource ? rootFor(resource) : destination.root;
+    if (!cwd) throw Error("请先选择已添加的项目，再管理此知识库");
     const result = await call<Resource>("save_knowledge", {
       path: resource?.path || null,
       name,
       sources,
-      cwd: rootFor(resource) || null,
+      cwd: resource || destination.kind === "project" ? cwd : null,
     });
     const latest = useHub.getState();
     latest.update({
@@ -128,19 +156,21 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
         { ...result, enabled: resource?.enabled ?? true },
       ],
     });
-    await latest.scan();
+    await latest.scan(cwd);
     return result;
   };
   const importFiles = async () => {
+    if (busy || !scopeState.canCreate) return;
+    const destination = scopeState.scope;
+    setBusy("import");
     setError("");
     try {
       const paths = await pickKnowledgeFiles();
       if (!paths.length) return;
-      setBusy("import");
       const name =
         (paths[0].split("/").pop() || "知识文档").replace(/\.[^.]+$/, "") +
         (paths.length > 1 ? ` 等 ${paths.length} 份文档` : "");
-      const result = await persist(name, [{ kind: "files", paths }]);
+      const result = await persist(name, [{ kind: "files", paths }], undefined, destination);
       s.notify(`已解析 ${knowledgeInfo(result).documents} 份文档`);
     } catch (e) {
       setError(errorText(e));
@@ -150,11 +180,11 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
   };
   const search = async () => {
     if (!query.trim()) return;
+    const version = searchVersion.current;
     setBusy("search");
     setError("");
     try {
-      // Previously scanned projects stay in the library. Validate each project's
-      // resources against its own root, rather than the current conversation's.
+      // Search the selected scope, independently of the conversation's project.
       const scopes = new Map<string, string[]>();
       for (const resource of resources) {
         const cwd = rootFor(resource);
@@ -166,6 +196,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
           call<SearchResult>("search_knowledge", { paths, query, cwd }),
         ),
       );
+      if (searchVersion.current !== version) return;
       setHits(results.flatMap((result) => result.results));
       recordFeatureUsage("feature_knowledge");
       setRetrieval(
@@ -174,7 +205,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       const notices = [...new Set(results.map((result) => result.notice).filter(Boolean))];
       if (notices.length) setRetrieval((label) => `${label} · ${notices.join("；")}`);
     } catch (e) {
-      setError(errorText(e));
+      if (searchVersion.current === version) setError(errorText(e));
     } finally {
       setBusy("");
     }
@@ -184,155 +215,204 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       <div className="settings-heading">
         <div>
           <h1>知识库</h1>
-          <p>导入文档、目录或网页；Agent 按需检索相关片段，并引用来源。</p>
+          <p>全局知识库适用于所有会话，项目知识库仅在关联项目中加载。</p>
         </div>
         <div className="heading-actions">
-          <UiButton className="secondary" disabled={!!busy} onClick={() => void importFiles()}>
+          <UiButton
+            className="secondary"
+            disabled={!!busy || scopeState.scanning || !scopeState.canCreate}
+            onClick={() => void importFiles()}
+          >
             <Download size={14} />
             导入文档
           </UiButton>
-          <UiButton className="primary" disabled={!!busy} onClick={() => setEditing(null)}>
+          <UiButton
+            className="primary"
+            disabled={!!busy || scopeState.scanning || !scopeState.canCreate}
+            onClick={() => beginEdit()}
+          >
             <Plus size={14} />
             添加
           </UiButton>
         </div>
       </div>
-      <KnowledgeRetrieval resources={resources} />
-      {!!resources.length && (
-        <form
-          className="knowledge-search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void search();
-          }}
-        >
-          <Search size={16} />
-          <UiInput
-            aria-label="试搜知识库"
-            placeholder="试搜知识库，检查哪些片段会被检索到…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <UiButton
-            loading={busy === "search"}
-            className="secondary"
-            disabled={!!busy || !query.trim()}
+      <ResourceScopeControls
+        state={scopeState}
+        label="知识库"
+        onChange={() => {
+          searchVersion.current++;
+          setFilter("");
+          setQuery("");
+          setHits(undefined);
+          setError("");
+        }}
+      >
+        <KnowledgeRetrieval resources={resources} />
+        {!!resources.length && (
+          <form
+            className="knowledge-search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void search();
+            }}
           >
-            {"检索"}
-          </UiButton>
-        </form>
-      )}
-      {error && <MessageFeedback>{error}</MessageFeedback>}
-      {hits && (
-        <section className="knowledge-results" aria-label="知识库检索结果">
-          <p className="knowledge-retrieval-note">{retrieval}</p>
-          <div className="knowledge-results-heading">
-            <strong>
-              {hits.length ? `${hits.length} 个相关片段` : "没有匹配的片段，试试其他关键词"}
-            </strong>
+            <Search size={16} />
+            <UiInput
+              aria-label="试搜知识库"
+              placeholder="试搜知识库，检查哪些片段会被检索到…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
             <UiButton
-              className="icon-button"
-              title="收起检索结果"
-              onClick={() => setHits(undefined)}
+              loading={busy === "search"}
+              className="secondary"
+              disabled={!!busy || !query.trim()}
             >
-              <X size={14} />
+              {"检索"}
             </UiButton>
-          </div>
-          {hits.map((hit) => (
-            <details key={hit.id}>
-              <summary>
-                <FileText size={14} />
-                <span>
-                  {hit.title}
-                  <small>
-                    片段 {hit.position} · {hit.source}
-                  </small>
-                </span>
-              </summary>
-              <p>{hit.text}</p>
-            </details>
-          ))}
-        </section>
-      )}
-      <ManagementSearch value={filter} onChange={setFilter} label="搜索知识库" />
-      {resources.map((resource) => {
-        const info = knowledgeInfo(resource);
-        return (
-          <section className="resource-item" key={resource.id}>
-            <article className="setting-row">
-              <BookOpen size={19} />
-              <div>
-                <strong>{resource.name}</strong>
-                <p>
-                  {info.documents} 份文档
-                  {info.chunks ? ` · ${info.chunks} 个片段` : ""} ·{" "}
-                  {info.indexedAt
-                    ? `更新于 ${new Date(info.indexedAt * 1000).toLocaleString()}`
-                    : "首次使用时建立索引"}
-                </p>
-              </div>
+          </form>
+        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        {hits && (
+          <section className="knowledge-results" aria-label="知识库检索结果">
+            <p className="knowledge-retrieval-note">{retrieval}</p>
+            <div className="knowledge-results-heading">
+              <strong>
+                {hits.length ? `${hits.length} 个相关片段` : "没有匹配的片段，试试其他关键词"}
+              </strong>
               <UiButton
-                className={`toggle ${resource.enabled ? "on" : ""}`}
-                aria-label={`${resource.enabled ? "停用" : "启用"} ${resource.name}`}
-                onClick={() =>
-                  s.update({
-                    resources: s.resources.map((r) =>
-                      r.id === resource.id ? { ...r, enabled: !r.enabled } : r,
-                    ),
-                  })
-                }
+                className="icon-button"
+                title="收起检索结果"
+                onClick={() => setHits(undefined)}
               >
-                <span />
+                <X size={14} />
               </UiButton>
-              <UiButton
-                loading={busy === resource.id}
-                className="secondary"
-                title={`更新 ${resource.name} 索引`}
-                disabled={!!busy}
-                onClick={() => {
-                  setBusy(resource.id);
-                  setError("");
-                  void persist(resource.name, info.sources, resource)
-                    .then(() => s.notify("索引已更新"))
-                    .catch((e) => setError(errorText(e)))
-                    .finally(() => setBusy(""));
-                }}
-              >
-                <RefreshCw size={14} />
-              </UiButton>
-              <UiButton
-                className="secondary"
-                disabled={!!busy}
-                onClick={() => setEditing(resource)}
-              >
-                编辑
-              </UiButton>
-            </article>
-            {!!info.warnings?.length && (
-              <details className="knowledge-warnings">
-                <summary>{info.warnings.length} 项导入提示</summary>
-                {info.warnings.map((warning, i) => (
-                  <p key={i}>{warning}</p>
-                ))}
+            </div>
+            {hits.map((hit) => (
+              <details key={hit.id}>
+                <summary>
+                  <FileText size={14} />
+                  <span>
+                    {hit.title}
+                    <small>
+                      片段 {hit.position} · {hit.source}
+                    </small>
+                  </span>
+                </summary>
+                <p>{hit.text}</p>
               </details>
-            )}
+            ))}
           </section>
-        );
-      })}
-      {!resources.length && (
-        <Empty
-          image={<BookOpen />}
-          size="compact"
-          title="知识空间，等你来点亮"
-          description="添加文档，随时检索与引用。"
-        >
-          <UiButton className="secondary" onClick={() => setEditing(null)}>
-            添加知识库
-          </UiButton>
-        </Empty>
-      )}
+        )}
+        <ManagementSearch
+          value={filter}
+          onChange={setFilter}
+          label={`搜索${scopeState.view === "global" ? "全局" : "项目"}知识库`}
+        />
+        {resources.map((resource) => {
+          const info = knowledgeInfo(resource);
+          return (
+            <section className="resource-item" key={resource.id}>
+              <article className="setting-row">
+                <BookOpen size={19} />
+                <div>
+                  <strong>{resource.name}</strong>
+                  <p className="resource-origin" title={resource.path}>
+                    {resourceScope(resource, s.libraryRoot, s.workspaces).relativePath}
+                  </p>
+                  <p>
+                    {info.documents} 份文档
+                    {info.chunks ? ` · ${info.chunks} 个片段` : ""} ·{" "}
+                    {info.indexedAt
+                      ? `更新于 ${new Date(info.indexedAt * 1000).toLocaleString()}`
+                      : "首次使用时建立索引"}
+                  </p>
+                </div>
+                <UiButton
+                  className={`toggle ${resource.enabled ? "on" : ""}`}
+                  aria-label={`${resource.enabled ? "停用" : "启用"} ${resource.name}`}
+                  onClick={() =>
+                    s.update({
+                      resources: s.resources.map((r) =>
+                        r.id === resource.id ? { ...r, enabled: !r.enabled } : r,
+                      ),
+                    })
+                  }
+                >
+                  <span />
+                </UiButton>
+                <UiButton
+                  loading={busy === resource.id}
+                  className="secondary"
+                  title={`更新 ${resource.name} 索引`}
+                  disabled={!!busy || !rootFor(resource)}
+                  onClick={() => {
+                    setBusy(resource.id);
+                    setError("");
+                    void persist(resource.name, info.sources, resource)
+                      .then(() => s.notify("索引已更新"))
+                      .catch((e) => setError(errorText(e)))
+                      .finally(() => setBusy(""));
+                  }}
+                >
+                  <RefreshCw size={14} />
+                </UiButton>
+                <UiButton
+                  className="secondary"
+                  disabled={!!busy || !rootFor(resource)}
+                  onClick={() => beginEdit(resource)}
+                >
+                  编辑
+                </UiButton>
+              </article>
+              {!!info.warnings?.length && (
+                <details className="knowledge-warnings">
+                  <summary>{info.warnings.length} 项导入提示</summary>
+                  {info.warnings.map((warning, i) => (
+                    <p key={i}>{warning}</p>
+                  ))}
+                </details>
+              )}
+            </section>
+          );
+        })}
+        {!resources.length && (
+          <Empty
+            image={<BookOpen />}
+            size="compact"
+            title={
+              scopeState.scanning
+                ? "正在读取知识库…"
+                : filter
+                  ? "没有匹配的知识库"
+                  : scopeState.view === "global"
+                    ? "还没有全局知识库"
+                    : !scopeState.projectId
+                      ? "还没有项目"
+                      : "该项目还没有知识库"
+            }
+            description={scopeState.canCreate ? "添加文档，随时检索与引用。" : undefined}
+          >
+            {(filter || scopeState.canCreate) && (
+              <UiButton
+                className="secondary"
+                disabled={scopeState.scanning}
+                onClick={() => (filter ? setFilter("") : beginEdit())}
+              >
+                {filter
+                  ? "清除搜索"
+                  : `添加${scopeState.view === "global" ? "全局" : "项目"}知识库`}
+              </UiButton>
+            )}
+          </Empty>
+        )}
+      </ResourceScopeControls>
       {editing !== undefined && (
-        <Modal title={editing ? "编辑知识库" : "添加知识库"} onClose={() => setEditing(undefined)}>
+        <Modal
+          title={`${editing ? "编辑" : "添加"}${editorScope?.kind === "global" ? "全局" : "项目"}知识库`}
+          onClose={() => setEditing(undefined)}
+        >
+          {editorScope && <ResourceScopeInfo scope={editorScope} label="知识库" />}
           <KnowledgeForm
             resource={editing || undefined}
             onClose={() => setEditing(undefined)}

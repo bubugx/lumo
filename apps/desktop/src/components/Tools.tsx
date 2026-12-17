@@ -1,3 +1,9 @@
+import { type ReactNode } from "react";
+import { computerReference } from "../lib/computer-identity";
+import { computerRequest } from "../lib/computer-workspace";
+import { ConversationSourceScope } from "../lib/conversation-source";
+import { ConversationSessionScope } from "../lib/conversation-scope";
+import { useComputerSessionSource } from "../lib/computer-session-source";
 import { ToolIconButton } from "./Tooltip";
 import { SideChat } from "./SideChat";
 import { SubagentsPanel } from "./Subagents";
@@ -40,11 +46,13 @@ import { useFileRequest } from "../lib/file-preview";
 
 export function ToolPanel({
   activeTab,
+  sessionId: requestedSessionId,
   floating = false,
   maximized,
   onToggleMaximize,
   onCollapse,
 }: {
+  sessionId?: string;
   activeTab: "changes" | "terminal" | "browser" | "files" | "activity";
   floating?: boolean;
   maximized: boolean;
@@ -53,8 +61,10 @@ export function ToolPanel({
 }) {
   const tool = useHub((s) => s.tool),
     page = useHub((s) => s.page),
-    sessionId = useHub((s) => s.activeSession),
+    localSessionId = useHub((s) => s.activeSession),
     workspace = useHub((s) => s.activeWorkspace);
+  const sessionId = requestedSessionId ?? localSessionId;
+  const remote = computerReference(sessionId);
   const pluginId = useHub((s) => s.pluginId),
     pluginSurface = useHub((s) => s.pluginSurface),
     plugins = useHub((s) => s.plugins);
@@ -79,7 +89,7 @@ export function ToolPanel({
             pluginId: requested.id,
             title: pluginContributions(requested)!.tool!.label,
           })
-        : dock.open("browser", { sessionId });
+        : dock.open(remote ? "files" : "browser", { sessionId });
     }
     if (hub.tool)
       hub.update({
@@ -95,7 +105,7 @@ export function ToolPanel({
   const [surfaceSize, setSurfaceSize] = useState({ width: 960, height: 640 });
   useEffect(() => {
     const host = mirrorHost.current?.closest(".app-tools");
-    if (!host) return;
+    if (!host || floating || !tool) return;
     const observer = new ResizeObserver(([entry]) => {
       if (!floating && entry.contentRect.width > 0 && mirrorHost.current?.clientHeight)
         setSurfaceSize({
@@ -105,23 +115,34 @@ export function ToolPanel({
     });
     observer.observe(host);
     return () => observer.disconnect();
-  }, [floating]);
+  }, [floating, tool]);
   const [cwd, setCwd] = useState("");
   const [directoryReady, setDirectoryReady] = useState(false);
+  const [directorySessionId, setDirectorySessionId] = useState("");
+  const appliedFileRequests = useRef(new Map<string, number>());
   const [error, setError] = useState("");
   const request = useToolRequest(),
     files = useFileRequest();
   const pluginTools = plugins.filter(
-    (p) => p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
+    (p) => !remote && p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
   );
   useEffect(() => {
     let live = true;
     setCwd("");
     setDirectoryReady(false);
-    void currentDirectory()
+    void (
+      remote
+        ? computerRequest<string>(remote.deviceId, "desktop_workspace", {
+            sessionId: remote.id,
+            command: "directory",
+            args: {},
+          })
+        : currentDirectory()
+    )
       .then((path) => {
         if (live) {
           setCwd(path);
+          setDirectorySessionId(sessionId);
           setDirectoryReady(true);
           setError("");
         }
@@ -129,6 +150,7 @@ export function ToolPanel({
       .catch((e) => {
         if (live) {
           setError(errorText(e));
+          setDirectorySessionId(sessionId);
           setDirectoryReady(true);
         }
       });
@@ -213,9 +235,11 @@ export function ToolPanel({
   useEffect(() => {
     if (
       !directoryReady ||
+      directorySessionId !== sessionId ||
       !files.path ||
       files.sessionId !== sessionId ||
-      (!cwd && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))
+      appliedFileRequests.current.get(sessionId) === files.revision ||
+      (!cwd && !remote && !/^(?:[a-z]:[\\/]|\/)/i.test(files.path))
     )
       return;
     useToolDock.getState().openFile(
@@ -226,11 +250,12 @@ export function ToolPanel({
         diff: files.diff,
         diffRunId: files.diffRunId,
         artifactMessageId: files.artifactMessageId,
-        view: files.artifactMessageId ? "preview" : undefined,
+        view: !files.diff && files.artifactMessageId ? "preview" : undefined,
       },
       files.foreground && page === "workbench",
     );
-  }, [files.revision, cwd, directoryReady]);
+    appliedFileRequests.current.set(sessionId, files.revision);
+  }, [files.revision, cwd, directoryReady, directorySessionId, sessionId]);
   useEffect(() => {
     const dock = useToolDock.getState();
     const selected = dock.tabs
@@ -438,7 +463,7 @@ export function ToolPanel({
         {allTabs.map((tab) => {
           const active = activeId === tab.id && tab.sessionId === sessionId;
           const mirrored = floating && mirrors.some((t) => t.id === tab.id);
-          const visible = page === "workbench" && (floating ? mirrored : active && !!tool);
+          const visible = page === "workbench" && (floating ? mirrored : active);
           const plugin = pluginTools.find((p) => p.id === tab.pluginId);
           return (
             <div
@@ -470,53 +495,57 @@ export function ToolPanel({
                 </header>
               )}
               <ToolSurface mirrored={mirrored} surfaceSize={surfaceSize}>
-                {tab.kind === "browser" ? (
-                  <Browser
-                    tab={tab}
-                    visible={visible}
-                    mirror={mirrored}
-                    surfaceSize={surfaceSize}
-                    startTools={launcher(tab)}
-                  />
-                ) : tab.kind === "plugin" ? (
-                  plugin && <PluginHost plugin={plugin} visible={visible} mirrored={mirrored} />
-                ) : tab.kind === "side-chat" ? (
-                  <SideChat tab={tab} visible={visible} />
-                ) : tab.kind === "sources" ? (
-                  <FileWorkbench
-                    cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
-                    tab={tab}
-                    visible={visible}
-                  />
-                ) : tab.kind === "subagents" ? (
-                  <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
-                ) : tab.kind === "activity" ? (
-                  <ToolHistory sessionId={tab.sessionId} />
-                ) : tab.kind === "task" && tab.taskId ? (
-                  <TaskInboxPanel
-                    taskId={tab.taskId}
-                    visible={visible}
-                    onClose={() => close(tab)}
-                  />
-                ) : tab.cwd || tab.kind === "files" ? (
-                  tab.kind === "terminal" ? (
-                    <TerminalTool
-                      visible={visible && !mirrored}
-                      terminalId={tab.terminalId || tab.id}
-                      cwd={tab.cwd || ""}
-                      sessionId={tab.sessionId}
-                      shell={tab.shell}
+                <ToolConversationScope sessionId={tab.sessionId}>
+                  {tab.kind === "browser" ? (
+                    <Browser
+                      tab={tab}
+                      visible={visible}
+                      mirror={mirrored}
+                      surfaceSize={surfaceSize}
+                      startTools={launcher(tab)}
                     />
-                  ) : (
+                  ) : tab.kind === "plugin" ? (
+                    plugin && <PluginHost plugin={plugin} visible={visible} mirrored={mirrored} />
+                  ) : tab.kind === "side-chat" ? (
+                    <SideChat tab={tab} visible={visible} />
+                  ) : tab.kind === "sources" ? (
                     <FileWorkbench
                       cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
                       tab={tab}
                       visible={visible}
                     />
-                  )
-                ) : (
-                  <div className="tool-empty">{error || "请先关联项目，再打开文件或终端"}</div>
-                )}
+                  ) : tab.kind === "subagents" ? (
+                    <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
+                  ) : tab.kind === "activity" ? (
+                    <ToolHistory sessionId={tab.sessionId} />
+                  ) : tab.kind === "task" && tab.taskId ? (
+                    <TaskInboxPanel
+                      taskId={tab.taskId}
+                      visible={visible}
+                      onClose={() => close(tab)}
+                    />
+                  ) : tab.cwd || tab.kind === "files" ? (
+                    tab.kind === "terminal" && computerReference(tab.sessionId) ? (
+                      <ToolHistory sessionId={tab.sessionId} terminalOnly />
+                    ) : tab.kind === "terminal" ? (
+                      <TerminalTool
+                        visible={visible && !mirrored}
+                        terminalId={tab.terminalId || tab.id}
+                        cwd={tab.cwd || ""}
+                        sessionId={tab.sessionId}
+                        shell={tab.shell}
+                      />
+                    ) : (
+                      <FileWorkbench
+                        cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
+                        tab={tab}
+                        visible={visible}
+                      />
+                    )
+                  ) : (
+                    <div className="tool-empty">{error || "请先关联项目，再打开文件或终端"}</div>
+                  )}
+                </ToolConversationScope>
               </ToolSurface>
               {mirrored && (
                 <UiButton
@@ -578,5 +607,42 @@ function TerminalTool({
         </div>
       )}
     </div>
+  );
+}
+
+function ToolConversationScope({
+  sessionId,
+  children,
+}: {
+  sessionId?: string;
+  children: ReactNode;
+}) {
+  const remote = computerReference(sessionId);
+  return remote ? (
+    <ComputerToolScope deviceId={remote.deviceId} sessionId={remote.id}>
+      {children}
+    </ComputerToolScope>
+  ) : (
+    <ConversationSessionScope.Provider value={sessionId}>
+      {children}
+    </ConversationSessionScope.Provider>
+  );
+}
+function ComputerToolScope({
+  deviceId,
+  sessionId,
+  children,
+}: {
+  deviceId: string;
+  sessionId: string;
+  children: ReactNode;
+}) {
+  const source = useComputerSessionSource(deviceId, sessionId);
+  return source ? (
+    <ConversationSessionScope.Provider value={source.session.id}>
+      <ConversationSourceScope.Provider value={source}>{children}</ConversationSourceScope.Provider>
+    </ConversationSessionScope.Provider>
+  ) : (
+    <div className="tool-empty">连接执行电脑后可查看此会话的文件。</div>
   );
 }

@@ -69,7 +69,8 @@ describe("direct dictation", () => {
     c.receive({ id, kind: "partial", text: "原始识别" });
     type("我手动改了识别文字");
     c.receive({ id, kind: "partial", text: "识别的新版本" });
-    expect(c.state.phase).toBe("error");
+    expect(c.state.phase).toBe("idle");
+    expect(c.state.error).toBeUndefined();
     expect(draft()).toBe("我手动改了识别文字");
     expect(adapter.stop).toHaveBeenCalledWith(id, true);
     c.receive({ id, kind: "final", text: "迟到结果" });

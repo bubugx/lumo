@@ -43,26 +43,43 @@ fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), S
     Ok(())
 }
 
-fn user_message(id: &str, body_id: &str, time: u64, text: String, draft: &Draft) -> Value {
+pub(super) fn display_text(text: &str) -> String {
     // The editor keeps IDs in Markdown for reopening; execution text shows labels.
     let tokens = regex::Regex::new(r#"\[@ [^\]]+\]"#).unwrap();
     let label = regex::Regex::new(r#"\blabel="([^"]*)""#).unwrap();
-    let text = tokens.replace_all(&text, |token: &regex::Captures<'_>| {
+    tokens.replace_all(text, |token: &regex::Captures<'_>| {
         label.captures(&token[0]).and_then(|value| value.get(1))
             .map(|value| format!("@{}", value.as_str())).unwrap_or_else(|| token[0].to_string())
-    });
+    }).into_owned()
+}
+
+fn user_message(id: &str, body_id: &str, time: u64, text: String, draft: &Draft) -> Value {
+    let text = display_text(&text);
     json!({"id":id,"role":"user","name":"你","time":time,
         "blocks":[{"id":body_id,"type":"text","text":text}],
         "mentionIds":draft.mention_ids,"attachments":draft.attachments})
 }
 
+#[cfg(test)]
 pub(super) fn start(
+    store: &HostStore,
+    file: &Path,
+    id: &str,
+    revision: u64,
+    draft: Draft,
+    directory: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    start_with_mode(store, file, id, revision, draft, directory, false)
+}
+
+pub(super) fn start_with_mode(
     store: &HostStore,
     file: &Path,
     id: &str,
     revision: u64,
     mut draft: Draft,
     directory: impl FnOnce(&str) -> Result<String, String>,
+    automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
     let snapshot = load_snapshot(file, store)?;
@@ -82,13 +99,16 @@ pub(super) fn start(
             return Ok((item, vec![]));
         }
         drop(db);
-        return continue_turn(store, file, id, revision, draft, None);
+        return continue_turn(store, file, id, revision, draft, None, automatic);
     }
     if item.revision != revision || item.state != "pending" {
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
     let saved_draft = draft.clone();
+    for mention in super::automation::rule_mentions(store, &snapshot)? {
+        if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
+    }
     super::roles::apply(&snapshot, &mut item, &mut draft)?;
     if item.clarification_required
         || draft.instruction.trim().is_empty()
@@ -197,6 +217,10 @@ pub(super) fn start(
     if current.revision != item.revision || current.control_pending.is_some() {
         return Err("任务已更新，请刷新后执行".into());
     }
+    super::automation::validate_dependencies(&tx, id, saved_draft.automation.as_ref())?;
+    if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
+        return Ok((current, vec![]));
+    }
     let creation = host_sessions::commit_creation(
         &tx,
         &format!("inbox.create.{id}"),
@@ -207,6 +231,7 @@ pub(super) fn start(
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),
+            relocate: Default::default(),
         },
     )?;
     let spec = PreparedTurn {
@@ -239,6 +264,7 @@ pub(super) fn start(
     item.revision += 1;
     item.updated_at = time;
     write_on(&tx, &item)?;
+    item = get_on(&tx, id)?;
     tx.commit().map_err(error)?;
     Ok((item, events))
 }
@@ -274,6 +300,7 @@ pub(super) fn rework(
         request.revision,
         draft,
         Some(request),
+        request.command_id.starts_with("task-continue-"),
     )
 }
 
@@ -284,9 +311,10 @@ fn continue_turn(
     revision: u64,
     mut draft: Draft,
     review: Option<&super::board::Action>,
+    automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
-    let snapshot = load_snapshot(file, store)?;
+    let mut snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&db, request)? {
@@ -312,7 +340,20 @@ fn continue_turn(
     {
         return Err("任务状态已改变，未创建新执行".into());
     }
+    if draft.workspace_path.trim() != item.draft.workspace_path.trim()
+        || draft.workspace_mode != item.draft.workspace_mode
+        || super::projects::ids(&draft) != super::projects::ids(&item.draft) {
+        return Err("任务已经开始，重试与返工复用原工作目录；更换目录请创建后续任务".into());
+    }
     let session_id = item.session_id.clone().ok_or("关联执行会话不存在")?;
+    let mut directory_events = super::relocation::reconcile(store, file, &session_id)?;
+    if !directory_events.is_empty() {
+        item = get_on(&db, id)?;
+        draft.workspace_path = item.draft.workspace_path.clone();
+        draft.workspace_mode = item.draft.workspace_mode.clone();
+        snapshot = load_snapshot(file, store)?;
+    }
+    let revision = item.revision;
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
@@ -335,13 +376,11 @@ fn continue_turn(
     {
         return Err("模型配置已移除".into());
     }
-    if draft.workspace_path.trim() != item.draft.workspace_path.trim()
-        || draft.workspace_mode != item.draft.workspace_mode
-        || super::projects::ids(&draft) != super::projects::ids(&item.draft) {
-        return Err("任务已经开始，重试与返工复用原工作目录；更换目录请创建后续任务".into());
-    }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
     let saved_draft = draft.clone();
+    for mention in super::automation::rule_mentions(store, &snapshot)? {
+        if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
+    }
     super::roles::apply(&snapshot, &mut item, &mut draft)?;
     let cwd = if let Some(workspace) = &item.management.workspace {
         if workspace.status != "ready" { return Err("工作区已释放，请保留成果并创建新的后续任务".into()); }
@@ -451,6 +490,10 @@ fn continue_turn(
         || super::board::is_active_on(&tx, &current)? || current.stage != item.stage {
         return Err("任务已更新或仍在执行，请刷新后操作".into());
     }
+    super::automation::validate_dependencies(&tx, id, draft.automation.as_ref())?;
+    if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
+        return Ok((current, vec![]));
+    }
     let (_, events) = host_queue::mutate_on(
         &tx,
         &format!("inbox.schedule.{next}"),
@@ -473,9 +516,11 @@ fn continue_turn(
     item.revision += 1;
     item.updated_at = time;
     write_on(&tx, &item)?;
+    item = get_on(&tx, id)?;
     if let Some(request) = review {
         super::board::command_receipt(&tx, request, &item)?
     }
     tx.commit().map_err(error)?;
-    Ok((item, events))
+    directory_events.extend(events);
+    Ok((item, directory_events))
 }

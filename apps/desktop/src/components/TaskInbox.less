@@ -137,8 +137,10 @@
 /* The task workbench uses the same neutral controls and typography as conversations. */
 .task-board-page {
   --inbox-attention: #956c30;
+  --inbox-footer-height: 65px;
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: var(--inbox-sidebar-width, 220px) minmax(0, 1fr);
+  transition: grid-template-columns var(--motion-layout) var(--motion-ease-layout);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -146,18 +148,40 @@
   background: var(--surface);
   font-size: 13px;
   &.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 0px minmax(0, 1fr);
   }
   &.sidebar-collapsed .inbox-management-sidebar {
-    display: none;
+    opacity: 0;
+    visibility: hidden;
   }
   .inbox-management-sidebar {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
+    min-width: 0;
+    transition:
+      opacity var(--motion-fast) linear,
+      visibility var(--motion-layout);
     background: var(--workbench-chrome, var(--rail));
     border-right: 1px solid var(--border);
+  }
+  .inbox-sidebar-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .inbox-management-sidebar .resize-handle {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 6px;
+    margin: 0;
+    &:hover,
+    &:focus-visible {
+      background: var(--border);
+    }
   }
   .inbox-sidebar-title {
     display: flex;
@@ -300,6 +324,8 @@
   }
   .inbox-sidebar-bottom {
     flex-shrink: 0;
+    height: var(--inbox-footer-height);
+    box-sizing: border-box;
     padding: 10px;
     border-top: 1px solid var(--border);
     background: var(--workbench-chrome, var(--rail));
@@ -507,17 +533,16 @@
   .inbox-board-recycle {
     position: absolute;
     z-index: 10;
-    inset: auto 20px 20px;
-    margin-inline: auto;
-    width: min(260px, calc(100% - 40px));
-    min-height: 44px;
+    inset: auto 0 0;
+    height: var(--inbox-footer-height);
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
-    padding: 10px 14px;
-    border: 1px dashed var(--border);
-    border-radius: 8px;
+    padding: 12px 20px;
+    border: 0;
+    border-top: 1px solid var(--border);
     background: var(--surface);
     color: var(--muted);
     font-size: 12px;
@@ -577,6 +602,25 @@
     overflow-wrap: anywhere;
     white-space: normal;
     margin-bottom: 4px;
+  }
+  .inbox-task-queue {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    font-size: 10px;
+    line-height: 16px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .inbox-queue-groups {
+    margin-top: 24px;
+  }
+  .inbox-sidebar-view > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .inbox-task-context {
     display: flex;
@@ -1000,14 +1044,24 @@
     }
   }
   @media (max-width: 760px) {
+    &.sidebar-collapsed {
+      grid-template-columns: minmax(0, 1fr);
+    }
     grid-template-columns: minmax(0, 1fr);
     position: relative;
     .inbox-management-sidebar {
       position: absolute;
       inset: 0 auto 0 0;
-      width: 220px;
+      width: min(var(--inbox-sidebar-width, 220px), calc(100% - 48px));
       z-index: 5;
       box-shadow: 10px 0 30px #00000012;
+      transition:
+        transform var(--motion-layout) var(--motion-ease-layout),
+        opacity var(--motion-fast) linear,
+        visibility var(--motion-layout);
+    }
+    &.sidebar-collapsed .inbox-management-sidebar {
+      transform: translateX(-100%);
     }
     .inbox-workbench-header {
       padding-inline: 10px;
@@ -1711,6 +1765,23 @@
 .modal.task-automation-settings-modal {
   width: min(700px, calc(100vw - 32px));
   max-height: 90vh;
+  .inbox-rules-composer {
+    border: 1px solid var(--border);
+    border-radius: var(--ui-radius, 8px);
+    background: var(--surface);
+    padding: 4px 8px;
+    &:focus-within {
+      border-color: var(--text-secondary);
+    }
+    .tiptap {
+      min-height: 88px;
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 8px 2px;
+      font-size: 13px;
+      line-height: 1.7;
+    }
+  }
   .task-automation-settings-fields {
     display: flex;
     flex-direction: column;
@@ -1770,13 +1841,12 @@
   }
   .inbox-concurrency-controls {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
+    align-items: center;
     gap: 8px;
     min-width: 0;
     > input {
       flex: none;
-      width: 100%;
+      width: 76px;
       min-width: 0;
     }
   }
@@ -1785,6 +1855,7 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
     min-width: 0;
+    flex: 1;
     > button {
       min-width: 0;
       padding-inline: 4px;
@@ -1804,12 +1875,42 @@
     margin: 0;
   }
 }
-.inbox-workflow-row {
+.inbox-workflow-row,
+.inbox-workflow-heading {
   display: grid;
-  grid-template-columns: minmax(100px, 1fr) minmax(110px, 1fr) auto 32px;
+  grid-template-columns: minmax(0, 1fr) 64px 32px;
   gap: 8px;
   align-items: center;
-  margin-bottom: 12px;
+}
+.inbox-workflow-row > .toggle {
+  justify-self: center;
+}
+.inbox-workflow-heading {
+  color: var(--text-secondary);
+  font-size: 12px;
+  > span:nth-child(2) {
+    text-align: center;
+  }
+}
+button.inbox-workflow-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px;
+  border: 1px dashed var(--input-border);
+  border-radius: var(--ui-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  &:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--text-secondary);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 .inbox-batch-results > div {
   display: flex;
@@ -1824,9 +1925,6 @@
   }
 }
 @media (max-width: 720px) {
-  .inbox-workflow-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
   .modal.task-automation-settings-modal .inbox-field-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import {
   reconcileConversationScroll,
@@ -11,6 +11,7 @@ import {
   historyWindowStart,
 } from "../lib/history-window";
 import { useMessageFocus } from "../lib/message-focus";
+import { diagnostic } from "../lib/diagnostics";
 import type { TextReference } from "../lib/text-references";
 import type { Session } from "../lib/types";
 import { MessageView } from "./Message";
@@ -29,9 +30,9 @@ export const MessageHistory = memo(function MessageHistory({
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
   const measured = useRef(new Map<string, number>());
-  const [, setGeometryRevision] = useState(0);
+  const [geometryRevision, setGeometryRevision] = useState(0);
   const [width, setWidth] = useState(850);
-  const [range, setRange] = useState(() => ({
+  const [range, setRange] = useState<{ first: number; end: number; retainedId?: string }>(() => ({
     first: historyWindowStart(messages),
     end: Infinity,
   }));
@@ -41,13 +42,19 @@ export const MessageHistory = memo(function MessageHistory({
     [messages],
   );
   const target = focus ? indices.get(focus) : undefined;
-  const offsets = historyOffsets(messages, measured.current, width);
+  const offsets = useMemo(
+    () => historyOffsets(messages, measured.current, width),
+    [messages, width, geometryRevision],
+  );
   const last = messages.length;
   const focused =
     target === undefined ? range : historyViewportRange(offsets, offsets[target], 800);
   const first = Math.min(focused.first, Math.max(0, last - 2));
   const end = Math.min(last, focused.end);
+  const retained =
+    target === undefined && range.retainedId ? indices.get(range.retainedId) : undefined;
   const pointerRow = useRef<string | undefined>(undefined);
+  const lastSlowCommit = useRef(-Infinity);
   const updateRange = useRef<() => void>(() => {});
   const indexOf = (node: Node | null | undefined) => {
     const row = (node instanceof Element ? node : node?.parentElement)?.closest("article.message");
@@ -66,7 +73,10 @@ export const MessageHistory = memo(function MessageHistory({
     const atEnd = viewport.scrollHeight - viewport.scrollTop - height < 2;
     const forward = end < last && after.top - viewportTop - height < 2300;
     const backward = first > 0 && viewportTop - before.bottom < 2300;
-    if (!forward && !backward && end - first < 96) return;
+    const active = indexOf(document.activeElement);
+    const retainedId =
+      active !== undefined && (active < first || active >= end) ? messages[active].id : undefined;
+    if (!forward && !backward && end - first < 96 && range.retainedId === retainedId) return;
 
     const currentOffsets = historyOffsets(messages, measured.current, width);
     const rows = host.current!.querySelectorAll<HTMLElement>(":scope > article.message");
@@ -89,10 +99,7 @@ export const MessageHistory = memo(function MessageHistory({
 
     // Rows spanning a DOM selection need to stay mounted for native copy and references.
     const selection = window.getSelection();
-    const pinned = [
-      pointerRow.current ? indices.get(pointerRow.current) : undefined,
-      indexOf(document.activeElement),
-    ];
+    const pinned = [pointerRow.current ? indices.get(pointerRow.current) : undefined];
     if (selection && !selection.isCollapsed)
       pinned.push(indexOf(selection.anchorNode), indexOf(selection.focusNode));
     for (const keep of pinned)
@@ -100,7 +107,18 @@ export const MessageHistory = memo(function MessageHistory({
         next.first = Math.min(next.first, keep);
         next.end = Math.max(next.end, keep + 1);
       }
-    if (first === next.first && end === Math.min(last, next.end)) return;
+    // Keep the focused control itself, rather than mounting every heavy reply
+    // between that control and the reader's new position.
+    const nextRetainedId =
+      active !== undefined && (active < next.first || active >= next.end)
+        ? messages[active].id
+        : undefined;
+    if (
+      first === next.first &&
+      end === Math.min(last, next.end) &&
+      range.retainedId === nextRetainedId
+    )
+      return;
     preserveConversationScroll(
       viewport,
       atEnd
@@ -113,7 +131,13 @@ export const MessageHistory = memo(function MessageHistory({
                 : rowBounds!.top - viewportTop,
           },
     );
-    flushSync(() => setRange(next));
+    const started = performance.now();
+    flushSync(() => setRange({ ...next, retainedId: nextRetainedId }));
+    const elapsed = performance.now() - started;
+    if (elapsed > 50 && started - lastSlowCommit.current > 30_000) {
+      lastSlowCommit.current = started;
+      diagnostic("native_ok", "history_window_commit", elapsed);
+    }
   };
 
   useLayoutEffect(() => {
@@ -186,21 +210,57 @@ export const MessageHistory = memo(function MessageHistory({
       resize.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [messages[first]?.id, messages[end - 1]?.id, first, end]);
+  }, [messages[first]?.id, messages[end - 1]?.id, first, end, retained]);
 
   useLayoutEffect(() => {
     const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
     if (viewport) reconcileConversationScroll(viewport);
   });
 
+  const rows: ReactNode[] = [];
+  const append = (index: number) =>
+    rows.push(
+      <MessageView key={messages[index].id} message={messages[index]} sessionId={session.id} />,
+    );
+  const retainedBefore = retained !== undefined && retained < first;
+  const retainedAfter = retained !== undefined && retained >= end;
+  if (retainedBefore) {
+    rows.push(
+      <div key="retained-before" aria-hidden="true" style={{ height: offsets[retained] }} />,
+    );
+    append(retained);
+  }
+  rows.push(
+    <div
+      key="history-top"
+      ref={topSpacer}
+      aria-hidden="true"
+      style={{ height: offsets[first] - (retainedBefore ? offsets[retained + 1] : 0) }}
+    />,
+  );
+  for (let index = first; index < end; index++) append(index);
+  rows.push(
+    <div
+      key="history-bottom"
+      ref={bottomSpacer}
+      aria-hidden="true"
+      style={{ height: (retainedAfter ? offsets[retained] : offsets[last]) - offsets[end] }}
+    />,
+  );
+  if (retainedAfter) {
+    append(retained);
+    rows.push(
+      <div
+        key="retained-after"
+        aria-hidden="true"
+        style={{ height: offsets[last] - offsets[retained + 1] }}
+      />,
+    );
+  }
   return (
     <div className="messages message-history" ref={host}>
       <MessageSelection host={host} sessionId={session.id} onReference={onReference} />
-      <div ref={topSpacer} aria-hidden="true" style={{ height: offsets[first] }} />
-      {messages.slice(first, end).map((message) => (
-        <MessageView key={message.id} message={message} sessionId={session.id} />
-      ))}
-      <div ref={bottomSpacer} aria-hidden="true" style={{ height: offsets[last] - offsets[end] }} />
+      {rows}
       <TeamPreparation session={session} />
     </div>
   );

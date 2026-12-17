@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { useEffect, useState } from "react";
 import { MessageFeedback, Button } from "@lumo/ui";
 import { FileText } from "lucide-react";
@@ -15,10 +16,13 @@ import { ImagePreviewDialog } from "./ImagePreviewDialog";
 export function MessageAttachment({
   attachment,
   sessionId,
+  messageId,
 }: {
   attachment: Attachment;
   sessionId?: string;
+  messageId?: string;
 }) {
+  const source = useConversationSource();
   const { name, id, size, preview, mime } = attachment;
   const image = !!preview || mime.startsWith("image/") || previewKind(name) === "image";
   const card = (
@@ -47,17 +51,26 @@ export function MessageAttachment({
       trigger={card}
       sessionId={sessionId}
       openInSystem={
-        desktop
+        desktop && !source
           ? () => openConversationImageInSystem(sessionId, { kind: "attachment", attachmentId: id })
           : undefined
       }
     >
-      <AttachmentImage attachment={attachment} sessionId={sessionId} />
+      <AttachmentImage attachment={attachment} sessionId={sessionId} messageId={messageId} />
     </ImagePreviewDialog>
   );
 }
 
-function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; sessionId: string }) {
+function AttachmentImage({
+  attachment,
+  sessionId,
+  messageId,
+}: {
+  attachment: Attachment;
+  sessionId: string;
+  messageId?: string;
+}) {
+  const source = useConversationSource();
   const { id, name, mime, preview } = attachment;
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
@@ -66,6 +79,16 @@ function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; se
     let release: (() => void) | undefined;
     const svg = /\.svg$/i.test(name) || mime === "image/svg+xml";
     async function load() {
+      if (source) {
+        if (!messageId) throw Error("附件所属消息不存在");
+        const result = await source.readImage(messageId, id, true);
+        if (!active) return;
+        const data = Uint8Array.from(atob(result.data), (character) => character.charCodeAt(0));
+        const objectUrl = URL.createObjectURL(new Blob([data], { type: result.mime }));
+        release = () => URL.revokeObjectURL(objectUrl);
+        setUrl(objectUrl);
+        return;
+      }
       if (desktop && previewKind(name) === "image" && !svg) {
         let source;
         try {
@@ -92,9 +115,11 @@ function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; se
       });
       if (!active) return;
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-      const source = URL.createObjectURL(new Blob([bytes], { type: svg ? "image/svg+xml" : mime }));
-      release = () => URL.revokeObjectURL(source);
-      setUrl(source);
+      const objectUrl = URL.createObjectURL(
+        new Blob([bytes], { type: svg ? "image/svg+xml" : mime }),
+      );
+      release = () => URL.revokeObjectURL(objectUrl);
+      setUrl(objectUrl);
     }
     void load().catch((reason) => {
       if (active) setError(errorText(reason));
@@ -103,7 +128,7 @@ function AttachmentImage({ attachment, sessionId }: { attachment: Attachment; se
       active = false;
       release?.();
     };
-  }, [sessionId, id, name, mime]);
+  }, [sessionId, id, name, mime, messageId, source?.readImage]);
 
   return (
     <>

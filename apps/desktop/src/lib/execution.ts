@@ -1,4 +1,4 @@
-import type { TaskExecution } from "./types";
+import type { Session, TaskExecution } from "./types";
 export type ExecutionCommand = {
   kind: "goal" | "loop";
   objective: string;
@@ -67,6 +67,30 @@ export function goalOutcome(text: string): "complete" | "blocked" | "continue" |
     (text.match(/(?:^|\n)\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/)?.[1] as
       "complete" | "blocked" | "continue" | undefined) || null
   );
+}
+
+export function reconcileCompletedExecution(session: Session): Session {
+  const task = session.execution;
+  if (task?.kind !== "goal" || task.status !== "error") return session;
+  const completed = session.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.executionId === task.id &&
+      message.status === "completed" &&
+      goalOutcome(
+        message.blocks
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join("\n"),
+      ) === "complete",
+  );
+  return completed
+    ? {
+        ...session,
+        execution: undefined,
+        status: session.status === "error" ? "completed" : session.status,
+      }
+    : session;
 }
 
 export function executionMessage(text: string) {

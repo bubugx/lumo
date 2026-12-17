@@ -566,6 +566,21 @@ try {
       ])
         pass("接入入口透明背景、无边框与窗口布局", await rpc("taskFixesLayout", scenario));
       pass("接入与测试四标签与草稿保留", await rpc("integration"));
+    } else if (automationRun && process.argv.includes("--queues-only")) {
+      await execute(
+        "swiftc",
+        [
+          "-parse-as-library",
+          resolve("scripts/fixtures/task-window-record.swift"),
+          "-o",
+          join(buildRoot, "window-recorder"),
+        ],
+        { timeout: 60000 },
+      );
+      pass(
+        "业务队列创建、确认门禁、自动接续、五阶段归属与原生界面",
+        await rpc("automationQueues", {}, 150000),
+      );
     } else if (automationRun && showcaseOnly) {
       await execute(
         "swiftc",
@@ -635,17 +650,20 @@ try {
         );
       }
     } else if (automationRun) {
-      pass(
-        "真实宿主：等待切换、两次授权、原现场恢复、依赖验收",
-        await rpc("automationLoop", {}, 150000),
-      );
-      pass(
-        "角色自动选择、指定、直接回退、有限接续与阻塞",
-        await rpc("automationPolicies", {}, 150000),
-      );
-      const management = await rpc("automationManagement", {}, 150000);
-      await assert.rejects(access(management.deletedPath));
-      pass("批量预检、自定义队列门禁、归档恢复与清理", management);
+      const settingsOnly = process.argv.includes("--settings-only");
+      if (!settingsOnly) {
+        pass(
+          "真实宿主：等待切换、两次授权、原现场恢复、依赖验收",
+          await rpc("automationLoop", {}, 150000),
+        );
+        pass(
+          "角色自动选择、指定、直接回退、有限接续与阻塞",
+          await rpc("automationPolicies", {}, 150000),
+        );
+        const management = await rpc("automationManagement", {}, 150000);
+        await assert.rejects(access(management.deletedPath));
+        pass("批量预检、自定义队列门禁、归档恢复与清理", management);
+      }
       pass("并发预设、自定义输入校验与原生保存", await rpc("automationConcurrencySettings"));
       for (const scenario of [
         { theme: "light", width: 1440, height: 940 },
@@ -687,32 +705,34 @@ try {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
       assert.equal(entries.filter((entry) => entry.kind === "turn").length, turnsBefore);
-      assert(entries.some((entry) => entry.kind === "role-selection"));
-      assert(
-        entries.some(
-          (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V1"),
-        ),
-      );
-      assert(
-        entries.some(
-          (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V2"),
-        ),
-      );
-      const approvals = entries.filter((entry) => entry.kind === "approval-response");
-      assert.equal(approvals.length, 2);
-      assert.deepEqual(
-        approvals.map((entry) => entry.index),
-        [1, 2],
-      );
-      assert(approvals.every((entry) => entry.cwd.includes("task-workspaces")));
-      assert.equal(
-        await readFile(join(project, "baseline.txt"), "utf8"),
-        "original project baseline\n",
-      );
-      pass("子进程证据：规则快照、独立现场、两次授权且原项目不被修改", {
-        processes: new Set(entries.map((entry) => entry.pid)).size,
-        approvals: approvals.length,
-      });
+      if (!settingsOnly) {
+        assert(entries.some((entry) => entry.kind === "role-selection"));
+        assert(
+          entries.some(
+            (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V1"),
+          ),
+        );
+        assert(
+          entries.some(
+            (entry) => entry.kind === "turn" && entry.instructions.includes("AUTOMATION_RULE_V2"),
+          ),
+        );
+        const approvals = entries.filter((entry) => entry.kind === "approval-response");
+        assert.equal(approvals.length, 2);
+        assert.deepEqual(
+          approvals.map((entry) => entry.index),
+          [1, 2],
+        );
+        assert(approvals.every((entry) => entry.cwd.includes("task-workspaces")));
+        assert.equal(
+          await readFile(join(project, "baseline.txt"), "utf8"),
+          "original project baseline\n",
+        );
+        pass("子进程证据：规则快照、独立现场、两次授权且原项目不被修改", {
+          processes: new Set(entries.map((entry) => entry.pid)).size,
+          approvals: approvals.length,
+        });
+      }
     } else if (summaryRun) {
       const prepared = await rpc("summaryPrepare");
       await execute(

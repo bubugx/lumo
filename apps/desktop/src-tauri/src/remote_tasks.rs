@@ -117,6 +117,7 @@ pub(crate) fn submit(
             create: vec![base],
             invalidate_native: vec![],
             archive: Default::default(),
+            relocate: Default::default(),
         },
     )?;
     let spec = PreparedTurn {

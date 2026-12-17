@@ -15,6 +15,56 @@ import { useTaskInbox, emptyInboxPage } from "../src/lib/task-inbox";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
+
+test("desktop message edits preserve native edit semantics and bind the original session", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, (session) => ({
+    ...session,
+    messages: [
+      {
+        id: "user",
+        role: "user",
+        name: "你",
+        time: 1,
+        blocks: [{ id: "text", type: "text", text: "before" }],
+      },
+    ],
+  }));
+  await request("send_message", {
+    sessionId: id,
+    sourceMessageId: "user",
+    edit: true,
+    text: "after",
+    clientMessageId: crypto.randomUUID(),
+  });
+  expect(useHub.getState().send).toHaveBeenCalledWith(
+    "after",
+    [],
+    expect.objectContaining({ sessionId: id, editMessageId: "user" }),
+  );
+});
+
+test("desktop message removal validates ownership and current session state", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const remove = vi.fn();
+  useHub.setState({ removeMessages: remove });
+  patchSession(id, (session) => ({
+    ...session,
+    messages: [
+      { id: "owned", role: "assistant", name: "Codex", time: 1, status: "completed", blocks: [] },
+    ],
+  }));
+  await expect(request("remove_message", { sessionId: id, messageId: "foreign" })).rejects.toThrow(
+    "消息不存在",
+  );
+  patchSession(id, (session) => ({ ...session, status: "thinking" }));
+  await expect(request("remove_message", { sessionId: id, messageId: "owned" })).rejects.toThrow(
+    "停止任务",
+  );
+  patchSession(id, (session) => ({ ...session, status: "idle" }));
+  await request("remove_message", { sessionId: id, messageId: "owned" });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(id, ["owned"]);
+});
 beforeEach(async () => {
   invalidateModelCatalogs();
   mock.call.mockReset();

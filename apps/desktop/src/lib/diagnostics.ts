@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { monitorEventLoop } from "./event-loop-monitor";
 export type ClientLogs = {
   filename: string;
   text: string;
@@ -49,11 +50,18 @@ export async function collectLogs(start: number, end: number): Promise<ClientLog
     truncated: false,
   };
 }
+let stopEventLoopMonitor: (() => void) | undefined;
 export function initDiagnostics() {
   const surface = new URLSearchParams(location.search).has("pet")
     ? "frontend_pet"
     : "frontend_main";
   diagnostic("app_start", surface);
+  if (surface === "frontend_main") {
+    stopEventLoopMonitor?.();
+    stopEventLoopMonitor = monitorEventLoop((delay) =>
+      diagnostic("native_ok", "frontend_main_thread_lag", delay),
+    );
+  }
   const navigation = performance.getEntriesByType("navigation")[0] as
     PerformanceNavigationTiming | undefined;
   if (surface === "frontend_main" && navigation?.type === "reload")

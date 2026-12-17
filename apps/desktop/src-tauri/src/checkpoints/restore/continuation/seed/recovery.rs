@@ -89,6 +89,7 @@ fn detach(
                 create: vec![],
                 invalidate_native: vec![session.into()],
             archive: Default::default(),
+                relocate: Default::default(),
             },
         )?
         .event

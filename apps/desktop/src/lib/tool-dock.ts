@@ -1,3 +1,4 @@
+import { computerReference } from "./computer-identity";
 import { create } from "zustand";
 
 export type ToolKind =
@@ -181,7 +182,8 @@ export const useToolDock = create<{
         (tab) =>
           (tab.kind === "files" || tab.kind === "sources") &&
           tab.sessionId === sessionId &&
-          (tab.cwd === cwd || (!tab.cwd && !!tab.sourceRevision)),
+          (tab.cwd === cwd ||
+            (!tab.cwd && (!!tab.sourceRevision || !!computerReference(sessionId)))),
       );
       const files = viewer?.files ?? [];
       const existing = files.find((file) => file.path === path && file.diffRunId === diffRunId);

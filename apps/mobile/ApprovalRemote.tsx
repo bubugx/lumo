@@ -1,21 +1,38 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, Pressable } from "react-native";
 import type { RemoteApproval } from "@lumo/protocol/remote-types";
 import { connection } from "./connection";
 import { Glass, Action } from "./MobileControls";
-import { colors, warn } from "./mobile-theme";
+import { colors } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 export function ApprovalRemote({
   sessionId,
   messageId,
   approval,
+  connected = connection.state.status === "connected",
 }: {
   sessionId: string;
   messageId: string;
   approval: RemoteApproval;
+  connected?: boolean;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const identity = `${connection.state.activeDeviceId}:${sessionId}:${messageId}:${approval.id}`;
+  const current = useRef(identity);
+  const generation = useRef(0);
+  if (current.current !== identity) {
+    current.current = identity;
+    generation.current++;
+  }
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const raw = Array.isArray(approval.input?.questions) ? approval.input.questions : [];
   const questions = raw.length
     ? raw.map((q: any, i: number) => ({
@@ -27,6 +44,10 @@ export function ApprovalRemote({
       }))
     : [{ id: "answer", title: approval.title || "请补充信息", options: [] }];
   const respond = async (allow: boolean) => {
+    if (!connected || busy) return;
+    const owner = identity,
+      version = generation.current;
+    setError("");
     setBusy(true);
     try {
       await connection.request("respond_approval", {
@@ -37,9 +58,11 @@ export function ApprovalRemote({
         answer: approval.question ? JSON.stringify(answers) : undefined,
       });
     } catch (e) {
-      warn((e as Error).message);
+      if (mounted.current && current.current === owner && generation.current === version)
+        setError(`审批结果尚未确认，请连接恢复后核对审批状态，再手动重试。${(e as Error).message}`);
     } finally {
-      setBusy(false);
+      if (mounted.current && current.current === owner && generation.current === version)
+        setBusy(false);
     }
   };
   const command = approval.command || approval.input?.command;
@@ -93,16 +116,25 @@ export function ApprovalRemote({
           )}
         </View>
       )}
+      {!!error && (
+        <Text accessibilityRole="alert" style={styles.approvalBody}>
+          {error}
+        </Text>
+      )}
       <View style={styles.inlineActions}>
         <Action
           secondary
           title={approval.question ? "取消" : "拒绝"}
-          disabled={busy}
+          disabled={busy || !connected}
           onPress={() => void respond(false)}
         />
         <Action
           title={approval.question ? "提交回答" : "允许"}
-          disabled={busy || (approval.question && questions.some((q) => !answers[q.id]?.trim()))}
+          disabled={
+            busy ||
+            !connected ||
+            (approval.question && questions.some((q) => !answers[q.id]?.trim()))
+          }
           onPress={() => void respond(true)}
         />
       </View>

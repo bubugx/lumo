@@ -4,6 +4,7 @@ import { VOICE_HIDE_DELAY_MS } from "./voice-motion";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { call, desktop } from "./bridge";
 import { useHub } from "./store";
+import { projectVoiceOutput, type VoiceOutput } from "./voice-output";
 import { composerDraftKey, readVoiceDraft, writeVoiceDraft } from "./composer-draft";
 import {
   emptyVoice,
@@ -15,6 +16,37 @@ import {
 
 export const voiceShortcut = /Mac/.test(navigator.platform) ? "⌘ ⇧ Space" : "Ctrl + Shift + Space";
 export const useVoice = create<{ state: VoiceState }>(() => ({ state: { ...emptyVoice } }));
+export const useVoiceOutput = create<{ output: VoiceOutput | null }>(() => ({ output: null }));
+let outputRun:
+  | { target: VoiceTarget; baseline: Set<string>; sessions: Set<string>; request: string }
+  | undefined;
+function publishOutput(output: VoiceOutput | null) {
+  clearTimeout(overlayHideTimer);
+  useVoiceOutput.setState({ output });
+  if (desktop) void emitTo("voice", "voice-output", output).catch(() => {});
+}
+function refreshOutput() {
+  if (!outputRun) return;
+  const hub = useHub.getState();
+  const run = outputRun;
+  const session = run.target.sessionId
+    ? hub.sessions.find((session) => session.id === run.target.sessionId)
+    : hub.sessions.find(
+        (session) =>
+          !run.sessions.has(session.id) && session.workspaceId === run.target.workspaceId,
+      );
+  if (!run.target.sessionId && session)
+    run.target = { ...run.target, sessionId: session.id, name: session.name || "新会话" };
+  if (!session && !run.target.sessionId) return;
+  const output = { target: run.target, ...projectVoiceOutput(session, run.baseline, run.request) };
+  const previous = useVoiceOutput.getState().output;
+  if (JSON.stringify(output) !== JSON.stringify(previous)) publishOutput(output);
+}
+export async function closeVoice() {
+  outputRun = undefined;
+  publishOutput(null);
+  await voice.cancel();
+}
 export type VoiceSettings = { background: boolean; language: "zh-CN" | "en-US" };
 function readSettings(): VoiceSettings {
   try {
@@ -49,7 +81,7 @@ export async function setVoiceSettings(patch: Partial<VoiceSettings>) {
 }
 function validTarget(target: VoiceTarget) {
   const hub = useHub.getState();
-  if (!hub.workspaces.some((w) => w.id === target.workspaceId))
+  if (target.workspaceId && !hub.workspaces.some((w) => w.id === target.workspaceId))
     throw new Error("目标项目已移除，请取消后选择其他项目。");
   if (
     target.sessionId &&
@@ -105,16 +137,40 @@ export const voice = new VoiceController({
     }
     const submit = composers.get(key);
     if (!submit) throw new Error("目标输入框暂不可用，请打开原会话后重试。文字已保留。");
-    await submit(text);
+    const previous = outputRun;
+    const previousOutput = useVoiceOutput.getState().output;
+    if (voice.state.background) {
+      const hub = useHub.getState();
+      outputRun = {
+        target: { ...target },
+        request: text,
+        baseline: new Set(
+          hub.sessions
+            .find((session) => session.id === target.sessionId)
+            ?.messages.map((message) => message.id),
+        ),
+        sessions: new Set(hub.sessions.map((session) => session.id)),
+      };
+      publishOutput({ target, status: "正在提交消息…", text: "", pending: true });
+    }
+    try {
+      await submit(text);
+      refreshOutput();
+    } catch (error) {
+      outputRun = previous;
+      publishOutput(previousOutput);
+      throw error;
+    }
     if (readVoiceDraft(target.workspaceId, target.sessionId).trim() === text)
       writeVoiceDraft(target.workspaceId, target.sessionId, "");
   },
   changed: (state) => {
+    if (disposed) return;
     clearTimeout(overlayHideTimer);
     useVoice.setState({ state });
     if (desktop) {
       void emitTo("voice", "voice-state", state).catch(() => {});
-      if (state.phase === "idle")
+      if (state.phase === "idle" && !useVoiceOutput.getState().output)
         overlayHideTimer = setTimeout(
           () => {
             if (voice.state.phase === "idle")
@@ -126,57 +182,122 @@ export const voice = new VoiceController({
   },
 });
 let initialization: Promise<void> | undefined;
+let disposed = false;
+const subscriptions = new Set<() => void>();
+function retainSubscription(unsubscribe: () => void) {
+  // A native listen() may finish after Vite has already replaced this module.
+  if (disposed) unsubscribe();
+  else subscriptions.add(unsubscribe);
+}
+function clearSubscriptions() {
+  for (const unsubscribe of subscriptions) unsubscribe();
+  subscriptions.clear();
+}
+function disposeVoice() {
+  clearSubscriptions();
+  outputRun = undefined;
+  void voice.cancel();
+  disposed = true;
+  clearTimeout(overlayHideTimer);
+}
+if (import.meta.hot) {
+  // Multiple importers can evaluate an update before React refresh completes.
+  // Keep only one owner of the native listeners across those evaluations.
+  import.meta.hot.data.disposeVoice?.();
+  import.meta.hot.data.disposeVoice = disposeVoice;
+  import.meta.hot.dispose(disposeVoice);
+}
 export function initVoice() {
   return (initialization ??= (async () => {
-    window.addEventListener("lumo:draft-updated", (event) => {
+    retainSubscription(
+      useHub.subscribe((state, previous) => {
+        if (state.sessions !== previous.sessions) refreshOutput();
+      }),
+    );
+    const draftUpdated = (event: Event) => {
       const target = voice.state.target;
       const detail = (event as CustomEvent<{ key: string; draft: { text: string } }>).detail;
       if (target && detail.key === composerDraftKey(target.workspaceId, target.sessionId))
         voice.syncDraft(target, detail.draft.text);
-    });
+    };
+    window.addEventListener("lumo:draft-updated", draftUpdated);
+    retainSubscription(() => window.removeEventListener("lumo:draft-updated", draftUpdated));
     if (!desktop) return;
-    await listen<VoiceEvent>("voice-event", (event) => voice.receive(event.payload));
-    await listen<string>("voice-action", (event) => {
-      const action = event.payload;
-      if (action === "sync") {
-        void emitTo("voice", "voice-state", voice.state);
-        return;
-      }
-      if (action === "toggle") {
-        if (["starting", "listening"].includes(voice.state.phase)) {
-          void voice.stop();
+    retainSubscription(
+      await listen<VoiceEvent>("voice-event", (event) => {
+        if (!disposed) voice.receive(event.payload);
+      }),
+    );
+    if (disposed) return;
+    retainSubscription(
+      await listen<string>("voice-action", (event) => {
+        if (disposed) return;
+        const action = event.payload;
+        if (action === "sync") {
+          void emitTo("voice", "voice-state", voice.state);
+          void emitTo("voice", "voice-output", useVoiceOutput.getState().output);
           return;
         }
-        if (voice.state.phase !== "idle") {
-          void call("voice_overlay", { visible: true });
-          return;
+        if (action === "toggle") {
+          if (["starting", "listening"].includes(voice.state.phase)) {
+            void voice.stop();
+            return;
+          }
+          if (voice.state.phase !== "idle") {
+            if (["review", "error"].includes(voice.state.phase) && voice.state.target)
+              void openVoice(voice.state.target);
+            else void call("voice_overlay", { visible: true });
+            return;
+          }
+          const hub = useHub.getState();
+          const session = hub.sessions.find((s) => s.id === hub.activeSession && !s.archivedAt);
+          void openVoice({
+            sessionId: session?.id,
+            workspaceId: session?.workspaceId || hub.activeWorkspace || "",
+            name: session?.name || "新会话",
+          });
         }
-        const hub = useHub.getState();
-        const session = hub.sessions.find((s) => s.id === hub.activeSession && !s.archivedAt);
-        if (!session) {
-          hub.notify("请先打开一个会话，再使用后台语音输入。");
+        if (action === "stop") void voice.stop();
+        if (action === "cancel") void closeVoice();
+        if (action === "record") {
+          const target = voice.state.target || useVoiceOutput.getState().output?.target;
+          if (target) void voice.start(target, true);
+        }
+        if (action === "open-session") {
+          const target = useVoiceOutput.getState().output?.target || voice.state.target;
+          if (target)
+            useHub.getState().update({
+              activeSession: target.sessionId || "",
+              activeWorkspace: target.workspaceId,
+              page: "workbench",
+            });
           void call("focus_main");
-          return;
         }
-        void openVoice({
-          sessionId: session.id,
-          workspaceId: session.workspaceId,
-          name: session.name || "当前会话",
-        });
-      }
-      if (action === "stop") void voice.stop();
-      if (action === "cancel") void voice.cancel();
-      if (action === "record" && voice.state.target) void voice.start(voice.state.target, true);
-      if (action === "send") void voice.requestSend();
-      if (action.startsWith("edit:")) voice.edit(action.slice(5, 16005));
-    });
+        if (action === "send") void voice.requestSend();
+        if (["settings:dictation", "settings:microphone", "settings:speech"].includes(action))
+          void call("voice_open_settings", { section: action.slice(9) }).catch((e) =>
+            useHub.getState().notify(String(e)),
+          );
+        if (action.startsWith("edit:")) {
+          const target = useVoiceOutput.getState().output?.target;
+          if (voice.state.phase === "idle" && target) voice.open(target);
+          voice.edit(action.slice(5, 16005));
+        }
+      }),
+    );
+    if (disposed) return;
     if (useVoiceSettings.getState().settings.background)
       await setVoiceSettings({ background: true });
-  })());
+  })().catch((error) => {
+    clearSubscriptions();
+    initialization = undefined;
+    throw error;
+  }));
 }
 export async function startVoice(target: VoiceTarget, background = false) {
   await initVoice();
-  if (voice.state.phase !== "idle") return;
+  if (["starting", "listening", "processing", "sending"].includes(voice.state.phase)) return;
+  if (voice.state.phase !== "idle") await voice.cancel();
   if (background && desktop) {
     try {
       await call("voice_overlay", { visible: true });
@@ -190,14 +311,20 @@ export async function startVoice(target: VoiceTarget, background = false) {
 
 export async function openVoice(target: VoiceTarget) {
   await initVoice();
-  if (voice.state.phase !== "idle") return;
-  voice.open(target);
+  if (!["idle", "review", "error"].includes(voice.state.phase)) return;
+  if (voice.state.phase === "idle") voice.open(target);
+  else target = voice.state.target || target;
+  const id = voice.state.id;
   if (desktop) {
     try {
       await call("voice_overlay", { visible: true });
     } catch (error) {
-      await voice.cancel();
+      if (voice.state.id === id) await voice.cancel();
       useHub.getState().notify(String(error));
+      return;
     }
   }
+  // Escape or a newer invocation may have taken ownership while the window opened.
+  if (voice.state.id === id && ["review", "error"].includes(voice.state.phase))
+    await voice.start(target, true);
 }

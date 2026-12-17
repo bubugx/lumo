@@ -22,7 +22,7 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
     update({ ...previous, backgroundOnly: !enabled, backgroundOnlyRevision: revision });
     try {
       await useHub.getState().save();
-      setFeedback(!enabled ? "已开启仅后台执行" : "已关闭仅后台执行，恢复原有执行方式");
+      setFeedback(!enabled ? "已开启仅后台执行" : "已关闭仅后台执行");
     } catch (error) {
       if (
         useHub.getState().plugins.find((p) => p.id === pluginId)?.settings
@@ -39,9 +39,7 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
       <div className="setting-row">
         <div>
           <strong id="skydive-background-title">仅后台执行</strong>
-          <p id="skydive-background-description">
-            默认关闭。开启后只操作后台应用，不主动切换前台；不支持后台操作时停止并反馈。
-          </p>
+          <p id="skydive-background-description">只操作后台应用，不支持时停止。</p>
         </div>
         <Button
           role="switch"
@@ -55,14 +53,12 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
           <span />
         </Button>
       </div>
-      <p>
-        开启时会拒绝前台激活、Computer Use
-        前台路径、带修饰键的快捷键及主屏幕截图，仍可读取应用界面。
-        请让目标应用留在后台。目标应用仍可能自行切到前台；检测到变化后会停止后续步骤，已发出的操作不会重试。
-      </p>
-      {enabled && !plugin.enabled && (
-        <p>启用 Skydive 后才能执行后台输入；当前设置仍会阻止前台兜底。</p>
-      )}
+      <details className="settings-help">
+        <summary>后台执行限制</summary>
+        <p>禁止前台激活、前台操作兜底、带修饰键的快捷键和主屏幕截图，仍可读取应用界面。</p>
+        <p>目标应用自行切到前台时，停止后续步骤；已发出的操作不会重试。</p>
+      </details>
+      {enabled && !plugin.enabled && <p>启用 Skydive 后生效；当前设置仍禁止前台兜底。</p>}
       {feedback && <p role="status">{feedback}</p>}
     </section>
   );

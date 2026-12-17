@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
-import { colors, warn } from "./mobile-theme";
+import { colors } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 const labels: Record<string, string> = {
@@ -34,9 +34,24 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
   useEffect(() => {
     if (session?.teamRun?.interaction?.id) setExpanded(true);
   }, [session?.id, session?.teamRun?.interaction?.id]);
+  const [error, setError] = useState("");
+  const identity = `${connection.state.activeDeviceId}:${session?.id}:${session?.teamRun?.id}`;
+  const current = useRef(identity);
+  const generation = useRef(0);
+  if (current.current !== identity) {
+    current.current = identity;
+    generation.current++;
+  }
+  useEffect(() => {
+    setError("");
+  }, [identity]);
   const team = session?.teamRun;
   if (!team || !session) return null;
   const control = async (action: string) => {
+    if (!connected || busy) return;
+    const owner = identity,
+      version = generation.current;
+    setError("");
     setBusy(true);
     try {
       await connection.request("manage_team", {
@@ -45,13 +60,19 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
         action,
       });
     } catch (error) {
-      warn((error as Error).message);
+      if (current.current === owner && generation.current === version)
+        setError(`操作结果尚未确认，请核对团队状态后手动重试。${(error as Error).message}`);
     } finally {
       setBusy(false);
     }
   };
   return (
     <View style={styles.composerAttachment}>
+      {!!error && (
+        <Text accessibilityRole="alert" style={styles.smallMuted}>
+          {error}
+        </Text>
+      )}
       <View style={{ paddingVertical: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Pressable
@@ -326,8 +347,20 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
   const request = session.teamRun!.interaction!,
     [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const identity = `${connection.state.activeDeviceId}:${session.id}:${request.id}`;
+  const current = useRef(identity);
+  const generation = useRef(0);
+  if (current.current !== identity) {
+    current.current = identity;
+    generation.current++;
+  }
   const question = request.kind === "question";
   const respond = async (approve: boolean, roleId?: string) => {
+    if (!connected || busy) return;
+    const owner = identity,
+      version = generation.current;
+    setError("");
     setBusy(true);
     try {
       await connection.request("manage_team", {
@@ -341,7 +374,8 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
         agentId: session.agentId,
       });
     } catch (e) {
-      warn((e as Error).message);
+      if (current.current === owner && generation.current === version)
+        setError(`操作结果尚未确认，请核对团队状态后手动重试。${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -373,6 +407,11 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
       <Text style={{ color: colors.text, fontWeight: "600" }}>
         {question ? "确认需求后继续" : "补充团队角色"}
       </Text>
+      {!!error && (
+        <Text accessibilityRole="alert" style={styles.smallMuted}>
+          {error}
+        </Text>
+      )}
       <Text style={{ color: colors.text, lineHeight: 22 }}>{request.question}</Text>
       {question &&
         request.options.map((option) => (

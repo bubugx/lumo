@@ -10,16 +10,22 @@ export function message(
     onClose,
     description,
     details,
+    action,
   }: {
     duration?: number;
     container?: Element;
     onClose?: () => void;
     description?: string;
     details?: string;
+    action?: { label: string; onClick: () => void };
   } = {},
 ): () => void {
   if (!content) return () => {};
-  const owner = container || [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+  const owner =
+    container ||
+    [...document.querySelectorAll("dialog[open]")].at(-1) ||
+    [...document.querySelectorAll('[role="dialog"][data-state="open"]')].at(-1) ||
+    document.body;
   let region = owner.querySelector(":scope > .lumo-messages");
   if (!region) {
     region = document.createElement("div");
@@ -61,6 +67,14 @@ export function message(
     text.append(disclosure);
   }
   const close = document.createElement("button");
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "lumo-button secondary lumo-message-action";
+    button.textContent = action.label;
+    button.onclick = action.onClick;
+    text.append(button);
+  }
   close.type = "button";
   close.className = "lumo-message-close";
   close.setAttribute("aria-label", "关闭提示");

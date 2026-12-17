@@ -6,6 +6,7 @@ import "./pet.less";
 import "./theme.less";
 import "./onboarding.less";
 import "./quick-starts.less";
+import "./motion.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
 import { prepareOnboarding } from "./lib/onboarding";

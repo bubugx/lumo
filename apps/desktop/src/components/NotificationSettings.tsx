@@ -66,12 +66,7 @@ export function NotificationSettings({
   return (
     <section className={`notification-settings ${compact ? "notification-settings-compact" : ""}`}>
       <div className="settings-heading">
-        <div>
-          {!compact && <h1>消息通知</h1>}
-          <p>
-            配置通知渠道并绑定定时任务，也可以开启聊天任务控制，从已授权的客户端派发任务、查询状态和接收结果。未绑定通知渠道时默认使用系统通知。
-          </p>
-        </div>
+        <div>{!compact && <h1>消息通知</h1>}</div>
         <Button
           className="primary"
           onClick={() =>
@@ -93,7 +88,7 @@ export function NotificationSettings({
         <Bell size={20} />
         <div>
           <strong>系统通知</strong>
-          <p>默认接收方式。请在系统设置中允许 Lumo 通知。</p>
+          <p>默认接收方式，需在系统设置中允许通知。</p>
         </div>
         <Button
           loading={pending === "system"}
@@ -127,8 +122,7 @@ export function NotificationSettings({
       ) : channels.length === 0 ? (
         <div className="notification-empty">
           <Bell size={24} />
-          <strong>添加你的第一个通知渠道</strong>
-          <p>支持微信、飞书、企微、钉钉、Slack、Telegram、QQ、ntfy 和自定义 Webhook。</p>
+          <strong>暂无通知渠道</strong>
         </div>
       ) : (
         <div className="notification-channels">
@@ -202,10 +196,10 @@ export function NotificationSettings({
           ))}
         </div>
       )}
-      <p className="notification-footnote">
-        通知包含任务结果摘要和交付文件名，完整结果可在 Lumo
-        查看。凭据仅保存在本机；定时任务会在客户端运行且电脑唤醒时触发。
-      </p>
+      <details className="settings-help">
+        <summary>通知内容与运行条件</summary>
+        <p>通知包含任务摘要与文件名，凭据保存在本机。定时任务需要 Lumo 运行且电脑唤醒。</p>
+      </details>
       {editing && (
         <ChannelForm
           channel={editing}

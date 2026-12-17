@@ -53,6 +53,7 @@ pub struct Management {
     pub role: Option<super::roles::Choice>,
     pub workspace: Option<super::workspace::Workspace>,
     pub waiting_reason: Option<String>,
+    pub queue_confirmation_required: bool,
     pub waiting_suspended: bool,
     pub resumed_approval: Option<String>,
     pub checkpoint_error: Option<String>,
@@ -63,7 +64,9 @@ pub struct Management {
 pub struct Column {
     pub id: String,
     pub name: String,
-    pub stage: String,
+    // Preserve queue IDs from old settings while retiring their stage binding.
+    #[serde(default, rename = "stage", skip_serializing)]
+    pub _legacy_stage: Option<String>,
     pub automatic: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,8 +75,12 @@ pub struct Settings {
     pub revision: u64,
     pub enabled: bool,
     pub concurrency: u32,
-    pub max_waiting: u32,
+    // Read legacy settings without retaining or enforcing their waiting quota.
+    #[serde(default, rename = "maxWaiting", skip_serializing)]
+    pub _legacy_max_waiting: Option<Value>,
     pub rules: String,
+    #[serde(default)]
+    pub mention_ids: Vec<String>,
     pub notification_channel_ids: Vec<String>,
     pub columns: Vec<Column>,
     pub retention_days: Option<u32>,
@@ -84,8 +91,9 @@ impl Default for Settings {
             revision: 0,
             enabled: false,
             concurrency: 2,
-            max_waiting: 4,
+            _legacy_max_waiting: None,
             rules: String::new(),
+            mention_ids: vec![],
             notification_channel_ids: vec![],
             columns: vec![],
             retention_days: None,
@@ -128,6 +136,11 @@ pub(super) fn validate_dependencies(
     let Some(policy) = policy else {
         return Ok(());
     };
+    if let Some(id) = &policy.column_id {
+        if !settings_on(db)?.columns.iter().any(|column| column.id == *id) {
+            return Err("任务队列已不可用，请重新选择队列".into());
+        }
+    }
     let mut pending = policy.dependencies.clone();
     let mut visited = std::collections::HashSet::new();
     while let Some(next) = pending.pop() {
@@ -177,9 +190,12 @@ pub(super) fn validate_policy(policy: &Policy) -> Result<(), String> {
 }
 fn validate_settings(value: &Settings) -> Result<(), String> {
     if !(1..=8).contains(&value.concurrency)
-        || !(1..=16).contains(&value.max_waiting)
         || value.rules.len() > 32000
         || value.rules.contains('\0')
+        || value.mention_ids.len() > 100
+        || value.mention_ids.iter().any(|id| {
+            id.len() > 4000 || id.strip_prefix("resource:").is_none_or(|id| host_store::valid_id(id).is_err())
+        })
         || value.columns.len() > 20
         || value.notification_channel_ids.len() > 20
         || value
@@ -193,12 +209,11 @@ fn validate_settings(value: &Settings) -> Result<(), String> {
         host_store::valid_id(&column.id)?;
         if !ids.insert(&column.id)
             || ["clarify", "ready", "running", "review", "done"].contains(&column.id.as_str())
-            || !["clarify", "ready", "running", "review", "done"].contains(&column.stage.as_str())
             || column.name.trim().is_empty()
             || column.name.chars().count() > 30
             || column.name.chars().any(char::is_control)
         {
-            return Err("自定义队列名称、标识或阶段类别无效".into());
+            return Err("任务队列名称或标识无效".into());
         }
     }
     for id in &value.notification_channel_ids {
@@ -216,33 +231,55 @@ pub async fn task_automation_settings(app: AppHandle) -> Result<Settings, String
 #[tauri::command]
 pub async fn task_automation_save(
     app: AppHandle,
-    mut settings: Settings,
+    settings: Settings,
 ) -> Result<Settings, String> {
-    validate_settings(&settings)?;
     let store = app.state::<crate::Hub>().host.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Settings, String> {
-        let db = store.connection()?; let tx = write_transaction(&db)?;
-        let revision: i64 = tx.query_row("SELECT revision FROM task_automation_settings WHERE id=1", [], |r| r.get(0)).optional().map_err(error)?.unwrap_or(0);
-        if settings.revision != revision as u64 { return Err("调度设置已更新，请重新载入后保存".into()); }
-        // A removed queue must be empty; migration is an explicit per-task action.
-        let previous = settings_on(&tx)?;
-        for column in previous.columns.iter().filter(|c| !settings.columns.iter().any(|n| n.id == c.id && n.stage == c.stage)) {
-            let count: i64 = tx.query_row("SELECT COUNT(*) FROM task_inbox WHERE json_extract(document,'$.automation.columnId')=?1", [&column.id], |r| r.get(0)).map_err(error)?;
-            if count > 0 { return Err("自定义队列仍有任务，请先移出再删除队列".into()); }
-        }
-        settings.revision += 1;
-        tx.execute("INSERT INTO task_automation_settings VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,document=excluded.document", params![settings.revision as i64, serde_json::to_string(&settings).map_err(error)?]).map_err(error)?;
-        tx.commit().map_err(error)?; Ok(settings)
-    }).await.map_err(error)??;
+    let result = tauri::async_runtime::spawn_blocking(move || save_settings(&store, settings)).await.map_err(error)??;
     changed(&app);
     wake(&app);
     Ok(result)
+}
+pub(super) fn save_settings(store: &HostStore, mut settings: Settings) -> Result<Settings, String> {
+    validate_settings(&settings)?;
+    for column in &mut settings.columns {
+        column.name = column.name.trim().into();
+    }
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    let revision: i64 = tx
+        .query_row(
+            "SELECT revision FROM task_automation_settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error)?
+        .unwrap_or(0);
+    if settings.revision != revision as u64 {
+        return Err("调度设置已更新，请重新载入后保存".into());
+    }
+    // A removed queue must be empty; migration is an explicit per-task action.
+    let previous = settings_on(&tx)?;
+    for column in previous
+        .columns
+        .iter()
+        .filter(|c| !settings.columns.iter().any(|n| n.id == c.id))
+    {
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM task_inbox WHERE json_extract(document,'$.automation.columnId')=?1", [&column.id], |r| r.get(0)).map_err(error)?;
+        if count > 0 {
+            return Err("自定义队列仍有任务，请先移出再删除队列".into());
+        }
+    }
+    settings.revision += 1;
+    tx.execute("INSERT INTO task_automation_settings VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,document=excluded.document", params![settings.revision as i64, serde_json::to_string(&settings).map_err(error)?]).map_err(error)?;
+    tx.commit().map_err(error)?;
+    Ok(settings)
 }
 
 pub(super) fn all(store: &HostStore) -> Result<Vec<Item>, String> {
     all_on(&store.connection()?)
 }
-fn all_on(db: &rusqlite::Connection) -> Result<Vec<Item>, String> {
+pub(super) fn all_on(db: &rusqlite::Connection) -> Result<Vec<Item>, String> {
     let mut q = db.prepare("SELECT id FROM task_inbox WHERE state!='dismissed' ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 10000").map_err(error)?;
     let ids = q
         .query_map([], |r| r.get::<_, String>(0))
@@ -292,6 +329,34 @@ fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String
     Ok(())
 }
 pub(super) fn wait_reason(item: &Item, items: &[Item], config: &Settings) -> Option<String> {
+    start_wait_reason(item, items, config, true)
+}
+
+/// Recheck the queue policy in the transaction that actually schedules a turn.
+pub(super) fn automatic_dispatch_allowed_on(
+    db: &rusqlite::Connection,
+    item: &Item,
+) -> Result<bool, String> {
+    let config = settings_on(db)?;
+    let items = all_on(db)?;
+    Ok(config.enabled
+        && item.management.archived_at.is_none()
+        && item.management.error.is_none()
+        && item
+            .draft
+            .automation
+            .as_ref()
+            .is_some_and(|policy| policy.enabled && item.management.attempt < policy.max_attempts)
+        && wait_reason(item, &items, &config).is_none()
+        && capacity(item, &items, &config).is_ok())
+}
+
+pub(super) fn start_wait_reason(
+    item: &Item,
+    items: &[Item],
+    config: &Settings,
+    automatic: bool,
+) -> Option<String> {
     let policy = item.draft.automation.as_ref()?;
     for id in &policy.dependencies {
         if id == &item.id {
@@ -305,16 +370,20 @@ pub(super) fn wait_reason(item: &Item, items: &[Item], config: &Settings) -> Opt
         }
     }
     if let Some(id) = &policy.column_id {
-        if let Some(column) = config.columns.iter().find(|c| c.id == *id) {
-            if item.stage.as_deref() == Some(column.stage.as_str()) && !column.automatic {
+        match config.columns.iter().find(|c| c.id == *id) {
+            Some(column) if automatic && !column.automatic => {
                 return Some(format!("等待{}确认", column.name));
             }
+            None => return Some("任务队列已不可用，请重新选择队列".into()),
+            _ => {}
         }
     }
     None
 }
+
 pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(), String> {
     item.management.waiting_reason = None;
+    item.management.queue_confirmation_required = false;
     item.management.notification_error = db.query_row("SELECT state FROM task_automation_notices WHERE task_id=?1 ORDER BY rowid DESC LIMIT 1", [&item.id], |r| r.get::<_, String>(0)).optional().map_err(error)?.filter(|state| ["error", "unknown"].contains(&state.as_str())).map(|_| "部分通知未确认送达，请在任务中心处理；可到消息通知设置检查渠道".into());
     if item.management.archived_at.is_some() {
         return Ok(());
@@ -345,14 +414,15 @@ pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(
             }
         }
         let config = settings_on(db)?;
-        if let Some(column) = config
-            .columns
-            .iter()
-            .find(|c| Some(&c.id) == policy.column_id.as_ref())
-        {
-            if item.stage.as_deref() == Some(column.stage.as_str()) && !column.automatic {
-                item.management.waiting_reason = Some(format!("等待{}确认", column.name));
-            }
+        if let Some(id) = &policy.column_id {
+            item.management.waiting_reason = match config.columns.iter().find(|c| c.id == *id) {
+                Some(column) if !column.automatic => {
+                    item.management.queue_confirmation_required = true;
+                    Some(format!("等待{}确认", column.name))
+                },
+                None => Some("任务队列已不可用，请重新选择队列".into()),
+                _ => None,
+            };
         }
     }
     Ok(())
@@ -373,7 +443,7 @@ pub(super) fn snapshot_rules(
     let config = settings(store)?;
     item.management.rules_snapshot = format!(
         "{}\n{}",
-        config.rules,
+        super::dispatch::display_text(&config.rules),
         draft
             .automation
             .as_ref()
@@ -385,6 +455,25 @@ pub(super) fn snapshot_rules(
     item.management.error = None;
     item.management.waiting_reason = None;
     Ok(())
+}
+
+pub(super) fn rule_mentions(store: &HostStore, snapshot: &Value) -> Result<Vec<String>, String> {
+    let ids = settings(store)?.mention_ids;
+    for mention in &ids {
+        let id = mention.strip_prefix("resource:").ok_or("调度规则引用无效，请重新选择共享资源")?;
+        let resource = snapshot["resources"].as_array().into_iter().flatten()
+            .find(|resource| resource["id"] == id)
+            .ok_or("调度规则引用的资源已移除，请重新选择")?;
+        let path = std::path::Path::new(resource["path"].as_str().unwrap_or_default());
+        let root = snapshot["libraryRoot"].as_str().unwrap_or_default();
+        if root.is_empty() || path == std::path::Path::new(root) || !path.starts_with(root)
+            || path.components().any(|part| matches!(part, std::path::Component::ParentDir))
+            || !["skill", "rule", "knowledge", "mcp"].contains(&resource["kind"].as_str().unwrap_or_default())
+        {
+            return Err("执行电脑规则只能引用共享库资源，请重新选择".into());
+        }
+    }
+    Ok(ids)
 }
 
 pub async fn start_item(
@@ -416,29 +505,17 @@ pub async fn start_item(
     if let Err(reason) = capacity(&candidate, &items, &config) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
-    if config.max_waiting > 0
-        && items
-            .iter()
-            .filter(|i| i.execution_waiting.is_some())
-            .count()
-            >= config.max_waiting as usize
-    {
-        if automatic {
-            return Ok(item.clone());
-        }
-        return Err("保留的等待进程已达上限，请先处理待办".into());
-    }
     validate(&draft)?;
     validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
-    if let Some(reason) = wait_reason(&candidate, &items, &config) {
-        return Err(reason);
+    if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
+        return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
     if automatic
         && (!config.enabled
             || !draft.automation.as_ref().is_some_and(|p| p.enabled)
             || item.management.error.is_some())
     {
-        return Err("此任务尚未允许自动执行".into());
+        return Ok(item.clone());
     }
     let choice = super::roles::choose(app, &draft).await?;
     let next = app.clone();
@@ -460,7 +537,6 @@ pub async fn start_item(
             let fresh = all_on(&tx)?;
             if wait_reason(&item, &fresh, &latest).is_some()
                 || capacity(&item, &fresh, &latest).is_err()
-                || fresh.iter().filter(|i| i.execution_waiting.is_some()).count() >= latest.max_waiting as usize
             {
                 return Ok((item, vec![]));
             }
@@ -470,9 +546,9 @@ pub async fn start_item(
         snapshot_rules(&store, &mut item, &draft)?;
         write_on(&tx, &item)?;
         tx.commit().map_err(error)?;
-        dispatch::start(&store, &file, &task_id, revision, draft, |session| {
+        dispatch::start_with_mode(&store, &file, &task_id, revision, draft, |session| {
             crate::managed_directory(&hub, "chats", session)
-        })
+        }, automatic)
     })
     .await
     .map_err(error)??;
@@ -598,6 +674,19 @@ pub(crate) fn bind_preparation(
     let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [input.session["id"].as_str()], |r| r.get(0)).optional().map_err(error)?;
     if let Some(owner) = owner {
         let item = get_on(&db, &owner)?;
+        let mentions = rule_mentions(store, &input.configuration)?;
+        if !mentions.is_empty() {
+            if let Some(last) = input.session["messages"].as_array_mut()
+                .and_then(|messages| messages.iter_mut().rev().find(|message| message["role"] == "user"))
+            {
+                let mut selected = last["mentionIds"].as_array().cloned().unwrap_or_default();
+                for mention in mentions {
+                    let mention = json!(mention);
+                    if !selected.contains(&mention) { selected.push(mention); }
+                }
+                last["mentionIds"] = json!(selected);
+            }
+        }
         if item.management.workspace.is_some() {
             input.session["inboxId"] = json!(item.id);
             input.session["roleIds"] = json!(item
@@ -607,6 +696,33 @@ pub(crate) fn bind_preparation(
                 .and_then(|role| role.id.as_ref())
                 .into_iter()
                 .collect::<Vec<_>>());
+            let work = item.management.workspace.as_ref().unwrap();
+            if !std::path::Path::new(&input.cwd).exists()
+                && std::path::Path::new(&work.path).is_dir()
+            {
+                input.cwd = work.path.clone();
+                input.session["directory"] = json!(work.path);
+                input.session["nativeIds"] = json!({});
+                input.session["projectDirectories"] = json!(projects::directories(
+                    &projects::resolve(&input.configuration, &item.draft)?,
+                    work
+                ));
+            } else if input.session["projectDirectories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|p| {
+                    p["path"]
+                        .as_str()
+                        .is_some_and(|path| !std::path::Path::new(path).exists())
+                })
+            {
+                input.session["nativeIds"] = json!({});
+                input.session["projectDirectories"] = json!(projects::directories(
+                    &projects::resolve(&input.configuration, &item.draft)?,
+                    work
+                ));
+            }
         }
     }
     Ok(())
@@ -631,6 +747,33 @@ pub(crate) fn guard_request(
     };
     if item.control_pending.is_some() || !can_claim_on(&store.connection()?, &request.session_id)? {
         return Err("任务正在停止或没有可用执行槽位，请稍后从任务中心继续".into());
+    }
+    let mut relocated = false;
+    if !std::path::Path::new(&request.cwd).exists()
+        && std::path::Path::new(&workspace.path).is_dir()
+    {
+        request.cwd = workspace.path.clone();
+        relocated = true;
+    }
+    if request.additional_directories.len() == workspace.additional.len() {
+        for (path, work) in request
+            .additional_directories
+            .iter_mut()
+            .zip(&workspace.additional)
+        {
+            if !std::path::Path::new(path).exists() && std::path::Path::new(&work.path).is_dir() {
+                *path = work.path.clone();
+                relocated = true;
+            }
+        }
+    }
+    if relocated {
+        request.resume_id = None;
+        request.action = None;
+        request.instructions.push_str(&format!(
+            "\n\n原任务 worktree 已移除，本轮在绑定项目 {} 继续，沿用已完成工作。原任务目标：{}",
+            request.cwd, item.draft.instruction
+        ));
     }
     let actual = std::path::Path::new(&request.cwd)
         .canonicalize()
@@ -682,14 +825,20 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
         .find(|i| i.id == request.id)
         .ok_or("任务不存在")?;
     let config = settings(&hub.host)?;
-    capacity(item, &items, &config)?;
+    let automatic = request.command_id.starts_with("task-continue-");
+    if let Err(reason) = capacity(item, &items, &config) {
+        return if automatic { Ok(item.clone()) } else { Err(reason) };
+    }
+    if let Some(reason) = start_wait_reason(item, &items, &config, automatic) {
+        return if automatic { Ok(item.clone()) } else { Err(reason) };
+    }
     if request.command_id.starts_with("task-continue-")
         && (!config.enabled
             || !item.draft.automation.as_ref().is_some_and(|policy| {
                 policy.enabled && item.management.attempt < policy.max_attempts
             }))
     {
-        return Err("自动执行已暂停或轮数已用完".into());
+        return Ok(item.clone());
     }
     let key = role_policy(&item.draft);
     if key != item.management.role_policy
@@ -712,7 +861,8 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     if request.command_id.starts_with("task-continue-") {
         let latest = settings(&hub.host)?;
         let current = get_on(&hub.host.connection()?, &request.id)?;
-        if !latest.enabled || !current.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+        if !latest.enabled || !current.draft.automation.as_ref().is_some_and(|p| p.enabled)
+            || wait_reason(&current, &all(&hub.host)?, &latest).is_some() {
             return Ok(current);
         }
     }
@@ -814,14 +964,11 @@ pub(super) fn manage_on(
                     .get_or_insert_with(Default::default)
                     .column_id = None;
             } else {
-                let column = config
+                config
                     .columns
                     .iter()
                     .find(|c| c.id == id)
                     .ok_or("自定义队列不存在")?;
-                if item.stage.as_deref() != Some(column.stage.as_str()) {
-                    return Err("只能移入相同真实阶段的队列；状态变更请使用开始或验收操作".into());
-                }
                 item.draft
                     .automation
                     .get_or_insert_with(Default::default)
@@ -833,6 +980,7 @@ pub(super) fn manage_on(
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(&tx, &item)?;
+    item = get_on(&tx, &item.id)?;
     board::command_receipt(&tx, &request, &item)?;
     tx.commit().map_err(error)?;
     Ok(item)
@@ -858,7 +1006,16 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let hub = app.state::<crate::Hub>();
         let store = hub.host.clone();
-        if let Err(reason) = super::cleanup::recover(&store, &hub.file) {
+        let next = app.clone();
+        let recovered = tauri::async_runtime::spawn_blocking(move || {
+            let hub = next.state::<crate::Hub>();
+            let _lock = hub.save_lock.blocking_lock();
+            super::cleanup::recover(&hub.host, &hub.file)
+        })
+        .await
+        .map_err(error)
+        .and_then(|result| result);
+        if let Err(reason) = recovered {
             eprintln!("工作区恢复核对失败：{reason}");
             return;
         }

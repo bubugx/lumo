@@ -49,8 +49,57 @@ fn mutation(id: &str) -> Mutation {
     Mutation {
         create: vec![json!({"id":id,"name":"新任务","messages":[]})],
         invalidate_native: vec![],
-            archive: Default::default(),
+        archive: Default::default(),
+        relocate: Default::default(),
     }
+}
+
+#[test]
+fn relocation_replays_without_advancing_unread_output_or_replacing_history() {
+    let s = Sandbox::new();
+    s.store
+        .claim("running", "original", "agent.run", &json!({}))
+        .unwrap();
+    s.store
+        .append("running", "agent.text", &json!({"text":"unread response"}))
+        .unwrap();
+    let mut db = s.store.connection().unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    commit_relocation(
+        &tx,
+        "relocate",
+        "original",
+        &s.base,
+        Location {
+            directory: s.root.to_string_lossy().into(),
+            project_directories: vec![json!({"id":"project","name":"Project","path":s.root})],
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let loaded = host_snapshot::load(&s.file, &s.store).unwrap();
+    assert_eq!(loaded["hostEventCursor"], 0);
+    assert_eq!(loaded["hostSessionRevision"], 1);
+    assert_eq!(
+        loaded["sessions"][0]["directory"],
+        s.root.to_string_lossy().as_ref()
+    );
+    assert_eq!(loaded["sessions"][0]["nativeIds"], json!({}));
+    assert_eq!(
+        loaded["sessions"][0]["messages"],
+        s.base["sessions"][0]["messages"]
+    );
+    assert!(s
+        .store
+        .replay(0, None, 100)
+        .unwrap()
+        .events
+        .iter()
+        .any(|e| e.kind == "agent.text"));
+    assert!(host_snapshot::save(&s.file, &s.store, &mut s.base.clone()).is_err());
+    assert_eq!(host_snapshot::load(&s.file, &s.store).unwrap(), loaded);
 }
 
 #[test]
@@ -147,6 +196,7 @@ fn checkpoint_publication_is_a_barrier_followed_by_replayable_creations() {
             create: vec![json!({"id":"restored","messages":[]})],
             invalidate_native: vec!["original".into()],
             archive: Default::default(),
+            relocate: Default::default(),
         },
     )
     .unwrap();

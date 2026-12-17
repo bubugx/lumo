@@ -1,6 +1,13 @@
 import { HistoryCache } from "./message-history";
 import type { Snapshot, ConnectionState } from "./remote-types";
-import { parsePairingLink, encryptPacket, decryptPacket, type RemoteMessage } from "./index.ts";
+import {
+  parsePairingLink,
+  encryptPacket,
+  decryptPacket,
+  decryptPacketDetails,
+  REMOTE_PACKET_MAX_AGE_MS,
+  type RemoteMessage,
+} from "./index.ts";
 import {
   isPairingInvitation,
   parsePairingInvitation,
@@ -36,6 +43,60 @@ export interface DeviceSocket {
   send(value: string): void;
   close(): void;
 }
+export type RemoteConnectionErrorCode =
+  | "disconnected"
+  | "paused"
+  | "device_switched"
+  | "timeout"
+  | "authorization"
+  | "unpaired"
+  | "replaced";
+export class RemoteConnectionError extends Error {
+  readonly name = "RemoteConnectionError";
+  constructor(
+    public readonly code: RemoteConnectionErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export function isRecoverableConnectionError(error: unknown): error is RemoteConnectionError {
+  return (
+    error instanceof RemoteConnectionError &&
+    ["disconnected", "paused", "device_switched", "timeout"].includes(error.code)
+  );
+}
+const replayableReads = new Set([
+  "availability_status",
+  "native_tasks",
+  "native_catalog",
+  "message_history",
+  "session_index",
+  "workspace_search",
+  "browse_projects",
+  "session_environment",
+  "message_receipt",
+  "execution_state",
+  "get_project_git",
+  "get_message_artifact",
+  "get_message_image",
+  "get_message_diff",
+  "get_message_changes",
+  "get_message",
+  "task_inbox_list",
+  "task_inbox_get",
+  "schedule_list",
+  "schedule_get",
+]);
+function mayReplayRead(method: string, args: Record<string, unknown>) {
+  // view_session and snapshot({ sessionId }) also select the host subscription.
+  // A superseded conversation must not select itself again after reconnecting.
+  return (
+    replayableReads.has(method) ||
+    (method === "snapshot" && args.sessionId === undefined) ||
+    (method === "manage_queue" && args.action === "read")
+  );
+}
 /** One encrypted paired-device channel, shared by desktop and mobile controllers. */
 export class DeviceChannel {
   constructor(
@@ -44,12 +105,14 @@ export class DeviceChannel {
   ) {}
   state: ConnectionState = {
     status: "offline",
+    connectionEpoch: 0,
     snapshot: emptySnapshot,
     error: "",
   };
   listeners = new Set<(s: ConnectionState) => void>();
   socket?: DeviceSocket;
   private retry?: ReturnType<typeof setTimeout>;
+  private setupTimeout?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private attempt = 0;
   private active = true;
@@ -61,6 +124,9 @@ export class DeviceChannel {
   private peerVersion = 0;
   private history = new HistoryCache();
   private invitationSocket?: DeviceSocket;
+  private connectionGeneration = 0;
+  private storageWrites = Promise.resolve();
+  private nextSeenExpiry = Infinity;
   async resolveInvitation(link: string): Promise<string> {
     if (!isPairingInvitation(link)) {
       parsePairingLink(link);
@@ -201,6 +267,13 @@ export class DeviceChannel {
     this.retry = undefined;
     clearInterval(this.heartbeat);
     this.heartbeat = undefined;
+    clearTimeout(this.setupTimeout);
+    this.setupTimeout = undefined;
+  }
+  private persist(action: () => Promise<void>) {
+    const next = this.storageWrites.catch(() => {}).then(action);
+    this.storageWrites = next;
+    return next;
   }
   private retryLater() {
     if (this.stopped || !this.active || this.retry || !this.state.pairing) return;
@@ -216,14 +289,16 @@ export class DeviceChannel {
     const wasActive = this.active;
     this.active = active;
     if (!active) {
+      this.connectionGeneration++;
       this.invitationSocket?.close();
       this.invitationSocket = undefined;
       this.clearTimers();
       const socket = this.socket;
       this.socket = undefined;
-      this.rejectPending("连接已暂停，请返回前台后核对原操作");
+      this.rejectPending(new RemoteConnectionError("paused", "连接已暂停，请返回前台后核对原操作"));
       if (socket && socket.readyState < 2) socket.close();
-      if (this.state.pairing) this.update({ status: "offline", error: "" });
+      if (this.state.pairing)
+        this.update({ status: "offline", error: "", connectionEpoch: this.nextEpoch() });
       return;
     }
     if (!wasActive) this.attempt = 0;
@@ -235,6 +310,8 @@ export class DeviceChannel {
       )
         void this.connect().catch(() => this.retryLater());
       else if (this.state.status === "connected") this.probe(this.socket);
+      else if (this.socket.readyState === 1 && this.state.status === "waiting")
+        this.hello(this.socket);
     }
   }
 
@@ -246,7 +323,7 @@ export class DeviceChannel {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  seen = new Set<string>();
+  private seen = new Map<string, number>();
   subscribe = (fn: (s: ConnectionState) => void) => {
     this.listeners.add(fn);
     return () => {
@@ -276,7 +353,9 @@ export class DeviceChannel {
     }
   }
   async connect(link?: string) {
+    const generation = ++this.connectionGeneration;
     if (link && isPairingInvitation(link)) link = await this.resolveInvitation(link);
+    if (generation !== this.connectionGeneration) return;
     const pairing = link ? parsePairingLink(link) : this.state.pairing;
     if (!pairing) throw new Error("请先配对电脑");
     this.stopped = false;
@@ -284,30 +363,37 @@ export class DeviceChannel {
     const previous = this.socket;
     this.socket = undefined;
     previous?.close();
-    this.rejectPending("连接已重置");
+    this.rejectPending(new RemoteConnectionError("disconnected", "连接已重置"));
     this.seen.clear();
+    this.nextSeenExpiry = Infinity;
     this.probing = undefined;
     this.probeFailures = 0;
     this.lastPeerMessage = 0;
     this.update({
-      status: "connecting",
+      status: this.active ? "connecting" : "offline",
+      connectionEpoch: this.nextEpoch(),
       pairing,
       error: "",
       ...(link ? { snapshot: emptySnapshot } : {}),
     });
     if (link && this.persistPairing) {
-      await this.runtime.storage.setItem("lumo.pairing", link);
+      const savedLink = link;
+      await this.persist(() => this.runtime.storage.setItem("lumo.pairing", savedLink));
     }
+    if (generation !== this.connectionGeneration || !this.active || this.stopped) return;
     const socket = (this.runtime.createSocket || ((url) => new WebSocket(url)))(
       pairing.server.replace(/^http/, "ws") + "/v1/relay",
     );
     this.socket = socket;
-    const openTimeout = setTimeout(() => {
-      if (this.socket === socket && socket.readyState !== 1) socket.close();
+    this.setupTimeout = setTimeout(() => {
+      if (this.socket === socket && socket.readyState !== 1) this.recover(socket);
     }, 15000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
-      clearTimeout(openTimeout);
+      clearTimeout(this.setupTimeout);
+      // An open socket and relay pongs do not prove authentication completed.
+      // Recover even when the socket implementation never emits a close event.
+      this.setupTimeout = setTimeout(() => this.recover(socket), 15000);
       this.lastPong = Date.now();
       this.heartbeat = setInterval(() => {
         if (this.socket !== socket) return;
@@ -318,6 +404,7 @@ export class DeviceChannel {
         if (socket.readyState === 1) {
           try {
             socket.send(JSON.stringify({ type: "ping" }));
+            if (this.state.status === "waiting") this.hello(socket);
           } catch {
             this.recover(socket);
             return;
@@ -338,11 +425,6 @@ export class DeviceChannel {
         }),
       );
     };
-    const hello = () =>
-      this.send({
-        type: "hello",
-        name: this.runtime.name,
-      });
     socket.onmessage = (event) => {
       if (this.socket !== socket || (this.stopped && this.state.authorization === "revoked"))
         return;
@@ -352,25 +434,51 @@ export class DeviceChannel {
         // health is tracked separately after authenticated decryption below.
         this.lastPong = Date.now();
         if (data.type === "ready") {
+          clearTimeout(this.setupTimeout);
+          this.setupTimeout = undefined;
           this.attempt = 0;
-          this.update({ status: "waiting" });
-          hello();
+          if (this.state.status !== "connected") this.update({ status: "waiting" });
+          this.hello(socket);
         }
-        if (data.type === "peer_connected") hello();
+        if (data.type === "peer_connected") this.hello(socket);
         if (data.type === "peer_disconnected") {
-          this.update({ status: "waiting", error: "桌面暂时离线，等待重新连接。" });
-          this.rejectPending("桌面暂时离线，草稿可在重连后重试");
+          this.update({
+            status: "waiting",
+            error: "桌面暂时离线，等待重新连接。",
+            connectionEpoch: this.nextEpoch(),
+          });
+          this.rejectPending(
+            new RemoteConnectionError("disconnected", "桌面暂时离线，草稿可在重连后重试"),
+          );
         }
         if (data.type !== "packet") return;
+        if (Date.now() > this.nextSeenExpiry) {
+          this.nextSeenExpiry = Infinity;
+          for (const [nonce, expires] of this.seen) {
+            if (expires < Date.now()) this.seen.delete(nonce);
+            else this.nextSeenExpiry = Math.min(this.nextSeenExpiry, expires);
+          }
+        }
         if (this.seen.has(data.payload.nonce)) return;
-        const message = decryptPacket(pairing.key, pairing.room, data.payload) as RemoteMessage & {
+        const authenticated = decryptPacketDetails(pairing.key, pairing.room, data.payload);
+        const message = authenticated.value as RemoteMessage & {
           allowed?: boolean;
         };
+        // Never evict a nonce while its authenticated timestamp is still valid.
+        // A long-lived channel discards only expired entries; a genuinely full
+        // live window recovers with bounded memory instead of accepting replays.
+        if (this.seen.size >= 8192) {
+          this.recover(socket);
+          return;
+        }
+        const expires = authenticated.time + REMOTE_PACKET_MAX_AGE_MS;
+        this.seen.set(data.payload.nonce, expires);
+        this.nextSeenExpiry = Math.min(this.nextSeenExpiry, expires);
+        clearTimeout(this.setupTimeout);
+        this.setupTimeout = undefined;
         this.lastPeerMessage = Date.now();
         this.peerVersion++;
         this.probeFailures = 0;
-        this.seen.add(data.payload.nonce);
-        if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value!);
         if (message.type === "consent") {
           this.update({
             authorization: message.allowed ? "authorized" : "revoked",
@@ -380,7 +488,12 @@ export class DeviceChannel {
           });
           if (!message.allowed) {
             this.stopped = true;
-            this.rejectPending("电脑授权已失效，请重新授权后核对原操作。");
+            this.rejectPending(
+              new RemoteConnectionError(
+                "authorization",
+                "电脑授权已失效，请重新授权后核对原操作。",
+              ),
+            );
             this.clearTimers();
             socket.close();
           }
@@ -397,13 +510,21 @@ export class DeviceChannel {
           ).availability;
           if (availability?.settings) this.update({ availability, status: "connected", error: "" });
         }
-        if (message.type === "snapshot")
+        if (message.type === "snapshot") {
           this.update({
             authorization: "authorized",
             snapshot: message.result as Snapshot,
             status: "connected",
             error: "",
           });
+          if (typeof message.receiptId === "string" && message.receiptId.length <= 128) {
+            try {
+              this.send({ type: "snapshot_ack", id: message.receiptId });
+            } catch {
+              this.recover(socket);
+            }
+          }
+        }
         if (message.type === "response" && message.id) {
           const p = this.pending.get(message.id);
           if (p) {
@@ -421,11 +542,9 @@ export class DeviceChannel {
       if (this.socket === socket) this.update({ error: "无法连接服务，请检查网络与服务地址。" });
     };
     socket.onclose = (event) => {
-      clearTimeout(openTimeout);
       if (this.socket === socket) {
         this.clearTimers();
         this.socket = undefined;
-        this.rejectPending("桌面连接已断开");
         const temporaryPolicy = [
           "rate limit",
           "relay backpressure",
@@ -436,7 +555,14 @@ export class DeviceChannel {
           event.code === 4001 ||
           event.reason === "revoked";
         if (permanent) this.stopped = true;
+        this.rejectPending(
+          new RemoteConnectionError(
+            permanent ? (event.code === 4001 ? "replaced" : "authorization") : "disconnected",
+            permanent ? "电脑授权已失效或连接已被接管，请核对连接。" : "桌面连接已断开",
+          ),
+        );
         this.update({
+          connectionEpoch: this.nextEpoch(),
           ...(permanent && event.code !== 4001
             ? { authorization: "revoked" as const, snapshot: emptySnapshot }
             : {}),
@@ -451,10 +577,21 @@ export class DeviceChannel {
       }
     };
   }
-  private rejectPending(message: string) {
+  private hello(socket: DeviceSocket) {
+    if (this.socket !== socket) return;
+    try {
+      this.send({ type: "hello", name: this.runtime.name, capabilities: ["snapshot_ack"] });
+    } catch {
+      this.recover(socket);
+    }
+  }
+  private nextEpoch() {
+    return (this.state.connectionEpoch || 0) + 1;
+  }
+  private rejectPending(error: RemoteConnectionError) {
     for (const request of this.pending.values()) {
       clearTimeout(request.timer);
-      request.reject(new Error(message));
+      request.reject(error);
     }
     this.pending.clear();
   }
@@ -464,8 +601,12 @@ export class DeviceChannel {
     this.socket = undefined;
     this.clearTimers();
     socket.close();
-    this.update({ status: "offline", error: "桌面连接中断，正在自动重连…" });
-    this.rejectPending("桌面连接中断，请在重连后重试");
+    this.update({
+      status: "offline",
+      error: "桌面连接中断，正在自动重连…",
+      connectionEpoch: this.nextEpoch(),
+    });
+    this.rejectPending(new RemoteConnectionError("disconnected", "桌面连接中断，请在重连后重试"));
     this.retryLater();
   }
 
@@ -504,7 +645,10 @@ export class DeviceChannel {
 
   send(value: unknown) {
     const { pairing } = this.state;
-    if (!pairing || this.socket?.readyState !== 1) throw new Error("桌面连接不可用");
+    if (!pairing) throw new RemoteConnectionError("unpaired", "请先配对电脑");
+    if (!this.active) throw new RemoteConnectionError("paused", "连接已暂停，请返回前台后重试");
+    if (this.socket?.readyState !== 1)
+      throw new RemoteConnectionError("disconnected", "桌面连接不可用");
     this.socket.send(
       JSON.stringify({
         type: "packet",
@@ -519,13 +663,78 @@ export class DeviceChannel {
     args: Record<string, unknown> = {},
     timeout = 30000,
   ): Promise<T> {
-    if (this.state.status !== "connected") return Promise.reject(new Error("请等待桌面确认连接"));
+    const pairing = this.state.pairing;
+    const replayArgs = { ...args };
+    const deadline = Date.now() + timeout;
+    const request = this.requestOnce<T>(method, args, timeout);
+    if (!mayReplayRead(method, replayArgs)) return request;
+    return request.catch(async (error: unknown) => {
+      if (!(error instanceof RemoteConnectionError) || error.code !== "disconnected") throw error;
+      await this.waitForConnection(Math.min(deadline, Date.now() + 8000), pairing);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new RemoteConnectionError("timeout", "电脑响应超时，请重试");
+      return this.requestOnce<T>(method, replayArgs, remaining);
+    });
+  }
+  private waitForConnection(deadline: number, pairing: ConnectionState["pairing"]) {
+    return new Promise<void>((resolve, reject) => {
+      let unsubscribe = () => {};
+      const finish = (error?: RemoteConnectionError) => {
+        clearTimeout(timer);
+        unsubscribe();
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => {
+        const current = this.state.pairing;
+        if (this.state.authorization === "revoked")
+          return finish(new RemoteConnectionError("authorization", "电脑授权已失效，请重新授权"));
+        if (!this.active)
+          return finish(new RemoteConnectionError("paused", "连接已暂停，请返回前台后重试"));
+        if (!current || !pairing)
+          return finish(new RemoteConnectionError("unpaired", "配对已解除"));
+        if (
+          current.server !== pairing.server ||
+          current.room !== pairing.room ||
+          current.key !== pairing.key ||
+          current.token !== pairing.token
+        )
+          return finish(new RemoteConnectionError("device_switched", "操作设备已切换，请重新读取"));
+        if (this.stopped)
+          return finish(new RemoteConnectionError("replaced", "连接已被接管，请核对连接"));
+        if (this.state.status === "connected") finish();
+      };
+      const timer = setTimeout(
+        () => finish(new RemoteConnectionError("timeout", "等待电脑恢复连接超时，请稍后重试")),
+        Math.max(1, deadline - Date.now()),
+      );
+      unsubscribe = this.subscribe(check);
+      check();
+    });
+  }
+  private requestOnce<T>(
+    method: string,
+    args: Record<string, unknown>,
+    timeout: number,
+  ): Promise<T> {
+    if (this.state.authorization === "revoked")
+      return Promise.reject(
+        new RemoteConnectionError("authorization", "电脑授权已失效，请重新授权"),
+      );
+    if (!this.active)
+      return Promise.reject(new RemoteConnectionError("paused", "连接已暂停，请返回前台后重试"));
+    if (!this.state.pairing)
+      return Promise.reject(new RemoteConnectionError("unpaired", "请先配对电脑"));
+    if (this.stopped)
+      return Promise.reject(new RemoteConnectionError("replaced", "连接已被接管，请核对连接"));
+    if (this.state.status !== "connected")
+      return Promise.reject(new RemoteConnectionError("disconnected", "请等待桌面确认连接"));
     const id = this.runtime.uuid();
     const socket = this.socket;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error("电脑响应超时，请重试"));
+        reject(new RemoteConnectionError("timeout", "电脑响应超时，请重试"));
         if (method === "send_message" && socket) this.probe(socket);
       }, timeout);
       this.pending.set(id, { resolve, reject, timer });
@@ -534,12 +743,13 @@ export class DeviceChannel {
       } catch (e) {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(e as Error);
+        reject(new RemoteConnectionError("disconnected", (e as Error).message || "桌面连接不可用"));
         if (socket) this.recover(socket);
       }
     });
   }
   async forget() {
+    this.connectionGeneration++;
     this.invitationSocket?.close();
     this.invitationSocket = undefined;
     this.stopped = true;
@@ -547,15 +757,16 @@ export class DeviceChannel {
     const socket = this.socket;
     this.socket = undefined;
     socket?.close();
-    this.rejectPending("配对已解除");
-    if (this.persistPairing) {
-      await this.runtime.storage.removeItem("lumo.pairing");
-    }
+    this.rejectPending(new RemoteConnectionError("unpaired", "配对已解除"));
     this.update({
       pairing: undefined,
       status: "offline",
+      connectionEpoch: this.nextEpoch(),
       snapshot: emptySnapshot,
       error: "",
     });
+    if (this.persistPairing) {
+      await this.persist(() => this.runtime.storage.removeItem("lumo.pairing"));
+    }
   }
 }

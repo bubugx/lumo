@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, ErrorState, Input, Textarea, message } from "@lumo/ui";
-import { MoreHorizontal, Pause, Play, X } from "lucide-react";
+import { MoreHorizontal, Pause, Play, Plus, X } from "lucide-react";
 import type {
   TaskAutomation,
   TaskAutomationSettings,
@@ -15,9 +15,9 @@ import { useHub } from "../lib/store";
 import { saveTaskAutomation, useTaskAutomation, useTaskInbox } from "../lib/task-inbox";
 import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
-import { inboxStages } from "./TaskInboxBoard";
 import { DirectoryOpenMenu } from "./ProjectOpenMenu";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
+import { TaskRuleEditor } from "./TaskRuleEditor";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
   enabled: false,
@@ -177,6 +177,11 @@ export function TaskAutomationToolbar({
   const [open, setOpen] = useState<"settings" | "create-queue" | "queues">();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const openDialog = (dialog: "settings" | "create-queue" | "queues") => {
+    moreButton.current?.focus({ preventScroll: true });
+    setOpen(dialog);
+  };
   const settings = deviceId ? remote : local;
   const request = <T,>(method: string, args?: Record<string, unknown>) =>
     deviceId ? computerRequest<T>(deviceId, method, args || {}) : call<T>(method, args);
@@ -239,20 +244,20 @@ export function TaskAutomationToolbar({
       <Menu
         label="更多任务操作"
         trigger={
-          <Button className="inbox-header-button" aria-label="更多任务操作">
+          <Button ref={moreButton} className="inbox-header-button" aria-label="更多任务操作">
             <MoreHorizontal size={17} />
           </Button>
         }
         items={[
-          { label: "自动调度设置", onSelect: () => setOpen("settings"), disabled: busy },
+          { label: "自动调度设置", onSelect: () => openDialog("settings"), disabled: busy },
           {
             label: "创建任务队列",
-            onSelect: () => setOpen("create-queue"),
+            onSelect: () => openDialog("create-queue"),
             disabled: !settings || busy || settings.columns.length >= 20,
           },
           {
             label: "管理任务队列",
-            onSelect: () => setOpen("queues"),
+            onSelect: () => openDialog("queues"),
             disabled: !settings || busy || !settings.columns.length,
           },
         ]}
@@ -324,7 +329,6 @@ function TaskAutomationSettingsDialog({
   const [concurrencyError, setConcurrencyError] = useState("");
   const customConcurrencyInput = useRef<HTMLInputElement>(null);
   const concurrencyButtons = useRef<Array<HTMLButtonElement | null>>([]);
-  const concurrencyHintId = useId();
   const concurrencyErrorId = useId();
   return (
     <Modal
@@ -346,15 +350,16 @@ function TaskAutomationSettingsDialog({
             customConcurrencyInput.current?.focus();
             return;
           }
+          if (draft.rules.length > 32000) {
+            message("执行电脑规则最多 32000 个字符。", "error");
+            return;
+          }
           void onSave({ ...draft, concurrency }).catch(() => {});
         }}
       >
         <div className="task-automation-settings-fields">
-          <p className="inbox-muted">
-            设置作用于{deviceId ? "当前执行电脑" : "本机"}
-            。仅调度已允许自动执行的任务；等待用户处理时保留现场，继续安排其他任务。
-          </p>
-          <div className="inbox-field-grid">
+          <p className="inbox-muted">作用于{deviceId ? "当前执行电脑" : "本机"}</p>
+          <div>
             <div className="inbox-field">
               <span>同时执行任务数</span>
               <div className="inbox-concurrency-controls">
@@ -410,7 +415,7 @@ function TaskAutomationSettingsDialog({
                   <Input
                     ref={customConcurrencyInput}
                     aria-label="自定义并发任务数"
-                    aria-describedby={`${concurrencyHintId}${concurrencyError ? ` ${concurrencyErrorId}` : ""}`}
+                    aria-describedby={concurrencyError ? concurrencyErrorId : undefined}
                     aria-invalid={!!concurrencyError}
                     type="number"
                     min={1}
@@ -432,50 +437,27 @@ function TaskAutomationSettingsDialog({
                   />
                 )}
               </div>
-              {concurrencyMode === "custom" && (
-                <p className="inbox-muted" id={concurrencyHintId}>
-                  可设置 1–8 个任务。
-                </p>
-              )}
               {concurrencyError && (
                 <p className="inbox-operation-error" role="alert" id={concurrencyErrorId}>
                   {concurrencyError}
                 </p>
               )}
             </div>
-            <label className="inbox-field">
-              <span>最多保留等待进程</span>
-              <Input
-                aria-label="最多保留等待进程"
-                type="number"
-                min={1}
-                max={16}
-                required
-                value={draft.maxWaiting}
-                disabled={busy}
-                onChange={(event) => setDraft({ ...draft, maxWaiting: Number(event.target.value) })}
-              />
-            </label>
           </div>
           <div className="inbox-settings-field-group">
-            <label className="inbox-field">
-              <span>执行电脑规则</span>
-              <Textarea
-                aria-label="执行电脑规则"
-                value={draft.rules}
-                maxLength={32000}
-                disabled={busy}
-                onChange={(event) => setDraft({ ...draft, rules: event.target.value })}
-                placeholder="所有任务每轮执行需遵守的要求…"
-              />
-            </label>
-            <p className="inbox-muted">
-              同一项目同时运行一个写入任务。每轮保存规则快照；修改规则从下一轮生效。等待授权的进程仍可能占用内存。
-            </p>
+            <TaskRuleEditor
+              value={draft.rules}
+              disabled={busy}
+              deviceId={deviceId}
+              onChange={(rules, mentionIds) =>
+                setDraft((current) => ({ ...current, rules, mentionIds }))
+              }
+            />
+            <p className="inbox-muted">修改从下一轮生效，同一项目同时执行一个写入任务</p>
           </div>
           <ScheduleNotificationPicker
             label="需要我处理时通知"
-            help="任务需要你处理时使用客户端系统通知，并同步发送到所选渠道。"
+            help="默认系统通知，可同步到所选渠道"
             computerId={deviceId}
             value={draft.notificationChannelIds}
             disabled={busy}
@@ -498,10 +480,7 @@ function TaskAutomationSettingsDialog({
                 ]}
               />
             </div>
-            <p className="inbox-muted">
-              只释放自动创建且无活动执行和未完成依赖的现场。用户指定的目录保留。成果与 Git bundle
-              先保存；忽略文件、活动终端或保存失败会阻止清理。
-            </p>
+            <p className="inbox-muted">保存成果后释放自动创建的空闲工作区，保留用户指定目录</p>
           </div>
           {error && (
             <p className="inbox-operation-error" role="alert">
@@ -540,9 +519,14 @@ function TaskWorkflowDialog({
   const [draft, setDraft] = useState(() => {
     const draft = structuredClone(value);
     if (creating && draft.columns.length < 20)
-      draft.columns.push({ id: `queue-${uid()}`, name: "", stage: "ready", automatic: false });
+      draft.columns.push({ id: `queue-${uid()}`, name: "", automatic: false });
     return draft;
   });
+  const existingIds = useRef(new Set(value.columns.map((column) => column.id)));
+  const queues = creating
+    ? draft.columns.filter((column) => !existingIds.current.has(column.id))
+    : draft.columns;
+  const hintId = useId();
   return (
     <Modal
       title={creating ? "创建任务队列" : "管理任务队列"}
@@ -554,22 +538,37 @@ function TaskWorkflowDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy) void onSave(draft).catch(() => {});
+          if (!busy)
+            void onSave({
+              ...draft,
+              columns: draft.columns.map(({ id, name, automatic }) => ({
+                id,
+                name: name.trim(),
+                automatic,
+              })),
+            }).catch(() => {});
         }}
       >
         <div className="task-automation-settings-fields">
           <fieldset className="inbox-settings-section" disabled={busy}>
-            <legend>自定义任务队列</legend>
             <div className="inbox-settings-section-body">
-              <p className="inbox-muted">
-                队列按真实阶段分类。“需要确认”会阻止自动开始，移回默认队列后可继续。
+              <p className="inbox-muted" id={hintId}>
+                按业务归组，任务流转时保留队列。开启“需要确认”后，需手动开始或接续；关闭后，已允许自动执行的任务参与执行电脑的自动调度。
               </p>
-              {draft.columns.map((column, index) => (
+              {!!queues.length && (
+                <div className="inbox-workflow-heading" aria-hidden="true">
+                  <span>队列名称</span>
+                  <span>需要确认</span>
+                  <span />
+                </div>
+              )}
+              {queues.map((column, index) => (
                 <div className="inbox-workflow-row" key={column.id}>
                   <Input
                     aria-label={`队列名称 ${index + 1}`}
                     required
                     maxLength={30}
+                    placeholder="例如：版本发布"
                     value={column.name}
                     onChange={(event) =>
                       setDraft({
@@ -580,38 +579,27 @@ function TaskWorkflowDialog({
                       })
                     }
                   />
-                  <Select
-                    label={`队列阶段 ${index + 1}`}
+                  <Button
+                    type="button"
+                    role="switch"
+                    aria-label={`队列 ${index + 1}需要确认`}
+                    aria-describedby={hintId}
+                    aria-checked={!column.automatic}
+                    className={`toggle${column.automatic ? "" : " on"}`}
                     disabled={busy}
-                    value={column.stage}
-                    onValueChange={(stage) =>
+                    onClick={() =>
                       setDraft({
                         ...draft,
                         columns: draft.columns.map((entry) =>
                           entry.id === column.id
-                            ? { ...entry, stage: stage as typeof column.stage }
+                            ? { ...entry, automatic: !entry.automatic }
                             : entry,
                         ),
                       })
                     }
-                    options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
-                  />
-                  <label className="inbox-check-label">
-                    <Checkbox
-                      checked={!column.automatic}
-                      onChange={(event) =>
-                        setDraft({
-                          ...draft,
-                          columns: draft.columns.map((entry) =>
-                            entry.id === column.id
-                              ? { ...entry, automatic: !event.target.checked }
-                              : entry,
-                          ),
-                        })
-                      }
-                    />
-                    需要确认
-                  </label>
+                  >
+                    <span />
+                  </Button>
                   <Button
                     type="button"
                     className="icon-button"
@@ -629,8 +617,10 @@ function TaskWorkflowDialog({
               ))}
               <Button
                 type="button"
-                className="secondary"
-                disabled={draft.columns.length >= 20}
+                className="inbox-workflow-add"
+                aria-label="添加任务队列"
+                title="添加任务队列"
+                disabled={busy || draft.columns.length >= 20}
                 onClick={() =>
                   setDraft({
                     ...draft,
@@ -638,15 +628,14 @@ function TaskWorkflowDialog({
                       ...draft.columns,
                       {
                         id: `queue-${uid()}`,
-                        name: "待业务确认",
-                        stage: "ready",
+                        name: "",
                         automatic: false,
                       },
                     ],
                   })
                 }
               >
-                添加队列
+                <Plus size={18} strokeWidth={1.7} aria-hidden="true" />
               </Button>
             </div>
           </fieldset>
@@ -660,7 +649,12 @@ function TaskWorkflowDialog({
           <Button type="button" className="secondary" disabled={busy} onClick={onClose}>
             取消
           </Button>
-          <Button type="submit" className="primary" disabled={busy} loading={busy}>
+          <Button
+            type="submit"
+            className="primary"
+            disabled={busy || (creating && !queues.length)}
+            loading={busy}
+          >
             保存任务队列
           </Button>
         </div>

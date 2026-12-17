@@ -1,0 +1,201 @@
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { Button } from "@lumo/ui";
+import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import { useHub } from "../lib/store";
+import type { Resource } from "../lib/types";
+import { Select } from "./Select";
+
+const unassignedProject = "__unassigned__";
+export const scopeLabel = (scope: ResourceScope, label: string) =>
+  scope.kind === "global"
+    ? `全局${label}`
+    : scope.workspace
+      ? `项目${label} · ${scope.workspace.name}`
+      : "未关联项目";
+
+/** Keep a management selection independent of the conversation's active project. */
+export function useResourceScope(kind: Resource["kind"]) {
+  const hub = useHub(
+    useShallow((state) => ({
+      resources: state.resources,
+      workspaces: state.workspaces,
+      libraryRoot: state.libraryRoot,
+      activeWorkspace: state.activeWorkspace,
+      scan: state.scan,
+    })),
+  );
+  const [view, setView] = useState<"global" | "project">("global");
+  const [projectId, setProjectId] = useState(hub.activeWorkspace);
+  const [scanning, setScanning] = useState(false);
+  const entries = useMemo(
+    () =>
+      hub.resources
+        .filter((resource) => resource.kind === kind)
+        .map((resource) => ({
+          resource,
+          scope: resourceScope(resource, hub.libraryRoot, hub.workspaces),
+        })),
+    [hub.resources, hub.libraryRoot, hub.workspaces, kind],
+  );
+  const unassigned = entries.some(({ scope }) => scope.kind === "unassigned");
+  const selectedProject =
+    projectId === unassignedProject && unassigned
+      ? unassignedProject
+      : (hub.workspaces.find((workspace) => workspace.id === projectId)?.id ??
+        hub.workspaces[0]?.id ??
+        (unassigned ? unassignedProject : ""));
+  const workspace = hub.workspaces.find((item) => item.id === selectedProject);
+  const scope: ResourceScope =
+    view === "global"
+      ? { kind: "global", root: hub.libraryRoot, relativePath: "" }
+      : workspace
+        ? { kind: "project", root: workspace.path, workspace, relativePath: "" }
+        : { kind: "unassigned", relativePath: "" };
+  const cwd = scope.root;
+  useEffect(() => {
+    if (view === "project" && !cwd) {
+      setScanning(false);
+      return;
+    }
+    let current = true;
+    setScanning(true);
+    void hub.scan(cwd || undefined).finally(() => {
+      if (current) setScanning(false);
+    });
+    return () => {
+      current = false;
+    };
+  }, [view, cwd, hub.scan]);
+  return {
+    view,
+    setView,
+    projectId: selectedProject,
+    setProjectId,
+    workspaces: hub.workspaces,
+    workspace,
+    unassigned,
+    scope,
+    scanning,
+    canCreate: view === "global" || !!workspace,
+    entries,
+    visible: entries.filter(({ scope }) =>
+      view === "global"
+        ? scope.kind === "global"
+        : selectedProject === unassignedProject
+          ? scope.kind === "unassigned"
+          : scope.kind === "project" && scope.workspace?.id === selectedProject,
+    ),
+    selectResource(resource: Resource) {
+      const scope = resourceScope(resource, hub.libraryRoot, hub.workspaces);
+      setView(scope.kind === "global" ? "global" : "project");
+      if (scope.kind !== "global") setProjectId(scope.workspace?.id ?? unassignedProject);
+      return scope;
+    },
+  };
+}
+
+export function ResourceScopeControls({
+  state,
+  label,
+  onChange,
+  children,
+}: {
+  state: ReturnType<typeof useResourceScope>;
+  label: string;
+  onChange: () => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const selectView = (view: "global" | "project") => {
+    state.setView(view);
+    onChange();
+  };
+  return (
+    <>
+      <div className="plugin-view-tabs rule-scope-tabs" role="tablist" aria-label={`${label}范围`}>
+        {(["global", "project"] as const).map((view) => (
+          <Button
+            key={view}
+            id={`${id}-${view}`}
+            role="tab"
+            aria-selected={state.view === view}
+            aria-controls={`${id}-panel`}
+            tabIndex={state.view === view ? 0 : -1}
+            onClick={() => selectView(view)}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const next =
+                event.key === "Home"
+                  ? "global"
+                  : event.key === "End"
+                    ? "project"
+                    : view === "global"
+                      ? "project"
+                      : "global";
+              selectView(next);
+              document.getElementById(`${id}-${next}`)?.focus();
+            }}
+          >
+            {view === "global" ? `全局${label}` : `项目${label}`}
+          </Button>
+        ))}
+      </div>
+      <section
+        id={`${id}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${id}-${state.view}`}
+        aria-busy={state.scanning}
+        tabIndex={0}
+      >
+        {state.view === "project" && (
+          <div className="rule-project-scope">
+            {!!state.projectId && (
+              <Select
+                label="所属项目"
+                value={state.projectId}
+                onValueChange={(value) => {
+                  state.setProjectId(value);
+                  onChange();
+                }}
+                options={[
+                  ...state.workspaces.map((workspace) => ({
+                    value: workspace.id,
+                    label: workspace.name,
+                    description: workspace.path,
+                  })),
+                  ...(state.unassigned
+                    ? [
+                        {
+                          value: unassignedProject,
+                          label: "未关联项目",
+                          description: "目录尚未添加为项目",
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            )}
+            <p title={state.workspace?.path}>
+              {state.workspace?.path ||
+                (state.projectId === unassignedProject
+                  ? `将${label}所在目录添加为项目后，即可编辑和移除资源。`
+                  : `先在工作台添加项目，再管理项目${label}。`)}
+            </p>
+          </div>
+        )}
+        {children}
+      </section>
+    </>
+  );
+}
+
+export function ResourceScopeInfo({ scope, label }: { scope: ResourceScope; label: string }) {
+  return (
+    <div className="rule-form-scope">
+      <strong>{scopeLabel(scope, label)}</strong>
+      <span>{scope.root || "适用于所有会话"}</span>
+    </div>
+  );
+}

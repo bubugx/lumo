@@ -343,6 +343,27 @@ impl HostStore {
         tx.commit().map_err(database)?;
         Ok(events)
     }
+    pub(crate) fn execution_reconcile_completed(&self, snapshot: &Value) -> Result<Vec<StoredEvent>, String> {
+        let mut events = Vec::new();
+        for value in self.execution_list()?.into_iter().filter(|value| {
+            !value.cleared && value.spec.execution.kind == "goal" && value.spec.execution.status == "error"
+        }) {
+            let Some(session) = snapshot["sessions"].as_array().and_then(|sessions| sessions.iter().find(|session| session["id"] == value.spec.request.session_id)) else { continue; };
+            for message in session["messages"].as_array().into_iter().flatten().filter(|message| {
+                message["role"] == "assistant" && message["status"] == "completed" && message["executionId"] == value.spec.execution.id
+            }) {
+                let Some(run) = message["runId"].as_str() else { continue; };
+                let owner: Option<String> = self.connection()?.query_row("SELECT session_id FROM host_commands WHERE command_id=?1", [run], |row| row.get(0)).optional().map_err(database)?;
+                if owner.as_deref() != Some(value.spec.request.session_id.as_str()) { continue; }
+                let Some(result) = self.execution_result(run)? else { continue; };
+                if result.status != "succeeded" || !(result.goal.as_deref() == Some("complete") || outcome(&result.text) == Some("complete")) { continue; }
+                let revision = value.revision;
+                events.extend(self.execution_update(revision, advance(value.clone(), result), None)?);
+                break;
+            }
+        }
+        Ok(events)
+    }
     pub fn execution_control(
         &self,
         command: &str,
@@ -941,14 +962,20 @@ pub async fn host_execution_start(
 }
 #[tauri::command]
 pub async fn host_execution_list(
+    app: AppHandle,
     state: tauri::State<'_, crate::Hub>,
 ) -> Result<Vec<Value>, String> {
     let store = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        Ok(store.execution_list()?.iter().map(Workflow::view).collect())
+    let file = state.file.clone();
+    let (views, events) = tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
+        let events = store.execution_reconcile_completed(&snapshot)?;
+        Ok::<_, String>((store.execution_list()?.iter().map(Workflow::view).collect(), events))
     })
     .await
-    .map_err(database)?
+    .map_err(database)??;
+    if !events.is_empty() { publish(&app, events); }
+    Ok(views)
 }
 #[tauri::command]
 pub async fn host_execution_control(
@@ -1027,6 +1054,27 @@ mod tests {
             thread: Some("thread".into()),
             goal: None,
         }
+    }
+    #[test]
+    fn successful_continuation_reconciles_failed_goal_once_with_native_proof() {
+        let (root, store) = store();
+        let (mut value, _) = store.execution_submit(spec()).unwrap();
+        value.spec.execution.pause("error", Some("first attempt failed".into()));
+        store.execution_update(value.revision, value, None).unwrap();
+        let snapshot = json!({"sessions":[{"id":"s","messages":[{"role":"assistant","executionId":"goal","runId":"retry","status":"completed","blocks":[{"type":"text","text":"<lumo-goal>complete</lumo-goal>"}]}]}]});
+        assert!(store.execution_reconcile_completed(&snapshot).unwrap().is_empty());
+        store.claim("retry", "s", "agent.run", &json!({})).unwrap();
+        store.record_agent_events(&[
+            crate::types::AgentEvent { run_id:"retry".into(),session_id:"s".into(),kind:"text".into(),data:json!({"id":"answer","text":"Verified\n<lumo-goal>complete</lumo-goal>"}) },
+            crate::types::AgentEvent { run_id:"retry".into(),session_id:"s".into(),kind:"done".into(),data:json!({"status":"completed"}) },
+        ]).unwrap();
+        let events = store.execution_reconcile_completed(&snapshot).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data["lifecycle"], "complete");
+        assert!(events[0].data["execution"].is_null());
+        assert_eq!(store.execution_get("goal").unwrap().unwrap().spec.execution.status, "complete");
+        assert!(store.execution_reconcile_completed(&snapshot).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn execution_context_is_stable_across_live_and_cold_continuations() {

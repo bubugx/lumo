@@ -2,6 +2,54 @@
   color: var(--custom-accent, #7769b2);
   background: var(--accent-soft);
 }
+.voice-meter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 20px;
+  height: 20px;
+}
+.voice-meter i {
+  width: 2px;
+  height: calc(5px + var(--voice-level, 0) * 13px);
+  border-radius: 2px;
+  background: currentColor;
+  transform: scaleY(0.6);
+  animation: voice-meter-wave 850ms ease-in-out infinite alternate;
+  animation-delay: calc(var(--voice-bar) * -130ms);
+}
+.voice-meter[data-starting="true"] {
+  opacity: 0.6;
+}
+@keyframes voice-meter-wave {
+  to {
+    transform: scaleY(1.6);
+  }
+}
+.voice-help {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #ffffff24;
+  font-size: 12px;
+}
+.voice-help p {
+  margin: 4px 0 8px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.voice-panel .voice-help button {
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: #ded2fa;
+  background: #c3aff41f;
+  font: inherit;
+}
 .voice-root,
 .voice-root body,
 .voice-root #root {
@@ -24,14 +72,15 @@
   position: relative;
   box-sizing: border-box;
   width: calc(100% - 24px);
+  max-height: 496px;
   margin: 0 12px;
   padding: 9px 12px 10px;
   color: var(--text);
   background: #000;
-  border: 1px solid #ffffff12;
+  border: 0;
   border-radius: 19px;
-  box-shadow: 0 14px 28px #0004;
-  overflow: hidden;
+  box-shadow: none;
+  overflow: hidden auto;
   font:
     13px/1.5 -apple-system,
     BlinkMacSystemFont,
@@ -39,10 +88,12 @@
     sans-serif;
   transform-origin: top center;
 }
-.voice-mac.voice-notched {
-  padding-top: 0;
+.voice-mac {
   border-top: 0;
   border-radius: 0 0 20px 20px;
+}
+.voice-mac.voice-notched {
+  padding-top: 0;
 }
 .voice-hardware-clearance {
   height: var(--voice-safe-top);
@@ -91,12 +142,6 @@
   font-size: 10px;
   line-height: 13px;
 }
-.voice-caption small {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 14px;
-  white-space: nowrap;
-}
 .voice-panel button {
   width: 28px;
   height: 28px;
@@ -144,46 +189,36 @@
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  padding: 1.5px;
+  padding: 2px;
   overflow: hidden;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  opacity: 0.32;
+  opacity: 0.85;
   transition: opacity var(--motion-fast, 120ms) linear;
 }
 .voice-neon::before {
   content: "";
   position: absolute;
-  width: 520px;
-  height: 520px;
+  width: 800px;
+  height: 800px;
   left: 50%;
   top: 50%;
-  margin: -260px;
+  margin: -400px;
   background: conic-gradient(
     from 25deg,
-    #77dfed,
-    #b897fa 22%,
-    #ec99d5 36%,
-    #6fd7e4 52%,
-    #776caf 72%,
-    #77dfed
+    transparent 0% 55%,
+    #9f8ce7 70%,
+    #eea5ed 80%,
+    #d9fbff 86%,
+    #77dfed 91%,
+    transparent 100%
   );
 }
-.voice-notched .voice-neon {
-  top: var(--voice-safe-top);
+.voice-mac .voice-neon {
   border-radius: 0 0 20px 20px;
-}
-.voice-notched .voice-neon::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 6px;
-  background: #000;
 }
 .voice-panel[data-exiting="true"] {
   pointer-events: none;
@@ -191,10 +226,66 @@
 .voice-content {
   position: relative;
 }
+.voice-activity {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #ffffff24;
+}
+.voice-activity header,
+.voice-activity strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.voice-activity header {
+  justify-content: space-between;
+}
+.voice-activity strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.voice-activity-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #a6dfbd;
+}
+.voice-activity-dot.is-pending {
+  background: #c3aff4;
+}
+.voice-panel .voice-activity header button {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  color: var(--muted);
+  background: transparent;
+}
+.voice-activity-text {
+  max-height: 160px;
+  margin: 6px 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #e5dfee;
+  user-select: text;
+}
+.voice-panel .voice-activity-open {
+  display: inline-flex;
+  width: auto;
+  height: 26px;
+  min-height: 26px;
+  gap: 4px;
+  color: #c3aff4;
+  background: transparent;
+  font-size: 11px;
+  border-radius: 5px;
+}
 .voice-panel[data-phase="listening"] .voice-neon {
   opacity: calc(0.58 + var(--voice-level) * 0.42);
 }
-.voice-panel[data-animate="true"][data-phase="listening"] .voice-neon::before {
+.voice-panel[data-animate="true"] .voice-neon::before {
   animation: voice-neon-orbit 3.6s linear infinite;
 }
 @keyframes voice-neon-orbit {
@@ -207,12 +298,7 @@
   align-items: center;
   gap: 8px;
 }
-.voice-settings select {
-  color: inherit;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 7px 10px;
+.voice-settings .lumo-select-trigger {
   min-width: 125px;
 }
 .voice-settings-note {
@@ -231,7 +317,42 @@
   border-radius: 4px;
 }
 .voice-settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.voice-settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
+}
+.voice-settings-actions .voice-settings-link {
+  margin-top: 0;
+}
+.voice-settings-help {
+  width: 360px;
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  padding: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.voice-settings-help > strong {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text);
+  font-size: 13px;
+}
+.voice-settings-help p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: reduce) {
   .voice-panel {
@@ -258,4 +379,15 @@
 }
 [data-surface="hidden"] .voice-neon::before {
   animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-meter i {
+    animation: none;
+    transform: none;
+  }
+}
+[data-motion="reduce"] .voice-meter i,
+[data-surface="hidden"] .voice-meter i {
+  animation: none;
+  transform: none;
 }

@@ -32,6 +32,38 @@ struct Site {
     origin: String,
 }
 impl Previews {
+    /// Transferred HTML has no grant to read files on the viewing computer.
+    pub async fn open_document(&self, content: String) -> Result<Value, String> {
+        if content.len() > 20 * 1024 * 1024 {
+            return Err("HTML 展开后的资源超过 20 MB，无法预览".into());
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|error| error.to_string())?;
+        let origin = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let path = format!("/{token}/index.html");
+        let router = Router::new().route(&path, get(move || async move {
+            (
+                [
+                    ("content-type", "text/html; charset=utf-8"),
+                    ("content-security-policy", "default-src 'none'; script-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; style-src https: data: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https: data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"),
+                    ("cache-control", "no-store"),
+                    ("x-content-type-options", "nosniff"),
+                    ("referrer-policy", "no-referrer"),
+                ],
+                content,
+            )
+        }));
+        let task = tokio::spawn(async move { let _ = axum::serve(listener, router).await; });
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() >= 16 {
+            if let Some(id) = entries.keys().next().cloned() {
+                if let Some(old) = entries.remove(&id) { old.abort(); }
+            }
+        }
+        entries.insert(token.clone(), task);
+        Ok(json!({"id":token,"url":format!("{origin}{path}")}))
+    }
+
     pub async fn open(&self, cwd: &str, path: &str, content: String) -> Result<Value, String> {
         if content.len() > 4 * 1024 * 1024 {
             return Err("HTML 文件超过 4 MB，无法预览".into());
@@ -384,6 +416,19 @@ fn rooted_resources(text: &str, base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn transferred_html_has_an_isolated_document_and_no_local_file_routes() {
+        let previews = Previews::default();
+        let lease = previews.open_document("<h1>remote</h1>".into()).await.unwrap();
+        let url = lease["url"].as_str().unwrap();
+        let response = reqwest::get(url).await.unwrap();
+        assert!(response.status().is_success());
+        assert!(response.headers()["content-security-policy"].to_str().unwrap().contains("script-src https: data:"));
+        assert_eq!(response.text().await.unwrap(), "<h1>remote</h1>");
+        assert_eq!(reqwest::get(url.replace("index.html", "Cargo.toml")).await.unwrap().status(), StatusCode::NOT_FOUND);
+        previews.close(lease["id"].as_str().unwrap());
+        assert!(previews.0.lock().unwrap().is_empty());
+    }
     #[tokio::test]
     async fn vite_compile_errors_fail_promptly_instead_of_leaving_the_viewer_loading() {
         let root=std::env::temp_dir().join(format!("lumo-vite-error-{}",uuid::Uuid::new_v4()));

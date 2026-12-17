@@ -269,6 +269,21 @@ export function taskFileActionsChecks({ click, fill, capture, all, until, errors
         () => recycle.classList.contains("is-active") === active,
         "recycle hover feedback",
       );
+      await until(
+        () => !recycle.getAnimations().some((animation) => animation.playState === "running"),
+        "recycle entry transition completed",
+      );
+      const bounds = recycle.getBoundingClientRect();
+      const content = document.querySelector(".inbox-workbench-content")!.getBoundingClientRect();
+      const footer = document.querySelector(".inbox-sidebar-bottom")!.getBoundingClientRect();
+      check(
+        Math.abs(bounds.left - content.left) < 1 && Math.abs(bounds.right - content.right) < 1,
+        "Recycle region must span the task panel",
+      );
+      check(
+        Math.abs(bounds.height - footer.height) < 1 && Math.abs(bounds.top - footer.top) < 1,
+        "Recycle region must align with the sidebar footer",
+      );
       check(
         document.querySelector(".inbox-workbench-content")!.getBoundingClientRect().width ===
           contentWidth,

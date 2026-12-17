@@ -89,6 +89,48 @@ test("trusted desktop restart and transport replacement retain consent, ignore s
       "remote_credentials",
       expect.objectContaining({ value: expect.objectContaining({ trusted: true, expires: 0 }) }),
     );
+    let finishRead!: (value: unknown) => void;
+    let reading = false;
+    boundary.call.mockImplementation(async (command) => {
+      if (command === "task_inbox_list") {
+        reading = true;
+        return new Promise((resolve) => {
+          finishRead = resolve;
+        });
+      }
+      return null;
+    });
+    const oldReadId = "old-controller-read";
+    const inFlight = boundary.listener({
+      payload: {
+        type: "packet",
+        connectionId: activeId(),
+        payload: encryptPacket(
+          config.key,
+          config.room,
+          {
+            type: "request",
+            id: oldReadId,
+            method: "task_inbox_list",
+            args: {},
+          },
+          (n) => crypto.getRandomValues(new Uint8Array(n)),
+        ),
+      },
+    });
+    await vi.waitFor(() => expect(reading).toBe(true));
+    // Native automatic reconnection keeps the renderer connectionId. A
+    // separate peer epoch must fence this still-running renderer operation.
+    await boundary.listener({ payload: { type: "peer_disconnected", connectionId: activeId() } });
+    await boundary.listener({
+      payload: { type: "packet", payload: hello(), connectionId: activeId() },
+    });
+    finishRead({ items: ["receipt from the previous controller"] });
+    await inFlight;
+    const responses = boundary.call.mock.calls
+      .filter(([name]) => name === "remote_send")
+      .map(([, args]) => decryptPacket(config.key, config.room, args.packet) as { id?: string });
+    expect(responses.some((packet) => packet.id === oldReadId)).toBe(false);
   } finally {
     await remoteClose(false);
     vi.useRealTimers();

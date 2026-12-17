@@ -2,7 +2,7 @@
   "expo": {
     "name": "Lumo",
     "slug": "lumo-companion",
-    "version": "0.1.30",
+    "version": "0.1.31",
     "scheme": "lumo",
     "orientation": "default",
     "userInterfaceStyle": "light",
@@ -18,14 +18,13 @@
     },
     "android": {
       "package": "studio.lumo.mobile",
-      "permissions": ["CAMERA"],
+      "permissions": ["CAMERA", "RECORD_AUDIO"],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#F7F7F9"
       },
       "allowBackup": false,
       "blockedPermissions": [
-        "android.permission.RECORD_AUDIO",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW",
@@ -33,7 +32,7 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
       ],
-      "versionCode": 30
+      "versionCode": 31
     },
     "web": {
       "bundler": "metro",
@@ -46,12 +45,20 @@
         "expo-camera",
         {
           "cameraPermission": "扫描 Lumo 桌面端生成的配对二维码",
-          "microphonePermission": false,
+          "microphonePermission": "Lumo 仅在你主动开启语音输入时使用麦克风，将语音写入当前任务输入框。",
           "recordAudioAndroid": false
         }
       ],
       "./plugins/withLocalRelay.cjs",
-      "./plugins/withAndroidRepositories.cjs"
+      "./plugins/withAndroidRepositories.cjs",
+      "./plugins/withSpeechPermissions.cjs",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Lumo 仅在你主动开启语音输入时使用麦克风，将语音写入当前任务输入框。",
+          "speechRecognitionPermission": "Lumo 使用系统语音识别转写任务内容，录音结束后可编辑或用口令发送。"
+        }
+      ]
     ],
     "icon": "./assets/icon.png"
   }

@@ -50,7 +50,6 @@ export function Appearance() {
       <div className="setting-row">
         <div>
           <strong>动态效果</strong>
-          <p>减少界面、插件与滚动的动态效果，保留完整操作反馈。</p>
         </div>
         <Select
           label="动态效果"
@@ -67,7 +66,6 @@ export function Appearance() {
           <div className="setting-row">
             <div>
               <strong>基础外观</strong>
-              <p>自定义主题色也可以搭配暗色或跟随系统。</p>
             </div>
             <Select
               label="自定义主题基础外观"
@@ -83,7 +81,6 @@ export function Appearance() {
           <div className="setting-row">
             <div>
               <strong>主题色</strong>
-              <p>应用到导航、选中状态和主要操作。</p>
             </div>
             <div className="accent-swatches">
               {colors.map(([label, color]) => (

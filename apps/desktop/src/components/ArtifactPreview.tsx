@@ -1,9 +1,11 @@
+import { useConversationSource } from "../lib/conversation-source";
+import { MarkdownImage } from "./MarkdownImage";
 import { ToolIconButton } from "./Tooltip";
 import { Maximize2 } from "lucide-react";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { useHub } from "../lib/store";
 import { ErrorState, MessageFeedback, Button as UiButton } from "@lumo/ui";
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ConversationSessionScope } from "../lib/conversation-scope";
 import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
@@ -13,6 +15,48 @@ import { openArtifact, artifactPath, previewKind } from "../lib/file-preview";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "../file-workbench.less";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
+
+function VideoPreview({
+  url,
+  openInSystem,
+}: {
+  url: string;
+  openInSystem?: () => Promise<unknown>;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed)
+    return (
+      <ErrorState
+        error="当前系统无法播放这个视频文件。"
+        title="视频暂时无法预览"
+        description="可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。"
+      >
+        <UiButton className="secondary" onClick={() => setFailed(false)}>
+          重新加载
+        </UiButton>
+        {openInSystem && (
+          <UiButton
+            className="secondary"
+            onClick={() =>
+              void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
+            }
+          >
+            使用系统应用打开
+          </UiButton>
+        )}
+      </ErrorState>
+    );
+  return (
+    <video
+      className="artifact-media"
+      src={url}
+      controls
+      playsInline
+      preload="metadata"
+      onError={() => setFailed(true)}
+    />
+  );
+}
 
 function bytes(data: string) {
   const decoded = atob(data);
@@ -58,7 +102,8 @@ export function ArtifactLink({
       href="#"
       onClick={(e) => {
         e.preventDefault();
-        const messageId = e.currentTarget.closest("article.message")?.id.replace(/^message-/, "");
+        const article = e.currentTarget.closest<HTMLElement>("article.message");
+        const messageId = article?.dataset.messageId || article?.id.replace(/^message-/, "");
         openArtifact(path, false, sessionId, "user", undefined, messageId);
       }}
     >
@@ -73,7 +118,7 @@ export function ArtifactLink({
         /^https?:\/\//i.test(href)
           ? (e) => {
               e.preventDefault();
-              openWorkspaceBrowser(href);
+              openWorkspaceBrowser(href, undefined, sessionId);
             }
           : undefined
       }
@@ -304,19 +349,46 @@ function HTMLPreview({
   path,
   content,
   fileReferenceEnabled,
+  resolveResources = true,
 }: {
   cwd: string;
   path: string;
   content: string;
   fileReferenceEnabled: boolean;
+  resolveResources?: boolean;
 }) {
-  const localSite = desktop && (!!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
-  const html = fileReferenceEnabled ? content + previewContextMenuScript : content;
+  const source = useConversationSource();
+  const [remoteHtml, setRemoteHtml] = useState<string>();
+  const [remoteError, setRemoteError] = useState("");
+  useEffect(() => {
+    if (!source) return;
+    let active = true;
+    setRemoteHtml(undefined);
+    setRemoteError("");
+    void (
+      resolveResources
+        ? source.call<string>("portable_html", { path, content })
+        : Promise.resolve(content)
+    ).then(
+      (html) => {
+        if (active) setRemoteHtml(html);
+      },
+      (error) => {
+        if (active) setRemoteError(errorText(error));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [source?.call, path, content, resolveResources]);
+  const localSite = desktop && (!!source || !!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
+  const document = remoteHtml ?? content;
+  const html = fileReferenceEnabled ? document + previewContextMenuScript : document;
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!localSite) return;
+    if (!localSite || (source && remoteHtml === undefined)) return;
     let active = true,
       id = "";
     setPreview(undefined);
@@ -329,6 +401,7 @@ function HTMLPreview({
       cwd,
       path,
       content: html,
+      portable: !!source,
     })
       .then((value) => {
         if (!value?.id || !value?.url) throw Error("预览服务没有返回有效地址，请重试。");
@@ -346,7 +419,14 @@ function HTMLPreview({
       clearTimeout(timeout);
       if (id) void call("close_html_preview", { id }).catch(() => {});
     };
-  }, [cwd, path, html, localSite, attempt]);
+  }, [cwd, path, html, localSite, attempt, remoteHtml]);
+  if (remoteError) return <ErrorState error={remoteError} title="无法加载网页预览" />;
+  if (source && remoteHtml === undefined)
+    return (
+      <div className="tool-empty" role="status">
+        正在加载网页预览…
+      </div>
+    );
   if (error)
     return (
       <ErrorState error={error} title="无法加载网页预览">
@@ -372,7 +452,7 @@ function HTMLPreview({
       {...(localSite
         ? { src: preview!.url }
         : {
-            srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: 'unsafe-inline' 'unsafe-eval';style-src https: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${html}`,
+            srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: data: 'unsafe-inline' 'unsafe-eval';style-src https: data: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${html}`,
           })}
     />
   );
@@ -400,6 +480,13 @@ export function ArtifactPreview({
   revision?: number;
   fileReferenceEnabled?: boolean;
 }) {
+  const source = useConversationSource();
+  const suppliedAsset = !!readAsset;
+  const remoteAsset = useCallback(() => {
+    if (!source) throw Error("文件来源已失效");
+    return source.call<{ data: string }>("read_preview_asset", { cwd, path });
+  }, [source?.call, cwd, path]);
+  readAsset = readAsset || (source ? remoteAsset : undefined);
   const kind = previewKind(path);
   const [data, setData] = useState<Uint8Array>(),
     [url, setUrl] = useState(""),
@@ -529,10 +616,20 @@ export function ArtifactPreview({
           remarkPlugins={[remarkGfm]}
           urlTransform={artifactUrlTransform}
           components={{
+            img: ({ src, alt }) => (
+              <MarkdownImage
+                src={
+                  src && artifactPath(src) && !/^(?:file:|[a-z]:[\\/]|\/)/i.test(src)
+                    ? path.split("/").slice(0, -1).concat(src).join("/")
+                    : src
+                }
+                alt={alt}
+              />
+            ),
             a: ({ href, children }) => (
               <ArtifactLink
                 href={
-                  href && !/^(?:https?:|#)/.test(href)
+                  href && artifactPath(href) && !/^(?:file:|[a-z]:[\\/]|\/)/i.test(href)
                     ? path.split("/").slice(0, -1).concat(href).join("/")
                     : href
                 }
@@ -555,6 +652,7 @@ export function ArtifactPreview({
         path={path}
         content={content}
         fileReferenceEnabled={fileReferenceEnabled}
+        resolveResources={!suppliedAsset}
       />
     );
   if (kind === "unsupported")
@@ -604,7 +702,17 @@ export function ArtifactPreview({
         <SpreadsheetPreview data={data!} />
       </Suspense>
     );
-  if (kind === "video") return <video className="artifact-media" src={url} controls />;
+  if (kind === "video")
+    return (
+      <VideoPreview
+        key={url}
+        url={url}
+        openInSystem={
+          openImageInSystem ??
+          (!readAsset && desktop ? () => call("open_preview_in_system", { cwd, path }) : undefined)
+        }
+      />
+    );
   if (kind === "audio") return <audio className="artifact-media" src={url} controls />;
   return <div ref={host} className={`office-preview ${kind}`} />;
 }

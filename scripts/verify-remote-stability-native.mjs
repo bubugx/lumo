@@ -13,7 +13,7 @@ import { WebSocket } from "ws";
 import { build } from "./lib/build-frontend.mjs";
 import { createApp } from "../apps/server/src/app.ts";
 import { LocalRelayRouter } from "../apps/server/src/relay-router.ts";
-import { pairingLink } from "../packages/protocol/index.ts";
+import { pairingLink, encryptPacket, decryptPacket } from "../packages/protocol/index.ts";
 
 const option = (name, fallback) => {
   const index = process.argv.indexOf(name);
@@ -49,11 +49,43 @@ const until = async (check, label, timeout = 30_000) => {
 };
 class DelayedRelay extends LocalRelayRouter {
   delay = 0;
+  desktopJoins = 0;
+  mobileJoins = 0;
+  controllerHellos = 0;
+  muteDesktopReplies = false;
+  suppressControllerReady = false;
+  suppressDesktopReady = false;
+  resumeDesktopAfterJoins = Infinity;
+  resumeAfterJoins = Infinity;
+  resumeAfterHello = Infinity;
   async join(room, role, receive, close) {
+    if (role === "desktop" && ++this.desktopJoins >= this.resumeDesktopAfterJoins) {
+      this.suppressDesktopReady = false;
+      this.resumeDesktopAfterJoins = Infinity;
+    }
+    if (role === "mobile" && ++this.mobileJoins >= this.resumeAfterJoins) {
+      this.muteDesktopReplies = false;
+      this.suppressControllerReady = false;
+      this.resumeAfterJoins = Infinity;
+    }
     return super.join(
       room,
       role,
       (packet) => {
+        if (packet.type === "packet") {
+          if (role === "mobile" && room === pairing.room && this.muteDesktopReplies) return;
+          if (
+            role === "desktop" &&
+            room === pairing.room &&
+            decryptPacket(pairing.key, pairing.room, packet.payload).type === "hello"
+          ) {
+            this.controllerHellos++;
+            if (this.controllerHellos >= this.resumeAfterHello) {
+              this.muteDesktopReplies = false;
+              this.resumeAfterHello = Infinity;
+            }
+          }
+        }
         if (packet.type === "packet" && this.delay) setTimeout(() => receive(packet), this.delay);
         else receive(packet);
       },
@@ -71,15 +103,112 @@ const pairing = {
   key: randomBytes(32).toString("base64"),
   trusted: true,
 };
+const desktopSockets = [];
+const bulkReceipts = [];
+const responseReceipts = [];
+const controllerEvents = [];
+const controllerBulkReceipts = [];
+let controllerPairing;
+let nativeControllerSocket;
+api.websocketServer.on("connection", (socket) => {
+  let desktop;
+  let role;
+  const originalSend = socket.send.bind(socket);
+  socket.send = (data, ...args) => {
+    if (
+      ((role === "mobile" && router.suppressControllerReady) ||
+        (role === "desktop" && router.suppressDesktopReady)) &&
+      JSON.parse(String(data)).type === "ready"
+    )
+      return;
+    return originalSend(data, ...args);
+  };
+  const relayOnlyPongs = setInterval(() => {
+    if (socket.readyState === 1 && role === "mobile" && router.suppressControllerReady)
+      originalSend(JSON.stringify({ type: "pong" }));
+  }, 1000);
+  socket.once("close", () => clearInterval(relayOnlyPongs));
+  socket.on("message", (data) => {
+    try {
+      const envelope = JSON.parse(data.toString());
+      if (envelope.type === "auth") role = envelope.role;
+      if (
+        envelope.type === "auth" &&
+        envelope.role === "desktop" &&
+        envelope.room === pairing.room
+      ) {
+        desktop = { socket, generation: desktopSockets.length + 1 };
+        desktopSockets.push(desktop);
+      }
+      if (
+        envelope.type === "auth" &&
+        envelope.role === "mobile" &&
+        envelope.room === controllerPairing?.room
+      )
+        nativeControllerSocket = socket;
+      if (socket === nativeControllerSocket && envelope.type === "packet") {
+        const packet = decryptPacket(
+          controllerPairing.key,
+          controllerPairing.room,
+          envelope.payload,
+        );
+        if (packet.type === "qa_controller_bulk") controllerBulkReceipts.push(packet.id);
+      }
+      if (!desktop || envelope.type !== "packet") return;
+      const packet = decryptPacket(pairing.key, pairing.room, envelope.payload);
+      if (packet.type === "qa_bulk")
+        bulkReceipts.push({ id: packet.id, generation: desktop.generation });
+      if (packet.type === "response")
+        responseReceipts.push({ id: packet.id, generation: desktop.generation });
+    } catch {
+      // The production endpoint owns validation; this listener records QA envelopes only.
+    }
+  });
+});
 let ready = false,
   setupFailure,
   native,
   database,
-  phone;
+  phone,
+  controllerPeer;
+const commands = [];
+const commandResults = new Map();
+const nativeCommands = (batch) =>
+  Promise.all(
+    batch.map(({ command, args }) => {
+      const id = randomUUID();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          commandResults.delete(id);
+          reject(Error(`native QA command timed out: ${command}`));
+        }, 12_000);
+        commandResults.set(id, {
+          finish(value) {
+            clearTimeout(timer);
+            if (value.ok) resolve(value.result);
+            else reject(Error(value.error));
+          },
+        });
+        commands.push({ id, command, args });
+      });
+    }),
+  );
 const server = createServer(async (request, response) => {
   response.setHeader("Access-Control-Allow-Origin", "*");
   let body = "";
   for await (const part of request) body += part;
+  if (request.url === "/controller-event") controllerEvents.push(JSON.parse(body));
+  if (request.url === "/commands") {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(commands.splice(0)));
+    return;
+  }
+  if (request.url === "/command-result") {
+    const value = JSON.parse(body);
+    const pending = commandResults.get(value.id);
+    commandResults.delete(value.id);
+    pending?.finish(value);
+  }
   if (request.url === "/bootstrap") {
     response.setHeader("Content-Type", "application/json");
     response.end(
@@ -110,8 +239,12 @@ try {
       resolveDir: process.cwd(),
       contents: `
       import { initial } from './apps/desktop/src/lib/hub-defaults';
+      import { listen } from '@tauri-apps/api/event';
       const invoke = window.__TAURI_INTERNALS__.invoke;
       (async () => { try {
+        await listen('device-controller-socket', ({ payload }) => {
+          void fetch('${endpoint}/controller-event', { method: 'POST', body: JSON.stringify(payload) });
+        });
         const { pairing, project, command, fixture, runLog } = await (await fetch('${endpoint}/bootstrap')).json();
         await invoke('save_state', { snapshot: { ...initial, agents: [{ id: 'fixture', name: 'QA', command,
           args: [fixture], protocol: 'codex', env: { LUMO_QA_RUN_LOG: runLog }, color: '#777', description: 'QA' }],
@@ -122,7 +255,19 @@ try {
         await invoke('remote_connect', { channel: 'mobile', server: pairing.server, room: pairing.room,
           token: pairing.desktopToken, key: pairing.key, connectionId: 'stability-qa' });
         await fetch('${endpoint}/ready', { method: 'POST' });
-        location.replace('about:blank');
+        document.documentElement.replaceChildren();
+        // No React application or remote-relay listener runs in this empty
+        // renderer. This loop only lets the isolated harness invoke real IPC.
+        while (true) {
+          const commands = await (await fetch('${endpoint}/commands')).json();
+          await Promise.all(commands.map(async ({ id, command, args }) => {
+            let result;
+            try { result = { id, ok: true, result: await invoke(command, args) }; }
+            catch (error) { result = { id, ok: false, error: String(error) }; }
+            await fetch('${endpoint}/command-result', { method: 'POST', body: JSON.stringify(result) });
+          }));
+          await new Promise(done => setTimeout(done, 60));
+        }
       } catch (error) { await fetch('${endpoint}/error', { method: 'POST', body: String(error) }); } })();
     `,
     },
@@ -214,7 +359,62 @@ try {
   };
   const samples = [];
   for (let i = 0; i < 5; i++) samples.push(await latency());
-  pass("页面清空后，原生层独立响应加密心跳", { roundTripMs: samples });
+  pass("未挂载页面远程处理器时，原生层独立响应加密心跳", { roundTripMs: samples });
+
+  router.suppressDesktopReady = true;
+  const desktopReadyTarget = router.desktopJoins + 2;
+  router.resumeDesktopAfterJoins = desktopReadyTarget;
+  const desktopReadyStart = performance.now();
+  router.rooms.get(pairing.room).desktop.close(1012, "qa lost desktop ready");
+  await until(
+    () => router.desktopJoins >= desktopReadyTarget && phone.state.status === "connected",
+    "native host recovers when relay pongs hide a missing ready handshake",
+    30_000,
+  );
+  await latency();
+  pass("原生被控电脑仅收到中继 pong 而缺少 ready 时按认证截止时间重连", {
+    recoveryMs: Math.round(performance.now() - desktopReadyStart),
+  });
+
+  router.suppressControllerReady = true;
+  router.muteDesktopReplies = true;
+  const missingReadyTarget = router.mobileJoins + 2;
+  router.resumeAfterJoins = missingReadyTarget;
+  const missingReadyStart = performance.now();
+  await phone.connect();
+  await until(
+    () => router.mobileJoins >= missingReadyTarget && phone.state.status === "connected",
+    "relay pong cannot hide a missing ready handshake",
+    25_000,
+  );
+  assert.equal(phone.state.authorization, "authorized");
+  await latency();
+  pass("中继持续 pong 但缺少 ready 时自动恢复连接，配对授权保留", {
+    recoveryMs: Math.round(performance.now() - missingReadyStart),
+  });
+
+  router.muteDesktopReplies = true;
+  const waitingJoins = router.mobileJoins + 1;
+  const initialHellos = router.controllerHellos;
+  await phone.connect();
+  await until(
+    () => router.controllerHellos >= initialHellos + 2 && phone.state.status === "waiting",
+    "ready arrived but initial encrypted handshake replies were lost",
+  );
+  router.resumeAfterHello = router.controllerHellos + 1;
+  const helloRetryStart = performance.now();
+  await until(
+    () => phone.state.status === "connected",
+    "waiting peer recovers by retrying hello on the existing relay socket",
+    25_000,
+  );
+  assert.equal(router.mobileJoins, waitingJoins);
+  assert.equal(phone.state.authorization, "authorized");
+  await latency();
+  pass("ready 后首次加密握手回包丢失时重发 hello，在原中继连接恢复", {
+    retryMs: Math.round(performance.now() - helloRetryStart),
+    reconnectsWhileWaiting: 0,
+  });
 
   database = new DatabaseSync(join(qaRoot, "host-runtime", "host.sqlite"));
   database.exec("BEGIN IMMEDIATE");
@@ -331,6 +531,268 @@ try {
     executions: executions.length,
   });
 
+  // Inject through the actual desktop socket while bypassing only the relay's
+  // per-minute application budget. These authenticated no-op envelopes exercise
+  // a long-lived native peer without dispatching any user task or model call.
+  const replayId = randomUUID();
+  const replayPacket = {
+    type: "packet",
+    payload: encryptPacket(
+      pairing.key,
+      pairing.room,
+      { type: "request", id: replayId, method: "desktop_ping", args: {} },
+      (n) => new Uint8Array(randomBytes(n)),
+    ),
+  };
+  const currentDesktop = () => router.rooms.get(pairing.room)?.desktop;
+  const nonceGeneration = router.desktopJoins;
+  currentDesktop().receive(replayPacket);
+  await until(
+    () => responseReceipts.some((receipt) => receipt.id === replayId),
+    "first authenticated ping before nonce pressure",
+  );
+  for (let i = 0; i < 4100; i++) {
+    currentDesktop().receive({
+      type: "packet",
+      payload: encryptPacket(
+        pairing.key,
+        pairing.room,
+        { type: "qa_nonce_pressure", index: i },
+        (n) => new Uint8Array(randomBytes(n)),
+      ),
+    });
+    if (i % 64 === 63) await new Promise((done) => setImmediate(done));
+  }
+  currentDesktop().receive(replayPacket);
+  await latency();
+  assert.equal(router.desktopJoins, nonceGeneration);
+  assert.equal(responseReceipts.filter((receipt) => receipt.id === replayId).length, 1);
+  pass("单连接处理 4100 个唯一加密包后仍在线，早期有效 nonce 的重放仍被拒绝", {
+    uniquePackets: 4100,
+    connectionGeneration: nonceGeneration,
+    replayResponses: 1,
+  });
+
+  const bulk = (prefix, count = 32) =>
+    Array.from({ length: count }, (_, i) => ({
+      command: "remote_send",
+      args: {
+        channel: "mobile",
+        packet: encryptPacket(
+          pairing.key,
+          pairing.room,
+          { type: "qa_bulk", id: `${prefix}-${i}`, data: "b".repeat(384 * 1024) },
+          (n) => new Uint8Array(randomBytes(n)),
+        ),
+      },
+    }));
+
+  const briefSocket = desktopSockets.at(-1);
+  const briefGeneration = router.desktopJoins;
+  briefSocket.socket._socket.pause();
+  const briefPrefix = randomUUID();
+  let resumeBrief;
+  try {
+    const sending = nativeCommands(bulk(briefPrefix));
+    resumeBrief = setTimeout(() => briefSocket.socket._socket.resume(), 2500);
+    const start = performance.now();
+    const ping = phone.request("desktop_ping", {}, 8000);
+    await sending;
+    assert.deepEqual(await ping, { ok: true });
+    await until(
+      () => bulkReceipts.filter((receipt) => receipt.id.startsWith(briefPrefix)).length === 32,
+      "briefly blocked native bulk writes drain",
+    );
+    assert.equal(router.desktopJoins, briefGeneration);
+    assert.equal(phone.state.status, "connected");
+    pass("桌面上行暂停读取 2.5 秒与 16MiB 加密大包压力后连接保持，心跳及写入恢复", {
+      pauseMs: 2500,
+      encryptedPackets: 32,
+      plainPayloadBytes: 32 * 384 * 1024,
+      pingMs: Math.round(performance.now() - start),
+    });
+  } finally {
+    clearTimeout(resumeBrief);
+    briefSocket.socket._socket.resume();
+  }
+
+  const stalledSocket = desktopSockets.at(-1);
+  const stalledGeneration = router.desktopJoins;
+  const stalledPrefix = randomUUID();
+  stalledSocket.socket._socket.pause();
+  const stallStart = performance.now();
+  try {
+    await nativeCommands(bulk(stalledPrefix));
+    await until(
+      () => router.desktopJoins > stalledGeneration,
+      "actual non-writable uplink times out and establishes a fresh native connection",
+      25_000,
+    );
+  } finally {
+    stalledSocket.socket._socket.resume();
+  }
+  await until(() => phone.state.status === "connected", "uplink pressure recovery");
+  await latency();
+  assert.equal(phone.state.authorization, "authorized");
+  assert.equal(
+    bulkReceipts.filter(
+      (receipt) =>
+        receipt.id.startsWith(stalledPrefix) && receipt.generation > stalledSocket.generation,
+    ).length,
+    0,
+  );
+  pass("真实不可写链路超时后恢复授权连接，旧连接积压包不会回放到新连接", {
+    recoveryMs: Math.round(performance.now() - stallStart),
+    queuedPackets: 32,
+    stalePacketsOnNewConnection: 0,
+  });
+
+  controllerPairing = {
+    ...(await api.inject({ method: "POST", url: "/v1/pairings" })).json(),
+    key: randomBytes(32).toString("base64"),
+  };
+  controllerPeer = new WebSocket(origin.replace(/^http/, "ws") + "/v1/relay");
+  let controllerPeerReady = false;
+  controllerPeer.on("open", () =>
+    controllerPeer.send(
+      JSON.stringify({
+        type: "auth",
+        role: "desktop",
+        room: controllerPairing.room,
+        token: controllerPairing.desktopToken,
+      }),
+    ),
+  );
+  controllerPeer.on("message", (data) => {
+    const envelope = JSON.parse(data.toString());
+    if (envelope.type === "ready") controllerPeerReady = true;
+  });
+  controllerPeer.on("error", (error) => {
+    setupFailure = `isolated controller peer: ${error}`;
+  });
+  await until(() => controllerPeerReady, "isolated computer-controller peer ready");
+  const controllerId = randomUUID();
+  await nativeCommands([
+    {
+      command: "device_socket_open",
+      args: { id: controllerId, url: origin.replace(/^http/, "ws") + "/v1/relay" },
+    },
+  ]);
+  await nativeCommands([
+    {
+      command: "device_socket_send",
+      args: {
+        id: controllerId,
+        text: JSON.stringify({
+          type: "auth",
+          role: "mobile",
+          room: controllerPairing.room,
+          token: controllerPairing.mobileToken,
+        }),
+      },
+    },
+  ]);
+  await until(
+    () =>
+      controllerEvents.some(
+        (event) =>
+          event.id === controllerId && event.text && JSON.parse(event.text).type === "ready",
+      ),
+    "native controller socket authentication",
+  );
+  await nativeCommands(
+    Array.from({ length: 32 }, (_, index) => ({
+      command: "device_socket_send",
+      args: {
+        id: controllerId,
+        text: JSON.stringify({
+          type: "packet",
+          payload: encryptPacket(
+            controllerPairing.key,
+            controllerPairing.room,
+            { type: "qa_controller_bulk", id: `small-${index}`, data: "small business packet" },
+            (n) => new Uint8Array(randomBytes(n)),
+          ),
+        }),
+      },
+    })),
+  );
+  await until(() => controllerBulkReceipts.length === 32, "native small business packet burst");
+  assert.equal(new Set(controllerBulkReceipts).size, 32);
+  assert(!controllerEvents.some((event) => event.id === controllerId && event.code));
+  controllerBulkReceipts.length = 0;
+  pass("跨电脑原生控制端突发发送 32 个短业务包，心跳保留队列不被占用且连接保持");
+  nativeControllerSocket._socket.pause();
+  let releaseController;
+  try {
+    // The rescue timer bounds the failure case. A working native reader must
+    // emit the probe before this timer resumes TCP reads on the write side.
+    releaseController = setTimeout(() => nativeControllerSocket._socket.resume(), 7000);
+    const largeFrames = Array.from({ length: 32 }, (_, index) => ({
+      command: "device_socket_send",
+      args: {
+        id: controllerId,
+        text: JSON.stringify({
+          type: "packet",
+          payload: encryptPacket(
+            controllerPairing.key,
+            controllerPairing.room,
+            { type: "qa_controller_bulk", id: index, data: "c".repeat(384 * 1024) },
+            (n) => new Uint8Array(randomBytes(n)),
+          ),
+        }),
+      },
+    }));
+    await nativeCommands(largeFrames);
+    const probeId = randomUUID();
+    const probeStart = performance.now();
+    controllerPeer.send(
+      JSON.stringify({
+        type: "packet",
+        payload: encryptPacket(
+          controllerPairing.key,
+          controllerPairing.room,
+          { type: "qa_controller_probe", id: probeId },
+          (n) => new Uint8Array(randomBytes(n)),
+        ),
+      }),
+    );
+    await until(
+      () =>
+        controllerEvents.some((event) => {
+          if (event.id !== controllerId || !event.text) return false;
+          const envelope = JSON.parse(event.text);
+          return (
+            envelope.type === "packet" &&
+            decryptPacket(controllerPairing.key, controllerPairing.room, envelope.payload).id ===
+              probeId
+          );
+        }),
+      "native computer controller reads a probe while its upstream writer is blocked",
+      1500,
+    );
+    assert(
+      nativeControllerSocket._socket.isPaused(),
+      "the upstream resumed before the duplex assertion",
+    );
+    const probeMs = Math.round(performance.now() - probeStart);
+    clearTimeout(releaseController);
+    nativeControllerSocket._socket.resume();
+    await until(
+      () => controllerBulkReceipts.length === 32,
+      "computer controller large frame queue drains after resume",
+    );
+    pass("跨电脑原生控制端写入受阻时仍持续读取，恢复后大包完整排空", {
+      probeWhileWriterBlockedMs: probeMs,
+      encryptedPackets: 32,
+      plainPayloadBytes: 32 * 384 * 1024,
+    });
+  } finally {
+    clearTimeout(releaseController);
+    nativeControllerSocket._socket.resume();
+    await nativeCommands([{ command: "device_socket_close", args: { id: controllerId } }]);
+  }
+
   const diagnostics = [];
   const { readdir } = await import("node:fs/promises");
   for (const name of await readdir(join(qaRoot, "logs"))) {
@@ -342,6 +804,7 @@ try {
   }
   assert(diagnostics.includes("remote_relay_connected"));
   assert(diagnostics.includes("remote_relay_disconnected"));
+  assert(diagnostics.includes("remote_relay_write_timeout"));
   pass("连接恢复与断线原因写入元数据诊断日志", { operations: diagnostics });
   evidence.passed = true;
 } catch (error) {
@@ -354,6 +817,9 @@ try {
     /* No active transaction. */
   }
   database?.close();
+  nativeControllerSocket?._socket?.resume();
+  controllerPeer?.close();
+  for (const { socket } of desktopSockets) socket._socket?.resume();
   await phone?.forget();
   if (native && native.exitCode === null) {
     const exited = new Promise((done) => native.once("exit", done));

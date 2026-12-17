@@ -3,6 +3,7 @@ import { computerSessionIndex, computerExecutionToken } from "./computer-session
 import { approvalDetails } from "@lumo/protocol/approval-details";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
+import { RemoteDesktopWorkspace } from "./remote-desktop-workspace";
 import { runMessageArtifacts } from "./message-artifacts";
 import { teamActivities } from "./team-activity";
 import { activityLabel, toolImagePath } from "@lumo/protocol/activity";
@@ -63,6 +64,7 @@ export type RemoteConfig = {
 
 export function createRemote(channel: string) {
   const media = new RemoteMedia();
+  const desktopWorkspace = new RemoteDesktopWorkspace();
   const sendReceipts = new Map<string, Promise<{ ok: true }>>();
   const artifacts = new RemoteArtifacts();
   const uploads = new RemoteUploads((name, data) => call("import_attachment", { name, data }));
@@ -83,13 +85,15 @@ export function createRemote(channel: string) {
   const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
   const seen = new Set<string>();
   let selectedSession = "";
-  const broadcast = coalesceBroadcast(async () => {
-    if (useRemote.getState().approved) await send({ type: "snapshot", result: snapshot() });
+  const broadcast = coalesceBroadcast(async (receiptId) => {
+    if (useRemote.getState().approved)
+      await send({ type: "snapshot", result: snapshot(), ...(receiptId ? { receiptId } : {}) });
   });
   let initialized = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
   let connectionId = "";
+  let peerEpoch = 0;
   let stopped = true;
   let deviceInfo: { id: string; name: string } | undefined;
   function retryRemote() {
@@ -117,6 +121,7 @@ export function createRemote(channel: string) {
     assertCurrentService(config.server);
     stopped = false;
     broadcast.cancel();
+    peerEpoch++;
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     connectionId = crypto.randomUUID();
@@ -135,6 +140,7 @@ export function createRemote(channel: string) {
       sendReceipts.clear();
       media.reset();
       artifacts.reset();
+      desktopWorkspace.reset();
     }
     try {
       if (!deviceInfo && desktop)
@@ -165,6 +171,7 @@ export function createRemote(channel: string) {
   async function remoteClose(revoke = true) {
     stopped = true;
     broadcast.cancel();
+    peerEpoch++;
     sendReceipts.clear();
     connectionId = "";
     clearTimeout(reconnectTimer);
@@ -173,6 +180,7 @@ export function createRemote(channel: string) {
     uploads.reset();
     media.reset();
     artifacts.reset();
+    desktopWorkspace.reset();
     const { config } = useRemote.getState();
     useRemote.setState({ approved: false, pending: false });
     let failure: unknown;
@@ -213,6 +221,7 @@ export function createRemote(channel: string) {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     broadcast.cancel();
+    peerEpoch++;
     useRemote.setState({ approved: false, pending: false, status: "disconnected" });
     await call("remote_disconnect", { channel });
   }
@@ -421,6 +430,13 @@ export function createRemote(channel: string) {
           .map((m) => ({
             id: m.id,
             runId: m.runId,
+            agentId: m.agentId,
+            roleId: m.roleId,
+            avatar: m.avatar,
+            finishedAt: m.finishedAt,
+            agentReadyAt: m.agentReadyAt,
+            agentHealth: m.agentHealth,
+            agentConfiguration: m.agentConfiguration,
             name: m.name?.slice(0, 200),
             role: m.role,
             executionKind: m.executionKind,
@@ -572,7 +588,7 @@ export function createRemote(channel: string) {
     }
     useRemote.setState({ approved: allow, pending: false });
     await send({ type: "consent", allowed: allow });
-    if (allow) await send({ type: "snapshot", result: snapshot() });
+    if (allow) broadcast.schedule();
     else await remoteClose();
   }
   function validateRoles(value: unknown, fallback: string[]) {
@@ -1088,6 +1104,25 @@ export function createRemote(channel: string) {
     }
     const session = hub.sessions.find((s) => s.id === args.sessionId);
     if (!session) throw new Error("会话不存在");
+    if (request.method === "desktop_workspace")
+      return desktopWorkspace.dispatch(
+        hub,
+        session,
+        args.command,
+        args.args,
+        () => useRemote.getState().approved,
+      );
+    if (request.method === "remove_message") {
+      if (session.archivedAt || sessionBusy(session)) throw Error("请先停止任务或恢复归档会话");
+      if (
+        typeof args.messageId !== "string" ||
+        !session.messages.some((message) => message.id === args.messageId)
+      )
+        throw Error("消息不存在");
+      hub.removeMessages(session.id, [args.messageId]);
+      await hub.save();
+      return { ok: true };
+    }
     if (request.method === "session_environment") {
       const project = hub.workspaces.find((workspace) => workspace.id === session.workspaceId);
       const computer =
@@ -1179,7 +1214,22 @@ export function createRemote(channel: string) {
       return snapshot();
     }
     if (request.method === "fork_session") {
-      const fork = hub.forkSession(session.id);
+      for (const id of [args.fromMessageId, args.toMessageId])
+        if (
+          id !== undefined &&
+          (typeof id !== "string" || !session.messages.some((message) => message.id === id))
+        )
+          throw Error("分支消息不存在");
+      const fork = hub.forkSession(
+        session.id,
+        typeof args.toMessageId === "string"
+          ? {
+              fromMessageId:
+                typeof args.fromMessageId === "string" ? args.fromMessageId : undefined,
+              toMessageId: args.toMessageId,
+            }
+          : undefined,
+      );
       if (!fork) throw Error("无法创建会话分支");
       selectedSession = fork.id;
       await useHub.getState().save();
@@ -1443,6 +1493,7 @@ export function createRemote(channel: string) {
           ...(composer ? { mentionIds, commands: composer.commands } : {}),
           ...(args.immediate === true ? { immediate: true } : {}),
           ...(args.retry && original ? { retryMessageId: original.id } : {}),
+          ...(args.edit && original && !args.retry ? { editMessageId: original.id } : {}),
           ...(original
             ? {
                 mentionIds: original.mentionIds,
@@ -1548,6 +1599,7 @@ export function createRemote(channel: string) {
       }
       if (["disconnected", "peer_disconnected"].includes(message.type)) {
         broadcast.cancel();
+        peerEpoch++;
         useRemote.setState({
           status: message.type === "disconnected" ? "disconnected" : "connected",
           approved: false,
@@ -1574,14 +1626,19 @@ export function createRemote(channel: string) {
       if (message.type !== "packet" || !message.payload) return;
       const { config } = useRemote.getState();
       if (!config) return;
+      let verified = false;
       try {
         if (seen.has(message.payload.nonce)) return;
         const request = decryptPacket(config.key, config.room, message.payload) as RemoteMessage & {
           name?: string;
         };
+        verified = true;
         seen.add(message.payload.nonce);
         if (seen.size > 2000) seen.delete(seen.values().next().value!);
         if (request.type === "hello") {
+          broadcast.negotiate(
+            Array.isArray(request.capabilities) && request.capabilities.includes("snapshot_ack"),
+          );
           const trusted = config.trusted === true;
           useRemote.setState({
             peer: String(request.name || "移动设备").slice(0, 50),
@@ -1590,22 +1647,34 @@ export function createRemote(channel: string) {
           });
           if (trusted) {
             await send({ type: "consent", allowed: true });
-            await send({ type: "snapshot", result: snapshot() });
+            broadcast.schedule();
           }
           return;
         }
+        if (request.type === "snapshot_ack" && useRemote.getState().approved) {
+          if (typeof request.id === "string") broadcast.confirm(request.id);
+          return;
+        }
         if (request.type !== "request" || typeof request.id !== "string") return;
+        const requestEpoch = peerEpoch;
         try {
+          const result = await dispatchRemote(request);
+          if (requestEpoch !== peerEpoch || !useRemote.getState().approved) return;
           await send({
             type: "response",
             id: request.id,
-            result: await dispatchRemote(request),
+            result,
           });
         } catch (e) {
+          if (requestEpoch !== peerEpoch || !useRemote.getState().approved) return;
           await send({ type: "response", id: request.id, error: errorText(e) });
         }
       } catch (e) {
-        useRemote.setState({ error: "无法验证远程消息，请重新配对。" });
+        useRemote.setState({
+          error: verified
+            ? "远程同步暂时受阻，连接恢复后会继续同步。"
+            : "无法验证远程消息，请检查设备时间或配对信息。",
+        });
       }
     });
     const scheduleSnapshot = () => {

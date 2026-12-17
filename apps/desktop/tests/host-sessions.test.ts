@@ -108,3 +108,47 @@ it("replays archival without deleting messages or creating a second session", ()
   expect(projected.sessions[0].messages).toEqual(session.messages);
   expect(projectHostSessions(projected, event).sessions).toBe(projected.sessions);
 });
+
+it("follows a relocated task directory once, preserves history and clears the old native thread", () => {
+  const { snapshot, event } = fixture();
+  snapshot.sessions[0].directory = "/removed-worktree";
+  const location = {
+    directory: "/project",
+    projectDirectories: [{ id: "project", name: "项目", path: "/project" }],
+  };
+  const relocated = {
+    ...event,
+    data: {
+      revision: 1,
+      mutation: { create: [], invalidateNative: [], relocate: { source: location } },
+    },
+  };
+  const projected = projectHostSessions(snapshot, relocated);
+  expect(projected.sessions[0].directory).toBe("/project");
+  expect(projected.sessions[0].projectDirectories).toEqual(location.projectDirectories);
+  expect(projected.sessions[0].nativeIds).toEqual({});
+  expect(projected.sessions[0].messages).toBe(snapshot.sessions[0].messages);
+  expect(projected.sessions[1]).toBe(snapshot.sessions[1]);
+  expect(projectHostSessions(projected, relocated).sessions).toBe(projected.sessions);
+  expect(snapshot.sessions[0].directory).toBe("/removed-worktree");
+});
+
+it("rejects malformed directory relocations without modifying sessions", () => {
+  const { snapshot, event } = fixture();
+  const before = structuredClone(snapshot);
+  for (const relocate of [
+    [],
+    { missing: { directory: "/project", projectDirectories: [] } },
+    { source: { directory: "relative/path", projectDirectories: [] } },
+    { source: { directory: "/project\u0000", projectDirectories: [] } },
+    { source: { directory: "/project", projectDirectories: null } },
+    { source: { directory: "/project", projectDirectories: [{ path: "relative" }] } },
+  ])
+    expect(() =>
+      projectHostSessions(snapshot, {
+        ...event,
+        data: { revision: 1, mutation: { create: [], invalidateNative: [], relocate } },
+      }),
+    ).toThrow();
+  expect(snapshot).toEqual(before);
+});

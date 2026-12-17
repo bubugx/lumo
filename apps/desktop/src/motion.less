@@ -1,0 +1,76 @@
+// Layout dimensions must interpolate so text, editors and native surfaces follow the panel edge.
+.app-tools-layout {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 0;
+  transition: width var(--motion-layout) var(--motion-ease-layout);
+}
+.app-tools-layout > .app-tools:not(.is-floating) {
+  position: absolute;
+  inset: 0;
+}
+.app-tools-layout > .app-tools:not(.is-floating) > .tool-slot {
+  width: 100% !important;
+  max-width: 100%;
+  flex-shrink: 1;
+}
+.session-sidebar-slot {
+  flex-shrink: 0;
+  overflow: clip;
+  transition: width var(--motion-layout) var(--motion-ease-layout);
+}
+.session-sidebar-content {
+  display: flex;
+  height: 100%;
+}
+.titlebar-navigation,
+.workspace-file-sidebar {
+  transition: width var(--motion-layout) var(--motion-ease-layout);
+}
+.workspace-inline-terminal {
+  transition: height var(--motion-layout) var(--motion-ease-layout);
+}
+.main-shell {
+  transition: opacity var(--motion-fast) linear;
+}
+:is(.main-shell > *, .tool-pane, .plugin-page):not([hidden]),
+.settings-page-body {
+  animation: lumo-page-enter var(--motion-enter) var(--motion-ease-out);
+}
+.dock-tab,
+.toggle {
+  transition:
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+.toggle span {
+  transition: transform var(--motion-enter) var(--motion-ease-out);
+}
+
+// Pointer resizing stays attached to the cursor; keyboard resizing uses the normal transition.
+body.resizing
+  :is(
+    .app-tools-layout,
+    .session-sidebar-slot,
+    .titlebar-navigation,
+    .workspace-file-sidebar,
+    .workspace-inline-terminal,
+    .task-board-page
+  ) {
+  transition: none !important;
+}
+
+@supports (interpolate-size: allow-keywords) {
+  details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    block-size: 0;
+    transition:
+      block-size var(--motion-layout) var(--motion-ease-layout),
+      content-visibility var(--motion-layout) allow-discrete;
+  }
+  details[open]::details-content {
+    block-size: auto;
+  }
+}

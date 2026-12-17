@@ -352,7 +352,6 @@ pub(crate) fn mutate_on(
     if before.is_none() {
         let cleared = tx.execute(
             "UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1
-              AND reason IN ('队列已暂停','已停止当前任务，待执行任务已保留。')
               AND NOT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running'))",
             [session],
         ).map_err(database)?;

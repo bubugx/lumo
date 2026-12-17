@@ -11,6 +11,7 @@ fn mutation(intent: &Intent, invalidated: Vec<String>) -> Result<Mutation, Strin
     branch.validate()?;
     Ok(Mutation {
         archive: Default::default(),
+        relocate: Default::default(),
         create: vec![branch.session.clone()],
         invalidate_native: invalidated,
     })

@@ -7,11 +7,16 @@ import {
   StyleSheet,
   Modal,
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
 import * as Crypto from "expo-crypto";
 import {
   taskInboxMissing,
   taskInboxStatus,
+  taskInboxStage,
+  taskInboxNoteText,
+  type TaskInboxAction,
   taskSourceLabel,
   type TaskInboxDraft,
   type TaskInboxItem,
@@ -29,6 +34,14 @@ import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskModelSettings } from "./TaskModelSettings";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
+import {
+  taskArchived,
+  taskCanStart,
+  taskFilterCounts,
+  taskFilters,
+  taskMatches,
+  type TaskFilter,
+} from "./task-center-state";
 
 type Choice = {
   title: string;
@@ -157,7 +170,16 @@ export function TaskCenter({
   onOpenSession: (id: string) => void;
 }) {
   const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
-    [state, setState] = useState<TaskInboxItem["state"]>("pending");
+    [state, setState] = useState<TaskFilter>("all");
+  const [visibleCount, setVisibleCount] = useState(30);
+  const [managedTask, setManagedTask] = useState<TaskInboxItem>();
+  const [confirmation, setConfirmation] = useState<{
+    item: TaskInboxItem;
+    action: "stop" | "archive";
+    title: string;
+  }>();
+  const [reviewTask, setReviewTask] = useState<TaskInboxItem>();
+  const [reviewNote, setReviewNote] = useState("");
   const [page, setPage] = useState(noPage),
     [schedules, setSchedules] = useState<RemoteSchedule[]>([]),
     [scheduleTotal, setScheduleTotal] = useState(0);
@@ -187,6 +209,22 @@ export function TaskCenter({
   const mounted = useRef(true),
     lock = useRef(false),
     generation = useRef(0);
+  useEffect(() => {
+    generation.current++;
+    setPage(noPage);
+    setItem(undefined);
+    setDraft(undefined);
+    setManagedTask(undefined);
+    setConfirmation(undefined);
+    setReviewTask(undefined);
+    setUndo(undefined);
+    setNotice("");
+    setError("");
+    setQuery("");
+  }, [deviceId]);
+  useEffect(() => {
+    if (!connected || !authorized) generation.current++;
+  }, [connected, authorized]);
   const creationKey = useRef(Crypto.randomUUID()),
     planCreationKey = useRef(Crypto.randomUUID());
   useEffect(() => {
@@ -207,17 +245,23 @@ export function TaskCenter({
       );
   };
   const load = async (append = false) => {
-    if (!connected || !supported) return;
+    if (!connected || !authorized || !supported) return;
     const token = ++generation.current;
     setLoading(true);
     try {
       if (section === "inbox") {
-        const next = await request<TaskInboxPage>("task_inbox_list", {
-          state,
-          offset: append ? page.items.length : 0,
-        });
-        if (mounted.current && generation.current === token)
-          setPage((p) => ({ ...next, items: append ? [...p.items, ...next.items] : next.items }));
+        // Fetch every page before classifying: a stage can span legacy states
+        // and a first page alone cannot provide trustworthy filters or counts.
+        const items = new Map<string, TaskInboxItem>();
+        let offset = 0;
+        let next: TaskInboxPage;
+        do {
+          next = await request<TaskInboxPage>("task_inbox_list", { offset });
+          if (!mounted.current || generation.current !== token) return;
+          for (const entry of next.items) items.set(entry.id, entry);
+          offset += next.items.length;
+        } while (next.items.length && offset < next.total);
+        setPage({ ...next, items: [...items.values()], total: items.size });
       } else {
         const next = await request<{ items: RemoteSchedule[]; total: number }>("schedule_list", {
           offset: append ? schedules.length : 0,
@@ -234,12 +278,11 @@ export function TaskCenter({
     }
   };
   useEffect(() => {
-    setError("");
     void load();
   }, [
     connected,
+    authorized,
     section,
-    state,
     deviceId,
     snapshot.taskInboxCounts?.pending,
     snapshot.taskInboxCounts?.started,
@@ -257,7 +300,7 @@ export function TaskCenter({
         .catch(() => {});
   }, [snapshot.taskCenterVersion]);
   const perform = async (fn: () => Promise<void>) => {
-    if (lock.current || !connected) return;
+    if (lock.current || !connected || !authorized) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -272,6 +315,7 @@ export function TaskCenter({
     }
   };
   const taskDraft = (entry?: TaskInboxItem): TaskInboxDraft => ({
+    automation: entry?.automation,
     title: entry?.title || "",
     instruction: entry?.instruction || "",
     note: entry?.note || "",
@@ -315,6 +359,42 @@ export function TaskCenter({
       action,
       draft: value,
     });
+  const manageTask = async (
+    entry: TaskInboxItem,
+    action: TaskInboxAction["action"],
+    note?: string,
+  ) => {
+    const updated = await request<TaskInboxItem>("task_inbox_action", {
+      request: {
+        id: entry.id,
+        revision: entry.revision,
+        runId: entry.runId,
+        commandId: Crypto.randomUUID(),
+        action,
+        note,
+      },
+    });
+    if (mounted.current) {
+      setManagedTask(undefined);
+      setConfirmation(undefined);
+      setUndo(action === "archive" ? updated : undefined);
+      if (item?.id === updated.id) {
+        setItem(updated);
+        setDraft(taskDraft(updated));
+      }
+      setNotice(
+        action === "stop"
+          ? "已请求停止，等待执行电脑确认"
+          : action === "archive"
+            ? "任务已归档"
+            : action === "unarchive"
+              ? "已恢复，自动执行保持暂停"
+              : action === "accept"
+                ? "已验收完成"
+                : "任务已更新",
+      );
+    }
+  };
   const start = (entry: TaskInboxItem, value?: TaskInboxDraft) =>
     perform(async () => {
       const full = value ? entry : await request<TaskInboxItem>("task_inbox_get", { id: entry.id });
@@ -336,15 +416,6 @@ export function TaskCenter({
       setItem(started);
       setDraft(taskDraft(started));
       setNotice("执行已发起，进入会话可查看进展。");
-    });
-  const clear = (entry: TaskInboxItem) =>
-    perform(async () => {
-      const cleared = await taskAction(entry, "dismiss");
-      if (!mounted.current) return;
-      setUndo(cleared);
-      setNotice("已清理，记录保留在“已清理”。");
-      setItem(undefined);
-      setDraft(undefined);
     });
   const updateDraft = (key: keyof TaskInboxDraft, value: unknown) =>
     setDraft((p) => p && { ...p, [key]: value });
@@ -484,7 +555,7 @@ export function TaskCenter({
           text: append ? result!.text + next.text : next.text,
         });
     });
-  const editable = !item || item.state === "pending";
+  const editable = !item || (taskCanStart(item) && item.state === "pending");
   const missing = draft
     ? taskInboxMissing({
         ...draft,
@@ -493,7 +564,7 @@ export function TaskCenter({
       }) || taskModelUnavailable(draft, snapshot.agents)
     : "";
   const planModelError = plan ? taskModelUnavailable(plan, snapshot.agents) : "";
-  const disabled = busy || !connected;
+  const disabled = busy || !connected || !authorized;
   const planChanged = !!(
     schedule &&
     plan &&
@@ -501,6 +572,11 @@ export function TaskCenter({
   );
   const planConflict = !!(schedule && plan && plan.revision !== schedule.revision);
   const detail = guide || !!draft || !!plan || !!result;
+  const counts = taskFilterCounts(page.items);
+  const filtered = page.items.filter((entry) => taskMatches(entry, state, query));
+  useEffect(() => {
+    setVisibleCount(30);
+  }, [state, query]);
   return (
     <View style={s.root}>
       {!supported ? (
@@ -556,6 +632,7 @@ export function TaskCenter({
                     onPress={() => {
                       setSection(v);
                       setQuery("");
+                      setError("");
                     }}
                     style={s.sectionTab}
                   >
@@ -594,7 +671,14 @@ export function TaskCenter({
           {!!error && (
             <View accessibilityRole="alert" style={s.notice}>
               <Text style={[s.noticeText, { color: colors.danger }]}>{error}</Text>
-              <Action title="刷新" onPress={() => void load()} disabled={busy} />
+              <Action
+                title="刷新"
+                onPress={() => {
+                  setError("");
+                  void load();
+                }}
+                disabled={busy}
+              />
             </View>
           )}
           {!!notice && (
@@ -606,11 +690,12 @@ export function TaskCenter({
                   disabled={disabled}
                   onPress={() =>
                     void perform(async () => {
-                      await taskAction(undo, "restore");
+                      if (undo.state === "dismissed") await taskAction(undo, "restore");
+                      else await manageTask(undo, "unarchive");
                       if (mounted.current) {
                         setUndo(undefined);
                         setNotice("任务已恢复。");
-                        setState("pending");
+                        setState("all");
                       }
                     })
                   }
@@ -673,7 +758,11 @@ export function TaskCenter({
                   <Text style={s.eyebrow}>
                     {item ? taskSourceLabel(item.source.kind) : "手动添加"}
                   </Text>
-                  {item && <Text style={s.status}>{taskInboxStatus(item)}</Text>}
+                  {item && (
+                    <Text style={s.status}>
+                      {taskArchived(item) ? "已归档" : taskInboxStatus(item)}
+                    </Text>
+                  )}
                 </View>
                 {editable ? (
                   <Field
@@ -827,11 +916,11 @@ export function TaskCenter({
                   <>
                     <Text selectable style={s.resultText}>
                       {item!.instruction}
-                      {item!.note ? `\n\n补充要求：${item!.note}` : ""}
+                      {item!.note ? `\n\n补充要求：${taskInboxNoteText(item!.note)}` : ""}
                     </Text>
                     {item?.state === "dismissed" ? (
                       <Action
-                        title="恢复到待处理"
+                        title="恢复任务"
                         icon="refresh-outline"
                         disabled={disabled}
                         onPress={() =>
@@ -840,19 +929,35 @@ export function TaskCenter({
                             if (mounted.current) {
                               setItem(restored);
                               setDraft(taskDraft(restored));
-                              setState("pending");
+                              setState("all");
                             }
                           })
                         }
                       />
-                    ) : (
+                    ) : item && taskArchived(item) ? (
                       <Action
-                        title="查看执行会话"
-                        icon="arrow-up-right"
-                        primary
-                        disabled={!connected}
-                        onPress={() => onOpenSession(item!.sessionId!)}
+                        title="恢复任务"
+                        icon="refresh-outline"
+                        disabled={disabled}
+                        onPress={() => void perform(() => manageTask(item, "unarchive"))}
                       />
+                    ) : (
+                      <View style={s.rowActions}>
+                        {item?.sessionId && (
+                          <Action
+                            title="查看执行会话"
+                            icon="arrow-up-right"
+                            primary
+                            disabled={disabled}
+                            onPress={() => onOpenSession(item!.sessionId!)}
+                          />
+                        )}
+                        <Action
+                          title="管理任务"
+                          disabled={disabled}
+                          onPress={() => setManagedTask(item)}
+                        />
+                      </View>
                     )}
                   </>
                 )}
@@ -1083,144 +1188,206 @@ export function TaskCenter({
               </View>
             ) : section === "inbox" ? (
               <>
-                <View style={s.stateTabs}>
-                  {(
-                    [
-                      ["pending", "待处理"],
-                      ["started", "已发起"],
-                      ["dismissed", "已清理"],
-                    ] as const
-                  ).map(([v, label]) => (
+                <ScrollView
+                  horizontal
+                  accessibilityRole="tablist"
+                  accessibilityLabel="任务状态"
+                  showsHorizontalScrollIndicator={false}
+                  style={s.stateTabs}
+                  contentContainerStyle={s.stateTabsContent}
+                >
+                  {taskFilters.map(({ id: v, label }) => (
                     <Pressable
                       key={v}
                       accessibilityRole="tab"
+                      accessibilityLabel={`${label} ${counts[v]}`}
                       accessibilityState={{ selected: state === v }}
+                      aria-selected={state === v}
                       onPress={() => {
                         setState(v);
-                        setQuery("");
                       }}
                       style={[s.stateTab, state === v && s.stateActive]}
                     >
                       <Text style={[s.description, state === v && { color: colors.text }]}>
-                        {label} <Text style={s.count}>{page.counts[v]}</Text>
+                        {label} <Text style={s.count}>{counts[v]}</Text>
                       </Text>
                     </Pressable>
                   ))}
-                </View>
+                </ScrollView>
                 <View style={s.search}>
                   <Ionicons name="search-outline" size={14} color={colors.muted} />
                   <TextInput
                     value={query}
                     onChangeText={setQuery}
                     accessibilityLabel="搜索任务"
-                    placeholder="搜索任务…"
+                    placeholder="搜索任务"
                     placeholderTextColor={colors.muted}
                     style={s.searchInput}
                   />
-                  <Action title="刷新" disabled={disabled} onPress={() => void load()} />
+                  <Action
+                    title="刷新"
+                    disabled={disabled}
+                    onPress={() => {
+                      setError("");
+                      void load();
+                    }}
+                  />
                 </View>
-                {page.items
-                  .filter((entry) => !query || (entry.title + entry.instruction).includes(query))
-                  .map((entry) => {
-                    const missing = taskInboxMissing(entry);
-                    const modelError = taskModelUnavailable(entry, snapshot.agents);
-                    return (
-                      <View style={s.row} key={entry.id}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`查看任务：${entry.title}`}
-                          disabled={disabled}
-                          onPress={() => void openTask(entry)}
-                        >
-                          <View style={s.rowHeading}>
-                            <Text style={s.rowTitle}>{entry.title}</Text>
-                            <Text
-                              style={[
-                                s.status,
-                                entry.state === "pending" &&
-                                  !!(missing || modelError) && {
-                                    color: colors.warning,
-                                    backgroundColor: colors.canvas,
-                                  },
-                              ]}
-                            >
-                              {taskInboxStatus(entry)}
-                            </Text>
-                          </View>
-                          <Text numberOfLines={1} style={s.rowDescription}>
-                            {(entry.state === "pending" && (missing || modelError)) ||
-                              entry.source.evidence ||
-                              entry.instruction}
+                {filtered.slice(0, visibleCount).map((entry) => {
+                  const missing = taskInboxMissing(entry);
+                  const modelError = taskModelUnavailable(entry, snapshot.agents);
+                  return (
+                    <View style={s.row} key={entry.id} testID={`task-item-${entry.id}`}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`查看任务：${entry.title}`}
+                        disabled={disabled}
+                        onPress={() => void openTask(entry)}
+                      >
+                        <View style={s.rowHeading}>
+                          <Text style={s.rowTitle}>{entry.title}</Text>
+                          <Text
+                            style={[
+                              s.status,
+                              entry.state === "pending" &&
+                                !!(missing || modelError) && {
+                                  color: colors.warning,
+                                  backgroundColor: colors.canvas,
+                                },
+                            ]}
+                          >
+                            {taskArchived(entry) ? "已归档" : taskInboxStatus(entry)}
                           </Text>
-                          <View style={s.meta}>
-                            <Ionicons
-                              name={
-                                entry.source.kind === "schedule"
-                                  ? "time-outline"
-                                  : "file-tray-outline"
-                              }
-                              size={12}
-                              color={colors.muted}
-                            />
-                            <Text numberOfLines={1} style={[s.description, { flex: 1 }]}>
-                              {taskSourceLabel(entry.source.kind)} ·{" "}
-                              {snapshot.workspaces.find((w) => w.id === entry.workspaceId)?.name ||
-                                "会话目录"}
-                            </Text>
-                            <Text style={s.timestamp}>{date(entry.createdAt)}</Text>
-                          </View>
-                        </Pressable>
-                        <View style={s.rowActions}>
-                          {entry.state === "pending" ? (
-                            <>
-                              <Action
-                                title="清理"
-                                icon="trash-outline"
-                                disabled={disabled}
-                                onPress={() => void clear(entry)}
-                              />
-                              <Action
-                                title={missing ? "补充后执行" : modelError ? "调整后执行" : "执行"}
-                                icon={missing || modelError ? "create-outline" : "play-outline"}
-                                primary={!missing && !modelError}
-                                disabled={disabled}
-                                onPress={() =>
-                                  missing || modelError ? void openTask(entry) : void start(entry)
-                                }
-                              />
-                            </>
-                          ) : (
+                        </View>
+                        <Text numberOfLines={1} style={s.rowDescription}>
+                          {(entry.state === "pending" && (missing || modelError)) ||
+                            entry.source.evidence ||
+                            entry.instruction}
+                        </Text>
+                        <View style={s.meta}>
+                          <Ionicons
+                            name={
+                              entry.source.kind === "schedule"
+                                ? "time-outline"
+                                : "file-tray-outline"
+                            }
+                            size={12}
+                            color={colors.muted}
+                          />
+                          <Text numberOfLines={1} style={[s.description, { flex: 1 }]}>
+                            {taskSourceLabel(entry.source.kind)} ·{" "}
+                            {snapshot.workspaces.find((w) => w.id === entry.workspaceId)?.name ||
+                              "会话目录"}
+                          </Text>
+                          <Text style={s.timestamp}>{date(entry.createdAt)}</Text>
+                        </View>
+                      </Pressable>
+                      <View style={s.rowActions}>
+                        {taskArchived(entry) ? (
+                          <Action
+                            title="恢复任务"
+                            icon="refresh-outline"
+                            disabled={disabled}
+                            onPress={() =>
+                              void perform(async () => {
+                                if (entry.state === "dismissed") await taskAction(entry, "restore");
+                                else await manageTask(entry, "unarchive");
+                                if (mounted.current) setNotice("任务已恢复，自动执行保持暂停");
+                              })
+                            }
+                          />
+                        ) : taskCanStart(entry) ? (
+                          <>
                             <Action
-                              title={entry.state === "started" ? "查看会话" : "恢复任务"}
+                              title="更多"
+                              icon="ellipsis-horizontal"
+                              disabled={disabled}
+                              onPress={() => setManagedTask(entry)}
+                            />
+                            <Action
+                              title={
+                                missing || taskInboxStage(entry) === "clarify"
+                                  ? "补充后执行"
+                                  : modelError
+                                    ? "调整后执行"
+                                    : entry.state === "started"
+                                      ? "继续执行"
+                                      : "执行"
+                              }
+                              icon={
+                                missing || modelError || taskInboxStage(entry) === "clarify"
+                                  ? "create-outline"
+                                  : "play-outline"
+                              }
+                              primary={!missing && !modelError}
                               disabled={disabled}
                               onPress={() =>
-                                entry.state === "started"
-                                  ? onOpenSession(entry.sessionId!)
-                                  : void perform(async () => {
-                                      await taskAction(entry, "restore");
-                                      if (mounted.current) setNotice("任务已恢复到待处理。");
-                                    })
+                                missing || modelError || taskInboxStage(entry) === "clarify"
+                                  ? void openTask(entry)
+                                  : void start(entry)
                               }
                             />
-                          )}
-                        </View>
+                          </>
+                        ) : (
+                          <>
+                            <Action
+                              title="更多"
+                              icon="ellipsis-horizontal"
+                              disabled={disabled}
+                              onPress={() => setManagedTask(entry)}
+                            />
+                            {entry.sessionId && (
+                              <Action
+                                title={
+                                  entry.executionWaiting === "question"
+                                    ? "回答问题"
+                                    : entry.executionWaiting === "permission"
+                                      ? "处理授权"
+                                      : "查看会话"
+                                }
+                                disabled={disabled}
+                                onPress={() => onOpenSession(entry.sessionId!)}
+                              />
+                            )}
+                            {taskInboxStage(entry) === "review" && (
+                              <Action
+                                title="验收完成"
+                                icon="checkmark-outline"
+                                primary
+                                disabled={disabled}
+                                onPress={() => void perform(() => manageTask(entry, "accept"))}
+                              />
+                            )}
+                          </>
+                        )}
                       </View>
-                    );
-                  })}
-                {!page.items.length && !loading && (
+                    </View>
+                  );
+                })}
+                {!filtered.length && !loading && (
                   <View style={s.empty}>
                     <Ionicons name="file-tray-outline" size={27} color={colors.muted} />
-                    <Text style={s.emptyTitle}>这里暂时没有任务</Text>
-                    <Text style={s.description}>
-                      检查发现与外部提案会汇集到这里，确认后由电脑执行。
+                    <Text style={s.emptyTitle}>
+                      {query.trim()
+                        ? "没有匹配的任务"
+                        : state === "all"
+                          ? "暂无任务"
+                          : `暂无${taskFilters.find((filter) => filter.id === state)?.label}任务`}
                     </Text>
+                    {query.trim() ? (
+                      <Action title="清除搜索" onPress={() => setQuery("")} />
+                    ) : state === "all" ? (
+                      <Action title="新建任务" disabled={disabled} onPress={newItem} />
+                    ) : (
+                      <Action title="查看全部任务" onPress={() => setState("all")} />
+                    )}
                   </View>
                 )}
-                {page.items.length < page.total && (
+                {filtered.length > visibleCount && (
                   <Action
                     title="加载更多任务"
                     disabled={disabled}
-                    onPress={() => void load(true)}
+                    onPress={() => setVisibleCount((value) => value + 30)}
                   />
                 )}
               </>
@@ -1228,7 +1395,14 @@ export function TaskCenter({
               <>
                 <View style={s.listHeader}>
                   <Text style={s.description}>{scheduleTotal} 个计划 · 由连接的电脑调度</Text>
-                  <Action title="刷新" disabled={disabled} onPress={() => void load()} />
+                  <Action
+                    title="刷新"
+                    disabled={disabled}
+                    onPress={() => {
+                      setError("");
+                      void load();
+                    }}
+                  />
                 </View>
                 {schedules.map((entry) => (
                   <Pressable
@@ -1283,10 +1457,10 @@ export function TaskCenter({
               <View style={s.footerActions}>
                 {item && (
                   <Action
-                    title="清理"
-                    icon="trash-outline"
+                    title="归档"
+                    icon="archive-outline"
                     disabled={disabled}
-                    onPress={() => void clear(item)}
+                    onPress={() => setConfirmation({ item, action: "archive", title: "归档任务" })}
                   />
                 )}
                 <Action
@@ -1346,6 +1520,202 @@ export function TaskCenter({
             </View>
           )}
         </>
+      )}
+      {managedTask && (
+        <Modal
+          visible
+          transparent
+          animationType="none"
+          onRequestClose={() => !busy && setManagedTask(undefined)}
+        >
+          <View style={s.overlay}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              accessibilityRole="button"
+              accessibilityLabel="关闭任务操作"
+              disabled={busy}
+              onPress={() => setManagedTask(undefined)}
+            />
+            <View accessibilityViewIsModal style={s.sheet}>
+              <Text style={s.sheetTitle}>{managedTask?.title}</Text>
+              {!!error && (
+                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
+                  {error}
+                </Text>
+              )}
+              {managedTask && (
+                <>
+                  {managedTask.sessionId && (
+                    <Action
+                      title="查看执行会话"
+                      disabled={disabled}
+                      onPress={() => {
+                        setManagedTask(undefined);
+                        onOpenSession(managedTask.sessionId!);
+                      }}
+                    />
+                  )}
+                  {taskInboxStage(managedTask) === "review" && (
+                    <Action
+                      title="验收完成"
+                      icon="checkmark-outline"
+                      primary
+                      disabled={disabled}
+                      onPress={() => void perform(() => manageTask(managedTask, "accept"))}
+                    />
+                  )}
+                  {taskInboxStage(managedTask) === "review" &&
+                    managedTask.executionLinked !== false &&
+                    managedTask.sessionId &&
+                    managedTask.runId &&
+                    !managedTask.recordedStage && (
+                      <Action
+                        title="提出修改"
+                        icon="create-outline"
+                        disabled={disabled}
+                        onPress={() => {
+                          setReviewTask(managedTask);
+                          setReviewNote("");
+                          setManagedTask(undefined);
+                        }}
+                      />
+                    )}
+                  {taskInboxStage(managedTask) === "running" ? (
+                    <Action
+                      title="停止执行"
+                      icon="stop-outline"
+                      danger
+                      disabled={disabled || !!managedTask.controlPending}
+                      onPress={() => {
+                        setConfirmation({ item: managedTask, action: "stop", title: "停止执行" });
+                        setManagedTask(undefined);
+                      }}
+                    />
+                  ) : (
+                    <Action
+                      title="归档任务"
+                      icon="archive-outline"
+                      disabled={disabled}
+                      onPress={() => {
+                        setConfirmation({
+                          item: managedTask,
+                          action: "archive",
+                          title: "归档任务",
+                        });
+                        setManagedTask(undefined);
+                      }}
+                    />
+                  )}
+                  {!taskArchived(managedTask) &&
+                    taskInboxStage(managedTask) !== "done" &&
+                    taskInboxStage(managedTask) !== "clarify" &&
+                    !managedTask.recordedStage && (
+                      <Action
+                        title={managedTask.automation?.enabled ? "暂停自动执行" : "允许自动执行"}
+                        icon={managedTask.automation?.enabled ? "pause-outline" : "play-outline"}
+                        disabled={disabled}
+                        onPress={() =>
+                          void perform(() =>
+                            manageTask(
+                              managedTask,
+                              managedTask.automation?.enabled ? "pause-auto" : "enable-auto",
+                            ),
+                          )
+                        }
+                      />
+                    )}
+                </>
+              )}
+              <Action title="取消" disabled={busy} onPress={() => setManagedTask(undefined)} />
+            </View>
+          </View>
+        </Modal>
+      )}
+      {confirmation && (
+        <Modal
+          visible
+          transparent
+          animationType="none"
+          onRequestClose={() => !busy && setConfirmation(undefined)}
+        >
+          <View style={s.overlay}>
+            <View accessibilityViewIsModal style={s.sheet}>
+              <Text style={s.sheetTitle}>{confirmation?.title}</Text>
+              <Text style={s.body}>{confirmation?.item.title}</Text>
+              <Text style={s.description}>
+                {confirmation?.action === "stop"
+                  ? "保留已完成的工作，收到停止回执后可继续执行"
+                  : "保留任务和成果，并暂停自动执行"}
+              </Text>
+              {!!error && (
+                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
+                  {error}
+                </Text>
+              )}
+              <View style={s.footerActions}>
+                <Action title="取消" disabled={busy} onPress={() => setConfirmation(undefined)} />
+                <Action
+                  title={confirmation?.action === "stop" ? "确认停止" : "确认归档"}
+                  danger={confirmation?.action === "stop"}
+                  disabled={disabled}
+                  onPress={() =>
+                    confirmation &&
+                    void perform(() => manageTask(confirmation.item, confirmation.action))
+                  }
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+      {reviewTask && (
+        <Modal
+          visible
+          transparent
+          animationType="none"
+          onRequestClose={() => !busy && setReviewTask(undefined)}
+        >
+          <KeyboardAvoidingView
+            style={s.overlay}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
+            <View accessibilityViewIsModal style={s.sheet}>
+              <Text style={s.sheetTitle}>提出修改</Text>
+              <Text style={s.body}>{reviewTask?.title}</Text>
+              <Field
+                label="修改要求"
+                value={reviewNote}
+                onChange={setReviewNote}
+                multiline
+                disabled={disabled}
+                placeholder="写明需要调整的内容"
+              />
+              {!!error && (
+                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
+                  {error}
+                </Text>
+              )}
+              <View style={s.footerActions}>
+                <Action title="取消" disabled={busy} onPress={() => setReviewTask(undefined)} />
+                <Action
+                  title="提交并继续执行"
+                  primary
+                  disabled={disabled || !reviewNote.trim()}
+                  onPress={() =>
+                    reviewTask &&
+                    void perform(async () => {
+                      await manageTask(reviewTask, "rework", reviewNote.trim());
+                      if (mounted.current) {
+                        setReviewTask(undefined);
+                        setNotice("已提交修改，等待电脑继续执行");
+                      }
+                    })
+                  }
+                />
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
       )}
       <Modal
         visible={!!choice}
@@ -1421,11 +1791,11 @@ const s = StyleSheet.create({
   sectionActive: { backgroundColor: colors.surface },
   sectionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
   stateTabs: {
-    flexDirection: "row",
-    gap: 23,
+    flexGrow: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
+  stateTabsContent: { flexDirection: "row", gap: 20 },
   stateTab: {
     minHeight: 44,
     justifyContent: "center",
@@ -1461,7 +1831,13 @@ const s = StyleSheet.create({
   rowDescription: { fontSize: 12, color: colors.secondary, lineHeight: 19, marginTop: 6 },
   meta: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 9 },
   timestamp: { fontSize: 10, color: colors.muted },
-  rowActions: { flexDirection: "row", gap: 5, justifyContent: "flex-end", marginTop: 7 },
+  rowActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 5,
+    justifyContent: "flex-end",
+    marginTop: 7,
+  },
   actionTarget: {
     minHeight: 44,
     minWidth: 44,

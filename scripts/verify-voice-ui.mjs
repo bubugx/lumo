@@ -10,19 +10,20 @@ const output = resolve(
 const port = Number(process.env.LUMO_VOICE_QA_PORT || 1439);
 await mkdir(output, { recursive: true });
 const source = `
-import React,{useState}from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{VoiceSurface}from'./components/VoiceInput';import{voice,useVoice,startVoice,openVoice}from'./lib/voice';import{emptyVoice}from'./lib/voice-controller';import{writeVoiceDraft,readVoiceDraft}from'./lib/composer-draft';import{initializeTheme,useTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
+import React,{useState}from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{VoiceSurface,VoiceSettingsPanel}from'./components/VoiceInput';import{voice,useVoice,useVoiceOutput,closeVoice,startVoice,openVoice}from'./lib/voice';import{emptyVoice}from'./lib/voice-controller';import{writeVoiceDraft,readVoiceDraft}from'./lib/composer-draft';import{initializeTheme,useTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();const requests=[];const notifications=[];
 const target={sessionId:'voice-qa-chat',workspaceId:'voice-qa-project',name:'Lumo · 交互优化'};
 const session={id:target.sessionId,name:target.name,created:Date.now(),workspaceId:target.workspaceId,agentId:'codex',profileId:'',permissionMode:'auto',roleIds:[],contextIds:[],nativeIds:{},mode:'single',status:'idle',messages:[{id:'a',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:'at',type:'text',text:'继续描述希望调整的交互细节，或者直接开始语音输入。'}]}]};
-useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId});options?.onAccepted?.();}});
+useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId});const id=crypto.randomUUID();useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'thinking',messages:[...item.messages,{id,role:'user',name:'你',time:Date.now(),blocks:[{id:id+'t',type:'text',text}]}]}:item)}));options?.onAccepted?.();setTimeout(()=>useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'completed',messages:[...item.messages,{id:id+'reply',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:id+'replytext',type:'text',text:'已检查输入流程，正在整理修改结果。'}]}]}:item)})),600);}});
 let partial='';let lastUtterance='';let manual=false;
 window.__voiceQA={target,requests,notifications,start:async id=>{partial='';lastUtterance='';manual=false;setTimeout(()=>voice.receive({id,kind:'ready'}),100);['检查任务中心','检查任务中心的交互细节，','检查任务中心的交互细节，补齐相关测试。'].forEach((text,i)=>setTimeout(()=>{if(!manual&&voice.state.id===id&&voice.state.phase==='listening'){partial=text;voice.receive({id,kind:'partial',text})}},900*(i+1)))},stop:async(id,cancel)=>{if(!cancel)setTimeout(()=>voice.receive({id,kind:'final',text:partial,utterance:lastUtterance,confirmed:true}),220)},text:text=>{manual=true;partial=text;voice.receive({id:voice.state.id,kind:'partial',text})},utterance:text=>{manual=true;lastUtterance=text;partial=partial+(partial?'。':'')+text;voice.receive({id:voice.state.id,kind:'utterance',text:partial,utterance:text})},level:level=>voice.receive({id:voice.state.id,kind:"level",level}),state:()=>voice.state,draft:()=>readVoiceDraft(target.workspaceId,target.sessionId),seed:text=>writeVoiceDraft(target.workspaceId,target.sessionId,text),clear:()=>writeVoiceDraft(target.workspaceId,target.sessionId,''),theme:mode=>useTheme.getState().set({mode}),motion:mode=>document.documentElement.dataset.motion=mode};
-function action(a){if(a==='cancel')void voice.cancel();if(a==='stop')void voice.stop();if(a==='record')void voice.start(target,true);if(a==='send')void voice.requestSend();if(a.startsWith('edit:'))voice.edit(a.slice(5))}
-function Demo(){const state=useVoice(s=>s.state);const[scene,setScene]=useState('app');window.__voiceQA.scene=setScene;window.__voiceQA.background=async(platform='mac')=>{await voice.cancel();setScene(platform);await openVoice(target)};return <><App initialOnboarding={false}/>{scene!=='app'&&<div className={'qa-desktop qa-'+scene}><div className='qa-menubar'><span>●  访达   文件   编辑   显示   前往   窗口   帮助</span><span>Wi-Fi   电量   星期四 14:30</span></div><div className='qa-desktop-note'>{scene==='mac'?'macOS 顶部与刘海结合位置示意':'Windows 屏幕下方快捷输入'}</div></div>}{scene==='mac'&&<div className='qa-notch'/>}{<div className={'qa-system qa-'+scene}><VoiceSurface state={state.background?state:emptyVoice} platform={scene==='windows'?'windows':'mac'} safeTop={scene==='mac'?32:0} action={action}/></div>}<nav className='qa-controls' aria-label='演示场景'><button onClick={async()=>{await voice.cancel();setScene('app')}}>会话内</button><button onClick={()=>window.__voiceQA.background('mac')}>macOS 顶部</button><button onClick={()=>window.__voiceQA.background('windows')}>Windows</button><span>交互演示 · 合成识别 · 刘海几何示意，无真实录音</span></nav><style>{'.qa-desktop{position:fixed;inset:0;z-index:2000;background:radial-gradient(ellipse at 70% 78%,#c6b4c9,transparent 60%),radial-gradient(ellipse at 20% 30%,#a9b7c8,transparent 58%),#707d92}.qa-menubar{height:32px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;background:#ffffff3d;font:12px system-ui;color:#202737}.qa-notch{position:fixed;top:0;left:50%;transform:translateX(-50%);width:184px;height:32px;background:#000;border-radius:0 0 12px 12px;z-index:2200}.qa-desktop-note{position:absolute;left:40px;bottom:90px;color:#202737;font:14px system-ui}.qa-system{position:fixed;z-index:2100;width:420px;left:50%;transform:translateX(-50%)}.qa-system.qa-mac{top:0}.qa-system.qa-windows{bottom:48px}.qa-controls{position:fixed;left:20px;bottom:16px;z-index:2300;display:flex;gap:8px;align-items:center;background:#ffffffdf;padding:8px 10px;border-radius:10px;color:#46434b;font:11px system-ui}.qa-controls button{font:inherit;padding:4px 10px;border:1px solid #dedbe3;border-radius:5px;background:white;color:#312d38;cursor:pointer}.qa-controls span{padding:0 8px}.qa-windows .qa-menubar{display:none}'}</style></>}
-createRoot(document.getElementById('root')).render(<Demo/>);
+function action(a){if(a==='cancel')void closeVoice();if(a==='stop')void voice.stop();if(a==='record')void voice.start(target,true);if(a==='send')void voice.requestSend();if(a.startsWith('edit:')){if(voice.state.phase==='idle')voice.open(target);voice.edit(a.slice(5))}}
+function Demo(){const state=useVoice(s=>s.state);const output=useVoiceOutput(s=>s.output);const[scene,setScene]=useState('app');window.__voiceQA.scene=setScene;window.__voiceQA.background=async(platform='mac')=>{await closeVoice();setScene(platform);await openVoice(target)};return <><App initialOnboarding={false}/>{scene!=='app'&&<div className={'qa-desktop qa-'+scene}><div className='qa-menubar'><span>●  访达   文件   编辑   显示   前往   窗口   帮助</span><span>Wi-Fi   电量   星期四 14:30</span></div><div className='qa-desktop-note'>{scene==='mac'?'macOS 顶部与刘海结合位置示意':'Windows 屏幕下方快捷输入'}</div></div>}{scene==='mac'&&<div className='qa-notch'/>}{<div className={'qa-system qa-'+scene}><VoiceSurface output={scene==='app'?null:output} state={state.background?state:emptyVoice} platform={scene==='windows'?'windows':'mac'} safeTop={scene==='mac'?32:0} action={action}/></div>}<nav className='qa-controls' aria-label='演示场景'><button onClick={async()=>{await closeVoice();setScene('app')}}>会话内</button><button onClick={()=>window.__voiceQA.background('mac')}>macOS 顶部</button><button onClick={()=>window.__voiceQA.background('windows')}>Windows</button><span>交互演示 · 合成识别 · 刘海几何示意，无真实录音</span></nav><style>{'.qa-desktop{position:fixed;inset:0;z-index:2000;background:radial-gradient(ellipse at 70% 78%,#c6b4c9,transparent 60%),radial-gradient(ellipse at 20% 30%,#a9b7c8,transparent 58%),#707d92}.qa-menubar{height:32px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;background:#ffffff3d;font:12px system-ui;color:#202737}.qa-notch{position:fixed;top:0;left:50%;transform:translateX(-50%);width:184px;height:32px;background:#000;border-radius:0 0 12px 12px;z-index:2200}.qa-desktop-note{position:absolute;left:40px;bottom:90px;color:#202737;font:14px system-ui}.qa-system{position:fixed;z-index:2100;width:420px;left:50%;transform:translateX(-50%)}.qa-system.qa-mac{top:0}.qa-system.qa-windows{bottom:48px}.qa-controls{position:fixed;left:20px;bottom:16px;z-index:2300;display:flex;gap:8px;align-items:center;background:#ffffffdf;padding:8px 10px;border-radius:10px;color:#46434b;font:11px system-ui}.qa-controls button{font:inherit;padding:4px 10px;border:1px solid #dedbe3;border-radius:5px;background:white;color:#312d38;cursor:pointer}.qa-controls span{padding:0 8px}.qa-windows .qa-menubar{display:none}'}</style></>}
+createRoot(document.getElementById('root')).render(location.hash==='#voice-settings-qa'?<main style={{maxWidth:720,margin:'60px auto',padding:24}}><VoiceSettingsPanel/></main>:<Demo/>);
 `;
 const server = await createServer({
   root: resolve("apps/desktop"),
+  cacheDir: resolve(process.env.LUMO_VOICE_QA_CACHE || "node_modules/.cache/voice-ui-vite"),
   configFile: resolve("apps/desktop/vite.config.ts"),
   server: { host: "127.0.0.1", port, strictPort: true },
   plugins: [
@@ -109,15 +110,25 @@ else {
     await pause(600);
     assert.equal(await page.locator(".voice-panel textarea").count(), 1);
     assert.equal(await page.locator(".voice-panel button").count(), 2);
-    assert.equal(await page.evaluate(() => window.__voiceQA.state().phase), "review");
+    assert.equal(await page.locator(".voice-caption small").count(), 0);
+    assert.equal(await page.evaluate(() => window.__voiceQA.state().phase), "listening");
     assert.equal(
       await page
         .locator(".voice-neon")
         .evaluate((el) => getComputedStyle(el, "::before").animationName),
-      "none",
+      "voice-neon-orbit",
     );
-    checks.push("idle overlay has no continuous animation");
+    checks.push("background shortcut starts listening automatically with an orbiting neon edge");
     await page.screenshot({ path: resolve(output, "04-macos-notch-open-desktop.png") });
+    await page.locator(".voice-panel").getByRole("button", { name: "结束语音输入" }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "review");
+    assert.equal(
+      await page
+        .locator(".voice-neon")
+        .evaluate((el) => getComputedStyle(el, "::before").animationName),
+      "voice-neon-orbit",
+    );
+    checks.push("neon keeps orbiting while reviewing the draft");
     await input.fill("第一行任务\n第二行细节\n第三行补充\n第四行继续\n第五行保留");
     await pause(100);
     const longDraft = await input.evaluate((el) => ({
@@ -131,12 +142,8 @@ else {
     await page.screenshot({ path: resolve(output, "05-macos-notch-typed-desktop.png") });
     await page.locator(".voice-panel").getByRole("button", { name: "发送消息" }).click();
     await page.waitForFunction(() => window.__voiceQA.requests.length === 3);
-    checks.push("background opens keyboard-first with one input and exactly two controls");
+    checks.push("background uses one shared input and exactly two controls");
     await page.getByRole("button", { name: "macOS 顶部", exact: true }).click();
-    await page
-      .locator(".voice-panel")
-      .getByRole("button", { name: "语音输入", exact: true })
-      .click();
     await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
     await page.evaluate(() => window.__voiceQA.text("整理今天的修改，运行相关测试"));
     await pause(700);
@@ -193,6 +200,9 @@ else {
     checks.push("background spoken send submits without extra confirmation");
     await page.getByRole("button", { name: "Windows", exact: true }).click();
     await input.waitFor();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.locator(".voice-panel").getByRole("button", { name: "结束语音输入" }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "review");
     await pause(220);
     await input.fill("整理今天的修改，并生成变更说明。");
     await pause(400);
@@ -230,6 +240,9 @@ else {
         metrics.animation === "none",
     );
     checks.push("narrow layout and reduced motion");
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.locator(".voice-panel").getByRole("button", { name: "结束语音输入" }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "review");
     await input.fill("后端未接受时应保留这段任务");
     await page.evaluate(() => (window.__voiceQA.reject = true));
     await page.locator(".voice-panel").getByRole("button", { name: "发送消息" }).click();
@@ -239,10 +252,6 @@ else {
     assert.equal(
       await page.locator(".voice-panel .voice-error, .voice-panel [role=alert]").count(),
       0,
-    );
-    assert.equal(
-      await page.locator(".voice-panel").getByText("草稿已保留，可重试", { exact: true }).count(),
-      1,
     );
     assert((await page.evaluate(() => window.__voiceQA.notifications)).length > 0);
     await page.screenshot({ path: resolve(output, "08-send-not-accepted.png") });
@@ -255,10 +264,6 @@ else {
     await pause(280);
     await page.getByRole("button", { name: "macOS 顶部", exact: true }).click();
     await pause(650);
-    await page
-      .locator(".voice-panel")
-      .getByRole("button", { name: "语音输入", exact: true })
-      .click();
     await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
     await page.evaluate(() => {
       const { id } = window.__voiceQA.state();
@@ -268,11 +273,96 @@ else {
     });
     await page.waitForFunction(() => window.__voiceQA.state().phase === "error");
     assert.equal(
-      await page.locator(".voice-panel .voice-error, .voice-panel [role=alert]").count(),
-      0,
+      await page
+        .locator(".voice-panel")
+        .getByRole("button", { name: "打开麦克风设置", exact: true })
+        .count(),
+      1,
     );
     await page.screenshot({ path: resolve(output, "09-recognition-failure-clean.png") });
-    checks.push("ASR failure before sending adds no red error row and keeps editable input");
+    checks.push(
+      "microphone permission failure provides clear instructions and a direct settings button",
+    );
+    await page.keyboard.press("Escape");
+    await pause(280);
+    await page.getByRole("button", { name: "macOS 顶部", exact: true }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.evaluate(() => window.__voiceQA.text("检查输入流程并整理结果"));
+    await page.evaluate(() => window.__voiceQA.utterance("确认发送"));
+    await page.getByRole("region", { name: "Agent 输出" }).waitFor();
+    await page
+      .locator(".voice-activity-text")
+      .getByText("已检查输入流程，正在整理修改结果。", { exact: true })
+      .waitFor();
+    await pause(100);
+    await page.screenshot({ path: resolve(output, "14-overlay-agent-output.png") });
+    assert.equal(await page.locator(".voice-panel").count(), 1);
+    checks.push(
+      "accepted background send keeps the popup visible and streams the original Agent reply",
+    );
+    await page.getByRole("button", { name: "收起浮窗", exact: true }).click();
+    await page.locator(".voice-panel").waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "macOS 顶部", exact: true }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.evaluate(() => {
+      const { id } = window.__voiceQA.state();
+      import("/src/lib/voice.ts").then(({ voice }) =>
+        voice.receive({
+          id,
+          kind: "error",
+          text: "语音识别中断：Siri and Dictation are disabled。",
+        }),
+      );
+    });
+    await page.getByText("系统听写尚未开启", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "打开听写设置", exact: true }).waitFor();
+    await pause(650);
+    await page.screenshot({ path: resolve(output, "15-overlay-dictation-guidance.png") });
+    checks.push("disabled dictation has Chinese instructions and a direct settings action");
+    await page.keyboard.press("Escape");
+    await pause(280);
+    await page.getByRole("button", { name: "会话内", exact: true }).click();
+    await page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      useHub.setState((s) => ({
+        sessions: s.sessions.map((item) => ({ ...item, status: "thinking" })),
+      }));
+    });
+    await page.getByRole("button", { name: "语音输入", exact: true }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.evaluate(() => {
+      window.__voiceQA.text("执行中继续补充要求");
+      window.__voiceQA.level(0.8);
+    });
+    assert.equal(await page.locator(".voice-trigger .voice-meter i").count(), 5);
+    await page.screenshot({ path: resolve(output, "16-running-session-dictation.png") });
+    await page.evaluate(async () => {
+      const { voice } = await import("/src/lib/voice.ts");
+      voice.receive({ id: voice.state.id, kind: "error", text: "Siri and Dictation are disabled" });
+    });
+    await page.getByRole("button", { name: "打开听写设置", exact: true }).waitFor();
+    await pause(200);
+    await page.screenshot({ path: resolve(output, "18-foreground-permission-guidance.png") });
+    await page.getByRole("button", { name: "关闭提示", exact: true }).click();
+    checks.push("foreground permission guidance uses a persistent actionable notification");
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      useHub.setState({ activeSession: "", activeWorkspace: "" });
+    });
+    await page.getByRole("button", { name: "语音输入", exact: true }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.evaluate(() => window.__voiceQA.text("未选项目的新会话也可以先语音输入"));
+    assert((await page.locator(".tiptap:visible").textContent()).includes("未选项目的新会话"));
+    await page.screenshot({ path: resolve(output, "17-empty-session-dictation.png") });
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      useHub.setState({ activeSession: "voice-qa-chat", activeWorkspace: "voice-qa-project" });
+    });
+    checks.push(
+      "voice dictation and its animated meter work during Agent execution and in an empty conversation with no project",
+    );
     const motionSequences = {};
     const captureMotion = async (name, reduced, closing) => {
       await page.evaluate(() => window.__voiceQA.motion("reduce"));
@@ -349,6 +439,23 @@ else {
         null,
         2,
       ),
+    );
+    await page.goto("http://127.0.0.1:" + port + "/?voice-settings-qa=1#voice-settings-qa");
+    const language = page.getByRole("combobox", { name: "语音识别语言", exact: true });
+    await language.click();
+    await page.getByRole("option", { name: "English (US)", exact: true }).click();
+    assert((await language.textContent()).includes("English"));
+    await language.click();
+    await pause(220);
+    await page.screenshot({ path: resolve(output, "20-voice-settings-select.png") });
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "打开系统语音设置", exact: true }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "打开系统语音设置", exact: true }).count(),
+      1,
+    );
+    checks.push(
+      "voice settings use the shared keyboard-accessible Select and a compact secondary settings button",
     );
     assert.deepEqual(errors, []);
     await writeFile(

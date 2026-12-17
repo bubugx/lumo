@@ -18,6 +18,7 @@ import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
+import { MarkdownImage } from "./MarkdownImage";
 import { Button } from "@lumo/ui";
 import { Check, Copy } from "lucide-react";
 import { useHub } from "../lib/store";
@@ -110,7 +111,11 @@ export function renderParsedMarkdown(
       Fragment,
       jsx,
       jsxs,
-      components: { a: remote ? RemoteLink : ArtifactLink, pre: MarkdownCodeBlock },
+      components: {
+        a: remote ? RemoteLink : ArtifactLink,
+        pre: MarkdownCodeBlock,
+        img: MarkdownImage,
+      },
       ignoreInvalidStyle: true,
       passKeys: true,
     },

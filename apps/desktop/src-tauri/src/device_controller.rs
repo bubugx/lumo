@@ -1,8 +1,8 @@
 //! Independent native sockets for a computer acting as a multi-device
 //! controller. Encryption/pairing remain in the shared protocol channel.
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use std::collections::HashMap;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -59,28 +59,48 @@ pub async fn device_socket_open(
             .into());
         }
     };
-    let (mut write, mut read) = socket.split();
+    let (sink, mut read) = socket.split();
     let (tx, mut rx) = mpsc::channel::<String>(32);
     let connection_id = id.clone();
     let job = tokio::spawn(async move {
         let (mut code, mut reason) = (1006u16, String::new());
+        let (write, writing) = crate::relay_io::writer(sink);
+        tokio::pin!(writing);
         loop {
             tokio::select! {
+                result = &mut writing => {
+                    code = 1013;
+                    reason = result.err().unwrap_or_else(|| "连接已断开".into());
+                    if reason == crate::relay_io::WRITE_TIMEOUT {
+                        app.state::<crate::diagnostics::Diagnostics>().outcome("device_socket_write_timeout",write.write_started(),false);
+                    }
+                    break;
+                }
                 packet = read.next() => match packet {
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
                         if text.len() > 1024 * 1024 { break; }
                         let _ = app.emit_to("main", "device-controller-socket", serde_json::json!({"id":connection_id,"text":text.to_string()}));
                     }
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(payload))) => { let _ = write.send(tokio_tungstenite::tungstenite::Message::Pong(payload)).await; }
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(payload))) => {
+                        if let Err(error) = write.send(tokio_tungstenite::tungstenite::Message::Pong(payload),true,None) {code=1013;reason=error;break;}
+                    }
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Close(frame))) => { if let Some(frame) = frame {code=frame.code.into();reason=frame.reason.to_string();} break; }
                     Some(Ok(_)) => {}, _ => break,
                 },
                 outbound = rx.recv() => match outbound {
-                    Some(text) => { if write.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.is_err() {break;} }
-                    None => {let _=write.close().await; break;}
+                    Some(text) => {
+                        let control=crate::relay_io::relay_control(&text);
+                        if let Err(error)=write.send(tokio_tungstenite::tungstenite::Message::Text(text.into()),control,None){code=1013;reason=error;break;}
+                    }
+                    None => break,
                 }
             }
         }
+        app.state::<ControllerSockets>()
+            .0
+            .lock()
+            .await
+            .remove(&connection_id);
         let _ = app.emit_to(
             "main",
             "device-controller-socket",
@@ -113,7 +133,10 @@ pub async fn device_socket_send(
         .and_then(|item| item.as_ref())
         .map(|(tx, _)| tx.clone())
         .ok_or("设备连接已断开")?;
-    tx.send(text).await.map_err(|_| "设备连接已断开".into())
+    tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(text))
+        .await
+        .map_err(|_| "设备发送队列繁忙，请稍后核对原操作".to_string())?
+        .map_err(|_| "设备连接已断开".into())
 }
 #[tauri::command]
 pub async fn device_socket_close(

@@ -407,7 +407,7 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(&tx, &item)?;
-    project_on(&tx, &mut item)?;
+    item = get_on(&tx, &item.id)?;
     receipt(&tx, request, &item)?;
     tx.commit().map_err(error)?;
     Ok((item, vec![]))
@@ -667,7 +667,7 @@ pub(super) fn record(
         at: host_store::now(),
     });
     write_on(&tx, &item)?;
-    project_on(&tx, &mut item)?;
+    item = get_on(&tx, &item.id)?;
     tx.commit().map_err(error)?;
     Ok(item)
 }

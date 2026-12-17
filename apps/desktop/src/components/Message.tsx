@@ -5,7 +5,6 @@ import { TextReferences } from "./TextReferences";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { RichEditor } from "./RichEditor";
 import { deviceCoordinator } from "../lib/devices";
-import { RemoteDeviceSession } from "./DevicesSettings";
 import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { DesignReferences } from "./DesignReferences";
@@ -35,33 +34,85 @@ import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
 import { MessageAttachment } from "./MessageAttachment";
-import { memo, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useConversationSource } from "../lib/conversation-source";
+import { computerObjectId } from "../lib/computer-identity";
+import type { ToolBlock } from "../lib/types";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
+const RemoteDeviceSession = lazy(() =>
+  import("./DevicesSettings").then((module) => ({ default: module.RemoteDeviceSession })),
+);
 const MessageText = memo(function MessageText({
   text,
   assistant,
   remote = false,
   streaming = false,
   mentionNames,
+  block,
+  messageId,
 }: {
   text: string;
   assistant: boolean;
   remote?: boolean;
   streaming?: boolean;
   mentionNames?: readonly string[];
+  block?: ToolBlock & { truncated?: boolean };
+  messageId?: string;
 }) {
+  const source = useConversationSource();
+  const [expanded, setExpanded] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current++;
+    setExpanded(undefined);
+    setError("");
+    setLoading(false);
+    return () => {
+      generation.current++;
+    };
+  }, [block]);
+  const read = async () => {
+    if (!source || !block || !messageId || loading) return;
+    const current = generation.current;
+    setLoading(true);
+    setError("");
+    try {
+      const full = await source.readBlock(messageId, block);
+      if (generation.current === current) setExpanded(full.text);
+    } catch (error) {
+      if (generation.current === current) setError(errorText(error));
+    } finally {
+      if (generation.current === current) setLoading(false);
+    }
+  };
+  text = expanded ?? text;
   return (
-    <MessageMarkdown
-      remote={remote}
-      streaming={streaming}
-      mentionNames={mentionNames}
-      text={(assistant
-        ? messageText(visibleAssistantText(text))
-        : executionMessage(text)?.objective || text
-      ).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}
-    />
+    <>
+      <MessageMarkdown
+        remote={remote}
+        streaming={streaming}
+        mentionNames={mentionNames}
+        text={(assistant
+          ? messageText(visibleAssistantText(text))
+          : executionMessage(text)?.objective || text
+        ).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}
+      />
+      {source && block?.truncated && expanded === undefined && (
+        <UiButton
+          className="changes-expand"
+          disabled={!source.online || loading}
+          loading={loading}
+          onClick={() => void read()}
+        >
+          读取完整内容
+        </UiButton>
+      )}
+      {error && <p className="message-error">{error}</p>}
+    </>
   );
 });
 export const MessageView = memo(function MessageView({
@@ -71,6 +122,7 @@ export const MessageView = memo(function MessageView({
   message: Message;
   sessionId?: string;
 }) {
+  const source = useConversationSource();
   const [remoteOpen, setRemoteOpen] = useState(false);
   const remoteTask = message.deviceExecution
     ? deviceCoordinator.runs
@@ -93,12 +145,14 @@ export const MessageView = memo(function MessageView({
   const [branching, setBranching] = useState(false);
   const [branchStart, setBranchStart] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const taskMenu = useRef<HTMLSpanElement>(null);
 
   const getSession = (state: ReturnType<typeof useHub.getState>) =>
-    sessionId
+    source?.session ||
+    (sessionId
       ? state.sessions.find((t) => t.id === sessionId)
-      : state.sessions.find((t) => t.messages.some((item) => item.id === m.id));
+      : state.sessions.find((t) => t.messages.some((item) => item.id === m.id)));
   const { changesReady, showArtifacts, ownerId, failed, disabled, agent, role } = useHub(
     useShallow((state) => {
       const session = getSession(state);
@@ -109,14 +163,22 @@ export const MessageView = memo(function MessageView({
           (m.status === undefined || messageChangesReady(m)) &&
           (deliverySegments(m, session)?.at(-1)?.id ?? m.id) === m.id,
         ownerId: session?.id,
-        failed: !!session && m.role === "user" && failedUserMessage(session, m.id),
-        disabled: !session || !!session.archivedAt || sessionBusy(session),
+        failed: source
+          ? source.failed.has(m.id)
+          : !!session && m.role === "user" && failedUserMessage(session, m.id),
+        disabled:
+          submitting ||
+          !session ||
+          !!session.archivedAt ||
+          sessionBusy(session) ||
+          (!!source && !source.online),
         agent: state.agents.find((a) => a.id === m.agentId),
-        role: state.roles.find((r) => r.id === m.roleId),
+        role: source ? undefined : state.roles.find((r) => r.id === m.roleId),
       };
     }),
   );
   const s = useHub.getState();
+  const send = source?.send || s.send;
   const mentionNames = useMemo(
     () =>
       m.role === "user"
@@ -154,7 +216,40 @@ export const MessageView = memo(function MessageView({
     </UiButton>
   );
   const session = getSession(s);
-  const viewChange = (path: string) => openArtifact(path, true, ownerId, "user", m.runId);
+  const editMessage = async () => {
+    if (disabled) return;
+    if (!source) {
+      setEditingText(messageBody(m));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      setEditingText(await source.readUserMessage(m.id));
+    } catch (error) {
+      s.notify(errorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const saveEdit = async () => {
+    if (disabled || !editingText?.trim()) return;
+    setSubmitting(true);
+    try {
+      await send(editingText, m.attachments, {
+        sessionId: ownerId,
+        editMessageId: m.id,
+        mentionIds: m.mentionIds,
+        contextIds: m.contextIds,
+        commands: m.commands,
+      });
+      setEditingText(null);
+    } catch (error) {
+      s.notify(errorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const viewChange = (path: string) => openArtifact(path, true, ownerId, "user", m.runId, m.id);
   const replyText = m.blocks
     .filter((b) => b.type === "text")
     .map((b) => b.text)
@@ -163,8 +258,21 @@ export const MessageView = memo(function MessageView({
     m.role === "user" ? m.executionKind || executionMessage(replyText)?.kind : undefined;
   const copy = async () => {
     try {
+      const fullText = source
+        ? (
+            await Promise.all(
+              m.blocks
+                .filter((block) => block.type === "text")
+                .map(async (block) =>
+                  (block as typeof block & { truncated?: boolean }).truncated || block.textSource
+                    ? (await source.readBlock(m.id, block)).text
+                    : block.text,
+                ),
+            )
+          ).join("\n")
+        : replyText;
       await navigator.clipboard.writeText(
-        m.role === "assistant" ? messageText(visibleAssistantText(replyText)) : replyText,
+        m.role === "assistant" ? messageText(visibleAssistantText(fullText)) : fullText,
       );
       s.notify(m.role === "assistant" ? "回复已复制" : "消息已复制");
     } catch (error) {
@@ -186,7 +294,8 @@ export const MessageView = memo(function MessageView({
 
   return (
     <article
-      id={`message-${m.id}`}
+      id={`message-${source ? computerObjectId(source.deviceId, m.id) : m.id}`}
+      data-message-id={m.id}
       className={`message ${m.role} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
     >
       <div className="message-avatar">
@@ -224,7 +333,18 @@ export const MessageView = memo(function MessageView({
             </UiButton>
           )}
           {remoteOpen && remoteView && (
-            <RemoteDeviceSession task={remoteView} onClose={() => setRemoteOpen(false)} />
+            <Suspense
+              fallback={
+                <Modal
+                  title={`${remoteView.deviceName} · 协作会话`}
+                  onClose={() => setRemoteOpen(false)}
+                >
+                  <p role="status">正在加载会话…</p>
+                </Modal>
+              }
+            >
+              <RemoteDeviceSession task={remoteView} onClose={() => setRemoteOpen(false)} />
+            </Suspense>
           )}
           {role && <span className="message-agent-label">{agent?.name}</span>}
           {m.teamTaskTitle && <span className="message-task-title">{m.teamTaskTitle}</span>}
@@ -263,6 +383,7 @@ export const MessageView = memo(function MessageView({
                 key={attachment.id}
                 attachment={attachment}
                 sessionId={m.deviceExecution ? undefined : ownerId}
+                messageId={m.id}
               />
             ))}
           </div>
@@ -278,19 +399,7 @@ export const MessageView = memo(function MessageView({
                 onChange={(value) => setEditingText(value)}
                 placeholder="编辑这条消息…"
                 onFiles={() => s.notify("请在底部输入框添加新附件；原消息附件会随本次编辑保留")}
-                onSubmit={() => {
-                  if (disabled || !editingText.trim()) return;
-                  void s
-                    .send(editingText, m.attachments, {
-                      sessionId: ownerId,
-                      editMessageId: m.id,
-                      mentionIds: m.mentionIds,
-                      contextIds: m.contextIds,
-                      commands: m.commands,
-                    })
-                    .catch((e) => s.notify(errorText(e)));
-                  setEditingText(null);
-                }}
+                onSubmit={() => void saveEdit()}
               />
               <div className="composer-bottom">
                 <UiButton className="plain" onClick={() => setEditingText(null)}>
@@ -301,18 +410,7 @@ export const MessageView = memo(function MessageView({
                   title="保存并重新发送"
                   aria-label="保存并重新发送"
                   disabled={disabled || !editingText.trim()}
-                  onClick={() => {
-                    void s
-                      .send(editingText, m.attachments, {
-                        sessionId: ownerId,
-                        editMessageId: m.id,
-                        mentionIds: m.mentionIds,
-                        contextIds: m.contextIds,
-                        commands: m.commands,
-                      })
-                      .catch((e) => s.notify(errorText(e)));
-                    setEditingText(null);
-                  }}
+                  onClick={() => void saveEdit()}
                 />
               </div>
             </ComposerSurface>
@@ -325,6 +423,8 @@ export const MessageView = memo(function MessageView({
                 entry.blocks.map((b) => (
                   <MessageText
                     key={b.id}
+                    block={b}
+                    messageId={m.id}
                     text={b.text}
                     assistant={m.role === "assistant"}
                     remote={!!m.deviceExecution}
@@ -367,7 +467,7 @@ export const MessageView = memo(function MessageView({
             <i />
           </div>
         )}
-        {m.role === "assistant" && !m.deviceExecution && (
+        {m.role === "assistant" && !m.deviceExecution && !source && (
           <MessagePluginDeliveries message={m} sessionId={ownerId || sessionId || ""} />
         )}
         {m.workflowArtifact && (
@@ -410,7 +510,14 @@ export const MessageView = memo(function MessageView({
             )}
           </section>
         )}
-        {m.approval && <ApprovalCard key={m.approval.id} message={m} />}
+        {m.approval && (
+          <ApprovalCard
+            key={m.approval.id}
+            message={m}
+            onRespond={source?.approve}
+            disabled={!!source && !source.online}
+          />
+        )}
         {m.status === "error" && (
           <div className="message-error">
             {m.sendError || "执行遇到问题，请检查上方信息后重试。"}
@@ -435,7 +542,7 @@ export const MessageView = memo(function MessageView({
             </UiButton>
             {session && !disabled && (
               <>
-                <UiButton disabled={disabled} onClick={() => setEditingText(messageBody(m))}>
+                <UiButton disabled={disabled} onClick={() => void editMessage()}>
                   <Pencil size={13} />
                   编辑
                 </UiButton>
@@ -443,22 +550,20 @@ export const MessageView = memo(function MessageView({
                   <UiButton
                     disabled={disabled}
                     onClick={() =>
-                      void s
-                        .send(
-                          m.blocks
-                            .filter((b) => b.type === "text")
-                            .map((b) => b.text)
-                            .join("\n"),
-                          m.attachments,
-                          {
-                            sessionId: session!.id,
-                            retryMessageId: m.id,
-                            mentionIds: m.mentionIds,
-                            contextIds: m.contextIds,
-                            commands: m.commands,
-                          },
-                        )
-                        .catch((error) => s.notify(errorText(error)))
+                      void send(
+                        m.blocks
+                          .filter((b) => b.type === "text")
+                          .map((b) => b.text)
+                          .join("\n"),
+                        m.attachments,
+                        {
+                          sessionId: session!.id,
+                          retryMessageId: m.id,
+                          mentionIds: m.mentionIds,
+                          contextIds: m.contextIds,
+                          commands: m.commands,
+                        },
+                      ).catch((error) => s.notify(errorText(error)))
                     }
                   >
                     <RotateCcw size={13} />
@@ -472,7 +577,7 @@ export const MessageView = memo(function MessageView({
                 <Menu
                   label="消息操作"
                   items={[
-                    ...(!session?.archivedAt
+                    ...(!source && !session?.archivedAt
                       ? [
                           {
                             label: "创建任务…",
@@ -505,7 +610,9 @@ export const MessageView = memo(function MessageView({
           (m.status === undefined || ["completed", "error", "cancelled"].includes(m.status)) && (
             <div className="assistant-message-actions" aria-label="回复操作">
               {taskLink}
-              {m.runId && ownerId && <TaskCheckpoints sessionId={ownerId} runId={m.runId} />}
+              {!source && m.runId && ownerId && (
+                <TaskCheckpoints sessionId={ownerId} runId={m.runId} />
+              )}
               {!!messageText(visibleAssistantText(replyText)).trim() && (
                 <UiButton
                   className="copy-response"
@@ -521,7 +628,7 @@ export const MessageView = memo(function MessageView({
                   <Menu
                     label="消息操作"
                     items={[
-                      ...(!session?.archivedAt
+                      ...(!source && !session?.archivedAt
                         ? [
                             {
                               label: "创建任务…",
@@ -584,8 +691,15 @@ export const MessageView = memo(function MessageView({
               <UiButton
                 className="primary"
                 onClick={() => {
-                  s.forkSession(ownerId!, { fromMessageId: branchStart, toMessageId: m.id });
-                  setBranching(false);
+                  if (source)
+                    void source
+                      .fork(branchStart, m.id)
+                      .then(() => setBranching(false))
+                      .catch((error) => s.notify(errorText(error)));
+                  else {
+                    s.forkSession(ownerId!, { fromMessageId: branchStart, toMessageId: m.id });
+                    setBranching(false);
+                  }
                 }}
               >
                 创建分支
@@ -604,8 +718,15 @@ export const MessageView = memo(function MessageView({
                 className="primary danger"
                 disabled={disabled}
                 onClick={() => {
-                  s.removeMessages(ownerId!, [m.id]);
-                  setDeleting(false);
+                  if (source)
+                    void source
+                      .remove(m.id)
+                      .then(() => setDeleting(false))
+                      .catch((error) => s.notify(errorText(error)));
+                  else {
+                    s.removeMessages(ownerId!, [m.id]);
+                    setDeleting(false);
+                  }
                 }}
               >
                 移除消息

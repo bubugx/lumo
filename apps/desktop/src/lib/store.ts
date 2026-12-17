@@ -11,6 +11,7 @@ import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
+import { createAgentDetector, currentAgentDetections } from "./agent-detection";
 import { readNavigation, rememberNavigation, restoreNavigation } from "./navigation-preference";
 import { teamTargets } from "./team-targets";
 import { asksForTeamwork } from "./team-governance";
@@ -57,7 +58,7 @@ import {
 } from "./sessions";
 import type { Hub } from "./hub-types";
 import { sessionActions } from "./hub-sessions";
-import { parseExecutionCommand, pausedExecution } from "./execution";
+import { parseExecutionCommand, pausedExecution, reconcileCompletedExecution } from "./execution";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { call, chooseDirectory, chooseFile, uid, desktop, errorText } from "./bridge";
@@ -74,6 +75,12 @@ import type {
 const scanResourceRoot = createResourceScanner((cwd) =>
   call<Resource[]>("scan_resources", { cwd }),
 );
+const agentDetector = createAgentDetector({
+  agents: () => useHub.getState().agents,
+  probe: (agents) => call<Detection[]>("detect_agents", { agents }),
+  publish: (detections) => useHub.setState({ detections }),
+  setDetecting: (detecting) => useHub.setState({ detecting }),
+});
 let applyingReplayableOutput = false;
 const replayableOutputKinds = new Set([
   "agent.text",
@@ -350,6 +357,12 @@ export const useHub = create<Hub>((set, get) => ({
   pluginSurface: "",
   reportedCommands: {},
   update(data) {
+    if (data.agents && !data.detections) {
+      data = {
+        ...data,
+        detections: currentAgentDetections(get().agents, data.agents, get().detections),
+      };
+    }
     if (data.sessions) {
       const previous = new Map(get().sessions.map((session) => [session.id, session]));
       const activated = new Set(
@@ -474,42 +487,44 @@ export const useHub = create<Hub>((set, get) => ({
           ...r,
           profileId: saved.profiles.some((p) => p.id === r.profileId) ? r.profileId : "",
         })),
-        sessions: saved.sessions.map(recoverWorkflowCapture).map((s) => ({
-          ...s,
-          queuedMessages: s.queuedMessages?.map((m) =>
-            m.queuePending ? { ...m, queuePending: false } : m,
-          ),
-          deviceTask:
-            s.deviceTask && !s.messages.length
-              ? {
-                  ...s.deviceTask,
-                  error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。",
-                }
-              : s.deviceTask,
-          nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
-          teamRun:
-            s.teamRun?.status === "active" && !s.teamRun.hostManaged
-              ? {
-                  ...s.teamRun,
-                  status: "paused",
-                  detail: "应用重新启动，点击继续恢复协作。",
-                  tasks: s.teamRun.tasks.map((task) =>
-                    task.status === "running" ? { ...task, status: "cancelled" } : task,
-                  ),
-                }
-              : s.teamRun,
-          execution:
-            s.execution?.status === "active"
-              ? {
-                  ...pausedExecution(s.execution),
-                  detail: "应用重新启动，点击继续恢复任务",
-                }
-              : s.execution,
-          profileId: saved.profiles.some((p) => p.id === s.profileId) ? s.profileId : "",
-          // The host receipt, rather than a WebView restart, determines
-          // whether an in-flight run/approval is still valid.
-          messages: s.messages,
-        })),
+        sessions: saved.sessions.map(recoverWorkflowCapture).map((s) =>
+          reconcileCompletedExecution({
+            ...s,
+            queuedMessages: s.queuedMessages?.map((m) =>
+              m.queuePending ? { ...m, queuePending: false } : m,
+            ),
+            deviceTask:
+              s.deviceTask && !s.messages.length
+                ? {
+                    ...s.deviceTask,
+                    error: "应用退出前未确认任务已启动，请检查此会话后重新安排；没有自动重复执行。",
+                  }
+                : s.deviceTask,
+            nativeIds: saved.agentStateVersion === 1 ? s.nativeIds : {},
+            teamRun:
+              s.teamRun?.status === "active" && !s.teamRun.hostManaged
+                ? {
+                    ...s.teamRun,
+                    status: "paused",
+                    detail: "应用重新启动，点击继续恢复协作。",
+                    tasks: s.teamRun.tasks.map((task) =>
+                      task.status === "running" ? { ...task, status: "cancelled" } : task,
+                    ),
+                  }
+                : s.teamRun,
+            execution:
+              s.execution?.status === "active"
+                ? {
+                    ...pausedExecution(s.execution),
+                    detail: "应用重新启动，点击继续恢复任务",
+                  }
+                : s.execution,
+            profileId: saved.profiles.some((p) => p.id === s.profileId) ? s.profileId : "",
+            // The host receipt, rather than a WebView restart, determines
+            // whether an in-flight run/approval is still valid.
+            messages: s.messages,
+          }),
+        ),
       });
     else if (saved === null) set(initial);
     const navigation = restoreNavigation(get());
@@ -745,13 +760,8 @@ export const useHub = create<Hub>((set, get) => ({
     if (get().petEnabled && desktop) void call("show_pet").catch((e) => get().notify(errorText(e)));
   },
   async detect() {
-    set({ detecting: true });
     try {
-      set({
-        detections: await call<Detection[]>("detect_agents", {
-          agents: get().agents,
-        }),
-      });
+      await agentDetector.refresh();
       if (nativeQueueAvailable())
         for (const session of get().sessions) {
           for (const message of session.queuedMessages || [])
@@ -770,8 +780,6 @@ export const useHub = create<Hub>((set, get) => ({
         }
     } catch (e) {
       get().notify(errorText(e));
-    } finally {
-      set({ detecting: false });
     }
   },
   async addWorkspace(kind = "directory", associate = false) {
@@ -1150,6 +1158,17 @@ export const useHub = create<Hub>((set, get) => ({
       };
     }
     let executionCommand;
+    const retryReplies = retry ? session.messages.slice(session.messages.indexOf(retry) + 1) : [];
+    const nextRetryUser = retryReplies.findIndex((message) => message.role === "user");
+    const retryExecution =
+      !options.editMessageId &&
+      retry &&
+      session.execution?.status === "error" &&
+      retryReplies
+        .slice(0, nextRetryUser < 0 ? undefined : nextRetryUser)
+        .some((message) => message.executionId === session.execution?.id)
+        ? session.execution
+        : undefined;
     try {
       executionCommand = retry ? undefined : parseExecutionCommand(text);
     } catch (e) {
@@ -1624,7 +1643,18 @@ export const useHub = create<Hub>((set, get) => ({
               session!.mode === "single" &&
               s.agents.find((a) => a.id === session!.agentId)?.protocol === "codex",
           }
-        : t.execution,
+        : retryExecution
+          ? {
+              ...retryExecution,
+              id: uid(),
+              status: "active",
+              origin: "user",
+              resumedAt: Date.now(),
+              nextRun: undefined,
+              detail: undefined,
+              hostManaged: undefined,
+            }
+          : t.execution,
     }));
     if (steering && session.teamRun?.hostManaged) {
       try {

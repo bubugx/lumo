@@ -1,3 +1,5 @@
+import { RelayUnavailableError } from "./relay-router.ts";
+
 const now = () => Date.now();
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 function encryptedEnvelope(packet) {
@@ -78,51 +80,144 @@ export function registerRelay(app, { db, hash, token, router }) {
   app.get("/v1/relay", { websocket: true }, (socket) => {
     let ready = false,
       handle,
-      closed = false;
+      closed = false,
+      accepting = true,
+      readPaused = false;
     let invitationDeadline = 0;
     let expiryTimer;
-    let messages = 0,
-      windowStart = now();
-    const authTimer = setTimeout(() => socket.close(1008, "authentication timeout"), 5000);
+    let messageTokens = 1200,
+      messageAt = now(),
+      controlTokens = 8,
+      controlAt = now();
+    let releaseBudget: (() => void) | undefined;
+    const end = (code, reason) => {
+      if (!accepting) return;
+      if (code === 1013 || reason === "rate limit")
+        app.log.warn({
+          event: "relay_connection_pressure",
+          code,
+          reason,
+          queuedPackets: pending,
+          queuedBytes: pendingBytes,
+          bufferedBytes: socket.bufferedAmount,
+        });
+      accepting = false;
+      releaseBudget?.();
+      // A locally paused reader must still receive the closing handshake.
+      if (readPaused) {
+        readPaused = false;
+        socket.resume();
+      }
+      socket.close(code, reason);
+    };
+    const authTimer = setTimeout(() => end(1008, "authentication timeout"), 5000);
     authTimer.unref();
     let alive = true;
     socket.on("pong", () => {
       alive = true;
     });
     const heartbeat = setInterval(() => {
-      if (!alive) return socket.terminate();
+      // Pausing this reader also delays the peer's control pong. Do not judge
+      // a peer offline while our own bounded flow control prevents reading it.
+      if (!alive && !readPaused) return socket.terminate();
       alive = false;
       socket.ping();
     }, 20000);
     heartbeat.unref();
     const receive = (packet) => {
-      if (socket.readyState === 1) socket.send(JSON.stringify(packet));
+      if (socket.readyState !== 1) return;
+      const encoded = JSON.stringify(packet);
+      // Opaque encrypted packets cannot be dropped or coalesced by the relay.
+      // Bound each slow consumer rather than retaining an unbounded send queue
+      // that can stall unrelated rooms or exhaust the service process.
+      if (socket.bufferedAmount + Buffer.byteLength(encoded) > 8 * 1024 * 1024) {
+        app.log.warn({
+          event: "relay_outbound_backpressure",
+          bufferedBytes: socket.bufferedAmount,
+        });
+        end(1013, "relay outbound backpressure");
+        return;
+      }
+      socket.send(encoded);
     };
-    // Serialize per-socket authentication and packets across asynchronous routers.
+    const takeMessageToken = async () => {
+      // Preserve the existing 1200/minute average and burst allowance. Pace
+      // an established stream at the boundary instead of disconnecting the
+      // session at an arbitrary wall-clock minute. TCP backpressure bounds
+      // senders while the queue waits for capacity.
+      while (accepting && socket.readyState === 1) {
+        const time = now();
+        messageTokens = Math.min(1200, messageTokens + Math.max(0, time - messageAt) / 50);
+        messageAt = time;
+        if (messageTokens >= 1) {
+          messageTokens--;
+          return true;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(
+            () => {
+              releaseBudget = undefined;
+              resolve();
+            },
+            Math.ceil((1 - messageTokens) * 50),
+          );
+          releaseBudget = () => {
+            clearTimeout(timer);
+            releaseBudget = undefined;
+            resolve();
+          };
+        });
+      }
+      return false;
+    };
+    // Serialize encrypted packets across asynchronous routers. 32 queued
+    // packets pause TCP reads; a small amount already parsed in the current
+    // network read may still arrive. Bound that tail by count and bytes.
     let pending = 0,
+      pendingBytes = 0,
       sequence = Promise.resolve();
     socket.on("message", (data) => {
-      if (++pending > 32) {
-        socket.close(1008, "relay backpressure");
+      if (!accepting || socket.readyState !== 1) return;
+      let packet;
+      try {
+        packet = JSON.parse(data.toString());
+        if (ready && packet?.type === "ping" && Object.keys(packet).length === 1) {
+          // Relay liveness cannot queue behind a slow Redis operation. A
+          // separate, small control budget prevents ping floods bypassing
+          // the encrypted data budget.
+          const time = now();
+          controlTokens = Math.min(8, controlTokens + Math.max(0, time - controlAt) / 1000);
+          controlAt = time;
+          if (controlTokens < 1) return end(1008, "rate limit");
+          controlTokens--;
+          alive = true;
+          receive({ type: "pong" });
+          return;
+        }
+        if (ready && !encryptedEnvelope(packet)) return end(1008, "invalid message");
+        if (ready) alive = true;
+      } catch {
+        end(1008, "invalid message");
         return;
+      }
+      const bytes = data.byteLength;
+      if (pending >= 128 || pendingBytes + bytes > 8 * 1024 * 1024) {
+        end(1013, "relay inbound backpressure");
+        return;
+      }
+      pending++;
+      pendingBytes += bytes;
+      if (!readPaused && pending >= 32) {
+        readPaused = true;
+        socket.pause();
       }
       sequence = sequence
         .then(async () => {
-          if (closed) return;
+          if (closed || !accepting || socket.readyState !== 1) return;
           if (invitationDeadline && now() >= invitationDeadline) {
-            socket.close(1008, "invitation expired");
+            end(1008, "invitation expired");
             return;
           }
-          if (now() - windowStart > 60000) {
-            messages = 0;
-            windowStart = now();
-          }
-          // Upload chunks, receipts and live updates share each socket's budget.
-          if (++messages > 1200) {
-            socket.close(1008, "rate limit");
-            return;
-          }
-          const packet = JSON.parse(data.toString());
           if (!ready) {
             if (packet.type !== "auth" || !["desktop", "mobile"].includes(packet.role))
               throw fail("authentication required");
@@ -136,23 +231,23 @@ export function registerRelay(app, { db, hash, token, router }) {
               .get(room.id);
             if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
             invitationDeadline = lifetime?.expires || 0;
-            handle = await router.join(room.id, packet.role, receive, (code, reason) =>
-              socket.close(code, reason),
-            );
+            handle = await router.join(room.id, packet.role, receive, end);
             // Revocation can race asynchronous admission; recheck before accepting.
             if (
               closed ||
+              !accepting ||
+              socket.readyState !== 1 ||
               (invitationDeadline && now() >= invitationDeadline) ||
               !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)
             ) {
               await handle.leave();
-              socket.close(1008, "invalid pairing");
+              end(1008, "invalid pairing");
               return;
             }
             ready = true;
             if (invitationDeadline) {
               expiryTimer = setTimeout(
-                () => socket.close(1008, "invitation expired"),
+                () => end(1008, "invitation expired"),
                 Math.max(1, invitationDeadline - now()),
               );
               expiryTimer.unref();
@@ -164,20 +259,33 @@ export function registerRelay(app, { db, hash, token, router }) {
               db.prepare("UPDATE rooms SET paired=1 WHERE id=?").run(room.id);
             return;
           }
+          alive = true;
           if (packet.type === "ping" && Object.keys(packet).length === 1) {
             receive({ type: "pong" });
             return;
           }
           if (!encryptedEnvelope(packet)) throw fail("encrypted packet required");
+          if (!(await takeMessageToken())) return;
           await handle.send({ type: "packet", payload: packet.payload });
         })
-        .catch(() => socket.close(1008, "invalid message"))
+        .catch((error) => {
+          // A temporary broker failure must never revoke a valid pairing.
+          if (error instanceof RelayUnavailableError) end(1013, "relay unavailable");
+          else end(1008, "invalid message");
+        })
         .finally(() => {
           pending--;
+          pendingBytes -= bytes;
+          if (readPaused && pending <= 16 && accepting && socket.readyState === 1) {
+            readPaused = false;
+            socket.resume();
+          }
         });
     });
     socket.on("close", () => {
       closed = true;
+      accepting = false;
+      releaseBudget?.();
       clearTimeout(authTimer);
       clearInterval(heartbeat);
       clearTimeout(expiryTimer);

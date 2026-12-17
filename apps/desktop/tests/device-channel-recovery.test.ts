@@ -86,13 +86,14 @@ function recoveryHarness() {
   const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
   const sockets: DeviceSocket[] = [];
   const methods: string[] = [];
+  const packets: { type: string; id?: string; method?: string }[] = [];
   const deliver = (socket: DeviceSocket, value: object) =>
     socket.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
-  const packet = (socket: DeviceSocket, value: object) =>
-    deliver(socket, {
-      type: "packet",
-      payload: encryptPacket(key, room, value as any, randomBytes),
-    });
+  const seal = (value: object) => ({
+    type: "packet",
+    payload: encryptPacket(key, room, value as any, randomBytes),
+  });
+  const packet = (socket: DeviceSocket, value: object) => deliver(socket, seal(value));
   const channel = new DeviceChannel(
     {
       randomBytes,
@@ -111,7 +112,12 @@ function recoveryHarness() {
             const value = JSON.parse(raw);
             if (value.type === "ping") deliver(socket, { type: "pong" });
             if (value.type === "packet") {
-              const body = decryptPacket(key, room, value.payload) as { method?: string };
+              const body = decryptPacket(key, room, value.payload) as {
+                type: string;
+                id?: string;
+                method?: string;
+              };
+              packets.push(body);
               if (body.method) methods.push(body.method);
             }
           },
@@ -122,18 +128,238 @@ function recoveryHarness() {
     },
     false,
   );
-  const connect = async () => {
+  const connect = async (authenticate = true) => {
     await channel.connect(pairingLink("http://127.0.0.1:4545", room, "a".repeat(32), key));
     const socket = sockets.at(-1)!;
     socket.onopen?.({} as Event);
-    packet(socket, {
-      type: "snapshot",
-      result: { ...emptySnapshot, capabilities: ["desktop_ping"] },
-    });
+    if (authenticate)
+      packet(socket, {
+        type: "snapshot",
+        result: { ...emptySnapshot, capabilities: ["desktop_ping"] },
+      });
     return socket;
   };
-  return { channel, sockets, methods, packet, connect };
+  return { channel, sockets, methods, packets, packet, seal, deliver, connect };
 }
+
+test("an open relay that responds to pings but never authenticates is replaced", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    await vi.advanceTimersByTimeAsync(14_000);
+    h.deliver(socket, { type: "pong" });
+    expect(h.channel.state.status).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(h.channel.state.status).toBe("offline");
+    await vi.advanceTimersByTimeAsync(1050);
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("waiting for an offline desktop retries a lost hello without churning the relay socket", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    h.deliver(socket, { type: "ready" });
+    expect(h.packets.filter((packet) => packet.type === "hello")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(h.packets.filter((packet) => packet.type === "hello")).toHaveLength(3);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(h.sockets).toHaveLength(1);
+    expect(h.channel.state.status).toBe("waiting");
+    h.packet(socket, { type: "consent", allowed: true });
+    expect(h.channel.state.status).toBe("connected");
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("a duplicate ready notice preserves authenticated status and an in-flight request", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    const pending = h.channel.request("native_tasks");
+    const request = h.packets.find((packet) => packet.method === "native_tasks")!;
+    h.deliver(socket, { type: "ready" });
+    expect(h.channel.state.status).toBe("connected");
+    h.packet(socket, { type: "response", id: request.id, result: ["original receipt"] });
+    await expect(pending).resolves.toEqual(["original receipt"]);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("a busy channel retains replay protection for the entire authenticated timestamp window", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  const now = Date.now();
+  try {
+    const socket = await h.connect();
+    vi.setSystemTime(now + 120_000);
+    const future = h.seal({ type: "snapshot", result: { ...emptySnapshot, updated: 1 } });
+    vi.setSystemTime(now);
+    h.deliver(socket, future);
+    for (let index = 2; index <= 4200; index++)
+      h.packet(socket, { type: "snapshot", result: { ...emptySnapshot, updated: index } });
+    h.deliver(socket, future);
+    expect(h.channel.state.snapshot.updated).toBe(4200);
+    // A timestamp accepted at the future skew limit remains valid for four
+    // minutes after receipt, so receipt+two-minutes would prune too early.
+    vi.setSystemTime(now + 180_000);
+    h.packet(socket, { type: "snapshot", result: { ...emptySnapshot, updated: 9000 } });
+    h.deliver(socket, future);
+    expect(h.channel.state.snapshot.updated).toBe(9000);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("a long-lived connection expires old nonces instead of disconnecting at a cumulative packet limit", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  const now = Date.now();
+  try {
+    const socket = await h.connect();
+    for (let index = 1; index <= 9000; index++) {
+      vi.setSystemTime(now + index * 50);
+      h.packet(socket, { type: "snapshot", result: { ...emptySnapshot, updated: index } });
+    }
+    expect(h.channel.state.snapshot.updated).toBe(9000);
+    expect(h.channel.state.status).toBe("connected");
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(h.sockets).toHaveLength(1);
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+function pendingPairingHarness() {
+  let finishWrite!: () => void;
+  let markWriteStarted!: () => void;
+  const writeStarted = new Promise<void>((resolve) => {
+    markWriteStarted = resolve;
+  });
+  let stored: string | null = null;
+  const writes: string[] = [];
+  const sockets: DeviceSocket[] = [];
+  const channel = new DeviceChannel({
+    name: "Controller",
+    randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+    uuid: () => crypto.randomUUID(),
+    storage: {
+      getItem: async () => stored,
+      setItem: async (_key, value) => {
+        writes.push("write");
+        await new Promise<void>((resolve) => {
+          finishWrite = resolve;
+          markWriteStarted();
+        });
+        stored = value;
+      },
+      removeItem: async () => {
+        writes.push("remove");
+        stored = null;
+      },
+    },
+    createSocket: () => {
+      const socket: DeviceSocket = {
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  const link = pairingLink(
+    "http://127.0.0.1:4545",
+    "d".repeat(32),
+    "a".repeat(32),
+    encode64(new Uint8Array(32)),
+  );
+  return {
+    channel,
+    sockets,
+    writes,
+    link,
+    writeStarted,
+    finish: () => finishWrite(),
+    stored: () => stored,
+  };
+}
+
+test("backgrounding during a pending pairing write prevents its late socket from opening", async () => {
+  vi.useFakeTimers();
+  const h = pendingPairingHarness();
+  try {
+    const connecting = h.channel.connect(h.link);
+    await h.writeStarted;
+    h.channel.setActive(false);
+    h.finish();
+    await connecting;
+    expect(h.sockets).toHaveLength(0);
+    expect(h.channel.state.status).toBe("offline");
+    h.channel.setActive(true);
+    expect(h.sockets).toHaveLength(1);
+    expect(h.channel.state.status).toBe("connecting");
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("forget waits behind an earlier pairing write and cannot revive the forgotten connection", async () => {
+  const h = pendingPairingHarness();
+  try {
+    const connecting = h.channel.connect(h.link);
+    await h.writeStarted;
+    const forgetting = h.channel.forget();
+    expect(h.channel.state.pairing).toBeUndefined();
+    h.finish();
+    await Promise.all([connecting, forgetting]);
+    expect(h.sockets).toHaveLength(0);
+    expect(h.writes).toEqual(["write", "remove"]);
+    expect(h.stored()).toBeNull();
+  } finally {
+    await h.channel.forget();
+  }
+});
+
+test("an opening socket whose close event is lost still schedules a new connection", async () => {
+  vi.useFakeTimers();
+  const h = pendingPairingHarness();
+  try {
+    const connecting = h.channel.connect(h.link);
+    await h.writeStarted;
+    h.finish();
+    await connecting;
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.sockets[0].close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1050);
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
 
 test("authenticated host traffic keeps the channel healthy without redundant desktop probes", async () => {
   vi.useFakeTimers();

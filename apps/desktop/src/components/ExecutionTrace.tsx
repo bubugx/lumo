@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { Button as UiButton } from "@lumo/ui";
 import { readTranscriptBlock } from "../lib/transcript-text";
 import { memo, useState, useEffect } from "react";
@@ -112,6 +113,7 @@ export const ExecutionTrace = memo(
                 <ExecutionItem
                   key={b.id}
                   block={b}
+                  messageId={message.id}
                   sessionId={sessionId}
                   running={working && activityRunning(b)}
                 />
@@ -137,13 +139,16 @@ export const ExecutionTrace = memo(
 
 function ExecutionItem({
   block,
+  messageId,
   running,
   sessionId,
 }: {
-  block: ToolBlock;
+  block: ToolBlock & { truncated?: boolean; image?: boolean };
+  messageId: string;
   running: boolean;
   sessionId: string;
 }) {
+  const source = useConversationSource();
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState<ToolBlock>();
   const [readError, setReadError] = useState("");
@@ -151,8 +156,8 @@ function ExecutionItem({
     let live = true;
     setFull(undefined);
     setReadError("");
-    if (open && block.textSource)
-      void readTranscriptBlock(block)
+    if (open && (block.textSource || (source && block.truncated)))
+      void (source ? source.readBlock(messageId, block) : readTranscriptBlock(block))
         .then((value) => {
           if (live) setFull(value);
         })
@@ -162,19 +167,24 @@ function ExecutionItem({
     return () => {
       live = false;
     };
-  }, [open, block]);
+  }, [open, block, source?.readBlock, messageId]);
   const imagePath = toolImagePath(block);
   const { label, detail, kind } = activityLabel(block);
   const sections = activityDetails(full || block),
     failed = activityFailed(block);
-  if (imagePath)
+  if (imagePath || block.image)
     return (
       <div className="execution-item image">
         <div className="execution-line">
           <Images size={14} />
           <span>已查看 1 张图像</span>
         </div>
-        <ToolImage path={imagePath} sessionId={sessionId} />
+        <ToolImage
+          path={imagePath}
+          sessionId={sessionId}
+          messageId={messageId}
+          blockId={block.id}
+        />
       </div>
     );
   const Icon = {
@@ -217,7 +227,9 @@ function ExecutionItem({
       <summary title={[label, detail].filter(Boolean).join(" ")}>{summary}</summary>
       {open && (
         <div className="execution-output">
-          {block.textSource && !full && <p role="status">{readError || "正在读取完整执行记录…"}</p>}
+          {(block.textSource || (source && block.truncated)) && !full && (
+            <p role="status">{readError || "正在读取完整执行记录…"}</p>
+          )}
           {sections.map((s, i) => (
             <section key={i}>
               <div className="execution-output-label">{s.label}</div>

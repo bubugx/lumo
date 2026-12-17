@@ -197,9 +197,9 @@ export function RoleRecords({
         </div>
       </div>
       <div className="role-records-toolbar">
-        <div role="group" aria-label="记录类别" className="role-records-segments">
+        <div role="group" aria-label="记录类别" className="lumo-segmented role-records-segments">
           <Button
-            className="plain"
+            type="button"
             aria-pressed={tab === "work"}
             onClick={() => {
               setTab("work");
@@ -210,7 +210,7 @@ export function RoleRecords({
             工作记录
           </Button>
           <Button
-            className="plain"
+            type="button"
             aria-pressed={tab === "memory"}
             onClick={() => {
               setTab("memory");

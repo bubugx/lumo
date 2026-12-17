@@ -1,6 +1,7 @@
 mod crypto;
+mod replay;
 mod transport;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State, Webview};
 use tokio::{
@@ -269,7 +270,6 @@ fn usage_payload(
             metrics.agent_gemini,
             metrics.agent_opencode,
             metrics.agent_other,
-
         ]
         .iter()
         .any(|value| *value > 100)

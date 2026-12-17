@@ -258,11 +258,7 @@ pub(super) fn prepare(
         kind: kind.into(),
         status: "ready".into(),
         base_commit: base,
-        git_dir: if kind == "worktree" {
-            Some(workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?)
-        } else {
-            None
-        },
+        git_dir: if kind == "worktree" { Some(workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?) } else { None },
         retained_commit: item
             .management
             .workspace
@@ -350,6 +346,37 @@ pub(super) fn save_manifest(file: &Path, item: &Item, workspace: &Workspace) -> 
         &owned_root(file, &item.id)?.join("manifest.json"),
         &json!({"taskId":item.id,"path":workspace.path,"source":workspace.source,"runId":item.run_id,"checkpointRun":item.management.checkpoint_run,"workspace":workspace}),
     )
+}
+
+pub(super) fn follow_removed(
+    file: &Path,
+    item: &Item,
+    work: &Workspace,
+    project: &Value,
+) -> Result<Workspace, String> {
+    verify(file, item, work)?;
+    let source = dunce::canonicalize(&work.source).map_err(error)?;
+    if !source.is_dir()
+        || project["path"]
+            .as_str()
+            .is_none_or(|path| Path::new(path) != source)
+        || workcopy::root(&source)? != source
+    {
+        return Err("原工作区的绑定项目已改变，请核对项目目录后继续".into());
+    }
+    Ok(Workspace {
+        path: source.to_string_lossy().into(),
+        source: work.source.clone(),
+        custom: true,
+        kind: "project".into(),
+        status: "ready".into(),
+        base_commit: None,
+        git_dir: None,
+        retained_commit: None,
+        output_root: work.output_root.clone(),
+        error: None,
+        additional: work.additional.clone(),
+    })
 }
 
 pub(super) fn recover(file: &Path, item: &Item) -> Result<(Workspace, Option<String>), String> {

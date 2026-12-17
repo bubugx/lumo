@@ -81,10 +81,24 @@ pub fn database(root: &Path) -> PathBuf {
     crate::client_storage::path(root)
 }
 pub(crate) fn open(path: &Path) -> Result<Connection, String> {
-    let root=path.parent().and_then(Path::parent).ok_or("客户端数据目录不存在")?;
-    let mut db=crate::client_storage::open(root)?;
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("客户端数据目录不存在")?;
+    let mut db = crate::client_storage::open(root)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS knowledge_collections(id TEXT PRIMARY KEY,name TEXT NOT NULL,fingerprint TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks USING fts5(id UNINDEXED, collection UNINDEXED, title UNINDEXED, source UNINDEXED, position UNINDEXED, body UNINDEXED, terms, tokenize='unicode61'); CREATE TABLE IF NOT EXISTS knowledge_vectors(chunk_id TEXT PRIMARY KEY,model TEXT NOT NULL,content_hash TEXT NOT NULL,embedding BLOB NOT NULL);").map_err(|e|e.to_string())?;
-    crate::client_storage::migrate(root,&mut db,"knowledge-v1",&root.join("knowledge/index.sqlite"),&[("collections","knowledge_collections"),("chunks","knowledge_chunks"),("vectors","knowledge_vectors")],None)?;
+    crate::client_storage::migrate(
+        root,
+        &mut db,
+        "knowledge-v1",
+        &root.join("knowledge/index.sqlite"),
+        &[
+            ("collections", "knowledge_collections"),
+            ("chunks", "knowledge_chunks"),
+            ("vectors", "knowledge_vectors"),
+        ],
+        None,
+    )?;
     Ok(db)
 }
 fn normalized(text: &str) -> String {
@@ -695,13 +709,16 @@ pub async fn save(
     };
     m.name = name.trim().into();
     m.sources = sources;
+    let creating = existing.is_none();
     let path = existing.unwrap_or_else(|| {
         crate::data_home::resource_path(
-            Path::new(library),
+            Path::new(cwd.unwrap_or(library)),
             format!("knowledge/{}.json", uuid::Uuid::new_v4()),
         )
     });
-    fs::create_dir_all(path.parent().ok_or("知识库目录不存在")?).map_err(|e| e.to_string())?;
+    if creating {
+        crate::resource_files::prepare_parent(cwd.unwrap_or(library), &path)?;
+    }
     let path = validate_path(library, cwd.unwrap_or(library), &path.to_string_lossy())?;
     m.id = hash(&path.to_string_lossy());
     if serde_json::to_vec(&m).map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024 {
@@ -1060,7 +1077,10 @@ pub fn search_detailed(
     let (semantic, notice) = if embeddings::ready(root) && !ids.is_empty() {
         match semantic_search(path, ids, query, 32) {
             Ok(Some(hits)) => (hits, None),
-            Ok(None) => (vec![], Some("本地模型正在处理其他任务，当前使用全文检索".into())),
+            Ok(None) => (
+                vec![],
+                Some("本地模型正在处理其他任务，当前使用全文检索".into()),
+            ),
             Err(error) => {
                 embeddings::failed(root, &error);
                 (

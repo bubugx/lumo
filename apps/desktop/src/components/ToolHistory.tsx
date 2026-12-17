@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { readTranscriptBlock } from "../lib/transcript-text";
 import { Empty, MessageFeedback, SearchInput } from "@lumo/ui";
 import {
@@ -33,8 +34,10 @@ export function ToolHistory({
   terminalOnly?: boolean;
   sessionId?: string;
 }) {
+  const source = useConversationSource();
   const active = useHub((s) => sessionId || s.activeSession),
-    session = useHub((s) => s.sessions.find((t) => t.id === (sessionId || s.activeSession)));
+    localSession = useHub((s) => s.sessions.find((t) => t.id === (sessionId || s.activeSession)));
+  const session = source?.session || localSession;
   const request = useToolRequest();
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -104,7 +107,7 @@ function HistoryItem({
   revision,
 }: {
   message: Message;
-  block: ToolBlock;
+  block: ToolBlock & { truncated?: boolean };
   sessionId: string;
   selected: boolean;
   revision: number;
@@ -118,14 +121,15 @@ function HistoryItem({
       ref.current?.focus({ preventScroll: true });
     }
   }, [selected, revision]);
+  const source = useConversationSource();
   const [full, setFull] = useState<ToolBlock>();
   const [readError, setReadError] = useState("");
   useEffect(() => {
     let live = true;
     setFull(undefined);
     setReadError("");
-    if (open && block.textSource)
-      void readTranscriptBlock(block)
+    if (open && (block.textSource || (source && block.truncated)))
+      void (source ? source.readBlock(message.id, block) : readTranscriptBlock(block))
         .then((value) => {
           if (live) setFull(value);
         })
@@ -135,7 +139,7 @@ function HistoryItem({
     return () => {
       live = false;
     };
-  }, [open, block]);
+  }, [open, block, source?.readBlock, message.id]);
   const { label, detail, kind } = activityLabel(block);
   const failed = activityFailed(block),
     running = ["thinking", "approval"].includes(message.status || "") && activityRunning(block);
@@ -198,7 +202,12 @@ function HistoryItem({
       )}
       {open &&
         (toolImagePath(block) ? (
-          <ToolImage path={toolImagePath(block)} sessionId={sessionId} />
+          <ToolImage
+            path={toolImagePath(block)}
+            sessionId={sessionId}
+            messageId={message.id}
+            blockId={block.id}
+          />
         ) : sections.length ? (
           sections.map((s, i) => (
             <section key={i}>

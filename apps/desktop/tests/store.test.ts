@@ -102,6 +102,32 @@ beforeEach(() => {
   });
 });
 describe("Agent execution lifecycle", () => {
+  it.each([{ detections: [] }, { detections: [{ id: "codex", installed: false }] }])(
+    "lets the native launcher resolve a configured CLI when detection is empty or stale ($detections)",
+    async ({ detections }) => {
+      useHub.setState({ detections, detecting: true });
+      await useHub.getState().send("继续任务");
+      expect(mock.call.mock.calls.filter(([command]) => command === "run_agent")).toHaveLength(1);
+      expect(mock.call.mock.calls.some(([command]) => command === "detect_agents")).toBe(false);
+      expect(useHub.getState().sessions[0].status).toBe("completed");
+    },
+  );
+  it("reports an actual native CLI launch failure without claiming the task completed", async () => {
+    useHub.setState({ detections: [] });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "run_agent")
+        throw Error("没有找到 Agent CLI，请在 Agent 管理中配置可执行文件");
+    });
+    await useHub.getState().send("继续任务");
+    const current = useHub.getState().sessions[0];
+    expect(current.status).toBe("error");
+    expect(
+      current.messages.some((message) =>
+        message.blocks.some((block) => block.text.includes("没有找到 Agent CLI")),
+      ),
+    ).toBe(true);
+    expect(current.messages.filter((message) => message.role === "user")).toHaveLength(1);
+  });
   it("sends @lumo as a capability reference without requiring a matching role or plugin", async () => {
     await useHub
       .getState()
@@ -847,6 +873,34 @@ describe("Agent execution lifecycle", () => {
     const requests = mock.call.mock.calls.filter((c) => c[0] === "run_agent");
     expect(requests[0][1].request.goal.origin).toBe("user");
     expect(requests[1][1].request.goal.origin).toBe("automatic");
+  });
+  it("retries a failed goal as a fresh goal generation and removes its failure bar after completion", async () => {
+    let turns = 0;
+    const requests: Record<string, unknown>[] = [];
+    mock.call.mockImplementation(async (command, args) => {
+      if (command !== "run_agent") return;
+      const request = args.request;
+      requests.push(request);
+      if (++turns === 1)
+        queueMicrotask(() =>
+          handleEvent({
+            runId: request.runId,
+            sessionId: "task",
+            kind: "done",
+            data: { status: "error" },
+          }),
+        );
+      else complete(request, "Verified\n<lumo-goal>complete</lumo-goal>");
+    });
+    await useHub.getState().send("/goal implement and verify");
+    const failed = useHub.getState().sessions[0];
+    expect(failed.execution?.status).toBe("error");
+    await useHub.getState().send("implement and verify", [], {
+      retryMessageId: failed.messages.find((message) => message.role === "user")!.id,
+    });
+    expect(requests[1].goal).toMatchObject({ objective: "implement and verify", origin: "user" });
+    expect(useHub.getState().sessions[0].execution).toBeUndefined();
+    expect(useHub.getState().sessions[0].status).toBe("completed");
   });
   it("runs a loop once per due time, prevents duplicate launches and pauses future executions", async () => {
     await useHub.getState().send("/loop 10s inspect status");

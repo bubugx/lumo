@@ -1,5 +1,6 @@
 import type { Message, Session, Status, TaskExecution } from "./types";
 import type { StoredHostEvent } from "./host-stream";
+import { reconcileCompletedExecution } from "./execution";
 export type ExecutionView = {
   id: string;
   sessionId: string;
@@ -22,11 +23,16 @@ export function projectExecution(
       const view = event.data as unknown as ExecutionView;
       // Completed historical workflows cannot clear a newer workflow.
       if (!view.execution && session.execution?.id !== view.id) return session;
-      return {
+      return reconcileCompletedExecution({
         ...session,
         execution: view.execution || undefined,
-        status: view.status,
-      };
+        status: session.messages.some(
+          (message) =>
+            !message.segmentClosed && ["thinking", "approval"].includes(message.status || ""),
+        )
+          ? session.status
+          : view.status,
+      });
     }
     if (event.kind === "execution.turn" || event.kind === "execution.guidance") {
       const message = event.data.message as Message;

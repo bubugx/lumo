@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tauri::Manager;
 use tokio_tungstenite::tungstenite::Message;
 #[derive(Clone)]
@@ -39,15 +36,12 @@ fn event(app: &AppHandle, c: &Config, mut v: Value) {
 fn packet(c: &Config, value: Value) -> Result<Message, String> {
     Ok(Message::Text(json!({"type":"packet","payload":super::crypto::encrypt(c.key.as_deref().ok_or("连接未配置原生密钥")?,&c.room,value)?}).to_string().into()))
 }
-async fn transmit<S>(write: &mut S, message: Message) -> Result<(), String>
-where
-    S: futures_util::Sink<Message> + Unpin,
-    S::Error: std::fmt::Display,
-{
-    tokio::time::timeout(Duration::from_secs(10), write.send(message))
-        .await
-        .map_err(|_| "中继发送超时，正在恢复".to_string())?
-        .map_err(|e| e.to_string())
+fn transmit(write: &crate::relay_io::Outbox, message: Message) -> Result<(), String> {
+    write.send(message, true, None)
+}
+fn transmit_peer(write: &crate::relay_io::Outbox, message: Message) -> Result<(), String> {
+    let control = message.len() < 16 * 1024;
+    write.peer(message, control)
 }
 async fn native(app: &AppHandle, c: &Config, value: &Value) -> Result<Option<Value>, String> {
     let method = value["method"].as_str().unwrap_or("");
@@ -106,22 +100,34 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
             let started = Instant::now();
             let result:Result<(),String>=async {
                 let (socket,_)=tokio::time::timeout(Duration::from_secs(15),tokio_tungstenite::connect_async(url.as_str())).await.map_err(|_|"连接中继超时".to_string())?.map_err(|e|e.to_string())?;
-                let (mut write,mut read)=socket.split();
-                transmit(&mut write,Message::Text(json!({"type":"auth","role":"desktop","room":c.room,"token":c.token}).to_string().into())).await?;
+                let (sink,mut read)=socket.split();
+                let (write,writing)=crate::relay_io::writer(sink);tokio::pin!(writing);
+                write.set_epoch(peer_epoch);
+                transmit(&write,Message::Text(json!({"type":"auth","role":"desktop","room":c.room,"token":c.token}).to_string().into()))?;
                 let mut tick=tokio::time::interval(Duration::from_secs(10));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;let mut seen=HashSet::new();
+                let authenticated_by=tokio::time::Instant::now()+Duration::from_secs(15);
+                let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;let mut seen=super::replay::ReplayWindow::default();
                 loop {tokio::select! {
+                    _=tokio::time::sleep_until(authenticated_by),if !ready=>{
+                        return Err("authentication timeout".into());
+                    },
+                    result = &mut writing => {
+                        if result.as_ref().is_err_and(|error| error==crate::relay_io::WRITE_TIMEOUT) {
+                            owner.state::<crate::diagnostics::Diagnostics>().outcome("remote_relay_write_stall",write.write_started(),false);
+                        }
+                        return result;
+                    },
                     _=tick.tick()=>{
                         let elapsed=last.elapsed().as_millis();
                         if elapsed>if ready{45_000}else{15_000}{return Err("连接心跳超时，正在恢复".into());}
-                        transmit(&mut write,Message::Text(json!({"type":"ping"}).to_string().into())).await?;
+                        transmit(&write,Message::Text(json!({"type":"ping"}).to_string().into()))?;
                         if authenticated_peer && trusted(&owner,&c){
-                            transmit(&mut write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?).await?;
+                            transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
                         }
                     },
                     incoming=read.next()=>{
                         match incoming {
-                            Some(Ok(Message::Ping(p)))=>{last=Instant::now();transmit(&mut write,Message::Pong(p)).await?;},
+                            Some(Ok(Message::Ping(p)))=>{last=Instant::now();transmit(&write,Message::Pong(p))?;},
                             Some(Ok(Message::Pong(_)))=>{last=Instant::now();},
                             Some(Ok(Message::Text(text)))=>{
                                 last=Instant::now();let Ok(value)=serde_json::from_str::<Value>(&text)else{continue};
@@ -129,27 +135,26 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                                 // Presence can be repeated by Redis refresh. Only an
                                 // actual disconnect invalidates this peer's requests.
                                 if value["type"]=="peer_disconnected" {
-                                    authenticated_peer=false;peer_epoch=peer_epoch.wrapping_add(1);
+                                    authenticated_peer=false;peer_epoch=peer_epoch.wrapping_add(1);write.set_epoch(peer_epoch);
                                 }
                                 if value["type"]=="packet" && c.key.is_some(){
                                     let nonce=value["payload"]["nonce"].as_str().unwrap_or("").to_owned();
-                                    if seen.contains(&nonce){continue;}
-                                    let Ok(body)=super::crypto::decrypt(c.key.as_deref().unwrap(),&c.room,&value["payload"])else{continue};
-                                    if seen.len()>=4096 {return Err("连接消息窗口已满，正在更新连接".into());}seen.insert(nonce);
+                                    let Ok((body,time))=super::crypto::decrypt_timed(c.key.as_deref().unwrap(),&c.room,&value["payload"])else{continue};
+                                    if !seen.accept(nonce,time,crate::host_store::now())? {continue;}
                                     if body["type"]=="hello" && trusted(&owner,&c){
                                         authenticated_peer=true;
-                                        transmit(&mut write,packet(&c,json!({"type":"consent","allowed":true}))?).await?;
-                                        transmit(&mut write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?).await?;
+                                        transmit_peer(&write,packet(&c,json!({"type":"consent","allowed":true}))?)?;
+                                        transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
                                     }
                                     if body["type"]=="request" {
                                         let method=body["method"].as_str().unwrap_or("");
                                         if method=="desktop_ping" {
                                             let response=match native(&owner,&c,&body).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
-                                            transmit(&mut write,packet(&c,response)?).await?;continue;
+                                            transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
                                         if matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
-                                                transmit(&mut write,packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?).await?;
+                                                write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {
                                                 let app=owner.clone();let config=c.clone();let request_epoch=peer_epoch;
                                                 requests.spawn(async move {
@@ -172,10 +177,10 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                     },
                     completed=requests.join_next(),if !requests.is_empty()=>{
                         if let Some(Ok((request_epoch,response)))=completed {
-                            if request_epoch==peer_epoch && trusted(&owner,&c) {transmit(&mut write,packet(&c,response)?).await?;}
+                            if request_epoch==peer_epoch && trusted(&owner,&c) {write.send(packet(&c,response)?,false,Some(request_epoch))?;}
                         }
                     },
-                    outgoing=rx.recv()=>{let Some(outgoing)=outgoing else{return Err("stopped".into())};transmit(&mut write,Message::Text(outgoing.into())).await?;}
+                    outgoing=rx.recv()=>{let Some(outgoing)=outgoing else{return Err("stopped".into())};write.send(Message::Text(outgoing.into()),false,Some(peer_epoch))?;}
                 }}
             }.await;
             let reason = result.err().unwrap_or_default();
@@ -184,6 +189,7 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                 "relay backpressure" => "remote_relay_backpressure",
                 "authentication timeout" => "remote_relay_auth_timeout",
                 "中继发送超时，正在恢复" => "remote_relay_write_timeout",
+                "连接发送队列繁忙，正在恢复" => "remote_relay_outbox_full",
                 "连接消息窗口已满，正在更新连接" => "remote_relay_message_window",
                 "replaced" => "remote_relay_replaced",
                 "revoked" | "invalid pairing" | "invalid credentials" => {

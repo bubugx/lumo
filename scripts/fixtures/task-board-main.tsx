@@ -75,18 +75,29 @@ const until = async <T,>(
   throw Error("等待超时：" + label + "\n" + document.body.innerText.slice(-10000));
 };
 const named = (name: string, root: ParentNode = document) =>
-  [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+  [...root.querySelectorAll<HTMLButtonElement>("button, [role=menuitem]")].find(
     (button) =>
       visible(button) &&
       (button.getAttribute("aria-label") === name || button.textContent?.trim() === name),
   );
 const click = async (name: string, root: ParentNode = document) => {
+  if (
+    root === document &&
+    ["自动调度设置", "创建任务队列", "管理任务队列"].includes(name) &&
+    !named(name)
+  ) {
+    await click("更多任务操作");
+  }
   const button = await until(() => {
     const found = named(name, root);
     return found && !found.disabled ? found : undefined;
   }, "button " + name);
   button.focus();
-  button.click();
+  if (button.getAttribute("aria-haspopup") === "menu")
+    button.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  else button.click();
   await sleep(100);
 };
 const field = (name: string) =>

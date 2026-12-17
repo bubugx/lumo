@@ -9,7 +9,7 @@ import { PluginRuntimes } from "./components/PluginRuntimes";
 import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
-import { MessageNotice, Button as UiButton } from "@lumo/ui";
+import { MessageNotice, Button as UiButton, useMotion } from "@lumo/ui";
 import {
   ArrowLeft,
   ArrowRight,
@@ -208,7 +208,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     [computers, s.sessions, s.workspaces],
   );
   const activeSessionId = remoteTarget
-    ? computerObjectId(remoteTarget.deviceId, remoteTarget.sessionId)
+    ? computerObjectId(
+        remoteTarget.deviceId,
+        remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
+      )
     : s.activeSession;
   const remoteTitle = remoteTarget
     ? computers.indexes[remoteTarget.deviceId]?.items.find(
@@ -236,6 +239,27 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [startupAttempt, setStartupAttempt] = useState(0);
   const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
   if (s.tool) lastTool.current = s.tool;
+  const [toolDocked, setToolDocked] = useState(!!s.tool);
+  const animate = useMotion();
+  useEffect(() => {
+    if (s.tool) {
+      setToolDocked(true);
+      return;
+    }
+    if (!toolDocked) return;
+    if (!animate || document.body.classList.contains("resizing")) {
+      setToolDocked(false);
+      return;
+    }
+    // Keep native tool surfaces attached until the panel finishes releasing its space.
+    const timing = getComputedStyle(document.documentElement)
+      .getPropertyValue("--motion-layout")
+      .trim();
+    const duration = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
+    const timer = window.setTimeout(() => setToolDocked(false), duration || 260);
+    return () => clearTimeout(timer);
+  }, [s.tool, toolDocked, animate]);
+  const dockVisible = !!s.tool || toolDocked;
   useEffect(() => {
     const plugin = s.plugins.find((p) => p.id === s.pluginId);
     if (!plugin) return;
@@ -293,7 +317,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
-  const toolsExpanded = chatPage && !remoteTarget && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
       setToolMaximized(false);
@@ -401,9 +425,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 page: "workbench",
                 sidebarCollapsed: !hub.sidebarCollapsed,
               });
-            if (payload === "tools" && useComputerWorkspace.getState().active)
-              window.dispatchEvent(new Event("lumo:computer-tools"));
-            else if (payload === "tools")
+            if (payload === "tools")
               hub.update({
                 page: "workbench",
                 tool: hub.tool ? null : "browser",
@@ -522,7 +544,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           <div
             className="titlebar-navigation"
             style={{
-              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : undefined,
+              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : nativeMac ? 218 : 104,
             }}
             data-tauri-drag-region
           >
@@ -634,7 +656,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && (remoteTarget || !s.tool) && (
+            {chatPage && !s.tool && (
               <UiButton
                 className="icon-button"
                 title="展开工具面板"
@@ -642,14 +664,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 aria-expanded={false}
                 aria-controls="workbench-tools"
                 onClick={() =>
-                  remoteTarget
-                    ? window.dispatchEvent(new Event("lumo:computer-tools"))
-                    : s.update({
-                        page: "workbench",
-                        tool: "browser",
-                        pluginId: "",
-                        pluginSurface: "",
-                      })
+                  s.update({
+                    page: "workbench",
+                    tool: "browser",
+                    pluginId: "",
+                    pluginSurface: "",
+                  })
                 }
               >
                 <PanelRight size={18} />
@@ -747,8 +767,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <Settings size={19} />
             </UiButton>
           </nav>
-          {sidebarVisible && (
-            <>
+          <div
+            className="session-sidebar-slot"
+            style={{ width: sidebarVisible ? s.sidebarWidth || 260 : 0 }}
+          >
+            <div className="session-sidebar-content" inert={!sidebarVisible}>
               <aside className="sidebar" style={{ width: s.sidebarWidth || 260 }}>
                 <div className="sidebar-top">
                   <span className="wordmark" data-tauri-drag-region>
@@ -787,10 +810,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 onChange={(sidebarWidth) => s.update({ sidebarWidth })}
                 onCollapse={() => s.update({ sidebarCollapsed: true })}
               />
-            </>
-          )}
+            </div>
+          </div>
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool && !remoteTarget ? " beside-tools" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool ? " beside-tools" : ""}`}
+            inert={toolsExpanded}
           >
             {(s.page === "settings" || s.page === "tools") && (
               <>
@@ -822,35 +846,39 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </div>
       </div>
-      <div
-        className={`app-tools ${!s.tool ? "is-floating" : ""}`}
-        hidden={!chatPage || !!remoteTarget}
-      >
-        <div className="tool-resize-slot">
-          <ResizeHandle
-            label="调整工具面板宽度"
-            value={toolWidth}
-            min={Math.min(320, maxToolWidth)}
-            max={maxToolWidth}
-            reverse
-            onChange={(toolWidth) => {
-              if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
-              setToolMaximized(false);
-              s.update({ toolWidth });
-            }}
-            onCollapse={() => s.update({ tool: null })}
-          />
-        </div>
-        <div id="workbench-tools" className="tool-slot" style={{ width: toolWidth }}>
-          {(s.tool || lastTool.current) && (
-            <ToolPanel
-              activeTab={s.tool || lastTool.current}
-              floating={!s.tool}
-              maximized={toolsExpanded}
-              onToggleMaximize={toggleToolMaximize}
+      <div className="app-tools-layout" style={{ width: chatPage && s.tool ? toolWidth : 0 }}>
+        <div
+          className={`app-tools ${!dockVisible ? "is-floating" : ""}`}
+          hidden={!chatPage}
+          inert={dockVisible && !s.tool}
+        >
+          <div className="tool-resize-slot">
+            <ResizeHandle
+              label="调整工具面板宽度"
+              value={toolWidth}
+              min={Math.min(320, maxToolWidth)}
+              max={maxToolWidth}
+              reverse
+              onChange={(toolWidth) => {
+                if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
+                setToolMaximized(false);
+                s.update({ toolWidth });
+              }}
               onCollapse={() => s.update({ tool: null })}
             />
-          )}
+          </div>
+          <div id="workbench-tools" className="tool-slot" style={{ width: toolWidth }}>
+            {(s.tool || lastTool.current) && (
+              <ToolPanel
+                sessionId={activeSessionId}
+                activeTab={s.tool || lastTool.current}
+                floating={!dockVisible}
+                maximized={toolsExpanded}
+                onToggleMaximize={toggleToolMaximize}
+                onCollapse={() => s.update({ tool: null })}
+              />
+            )}
+          </div>
         </div>
       </div>
       <MessageNotice content={s.notice} onClose={() => s.notify("")} />

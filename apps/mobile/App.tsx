@@ -1,3 +1,11 @@
+import { isRecoverableConnectionError } from "@lumo/protocol/device-channel";
+import {
+  ScopedSessionReads,
+  sessionSyncScope,
+  sessionSyncRetryDelay,
+  type SessionSyncIssue,
+} from "./session-sync";
+import { useVoiceInput } from "./use-voice-input";
 import type { PermissionMode } from "@lumo/protocol/native-wire";
 import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
@@ -444,7 +452,40 @@ function Mobile() {
       }
     };
   }, []);
-  const [historyBusy, setHistoryBusy] = useState(false);
+  const navigationScope = JSON.stringify([state.activeDeviceId || "", sessionId]);
+  const previousNavigationScope = useRef(navigationScope);
+  const navigationVersion = useRef(0);
+  const navigationChanged = previousNavigationScope.current !== navigationScope;
+  if (navigationChanged) {
+    previousNavigationScope.current = navigationScope;
+    navigationVersion.current++;
+  }
+  const syncScope = sessionSyncScope(state, sessionId, navigationVersion.current);
+  const syncReads = useRef(new ScopedSessionReads()).current;
+  syncReads.select(syncScope);
+  const liveSyncScope = () =>
+    sessionSyncScope(connection.state, sessionRef.current, navigationVersion.current);
+  const [historyRead, setHistoryRead] = useState<{ scope: string; busy: boolean }>();
+  const historyBusy = historyRead?.scope === syncScope && historyRead.busy;
+  const [historyIssue, setHistoryIssue] = useState<SessionSyncIssue>();
+  const [sessionIssue, setSessionIssue] = useState<SessionSyncIssue>();
+  const [operationIssue, setOperationIssue] = useState<SessionSyncIssue>();
+  const sessionLoadError = sessionIssue?.scope === syncScope ? sessionIssue.message : "";
+  const historyLoadError = historyIssue?.scope === syncScope ? historyIssue.message : "";
+  const actionLoadError =
+    operationIssue?.scope === `${navigationScope}:${navigationVersion.current}`
+      ? operationIssue.message
+      : "";
+  const [syncRetry, setSyncRetry] = useState(0);
+  const [historyRetry, setHistoryRetry] = useState(0);
+  const syncAttempts = useRef(0);
+  const historyAttempts = useRef(0);
+  const historyWanted = useRef("");
+  if (navigationChanged) {
+    historyWanted.current = "";
+    syncAttempts.current = 0;
+    historyAttempts.current = 0;
+  }
   const deviceId = state.activeDeviceId;
   const connected = state.status === "connected";
   const supportsBackground = !!state.availability?.nativeTasks;
@@ -562,7 +603,6 @@ function Mobile() {
         </Text>
       </View>
     ));
-  const [sessionLoadError, setSessionLoadError] = useState("");
   const refreshSession = async (id: string, targetDevice: string) => {
     await connection.viewSession(targetDevice, id);
     if (
@@ -585,7 +625,7 @@ function Mobile() {
     });
   }, [state.snapshot, deviceId, outgoing.length]);
   useEffect(() => {
-    setSessionLoadError("");
+    setSessionIssue(undefined);
     if (
       !sessionId ||
       !deviceId ||
@@ -595,85 +635,143 @@ function Mobile() {
       (backgroundTask && !desktopSession)
     )
       return;
+    const token = syncReads.begin("view", syncScope);
+    if (!token) return;
     let cancelled = false;
-    void refreshSession(sessionId, deviceId).catch((error: Error) => {
-      if (!cancelled) setSessionLoadError(error.message);
-    });
+    void refreshSession(sessionId, deviceId)
+      .then(() => {
+        if (!cancelled && syncReads.owns(token, liveSyncScope())) syncAttempts.current = 0;
+      })
+      .catch((error: Error) => {
+        if (!cancelled && syncReads.owns(token, liveSyncScope()))
+          setSessionIssue({
+            scope: syncScope,
+            message: error.message,
+            recoverable: isRecoverableConnectionError(error),
+          });
+      })
+      .finally(() => syncReads.finish(token, liveSyncScope()));
     return () => {
       cancelled = true;
+      syncReads.finish(token, liveSyncScope());
     };
   }, [
     sessionId,
     deviceId,
     connected,
+    state.connectionEpoch,
     utilityPage,
     backgroundTask?.sessionId,
     desktopSession?.id,
     currentOldRun?.id,
+    syncRetry,
   ]);
-  const historyInFlight = useRef<string | null>(null);
+  useEffect(() => {
+    if (!connected || utilityPage || sessionIssue?.scope !== syncScope || !sessionIssue.recoverable)
+      return;
+    const timer = setTimeout(
+      () => setSyncRetry((value) => value + 1),
+      sessionSyncRetryDelay(syncAttempts.current++),
+    );
+    return () => clearTimeout(timer);
+  }, [connected, utilityPage, syncScope, sessionIssue, syncRetry]);
+  useEffect(() => {
+    if (!connected || utilityPage || historyIssue?.scope !== syncScope || !historyIssue.recoverable)
+      return;
+    const timer = setTimeout(
+      () => setHistoryRetry((value) => value + 1),
+      sessionSyncRetryDelay(historyAttempts.current++),
+    );
+    return () => clearTimeout(timer);
+  }, [connected, utilityPage, syncScope, historyIssue, historyRetry]);
   const loadHistory = (preservePosition = true) => {
-    const latest = connection.state.snapshot.sessions.find((s) => s.id === sessionId);
+    if (!connected || connection.state.status !== "connected") return;
+    const latest = connection.state.snapshot.sessions.find((session) => session.id === sessionId);
     if (
-      historyInFlight.current === `${state.activeDeviceId}:${sessionId}` ||
       latest?.messageView === "preview" ||
       (latest?.detailVersion && latest.historyVersion !== latest.detailVersion) ||
       !latest?.messages.length ||
       (latest.messageTotal || 0) <= latest.messages.length
     )
       return;
-    const deviceId = state.activeDeviceId,
-      id = latest.id,
-      before = latest.messages[0].id;
+    const token = syncReads.begin("history", syncScope);
+    if (!token) return;
+    const id = latest.id,
+      before = latest.messages[0].id,
+      version = latest.detailVersion;
+    historyWanted.current = navigationScope;
     if (preservePosition) {
       followMessages.current = false;
       historyAnchor.current = { ...scrollPosition.current };
     }
-    const requestKey = `${deviceId}:${id}`;
-    historyInFlight.current = requestKey;
-    setHistoryBusy(true);
+    setHistoryIssue(undefined);
+    setHistoryRead({ scope: syncScope, busy: true });
     void connection
       .request<MobileSession>("message_history", { sessionId: id, before })
       .then((page) => {
-        if (connection.state.activeDeviceId !== deviceId || !page) return;
-        if (!page.messages.length) throw new Error("历史消息读取失败，请重试或刷新会话");
+        if (!syncReads.owns(token, liveSyncScope()) || !page) return;
         const snapshot = connection.state.snapshot;
+        const current = snapshot.sessions.find((session) => session.id === id);
+        if (current?.detailVersion !== version) {
+          setHistoryRetry((value) => value + 1);
+          return;
+        }
+        if (!page.messages.length) throw new Error("历史消息读取失败，请重试或刷新会话");
+        historyWanted.current = "";
+        historyAttempts.current = 0;
         connection.update({
           snapshot: {
             ...snapshot,
-            sessions: snapshot.sessions.map((s) =>
-              s.id === id
+            sessions: snapshot.sessions.map((session) =>
+              session.id === id
                 ? {
-                    ...s,
+                    ...session,
                     messages: [
                       ...page.messages,
-                      ...s.messages.filter((m) => !page.messages.some((old) => old.id === m.id)),
+                      ...session.messages.filter(
+                        (message) => !page.messages.some((old) => old.id === message.id),
+                      ),
                     ],
                   }
-                : s,
+                : session,
             ),
           },
         });
       })
-      .catch((e) => {
+      .catch((error: Error) => {
+        if (!syncReads.owns(token, liveSyncScope())) return;
         historyAnchor.current = null;
-        warn(e.message);
+        const recoverable = isRecoverableConnectionError(error);
+        if (!recoverable) historyWanted.current = "";
+        setHistoryIssue({ scope: syncScope, message: error.message, recoverable });
       })
       .finally(() => {
-        if (historyInFlight.current === requestKey) {
-          historyInFlight.current = null;
-          setHistoryBusy(false);
-        }
+        if (syncReads.finish(token, liveSyncScope()))
+          setHistoryRead({ scope: syncScope, busy: false });
       });
   };
   useEffect(() => {
     if (
+      connected &&
+      !utilityPage &&
       current &&
-      current.messages.length < 25 &&
-      (current.messageTotal || 0) > current.messages.length
+      ((current.messages.length < 25 && (current.messageTotal || 0) > current.messages.length) ||
+        historyWanted.current === navigationScope)
     )
       loadHistory(false);
-  }, [current?.id, current?.messages.length, current?.messageTotal, state.activeDeviceId]);
+  }, [
+    current?.id,
+    current?.messages.length,
+    current?.messageTotal,
+    current?.detailVersion,
+    current?.historyVersion,
+    current?.messageView,
+    connected,
+    state.connectionEpoch,
+    state.activeDeviceId,
+    utilityPage,
+    historyRetry,
+  ]);
 
   const selectedMode = current?.mode || mode;
   const managed = state.snapshot.sessions.find((s) => s.id === manageId);
@@ -845,14 +943,29 @@ function Mobile() {
     : selectedModel.startsWith("custom:")
       ? models?.profiles.find((item) => item.id === selectedModel.slice(7))?.name || "自定义模型"
       : "跟随 CLI 默认";
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<unknown>, propagate = false) => {
     if (requestInFlight.current) return;
     requestInFlight.current = true;
+    const owner = navigationScope;
+    const ownerVersion = navigationVersion.current;
+    setOperationIssue(undefined);
     setBusy(true);
     try {
-      await fn();
+      return await fn();
     } catch (e) {
-      warn((e as Error).message);
+      if (propagate) throw e;
+      if (
+        ownerVersion !== navigationVersion.current ||
+        owner !== JSON.stringify([connection.state.activeDeviceId || "", sessionRef.current])
+      )
+        return;
+      if (isRecoverableConnectionError(e))
+        setOperationIssue({
+          scope: `${owner}:${ownerVersion}`,
+          message: (e as Error).message,
+          recoverable: true,
+        });
+      else warn((e as Error).message);
     } finally {
       requestInFlight.current = false;
       setBusy(false);
@@ -1073,26 +1186,27 @@ function Mobile() {
       setTab("new");
       setDraft("");
     });
-  const submit = () => {
-    if (draft.trim() === "/new") {
+  const submitDraft = async (input: string, fromVoice = false) => {
+    if (input.trim() === "/new") {
       newConversation();
       return;
     }
-    if (draft.trim() === "/status") {
+    if (input.trim() === "/status") {
       warn(`${agentName} · ${workspaceName} · ${statusLabel(current?.status || "idle")}`);
       setDraft("");
       return;
     }
-    void run(async () => {
-      if ((!draft.trim() && !files.length) || !deviceId) return;
+    return run(async () => {
+      if ((!input.trim() && !files.length) || !deviceId) return;
       setSending(true);
       setSendError("");
       let turn: OutgoingMessage | undefined;
+      let targetSessionId = sessionId;
       try {
         if (background) {
-          if (!backgroundReady || !agentId || !draft.trim())
+          if (!backgroundReady || !agentId || !input.trim())
             throw new Error("请选择项目和 Agent 后发送后台任务。");
-          const key = JSON.stringify([deviceId, workspaceId, agentId, draft]);
+          const key = JSON.stringify([deviceId, workspaceId, agentId, input]);
           if (pendingSend.current?.key !== key)
             pendingSend.current = { key, id: Crypto.randomUUID() };
           const result = await connection.request<{
@@ -1104,14 +1218,14 @@ function Mobile() {
             requestId: pendingSend.current.id,
             workspaceId,
             agentId,
-            text: draft,
+            text: input,
           });
           if (!result.accepted || !result.sessionId)
             throw new Error("电脑尚未确认受理任务，请重试。");
           if (connection.state.activeDeviceId !== deviceId) return;
           addBackground({
             ...result,
-            text: draft,
+            text: input,
             status: "queued",
             approvals: [],
             result: null,
@@ -1122,12 +1236,12 @@ function Mobile() {
           setDraft("");
           pendingSend.current = null;
           void refreshBackground().catch(() => {});
-          return;
+          return true;
         }
         if (activeSuggestion) throw new Error("请选择引用或命令，或关闭建议后继续发送。");
         if (
           mentions.length &&
-          (!draft.trim() || files.length || current?.busy || current?.deviceTask)
+          (!input.trim() || files.length || current?.busy || current?.deviceTask)
         )
           throw new Error("电脑协作需要一条文字任务。请等待当前任务结束，并移除附件后发送。");
         let id = sessionId;
@@ -1142,7 +1256,10 @@ function Mobile() {
             mode,
             permissionMode: draftPermission,
           });
+          if (connection.state.activeDeviceId !== deviceId || sessionRef.current !== sessionId)
+            return;
           id = result.id;
+          targetSessionId = id;
           setSessionId(id);
         }
         followMessages.current = true;
@@ -1151,8 +1268,8 @@ function Mobile() {
         if (mentions.length) {
           const userMessageId = Crypto.randomUUID();
           await deviceCoordinator.start(
-            draft,
-            mentions.map((target) => ({ ...target, instruction: draft })),
+            input,
+            mentions.map((target) => ({ ...target, instruction: input })),
             false,
             {
               deviceId,
@@ -1162,16 +1279,17 @@ function Mobile() {
               deviceName: "手机",
             },
           );
-          if (connection.state.activeDeviceId === deviceId) setDraft("");
+          if (connection.state.activeDeviceId === deviceId && sessionRef.current === id)
+            setDraft("");
           Keyboard.dismiss();
           void refreshSession(id, deviceId).catch(() => {});
-          return;
+          return true;
         }
         const attachmentIds = files.map((file) => file.id);
         const key = JSON.stringify([
           deviceId,
           id,
-          draft,
+          input,
           sourceMessageId,
           attachmentIds,
           references.map((item) => item.id),
@@ -1183,7 +1301,7 @@ function Mobile() {
           deviceId,
           sessionId: id,
           id: pendingSend.current.id,
-          text: draft,
+          text: input,
           attachments: files,
           accepted: false,
           queued:
@@ -1207,7 +1325,7 @@ function Mobile() {
           await connection.request("send_message", {
             sessionId: id,
             ...(supportsReceipt ? { clientMessageId: sentTurn.id } : {}),
-            text: draft,
+            text: input,
             sourceMessageId: sourceMessageId || undefined,
             attachmentIds,
             ...(references.length ? { mentionIds: references.map((item) => item.id) } : {}),
@@ -1227,21 +1345,70 @@ function Mobile() {
           previous.map((item) => (item.id === sentTurn.id ? { ...item, accepted: true } : item)),
         );
         pendingSend.current = null;
-        if (connection.state.activeDeviceId !== deviceId) return;
+        if (
+          connection.state.activeDeviceId !== deviceId ||
+          (sessionRef.current !== id && sessionRef.current !== sessionId)
+        )
+          return;
         clearFiles();
         setDraft("");
         if (sessionRef.current === id || !sessionId)
           void refreshSession(id, deviceId).catch(() => {});
+        return true;
       } catch (error) {
         if (turn) setOutgoing((previous) => previous.filter((item) => item.id !== turn?.id));
-        if (connection.state.activeDeviceId === deviceId)
+        if (fromVoice) throw error;
+        if (
+          connection.state.activeDeviceId === deviceId &&
+          (sessionRef.current === targetSessionId || sessionRef.current === sessionId)
+        )
           setSendError(error instanceof Error ? error.message : String(error));
       } finally {
         setSending(false);
       }
-    });
+    }, fromVoice);
+  };
+  const mobileVoice = useVoiceInput({
+    owner: JSON.stringify([deviceId, sessionId, workspaceId, tab, background, sourceMessageId]),
+    enabled: showComposer && tab === "new" && connected && !current?.archivedAt,
+    text: draft,
+    setText: (value) => {
+      setDraftText(value);
+      setCaret(value.length);
+      setDismissedSuggestion("");
+    },
+    send: async (value) => {
+      if (
+        requestInFlight.current ||
+        sending ||
+        uploading ||
+        !connected ||
+        !agentId ||
+        (selectedMode === "team" && !roles.length && !current?.busy)
+      )
+        return false;
+      if (/^\/(?:new|status)(?:\s|$)/.test(value.trim()))
+        throw Error("请在输入框中手动确认这条命令。");
+      return (await submitDraft(value, true)) === true;
+    },
+  });
+  const submit = () => {
+    if (["starting", "listening", "processing"].includes(mobileVoice.state.phase))
+      mobileVoice.send();
+    else void submitDraft(draft);
   };
   const copyMessage = (sessionId: string, messageId: string, assistant: boolean) => {
+    const owner = liveSyncScope();
+    const failed = (error: Error) => {
+      if (owner !== liveSyncScope()) return;
+      if (isRecoverableConnectionError(error))
+        setOperationIssue({
+          scope: `${navigationScope}:${navigationVersion.current}`,
+          message: `消息尚未复制，请恢复连接后重试。${error.message}`,
+          recoverable: true,
+        });
+      else warn(error.message);
+    };
     // Safari requires clipboard.write during the gesture, before network awaits.
     const original = connection
       .request<{ text: string }>("get_message", {
@@ -1255,13 +1422,9 @@ function Mobile() {
       navigator.clipboard?.write
     ) {
       const content = original.then(({ text }) => new Blob([text], { type: "text/plain" }));
-      void navigator.clipboard
-        .write([new ClipboardItem({ "text/plain": content })])
-        .catch((e) => warn(e.message));
+      void navigator.clipboard.write([new ClipboardItem({ "text/plain": content })]).catch(failed);
     } else {
-      void original
-        .then(({ text }) => Clipboard.setStringAsync(text))
-        .catch((e) => warn(e.message));
+      void original.then(({ text }) => Clipboard.setStringAsync(text)).catch(failed);
     }
   };
   const messageAction = (message: MobileSession["messages"][number], retry: boolean) =>
@@ -1481,9 +1644,6 @@ function Mobile() {
             onOpenSession={(id) => {
               setSessionId(id);
               setTab("new");
-              void connection
-                .viewSession(deviceId || "", id)
-                .catch((e) => warn((e as Error).message));
             }}
           />
         ) : utilityPage ? (
@@ -1609,20 +1769,35 @@ function Mobile() {
                   scrollPosition.current.height = nextHeight;
                 }}
               >
+                {!connected && !!messages.length && (
+                  <View
+                    testID="mobile-session-connection-state"
+                    accessibilityLiveRegion="polite"
+                    style={{ paddingVertical: 8, gap: 4 }}
+                  >
+                    <Text style={styles.smallMuted}>
+                      {state.authorization === "revoked"
+                        ? "电脑连接授权已失效，请重新连接设备。"
+                        : state.status === "offline"
+                          ? "连接已断开，当前内容和任务状态为上次同步结果。"
+                          : "连接恢复中，已保留当前内容；最新消息和任务状态会在恢复后自动同步。"}
+                    </Text>
+                  </View>
+                )}
                 {!!sessionLoadError && !!messages.length && (
                   <View accessibilityRole="alert" style={{ paddingVertical: 8, gap: 4 }}>
                     <Text style={styles.smallMuted}>
-                      会话暂时无法更新，已保留上次内容。{sessionLoadError}
+                      {sessionIssue?.recoverable
+                        ? "消息同步暂时中断，恢复连接后会自动更新。"
+                        : "会话暂时无法更新，已保留上次内容。"}
+                      {sessionLoadError}
                     </Text>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="重新同步会话"
                       style={{ minHeight: 44, justifyContent: "center" }}
                       onPress={() => {
-                        setSessionLoadError("");
-                        void refreshSession(sessionId, deviceId || "").catch((error) =>
-                          setSessionLoadError(error.message),
-                        );
+                        setSyncRetry((value) => value + 1);
                       }}
                     >
                       <Text style={styles.smallMuted}>重新同步</Text>
@@ -1631,6 +1806,16 @@ function Mobile() {
                 )}
                 {current && messages.length ? (
                   <>
+                    {!!historyLoadError && (
+                      <View accessibilityRole="alert" style={{ paddingVertical: 8 }}>
+                        <Text style={styles.smallMuted}>
+                          {historyIssue?.recoverable
+                            ? "历史消息同步中断，恢复后会自动继续。"
+                            : "历史消息暂时无法读取。"}
+                          {historyLoadError}
+                        </Text>
+                      </View>
+                    )}
                     {!!current.messages.length &&
                       (current.messageTotal || 0) > current.messages.length && (
                         <Pressable
@@ -1641,7 +1826,7 @@ function Mobile() {
                             justifyContent: "center",
                             alignItems: "center",
                           }}
-                          disabled={historyBusy}
+                          disabled={historyBusy || !connected}
                           onPress={() => loadHistory()}
                         >
                           <Text style={styles.smallMuted}>
@@ -1843,10 +2028,7 @@ function Mobile() {
                         secondary
                         title="重新同步"
                         onPress={() => {
-                          setSessionLoadError("");
-                          void refreshSession(sessionId, deviceId).catch((error) =>
-                            setSessionLoadError(error.message),
-                          );
+                          setSyncRetry((value) => value + 1);
                         }}
                       />
                     )}
@@ -1910,6 +2092,7 @@ function Mobile() {
                     sessionId={current.id}
                     messageId={messageId}
                     approval={approval}
+                    connected={connected}
                   />
                 ))}
               </ScrollView>
@@ -1956,16 +2139,34 @@ function Mobile() {
                 ]}
               >
                 <GlassMaterial />
+                {!!actionLoadError && (
+                  <View accessibilityRole="alert" style={{ padding: 8 }}>
+                    <Text style={styles.smallMuted}>
+                      操作结果尚未确认，请恢复连接后检查会话，再手动重试。{actionLoadError}
+                    </Text>
+                  </View>
+                )}
                 {current &&
                   !teamHasOwnControls &&
                   ["thinking", "approval"].includes(current.status) && (
                     <View style={styles.liveRow}>
-                      <ActivityIndicator size="small" color={colors.accent} />
+                      {connected ? (
+                        <ActivityIndicator size="small" color={colors.accent} />
+                      ) : (
+                        <Ionicons name="cloud-offline-outline" size={15} color={colors.warning} />
+                      )}
                       <Text style={styles.smallMuted}>
-                        {current.status === "approval" ? "等待你的确认" : "Agent 正在执行"}
+                        {!connected
+                          ? current.status === "approval"
+                            ? "连接未同步 · 上次显示待审批"
+                            : "连接未同步 · 上次显示执行中"
+                          : current.status === "approval"
+                            ? "等待你的确认"
+                            : "Agent 正在执行"}
                       </Text>
                       <Pressable
                         accessibilityRole="button"
+                        disabled={!connected || busy}
                         onPress={() =>
                           void run(() => connection.request("stop_run", { sessionId: current.id }))
                         }
@@ -2273,6 +2474,27 @@ function Mobile() {
                       maxLength={100000}
                       accessibilityLabel="任务消息"
                     />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={mobileVoice.recording ? "结束语音输入" : "语音输入"}
+                      accessibilityHint="语音直接进入当前输入框，停顿后说确认发送可提交。"
+                      accessibilityState={{
+                        disabled: busy || sending || !!uploading || mobileVoice.pending,
+                        selected: mobileVoice.recording,
+                      }}
+                      disabled={busy || sending || !!uploading || mobileVoice.pending}
+                      onPress={mobileVoice.toggle}
+                      style={[
+                        styles.voiceButton,
+                        mobileVoice.recording && styles.voiceButtonActive,
+                      ]}
+                    >
+                      <Ionicons
+                        name={mobileVoice.recording ? "stop" : "mic-outline"}
+                        size={21}
+                        color={mobileVoice.recording ? nav.accent : nav.secondary}
+                      />
+                    </Pressable>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="发送消息"

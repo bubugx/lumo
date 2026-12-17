@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+
+// Production components served by verify-task-management-ui.mjs --serve.
+// This covers UI only; --automation --queues-only covers the real native scheduler.
+const output = resolve(process.env.LUMO_TASK_QUEUES_QA_OUTPUT || "work/qa/task-queues");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const context = await browser.newContext({
+  viewport: { width: 1440, height: 940 },
+  recordVideo: { dir: output, size: { width: 1440, height: 940 } },
+});
+const page = await context.newPage(),
+  checks = [],
+  errors = [];
+page.setDefaultTimeout(12000);
+page.on("pageerror", (error) => errors.push(error.message));
+const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
+const open = async (name) => {
+  await page.getByRole("button", { name: "更多任务操作", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+  return page.getByRole("dialog", { name, exact: true });
+};
+let passed = false;
+try {
+  await page.goto(process.env.LUMO_TASK_QUEUES_QA_URL || "http://127.0.0.1:1503/");
+  await page.locator('[data-task-id="delete-task"]').waitFor();
+  const dialog = await open("创建任务队列");
+  assert.equal(await dialog.getByRole("combobox").count(), 0);
+  await dialog.getByRole("textbox", { name: "队列名称 1", exact: true }).fill("版本发布");
+  const add = dialog.getByRole("button", { name: "添加任务队列", exact: true });
+  const [rowBounds, addBounds] = await Promise.all([
+    dialog.locator(".inbox-workflow-row").boundingBox(),
+    add.boundingBox(),
+  ]);
+  assert(Math.abs(rowBounds.width - addBounds.width) < 1);
+  assert.equal(await add.evaluate((node) => getComputedStyle(node).borderTopStyle), "dashed");
+  assert.equal((await add.textContent()).trim(), "");
+  await add.click();
+  assert.equal((await page.evaluate(() => window.taskManagementQA.settings())).columns.length, 0);
+  await dialog.getByRole("textbox", { name: "队列名称 2", exact: true }).fill("内容制作");
+  const toggle = dialog.getByRole("switch", { name: "队列 2需要确认", exact: true });
+  assert.equal(await toggle.getAttribute("aria-checked"), "true");
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  await capture("queues-create-light");
+  await dialog.getByRole("button", { name: "保存任务队列", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const [release, content] = (await page.evaluate(() => window.taskManagementQA.settings()))
+    .columns;
+  assert.equal(release.automatic, false);
+  assert.equal(content.automatic, true);
+  assert.equal("stage" in release, false);
+  checks.push(
+    "Queue form has no stage field; icon-only dashed add spans the row and never submits; confirmation switch supports Space and persists",
+  );
+
+  const original = await page.evaluate(() => window.taskManagementQA.items());
+  for (const item of original) {
+    await page.getByRole("button", { name: `管理任务：${item.title}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "移入版本发布", exact: true }).click();
+    await page
+      .locator(`[data-task-id="${item.id}"] .inbox-task-queue`)
+      .getByText("版本发布", { exact: true })
+      .waitFor();
+  }
+  const assigned = await page.evaluate(() => window.taskManagementQA.items());
+  assert.deepEqual(
+    assigned.map((item) => item.stage),
+    original.map((item) => item.stage),
+  );
+  assert(assigned.every((item) => item.automation.columnId === release.id));
+  await page.getByRole("button", { name: "查看队列：版本发布", exact: true }).click();
+  assert.equal(await page.locator("[data-board-column]").count(), 5);
+  assert.equal(await page.locator("[data-task-id]").count(), 5);
+  await capture("queues-board-light");
+  await page.locator(".inbox-sidebar-new").click();
+  const create = page.getByRole("dialog", { name: "新建任务", exact: true });
+  assert(
+    (
+      await create.getByRole("combobox", { name: "新任务所属队列", exact: true }).textContent()
+    ).includes("版本发布"),
+  );
+  await create.getByRole("button", { name: "取消", exact: true }).click();
+  checks.push(
+    "Card menus assign queues in all five stages without changing state; sidebar filters retain five stages; new tasks inherit the selected queue",
+  );
+
+  await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();
+  const detail = page.getByRole("region", { name: "任务详情", exact: true });
+  await detail.getByRole("button", { name: "任务", exact: true }).click();
+  await detail.getByRole("combobox", { name: "任务队列", exact: true }).click();
+  await page.getByRole("option", { name: "内容制作", exact: true }).click();
+  await page.locator('[data-task-id="review-task"]').waitFor({ state: "hidden" });
+  const moved = (await page.evaluate(() => window.taskManagementQA.items())).find(
+    (item) => item.id === "review-task",
+  );
+  assert.equal(moved.stage, "review");
+  assert.equal(moved.automation.columnId, content.id);
+  await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+  checks.push(
+    "Task detail offers every business queue after entering review; moving queues updates the filtered board and preserves stage",
+  );
+
+  for (const scenario of [
+    { theme: "dark", width: 1440, height: 940, name: "queues-manage-dark" },
+    { theme: "light", width: 1050, height: 700, name: "queues-manage-narrow" },
+  ]) {
+    await page.setViewportSize({ width: scenario.width, height: scenario.height });
+    await page.evaluate(({ theme }) => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.motion = "reduce";
+    }, scenario);
+    const manage = await open("管理任务队列");
+    await capture(scenario.name);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await manage.getByRole("button", { name: "取消", exact: true }).click();
+  }
+  checks.push(
+    "Light and dark themes, narrow window and reduced motion keep queue controls within the viewport",
+  );
+  assert.deepEqual(errors, []);
+  passed = true;
+} catch (error) {
+  await capture("queues-failure");
+  throw error;
+} finally {
+  await writeFile(
+    join(output, "verification.json"),
+    JSON.stringify({ passed, syntheticTransport: true, checks, errors }, null, 2),
+  );
+  await context.close();
+  await page.video()?.saveAs(join(output, "business-queues-ui.webm"));
+  await page.video()?.delete();
+  await browser.close();
+  console.log(JSON.stringify({ passed, checks, errors }, null, 2));
+}

@@ -27,6 +27,70 @@ fn source(kind: &str, paths: Vec<String>, text: &str) -> Source {
     }
 }
 #[tokio::test]
+async fn new_knowledge_uses_selected_project_and_edits_keep_the_original_path() {
+    let f = Fixture::new();
+    let library = f.library();
+    let project = f.0.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let cwd = project.to_str().unwrap();
+    let resource = save(
+        &f.0,
+        &library,
+        None,
+        "项目知识",
+        vec![source("text", vec![], "PROJECT_SCOPE_MARKER")],
+        Some(cwd),
+    )
+    .await
+    .unwrap();
+    assert!(Path::new(&resource.path)
+        .starts_with(fs::canonicalize(&project).unwrap().join(".lumo/knowledge")));
+    assert!(!Path::new(&library).join(".lumo/knowledge").exists());
+    assert!(validate_path(&library, &library, &resource.path).is_err());
+    let updated = save(
+        &f.0,
+        &library,
+        Some(&resource.path),
+        "项目知识更新",
+        vec![source("text", vec![], "PROJECT_SCOPE_UPDATED")],
+        Some(cwd),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resource.path, updated.path);
+    let ids = prepare(&f.0, &library, cwd, &[updated.path]).await.unwrap();
+    assert_eq!(
+        search(&database(&f.0), &ids, "PROJECT_SCOPE_UPDATED", 1)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_knowledge_cannot_create_directories_through_an_escaping_symlink() {
+    let f = Fixture::new();
+    let library = f.library();
+    let project = f.0.join("project");
+    let outside = f.0.join("outside");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, project.join(".lumo")).unwrap();
+    assert!(save(
+        &f.0,
+        &library,
+        None,
+        "项目知识",
+        vec![source("text", vec![], "content")],
+        project.to_str(),
+    )
+    .await
+    .is_err());
+    assert!(!outside.join("knowledge").exists());
+}
+
+#[tokio::test]
 async fn multilingual_retrieval_is_bounded_scoped_persistent_and_refreshable() {
     let f = Fixture::new();
     let library = f.library();
@@ -291,7 +355,13 @@ fn rebuild_replaces_its_chunks_and_prunes_only_removed_vectors_atomically() {
         "original",
     )
     .unwrap();
-    index(&path, &mut second, &[document("kept", "OTHER_MARKER")], "other").unwrap();
+    index(
+        &path,
+        &mut second,
+        &[document("kept", "OTHER_MARKER")],
+        "other",
+    )
+    .unwrap();
 
     let db = open(&path).unwrap();
     db.execute_batch(
@@ -317,18 +387,30 @@ fn rebuild_replaces_its_chunks_and_prunes_only_removed_vectors_atomically() {
     let before = stable_row();
 
     assert!(index(&path, &mut first, &refreshed, "failure").is_err());
-    assert_eq!(keyword_search(&path, &ids, "REMOVED_MARKER", 8).unwrap().len(), 1);
-    let vectors = || -> i64 {
-        db.query_row("SELECT count(*) FROM knowledge_vectors", [], |row| row.get(0))
+    assert_eq!(
+        keyword_search(&path, &ids, "REMOVED_MARKER", 8)
             .unwrap()
+            .len(),
+        1
+    );
+    let vectors = || -> i64 {
+        db.query_row("SELECT count(*) FROM knowledge_vectors", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
     };
     assert_eq!(vectors(), 4);
 
     index(&path, &mut first, &refreshed, "refresh").unwrap();
     assert_eq!(first.chunks, 2);
     assert_eq!(stable_row(), before);
-    assert_eq!(keyword_search(&path, &ids, "NEW_MARKER", 8).unwrap().len(), 1);
-    assert!(keyword_search(&path, &ids, "REMOVED_MARKER", 8).unwrap().is_empty());
+    assert_eq!(
+        keyword_search(&path, &ids, "NEW_MARKER", 8).unwrap().len(),
+        1
+    );
+    assert!(keyword_search(&path, &ids, "REMOVED_MARKER", 8)
+        .unwrap()
+        .is_empty());
     assert_eq!(vectors(), 3);
     for id in ["first", "second"] {
         assert!(db
@@ -362,9 +444,14 @@ fn vector_batches_require_current_chunk_content_and_skip_duplicate_results() {
     let (reused, updated, current) = (chunk(1, "old-id"), chunk(2, "updated"), chunk(3, "current"));
     let batch = [(&reused, vec![1]), (&updated, vec![2]), (&current, vec![3])];
     assert_eq!(write_embeddings(&mut db, &batch).unwrap(), 1);
-    assert_eq!(write_embeddings(&mut db, &[(&current, vec![4])]).unwrap(), 0);
+    assert_eq!(
+        write_embeddings(&mut db, &[(&current, vec![4])]).unwrap(),
+        0
+    );
     let count: i64 = db
-        .query_row("SELECT COUNT(*) FROM knowledge_vectors", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM knowledge_vectors", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(count, 1);
     let saved: Vec<u8> = db
@@ -400,7 +487,11 @@ fn semantic_ranking_keeps_the_best_scoped_matches_and_checks_content() {
             params![
                 id,
                 embeddings::VERSION,
-                hash(if stale { "previous content" } else { "title\nbody" }),
+                hash(if stale {
+                    "previous content"
+                } else {
+                    "title\nbody"
+                }),
                 embeddings::encode(&vec![score; embeddings::DIM])
             ],
         )

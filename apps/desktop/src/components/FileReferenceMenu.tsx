@@ -1,3 +1,6 @@
+import { computerReference } from "../lib/computer-identity";
+import { appendComputerDraft } from "../lib/computer-conversation";
+import { readComputerFile } from "../lib/computer-session-source";
 import { ToolIconButton } from "./Tooltip";
 import * as Context from "@radix-ui/react-context-menu";
 import { Copy, FilePlus2, Quote } from "lucide-react";
@@ -20,6 +23,27 @@ const selectionHighlight = "lumo-file-reference";
 
 export async function addFileReference(target: FileReferenceTarget, selection = "") {
   const { sessionId, cwd, path, readAsset } = target;
+  const remote = computerReference(sessionId);
+  if (remote) {
+    if (selection) appendComputerDraft(remote.deviceId, remote.id, `来源：${path}\n\n${selection}`);
+    else {
+      const { data } = await (readAsset
+        ? readAsset()
+        : readComputerFile<{ data: string }>(remote.deviceId, remote.id, "read_preview_asset", {
+            path,
+          }));
+      appendComputerDraft(remote.deviceId, remote.id, "", [
+        {
+          id: uid(),
+          name: path.split(/[\\/]/).pop() || path,
+          size: atob(data).length,
+          mime: "application/octet-stream",
+          data,
+        },
+      ]);
+    }
+    return;
+  }
   const currentSession = () => {
     const { activeSession, sessions } = useHub.getState();
     return (

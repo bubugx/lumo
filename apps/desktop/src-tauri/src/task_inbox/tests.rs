@@ -1,4 +1,8 @@
 use super::*;
+#[path = "relocation_tests.rs"]
+mod relocation_tests;
+#[path = "scheduling_tests.rs"]
+mod scheduling_tests;
 
 #[test]
 fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch() {
@@ -419,12 +423,7 @@ fn manual_delivery_needs_evidence_and_never_creates_a_run() {
     )
     .is_err());
     let db = store.connection().unwrap();
-    assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM host_queue", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM host_queue", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[test]
@@ -1089,8 +1088,7 @@ fn reviewed_custom_path_is_the_actual_execution_directory_and_survives_delete_cl
     let snapshot = crate::host_snapshot::load(&file, &store).unwrap();
     assert_eq!(snapshot["sessions"][0]["directory"], workspace.path);
     std::fs::write(path.join("keep.txt"), "unique user work").unwrap();
-    complete_queue(&store, &started);
-    started.stage = Some("done".into());
+    complete_queue(&store, &started); started.stage = Some("done".into());
     assert!(workspace::release(&file, &mut started).unwrap_err().contains("用户管理"));
     workspace::before_delete(&file, &mut started).unwrap();
     assert_eq!(std::fs::read_to_string(path.join("keep.txt")).unwrap(), "unique user work");

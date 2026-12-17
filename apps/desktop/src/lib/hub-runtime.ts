@@ -24,7 +24,13 @@ import { recordAgentOutcome, recordFeatureUsage } from "./usage";
 import { sessionBusy, insertTurnReply, terminalContextRuns } from "./sessions";
 import { driveTeam, visibleTeamText } from "./team";
 import { projectTeam, type TeamView } from "./host-team";
-import { executionInstructions, executionPrompt, goalOutcome, pausedExecution } from "./execution";
+import {
+  executionInstructions,
+  executionPrompt,
+  goalOutcome,
+  pausedExecution,
+  reconcileCompletedExecution,
+} from "./execution";
 import { emit } from "@tauri-apps/api/event";
 import { call, uid, desktop, errorText } from "./bridge";
 import { agentFailureText } from "./agent-health";
@@ -852,8 +858,9 @@ export function createHubRuntime(get: () => Hub) {
         ? role.providerInstanceId
         : session.providerInstanceId;
     const agent = instanceAgent(baseAgent, s.providerInstances, providerInstanceId);
-    if (!s.detections.find((d) => d.id === agentId)?.installed)
-      throw new Error(`${agent.name} CLI 尚未检测到。请在 Agent 管理中安装或配置命令。`);
+    // Discovery is an asynchronous settings preview. The trusted native launch
+    // path resolves the executable again, including managed and bundled CLIs.
+    // An empty or stale renderer cache must not reject an otherwise valid turn.
     const profile = s.profiles.find((p) => p.id === profileId);
     if (profileId && !profile) throw new Error("模型配置不存在，请重新选择");
     if (profile && agent.protocol === "acp")
@@ -1944,16 +1951,18 @@ export function createHubRuntime(get: () => Hub) {
       }
       waiters.get(runId)?.(status);
       waiters.delete(runId);
-      patchSession(session.id, (t) => ({
-        ...t,
-        status: t.messages.some(
-          (m) => !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
-        )
-          ? t.status
-          : workflowJobs.has(t.id) && !cancellations.has(t.id)
-            ? "thinking"
-            : status,
-      }));
+      patchSession(session.id, (t) =>
+        reconcileCompletedExecution({
+          ...t,
+          status: t.messages.some(
+            (m) => !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
+          )
+            ? t.status
+            : workflowJobs.has(t.id) && !cancellations.has(t.id)
+              ? "thinking"
+              : status,
+        }),
+      );
     } else if (kind === "approval") {
       patchMessages(sessionId, runId, (m) => ({
         ...m,

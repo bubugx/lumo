@@ -1,14 +1,20 @@
+import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
 import {
   verifyMobileComposerViewport,
   verifyMobileSearchNavigation,
 } from "./lib/verify-mobile-search.mjs";
 import { build } from "./lib/build-frontend.mjs";
 import { verifyMobileComposerInteractions } from "./lib/verify-mobile-composer-interactions.mjs";
+import { installMobileSpeechFixture, verifyMobileVoice } from "./lib/verify-mobile-voice.mjs";
 import { verifyMobileModelSettings } from "./lib/verify-mobile-model-settings.mjs";
 import {
   createMobileTaskModelFixture,
   verifyMobileTaskModels,
 } from "./lib/verify-mobile-task-models.mjs";
+import {
+  createMobileTaskStateFixture,
+  verifyMobileTaskStates,
+} from "./lib/verify-mobile-task-states.mjs";
 import {
   createMobileSessionSwitchFixture,
   verifyMobileSessionSwitch,
@@ -28,8 +34,12 @@ import { pairingLink, encode64, encryptPacket, decryptPacket } from "@lumo/proto
 // Real mobile production export + desktop dispatch/store + public encrypted relay.
 // Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
 let origin = process.env.LUMO_PUBLIC_ORIGIN || "http://127.0.0.1:4545";
+const sessionRecoveryOnly = process.argv.includes("--session-recovery-only");
 const sessionSwitchOnly =
-  process.argv.includes("--session-switch-only") || process.argv.includes("--artifacts-only");
+  sessionRecoveryOnly ||
+  process.argv.includes("--session-switch-only") ||
+  process.argv.includes("--artifacts-only");
+const taskStatesOnly = process.argv.includes("--task-states-only");
 const temp = await mkdtemp(
   join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
 );
@@ -55,7 +65,7 @@ await build({
     import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
     import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
     import {call} from './apps/desktop/src/lib/bridge';
-    if(${process.argv.includes("--task-models-only")})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
+    if(${process.argv.includes("--task-models-only") || taskStatesOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
       globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId};
@@ -129,8 +139,23 @@ const { dispatch, useHub, useTaskInbox } = await import(pathToFileURL(harnessPat
 globalThis.__mobileSmoke.hub = useHub;
 if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
-if (sessionSwitchOnly || process.argv.includes("--composer-only"))
+if (taskStatesOnly)
+  globalThis.__mobileSmoke.taskModels = createMobileTaskStateFixture({ useHub, useTaskInbox });
+if (
+  sessionSwitchOnly ||
+  process.argv.includes("--composer-only") ||
+  process.argv.includes("--voice-only")
+)
   globalThis.__mobileSmoke.sessionSwitch = createMobileSessionSwitchFixture(useHub);
+if (sessionRecoveryOnly) {
+  globalThis.__mobileSmoke.sessionSwitch.delay = 0;
+  globalThis.__mobileSmoke.sessionRecovery = {
+    requests: [],
+    pendingHistory: [],
+    holdHistory: true,
+    holdStop: false,
+  };
+}
 if (process.argv.includes("--composer-only")) {
   globalThis.__mobileSmoke.sessionSwitch.delay = 0;
   globalThis.__mobileSmoke.mobileInput = { chunkDelay: 60 };
@@ -257,6 +282,15 @@ verification: try {
           return;
         }
         if (request.type !== "request") return;
+        const recovery = globalThis.__mobileSmoke.sessionRecovery;
+        if (recovery) {
+          recovery.requests.push({ id: request.id, method: request.method, args: request.args });
+          if (request.method === "message_history" && recovery.holdHistory) {
+            recovery.pendingHistory.push(request);
+            return;
+          }
+          if (request.method === "stop_run" && recovery.holdStop) return;
+        }
         const sessionSwitch = globalThis.__mobileSmoke.sessionSwitch;
         if (sessionSwitch)
           sessionSwitch.requests.push({ method: request.method, args: request.args });
@@ -271,6 +305,7 @@ verification: try {
             throw Error("fixture conversation temporarily unavailable");
           if (
             !process.argv.includes("--models-only") &&
+            !process.argv.includes("--voice-only") &&
             request.method === "send_message" &&
             !globalThis.__mobileSmoke.sent
           ) {
@@ -381,7 +416,8 @@ verification: try {
   });
   fixtureLink = pairingLink(origin, pairing.room, pairing.mobileToken, key);
   if (
-    (process.argv.includes("--task-models-only") ||
+    (taskStatesOnly ||
+      process.argv.includes("--task-models-only") ||
       sessionSwitchOnly ||
       process.argv.includes("--composer-only")) &&
     process.argv.includes("--preview")
@@ -393,6 +429,7 @@ verification: try {
   const engine = process.env.LUMO_MOBILE_ENGINE || "chromium";
   browser = await (engine === "webkit" ? webkit : chromium).launch({
     headless: true,
+    ...(taskStatesOnly ? { slowMo: 120 } : {}),
     ...(engine === "webkit" ? {} : { channel: "chrome" }),
   });
   const context = await browser.newContext({
@@ -400,7 +437,11 @@ verification: try {
     deviceScaleFactor: 2,
     isMobile: true,
     hasTouch: true,
+    ...(taskStatesOnly || sessionRecoveryOnly
+      ? { recordVideo: { dir: screenshots, size: { width: 393, height: 852 } } }
+      : {}),
   });
+  if (process.argv.includes("--voice-only")) await installMobileSpeechFixture(context);
   await context.addInitScript(() => {
     if (window === window.top) localStorage.setItem("lumo.telemetry", "false");
   });
@@ -408,13 +449,16 @@ verification: try {
   await context.addInitScript((link) => {
     if (window === window.top) localStorage.setItem("lumo.pairing", link);
   }, link);
-  if (process.argv.includes("--composer-only"))
+  if (process.argv.includes("--composer-only") || sessionRecoveryOnly)
     await context.addInitScript(() => {
       window.__qaSockets = [];
       window.WebSocket = class extends WebSocket {
         constructor(...args) {
           super(...args);
           window.__qaSockets.push(this);
+        }
+        send(data) {
+          if (!window.__qaMuteNetwork) super.send(data);
         }
       };
     });
@@ -449,6 +493,26 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (process.argv.includes("--voice-only")) {
+    try {
+      await verifyMobileVoice({ page, smoke: globalThis.__mobileSmoke, output: screenshots });
+    } catch (error) {
+      await page.screenshot({ path: capture("mobile-voice-failure") });
+      console.log(
+        JSON.stringify(
+          {
+            page: await page.locator("body").innerText(),
+            requests: globalThis.__mobileSmoke.sessionSwitch.requests.slice(-12),
+          },
+          null,
+          2,
+        ),
+      );
+      throw error;
+    }
+    assert.deepEqual(errors, []);
+    break verification;
+  }
   if (process.argv.includes("--composer-only")) {
     await verifyMobileComposerInteractions({
       page,
@@ -460,6 +524,23 @@ verification: try {
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (sessionRecoveryOnly) {
+    await verifyMobileSessionRecovery({
+      page,
+      fixture: globalThis.__mobileSmoke.sessionRecovery,
+      useHub,
+      dispatch,
+      send,
+      output: screenshots,
+      alerts,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    const recoveryVideo = page.video();
+    await context.close();
+    await recoveryVideo?.saveAs(join(screenshots, "mobile-session-recovery.webm"));
     break verification;
   }
   if (sessionSwitchOnly) {
@@ -474,6 +555,19 @@ verification: try {
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (taskStatesOnly) {
+    await verifyMobileTaskStates({
+      page,
+      fixture: globalThis.__mobileSmoke.taskModels,
+      useTaskInbox,
+      output: screenshots,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    await context.close();
+    await page.video()?.saveAs(join(screenshots, "mobile-tasks.webm"));
     break verification;
   }
   if (process.argv.includes("--task-models-only")) {

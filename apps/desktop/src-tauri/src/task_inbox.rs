@@ -1,16 +1,17 @@
 //! Proposals are durable before a conversation exists. Acceptance publishes the
 //! conversation and native queue job in the same transaction.
-mod board;
-mod dispatch;
-mod cleanup;
 pub(crate) mod automation;
-mod workspace;
-mod projects;
-mod roles;
+mod board;
+mod cleanup;
 pub(crate) mod connections;
+mod dispatch;
+mod projects;
+pub(crate) mod relocation;
+mod roles;
 pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
+mod workspace;
 use crate::host_store::{self, HostStore};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -504,7 +505,7 @@ pub(crate) fn update(
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(&tx, &item)?;
-    board::project_on(&tx, &mut item)?;
+    item = get_on(&tx, id)?;
     tx.commit().map_err(error)?;
     Ok(item)
 }

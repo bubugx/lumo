@@ -6,12 +6,13 @@ import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
 import { PNG } from "pngjs";
-const output = resolve("work/deploy/host-queue-ui-native");
+const output = resolve(process.env.LUMO_QUEUE_OUTPUT || "work/deploy/host-queue-ui-native");
+await mkdir(output, { recursive: true });
 await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.host-queue-ui"), {
   recursive: true,
   force: true,
 });
-const temp = await mkdtemp(join(tmpdir(), "lumo-queue-ui-"));
+const temp = await mkdtemp(join(process.env.LUMO_QUEUE_TEMP || tmpdir(), "lumo-queue-ui-"));
 const project = join(temp, "project"),
   log = join(temp, "turns.jsonl");
 await mkdir(project);
@@ -144,13 +145,38 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  await state().send('TASK_RETRY');const failedId=chat().queuedMessages[0].id;
  await state().sendQueued('ui-chat',failedId,true);
  await until(()=>chat().messages.some(m=>m.id===failedId&&m.status==='error'),'宿主队列失败');
- await state().send('TASK_E');await until(()=>completed('TASK_E'),'失败之后的独立任务');
+ void state().send('TASK_STREAM');
+ const ordinary=await until(()=>chat().messages.findLast(m=>m.role==='assistant'&&m.status==='thinking'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_STREAM')),'失败之后启动独立任务');
+ await state().send('TASK_E');
+ const afterFailure=await until(()=>chat().queuedMessages?.find(m=>text(m)==='TASK_E'&&m.hostQueued&&!m.queuePreparing),'失败恢复后普通入队');
+ await wait(250);
+ check(!chat().queuePaused,'空队列的历史失败导致新入队任务暂停');
+ check(chat().messages.find(m=>m.id===ordinary.id)?.status==='thinking'&&queued(afterFailure.id),'普通入队打断了正在执行的任务');
+ await until(()=>completed('TASK_STREAM')&&completed('TASK_E'),'原任务成功后自动执行新队列');
  await state().send('TASK_RETRY',[],{sessionId:'ui-chat',retryMessageId:failedId});
  await until(()=>completed('TASK_RETRY'),'在原位置重新执行');
  const users=chat().messages.filter(m=>m.role==='user').map(text);
- check(users.join(',')==='TASK_A,TASK_B,TASK_HOLD,TASK_G,TASK_HOLD,TASK_RETRY,TASK_E','重试改变用户消息顺序或重复用户消息');
+ check(users.join(',')==='TASK_A,TASK_B,TASK_HOLD,TASK_G,TASK_HOLD,TASK_RETRY,TASK_STREAM,TASK_E','重试改变用户消息顺序或重复用户消息');
  const retryIndex=chat().messages.findIndex(m=>m.id===failedId);
  check(chat().messages[retryIndex+1].role==='assistant'&&text(chat().messages[retryIndex+1]).includes('NATIVE_QUEUE_RESULT_TASK_RETRY'),'重试回复没有在原位置输出');
+ // An imported paused queue can coexist with an ordinary turn. The actual
+ // Continue button must wait for that turn, while Send Now remains explicit.
+ const previousStreams=chat().messages.filter(m=>m.role==='assistant'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_STREAM')).length;
+ void state().send('TASK_STREAM');
+ const duringResume=await until(()=>{
+  const streams=chat().messages.filter(m=>m.role==='assistant'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_STREAM'));
+  return streams.length>previousStreams&&streams.at(-1).status==='thinking'?streams.at(-1):null;
+ },'继续队列场景启动普通任务');
+ const resumeMessage={id:'resume-wait',role:'user',name:'你',time:Date.now(),blocks:[{id:'resume-body',type:'text',text:'TASK_C'}],contextIds:[],mentionIds:[]};
+ state().update({sessions:state().sessions.map(s=>s.id==='ui-chat'?{...s,queuedMessages:[resumeMessage]}:s)});
+ check(await state().editQueued('ui-chat',resumeMessage.id,'TASK_C'),'准备待确认队列');
+ await until(()=>chat().queuePaused&&document.querySelector('.queue-resume'),'显示队列继续入口');
+ await wait(250);
+ check(chat().messages.find(m=>m.id===duringResume.id)?.status==='thinking','暂停调度误停了独立任务');
+ document.querySelector('.queue-resume').click();
+ await until(()=>!chat().queuePaused,'点击继续队列');await wait(250);
+ check(chat().messages.find(m=>m.id===duringResume.id)?.status==='thinking'&&queued(resumeMessage.id),'继续队列抢占了独立任务');
+ await until(()=>chat().messages.find(m=>m.id===duringResume.id)?.status==='completed'&&completed('TASK_C'),'继续队列等待原任务成功后自动接续');
  // Import the old renderer-owned format through the actual store action.
  const legacy={...chat(),id:'legacy-chat',name:'旧队列迁移',messages:[],nativeIds:{},status:'idle',queuedMessages:['TASK_C','TASK_G'].map((task,index)=>({id:'legacy-'+index,role:'user',name:'你',time:123+index,blocks:[{id:'legacy-body-'+index,type:'text',text:task}],contextIds:[],mentionIds:[]})),queueVersions:undefined,queueStateSequence:undefined,queuePaused:undefined};
  state().update({sessions:[...state().sessions,legacy],activeSession:legacy.id});
@@ -194,14 +220,14 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
  const preparations=logs.text.split('\\n').filter(Boolean).map(line=>JSON.parse(line)).filter(r=>r.event==='native_ok'&&['host_prepare_single','host_prepare_single_fast'].includes(r.operation)).map(r=>({operation:r.operation,durationMs:r.durationMs}));
  check(preparations.some(r=>r.operation==='host_prepare_single_fast'),'长会话没有走二进制准备入口');
  check(preparations.length>=5,'普通回话和队列没有走共享原生准备');
- await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',composerClearsOnSend:true,composerQueuesByButtonAndEnter:true,composerRemovesQuote:true,fullscreenTitleClearance:true,attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,sharedNativePreparation:true,preparations});
+ await post('/result',{passed:true,engine:'actual macOS WebKit App/store/TaskTray',composerClearsOnSend:true,composerQueuesByButtonAndEnter:true,composerRemovesQuote:true,fullscreenTitleClearance:true,attachmentCardImagePreview:true,attachmentCardMarkdownPreview:true,realStoreInit:true,webviewReload:true,queueProjection:true,uiEditing:true,nativeDelete:true,immediateGuidance:true,messageOrder:true,fileChanges:true,historicalRetry:true,legacyMigration:true,emptyFailurePauseCleared:true,normalEnqueuePreservesActiveRun:true,pausedQueuePreservesOrdinaryRun:true,resumeWaitsForActiveRun:true,automaticQueueContinuation:true,sharedNativePreparation:true,preparations});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 let native;
 try {
   await build({
     root: resolve("apps/desktop"),
     configFile: resolve("apps/desktop/vite.config.ts"),
-    build: { outDir: output, emptyOutDir: true },
+    build: { outDir: join(temp, "frontend"), emptyOutDir: true, reportCompressedSize: false },
     plugins: [
       {
         name: "queue-ui-native-entry",
@@ -212,12 +238,12 @@ try {
       },
     ],
   });
-  const config = join(output, "tauri.qa.json");
+  const config = join(temp, "tauri.qa.json");
   await writeFile(
     config,
     JSON.stringify({
       identifier: "studio.lumo.qa.host-queue-ui",
-      build: { beforeBuildCommand: "", frontendDist: output },
+      build: { beforeBuildCommand: "", frontendDist: join(temp, "frontend") },
       bundle: { active: false, createUpdaterArtifacts: false },
       app: {
         windows: [{ label: "main", title: "Lumo 队列界面原生验收", width: 1080, height: 760 }],
@@ -283,10 +309,7 @@ try {
     turns: turns.map((t) => ({ task: t.task, pid: t.pid })),
     checkedAt: new Date().toISOString(),
   };
-  await writeFile(
-    "work/agent-install-research/host-queue-ui-native-result.json",
-    JSON.stringify(evidence, null, 2),
-  );
+  await writeFile(join(output, "result.json"), JSON.stringify(evidence, null, 2));
   assert.equal(report.passed, true, JSON.stringify(report));
   assert.deepEqual(
     turns.map((t) => t.task),
@@ -297,8 +320,11 @@ try {
       "TASK_G",
       "TASK_HOLD",
       "TASK_RETRY",
+      "TASK_STREAM",
       "TASK_E",
       "TASK_RETRY",
+      "TASK_STREAM",
+      "TASK_C",
       "TASK_C",
       "TASK_G",
     ],

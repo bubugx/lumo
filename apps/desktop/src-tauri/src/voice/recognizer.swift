@@ -90,7 +90,9 @@ func startRecognition() {
                 if result.isFinal { finalConfirmed = true; finish(); return }
             }
             if let error = error {
-                if finishing && !transcript.isEmpty { finish() }
+                // Ending a short or silent recording can return Retry/Corrupt.
+                // An explicit stop still completes normally and keeps the draft.
+                if finishing { finish() }
                 else { finish("语音识别中断：\(error.localizedDescription)。请检查麦克风和系统听写设置后重试。") }
             }
         }
@@ -120,7 +122,7 @@ DispatchQueue.global(qos: .userInitiated).async {
                 releaseAudio()
                 request?.endAudio()
                 if request == nil { finish(); return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { finish(transcript.isEmpty ? "未能完成转写。请检查系统听写设置后重试。" : nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { finish() }
             }
         }
     }

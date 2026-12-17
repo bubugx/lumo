@@ -1,11 +1,15 @@
+import { computerObjectId } from "./computer-identity";
+import { useComputerWorkspace } from "./computer-workspace";
 import { create } from "zustand";
 import { isTerminalActivity } from "./activity";
 import { useHub } from "./store";
 
 export function canFocusTool(sessionId: string, source: "user" | "agent") {
   const { activeSession, page } = useHub.getState();
+  const remote = useComputerWorkspace.getState().active;
+  const current = remote ? computerObjectId(remote.deviceId, remote.sessionId) : activeSession;
   return (
-    sessionId === activeSession &&
+    sessionId === current &&
     (source === "user" ||
       (page === "workbench" && !globalThis.document?.querySelector(".modal-shade")))
   );

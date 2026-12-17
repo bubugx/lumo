@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { PagedFilePreview } from "./PagedFilePreview";
 import { ErrorState, MessageFeedback, Button as UiButton, Input as UiInput } from "@lumo/ui";
 import {
@@ -76,6 +77,8 @@ export function FileWorkbench({
   visible?: boolean;
   tab: ToolTab;
 }) {
+  const source = useConversationSource();
+  const invoke = source?.call || call;
   const [layout, setLayout] = useState(readFileWorkbenchLayout);
   const changeLayout = (patch: Partial<FileWorkbenchLayout>) =>
     setLayout((previous) => {
@@ -176,14 +179,14 @@ export function FileWorkbench({
     [],
   );
   const [extensionEnabled, setExtensionEnabled] = useState(
-    () => desktop && editorExtensionsEnabled(cwd),
+    () => !source && desktop && editorExtensionsEnabled(cwd),
   );
   const [extensionStarted, setExtensionStarted] = useState(
-    () => desktop && visible && editorExtensionsEnabled(cwd),
+    () => !source && desktop && visible && editorExtensionsEnabled(cwd),
   );
   useEffect(() => {
     let valid = true;
-    if (desktop)
+    if (desktop && !source)
       void call<{ installed: boolean }>("editor_extensions_status")
         .then((status) => {
           if (valid && status.installed) {
@@ -262,7 +265,10 @@ export function FileWorkbench({
         : "files",
   );
   const sourceMode = list === "sources";
-  const sourceSession = useHub((state) => state.sessions.find((item) => item.id === sessionId));
+  const localSourceSession = useHub((state) =>
+    state.sessions.find((item) => item.id === sessionId),
+  );
+  const sourceSession = source?.session || localSourceSession;
   const sources = useMemo(
     () => [...executionOverview(sourceSession).sources].sort((a, b) => b.time - a.time),
     [sourceSession?.messages],
@@ -271,7 +277,7 @@ export function FileWorkbench({
   const filteredSources = sources.filter((source) =>
     source.name.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
   );
-  const artifacts = useSessionArtifacts(sessionId, cwd, visible && list === "artifacts");
+  const artifacts = useSessionArtifacts(sessionId, cwd, visible && list === "artifacts", source);
   useEffect(() => {
     if (tab.artifactMessageId) {
       setList("artifacts");
@@ -305,7 +311,7 @@ export function FileWorkbench({
     }
     setSearching(true);
     const timer = setTimeout(() => {
-      void call<Entry[]>("search_workspace_files", { cwd, query: filter.trim() })
+      void invoke<Entry[]>("search_workspace_files", { cwd, query: filter.trim() })
         .then((entries) => {
           if (active) {
             setSearchResults(entries);
@@ -350,7 +356,7 @@ export function FileWorkbench({
   const backgroundExtensions = extensionEnabled && !extensionActive;
   const retainPreview = !!toolsPanel || !!panelLayout.panel || panelLayout.pending;
   const nativeSidebar = extensionActive && !!panelLayout.panel;
-  const fixedNativeLayout = desktop && /Mac/.test(navigator.platform);
+  const fixedNativeLayout = !source && desktop && /Mac/.test(navigator.platform);
   const nativeDock = useMemo(
     () =>
       fixedNativeLayout
@@ -425,7 +431,7 @@ export function FileWorkbench({
   const preparingExtensions =
     extensionStarted && (!extensionState || extensionState.phase === "starting");
   const extensionButton =
-    desktop && cwd ? (
+    desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
         aria-label="安装和管理 VS Code 扩展"
@@ -453,7 +459,7 @@ export function FileWorkbench({
       </ToolIconButton>
     ) : null;
   const searchButton =
-    desktop && cwd ? (
+    desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
         aria-label="搜索项目内容"
@@ -509,7 +515,7 @@ export function FileWorkbench({
     if (active?.diff) setList("changes");
   }, [active?.id, active?.diff]);
   async function directory(path: string) {
-    const entries = await call<Entry[]>("list_workspace_files", { cwd, path });
+    const entries = await invoke<Entry[]>("list_workspace_files", { cwd, path });
     setTree((t) => ({ ...t, [path]: entries }));
   }
   const refreshing = useRef<Promise<void> | null>(null);
@@ -524,7 +530,7 @@ export function FileWorkbench({
     }
     setRefreshVersion((version) => version + 1);
     setListError("");
-    const git = call<{ files: Changed[]; branch: string }>("git_changes", { cwd }).then(
+    const git = invoke<{ files: Changed[]; branch: string }>("git_changes", { cwd }).then(
       (result) => {
         setChanges(result.files);
         setBranch(result.branch || "");
@@ -645,7 +651,7 @@ export function FileWorkbench({
       </div>
     ));
   const terminalButton =
-    desktop && cwd ? (
+    desktop && !source && cwd ? (
       <ToolIconButton
         ref={terminalToggle}
         className="icon-button"
@@ -1285,6 +1291,8 @@ function FileEditor({
   onBasicBlock: (id: string, blocked: boolean, dirty: boolean) => void;
   onLocationReady: (path: string, read: CodeLocationReader | undefined) => void;
 }) {
+  const source = useConversationSource();
+  const invoke = source?.call || call;
   const selected = file.path;
   const permission = useHub(
     (s) => s.sessions.find((item) => item.id === sessionId)?.permissionMode,
@@ -1335,12 +1343,12 @@ function FileEditor({
 
   async function readText(path: string) {
     const [working, base] = await Promise.allSettled([
-      call<string>("read_preview_file", { cwd, path }),
-      call<string | null>("git_file_original", { cwd, path }),
+      invoke<string>("read_preview_file", { cwd, path }),
+      invoke<string | null>("git_file_original", { cwd, path }),
     ]);
     if (working.status === "rejected") {
       if (base.status !== "fulfilled" || base.value == null) throw working.reason;
-      const exists = await call<number>("read_preview_size", { cwd, path }).then(
+      const exists = await invoke<number>("read_preview_size", { cwd, path }).then(
         () => true,
         () => false,
       );
@@ -1354,7 +1362,7 @@ function FileEditor({
     };
   }
   async function readAssetStamp() {
-    const page = await call<{ bytes: number; revision?: string }>("read_preview_page", {
+    const page = await invoke<{ bytes: number; revision?: string }>("read_preview_page", {
       cwd,
       path: selected,
       offset: 0,
@@ -1408,9 +1416,9 @@ function FileEditor({
       try {
         if (isText) {
           const [size, snapshot] = await Promise.all([
-            call<number>("read_preview_size", { cwd, path }).catch(() => 0),
+            invoke<number>("read_preview_size", { cwd, path }).catch(() => 0),
             diffRunId && sessionId
-              ? call<CheckpointFilePreview>("task_checkpoint_file", {
+              ? invoke<CheckpointFilePreview>("task_checkpoint_file", {
                   sessionId,
                   runId: diffRunId,
                   path,
@@ -1481,9 +1489,9 @@ function FileEditor({
     let active = true;
     setEditable(false);
     if (selected && text)
-      void (sessionId ? syncPluginState(useHub.getState()) : Promise.resolve())
+      void (sessionId && !source ? syncPluginState(useHub.getState()) : Promise.resolve())
         .then(() =>
-          call<{ editable: boolean }>("file_preview_access", { cwd, path: selected, sessionId }),
+          invoke<{ editable: boolean }>("file_preview_access", { cwd, path: selected, sessionId }),
         )
         .then((result) => {
           if (active) setEditable(result.editable);
@@ -1501,8 +1509,8 @@ function FileEditor({
     latest.current.saving = true;
     setSaving(true);
     try {
-      if (sessionId) await syncPluginState(useHub.getState());
-      await call("write_workspace_file", { sessionId, cwd, path, content: value });
+      if (sessionId && !source) await syncPluginState(useHub.getState());
+      await invoke("write_workspace_file", { sessionId, cwd, path, content: value });
       setSaved(value);
       useHub.getState().notify("文件已保存");
       void refresh();
@@ -1551,7 +1559,9 @@ function FileEditor({
             </>
           }
           reveal={
-            desktop && cwd && selected ? <RevealFileButton cwd={cwd} path={selected} /> : undefined
+            desktop && !source && cwd && selected ? (
+              <RevealFileButton cwd={cwd} path={selected} />
+            ) : undefined
           }
           terminal={terminalButton}
           reference={

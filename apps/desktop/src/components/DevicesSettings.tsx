@@ -83,7 +83,6 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
       <div className="settings-heading">
         <div>
           <h2>设备与协作</h2>
-          <p>连接自己的电脑，分配任务并汇总结果。</p>
         </div>
         {tab === "desktop" && (
           <UiButton className="secondary" onClick={() => setAdd(true)}>
@@ -272,7 +271,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 <Plus size={15} />
                 开始协作
               </UiButton>
-              <small>各电脑独立执行，文件保留在对应电脑；审批仍在各自会话中处理。</small>
+              <small>文件保留在各执行电脑，审批在对应会话处理。</small>
             </form>
           )}
           <div className="device-section-heading">

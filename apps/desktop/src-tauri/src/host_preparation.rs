@@ -1,5 +1,5 @@
 //! Trusted single-turn preparation, shared by native UI and inbound control.
-//! No credentials, process, saved projection or durable command is mutated.
+//! Turn assembly is pure; native entry points first reconcile task locations.
 mod commands;
 mod resources;
 mod skill_catalog;
@@ -14,6 +14,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::Path};
+use tauri::Manager;
 
 fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -520,11 +521,69 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     })
 }
 
+pub(crate) fn preserve_relocated_context(
+    file: &Path,
+    store: &host_store::HostStore,
+    request: &mut RunRequest,
+) -> Result<(), String> {
+    let Some(turn) = &request.logical_turn else {
+        return Ok(());
+    };
+    crate::checkpoints::turns::validate(turn)?;
+    let snapshot = crate::host_snapshot::load_compact(file, store)?;
+    let Some(session) = array(&snapshot, "sessions")
+        .iter()
+        .find(|s| s["id"] == request.session_id)
+    else {
+        return Ok(());
+    };
+    let mut before: Vec<Value> = array(session, "messages")
+        .iter()
+        .filter(|message| {
+            message["id"]
+                .as_str()
+                .is_some_and(|id| turn.before_ids.iter().any(|before| before == id))
+        })
+        .cloned()
+        .collect();
+    for message in &mut before {
+        crate::transcript_payload::expand_message(file.parent().ok_or("会话目录不可用")?, message)?;
+    }
+    let history = transcript(&before);
+    if !history.is_empty() {
+        request.prompt = format!(
+            "任务先前的对话上下文：\n{history}\n\n本轮请求：\n{}",
+            request.prompt
+        );
+    }
+    Ok(())
+}
+
+fn prepare_bound(
+    app: &tauri::AppHandle,
+    mut input: SingleTurnPreparation,
+) -> Result<SingleTurnPlan, String> {
+    let hub = app.state::<crate::Hub>();
+    let events = {
+        let _lock = hub.save_lock.blocking_lock();
+        let events = crate::task_inbox::relocation::reconcile(
+            &hub.host,
+            &hub.file,
+            string(&input.session, "id"),
+        )?;
+        crate::task_inbox::automation::bind_preparation(&hub.host, &mut input)?;
+        events
+    };
+    crate::host_execution::publish(app, events);
+    prepare_with_history(input, hub.file.parent())
+}
+
 #[tauri::command]
-pub async fn host_prepare_single(state: tauri::State<'_, crate::Hub>, mut input: SingleTurnPreparation) -> Result<SingleTurnPlan, String> {
-    let file = state.file.clone();
-    let store = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move || { crate::task_inbox::automation::bind_preparation(&store, &mut input)?; prepare_with_history(input, file.parent()) })
+pub async fn host_prepare_single(
+    app: tauri::AppHandle,
+    input: SingleTurnPreparation,
+) -> Result<SingleTurnPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || prepare_bound(&app, input))
         .await
         .map_err(|_| "任务准备线程未完成")?
 }
@@ -532,19 +591,16 @@ pub async fn host_prepare_single(state: tauri::State<'_, crate::Hub>, mut input:
 /// Large histories arrive as bytes serialized off the renderer's UI thread.
 #[tauri::command]
 pub async fn host_prepare_single_fast(
-    state: tauri::State<'_, crate::Hub>,
+    app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<SingleTurnPlan, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("任务准备需要二进制数据".into());
     };
     let bytes = bytes.clone();
-    let file = state.file.clone();
-    let store = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut input = serde_json::from_slice(&bytes).map_err(|_| "任务准备数据无效")?;
-        crate::task_inbox::automation::bind_preparation(&store, &mut input)?;
-        prepare_with_history(input, file.parent())
+        let input = serde_json::from_slice(&bytes).map_err(|_| "任务准备数据无效")?;
+        prepare_bound(&app, input)
     })
     .await
     .map_err(|_| "任务准备线程未完成")?

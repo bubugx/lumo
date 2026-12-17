@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { useEffect, useState } from "react";
 import { ErrorState, Button } from "@lumo/ui";
 import { call, errorText } from "../lib/bridge";
@@ -5,6 +6,8 @@ import { call, errorText } from "../lib/bridge";
 type Page = { data: string; nextOffset: number | null; bytes: number; revision?: string };
 
 export function PagedFilePreview({ cwd, path }: { cwd: string; path: string }) {
+  const source = useConversationSource();
+  const invoke = source?.call || call;
   const [offsets, setOffsets] = useState([0]);
   const offset = offsets.at(-1) ?? 0;
   const [page, setPage] = useState<Page>();
@@ -13,7 +16,7 @@ export function PagedFilePreview({ cwd, path }: { cwd: string; path: string }) {
     let active = true;
     setError("");
     setPage(undefined);
-    void call<Page>("read_preview_page", { cwd, path, offset, workspaceOnly: false, text: true })
+    void invoke<Page>("read_preview_page", { cwd, path, offset, workspaceOnly: false, text: true })
       .then((result) => {
         if (active) setPage(result);
       })

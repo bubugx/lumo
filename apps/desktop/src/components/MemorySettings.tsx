@@ -159,10 +159,6 @@ export function MemorySettings() {
             <BrainCircuit size={22} />
             会话记忆
           </h1>
-          <p>
-            已收录的偏好、约定和相关执行摘要会自动召回，细节由 Agent
-            按需读取。点击节点查看来源、使用次数，或停用与清理记忆。
-          </p>
         </div>
         <div className="memory-actions">
           <UiButton
@@ -626,7 +622,7 @@ export function MemorySettings() {
             <label className="memory-toggle">
               <span>
                 <strong>自动收集会话记忆</strong>
-                <small>只收集开启后的新任务；不复制思考过程、原始工具日志和敏感配置。</small>
+                <small>仅收集新任务，不保存思考过程、原始工具日志或敏感配置。</small>
               </span>
               <UiInput
                 type="checkbox"
@@ -648,10 +644,7 @@ export function MemorySettings() {
             <label className="memory-toggle">
               <span>
                 <strong>精简已索引的早期对话</strong>
-                <small>
-                  仅在创建新的 Agent
-                  上下文时生效；保留最近完整对话，早期场景按需读取。含附件或未索引的历史会继续保留。
-                </small>
+                <small>仅对新建上下文生效；保留近期完整对话、附件和未索引记录。</small>
               </span>
               <UiInput
                 type="checkbox"
@@ -671,11 +664,11 @@ export function MemorySettings() {
                 ]}
               />
             </label>
-            <p>
-              默认在任务完成后本地整理摘要，并在后续相关任务中召回。Agent
-              可在交付前记录复用经验；明确长期偏好自动收录，推断事实待确认。
-              选择模型后，脱敏的用户原话和简短执行摘要会发送到该模型进行事实提取，可能产生调用费用。模型提出的记忆在确认后参与召回。
-            </p>
+            {settings.extractionProfileId && (
+              <p>
+                脱敏的用户原话和执行摘要会发送至所选模型，可能产生费用；提取的记忆需确认后使用。
+              </p>
+            )}
             <label>
               单次召回预算（估算词元）
               <UiInput

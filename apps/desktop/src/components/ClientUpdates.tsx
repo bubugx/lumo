@@ -54,10 +54,7 @@ export function ClientUpdateSettings() {
       <div className="settings-heading">
         <div>
           <h1>应用更新</h1>
-          <p>
-            当前版本 v{status.currentVersion}
-            。启动后自动检查新版本，由你决定何时下载安装。
-          </p>
+          <p>当前版本 v{status.currentVersion}</p>
         </div>
       </div>
       <div className="client-update-setting-row">
@@ -68,7 +65,7 @@ export function ClientUpdateSettings() {
               ? status.error ||
                 (status.checkedAt
                   ? `上次检查：${new Date(status.checkedAt).toLocaleString("zh-CN")}`
-                  : "更新包经签名校验后安装，重启后自动清理下载缓存。")
+                  : "启动时自动检查更新")
               : "浏览器预览不执行本机更新，请使用桌面客户端。"}
           </p>
         </div>

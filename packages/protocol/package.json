@@ -25,7 +25,8 @@
     "./project-groups": "./project-groups.ts",
     "./plugin-contract": "./plugin-contract.json",
     "./client-download": "./client-download.ts",
-    "./mermaid": "./mermaid.ts"
+    "./mermaid": "./mermaid.ts",
+    "./voice-input": "./voice-input.ts"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json"

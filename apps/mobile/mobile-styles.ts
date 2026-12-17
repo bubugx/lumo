@@ -847,6 +847,15 @@ export const styles = StyleSheet.create({
     backgroundColor: "#ffffffc0",
     flexShrink: 0,
   },
+  voiceButton: {
+    width: 48,
+    height: 48,
+    marginRight: 4,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 24,
+  },
+  voiceButtonActive: { backgroundColor: colors.brandSoft },
   composerInput: {
     flex: 1,
     minWidth: 0,

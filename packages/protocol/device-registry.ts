@@ -1,5 +1,5 @@
 import { parsePairingLink, isPairingInvitation } from "./index.ts";
-import { DeviceChannel, emptySnapshot } from "./device-channel";
+import { DeviceChannel, emptySnapshot, RemoteConnectionError } from "./device-channel";
 import type { SavedDevice, ConnectionState, Snapshot, RemoteSessionView } from "./remote-types";
 export interface DeviceRepository {
   readRegistry(): Promise<string | null>;
@@ -30,7 +30,10 @@ export class DeviceRegistry {
   private writes = Promise.resolve();
   private generation = 0;
   private foreground = true;
-  private views = new Map<string, { sessionId: string; promise: Promise<void> }>();
+  private views = new Map<
+    string,
+    { sessionId: string; epoch: number | undefined; promise: Promise<void> }
+  >();
   private get current() {
     return this.clients.get(this.state.activeDeviceId || "");
   }
@@ -266,11 +269,17 @@ export class DeviceRegistry {
     const client = this.clients.get(id);
     if (!client) return Promise.reject(new Error("设备不存在"));
     const running = this.views.get(id);
-    if (!force && running?.sessionId === sessionId) return running.promise;
+    if (
+      !force &&
+      running?.sessionId === sessionId &&
+      running.epoch === client.state.connectionEpoch
+    )
+      return running.promise;
     const pairing = client.state.pairing;
     const current = () =>
       this.clients.get(id) === client &&
       client.state.pairing === pairing &&
+      client.state.connectionEpoch === view.epoch &&
       client.state.authorization !== "revoked" &&
       this.views.get(id) === view;
     const load = async () => {
@@ -305,7 +314,11 @@ export class DeviceRegistry {
       if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
       client.update({ snapshot });
     };
-    const view = { sessionId, promise: Promise.resolve() as Promise<void> };
+    const view = {
+      sessionId,
+      epoch: client.state.connectionEpoch,
+      promise: Promise.resolve() as Promise<void>,
+    };
     this.views.set(id, view);
     view.promise = load().finally(() => {
       if (this.views.get(id) === view) this.views.delete(id);
@@ -337,8 +350,15 @@ export class DeviceRegistry {
     const client = this.current,
       generation = this.generation;
     if (!client) throw new Error("请先选择电脑");
-    const result = await client.request<T>(method, args);
-    if (generation !== this.generation) throw new Error("操作设备已切换，请在当前设备重试");
-    return result;
+    try {
+      const result = await client.request<T>(method, args);
+      if (generation !== this.generation)
+        throw new RemoteConnectionError("device_switched", "操作设备已切换，请在当前设备重试");
+      return result;
+    } catch (error) {
+      if (generation !== this.generation)
+        throw new RemoteConnectionError("device_switched", "操作设备已切换，请在当前设备重试");
+      throw error;
+    }
   }
 }

@@ -91,8 +91,8 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
           <h2>{kind === "mobile" ? "手机扫码连接" : "连接这台电脑"}</h2>
           <p>
             {kind === "mobile"
-              ? "使用移动端扫描专属二维码，在这台电脑确认即可。手机绑定与电脑协作独立管理。"
-              : "生成配对串，在调度电脑上添加，最后在这台电脑确认连接。"}
+              ? "手机扫码后，在本机确认连接。"
+              : "在另一台电脑粘贴配对串，再回到本机确认。"}
           </p>
         </div>
         <UiButton className="primary" disabled={busy} onClick={() => void start()}>
@@ -204,20 +204,21 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
       )}
       <div className="remote-privacy">
         <ShieldCheck size={17} />
-        <p>
-          控制消息使用 AES-256-GCM 端到端加密。服务仅转发密文；设备操作受当前 Agent
-          审批机制约束，新建会话使用逐项审批。
-        </p>
+        <p>连接采用端到端加密；远程操作遵循会话审批设置，新建会话逐项确认。</p>
       </div>
       {kind === "mobile" && <MobileDownloadEntry />}
       {kind === "mobile" && <RemoteAvailabilitySettings />}
       <article className="setting-row">
         <div>
           <strong>匿名使用统计</strong>
-          <p>
-            默认开启，可随时关闭。上报启动次数、Agent
-            执行结果、功能使用次数，以及插件标识、打开次数和工具调用成功／失败计数，用随机安装标识估算活跃设备。不包含对话、文件、模型信息、工具参数或错误内容。关闭立即停止后续上报并清空待发统计。
-          </p>
+          <p>收集匿名使用计数，不含对话或文件内容。</p>
+          <details className="settings-help remote-telemetry-details">
+            <summary>统计内容</summary>
+            <p>
+              包含启动、功能使用、Agent
+              执行结果、插件标识和工具调用计数，通过随机安装标识估算活跃设备。不包含模型信息、工具参数或错误内容。关闭后停止上报并清空待发统计。
+            </p>
+          </details>
         </div>
         <UiButton
           className={`toggle ${telemetry ? "on" : ""}`}
@@ -300,16 +301,16 @@ function MobileDownloadEntry() {
     <div className="mobile-download-entry">
       <div className="mobile-download-copy">
         <strong>下载或打开移动端</strong>
-        <div className="mobile-platforms" role="group" aria-label="移动端系统">
+        <div className="lumo-segmented mobile-platforms" role="group" aria-label="移动端系统">
           <UiButton
-            className="secondary"
+            type="button"
             aria-pressed={platform === "android"}
             onClick={() => setPlatform("android")}
           >
             安卓应用
           </UiButton>
           <UiButton
-            className="secondary"
+            type="button"
             aria-pressed={platform === "ios"}
             onClick={() => setPlatform("ios")}
           >
@@ -318,8 +319,8 @@ function MobileDownloadEntry() {
         </div>
         <p>
           {platform === "android"
-            ? "使用安卓手机扫码下载应用，安装后扫描上方的手机配对二维码。"
-            : "使用苹果手机扫码打开网页版，可在 Safari 中添加到主屏幕，再扫描上方的手机配对二维码。"}
+            ? "扫码安装后，扫描上方配对码连接电脑。"
+            : "扫码打开网页版，可添加到 Safari 主屏幕，再扫描上方配对码。"}
         </p>
         <a
           href={href}
@@ -335,7 +336,6 @@ function MobileDownloadEntry() {
         >
           {platform === "android" ? "打开安卓应用下载页面" : "打开苹果网页版入口"}
         </a>
-        <small>此二维码用于获取移动端；绑定这台电脑请使用上方的手机配对二维码。</small>
       </div>
       <div className="mobile-download-qr">
         {qr ? (

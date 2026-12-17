@@ -11,7 +11,7 @@ import {
 import * as Crypto from "expo-crypto";
 import { connection, type MobileSession } from "./connection";
 import { Glass, Action } from "./MobileControls";
-import { colors, warn } from "./mobile-theme";
+import { colors } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 import type { OutgoingMessage } from "./outgoing-message";
@@ -29,6 +29,19 @@ export function TaskQueue({
   const [expanded, setExpanded] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [leaseLost, setLeaseLost] = useState(false);
+  const deviceId = connection.state.activeDeviceId || "";
+  const ownerScope = `${deviceId}:${session?.id}`;
+  const currentScope = useRef(ownerScope);
+  const scopeGeneration = useRef(0);
+  if (currentScope.current !== ownerScope) {
+    currentScope.current = ownerScope;
+    scopeGeneration.current++;
+  }
+  const currentEditor = useRef(editor);
+  currentEditor.current = editor;
+  const lastEpoch = useRef(connection.state.connectionEpoch);
   const mounted = useRef(true),
     activeSession = useRef(session?.id);
   activeSession.current = session?.id;
@@ -41,13 +54,23 @@ export function TaskQueue({
   useEffect(() => {
     setEditor(null);
     setExpanded(false);
+    setNotice("");
+    setLeaseLost(false);
   }, [session?.id]);
+  useEffect(() => {
+    const changed = lastEpoch.current !== connection.state.connectionEpoch;
+    lastEpoch.current = connection.state.connectionEpoch;
+    if ((!connected || changed) && currentEditor.current) {
+      setLeaseLost(true);
+      setNotice("连接已中断，编辑草稿已保留。恢复后请重新确认编辑权限，再保存。");
+    }
+  }, [connected, connection.state.connectionEpoch]);
   const items = session?.queuedMessages || [];
   useEffect(() => {
     if (editor && !items.some((m) => m.id === editor.item.id)) setEditor(null);
   }, [items, editor?.item.id]);
   const request = (action: string, item: Item, extra = {}) =>
-    connection.request<{ ok: boolean; text?: string }>("manage_queue", {
+    connection.requestToDevice<{ ok: boolean; text?: string }>(deviceId, "manage_queue", {
       sessionId: session!.id,
       action,
       messageId: item.id,
@@ -55,13 +78,13 @@ export function TaskQueue({
       ...extra,
     });
   useEffect(() => {
-    if (!editor || !session) return;
+    if (!editor || !session || !connected || leaseLost) return;
     const sessionId = session.id,
       messageId = editor.item.id,
       owner = editor.owner;
     const timer = setInterval(() => {
       void connection
-        .request("manage_queue", {
+        .requestToDevice(deviceId, "manage_queue", {
           sessionId,
           messageId,
           action: "lease",
@@ -70,14 +93,22 @@ export function TaskQueue({
           editing: true,
         })
         .catch((error) => {
-          setEditor(null);
-          warn((error as Error).message);
+          if (
+            !mounted.current ||
+            currentScope.current !== ownerScope ||
+            currentEditor.current?.owner !== owner
+          )
+            return;
+          setLeaseLost(true);
+          setNotice(
+            `编辑权限续期未确认，草稿已保留。请重新确认编辑权限后保存。${(error as Error).message}`,
+          );
         });
     }, 30000);
     return () => {
       clearInterval(timer);
       void connection
-        .request("manage_queue", {
+        .requestToDevice(deviceId, "manage_queue", {
           sessionId,
           messageId,
           action: "lease",
@@ -86,17 +117,26 @@ export function TaskQueue({
         })
         .catch(() => {});
     };
-  }, [editor?.item.id, editor?.owner, session?.id]);
+  }, [editor?.item.id, editor?.owner, session?.id, connected, leaseLost]);
   const begin = async (item: Item) => {
     if (!connected || !session || busy) return;
     const owner = "mobile:" + Crypto.randomUUID(),
       sessionId = session.id;
+    const scope = ownerScope,
+      version = scopeGeneration.current;
+    setNotice("");
     setBusy(true);
     try {
       await request("lease", item, { owner, editing: true });
       const data = await request("read", item);
-      if (!mounted.current || activeSession.current !== sessionId) {
-        await connection.request("manage_queue", {
+      if (
+        !mounted.current ||
+        activeSession.current !== sessionId ||
+        currentScope.current !== scope ||
+        scopeGeneration.current !== version ||
+        connection.state.activeDeviceId !== deviceId
+      ) {
+        await connection.requestToDevice(deviceId, "manage_queue", {
           sessionId,
           messageId: item.id,
           action: "lease",
@@ -105,10 +145,11 @@ export function TaskQueue({
         });
         return;
       }
+      setLeaseLost(false);
       setEditor({ item, owner, text: data.text || "" });
     } catch (error) {
       void connection
-        .request("manage_queue", {
+        .requestToDevice(deviceId, "manage_queue", {
           sessionId,
           messageId: item.id,
           action: "lease",
@@ -116,20 +157,61 @@ export function TaskQueue({
           editing: false,
         })
         .catch(() => {});
-      warn((error as Error).message);
+      if (mounted.current && currentScope.current === scope && scopeGeneration.current === version)
+        setNotice((error as Error).message);
     } finally {
       if (mounted.current) setBusy(false);
     }
   };
   const act = async (action: string, item: Item) => {
+    if (!connected || busy || (action === "edit" && leaseLost)) return;
+    const scope = ownerScope,
+      version = scopeGeneration.current;
+    setNotice("");
     setBusy(true);
     try {
       await request(action, item, action === "edit" ? { text: editor?.text } : {});
-      if (action === "edit") setEditor(null);
+      if (
+        action === "edit" &&
+        currentScope.current === scope &&
+        scopeGeneration.current === version
+      )
+        setEditor(null);
     } catch (error) {
-      warn((error as Error).message);
+      if (mounted.current && currentScope.current === scope && scopeGeneration.current === version)
+        setNotice(`操作结果尚未确认，请核对任务后手动重试。${(error as Error).message}`);
     } finally {
       if (mounted.current) setBusy(false);
+    }
+  };
+  const confirmLease = async () => {
+    if (!connected || !editor || busy) return;
+    const scope = ownerScope,
+      version = scopeGeneration.current,
+      owner = editor.owner;
+    setBusy(true);
+    try {
+      await request("lease", editor.item, { owner, editing: true });
+      if (
+        mounted.current &&
+        currentScope.current === scope &&
+        scopeGeneration.current === version &&
+        currentEditor.current?.owner === owner
+      ) {
+        setLeaseLost(false);
+        setNotice("");
+      }
+    } catch (error) {
+      if (
+        mounted.current &&
+        currentScope.current === scope &&
+        scopeGeneration.current === version &&
+        currentEditor.current?.owner === owner
+      )
+        setNotice(`编辑权限未确认，草稿已保留。${(error as Error).message}`);
+    } finally {
+      if (mounted.current && currentScope.current === scope && scopeGeneration.current === version)
+        setBusy(false);
     }
   };
   if (!session || (!items.length && !pending.length)) return null;
@@ -160,6 +242,11 @@ export function TaskQueue({
             color={colors.muted}
           />
         </Pressable>
+        {!!notice && !editor && (
+          <Text accessibilityRole="alert" style={styles.smallMuted}>
+            {notice}
+          </Text>
+        )}
         {session.queuePaused && (
           <Text accessibilityRole="text" style={styles.smallMuted}>
             {session.queueDetail || "队列已暂停，点击任务旁的发送按钮继续"}
@@ -270,12 +357,28 @@ export function TaskQueue({
                 {editor.item.attachments.map((a) => a.name).join("、")}
               </Text>
             )}
+            {!!notice && (
+              <Text accessibilityRole="alert" style={styles.smallMuted}>
+                {notice}
+              </Text>
+            )}
+            {leaseLost && (
+              <Action
+                secondary
+                title="重新确认编辑权限"
+                disabled={!connected || busy}
+                onPress={() => void confirmLease()}
+              />
+            )}
             <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
               <Action secondary title="取消" disabled={busy} onPress={() => setEditor(null)} />
               <Action
                 title="保存任务"
                 disabled={
-                  busy || !connected || (!editor?.text.trim() && !editor?.item.attachments?.length)
+                  leaseLost ||
+                  !connected ||
+                  busy ||
+                  (!editor?.text.trim() && !editor?.item.attachments?.length)
                 }
                 onPress={() => {
                   if (editor) void act("edit", editor.item);

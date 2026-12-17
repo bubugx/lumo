@@ -13,15 +13,18 @@ export type TaskAutomation = {
 export type TaskWorkflowColumn = {
   id: string;
   name: string;
-  stage: TaskInboxStage;
+  /** @deprecated Queues group tasks across stages; accepted from older clients. */
+  stage?: TaskInboxStage;
   automatic: boolean;
 };
 export type TaskAutomationSettings = {
   revision: number;
   enabled: boolean;
   concurrency: number;
-  maxWaiting: number;
+  /** @deprecated Accepted from older clients; waiting tasks are unlimited. */
+  maxWaiting?: number;
   rules: string;
+  mentionIds?: string[];
   notificationChannelIds: string[];
   columns: TaskWorkflowColumn[];
   retentionDays?: number;
@@ -53,6 +56,7 @@ export type TaskManagement = {
   checkpointError?: string;
   waitingSuspended?: boolean;
   waitingReason?: string;
+  queueConfirmationRequired?: boolean;
   resumedApproval?: string;
 };
 export type TaskSummaryPhase =

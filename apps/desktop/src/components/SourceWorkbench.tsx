@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { ErrorState, Empty } from "@lumo/ui";
 import { useCallback, useEffect, useState } from "react";
 import { Files } from "lucide-react";
@@ -24,6 +25,7 @@ export function SourcePreview({
   selected?: SourceFile;
   visible: boolean;
 }) {
+  const source = useConversationSource();
   const [text, setText] = useState(""),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(false);
@@ -32,12 +34,12 @@ export function SourcePreview({
   const attachmentId = selected?.id;
   const readAsset = useCallback(async () => {
     if (!attachmentId || !sessionId) throw Error("来源不存在");
-    await useHub.getState().save();
-    return call<{ data: string }>("read_chat_attachment", {
+    if (!source) await useHub.getState().save();
+    return (source?.call || call)<{ data: string }>("read_chat_attachment", {
       sessionId,
       attachmentId,
     });
-  }, [attachmentId, sessionId]);
+  }, [attachmentId, sessionId, source?.call]);
   const openImage = useCallback(async () => {
     if (!attachmentId || !sessionId) throw Error("来源不存在");
     return openChatImagePreview(sessionId, attachmentId);
@@ -84,7 +86,7 @@ export function SourcePreview({
                 </small>
               </div>
               <div className="source-viewer-actions">
-                <RevealFileButton sessionId={sessionId} attachmentId={selected.id} />
+                {!source && <RevealFileButton sessionId={sessionId} attachmentId={selected.id} />}
                 <FileReferenceButton target={fileReference} disabled={loading} />
               </div>
             </header>
@@ -110,12 +112,12 @@ export function SourcePreview({
                     content={text}
                     readAsset={readAsset}
                     openImage={
-                      desktop && kind === "image" && !/\.svg$/i.test(selected.name)
+                      !source && desktop && kind === "image" && !/\.svg$/i.test(selected.name)
                         ? openImage
                         : undefined
                     }
                     openImageInSystem={
-                      sessionId
+                      sessionId && !source
                         ? () =>
                             openConversationImageInSystem(sessionId, {
                               kind: "attachment",

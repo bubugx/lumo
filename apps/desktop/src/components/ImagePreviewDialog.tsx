@@ -1,3 +1,4 @@
+import { useConversationSource } from "../lib/conversation-source";
 import { MessageFeedback } from "@lumo/ui";
 import { ToolIconButton } from "./Tooltip";
 import {
@@ -95,12 +96,16 @@ function ImageViewer({
   children,
   onClose,
 }: ViewerProps & { onClose: () => void }) {
-  const canAttach = useHub(
+  const source = useConversationSource();
+  const canAttachLocally = useHub(
     (state) =>
       !!sessionId &&
       (state.activeSession === sessionId ||
         (state.page === "inbox" && isTaskPreviewSession(sessionId))),
   );
+  const canAttach =
+    canAttachLocally ||
+    (!!source && source.session.id === sessionId && source.online && !source.session.archivedAt);
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);

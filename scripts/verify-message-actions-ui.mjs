@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+const output = resolve(process.env.LUMO_MESSAGE_ACTIONS_QA_OUTPUT || "work/qa/message-actions");
+await mkdir(output, { recursive: true });
+const source = `
+import React,{useState}from'react';import{createRoot}from'react-dom/client';
+import{Button,MessageNotice}from'@lumo/ui';import{FolderOpen}from'lucide-react';
+import{MessageView}from'./components/Message';import{Modal}from'./components/Modal';
+import{RichEditor}from'./components/RichEditor';import{useHub}from'./lib/store';
+import{useTaskInbox}from'./lib/task-inbox';
+import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const now=Date.now();
+const text='已检查当前设置，结果如下：\\n\\n- **屏幕保护程序**：设为 **1 小时**。\\n- **关闭显示器**：接电和用电池的选项均为 **30 分钟**。\\n- **屏幕关闭后要求密码**：设为 **立即**。\\n- **系统睡眠**：接电时的 \\x60sleep 0\\x60 表示没有空闲睡眠倒计时。\\n\\n需要调整相应的设备管理策略。\\n\\n\\x60\\x60\\x60sh\\npmset -g custom\\n\\x60\\x60\\x60';
+const make=(id,role,text,status)=>({id,role,name:role==='assistant'?'Codex':'你',agentId:'codex',time:now,runId:'run-'+id,status,blocks:[{id:'text-'+id,type:'text',text}]});
+const messages=[make('reply','assistant',text,'completed'),make('question','user','那在其他状态下，能否保持活跃？'),make('failed','assistant','执行遇到问题，仍可查看检查点和复制已有结果。','error'),make('stopped','assistant','任务已停止，已生成的结果仍然保留。','cancelled')];
+messages[3].fileChanges=[{path:'settings.json',status:'M',additions:12,deletions:3}];
+useHub.setState({ready:true,page:'chat',activeSession:'actions-session',sessions:[{id:'actions-session',name:'Skydive 能力演示',workspaceId:'',created:now,mode:'single',agentId:'codex',profileId:'',nativeIds:{},status:'idle',messages}],plugins:[],resources:[],save:async()=>{}});
+useTaskInbox.setState({page:{items:[{id:'tracked-task',title:'检查系统设置',source:{sessionId:'actions-session',eventId:'reply'}}],total:1,counts:{pending:0,started:1,dismissed:0}},error:''});
+window.messageActionsQA={mode:'empty',calls:[],pending:null,hub:useHub,async invoke(command,args){this.calls.push({command,args});if(command==='task_checkpoint_list'){if(this.mode==='error')throw Error('检查点读取失败，请重试');if(this.mode==='pending')return new Promise(resolve=>this.pending=resolve);return [];}if(command==='artifact_inventory')return [];return null;}};
+document.documentElement.dataset.theme=new URLSearchParams(location.search).get('theme')||'dark';
+function Demo(){const[modal,setModal]=useState(false),[value,setValue]=useState(''),notice=useHub(s=>s.notice);return <><div style={{height:'100%',overflow:'auto',background:'var(--surface)'}}><header style={{display:'flex',alignItems:'center',gap:10,padding:'18px 24px',borderBottom:'1px solid var(--border)',background:'var(--soft)'}}><FolderOpen size={19}/><strong style={{flex:1}}>Skydive 能力演示</strong><Button className='secondary' onClick={()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'}>切换主题</Button><Button className='secondary' onClick={()=>setModal(true)}>编辑定时任务</Button></header><main style={{maxWidth:860,margin:'0 auto',padding:'18px 24px'}}>{messages.map(m=><MessageView key={m.id} message={m} sessionId='actions-session'/>)}</main></div>{modal&&<Modal title='编辑定时任务' onClose={()=>setModal(false)}><label>任务说明</label><RichEditor label='任务说明' value={value} onChange={setValue} placeholder='输入 @ 引用内容' resources={Array.from({length:12},(_,i)=>({id:'skill-'+i,name:'项目检查规范 '+(i+1),kind:'skill',description:'任务使用的项目检查规则'}))}/><div className='modal-actions'><Button className='secondary' onClick={()=>setModal(false)}>取消</Button><Button className='primary' onClick={()=>setModal(false)}>保存</Button></div></Modal>}<MessageNotice content={notice} onClose={()=>useHub.getState().notify('')}/></>}
+createRoot(document.getElementById('root')).render(<Demo/>);
+`;
+const vite = await createServer({
+  root: resolve("apps/desktop"),
+  configFile: resolve("apps/desktop/vite.config.ts"),
+  server: {
+    host: "127.0.0.1",
+    port: Number(process.env.LUMO_MESSAGE_ACTIONS_QA_PORT || 1597),
+    strictPort: true,
+  },
+  plugins: [
+    {
+      name: "message-actions-fixture",
+      enforce: "pre",
+      resolveId(id) {
+        if (id === "@tauri-apps/api/event") return "\0message-actions-events";
+      },
+      load(id) {
+        if (id === "\0message-actions-events")
+          return "export async function listen(){return()=>{}};export async function emit(){}";
+      },
+      transform(code, id) {
+        if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        if (id === resolve("apps/desktop/src/lib/bridge.ts"))
+          return code
+            .replace("export const desktop = isTauri();", "export const desktop = true;")
+            .replace(
+              "  if (desktop) {",
+              "  if (window.messageActionsQA) return window.messageActionsQA.invoke(command, args);\n  if (desktop) {",
+            );
+      },
+    },
+  ],
+});
+await vite.listen();
+const url = vite.resolvedUrls.local[0];
+console.log("MESSAGE_ACTIONS_QA_URL " + url);
+if (process.argv.includes("--serve")) await new Promise(() => {});
+else {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    recordVideo: { dir: output, size: { width: 1440, height: 1000 } },
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  const checks = [],
+    errors = [],
+    measurements = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const reply = page.locator("#message-reply");
+  const checkpoint = reply.getByRole("button", { name: "检查点", exact: true });
+  const metrics = () =>
+    checkpoint.evaluate((button) => {
+      const bounds = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const content = range.getBoundingClientRect();
+      return {
+        width: bounds.width,
+        height: bounds.height,
+        left: bounds.left,
+        right: bounds.right,
+        contentLeft: content.left,
+        contentRight: content.right,
+        scrollWidth: button.scrollWidth,
+        clientWidth: button.clientWidth,
+        color: getComputedStyle(button).color,
+        background: getComputedStyle(button).backgroundColor,
+      };
+    });
+  const theme = async (value) => {
+    await page.evaluate((value) => (document.documentElement.dataset.theme = value), value);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+  };
+  let passed = false;
+  try {
+    await page.goto(url);
+    await checkpoint.waitFor();
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async (text) => (window.__copied = text);
+    });
+    if (process.argv.includes("--capture-before")) {
+      await checkpoint.hover();
+      await page.waitForTimeout(160);
+      measurements.push(await metrics());
+      await page.screenshot({ path: join(output, "before-dark.png") });
+      await writeFile(join(output, "before.json"), JSON.stringify(measurements, null, 2));
+      console.log(JSON.stringify({ before: measurements }));
+    } else {
+      for (const value of ["dark", "light"]) {
+        await theme(value);
+        await page.evaluate(() => window.messageActionsQA.hub.getState().notify(""));
+        await page.mouse.move(5, 5);
+        const measurement = await metrics();
+        assert(
+          measurement.contentLeft >= measurement.left &&
+            measurement.contentRight <= measurement.right,
+        );
+        assert(measurement.scrollWidth <= measurement.clientWidth);
+        assert(measurement.height >= 28);
+        measurements.push({ theme: value, ...measurement });
+        await page.screenshot({ path: join(output, "message-actions-" + value + ".png") });
+        await checkpoint.hover();
+        await page.screenshot({ path: join(output, "checkpoint-hover-" + value + ".png") });
+        await checkpoint.focus();
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        assert(await checkpoint.evaluate((el) => el.matches(":focus-visible")));
+        await page.screenshot({ path: join(output, "checkpoint-focus-" + value + ".png") });
+        for (const id of ["reply", "failed", "stopped"]) {
+          const article = page.locator("#message-" + id);
+          await article.getByRole("button", { name: "复制回复", exact: true }).click();
+          assert((await page.evaluate(() => window.__copied)).length > 0);
+        }
+        await reply.getByRole("button", { name: "复制代码", exact: true }).click();
+        assert.equal(await page.evaluate(() => window.__copied), "pmset -g custom\n");
+        checks.push(
+          value + ": labeled hit area, icon actions, completed/error/stopped replies and code copy",
+        );
+      }
+      const contrast = await page.evaluate(async () => {
+        const rgb = (color) => color.match(/[\d.]+/g).map(Number);
+        const luminance = (color) =>
+          color
+            .slice(0, 3)
+            .map((value) => {
+              const s = value / 255;
+              return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+            })
+            .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+        const background = (element) => {
+          let color = [0, 0, 0],
+            alpha = 0;
+          for (let node = element; node && alpha < 1; node = node.parentElement) {
+            const next = rgb(getComputedStyle(node).backgroundColor),
+              a = next[3] ?? 1;
+            color = color.map((value, i) => value + next[i] * a * (1 - alpha));
+            alpha += a * (1 - alpha);
+          }
+          return color;
+        };
+        const samples = [];
+        for (const theme of ["light", "dark", "light", "dark"]) {
+          document.documentElement.dataset.theme = theme;
+          for (let frame = 0; frame < 10; frame++) {
+            await new Promise(requestAnimationFrame);
+            for (const button of document.querySelectorAll(
+              ".assistant-message-actions button, .user-message-actions button, .markdown-code-copy, .message-error, .message-changes ins, .message-changes del",
+            )) {
+              const fg = luminance(rgb(getComputedStyle(button).color));
+              const bg = luminance(background(button));
+              samples.push({
+                theme,
+                frame,
+                label: button.getAttribute("aria-label") || button.textContent.trim(),
+                ratio: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05),
+              });
+            }
+          }
+        }
+        return { minimum: Math.min(...samples.map((sample) => sample.ratio)), samples };
+      });
+      await writeFile(join(output, "theme-contrast.json"), JSON.stringify(contrast, null, 2));
+      assert(contrast.minimum >= 4.5);
+      checks.push(
+        "actions, code copy, error text and file-change counts stay at least 4.5:1 throughout four theme switches",
+      );
+      await theme("dark");
+      await checkpoint.focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "文件检查点", exact: true });
+      await dialog.getByText("此任务没有文件检查点，历史任务不会补建。", { exact: true }).waitFor();
+      await page.screenshot({ path: join(output, "checkpoint-dialog-dark.png") });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert(await checkpoint.evaluate((el) => el === document.activeElement));
+      await reply.getByRole("button", { name: "消息操作", exact: true }).click();
+      await page.getByRole("menuitem", { name: "从此处创建分支", exact: true }).waitFor();
+      await page.screenshot({ path: join(output, "message-menu-dark.png") });
+      await page.keyboard.press("Escape");
+      checks.push(
+        "keyboard opens checkpoint dialog, Escape restores focus, and message menu remains usable",
+      );
+      for (const mode of ["pending", "error"]) {
+        await page.evaluate((mode) => (window.messageActionsQA.mode = mode), mode);
+        await checkpoint.click();
+        if (mode === "pending") {
+          await dialog.getByText("正在读取检查点", { exact: true }).waitFor();
+          await page.evaluate(() => window.messageActionsQA.pending([]));
+          await dialog
+            .getByText("此任务没有文件检查点，历史任务不会补建。", { exact: true })
+            .waitFor();
+        } else await page.getByText("检查点读取失败，请重试", { exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+      }
+      checks.push("checkpoint loading, empty and failed responses remain distinct");
+      await page.evaluate(() => window.messageActionsQA.hub.getState().notify(""));
+      for (const width of [1050, 600, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        const overflow = await page
+          .locator(".assistant-message-actions, .user-message-actions")
+          .evaluateAll((rows) =>
+            rows.map((row) => ({
+              client: row.clientWidth,
+              scroll: row.scrollWidth,
+              buttons: [...row.querySelectorAll("button")].map((button) => {
+                const b = button.getBoundingClientRect();
+                return { width: b.width, height: b.height };
+              }),
+            })),
+          );
+        assert(
+          overflow.every(
+            (row) =>
+              row.scroll <= row.client + 1 &&
+              row.buttons.every((b) => b.width >= 28 && b.height >= 28),
+          ),
+        );
+        if (width === 390)
+          await page.screenshot({ path: join(output, "message-actions-narrow-dark.png") });
+      }
+      checks.push(
+        "320–1440px action rows keep complete labels and 28px minimum hit areas without overflow",
+      );
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.getByRole("button", { name: "编辑定时任务", exact: true }).click();
+      const editor = page.getByRole("textbox", { name: "任务说明", exact: true });
+      await editor.fill("@");
+      const suggestions = page.getByRole("listbox", { name: "引用与命令建议", exact: true });
+      await suggestions.waitFor();
+      const topmost = await suggestions.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(b.left + 30, b.top + 40));
+      });
+      assert(topmost);
+      await page.screenshot({ path: join(output, "modal-mentions-dark.png") });
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert((await editor.innerText()).includes("项目检查规范"));
+      await editor.fill("@");
+      await suggestions.waitFor();
+      await page.keyboard.press("Escape");
+      await suggestions.waitFor({ state: "hidden" });
+      assert(await page.getByRole("dialog", { name: "编辑定时任务", exact: true }).isVisible());
+      await page.keyboard.press("Escape");
+      checks.push(
+        "modal @ suggestions stay above the dialog, support keyboard selection, and consume the first Escape",
+      );
+      const question = page.locator("#message-question");
+      await question.getByRole("button", { name: "复制消息", exact: true }).click();
+      assert.equal(await page.evaluate(() => window.__copied), "那在其他状态下，能否保持活跃？");
+      await question.getByRole("button", { name: "编辑", exact: true }).click();
+      await question.getByRole("textbox", { name: "编辑消息内容", exact: true }).waitFor();
+      await question.getByRole("button", { name: "取消", exact: true }).click();
+      await page.evaluate(() =>
+        window.messageActionsQA.hub.setState((state) => ({
+          sessions: state.sessions.map((session) => ({ ...session, status: "thinking" })),
+        })),
+      );
+      await reply.getByRole("button", { name: "消息操作", exact: true }).click();
+      assert(await page.getByRole("menuitem", { name: "移除这条消息", exact: true }).isDisabled());
+      await page.getByRole("menu").press("Escape");
+      await page.getByRole("menu").waitFor({ state: "hidden" });
+      await page.evaluate(() =>
+        window.messageActionsQA.hub.setState((state) => ({
+          sessions: state.sessions.map((session) => ({ ...session, status: "idle" })),
+        })),
+      );
+      checks.push(
+        "user copy/edit/cancel remain usable; busy sessions keep message removal disabled",
+      );
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await checkpoint.hover();
+      assert.equal(
+        await checkpoint.evaluate((el) => getComputedStyle(el).transitionDuration),
+        "0s",
+      );
+      assert.deepEqual(errors, []);
+      passed = true;
+    }
+  } catch (error) {
+    await page.screenshot({ path: join(output, "failure.png") });
+    throw error;
+  } finally {
+    if (!process.argv.includes("--capture-before")) {
+      const report = { passed, syntheticTransport: true, checks, measurements, errors };
+      await writeFile(join(output, "verification.json"), JSON.stringify(report, null, 2));
+      console.log(JSON.stringify(report));
+    }
+    await context.close();
+    const video = page.video();
+    if (video) {
+      await video.saveAs(
+        join(
+          output,
+          process.argv.includes("--capture-before") ? "before.webm" : "message-actions.webm",
+        ),
+      );
+      await video.delete();
+    }
+    await browser.close();
+    await vite.close();
+  }
+}

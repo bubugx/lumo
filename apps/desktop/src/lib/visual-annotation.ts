@@ -1,3 +1,5 @@
+import { computerReference } from "./computer-identity";
+import { appendComputerDraft } from "./computer-conversation";
 import { call } from "./bridge";
 import type { PluginDraft } from "./plugin-composer";
 import { useHub } from "./store";
@@ -22,6 +24,21 @@ export async function attachVisualAnnotation(
   image: Blob,
   text = "",
 ) {
+  const remote = computerReference(sessionId);
+  if (remote) {
+    const data = await imageBlobData(image);
+    appendComputerDraft(remote.deviceId, remote.id, text, [
+      {
+        id: crypto.randomUUID(),
+        name,
+        size: image.size,
+        mime: image.type || "image/png",
+        data,
+        preview: `data:${image.type || "image/png"};base64,${data}`,
+      },
+    ]);
+    return;
+  }
   const checkSession = () => {
     const state = useHub.getState();
     if (

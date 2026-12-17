@@ -52,6 +52,7 @@ async function create(
       instruction: `完成 ${title}，验证并交付。AUTOMATION_${mode}`,
       note: "",
       workspaceId: project,
+      workspaceMode: "worktree",
       agentId: "codex",
       profileId: "",
       permissionMode: "ask",
@@ -111,6 +112,163 @@ export function taskAutomationChecks(qa: QA) {
   const checks: string[] = [];
   const pass = (name: string) => checks.push(name);
   return {
+    async automationQueues() {
+      await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+      useTheme.getState().set({ mode: "light", motion: "system" });
+      await saveTaskAutomation({ ...(await settings()), enabled: false, columns: [] });
+      await qa.click("显示设置");
+      const display = document.querySelector(".inbox-display-popover")!;
+      for (const label of [...display.querySelectorAll("label")]) {
+        if (
+          ["待澄清", "待执行", "执行中", "待审核", "已完成"].includes(
+            label.textContent?.trim() || "",
+          )
+        ) {
+          const checkbox = label.querySelector<HTMLInputElement>('input[type="checkbox"]');
+          if (checkbox && !checkbox.checked) checkbox.click();
+        }
+      }
+      await qa.click("显示设置");
+      await qa.record("start", "business-queues");
+      try {
+        await qa.click("创建任务队列");
+        await qa.fill("队列名称 1", "版本发布");
+        const dialog = document.querySelector('[role="dialog"]')!;
+        check(
+          !dialog.querySelector('[role="combobox"]'),
+          "Queue creation must not ask for a stage",
+        );
+        const add = dialog.querySelector<HTMLElement>('[aria-label="添加任务队列"]')!;
+        const row = dialog.querySelector<HTMLElement>(".inbox-workflow-row")!;
+        check(
+          Math.abs(add.getBoundingClientRect().width - row.getBoundingClientRect().width) < 1,
+          "Add queue must span the row",
+        );
+        check(
+          getComputedStyle(add).borderTopStyle === "dashed" && !add.textContent?.trim(),
+          "Add queue must be an icon-only dashed button",
+        );
+        check(
+          dialog.querySelector('[role="switch"]')?.getAttribute("aria-checked") === "true",
+          "New queues require confirmation by default",
+        );
+        await qa.click("添加任务队列");
+        await qa.fill("队列名称 2", "内容制作");
+        await qa.click("队列 2需要确认");
+        await qa.capture("queues-create-light");
+        await qa.click("保存任务队列");
+        const [release, content] = (await settings()).columns;
+        check(
+          release && content && !release.automatic && content.automatic,
+          "Queue switches must persist",
+        );
+        check(
+          (await settings()).columns.every((column) => !column.stage),
+          "New queues must be independent of stages",
+        );
+        const gated = await create("版本发布 · 人工确认后开始", "CONTINUE", {
+          columnId: release.id,
+        });
+        await saveTaskAutomation({ ...(await settings()), enabled: true });
+        await sleep(2200);
+        check(
+          !(await get(gated.id)).runId &&
+            (await get(gated.id)).management?.queueConfirmationRequired,
+          "Queue confirmation must hold automatic starts",
+        );
+        const manual = await taskInbox.start(await get(gated.id), inboxDraft(await get(gated.id)));
+        await waitStage(qa, manual.id, "review");
+        await sleep(2200);
+        check(
+          (await get(manual.id)).management?.attempt === 1,
+          "Queue confirmation must hold automatic continuation",
+        );
+        check(
+          (await get(manual.id)).automation?.columnId === release.id,
+          "Manual start and review must preserve queue membership",
+        );
+        const current = await settings();
+        await saveTaskAutomation({
+          ...current,
+          columns: current.columns.map((column) => ({ ...column, automatic: true })),
+        });
+        await qa.until(
+          async () => {
+            const item = await get(manual.id);
+            return item.management?.attempt === 2 && taskInboxStage(item) === "review";
+          },
+          "automatic continuation after queue confirmation is disabled",
+          45000,
+        );
+        const accepted = await taskInbox.review(await get(manual.id), "approve");
+        check(
+          accepted.automation?.columnId === release.id && taskInboxStage(accepted) === "done",
+          "Acceptance must preserve the queue and require human review",
+        );
+        const paused = await create(
+          "内容制作 · 仅开启队列不会派发",
+          "QUICK",
+          { columnId: content.id, enabled: false },
+          "project-b",
+        );
+        await sleep(1500);
+        check(!(await get(paused.id)).runId, "Open queue must still respect task auto permission");
+        await taskInbox.action(await get(paused.id), { action: "enable-auto" });
+        await waitStage(qa, paused.id, "review");
+        document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
+        await refreshTaskInbox();
+        await qa.click("查看队列：版本发布");
+        await qa.until(
+          () => document.querySelectorAll("[data-task-id]").length === 1,
+          "queue scoped board",
+        );
+        check(
+          document.querySelectorAll("[data-board-column]").length === 5,
+          "A queue must retain the five real stages",
+        );
+        check(
+          document
+            .querySelector(`[data-task-id="${accepted.id}"]`)
+            ?.closest("[data-board-column]")
+            ?.getAttribute("data-board-column") === "done",
+          "Queue filter must show the accepted task in done",
+        );
+        await qa.click("新建任务", document.querySelector(".inbox-sidebar-scroll")!);
+        check(
+          document
+            .querySelector('[aria-label="新任务所属队列"]')
+            ?.textContent?.includes(release.name),
+          "Tasks created in a queue must inherit it",
+        );
+        await qa.click("取消", document.querySelector('[role="dialog"]')!);
+        await qa.capture("queues-board-light");
+        useTheme.getState().set({ mode: "dark", motion: "system" });
+        await qa.click("管理任务队列");
+        await qa.capture("queues-manage-dark");
+        await qa.click("取消", document.querySelector('[role="dialog"]')!);
+        await getCurrentWindow().setSize(new LogicalSize(1050, 700));
+        useTheme.getState().set({ mode: "dark", motion: "reduce" });
+        await qa.capture("queues-board-narrow");
+        check(
+          document.documentElement.scrollWidth <= window.innerWidth,
+          "Queue UI must stay within a narrow native window",
+        );
+        check(qa.errors.length === 0, qa.errors.join("; "));
+        return {
+          confirmation: true,
+          manualStart: true,
+          continuation: true,
+          taskPermission: true,
+          stages: 5,
+          preservedMembership: true,
+          releaseTask: accepted.id,
+          automaticTask: paused.id,
+        };
+      } finally {
+        await qa.record("stop", "business-queues");
+        await saveTaskAutomation({ ...(await settings()), enabled: false });
+      }
+    },
     async automationShowcase({ reduced }: { reduced: boolean }) {
       const name = reduced ? "roles-and-motion-reduced" : "roles-and-motion-normal";
       useTheme.getState().set({ mode: "light", motion: reduced ? "reduce" : "system" });
@@ -593,19 +751,13 @@ export function taskAutomationChecks(qa: QA) {
         return item.executionWaiting && item;
       }, "A approval");
       const aPath = first.management!.workspace!.path;
+      // Legacy clients may still submit this field; it must never block dispatch.
       await saveTaskAutomation({ ...(await settings()), maxWaiting: 1 });
       const b = await create("B 在 A 等待时执行", "HOLD");
-      await sleep(2500);
-      const waiting = await get(b.id);
-      check(
-        !waiting.runId && !waiting.management?.error,
-        "Temporary waiting quota became a task failure",
-      );
-      await saveTaskAutomation({ ...(await settings()), maxWaiting: 4 });
       await qa.until(async () => {
         const item = await get(b.id);
         return item.executionStatus === "running" && item;
-      }, "B auto scheduling");
+      }, "B auto scheduling ignores the obsolete waiting quota");
       const c = await create("C 等待 A 验收", "QUICK", { dependencies: [a.id] });
       check(!(await get(c.id)).runId, "Dependent task started before acceptance");
       await open(qa, a.id, "执行会话");
@@ -672,7 +824,7 @@ export function taskAutomationChecks(qa: QA) {
       await taskInbox.review(await get(c.id), "approve");
       await waitCheckpoint(qa, a.id);
       pass(
-        "等待进程上限解除后自动重试；A 等待时 B 自动执行，处理后恢复原运行与现场，两次授权可处理",
+        "旧等待进程配额不再阻拦派发；A 等待时 B 自动执行，处理后恢复原运行与现场，两次授权可处理",
       );
       pass("C 只在 A 人工验收后解锁；当前轮规则保持 V1，后续轮次使用 V2");
       return { checks: [...checks], a: a.id, b: b.id, c: c.id, workspace: aPath, run: first.runId };
@@ -805,10 +957,9 @@ export function taskAutomationChecks(qa: QA) {
       await saveTaskAutomation({ ...(await settings()), enabled: false });
       const gated = await create("自定义队列等待业务确认", "QUICK", { enabled: false });
       document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
-      await qa.click("自动调度设置");
-      await qa.click("添加队列");
+      await qa.click("创建任务队列");
       await qa.fill("队列名称 1", "待业务确认");
-      await qa.click("保存调度设置");
+      await qa.click("保存任务队列");
       const column = (await settings()).columns[0];
       check(column && !column.automatic, "Queue gate not persisted");
       let target = await taskInbox.action(gated, { action: "queue", note: column.id });
@@ -817,39 +968,17 @@ export function taskAutomationChecks(qa: QA) {
       await sleep(3000);
       check(!(await get(target.id)).runId, "Custom gate failed");
       await refreshTaskInbox();
+      await qa.click(`查看队列：${column.name}`);
       await qa.until(
-        () => document.querySelector(`[data-workflow-column="${column.id}"]`),
-        "custom column on real board",
+        () => document.querySelectorAll("[data-task-id]").length === 1,
+        "business queue filters tasks across all five stages",
       );
-      const gateNode = document.querySelector<HTMLElement>(
-        `[data-workflow-column="${column.id}"]`,
-      )!;
-      const menu = gateNode.querySelector<HTMLButtonElement>('[aria-label="待业务确认列操作"]')!;
-      menu.focus();
-      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      const selectColumn = await qa.until(
-        () =>
-          [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-            (entry) => entry.textContent?.trim() === "选择本列任务",
-          ),
-        "select custom column menu",
-      );
-      selectColumn.focus();
-      selectColumn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await qa.until(
-        () => document.querySelector(".inbox-batch-bar")?.textContent?.includes("已选 1 项"),
-        "custom column selection scope",
-      );
-      const selectedIds = [
-        ...document.querySelectorAll<HTMLInputElement>('.inbox-task-card input[type="checkbox"]'),
-      ]
-        .filter((node) => node.checked)
-        .map((node) => node.closest<HTMLElement>("[data-task-id]")?.dataset.taskId);
+      check(document.querySelector(`[data-task-id="${target.id}"]`), "Queue filter lost its task");
       check(
-        selectedIds.length === 1 && selectedIds[0] === target.id,
-        "Custom column selection included another business queue",
+        document.querySelectorAll("[data-board-column]").length === 5,
+        "Queue created duplicate state columns",
       );
-      await qa.click("完成", document.querySelector(".inbox-batch-bar")!);
+      await qa.click("全部任务");
       await open(qa, target.id, "任务");
       await qa.capture("automation-custom-queue");
       const config = await settings();
@@ -1116,13 +1245,7 @@ export function taskAutomationChecks(qa: QA) {
       const left = labels
         .find((node) => node.textContent === "同时执行任务数")!
         .getBoundingClientRect().left;
-      for (const title of [
-        "同时执行任务数",
-        "执行电脑规则",
-        "需要我处理时通知",
-        "自定义任务队列",
-        "自动释放已完成任务工作区",
-      ]) {
+      for (const title of ["同时执行任务数", "执行电脑规则", "自动释放已完成任务工作区"]) {
         const label = labels.find((node) => node.textContent === title);
         check(
           label && Math.abs(label.getBoundingClientRect().left - left) <= 1,
@@ -1130,6 +1253,21 @@ export function taskAutomationChecks(qa: QA) {
         );
         check(getComputedStyle(label).fontSize === "12px", title + " label type scale");
       }
+      const notification = settingsDialog.querySelector<HTMLElement>(
+        ".schedule-notification-picker",
+      )!;
+      check(
+        notification && Math.abs(notification.getBoundingClientRect().left - left) <= 1,
+        "Shared notification picker must align with the settings fields",
+      );
+      check(
+        notification.querySelector("legend")?.textContent === "需要我处理时通知",
+        "Notification picker lost its accessible group label",
+      );
+      check(
+        !settingsDialog.querySelector(".inbox-workflow-row"),
+        "Business queues belong in their dedicated dialog",
+      );
       const fields = settingsDialog.querySelector<HTMLElement>(".task-automation-settings-fields")!;
       check(getComputedStyle(fields).rowGap === "18px", "Settings field spacing differs");
       check(
@@ -1201,7 +1339,10 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationKeyboardPrepare() {
       document.querySelector<HTMLButtonElement>('[title="关闭弹窗"]')?.click();
-      const trigger = document.querySelector<HTMLButtonElement>('[aria-label="自动调度设置"]')!;
+      await qa.click("更多任务操作");
+      const trigger = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "自动调度设置",
+      )!;
       trigger.focus();
       return { focused: document.activeElement === trigger };
     },
@@ -1226,7 +1367,7 @@ export function taskAutomationChecks(qa: QA) {
         "native Escape closes scheduler settings",
       );
       check(
-        document.activeElement?.getAttribute("aria-label") === "自动调度设置",
+        document.activeElement?.getAttribute("aria-label") === "更多任务操作",
         "Dialog did not restore trigger focus",
       );
       useTheme.getState().set({ motion: "system" });

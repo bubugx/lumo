@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Button, Checkbox, Textarea } from "@lumo/ui";
+import { Select } from "@lumo/ui/select";
+import { message } from "@lumo/ui/dom";
+import { voiceHelp } from "../lib/voice-help";
+import { VoiceActivity } from "./VoiceActivity";
+import { Popover } from "./Popover";
+import type { VoiceOutput } from "../lib/voice-output";
 import { canAnimate, isReducedMotion, subscribeMotion } from "@lumo/ui/motion";
-import { ArrowUp, Check, Mic, Settings2, Square } from "lucide-react";
+import { ArrowUp, ArrowUpRight, CircleHelp, Mic, Settings2 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop } from "../lib/bridge";
 import {
@@ -18,6 +24,21 @@ import { emptyVoice, type VoiceState, type VoiceTarget } from "../lib/voice-cont
 import { useHub } from "../lib/store";
 import "../voice.less";
 
+function VoiceMeter({ level, starting = false }: { level: number; starting?: boolean }) {
+  return (
+    <span
+      className="voice-meter"
+      data-starting={starting}
+      style={{ "--voice-level": level } as CSSProperties}
+      aria-hidden="true"
+    >
+      {[0, 1, 2, 3, 4].map((bar) => (
+        <i key={bar} style={{ "--voice-bar": bar } as CSSProperties} />
+      ))}
+    </span>
+  );
+}
+
 export function VoiceButton({
   target,
   disabled = false,
@@ -33,8 +54,8 @@ export function VoiceButton({
   const recording = own && ["starting", "listening"].includes(state.phase);
   const blocked =
     disabled ||
-    (state.phase !== "idle" && !own) ||
-    (own && ["processing", "sending"].includes(state.phase));
+    (["starting", "listening"].includes(state.phase) && !own) ||
+    ["processing", "sending"].includes(state.phase);
   return (
     <Button
       type="button"
@@ -48,7 +69,11 @@ export function VoiceButton({
         else void startVoice(target);
       }}
     >
-      {recording ? <Square size={13} fill="currentColor" /> : <Mic size={17} />}
+      {recording ? (
+        <VoiceMeter level={state.level} starting={state.phase === "starting"} />
+      ) : (
+        <Mic size={17} />
+      )}
     </Button>
   );
 }
@@ -59,6 +84,7 @@ export function VoicePanel({
   exiting = false,
   safeTop = 0,
   platform = /Mac/.test(navigator.platform) ? "mac" : "windows",
+  output = null,
 }: {
   state: VoiceState;
   action: (action: string) => void;
@@ -66,6 +92,7 @@ export function VoicePanel({
   exiting?: boolean;
   safeTop?: number;
   platform?: "mac" | "windows";
+  output?: VoiceOutput | null;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLElement>(null);
@@ -82,7 +109,24 @@ export function VoicePanel({
     element.style.height = `${Math.max(34, Math.min(76, element.scrollHeight))}px`;
   }, [state.text]);
   const recording = ["starting", "listening"].includes(state.phase);
+  const help =
+    state.phase === "error" ? voiceHelp(state.error || "", platform === "mac") : undefined;
   const busy = exiting || ["processing", "sending", "starting"].includes(state.phase);
+  useLayoutEffect(() => {
+    const panel = surface.current;
+    if (!overlay || !desktop || !panel) return;
+    let previous = 0;
+    const resize = () => {
+      const height = Math.ceil(panel.getBoundingClientRect().height + 24);
+      if (height === previous) return;
+      previous = height;
+      void call("voice_geometry", { height }).catch(() => {});
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(panel);
+    resize();
+    return () => observer.disconnect();
+  }, [overlay]);
   useLayoutEffect(() => {
     const panel = surface.current;
     const body = content.current;
@@ -101,11 +145,12 @@ export function VoicePanel({
     contentAnimation.current?.cancel();
     if (!animate || (!first && !exiting && fromClip === "none")) return;
     const { width, height } = panel.getBoundingClientRect();
-    const notched = platform === "mac" && safeTop > 0;
-    const topHeight = notched ? safeTop : 12;
+    const attached = platform === "mac";
+    const notched = attached && safeTop > 0;
+    const topHeight = notched ? safeTop : 8;
     const inset = Math.max(0, (width - (notched ? 184 : 112)) / 2);
-    const collapsed = `inset(0px ${inset}px ${Math.max(0, height - topHeight)}px round ${notched ? "0 0 12px 12px" : "16px"})`;
-    const expanded = `inset(0px 0px 0px round ${notched ? "0 0 20px 20px" : "19px"})`;
+    const collapsed = `inset(0px ${inset}px ${Math.max(0, height - topHeight)}px round ${attached ? "0 0 12px 12px" : "16px"})`;
+    const expanded = `inset(0px 0px 0px round ${attached ? "0 0 20px 20px" : "19px"})`;
     const frames: Keyframe[] = [
       { clipPath: first ? collapsed : fromClip === "none" ? expanded : fromClip },
       { clipPath: exiting ? collapsed : expanded },
@@ -160,20 +205,6 @@ export function VoicePanel({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [action, state.phase, state.text, exiting]);
-  const status =
-    state.phase === "starting"
-      ? "正在连接麦克风…"
-      : state.phase === "listening"
-        ? "聆听中 · 说「确认发送」"
-        : state.phase === "processing"
-          ? state.command
-            ? "口令已收到…"
-            : "正在识别…"
-          : state.phase === "sending"
-            ? "正在发送…"
-            : state.phase === "error"
-              ? "草稿已保留，可重试"
-              : "Esc 收起 · 说「确认发送」可发送";
   return (
     <section
       ref={surface}
@@ -205,7 +236,6 @@ export function VoicePanel({
         <footer className="voice-footer">
           <div className="voice-caption">
             <span title={state.target?.name}>{state.target?.name || "当前会话"}</span>
-            <small role="status">{status}</small>
           </div>
           <Button
             type="button"
@@ -216,7 +246,11 @@ export function VoicePanel({
             title={recording ? "结束语音输入" : "语音输入"}
             onClick={() => action(recording ? "stop" : "record")}
           >
-            {recording ? <Square size={13} fill="currentColor" /> : <Mic size={18} />}
+            {recording ? (
+              <VoiceMeter level={state.level} starting={state.phase === "starting"} />
+            ) : (
+              <Mic size={18} />
+            )}
           </Button>
           <Button
             type="button"
@@ -229,20 +263,40 @@ export function VoicePanel({
             <ArrowUp size={19} />
           </Button>
         </footer>
+        {help && (
+          <aside className="voice-help" role="alert">
+            <strong>{help.title}</strong>
+            <p>{help.description}</p>
+            <Button type="button" onClick={() => action("settings:" + help.section)}>
+              {help.label}
+              <ArrowUpRight size={13} />
+            </Button>
+          </aside>
+        )}
+        {output && <VoiceActivity output={output} action={action} />}
       </div>
     </section>
   );
 }
 export function VoiceSurface({
   state,
+  output = null,
   ...props
 }: Omit<Parameters<typeof VoicePanel>[0], "exiting">) {
-  const visible = state.phase !== "idle";
+  const visible = state.phase !== "idle" || !!output;
+  const displayState =
+    state.phase === "idle" && output
+      ? { ...emptyVoice, phase: "review" as const, target: output.target, background: true }
+      : state;
   const retained = useRef<VoiceState | undefined>(visible ? state : undefined);
+  const retainedOutput = useRef(output);
   const [finished, setFinished] = useState(!visible);
   const [reduced, setReduced] = useState(() => isReducedMotion());
   useEffect(() => subscribeMotion(() => setReduced(isReducedMotion())), []);
-  if (visible) retained.current = state;
+  if (visible) {
+    retained.current = displayState;
+    retainedOutput.current = output;
+  }
   useEffect(() => {
     if (visible) {
       setFinished(false);
@@ -250,26 +304,53 @@ export function VoiceSurface({
     }
     if (reduced) {
       retained.current = undefined;
+      retainedOutput.current = null;
       setFinished(true);
       return;
     }
     const timer = setTimeout(() => {
       retained.current = undefined;
+      retainedOutput.current = null;
       setFinished(true);
     }, VOICE_EXIT_MS);
     return () => clearTimeout(timer);
   }, [visible, reduced]);
   if ((!visible && finished) || !retained.current) return null;
-  return <VoicePanel {...props} state={visible ? state : retained.current} exiting={!visible} />;
+  return (
+    <VoicePanel
+      {...props}
+      output={visible ? output : retainedOutput.current}
+      state={visible ? displayState : retained.current}
+      exiting={!visible}
+    />
+  );
 }
 export function VoiceHost() {
+  const dismissPermissionNotice = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => dismissPermissionNotice.current?.(), []);
   useEffect(() => {
     void initVoice().catch((error) => useHub.getState().notify(String(error)));
   }, []);
   const state = useVoice((s) => s.state);
   useEffect(() => {
+    if (state.phase === "starting") dismissPermissionNotice.current?.();
     if (state.phase === "error") {
-      useHub.getState().notify((state.error || "语音识别中断").replace(/^Error:\s*/, ""));
+      const error = (state.error || "语音识别中断").replace(/^Error:\s*/, "");
+      const help = voiceHelp(error);
+      if (help && !state.background) {
+        dismissPermissionNotice.current?.();
+        dismissPermissionNotice.current = message(help.title, "warning", {
+          duration: 0,
+          description: help.description,
+          action: {
+            label: help.label,
+            onClick: () =>
+              void call("voice_open_settings", { section: help.section }).catch((e) =>
+                useHub.getState().notify(String(e)),
+              ),
+          },
+        });
+      } else if (!help) useHub.getState().notify(error);
       if (!state.background) void voice.cancel();
     }
   }, [state.phase, state.background, state.error]);
@@ -288,6 +369,7 @@ export function VoiceHost() {
 }
 export function VoiceOverlay() {
   const [state, setState] = useState<VoiceState>(emptyVoice);
+  const [output, setOutput] = useState<VoiceOutput | null>(null);
   const [safeTop, setSafeTop] = useState<number | null>(null);
   useEffect(() => {
     let disposed = false;
@@ -301,15 +383,26 @@ export function VoiceOverlay() {
     const ready = listen<VoiceState>("voice-state", (event) => {
       if (!disposed) setState(event.payload);
     });
-    void ready.then(() => call("voice_action", { action: "sync" }));
+    const geometry = listen<number>("voice-safe-top", (event) => {
+      if (!disposed) setSafeTop(event.payload);
+    });
+    const activity = listen<VoiceOutput | null>("voice-output", (event) => {
+      if (!disposed) setOutput(event.payload);
+    });
+    void Promise.all([ready, geometry, activity]).then(() =>
+      call("voice_action", { action: "sync" }),
+    );
     return () => {
       disposed = true;
       void ready.then((unlisten) => unlisten());
+      void geometry.then((unlisten) => unlisten());
+      void activity.then((unlisten) => unlisten());
     };
   }, []);
   return safeTop === null ? null : (
     <VoiceSurface
       state={state}
+      output={output}
       safeTop={safeTop}
       action={(action) => {
         void call("voice_action", { action });
@@ -329,7 +422,7 @@ export function VoiceSettingsPanel() {
         <div>
           <strong>后台快捷键</strong>
           <p>
-            在其他应用中按 <kbd>{voiceShortcut}</kbd> 展开快捷输入框。录音时再按一次结束，Esc 收起。
+            <kbd>{voiceShortcut}</kbd> 唤起 · 再按结束录音 · Esc 收起
           </p>
         </div>
         <Checkbox
@@ -342,35 +435,51 @@ export function VoiceSettingsPanel() {
       <div className="setting-row">
         <div>
           <strong>识别语言</strong>
-          <p>
-            使用系统语音识别。macOS 可能由 Apple 联网处理；Windows 需要安装对应语言的语音识别包。
-          </p>
         </div>
-        <select
-          aria-label="语音识别语言"
+        <Select
+          label="语音识别语言"
           value={settings.language}
           disabled={busy}
-          onChange={(e) => void setVoiceSettings({ language: e.target.value as "zh-CN" | "en-US" })}
-        >
-          <option value="zh-CN">简体中文</option>
-          <option value="en-US">English (US)</option>
-        </select>
+          onValueChange={(value) => void setVoiceSettings({ language: value as "zh-CN" | "en-US" })}
+          options={[
+            { value: "zh-CN", label: "简体中文" },
+            { value: "en-US", label: "English (US)" },
+          ]}
+        />
       </div>
-      <p className="voice-settings-note">
-        <Check size={14} />
-        仅在点击麦克风后录音，识别文字直接进入输入框。说完内容后停顿，再单独说「确认发送」即可发送。
-      </p>
       {error && <p role="alert">{error}</p>}
-      {!desktop && <p>请在桌面应用中体验系统语音输入与全局快捷键。</p>}
-      <Button
-        className="voice-settings-link"
-        onClick={() =>
-          void call("voice_open_settings").catch((error) => useHub.getState().notify(String(error)))
-        }
-      >
-        <Settings2 size={14} />
-        打开系统语音设置
-      </Button>
+      {!desktop && <p className="voice-settings-note">语音输入仅桌面版可用</p>}
+      <div className="voice-settings-actions">
+        <Button
+          type="button"
+          className="secondary voice-settings-link"
+          disabled={!desktop}
+          onClick={() =>
+            void call("voice_open_settings").catch((error) =>
+              useHub.getState().notify(String(error)),
+            )
+          }
+        >
+          <Settings2 size={14} />
+          打开系统语音设置
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </Button>
+        <Popover
+          label="语音输入使用说明"
+          className="voice-settings-help"
+          side="bottom"
+          trigger={
+            <Button type="button" className="secondary voice-settings-link">
+              <CircleHelp size={14} aria-hidden="true" />
+              使用说明
+            </Button>
+          }
+        >
+          <strong>语音输入使用说明</strong>
+          <p>识别文字直接进入输入框。停顿后单独说“确认发送”可发送。</p>
+          <p>macOS 可能由 Apple 联网识别；Windows 需安装对应语言的语音功能。</p>
+        </Popover>
+      </div>
     </section>
   );
 }

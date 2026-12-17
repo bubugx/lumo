@@ -92,6 +92,35 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.rule-scope-tabs {
+  margin-bottom: 14px;
+}
+.rule-project-scope {
+  display: grid;
+  grid-template-columns: minmax(160px, 240px) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.rule-project-scope > p {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.rule-form-scope {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.rule-form-scope > span,
+.rule-remove-path {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .management-catalog .setting-row {
   min-height: 60px;
   gap: 12px;
@@ -150,6 +179,14 @@
 }
 .management-catalog .mcp-card-header {
   gap: 8px;
+}
+.management-catalog .mcp-card-header .resource-origin {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 17px;
 }
 .management-catalog .mcp-card-header .management-resource-icon {
   width: 28px;
@@ -265,6 +302,10 @@
   }
 }
 @media (max-width: 600px) {
+  .rule-project-scope {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
   .settings-content.management-catalog {
     padding-inline: 12px;
   }

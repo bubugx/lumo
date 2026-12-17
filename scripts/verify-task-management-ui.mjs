@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+const output = resolve(process.env.LUMO_TASK_MANAGEMENT_QA_OUTPUT || "work/qa/task-management");
+await mkdir(output, { recursive: true });
+const vite = await createServer({
+  root: resolve("apps/desktop"),
+  configFile: resolve("apps/desktop/vite.config.ts"),
+  server: {
+    host: "127.0.0.1",
+    port: Number(process.env.LUMO_TASK_MANAGEMENT_QA_PORT || 1503),
+    strictPort: true,
+  },
+  plugins: [
+    {
+      name: "task-management-fixture",
+      enforce: "pre",
+      transform(code, id) {
+        if (id === resolve("apps/desktop/src/main.tsx"))
+          return `import ${JSON.stringify(resolve("scripts/fixtures/task-management-main.tsx"))};`;
+        if (id === resolve("apps/desktop/src/lib/bridge.ts"))
+          return code
+            .replace("export const desktop = isTauri();", "export const desktop = false;")
+            .replace(
+              "  if (desktop) {",
+              "  if (window.taskManagementQA) return window.taskManagementQA.invoke(command, args);\n  if (desktop) {",
+            );
+      },
+    },
+  ],
+});
+await vite.listen();
+const address = vite.resolvedUrls.local[0];
+console.log("TASK_MANAGEMENT_QA_URL " + address);
+if (process.argv.includes("--serve")) await new Promise(() => {});
+else {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    recordVideo: { dir: output, size: { width: 1440, height: 900 } },
+  });
+  const page = await context.newPage(),
+    checks = [],
+    errors = [];
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
+  const card = page.locator('[data-task-id="delete-task"]');
+  const recycle = page.locator("[data-board-delete]");
+  const dragToFooter = async (fraction = 0.5) => {
+    const source = await card.boundingBox();
+    const content = await page.locator(".inbox-workbench-content").boundingBox();
+    await page.mouse.move(source.x + 35, source.y + 25);
+    await page.mouse.down();
+    await page.mouse.move(source.x + 55, source.y + 50, { steps: 4 });
+    await recycle.waitFor();
+    await page.mouse.move(content.x + content.width * fraction, content.y + content.height - 30, {
+      steps: 20,
+    });
+    await page.waitForFunction(() =>
+      document.querySelector("[data-board-delete]")?.classList.contains("is-active"),
+    );
+    const [r, f] = await Promise.all([
+      recycle.boundingBox(),
+      page.locator(".inbox-sidebar-bottom").boundingBox(),
+    ]);
+    assert(Math.abs(r.x - content.x) < 1 && Math.abs(r.width - content.width) < 1);
+    assert(Math.abs(r.y - f.y) < 1 && Math.abs(r.height - f.height) < 1);
+  };
+  const openSettings = async () => {
+    await page.getByRole("button", { name: "更多任务操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "自动调度设置", exact: true }).click();
+    await page.getByRole("dialog", { name: "自动调度设置", exact: true }).waitFor();
+  };
+  let passed = false;
+  try {
+    await page.goto(address);
+    await card.waitFor();
+    assert.equal(await recycle.count(), 0);
+    for (const fraction of [0.02, 0.5, 0.98]) {
+      await dragToFooter(fraction);
+      if (fraction === 0.5) await capture("desktop-delete-hover");
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      assert.equal(await recycle.count(), 0);
+      assert.equal(await card.count(), 1);
+    }
+    checks.push(
+      "Deletion footer spans the task panel, aligns with the sidebar footer, and accepts pointer entry at both edges and the center; Escape preserves the task",
+    );
+    await dragToFooter();
+    await page.mouse.up();
+    const confirm = page
+      .getByRole("dialog")
+      .filter({ has: page.getByRole("button", { name: "永久删除", exact: true }) });
+    await confirm.waitFor();
+    await capture("desktop-delete-confirm");
+    await confirm.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(await card.count(), 1);
+    await dragToFooter();
+    await page.mouse.up();
+    await confirm.getByRole("button", { name: "永久删除", exact: true }).click();
+    await card.waitFor({ state: "detached" });
+    checks.push(
+      "Drop uses the existing confirmation: cancellation preserves the task and confirmation commits exactly one deletion",
+    );
+    await page.reload();
+    await card.waitFor();
+    await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+    await dragToFooter();
+    await capture("desktop-delete-dark");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1050, height: 740 });
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "light";
+      document.documentElement.dataset.motion = "reduce";
+    });
+    await dragToFooter(0.98);
+    assert.equal(
+      await recycle.evaluate((element) => getComputedStyle(element).animationName),
+      "none",
+    );
+    await capture("desktop-delete-narrow");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    checks.push(
+      "Light and dark themes, 1050 px window and reduced motion keep the footer aligned and interactive",
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openSettings();
+    const dialog = page.getByRole("dialog", { name: "自动调度设置", exact: true });
+    const input = dialog.getByRole("spinbutton", { name: "自定义并发任务数", exact: true });
+    assert.equal(await dialog.getByText("最多保留等待进程", { exact: true }).count(), 0);
+    const custom = dialog.getByRole("radio", { name: "自定义", exact: true });
+    const [cb, ib] = await Promise.all([custom.boundingBox(), input.boundingBox()]);
+    assert(Math.abs(cb.y - ib.y) < 3 && ib.x > cb.x + cb.width);
+    await input.fill("4");
+    const editor = dialog.getByRole("textbox", { name: "执行电脑规则", exact: true });
+    await editor.click();
+    await page.keyboard.press("End");
+    for (const name of ["验收技能", "项目检查规则", "文档工具"]) {
+      await page.keyboard.type(" @");
+      await page.getByRole("option", { name: new RegExp(name) }).click();
+    }
+    await capture("desktop-scheduling-rules");
+    await dialog.getByRole("button", { name: "保存调度设置", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const settings = await page.evaluate(() => window.taskManagementQA.settings());
+    assert.equal(settings.concurrency, 4);
+    assert.deepEqual([...settings.mentionIds].sort(), [
+      "resource:qa-mcp",
+      "resource:qa-rule",
+      "resource:qa-skill",
+    ]);
+    assert(settings.rules.includes("resource:qa-mcp"));
+    checks.push(
+      "Custom concurrency sits after its radio; the rich rule editor selects Skill, rule and MCP resources and saves their IDs",
+    );
+    await openSettings();
+    await input.fill("0");
+    await dialog.getByRole("button", { name: "保存调度设置", exact: true }).click();
+    await dialog.getByRole("alert").filter({ hasText: "1–8" }).waitFor();
+    assert.equal((await page.evaluate(() => window.taskManagementQA.settings())).concurrency, 4);
+    await input.fill("6");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await capture("desktop-scheduling-narrow");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal((await page.evaluate(() => window.taskManagementQA.settings())).concurrency, 4);
+    checks.push(
+      "Invalid custom values cannot save; cancel preserves saved settings; 390 px settings remain within the viewport",
+    );
+    assert.deepEqual(errors, []);
+    passed = true;
+  } catch (error) {
+    await capture("task-management-failure");
+    throw error;
+  } finally {
+    await writeFile(
+      join(output, "desktop-verification.json"),
+      JSON.stringify({ passed, syntheticTransport: true, checks, errors }, null, 2),
+    );
+    console.log(JSON.stringify({ passed, checks, errors }, null, 2));
+    await context.close();
+    await page.video()?.saveAs(join(output, "desktop-tasks.webm"));
+    await browser.close();
+    await vite.close();
+  }
+}

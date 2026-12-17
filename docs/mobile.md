@@ -61,7 +61,7 @@ pnpm run mobile:android
 
 默认只构建 `arm64-v8a`，可用 `LUMO_ANDROID_ARCHITECTURES` 指定逗号分隔的其他 ABI。成功后脚本输出 APK 路径、大小及 SHA-256。产物位于 `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`，使用 Expo 模板的开发签名，只用于本机预览；商店发布需要单独配置自己的正式签名。生成的 `android/`、`ios/` 工程与工具链均不放入源码交付包，原生配置修改应放在 `app.json` 或 `apps/mobile/plugins/`。
 
-Android 仅申请扫码相机与网络权限，禁用应用数据备份，不申请麦克风、文件存储、悬浮窗、振动或生物识别权限。安全存储使用应用自己的 Android Keystore 密钥，不请求指纹认证。网络配置拒绝远程明文连接，仅允许 `localhost`、`127.0.0.1` 和 `::1` 且不包含子域，供模拟器使用 `adb reverse tcp:4545 tcp:4545` 进行本机联调。真实设备仍需要可访问的 HTTPS / WSS 服务。图标与桌面保持同一套 Lumo 形象，Android 使用独立的自适应前景图。
+Android 声明扫码相机、语音输入所需的麦克风与网络权限；麦克风运行时权限在主动开启语音输入时申请。禁用应用数据备份，不申请文件存储、悬浮窗、振动或生物识别权限。安全存储使用应用自己的 Android Keystore 密钥，不请求指纹认证。网络配置拒绝远程明文连接，仅允许 `localhost`、`127.0.0.1` 和 `::1` 且不包含子域，供模拟器使用 `adb reverse tcp:4545 tcp:4545` 进行本机联调。真实设备仍需要可访问的 HTTPS / WSS 服务。图标与桌面保持同一套 Lumo 形象，Android 使用独立的自适应前景图。
 
 目前已完成 TypeScript、Web、三平台 JS / Hermes 导出，以及 Android ARM64 release APK 构建与 release lint。开发签名预览包已在 API 35 ARM64 模拟器中安装运行；6 项原生检查覆盖安装包哈希、深链配对、真实加密中继、问答必填 / 重试 / 取消、无项目新对话与发送 / 停止，以及横竖屏旋转和草稿保持。原生检查使用明确的合成桌面协议对端，不等同于真实桌面 Agent 或物理设备性能验证；实际桌面与移动 Web 的真实 Codex 联动另有证据。
 
@@ -84,3 +84,11 @@ Android 仅申请扫码相机与网络权限，禁用应用数据备份，不申
 这些为浏览器自动化与协议联调证据；本次未生成新的 Android APK 或 iOS 安装包，也不代表物理设备软键盘与安全区域已完成验收。
 
 本次也完成 Android 与 iOS 的 Expo / Hermes JS 导出（`expo export --platform android --platform ios`），以及扫码、多设备改名／切换／移除、相机拒绝权限与取消的自动化检查。桌面 `remote-snapshot` 与 `remote-operations` 共 22 项测试通过。额外运行桌面全套测试时为 305 通过、1 失败；失败项是 `single-turn-preparation` 中既有预期数据的空行差异，不属于移动端重构验证通过的范围。
+
+## 语音输入
+
+发送按钮旁的麦克风将识别文字直接写入原输入框；新会话和 Agent 执行中的会话都可以输入。结束录音后可编辑，再正常发送；说完内容后停顿，单独说「确认发送」也可通过原发送与回执链路提交。手动修改正在识别的文字会静默取消本次识别，保留编辑，迟到结果不会覆盖它。切换设备、会话、输入模式或进入后台会取消待发送口令。
+
+原生客户端使用与 Expo SDK 54 对应的 `expo-speech-recognition 3.1.3`。iOS 申请麦克风与语音识别权限，Android 使用系统识别服务；Web 依赖浏览器提供的 SpeechRecognition。录音不持久保存。增加该原生模块后需要重新生成并构建客户端，旧安装包不能仅通过替换 JS 获得原生语音能力。`withSpeechPermissions` 会迁移旧 Android 生成工程中残留的 `RECORD_AUDIO tools:node="remove"`，权限配置以 `app.json` 和插件为准。
+
+`LUMO_LOCAL_RELAY=1 node --experimental-strip-types scripts/verify-mobile-features.mjs --voice-only` 使用生产移动 Web、Expo Web 适配器、共用语音控制器和真实加密中继；仅以合成事件替代系统识别服务，覆盖连续识别、编辑接管、正常发送、口令发送、切换会话取消、后台取消、权限失败与 320 / 393px 布局。识别分段与权限请求竞态另由桌面测试集中的 `mobile-speech.test.ts` 覆盖。这些结果不替代 iOS / Android 真机麦克风和系统服务验收。

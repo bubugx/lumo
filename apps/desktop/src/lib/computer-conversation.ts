@@ -1,8 +1,9 @@
+import { validateComposerFiles } from "@lumo/ui/composer-files";
 import type { ComposerFile } from "@lumo/ui/composer";
 import type { MobileAttachment, Snapshot } from "@lumo/protocol/remote-types";
 import { create } from "zustand";
 import { computerObjectId } from "./computer-identity";
-import { computerRequest } from "./computer-workspace";
+import { computerRequest, useComputerWorkspace } from "./computer-workspace";
 import { devices } from "./devices";
 import { uploadAttachment } from "@lumo/protocol/attachment-upload";
 
@@ -185,4 +186,21 @@ export async function retryComputerMessage(deviceId: string, sessionId: string) 
   });
   acceptComputerMessage(deviceId, sessionId, pending.id);
   await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+}
+
+export function appendComputerDraft(
+  deviceId: string,
+  sessionId: string,
+  text: string,
+  files: ComposerFile[] = [],
+) {
+  const active = useComputerWorkspace.getState().active;
+  if (active?.deviceId !== deviceId || active.sessionId !== sessionId)
+    throw Error("请在目标会话中重新添加内容");
+  const draft = computerDraft(deviceId, sessionId);
+  validateComposerFiles([...draft.files, ...files]);
+  updateComputerDraft(deviceId, sessionId, {
+    text: [draft.text, text].filter(Boolean).join("\n\n"),
+    files: [...draft.files, ...files],
+  });
 }

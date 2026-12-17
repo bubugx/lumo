@@ -49,32 +49,16 @@ export function RemoteAvailabilitySettings() {
     }
   }
   const toggles = [
-    [
-      "onPower",
-      "接电时保持远程可用",
-      "允许电脑熄屏和锁屏，手机仍可随时发起工作。拔下电源后恢复系统的空闲睡眠策略。",
-    ],
-    [
-      "duringTasks",
-      "执行任务时防止自动睡眠",
-      "保护正在运行的任务；低电量、合盖或手动睡眠仍由系统决定。",
-    ],
-    [
-      "launchAtLogin",
-      "登录后自动恢复",
-      "登录当前账户后在后台启动 Lumo，恢复已保存的手机连接。重启后的磁盘解锁仍需按系统要求完成。",
-    ],
-    [
-      "wakeBridge",
-      "为其他电脑提供局域网唤醒",
-      "允许已配对的手机通过这台在线电脑唤醒同一局域网中的设备。",
-    ],
+    ["onPower", "接电时保持远程可用", "允许熄屏和锁屏，拔电后恢复系统睡眠策略。"],
+    ["duringTasks", "执行任务时防止自动睡眠", "低电量、合盖和手动睡眠仍受系统限制。"],
+    ["launchAtLogin", "登录后自动恢复", "登录后在后台启动并恢复手机连接；磁盘解锁遵循系统要求。"],
+    ["wakeBridge", "为其他电脑提供局域网唤醒", "已配对手机可通过本机唤醒同一局域网中的电脑。"],
   ] as const;
   return (
     <div className="remote-availability-settings">
       <div className="settings-heading">
         <div>
-          <h3>离开电脑后继续工作</h3>
+          <h3>远程可用性</h3>
           <p role="status">
             {!desktop
               ? "请在桌面应用中设置。"
@@ -106,10 +90,8 @@ export function RemoteAvailabilitySettings() {
         </article>
       ))}
       <details style={{ margin: "16px 0" }}>
-        <summary>配置这台电脑的睡眠唤醒</summary>
-        <p>
-          需要支持网络唤醒的网卡，以及同一局域网中另一台在线的唤醒桥。保存地址后，可在手机的连接管理中选择唤醒桥。
-        </p>
+        <summary>睡眠唤醒设置</summary>
+        <p>需要支持网络唤醒的网卡和同一局域网内的在线唤醒桥。保存后可在手机端选择唤醒桥。</p>
         <label style={{ display: "block", margin: "10px 0" }}>
           网卡 MAC 地址
           <input
@@ -134,12 +116,9 @@ export function RemoteAvailabilitySettings() {
         >
           保存唤醒地址
         </Button>
-        <p>网卡、系统睡眠状态和供电条件决定能否唤醒。发送成功后，手机会继续等待电脑实际上线。</p>
+        <p>能否唤醒取决于网卡、睡眠状态和供电；手机会等待电脑实际上线。</p>
       </details>
-      <p className="muted">
-        关闭主窗口后仍在后台运行；使用菜单“退出
-        Lumo”会停止远程连接。注销后不运行，重新登录后可自动恢复。
-      </p>
+      <p className="muted">关闭窗口继续运行；退出 Lumo 或注销会断开连接。</p>
       {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
     </div>
   );

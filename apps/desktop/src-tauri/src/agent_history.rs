@@ -388,6 +388,7 @@ fn publish(
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),
+            relocate: Default::default(),
         },
     )?;
     tx.commit().map_err(|e| e.to_string())?;

@@ -1,18 +1,12 @@
-import { ComputerMessageBlock } from "./ComputerMessageBlock";
+import { MessageView } from "./Message";
+import { ConversationSourceScope } from "../lib/conversation-source";
+import { ConversationSessionScope } from "../lib/conversation-scope";
+import { useComputerSessionSource } from "../lib/computer-session-source";
 import { PermissionPicker } from "./ComposerControls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Empty, MessageFeedback, Textarea, message } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
-import {
-  ArrowLeft,
-  FileText,
-  FolderOpen,
-  Monitor,
-  Paperclip,
-  Plus,
-  RefreshCw,
-  X,
-} from "lucide-react";
+import { ArrowLeft, FileText, FolderOpen, Monitor, Plus } from "lucide-react";
 import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { devices } from "../lib/devices";
 import { errorText } from "../lib/bridge";
@@ -44,14 +38,11 @@ import {
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import { RichEditor } from "./RichEditor";
-import { MessageMarkdown } from "./MessageMarkdown";
 import { Menu, Select } from "./Select";
 import { ComposerToolbarLayout } from "./ConversationComposerToolbar";
 import { ComputerModelPicker } from "./ComputerModelPicker";
 import { ComputerSessionInfo } from "./ComputerSessionInfo";
-import { ComputerArtifactPreview, type ComputerArtifact } from "./ComputerArtifactPreview";
 import { Modal } from "./Modal";
-import { Avatar } from "./Avatar";
 import "./computer-workspace.less";
 
 export { useComputerConnection } from "../lib/computer-workspace";
@@ -109,8 +100,11 @@ export function ComputerConversation({
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [notReceived, setNotReceived] = useState(false);
-  const [showFiles, setShowFiles] = useState(false);
-  const [artifact, setArtifact] = useState<ComputerArtifact>();
+  const source = useComputerSessionSource(deviceId, target.sessionId);
+  const showFiles = () => {
+    if (embedded) openComputerSession(deviceId, target.sessionId);
+    useHub.getState().update({ tool: "files", page: "workbench", pluginId: "", pluginSurface: "" });
+  };
   const [catalog, setCatalog] = useState<RemoteComposerCatalog>();
   const [workspaceId, setWorkspaceId] = useState(target.workspaceId || "");
   const [agentId, setAgentId] = useState("");
@@ -199,11 +193,6 @@ export function ComputerConversation({
     agentId,
     workspaceId,
   ]);
-  useEffect(() => {
-    const toggle = () => setShowFiles((value) => !value);
-    if (!embedded) window.addEventListener("lumo:computer-tools", toggle);
-    return () => window.removeEventListener("lumo:computer-tools", toggle);
-  }, [embedded]);
   const busy = !!session?.busy || ["thinking", "approval"].includes(session?.status || "");
   const capable = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
   const perform = async (label: string, action: () => Promise<void>) => {
@@ -313,20 +302,6 @@ export function ComputerConversation({
     (session?.pendingApprovals || []).map((item) => [item.messageId, item.approval]),
   );
   for (const message of messages) if (message.approval) approvals.set(message.id, message.approval);
-  const filesFromMessages = messages.flatMap((message) => [
-    ...(message.artifacts || []).map((file) => ({
-      ...file,
-      messageId: message.id,
-      type: "artifact" as const,
-    })),
-    ...(message.fileChanges || []).map((file) => ({
-      ...file,
-      name: file.path.split("/").at(-1) || file.path,
-      messageId: message.id,
-      type: "change" as const,
-    })),
-  ]);
-  const displayFiles = [...new Map(filesFromMessages.map((file) => [file.path, file])).values()];
   const members: MentionCandidate[] = (knownComputer ? catalog?.mentions || [] : []).map(
     (item) => ({
       ...item,
@@ -393,601 +368,489 @@ export function ComputerConversation({
   };
   const team = session?.teamRun;
   return (
-    <section
-      className={`conversation computer-remote-conversation${embedded ? " embedded-conversation" : ""}`}
-      data-computer-id={deviceId}
-      data-session-id={target.sessionId}
-    >
-      {!embedded && browsingScope !== "all" && browsingScope !== deviceId && knownComputer && (
-        <div className="context-bar">
-          <span>此会话不在当前筛选中</span>
-          <Button className="plain" onClick={() => setComputerScope("sessions", deviceId)}>
-            显示所在电脑
-          </Button>
-        </div>
-      )}
-      {embedded && (
-        <div className="context-bar">
-          <Monitor size={14} />
-          <span>{name}</span>
-          <Button className="plain" onClick={() => openComputerSession(deviceId, target.sessionId)}>
-            打开原会话
-          </Button>
-          <Button
-            className="plain icon-button"
-            aria-label="文件与成果"
-            onClick={() => setShowFiles((value) => !value)}
-          >
-            <FileText size={14} />
-          </Button>
-        </div>
-      )}
-      {(!online || !knownComputer) && (
-        <div className="computer-connection-notice" role="status">
-          {knownComputer
-            ? `${name} 暂时无法连接。${sourceSnapshot?.updated ? `以下为 ${new Date(sourceSnapshot!.updated).toLocaleTimeString("zh-CN")} 的记录，当前执行状态待核对。` : "连接后可读取完整会话。"}`
-            : "电脑连接已移除或授权已失效，草稿仍保留在这台电脑。"}
-          <div className="computer-notice-actions">
-            {knownComputer && (
+    <ConversationSessionScope.Provider value={computerObjectId(deviceId, target.sessionId)}>
+      <ConversationSourceScope.Provider value={source}>
+        <section
+          className={`conversation computer-remote-conversation${embedded ? " embedded-conversation" : ""}`}
+          data-computer-id={deviceId}
+          data-session-id={target.sessionId}
+        >
+          {!embedded && browsingScope !== "all" && browsingScope !== deviceId && knownComputer && (
+            <div className="context-bar">
+              <span>此会话不在当前筛选中</span>
+              <Button className="plain" onClick={() => setComputerScope("sessions", deviceId)}>
+                显示所在电脑
+              </Button>
+            </div>
+          )}
+          {embedded && (
+            <div className="context-bar">
+              <Monitor size={14} />
+              <span>{name}</span>
               <Button
-                className="secondary"
-                onClick={() => void perform("connect", () => devices.reconnectDevice(deviceId))}
+                className="plain"
+                onClick={() => openComputerSession(deviceId, target.sessionId)}
               >
-                重新连接
+                打开原会话
               </Button>
-            )}
-            {!embedded && (
-              <Button className="secondary" onClick={leaveComputerSession}>
-                <ArrowLeft size={14} />
-                返回本机会话
+              <Button className="plain icon-button" aria-label="文件与成果" onClick={showFiles}>
+                <FileText size={14} />
               </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {online && !capable && (
-        <div className="computer-connection-notice">
-          请更新 {name} 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。
-        </div>
-      )}
-      {(draft.pending || draft.stop) && (
-        <div className="computer-connection-notice" role="status">
-          {draft.pending ? "原消息的发送结果待核对。" : "停止请求尚未确认，原执行可能仍在运行。"}
-          <div className="computer-notice-actions">
-            <Button className="secondary" disabled={!online || !!pending} onClick={reconcile}>
-              核对原操作
-            </Button>
-            {draft.pending && notReceived && (
-              <Button
-                className="secondary"
-                disabled={!online || !!pending}
-                onClick={() =>
-                  void perform("retry", async () => {
-                    await retryComputerMessage(deviceId, target.sessionId);
-                    setFiles(computerDraft(deviceId, target.sessionId).files);
-                  })
-                }
-              >
-                重试原消息
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {error && <MessageFeedback>{error}</MessageFeedback>}
-      <div className="computer-remote-layout">
-        <div className="computer-remote-main">
-          {!!session?.queueCount && (
-            <div className="computer-remote-queue">
-              <details>
-                <summary>
-                  队列 {session.queueCount} 项{session.queuePaused ? " · 后续任务已暂停" : ""}
-                </summary>
-                {(session.queuedMessages || []).map((message) => (
-                  <article key={message.id}>
-                    <p>{message.text}</p>
-                    <div className="computer-remote-actions">
-                      <Button
-                        className="secondary"
+            </div>
+          )}
+          {(!online || !knownComputer) && (
+            <div className="computer-connection-notice" role="status">
+              {knownComputer
+                ? `${name} 暂时无法连接。${sourceSnapshot?.updated ? `以下为 ${new Date(sourceSnapshot!.updated).toLocaleTimeString("zh-CN")} 的记录，当前执行状态待核对。` : "连接后可读取完整会话。"}`
+                : "电脑连接已移除或授权已失效，草稿仍保留在这台电脑。"}
+              <div className="computer-notice-actions">
+                {knownComputer && (
+                  <Button
+                    className="secondary"
+                    onClick={() => void perform("connect", () => devices.reconnectDevice(deviceId))}
+                  >
+                    重新连接
+                  </Button>
+                )}
+                {!embedded && (
+                  <Button className="secondary" onClick={leaveComputerSession}>
+                    <ArrowLeft size={14} />
+                    返回本机会话
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          {online && !capable && (
+            <div className="computer-connection-notice">
+              请更新 {name} 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。
+            </div>
+          )}
+          {(draft.pending || draft.stop) && (
+            <div className="computer-connection-notice" role="status">
+              {draft.pending
+                ? "原消息的发送结果待核对。"
+                : "停止请求尚未确认，原执行可能仍在运行。"}
+              <div className="computer-notice-actions">
+                <Button className="secondary" disabled={!online || !!pending} onClick={reconcile}>
+                  核对原操作
+                </Button>
+                {draft.pending && notReceived && (
+                  <Button
+                    className="secondary"
+                    disabled={!online || !!pending}
+                    onClick={() =>
+                      void perform("retry", async () => {
+                        await retryComputerMessage(deviceId, target.sessionId);
+                        setFiles(computerDraft(deviceId, target.sessionId).files);
+                      })
+                    }
+                  >
+                    重试原消息
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          {error && <MessageFeedback>{error}</MessageFeedback>}
+          <div className="computer-remote-layout">
+            <div className="computer-remote-main">
+              {!!session?.queueCount && (
+                <div className="computer-remote-queue">
+                  <details>
+                    <summary>
+                      队列 {session.queueCount} 项{session.queuePaused ? " · 后续任务已暂停" : ""}
+                    </summary>
+                    {(session.queuedMessages || []).map((message) => (
+                      <article key={message.id}>
+                        <p>{message.text}</p>
+                        <div className="computer-remote-actions">
+                          <Button
+                            className="secondary"
+                            disabled={!online || !!pending}
+                            onClick={() =>
+                              void perform("queue-read", async () => {
+                                const result = await computerRequest<{ text: string }>(
+                                  deviceId,
+                                  "manage_queue",
+                                  {
+                                    sessionId: target.sessionId,
+                                    messageId: message.id,
+                                    revision: message.revision,
+                                    action: "read",
+                                  },
+                                );
+                                setQueueEdit({
+                                  id: message.id,
+                                  revision: message.revision,
+                                  text: result.text,
+                                });
+                              })
+                            }
+                          >
+                            编辑
+                          </Button>
+                          {(["send", "remove"] as const).map((action) => (
+                            <Button
+                              key={action}
+                              className="secondary"
+                              disabled={!online || !!pending}
+                              onClick={() =>
+                                void perform(`queue-${action}`, async () => {
+                                  await computerRequest(deviceId, "manage_queue", {
+                                    sessionId: target.sessionId,
+                                    messageId: message.id,
+                                    revision: message.revision,
+                                    action,
+                                  });
+                                  await update();
+                                })
+                              }
+                            >
+                              {action === "send" ? "立即发送" : "移除"}
+                            </Button>
+                          ))}
+                        </div>
+                      </article>
+                    ))}
+                  </details>
+                </div>
+              )}
+              {team && (
+                <div className="computer-remote-queue">
+                  <span>
+                    团队协作 · {team.completedCount} / {team.taskCount} 项完成
+                  </span>
+                  {team.interaction && (
+                    <div>
+                      <p>{team.interaction.question}</p>
+                      <QuestionAnswerFieldsRemote
+                        key={team.interaction.id}
+                        deviceId={deviceId}
+                        sessionId={target.sessionId}
+                        team={team}
                         disabled={!online || !!pending}
-                        onClick={() =>
-                          void perform("queue-read", async () => {
-                            const result = await computerRequest<{ text: string }>(
-                              deviceId,
-                              "manage_queue",
-                              {
-                                sessionId: target.sessionId,
-                                messageId: message.id,
-                                revision: message.revision,
-                                action: "read",
-                              },
-                            );
-                            setQueueEdit({
-                              id: message.id,
-                              revision: message.revision,
-                              text: result.text,
-                            });
-                          })
-                        }
-                      >
-                        编辑
-                      </Button>
-                      {(["send", "remove"] as const).map((action) => (
+                        onDone={update}
+                      />
+                    </div>
+                  )}
+                  <Button
+                    className="plain"
+                    disabled={!online || !!pending}
+                    onClick={() =>
+                      void perform("team", async () => {
+                        await computerRequest(deviceId, "manage_team", {
+                          sessionId: target.sessionId,
+                          teamId: team.id,
+                          action: team.status === "paused" ? "resume" : "pause",
+                        });
+                        await update();
+                      })
+                    }
+                  >
+                    {team.status === "paused" ? "恢复团队执行" : "暂停后续任务"}
+                  </Button>
+                </div>
+              )}
+              <div className="conversation-scroll" ref={scroll}>
+                <div className="conversation-content" ref={content}>
+                  <div className="messages">
+                    {session &&
+                      !!messages.length &&
+                      (session.messageTotal || messages.length) > messages.length && (
                         <Button
-                          key={action}
+                          className="plain"
+                          disabled={!online || historyLoading}
+                          loading={historyLoading}
+                          onClick={() => void loadHistory()}
+                        >
+                          加载更早的消息
+                        </Button>
+                      )}
+                    {loading && (
+                      <p role="status" className="inbox-muted">
+                        正在读取 {name} 的原会话…
+                      </p>
+                    )}
+                    {!target.sessionId && (
+                      <Empty
+                        title={`在 ${name} 新建会话`}
+                        description="选择这台电脑上的项目和执行器后发送任务。"
+                      />
+                    )}
+                    {!loading && target.sessionId && !session && (
+                      <Empty
+                        title={summary?.name || "会话暂不可用"}
+                        description="记录保留在执行电脑，连接后可重新读取。"
+                      >
+                        <Button
                           className="secondary"
-                          disabled={!online || !!pending}
+                          disabled={!online}
                           onClick={() =>
-                            void perform(`queue-${action}`, async () => {
-                              await computerRequest(deviceId, "manage_queue", {
-                                sessionId: target.sessionId,
-                                messageId: message.id,
-                                revision: message.revision,
-                                action,
-                              });
+                            void perform("refresh", async () => {
                               await update();
                             })
                           }
                         >
-                          {action === "send" ? "立即发送" : "移除"}
+                          重新读取
                         </Button>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-              </details>
-            </div>
-          )}
-          {team && (
-            <div className="computer-remote-queue">
-              <span>
-                团队协作 · {team.completedCount} / {team.taskCount} 项完成
-              </span>
-              {team.interaction && (
-                <div>
-                  <p>{team.interaction.question}</p>
-                  <QuestionAnswerFieldsRemote
-                    key={team.interaction.id}
-                    deviceId={deviceId}
-                    sessionId={target.sessionId}
-                    team={team}
-                    disabled={!online || !!pending}
-                    onDone={update}
-                  />
-                </div>
-              )}
-              <Button
-                className="plain"
-                disabled={!online || !!pending}
-                onClick={() =>
-                  void perform("team", async () => {
-                    await computerRequest(deviceId, "manage_team", {
-                      sessionId: target.sessionId,
-                      teamId: team.id,
-                      action: team.status === "paused" ? "resume" : "pause",
-                    });
-                    await update();
-                  })
-                }
-              >
-                {team.status === "paused" ? "恢复团队执行" : "暂停后续任务"}
-              </Button>
-            </div>
-          )}
-          <div className="conversation-scroll" ref={scroll}>
-            <div className="conversation-content" ref={content}>
-              <div className="messages">
-                {session &&
-                  !!messages.length &&
-                  (session.messageTotal || messages.length) > messages.length && (
-                    <Button
-                      className="plain"
-                      disabled={!online || historyLoading}
-                      loading={historyLoading}
-                      onClick={() => void loadHistory()}
-                    >
-                      加载更早的消息
-                    </Button>
-                  )}
-                {loading && (
-                  <p role="status" className="inbox-muted">
-                    正在读取 {name} 的原会话…
-                  </p>
-                )}
-                {!target.sessionId && (
-                  <Empty
-                    title={`在 ${name} 新建会话`}
-                    description="选择这台电脑上的项目和执行器后发送任务。"
-                  />
-                )}
-                {!loading && target.sessionId && !session && (
-                  <Empty
-                    title={summary?.name || "会话暂不可用"}
-                    description="记录保留在执行电脑，连接后可重新读取。"
-                  >
-                    <Button
-                      className="secondary"
-                      disabled={!online}
-                      onClick={() =>
-                        void perform("refresh", async () => {
-                          await update();
-                        })
-                      }
-                    >
-                      重新读取
-                    </Button>
-                  </Empty>
-                )}
-                {messages.map((message) => (
-                  <article
-                    className={`message ${message.role}`}
-                    id={`message-${computerObjectId(deviceId, message.id)}`}
-                    key={message.id}
-                  >
-                    <div className="message-avatar">
-                      <Avatar
-                        name={message.role === "user" ? "你" : message.name || "执行助手"}
-                        size={30}
-                      />
-                    </div>
-                    <div className="message-main">
-                      <div className="message-heading">
-                        <strong>
-                          {message.role === "user" ? "你" : message.name || "执行助手"}
-                        </strong>
-                        <time>
-                          {new Date(message.time).toLocaleTimeString("zh-CN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </time>
-                      </div>
-                      {message.blocks?.length ? (
-                        message.blocks.map((block) => (
-                          <ComputerMessageBlock
-                            key={block.id}
-                            deviceId={deviceId}
-                            sessionId={target.sessionId}
-                            messageId={message.id}
-                            block={block}
-                            online={online}
-                            streaming={message.status === "thinking"}
-                          />
-                        ))
-                      ) : (
-                        <MessageMarkdown
-                          text={message.text}
-                          remote
-                          streaming={message.status === "thinking"}
+                      </Empty>
+                    )}
+                    {source?.session.messages
+                      .filter((message) => messages.some((item) => item.id === message.id))
+                      .map((message) => (
+                        <MessageView
+                          key={message.id}
+                          message={
+                            approvals.has(message.id)
+                              ? {
+                                  ...message,
+                                  approval: approvalMessage({
+                                    id: message.id,
+                                    name: message.name,
+                                    role: message.role,
+                                    time: message.time,
+                                    text: "",
+                                    approval: approvals.get(message.id),
+                                  }).approval,
+                                }
+                              : message
+                          }
+                          sessionId={source.session.id}
                         />
-                      )}
-                      {!!message.attachments?.length && (
-                        <div className="message-attachments">
-                          {message.attachments.map((file) => (
-                            <span key={file.id}>
-                              <Paperclip size={13} />
-                              {file.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {!!message.artifacts?.length && (
-                        <section className="message-artifacts">
-                          {message.artifacts.map((file) => (
-                            <Button
-                              className="message-artifact-card"
-                              key={file.path}
-                              onClick={() =>
-                                setArtifact({ ...file, messageId: message.id, type: "artifact" })
-                              }
-                            >
-                              <FileText size={19} />
-                              <span>{file.name}</span>
-                            </Button>
-                          ))}
-                        </section>
-                      )}
-                      {message.status === "thinking" &&
-                        !message.text &&
-                        !message.blocks?.length && (
-                          <p role="status" className="inbox-muted">
-                            正在等待执行电脑返回内容…
-                          </p>
-                        )}
-                      {approvals.has(message.id) && (
+                      ))}
+                    {[...approvals]
+                      .filter(([id]) => !messages.some((message) => message.id === id))
+                      .map(([id, approval]) => (
                         <ApprovalCard
-                          key={approvals.get(message.id)?.id || message.id}
+                          key={approval.id || id}
                           disabled={!online}
                           onRespond={approve}
                           message={approvalMessage({
-                            ...message,
-                            approval: approvals.get(message.id),
+                            id,
+                            name: "执行助手",
+                            role: "assistant",
+                            text: "",
+                            time: 0,
+                            approval,
                           })}
                         />
-                      )}
-                    </div>
-                  </article>
-                ))}
-                {[...approvals]
-                  .filter(([id]) => !messages.some((message) => message.id === id))
-                  .map(([id, approval]) => (
-                    <ApprovalCard
-                      key={approval.id || id}
-                      disabled={!online}
-                      onRespond={approve}
-                      message={approvalMessage({
-                        id,
-                        name: "执行助手",
-                        role: "assistant",
-                        text: "",
-                        time: 0,
-                        approval,
-                      })}
-                    />
-                  ))}
+                      ))}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-          <div className="composer-area">
-            <div className="composer-wrap">
-              <div className="context-bar">
-                <ComputerSessionInfo target={target} name={name} />
-                <Select
-                  className="conversation-mode"
-                  label="会话模式"
-                  value={session?.mode || summary?.mode || "single"}
-                  disabled={
-                    !online || !!pending || busy || !!session?.modeLocked || !target.sessionId
-                  }
-                  options={[
-                    { value: "single", label: "对话模式" },
-                    {
-                      value: "team",
-                      label: "角色模式",
-                      disabled: session?.mode !== "team" && !sourceSnapshot?.roles?.length,
-                    },
-                  ]}
-                  onValueChange={(mode) => configure("configure_session", { mode })}
-                />
-                {target.sessionId ? (
-                  <span className="project-button">
-                    <FolderOpen size={14} aria-hidden="true" />
-                    {sourceSnapshot?.workspaces.find(
-                      (workspace) => workspace.id === session?.workspaceId,
-                    )?.name || "原会话项目"}
-                  </span>
-                ) : (
-                  <>
+              <div className="composer-area">
+                <div className="composer-wrap">
+                  <div className="context-bar">
+                    <ComputerSessionInfo target={target} name={name} />
                     <Select
-                      label="执行电脑的项目"
-                      value={workspaceId}
-                      disabled={!online || !!pending}
-                      onValueChange={setWorkspaceId}
-                      options={[
-                        { value: "", label: "独立会话" },
-                        ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
-                          value: workspace.id,
-                          label: workspace.name,
-                        })),
-                      ]}
-                    />
-                  </>
-                )}
-              </div>
-              <ComposerSurface onFiles={addFiles}>
-                <ComposerAttachmentList
-                  attachments={files}
-                  importing={importing}
-                  onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
-                />
-                <RichEditor
-                  value={draft.text}
-                  label={`发给 ${name} 的消息`}
-                  onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
-                  onSubmit={send}
-                  onFiles={addFiles}
-                  placeholder={
-                    !online
-                      ? "可以先写下内容，连接后由你发送…"
-                      : busy
-                        ? "追加任务或补充要求…"
-                        : "描述任务，或继续这项工作…"
-                  }
-                  members={members}
-                  commands={knownComputer ? catalog?.commands : undefined}
-                  fileActionsOnly={!knownComputer || !catalog}
-                  onAdd={(kind) => {
-                    if (kind === "file") pickFiles();
-                  }}
-                />
-                <ComposerToolbarLayout
-                  add={
-                    <>
-                      {fileInput}
-                      <Menu
-                        label="添加内容"
-                        trigger={<Plus size={19} />}
-                        items={[{ label: "添加文件或图片", onSelect: pickFiles }]}
-                      />
-                    </>
-                  }
-                  permission={
-                    <PermissionPicker
-                      value={target.sessionId ? session?.permissionMode || "ask" : permissionMode}
-                      disabled={!online || !!pending || busy}
-                      onChange={(mode) =>
-                        target.sessionId
-                          ? configure("set_session_permission", { mode })
-                          : setPermissionMode(mode)
+                      className="conversation-mode"
+                      label="会话模式"
+                      value={session?.mode || summary?.mode || "single"}
+                      disabled={
+                        !online || !!pending || busy || !!session?.modeLocked || !target.sessionId
                       }
+                      options={[
+                        { value: "single", label: "对话模式" },
+                        {
+                          value: "team",
+                          label: "角色模式",
+                          disabled: session?.mode !== "team" && !sourceSnapshot?.roles?.length,
+                        },
+                      ]}
+                      onValueChange={(mode) => configure("configure_session", { mode })}
                     />
-                  }
-                  settings={
-                    session?.mode === "team" ? null : (
+                    {target.sessionId ? (
+                      <span className="project-button">
+                        <FolderOpen size={14} aria-hidden="true" />
+                        {sourceSnapshot?.workspaces.find(
+                          (workspace) => workspace.id === session?.workspaceId,
+                        )?.name || "原会话项目"}
+                      </span>
+                    ) : (
                       <>
                         <Select
-                          label="选择 Agent"
-                          value={target.sessionId ? session?.agentId || "" : agentId}
-                          disabled={!online || !!pending || busy}
-                          placeholder={
-                            sourceSnapshot?.agents.length ? "选择 Agent" : "无可用 Agent"
-                          }
-                          options={(sourceSnapshot?.agents || []).map((agent) => ({
-                            value: agent.id,
-                            label: agent.name,
-                          }))}
-                          onValueChange={(value) => {
-                            if (target.sessionId)
-                              configure("set_session_agent", { agentId: value, profileId: "" });
-                            else {
-                              setAgentId(value);
-                              setModel({ profileId: "" });
-                            }
-                          }}
-                        />
-                        <ComputerModelPicker
-                          variant="compact"
-                          deviceId={deviceId}
-                          sessionId={target.sessionId || undefined}
-                          agentId={target.sessionId ? session?.agentId || "" : agentId}
-                          workspaceId={target.sessionId ? session?.workspaceId : workspaceId}
-                          nativeModel={target.sessionId ? session?.nativeModel : model.nativeModel}
-                          profileId={target.sessionId ? session?.profileId : model.profileId}
-                          disabled={!online || !!pending || busy}
-                          onChange={(model) =>
-                            target.sessionId
-                              ? configure("set_session_agent", {
-                                  agentId: session?.agentId,
-                                  ...model,
-                                })
-                              : setModel(model)
-                          }
+                          label="执行电脑的项目"
+                          value={workspaceId}
+                          disabled={!online || !!pending}
+                          onValueChange={setWorkspaceId}
+                          options={[
+                            { value: "", label: "独立会话" },
+                            ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
+                              value: workspace.id,
+                              label: workspace.name,
+                            })),
+                          ]}
                         />
                       </>
-                    )
-                  }
-                >
-                  {busy && (
-                    <ComposerSendButton
-                      busy
-                      title={draft.stop ? "停止待确认" : "停止执行"}
-                      aria-label={draft.stop ? "停止待确认" : "停止执行"}
-                      disabled={!online || !!pending || !!draft.stop}
-                      loading={pending === "stop"}
-                      onClick={stop}
+                    )}
+                  </div>
+                  <ComposerSurface onFiles={addFiles}>
+                    <ComposerAttachmentList
+                      attachments={files}
+                      importing={importing}
+                      onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
                     />
-                  )}
-                  {(!busy || draft.text.trim() || files.length > 0) && (
-                    <ComposerSendButton
-                      disabled={
-                        !online ||
-                        !capable ||
-                        !!pending ||
-                        importing ||
-                        !!draft.pending ||
-                        (!draft.text.trim() && !files.length) ||
-                        (!target.sessionId && !agentId)
+                    <RichEditor
+                      value={draft.text}
+                      label={`发给 ${name} 的消息`}
+                      onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
+                      onSubmit={send}
+                      onFiles={addFiles}
+                      placeholder={
+                        !online
+                          ? "可以先写下内容，连接后由你发送…"
+                          : busy
+                            ? "追加任务或补充要求…"
+                            : "描述任务，或继续这项工作…"
                       }
-                      loading={pending === "send"}
-                      title={busy ? "追加到执行电脑的队列" : "发送任务"}
-                      aria-label={busy ? "追加到队列" : "发送任务"}
-                      onClick={send}
+                      members={members}
+                      commands={knownComputer ? catalog?.commands : undefined}
+                      fileActionsOnly={!knownComputer || !catalog}
+                      onAdd={(kind) => {
+                        if (kind === "file") pickFiles();
+                      }}
                     />
-                  )}
-                </ComposerToolbarLayout>
-              </ComposerSurface>
+                    <ComposerToolbarLayout
+                      add={
+                        <>
+                          {fileInput}
+                          <Menu
+                            label="添加内容"
+                            trigger={<Plus size={19} />}
+                            items={[{ label: "添加文件或图片", onSelect: pickFiles }]}
+                          />
+                        </>
+                      }
+                      permission={
+                        <PermissionPicker
+                          value={
+                            target.sessionId ? session?.permissionMode || "ask" : permissionMode
+                          }
+                          disabled={!online || !!pending || busy}
+                          onChange={(mode) =>
+                            target.sessionId
+                              ? configure("set_session_permission", { mode })
+                              : setPermissionMode(mode)
+                          }
+                        />
+                      }
+                      settings={
+                        session?.mode === "team" ? null : (
+                          <>
+                            <Select
+                              label="选择 Agent"
+                              value={target.sessionId ? session?.agentId || "" : agentId}
+                              disabled={!online || !!pending || busy}
+                              placeholder={
+                                sourceSnapshot?.agents.length ? "选择 Agent" : "无可用 Agent"
+                              }
+                              options={(sourceSnapshot?.agents || []).map((agent) => ({
+                                value: agent.id,
+                                label: agent.name,
+                              }))}
+                              onValueChange={(value) => {
+                                if (target.sessionId)
+                                  configure("set_session_agent", { agentId: value, profileId: "" });
+                                else {
+                                  setAgentId(value);
+                                  setModel({ profileId: "" });
+                                }
+                              }}
+                            />
+                            <ComputerModelPicker
+                              variant="compact"
+                              deviceId={deviceId}
+                              sessionId={target.sessionId || undefined}
+                              agentId={target.sessionId ? session?.agentId || "" : agentId}
+                              workspaceId={target.sessionId ? session?.workspaceId : workspaceId}
+                              nativeModel={
+                                target.sessionId ? session?.nativeModel : model.nativeModel
+                              }
+                              profileId={target.sessionId ? session?.profileId : model.profileId}
+                              disabled={!online || !!pending || busy}
+                              onChange={(model) =>
+                                target.sessionId
+                                  ? configure("set_session_agent", {
+                                      agentId: session?.agentId,
+                                      ...model,
+                                    })
+                                  : setModel(model)
+                              }
+                            />
+                          </>
+                        )
+                      }
+                    >
+                      {busy && (
+                        <ComposerSendButton
+                          busy
+                          title={draft.stop ? "停止待确认" : "停止执行"}
+                          aria-label={draft.stop ? "停止待确认" : "停止执行"}
+                          disabled={!online || !!pending || !!draft.stop}
+                          loading={pending === "stop"}
+                          onClick={stop}
+                        />
+                      )}
+                      {(!busy || draft.text.trim() || files.length > 0) && (
+                        <ComposerSendButton
+                          disabled={
+                            !online ||
+                            !capable ||
+                            !!pending ||
+                            importing ||
+                            !!draft.pending ||
+                            (!draft.text.trim() && !files.length) ||
+                            (!target.sessionId && !agentId)
+                          }
+                          loading={pending === "send"}
+                          title={busy ? "追加到执行电脑的队列" : "发送任务"}
+                          aria-label={busy ? "追加到队列" : "发送任务"}
+                          onClick={send}
+                        />
+                      )}
+                    </ComposerToolbarLayout>
+                  </ComposerSurface>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-        {showFiles && (
-          <aside className="computer-remote-files" aria-label={`${name} 的文件与成果`}>
-            <header className="computer-remote-actions">
-              <h3>文件 · {name}</h3>
-              <Button
-                className="plain icon-button"
-                aria-label="刷新远程会话"
-                disabled={!online || !!pending}
-                onClick={() =>
-                  void perform("refresh", async () => {
-                    await update();
-                  })
-                }
-              >
-                <RefreshCw size={15} />
-              </Button>
-              <Button
-                className="plain icon-button"
-                aria-label="收起文件与成果"
-                onClick={() => setShowFiles(false)}
-              >
-                <X size={15} />
-              </Button>
-            </header>
-            {displayFiles.map((file) => (
-              <Button
-                className="plain computer-remote-file"
-                key={file.path}
-                onClick={() => setArtifact(file)}
-              >
-                <FileText size={16} />
-                <span>
-                  {file.name}
-                  <small>{file.type === "change" ? "现场变更" : "会话成果"}</small>
-                </span>
-              </Button>
-            ))}
-            {!displayFiles.length && (
-              <Empty
-                size="compact"
-                title="暂无已同步文件"
-                description="执行电脑提供的文件变更和成果会显示在这里。"
+          {knownComputer && queueEdit && (
+            <Modal title="编辑队列任务" onClose={() => setQueueEdit(undefined)}>
+              <Textarea
+                aria-label="队列任务内容"
+                value={queueEdit.text}
+                onChange={(event) => setQueueEdit({ ...queueEdit, text: event.target.value })}
               />
-            )}
-          </aside>
-        )}
-      </div>
-      {artifact && (
-        <ComputerArtifactPreview
-          deviceId={deviceId}
-          sessionId={target.sessionId}
-          artifact={artifact}
-          onClose={() => setArtifact(undefined)}
-        />
-      )}
-      {knownComputer && queueEdit && (
-        <Modal title="编辑队列任务" onClose={() => setQueueEdit(undefined)}>
-          <Textarea
-            aria-label="队列任务内容"
-            value={queueEdit.text}
-            onChange={(event) => setQueueEdit({ ...queueEdit, text: event.target.value })}
-          />
-          <div className="modal-actions">
-            <Button className="secondary" onClick={() => setQueueEdit(undefined)}>
-              取消
-            </Button>
-            <Button
-              className="primary"
-              disabled={!online || !!pending || !queueEdit.text.trim()}
-              onClick={() =>
-                void perform("queue-edit", async () => {
-                  await computerRequest(deviceId, "manage_queue", {
-                    sessionId: target.sessionId,
-                    messageId: queueEdit.id,
-                    revision: queueEdit.revision,
-                    text: queueEdit.text,
-                    action: "edit",
-                  });
-                  setQueueEdit(undefined);
-                  await update();
-                })
-              }
-            >
-              保存修改
-            </Button>
-          </div>
-        </Modal>
-      )}
-    </section>
+              <div className="modal-actions">
+                <Button className="secondary" onClick={() => setQueueEdit(undefined)}>
+                  取消
+                </Button>
+                <Button
+                  className="primary"
+                  disabled={!online || !!pending || !queueEdit.text.trim()}
+                  onClick={() =>
+                    void perform("queue-edit", async () => {
+                      await computerRequest(deviceId, "manage_queue", {
+                        sessionId: target.sessionId,
+                        messageId: queueEdit.id,
+                        revision: queueEdit.revision,
+                        text: queueEdit.text,
+                        action: "edit",
+                      });
+                      setQueueEdit(undefined);
+                      await update();
+                    })
+                  }
+                >
+                  保存修改
+                </Button>
+              </div>
+            </Modal>
+          )}
+        </section>
+      </ConversationSourceScope.Provider>
+    </ConversationSessionScope.Provider>
   );
 }
 

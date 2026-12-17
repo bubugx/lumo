@@ -27,9 +27,12 @@ export interface RemoteMessage {
   args?: Record<string, unknown>;
   result?: unknown;
   error?: string;
+  capabilities?: string[];
+  receiptId?: string;
 }
 import { gcm } from "@noble/ciphers/aes";
 export const PROTOCOL_VERSION = 1;
+export const REMOTE_PACKET_MAX_AGE_MS = 120_000;
 export const REMOTE_METHODS = [
   "snapshot",
   "view_session",
@@ -130,6 +133,14 @@ export function encryptPacket(
   return { v: 1, nonce: encode64(nonce), data: encode64(ciphertext) };
 }
 export function decryptPacket(key: string, room: string, packet: Packet): unknown {
+  return decryptPacketDetails(key, room, packet).value;
+}
+/** Authenticated metadata is retained for replay windows; the wire format is unchanged. */
+export function decryptPacketDetails(
+  key: string,
+  room: string,
+  packet: Packet,
+): { time: number; value: unknown } {
   if (
     packet?.v !== 1 ||
     typeof packet.nonce !== "string" ||
@@ -141,7 +152,7 @@ export function decryptPacket(key: string, room: string, packet: Packet): unknow
     decode64(packet.data),
   );
   const body = JSON.parse(new TextDecoder().decode(plain));
-  if (!Number.isFinite(body.time) || Math.abs(Date.now() - body.time) > 120000)
+  if (!Number.isFinite(body.time) || Math.abs(Date.now() - body.time) > REMOTE_PACKET_MAX_AGE_MS)
     throw new Error("远程消息已过期，请检查设备时间");
-  return body.value;
+  return { time: body.time, value: body.value };
 }

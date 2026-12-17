@@ -86,6 +86,8 @@ mod remote;
 mod remote_availability;
 mod remote_tasks;
 mod remote_projects;
+mod relay_io;
+mod resource_files;
 pub fn knowledge_cli() -> bool {
     tool_catalog::serve_cli()
         || knowledge::serve_cli()
@@ -483,7 +485,10 @@ async fn save_workspace(
         if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
             log.outcome("snapshot_save_persist", started, saved.is_ok());
         }
-        saved
+        saved?;
+        let events = host.execution_reconcile_completed(&snapshot)?;
+        if !events.is_empty() { host_execution::publish(&app, events); }
+        Ok(())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -824,7 +829,22 @@ async fn run_agent(
 ) -> Result<(), String> {
     let automation = app.state::<Arc<task_inbox::automation::Runtime>>();
     let _admission = automation.gate.lock().await;
-    task_inbox::automation::guard_request(&state.host, &mut request)?;
+    let next = app.clone();
+    let session = request.session_id.clone();
+    let (request, events) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let hub = next.state::<Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        let events = task_inbox::relocation::reconcile(&hub.host, &hub.file, &session)?;
+        let resumed = request.resume_id.is_some();
+        task_inbox::automation::guard_request(&hub.host, &mut request)?;
+        if resumed && request.resume_id.is_none() {
+            host_preparation::preserve_relocated_context(&hub.file, &hub.host, &mut request)?;
+        }
+        Ok((request, events))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    host_execution::publish(&app, events);
     let store = state.host.clone();
     let id = request.run_id.clone();
     let session = request.session_id.clone();
@@ -1357,58 +1377,36 @@ fn import_agent_resources(
         std::path::Path::new(&root),
     )
 }
+fn resource_destination_root(
+    library: &str,
+    file: &std::path::Path,
+    host: &host_store::HostStore,
+    kind: &str,
+    cwd: Option<&str>,
+) -> Result<String, String> {
+    let Some(cwd) = cwd else {
+        return Ok(library.into());
+    };
+    let snapshot = host_snapshot::load(file, host)?;
+    resource_files::destination(library, kind, cwd, &snapshot["workspaces"])
+}
 #[tauri::command]
-fn create_resource(
-    state: State<Hub>,
+async fn create_resource(
+    state: State<'_, Hub>,
     kind: String,
     name: String,
     content: Option<String>,
+    cwd: Option<String>,
 ) -> Result<(), String> {
-    let name = name.trim();
-    if name.is_empty()
-        || name.len() > 100
-        || name
-            .chars()
-            .any(|c| c == '/' || c == '\\' || c.is_control())
-        || name == "."
-        || name == ".."
-    {
-        return Err("资源名称无效".into());
-    }
-    let root = resource_root(&state)?;
-    let (relative,default_content)=match kind.as_str(){
-        "skill"=>(format!(".lumo/skills/{name}/SKILL.md"),format!("---\nname: {name}\ndescription: 在此描述何时使用这个 Skill\n---\n\n# {name}\n\n在此编写工作指引。\n")),
-        "rule"=>(format!(".lumo/rules/{name}.md"),format!("# {name}\n\n在此编写 Agent 的共享工作规则。\n")),
-        "mcp"=>(format!(".lumo/mcp/{name}.json"),"{\n  \"mcpServers\": {}\n}\n".into()),
-        "knowledge"=>(format!(".lumo/knowledge/{name}.md"),format!("# {name}\n\n在此编写供 Agent 参考的知识文档。\n")),
-        "map"=>(format!(".lumo/maps/{name}.json"),"{\n  \"resources\": []\n}\n".into()),
-        _=>return Err("资源类型无效".into())
-    };
-    let content = content.unwrap_or(default_content);
-    if content.len() > 2 * 1024 * 1024 {
-        return Err("资源内容不能超过 2 MiB".into());
-    }
-    if kind == "mcp" {
-        let config: Value =
-            serde_json::from_str(&content).map_err(|e| format!("MCP JSON 无效：{e}"))?;
-        if !config["mcpServers"].is_object() {
-            return Err("MCP 配置需要 mcpServers 对象".into());
-        }
-    }
-    let path = data_home::resource_path(
-        std::path::Path::new(&root),
-        relative.trim_start_matches(".lumo/"),
-    );
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    storage::within(&root, &path.to_string_lossy())?;
-    use std::fs::OpenOptions;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| e.to_string())?
-        .write_all(content.as_bytes())
-        .map_err(|e| e.to_string())
+    let library = resource_root(&state)?;
+    let file = state.file.clone();
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = resource_destination_root(&library, &file, &host, &kind, cwd.as_deref())?;
+        resource_files::create(&root, &kind, &name, content)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn save_knowledge(
@@ -1420,13 +1418,28 @@ async fn save_knowledge(
 ) -> Result<Resource, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let library = resource_root(&state)?;
+    let destination = if path.is_none() {
+        let library = library.clone();
+        let file = state.file.clone();
+        let host = state.host.clone();
+        let cwd = cwd.clone();
+        Some(
+            tauri::async_runtime::spawn_blocking(move || {
+                resource_destination_root(&library, &file, &host, "knowledge", cwd.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())??,
+        )
+    } else {
+        cwd
+    };
     knowledge::save(
         root,
         &library,
         path.as_deref(),
         &name,
         sources,
-        cwd.as_deref(),
+        destination.as_deref(),
     )
     .await
 }
@@ -1542,56 +1555,21 @@ async fn pick_skill_sources(app: AppHandle) -> Result<Vec<String>, String> {
     rx.await.map_err(|_| "文件选择器已关闭".to_string())?
 }
 #[tauri::command]
-fn import_resource(state: State<Hub>, kind: String, path: String) -> Result<Resource, String> {
-    if !["skill", "rule", "knowledge"].contains(&kind.as_str()) {
-        return Err("资源类型无效".into());
-    }
-    let source = std::path::Path::new(&path);
-    if kind == "skill" {
-        let root = resource_root(&state)?;
-        return skills::import(&root, source);
-    }
-    let content = storage::read_text(source)?;
-    let name = source
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let root = resource_root(&state)?;
-    let folder = match kind.as_str() {
-        "skill" => "skills",
-        "rule" => "rules",
-        _ => "knowledge",
-    };
-    let target_for = |name: &str| {
-        if kind == "skill" {
-            data_home::resource_path(
-                std::path::Path::new(&root),
-                format!("{folder}/{name}/SKILL.md"),
-            )
-        } else {
-            data_home::resource_path(std::path::Path::new(&root), format!("{folder}/{name}.md"))
-        }
-    };
-    let target = if target_for(&name).exists() {
-        target_for(&format!(
-            "{name}-{}",
-            &uuid::Uuid::new_v4().to_string()[..6]
-        ))
-    } else {
-        target_for(&name)
-    };
-    std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&target, &content).map_err(|e| e.to_string())?;
-    let path = target.to_string_lossy().to_string();
-    Ok(Resource {
-        id: path.clone(),
-        name,
-        kind,
-        path,
-        content,
-        enabled: false,
+async fn import_resource(
+    state: State<'_, Hub>,
+    kind: String,
+    path: String,
+    cwd: Option<String>,
+) -> Result<Resource, String> {
+    let library = resource_root(&state)?;
+    let file = state.file.clone();
+    let host = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = resource_destination_root(&library, &file, &host, &kind, cwd.as_deref())?;
+        resource_files::import(&root, &kind, &path)
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn search_workspace_files(cwd: String, query: String) -> Result<Vec<Value>, String> {
@@ -1826,8 +1804,10 @@ async fn open_html_preview(
     cwd: String,
     path: String,
     content: String,
+    portable: Option<bool>,
 ) -> Result<Value, String> {
     if view.label() != "main" { return Err("只有客户端可以打开文件预览".into()); }
+    if portable.unwrap_or(false) { return state.open_document(content).await; }
     state.open(&cwd, &path, content).await
 }
 #[tauri::command]
@@ -1936,8 +1916,9 @@ async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn git_file_original(view: tauri::Webview, cwd: String, path: String) -> Result<Option<String>, String> {
+async fn git_file_original(view: tauri::Webview, cwd: String, path: String, workspace_only: Option<bool>) -> Result<Option<String>, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
+    if workspace_only.unwrap_or(false) { storage::within(&cwd, &path)?; }
     file_preview::original(cwd, path).await
 }
 #[tauri::command]

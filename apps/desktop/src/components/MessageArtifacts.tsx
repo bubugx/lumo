@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useConversationSource } from "../lib/conversation-source";
 import { desktop } from "../lib/bridge";
 import { artifactInventory, cachedArtifactInventory } from "../lib/artifact-inventory";
 import { useHub } from "../lib/store";
@@ -8,7 +9,8 @@ import type { Message } from "../lib/types";
 import { messageArtifacts, runMessageArtifacts } from "../lib/message-artifacts";
 import { openArtifact } from "../lib/file-preview";
 export function MessageArtifacts({ message, sessionId }: { message: Message; sessionId: string }) {
-  const session = useHub.getState().sessions.find((t) => t.id === sessionId);
+  const source = useConversationSource();
+  const session = source?.session || useHub.getState().sessions.find((t) => t.id === sessionId);
   const [loaded, setLoaded] = useState<{
     key: string;
     files: ReturnType<typeof messageArtifacts>;
@@ -27,7 +29,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
     [cwd, sessionId, message.runId, paths],
   );
   const key = JSON.stringify(query);
-  const entries = cachedArtifactInventory(query);
+  const entries = source ? undefined : cachedArtifactInventory(query);
   const cached = useMemo(
     () =>
       entries
@@ -41,7 +43,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
   );
   useEffect(() => {
     let active = true;
-    if (!desktop || !cwd || message.status === "thinking") return;
+    if (source || !desktop || !cwd || message.status === "thinking") return;
     if (cachedArtifactInventory(query, true)) return;
     const timer = setTimeout(() => {
       void artifactInventory(query)
@@ -67,7 +69,11 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
       clearTimeout(timer);
     };
   }, [query, key, message.status, message.time]);
-  const artifacts = desktop ? cached || (loaded?.key === key ? loaded.files : []) : candidates;
+  const artifacts = source
+    ? source.artifacts.get(message.id) || []
+    : desktop
+      ? cached || (loaded?.key === key ? loaded.files : [])
+      : candidates;
   if (!artifacts.length || message.status === "thinking") return null;
   return (
     <section className="message-artifacts" aria-label="交付产物">

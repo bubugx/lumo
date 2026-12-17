@@ -17,6 +17,15 @@ pub(crate) struct Mutation {
     pub invalidate_native: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub archive: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub relocate: std::collections::BTreeMap<String, Location>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Location {
+    pub directory: String,
+    pub project_directories: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,7 +75,27 @@ fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String
         host_store::valid_id(id)?;
         if !ids.contains(id) || *at == 0 { return Err("归档会话不存在或时间无效".into()); }
     }
-    if mutation.create.is_empty() && mutation.invalidate_native.is_empty() && mutation.archive.is_empty() {
+    for (id, location) in &mutation.relocate {
+        host_store::valid_id(id)?;
+        let valid_path = |path: &str| {
+            std::path::Path::new(path).is_absolute() && !path.chars().any(char::is_control)
+        };
+        if !sessions.iter().any(|session| session["id"] == *id)
+            || !valid_path(&location.directory)
+            || location.project_directories.iter().any(|project| {
+                project["path"]
+                    .as_str()
+                    .is_none_or(|path| !valid_path(path))
+            })
+        {
+            return Err("迁移会话不存在或执行目录无效".into());
+        }
+    }
+    if mutation.create.is_empty()
+        && mutation.invalidate_native.is_empty()
+        && mutation.archive.is_empty()
+        && mutation.relocate.is_empty()
+    {
         return Err("会话变更为空".into());
     }
     Ok(())
@@ -83,6 +112,12 @@ fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value
         }
     }
     for session in sessions.iter_mut() {
+        if let Some(location) = mutation.relocate.get(session["id"].as_str().unwrap()) {
+            session["directory"] = json!(location.directory);
+            session["projectDirectories"] = json!(location.project_directories);
+            session["nativeIds"] = json!({});
+            session["nativeContextInvalidated"] = json!({"commandId": command});
+        }
         if let Some(at) = mutation.archive.get(session["id"].as_str().unwrap()) {
             session["archivedAt"] = json!(at);
         }
@@ -121,7 +156,11 @@ pub(crate) fn commit_creation(
     snapshot: &Value,
     mutation: &Mutation,
 ) -> Result<Committed, String> {
-    if mutation.create.is_empty() || !mutation.invalidate_native.is_empty() || !mutation.archive.is_empty() {
+    if mutation.create.is_empty()
+        || !mutation.invalidate_native.is_empty()
+        || !mutation.archive.is_empty()
+        || !mutation.relocate.is_empty()
+    {
         return Err("增量发布只允许创建会话，不能使已有会话失效".into());
     }
     commit_inner(tx, command, session, kind, snapshot, mutation, false)
@@ -130,10 +169,42 @@ pub(crate) fn commit_creation(
 pub(crate) fn commit_archival(
     tx: &Transaction<'_>, command: &str, session: &str, snapshot: &Value,
 ) -> Result<Committed, String> {
-    commit_inner(tx, command, session, "inbox.session.archive", snapshot, &Mutation {
-        create: vec![], invalidate_native: vec![],
-        archive: [(session.to_owned(), host_store::now())].into_iter().collect(),
-    }, false)
+    commit_inner(
+        tx,
+        command,
+        session,
+        "inbox.session.archive",
+        snapshot,
+        &Mutation {
+            create: vec![],
+            invalidate_native: vec![],
+            archive: [(session.to_owned(), host_store::now())]
+                .into_iter()
+                .collect(),
+            relocate: Default::default(),
+        },
+        false,
+    )
+}
+
+pub(crate) fn commit_relocation(
+    tx: &Transaction<'_>, command: &str, session: &str, snapshot: &Value,
+    location: Location,
+) -> Result<Committed, String> {
+    commit_inner(
+        tx,
+        command,
+        session,
+        "inbox.session.relocate",
+        snapshot,
+        &Mutation {
+            create: vec![],
+            invalidate_native: vec![],
+            archive: Default::default(),
+            relocate: [(session.to_owned(), location)].into_iter().collect(),
+        },
+        false,
+    )
 }
 
 fn commit_inner(

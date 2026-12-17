@@ -1,3 +1,5 @@
+import { computerReference } from "./computer-identity";
+import { openComputerSession } from "./computer-workspace";
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 import { call, desktop, errorText } from "./bridge";
@@ -129,6 +131,11 @@ export function openSources(sessionId: string, attachmentId?: string) {
   const session = hub.sessions.find((item) => item.id === sessionId);
   const cwd =
     session?.directory || hub.workspaces.find((item) => item.id === session?.workspaceId)?.path;
+  const remote = computerReference(sessionId);
+  if (remote) {
+    openComputerSession(remote.deviceId, remote.id);
+    dock.activateContext(sessionId);
+  }
   const tab = dock.openSource({ sessionId, cwd, attachmentId });
   restoreToolTab(tab);
 }

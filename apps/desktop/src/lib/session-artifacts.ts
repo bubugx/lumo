@@ -1,3 +1,4 @@
+import type { ConversationSource } from "./conversation-source";
 import { useEffect, useMemo, useState } from "react";
 import { artifactInventory, cachedArtifactInventory } from "./artifact-inventory";
 import { desktop } from "./bridge";
@@ -70,15 +71,21 @@ export function sessionArtifactTurns(session: Session | undefined, cwd: string) 
 }
 
 /** Inventory stays scoped to each run, including deliveries outside the mounted history window. */
-export function useSessionArtifacts(sessionId: string | undefined, cwd: string, visible: boolean) {
-  const session = useHub((s) => s.sessions.find((t) => t.id === sessionId));
+export function useSessionArtifacts(
+  sessionId: string | undefined,
+  cwd: string,
+  visible: boolean,
+  source?: ConversationSource,
+) {
+  const localSession = useHub((s) => s.sessions.find((t) => t.id === sessionId));
+  const session = source?.session || localSession;
   const turns = useMemo(() => sessionArtifactTurns(session, cwd), [session?.messages, cwd]);
   const queries = JSON.stringify(turns.map((turn) => turn.query));
   const [loaded, setLoaded] = useState<Record<string, MessageArtifact[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (!desktop || !cwd || !visible) return;
+    if ((!desktop && !source) || !cwd || !visible) return;
     let active = true;
     setLoading(true);
     setError("");
@@ -86,7 +93,12 @@ export function useSessionArtifacts(sessionId: string | undefined, cwd: string, 
     void Promise.all(
       requests.map(async (query) => {
         try {
-          const entries = await artifactInventory(query);
+          const entries = source
+            ? await source.call<{ path: string; modified?: number }[]>(
+                "list_session_artifacts",
+                query,
+              )
+            : await artifactInventory(query);
           if (!active) return;
           const files = inventoryFiles(entries);
           setLoaded((previous) => ({ ...previous, [JSON.stringify(query)]: files }));
@@ -103,10 +115,11 @@ export function useSessionArtifacts(sessionId: string | undefined, cwd: string, 
   }, [queries, visible, cwd]);
   const deliveries = turns
     .map((turn) => {
-      const entries = cachedArtifactInventory(turn.query);
-      const files = !desktop
-        ? [...turn.candidates].reverse()
-        : loaded[JSON.stringify(turn.query)] || (entries ? inventoryFiles(entries) : []);
+      const entries = source ? undefined : cachedArtifactInventory(turn.query);
+      const files =
+        !desktop && !source
+          ? [...turn.candidates].reverse()
+          : loaded[JSON.stringify(turn.query)] || (entries ? inventoryFiles(entries) : []);
       return { ...turn, files: files.map((file) => ({ ...file, messageId: turn.id })) };
     })
     .filter((turn) => turn.files.length);

@@ -26,7 +26,16 @@ export function projectHostSessions(
     };
   if (revision !== previous + 1) throw new Error("宿主会话变更缺失，请重新同步会话");
   const mutation = event.data.mutation as
-    { create?: unknown; invalidateNative?: unknown; archive?: Record<string, number> } | undefined;
+    | {
+        create?: unknown;
+        invalidateNative?: unknown;
+        archive?: Record<string, number>;
+        relocate?: Record<
+          string,
+          { directory: string; projectDirectories: Session["projectDirectories"] }
+        >;
+      }
+    | undefined;
   if (
     !mutation ||
     !Array.isArray(mutation.create) ||
@@ -35,9 +44,14 @@ export function projectHostSessions(
       (!mutation.archive ||
         typeof mutation.archive !== "object" ||
         Array.isArray(mutation.archive))) ||
+    (mutation.relocate !== undefined &&
+      (!mutation.relocate ||
+        typeof mutation.relocate !== "object" ||
+        Array.isArray(mutation.relocate))) ||
     (!mutation.create.length &&
       !mutation.invalidateNative.length &&
-      !Object.keys(mutation.archive || {}).length)
+      !Object.keys(mutation.archive || {}).length &&
+      !Object.keys(mutation.relocate || {}).length)
   )
     throw new Error("宿主会话变更格式无效，当前会话未被修改");
   const validId = (id: unknown): id is string =>
@@ -64,10 +78,31 @@ export function projectHostSessions(
   for (const [id, at] of Object.entries(mutation.archive || {}))
     if (!validId(id) || !ids.has(id) || !Number.isSafeInteger(at) || at <= 0)
       throw new Error("归档会话不存在或时间无效");
+  const validPath = (path: unknown): path is string =>
+    typeof path === "string" &&
+    /^(\/|[A-Za-z]:[\\/]|\\\\)/u.test(path) &&
+    // eslint-disable-next-line no-control-regex -- Validate host paths before projection.
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(path);
+  for (const [id, location] of Object.entries(mutation.relocate || {}))
+    if (
+      !validId(id) ||
+      !snapshot.sessions.some((session) => session.id === id) ||
+      !location ||
+      !validPath(location.directory) ||
+      !Array.isArray(location.projectDirectories) ||
+      location.projectDirectories.some((project) => !project || !validPath(project.path))
+    )
+      throw new Error("迁移会话不存在或执行目录无效");
   const sessions = snapshot.sessions.map((session) =>
-    invalidated.has(session.id)
+    invalidated.has(session.id) || mutation.relocate?.[session.id]
       ? {
           ...session,
+          ...(mutation.relocate?.[session.id]
+            ? {
+                directory: mutation.relocate[session.id].directory,
+                projectDirectories: mutation.relocate[session.id].projectDirectories,
+              }
+            : {}),
           nativeIds: {},
           nativeContextInvalidated: { commandId: event.commandId },
         }

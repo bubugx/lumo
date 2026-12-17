@@ -91,7 +91,7 @@ impl PreparedTurn {
     fn identity(&self) -> String {
         let r = &self.request;
         fingerprint(
-            &json!({"agent":r.agent,"profile":r.profile,"cwd":r.cwd,"permission":r.permission_mode,"model":r.native_model,"effort":r.reasoning_effort,"mcp":r.mcp_servers,"knowledge":r.knowledge_paths,"instructions":r.instructions,"nativeKey":self.assistant["nativeKey"]}),
+            &json!({"agent":r.agent,"profile":r.profile,"cwd":r.cwd,"additionalDirectories":r.additional_directories,"permission":r.permission_mode,"model":r.native_model,"effort":r.reasoning_effort,"mcp":r.mcp_servers,"knowledge":r.knowledge_paths,"instructions":r.instructions,"nativeKey":self.assistant["nativeKey"]}),
         )
     }
 }
@@ -548,6 +548,28 @@ fn running(store: &HostStore, session: Option<&str>) -> Result<Vec<Job>, String>
     };
     ids.into_iter().map(|id| job(&tx, &id)).collect()
 }
+/// Pausing dispatch does not revoke an unrelated ordinary turn. Only a queued
+/// immediate send may interrupt it; a paused queue can stop its own claimed run.
+fn interruption_runs(store: &HostStore, session: &str) -> Result<Vec<String>, String> {
+    let db = store.connection()?;
+    let mut query = db.prepare(
+        "WITH flags AS (
+            SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0) AS paused,
+                EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+                    WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0) AS urgent
+        )
+        SELECT command_id FROM host_commands,flags
+            WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running')
+                AND flags.urgent AND NOT flags.paused
+        UNION
+        SELECT j.run_id FROM host_queue q JOIN host_queue_jobs j USING(message_id),flags
+            WHERE q.session_id=?1 AND j.state='running' AND j.run_id IS NOT NULL
+                AND (flags.paused OR flags.urgent)",
+    ).map_err(database)?;
+    let runs = query.query_map([session], |row| row.get(0)).map_err(database)?
+        .collect::<Result<Vec<_>, _>>().map_err(database)?;
+    Ok(runs)
+}
 pub fn recover(store: &HostStore) -> Result<(), String> {
     for value in running(store, None)? {
         let outcome = match value.run.as_deref() {
@@ -687,15 +709,15 @@ pub fn start(app: AppHandle, session: String) {
                 false,
             );
             let failure = error.clone();
-            let runs = app
-                .state::<crate::Hub>()
-                .runs
-                .lock()
-                .await
-                .values()
-                .filter(|p| p.request.session_id == session)
-                .map(|p| p.request.run_id.clone())
-                .collect::<Vec<_>>();
+            let db = app.state::<crate::Hub>().host.clone();
+            let key = session.clone();
+            let runs = tauri::async_runtime::spawn_blocking(move || {
+                retry_storage(|| running(&db, Some(&key)))
+            }).await;
+            let runs = match runs {
+                Ok(Ok(jobs)) => jobs.into_iter().filter_map(|job| job.run).collect::<Vec<_>>(),
+                _ => vec![],
+            };
             for run in runs {
                 let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
             }
@@ -741,26 +763,14 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         changed.as_mut().enable();
         let db = store.clone();
         let key = session.to_owned();
-        let interrupt=tauri::async_runtime::spawn_blocking(move||retry_storage(||{
-            db.connection()?.query_row("SELECT COALESCE((SELECT paused FROM host_queue_sessions WHERE session_id=?1),0) OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[&key],|r|r.get::<_,bool>(0)).map_err(database)
-        }).map_err(|e|format!("interrupt|{e}"))).await.map_err(database)??;
-        if interrupt {
-            // Also covers stop arriving while run_agent is still registering
-            // its child: repeat until the actual process becomes stoppable.
-            let runs = app
-                .state::<crate::Hub>()
-                .runs
-                .lock()
-                .await
-                .values()
-                .filter(|p| p.request.session_id == session)
-                .map(|p| p.request.run_id.clone())
-                .collect::<Vec<_>>();
-            for run in runs {
-                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
-            }
+        let interrupts = tauri::async_runtime::spawn_blocking(move || {
+            retry_storage(|| interruption_runs(&db, &key)).map_err(|e| format!("interrupt|{e}"))
+        }).await.map_err(database)??;
+        // Repeat targeted stops while a claimed run is still registering its child.
+        for run in interrupts {
+            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
         }
-        if !interrupt {
+        {
             let db = store.clone();
             let key = session.to_owned();
             let cancelled = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
@@ -1059,7 +1069,7 @@ fn control_prepared(
             ],
         )
         .map_err(database)?;
-        tx.execute("UPDATE host_queue_jobs SET state='pending',run_id=NULL,document=?2,priority=1,baseline=NULL,outcome=NULL,dispatch_sequence=0 WHERE message_id=?1",params![id,serde_json::to_string(&value.spec).map_err(database)?]).map_err(database)?;
+        tx.execute("UPDATE host_queue_jobs SET state='pending',run_id=NULL,document=?2,priority=?3,baseline=NULL,outcome=NULL,dispatch_sequence=0 WHERE message_id=?1",params![id,serde_json::to_string(&value.spec).map_err(database)?, i64::from(action == "send")]).map_err(database)?;
         tx.execute("INSERT INTO host_queue_sessions(session_id,paused) VALUES(?1,0) ON CONFLICT(session_id) DO UPDATE SET paused=0,reason=NULL",[session]).map_err(database)?;
         changed = Some(value.entry);
     }
@@ -1399,6 +1409,38 @@ mod tests {
         assert_eq!(second.spec.request.prompt, "two");
     }
     #[test]
+    fn changing_an_additional_project_starts_fresh_and_preserves_prior_results() {
+        let f = Fixture::new();
+        let mut first = spec("one");
+        first.request.additional_directories = vec![std::env::temp_dir()
+            .join("removed-task-worktree")
+            .to_string_lossy()
+            .into()];
+        add(&f.store, "one", first);
+        claimed(&f.store);
+        finish(
+            &f.store,
+            "one",
+            outcome("succeeded", "completed work in the additional project"),
+        )
+        .unwrap();
+        let mut next = spec("two");
+        next.request.additional_directories = vec![std::env::temp_dir()
+            .join("original-project")
+            .to_string_lossy()
+            .into()];
+        add(&f.store, "two", next);
+        let next = claimed(&f.store);
+        assert!(next.spec.request.resume_id.is_none());
+        assert!(next
+            .spec
+            .request
+            .prompt
+            .contains("completed work in the additional project"));
+        assert!(next.spec.request.prompt.ends_with("history and two"));
+    }
+
+    #[test]
     fn a_titleless_turn_keeps_the_next_title_request_even_if_another_session_has_a_title() {
         let f = Fixture::new();
         for id in ["one", "two"] {
@@ -1644,6 +1686,70 @@ mod tests {
         assert_eq!(claimed(&f.store).entry.message_id, "two");
     }
     #[test]
+    fn a_new_queue_after_a_failure_waits_for_the_current_ordinary_turn() {
+        let f = Fixture::new();
+        add(&f.store, "failed", spec("failed"));
+        claimed(&f.store);
+        finish(&f.store, "failed", outcome("failed", "old failure")).unwrap();
+        f.store.claim("ordinary", "s", "agent.run", &json!({})).unwrap();
+        f.store.transition("ordinary", "running", &Value::Null).unwrap();
+        let message = json!({"id":"new","role":"user","blocks":[{"type":"text","text":"next task"}],"queuePreparation":{"predecessor":"ordinary"}});
+        let (_, records) = mutate(&f.store, "admit-new", "s", Mutation::Enqueue {
+            message: message.clone(),
+        }).unwrap();
+        assert!(records.iter().any(|event| event.kind == "queue.resumed"));
+        let mut next = spec("new");
+        next.predecessor = Some("ordinary".into());
+        mutate(&f.store, "prepare-new", "s", Mutation::Schedule { message, spec: next }).unwrap();
+        assert!(interruption_runs(&f.store, "s").unwrap().is_empty());
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        f.store.transition("ordinary", "succeeded", &json!({"text":"ordinary result"})).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "new");
+    }
+    #[test]
+    fn resuming_a_paused_queue_does_not_interrupt_an_ordinary_turn() {
+        let f = Fixture::new();
+        let mut imported = spec("one");
+        imported.require_confirmation = true;
+        add(&f.store, "one", imported);
+        f.store.claim("ordinary", "s", "agent.run", &json!({})).unwrap();
+        f.store.transition("ordinary", "running", &Value::Null).unwrap();
+        assert!(interruption_runs(&f.store, "s").unwrap().is_empty());
+        control(&f.store, "continue", "s", "resume", Some("one"), Some(0)).unwrap();
+        assert!(interruption_runs(&f.store, "s").unwrap().is_empty());
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        control(&f.store, "send-now", "s", "send", Some("one"), Some(1)).unwrap();
+        assert_eq!(interruption_runs(&f.store, "s").unwrap(), vec!["ordinary"]);
+        f.store.transition("ordinary", "cancelled", &Value::Null).unwrap();
+        assert_eq!(claimed(&f.store).entry.message_id, "one");
+    }
+    #[test]
+    fn a_pause_stops_only_the_queues_own_claimed_run() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        claimed(&f.store);
+        add(&f.store, "two", spec("two"));
+        control(&f.store, "stop", "s", "pause", Some("run-one"), None).unwrap();
+        // A newer ordinary run can appear while the old stop is being delivered.
+        f.store.claim("new-ordinary", "s", "agent.run", &json!({})).unwrap();
+        assert_eq!(interruption_runs(&f.store, "s").unwrap(), vec!["run-one"]);
+        finish(&f.store, "one", outcome("cancelled", "stopped")).unwrap();
+        assert!(interruption_runs(&f.store, "s").unwrap().is_empty());
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Paused(_)));
+    }
+    #[test]
+    fn new_messages_preserve_a_pause_while_earlier_work_is_waiting() {
+        let f = Fixture::new();
+        add(&f.store, "one", spec("one"));
+        add(&f.store, "two", spec("two"));
+        claimed(&f.store);
+        finish(&f.store, "one", outcome("failed", "quota unavailable")).unwrap();
+        add(&f.store, "three", spec("three"));
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Paused(_)));
+        assert_eq!(list(&f.store, Some("s")).unwrap().len(), 2);
+        assert!(interruption_runs(&f.store, "s").unwrap().is_empty());
+    }
+    #[test]
     fn restart_of_a_reserved_but_unlaunched_turn_requires_explicit_resume_and_new_run_id() {
         let f = Fixture::new();
         add(&f.store, "one", spec("one"));
@@ -1664,9 +1770,7 @@ mod tests {
         let f = Fixture::new();
         add(&f.store, "one", spec("one"));
         claimed(&f.store);
-        f.store
-            .claim("run-one", "s", "agent.run", &json!({}))
-            .unwrap();
+        f.store.claim("run-one", "s", "agent.run", &json!({})).unwrap();
         f.store
             .transition("run-one", "running", &Value::Null)
             .unwrap();

@@ -39,9 +39,7 @@ export function RoleExecutionSettings({
   return (
     <section className="role-execution-settings" aria-label="角色执行位置与协作偏好">
       <strong>执行位置与协作偏好</strong>
-      <p className="form-hint">
-        角色任务由本机宿主执行。以下设置用于角色通过协作工具分派远端子任务；不会自动迁移本机执行，也不会增加会话授权。
-      </p>
+      <p className="form-hint">以下偏好用于远端子任务，角色本身仍在本机执行。</p>
       <label>
         可用协作电脑
         <SelectField
@@ -113,9 +111,7 @@ export function RoleExecutionSettings({
             ))}
         </SelectField>
       </label>
-      <p className="form-hint">
-        用户本次明确指定的电脑优先于偏好；仍须满足角色范围、当前会话的项目与执行器授权。设备在线不代表本任务环境已就绪，派发时重新核对。
-      </p>
+      <p className="form-hint">明确指定的电脑优先；派发时仍需核对角色范围、项目与执行器授权。</p>
     </section>
   );
 }

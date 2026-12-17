@@ -92,6 +92,21 @@ pub(super) fn apply(
 
 pub(super) fn recover(store: &HostStore, file: &Path) -> Result<(), String> {
     for mut item in automation::all(store)? {
+        if item.management.workspace.as_ref().is_some_and(|work| {
+            std::iter::once(work)
+                .chain(work.additional.iter())
+                .any(|work| {
+                    work.kind == "worktree"
+                        && ["ready", "cleanup-error"].contains(&work.status.as_str())
+                        && !Path::new(&work.path).exists()
+                })
+        }) {
+            if let Some(session) = &item.session_id {
+                if super::relocation::reconcile(store, file, session).is_ok() {
+                    item = get_on(&store.connection()?, &item.id)?;
+                }
+            }
+        }
         let Some(workspace) = item.management.workspace.as_ref() else {
             continue;
         };

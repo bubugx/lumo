@@ -215,7 +215,18 @@ pub fn voice_action(app: AppHandle, window: WebviewWindow, action: String) -> Re
     if window.label() != "voice" {
         return Err("语音操作来源无效".into());
     }
-    if !["sync", "stop", "cancel", "record", "send"].contains(&action.as_str())
+    if ![
+        "sync",
+        "stop",
+        "cancel",
+        "record",
+        "send",
+        "open-session",
+        "settings:dictation",
+        "settings:microphone",
+        "settings:speech",
+    ]
+    .contains(&action.as_str())
         && !(action.starts_with("edit:") && action.len() <= 64005)
     {
         return Err("语音操作无效".into());
@@ -268,6 +279,8 @@ pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Re
         .inner_size(420., 220.)
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::webview::Color(0, 0, 0, 0))
+        .shadow(false)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
@@ -277,6 +290,7 @@ pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Re
         .build()
         .map_err(|e| e.to_string())?
     };
+    #[cfg(not(target_os = "macos"))]
     if let Some(monitor) = window
         .current_monitor()
         .map_err(|e| e.to_string())?
@@ -285,42 +299,87 @@ pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Re
         let factor = monitor.scale_factor();
         let position = monitor.position().to_logical::<f64>(factor);
         let size = monitor.size().to_logical::<f64>(factor);
-        let y = if cfg!(target_os = "macos") {
-            position.y
-        } else {
-            position.y + size.height - 180.
-        };
         overlay
             .set_position(tauri::LogicalPosition::new(
                 position.x + (size.width - 420.) / 2.,
-                y,
+                position.y + size.height - 240.,
             ))
             .map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        if safe_top(&overlay) == 0. {
-            overlay
-                .set_position(tauri::LogicalPosition::new(
-                    position.x + (size.width - 420.) / 2.,
-                    position.y + 36.,
-                ))
-                .map_err(|e| e.to_string())?;
-        }
     }
+    #[cfg(target_os = "macos")]
+    position_at_screen_top(&overlay)?;
     overlay.show().map_err(|e| e.to_string())?;
     overlay.set_focus().map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+fn position_at_screen_top(window: &WebviewWindow) -> Result<(), String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSColor, NSEvent, NSScreen, NSStatusWindowLevel, NSWindow};
+    use objc2_foundation::NSPoint;
+    let mtm = MainThreadMarker::new().ok_or("语音浮窗定位需要主线程")?;
+    let pointer = window.ns_window().map_err(|e| e.to_string())?;
+    // Tauri owns this NSWindow. AppKit screen coordinates include the menu bar;
+    // ordinary floating windows are constrained below it by the window manager.
+    let native = unsafe { &*(pointer as *const NSWindow) };
+    let mouse = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(mtm);
+    let screen = screens
+        .iter()
+        .find(|screen| {
+            let frame = screen.frame();
+            mouse.x >= frame.origin.x
+                && mouse.x < frame.origin.x + frame.size.width
+                && mouse.y >= frame.origin.y
+                && mouse.y < frame.origin.y + frame.size.height
+        })
+        .or_else(|| native.screen())
+        .ok_or("无法确定语音浮窗所在屏幕")?;
+    native.setLevel(NSStatusWindowLevel + 1);
+    native.setOpaque(false);
+    native.setBackgroundColor(Some(&NSColor::clearColor()));
+    native.setHasShadow(false);
+    let screen_frame = screen.frame();
+    let mut frame = native.frame();
+    frame.origin = NSPoint::new(
+        screen_frame.origin.x + (screen_frame.size.width - frame.size.width) / 2.,
+        screen_frame.origin.y + screen_frame.size.height - frame.size.height,
+    );
+    native.setFrame_display(frame, true);
+    // Reused overlays may move between displays with different camera cutouts.
+    let _ = window.emit("voice-safe-top", screen.safeAreaInsets().top);
+    Ok(())
+}
 #[tauri::command]
-pub fn voice_open_settings(window: WebviewWindow) -> Result<(), String> {
+pub fn voice_open_settings(window: WebviewWindow, section: Option<String>) -> Result<(), String> {
     main_only(&window)?;
+    let section = section.as_deref().unwrap_or("speech");
+    if !["dictation", "microphone", "speech"].contains(&section) {
+        return Err("无效的语音设置页面".into());
+    }
     #[cfg(target_os = "macos")]
     std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        .arg(match section {
+            "dictation" => {
+                "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation"
+            }
+            "microphone" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            _ => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+            }
+        })
         .spawn()
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     std::process::Command::new("explorer.exe")
-        .arg("ms-settings:speech")
+        .arg(if section == "microphone" {
+            "ms-settings:privacy-microphone"
+        } else {
+            "ms-settings:speech"
+        })
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -353,9 +412,46 @@ fn safe_top(window: &WebviewWindow) -> f64 {
         .unwrap_or(0.)
 }
 #[tauri::command]
-pub fn voice_geometry(window: WebviewWindow) -> Result<f64, String> {
+pub fn voice_geometry(window: WebviewWindow, height: Option<f64>) -> Result<f64, String> {
     if window.label() != "voice" {
         return Err("语音窗口来源无效".into());
+    }
+    if let Some(height) = height {
+        if !height.is_finite() || !(80. ..=520.).contains(&height) {
+            return Err("无效的语音浮窗尺寸".into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSWindow;
+            let _mtm = objc2::MainThreadMarker::new().ok_or("语音浮窗调整需要主线程")?;
+            let native =
+                unsafe { &*(window.ns_window().map_err(|e| e.to_string())? as *const NSWindow) };
+            let mut frame = native.frame();
+            frame.origin.y += frame.size.height - height;
+            frame.size.height = height;
+            native.setFrame_display(frame, true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let factor = window.scale_factor().map_err(|e| e.to_string())?;
+            let size = window
+                .outer_size()
+                .map_err(|e| e.to_string())?
+                .to_logical::<f64>(factor);
+            let position = window
+                .outer_position()
+                .map_err(|e| e.to_string())?
+                .to_logical::<f64>(factor);
+            window
+                .set_size(tauri::LogicalSize::new(420., height))
+                .map_err(|e| e.to_string())?;
+            window
+                .set_position(tauri::LogicalPosition::new(
+                    position.x,
+                    position.y + size.height - height,
+                ))
+                .map_err(|e| e.to_string())?;
+        }
     }
     #[cfg(target_os = "macos")]
     {

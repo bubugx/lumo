@@ -1,0 +1,238 @@
+import { useMemo } from "react";
+import type { MobileSession, Snapshot } from "@lumo/protocol/remote-types";
+import { computerObjectId } from "./computer-identity";
+import {
+  computerRequest,
+  openComputerSession,
+  useComputerConnection,
+  useComputerWorkspace,
+} from "./computer-workspace";
+import { refreshComputerConversation } from "./computer-conversation";
+import { devices } from "./devices";
+import type { ConversationSource } from "./conversation-source";
+import type { Message, Session, ToolBlock } from "./types";
+
+export function computerSessionView(deviceId: string, session: MobileSession): Session {
+  return {
+    ...session,
+    id: computerObjectId(deviceId, session.id),
+    status:
+      session.busy && !["thinking", "approval"].includes(session.status)
+        ? "thinking"
+        : (session.status as Session["status"]),
+    profileId: session.profileId || "",
+    roleIds: session.roleIds || [],
+    nativeIds: {},
+    teamRun: undefined,
+    execution: undefined,
+    deviceTask: undefined,
+    queuedMessages: undefined,
+    messages: session.messages.map((message): Message => ({
+      ...message,
+      role: message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant",
+      name: message.role === "user" ? "你" : message.name || "执行助手",
+      agentId: message.agentId || session.agentId,
+      status: message.status as Message["status"],
+      blocks: message.blocks?.length
+        ? message.blocks
+        : message.text
+          ? [{ id: `${message.id}:text`, type: "text", text: message.text }]
+          : [],
+      attachments: message.attachments?.map((file) => ({ ...file, path: "" })),
+      approval: message.approval
+        ? {
+            ...message.approval,
+            id: message.approval.id || message.id,
+            title: message.approval.title || "操作审批",
+            question: !!message.approval.question,
+            input: {
+              ...message.approval.input,
+              ...(message.approval.command ? { command: message.approval.command } : {}),
+            },
+          }
+        : undefined,
+    })),
+  };
+}
+
+export async function readComputerBlock(
+  deviceId: string,
+  sessionId: string,
+  messageId: string,
+  block: ToolBlock,
+) {
+  let text = "",
+    offset = 0,
+    revision: string | undefined;
+  for (;;) {
+    const page = await computerRequest<{
+      text: string;
+      revision: string;
+      nextOffset: number | null;
+    }>(deviceId, "get_message", { sessionId, messageId, blockId: block.id, offset, revision });
+    if (revision !== undefined && page.revision !== revision)
+      throw Error("内容已变化，请重新读取。");
+    revision = page.revision;
+    text += page.text;
+    if (text.length > 16 * 1024 * 1024) throw Error("执行记录过大，请在执行电脑查看。");
+    if (page.nextOffset === null) return { ...block, text, textSource: undefined };
+    if (page.nextOffset <= offset) throw Error("内容传输未完成，请重新读取。");
+    offset = page.nextOffset;
+  }
+}
+
+export async function readComputerFile<T>(
+  deviceId: string,
+  sessionId: string,
+  command: string,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  const request = <R>(operation: string, parameters = args) =>
+    computerRequest<R>(deviceId, "desktop_workspace", {
+      sessionId,
+      command: operation,
+      args: parameters,
+    });
+  if (
+    command !== "read_preview_file" &&
+    command !== "read_preview_asset" &&
+    command !== "read_chat_attachment" &&
+    command !== "portable_html" &&
+    command !== "git_file_original"
+  )
+    return request<T>(command);
+  const text =
+    command === "read_preview_file" ||
+    command === "portable_html" ||
+    command === "git_file_original";
+  const chunks: string[] = [];
+  let offset = 0,
+    revision: string | undefined,
+    size: number | undefined;
+  for (;;) {
+    const page = await request<{
+      data: string;
+      bytes: number;
+      revision?: string;
+      nextOffset: number | null;
+      missing?: boolean;
+    }>(
+      command === "read_chat_attachment"
+        ? "attachment_page"
+        : ["portable_html", "git_file_original"].includes(command)
+          ? command
+          : "read_preview_page",
+      { ...args, offset, text },
+    );
+    if (page.missing) return null as T;
+    if (page.bytes > 128 * 1024 * 1024) throw Error("文件超过远程取回上限，请在执行电脑处理。");
+    if (size !== undefined && (size !== page.bytes || revision !== page.revision))
+      throw Error("文件已变化，请重新读取。");
+    size = page.bytes;
+    revision = page.revision;
+    chunks.push(page.data);
+    if (page.nextOffset === null) break;
+    if (page.nextOffset <= offset) throw Error("文件传输未完成，请重新读取。");
+    offset = page.nextOffset;
+  }
+  // Binary pages are independently padded base64 strings.
+  return (
+    text ? chunks.join("") : { data: btoa(chunks.map((chunk) => atob(chunk)).join("")) }
+  ) as T;
+}
+
+export function useComputerSessionSource(
+  deviceId: string,
+  sessionId: string,
+): ConversationSource | undefined {
+  const connection = useComputerConnection(deviceId);
+  const known = useComputerWorkspace((state) =>
+    state.computers.some((computer) => computer.id === deviceId && computer.authorized !== false),
+  );
+  const session =
+    known && connection?.authorization !== "revoked"
+      ? connection?.snapshot.sessions.find((item) => item.id === sessionId)
+      : undefined;
+  const online = known && connection?.status === "connected";
+  const actions = useMemo<
+    Omit<ConversationSource, "session" | "online" | "failed" | "artifacts">
+  >(() => {
+    const request = <T>(method: string, args: Record<string, unknown>) =>
+      computerRequest<T>(deviceId, method, { sessionId, ...args });
+    const refresh = () => refreshComputerConversation(deviceId, sessionId);
+    return {
+      deviceId,
+      call: <T>(command: string, args?: Record<string, unknown>) =>
+        readComputerFile<T>(deviceId, sessionId, command, args),
+      readBlock: (messageId: string, block: ToolBlock) =>
+        readComputerBlock(deviceId, sessionId, messageId, block),
+      readUserMessage: async (messageId: string) =>
+        (await request<{ text: string }>("get_message", { messageId })).text,
+      readImage: async (messageId: string, reference: string, attachment: boolean) => {
+        let data = "",
+          offset = 0,
+          mime = "image/png";
+        for (;;) {
+          const page = await request<{ data: string; mime: string; nextOffset: number | null }>(
+            "get_message_image",
+            { messageId, reference, attachment, thumbnail: false, offset },
+          );
+          data += page.data;
+          mime = page.mime;
+          if (page.nextOffset === null) return { data, mime };
+          if (page.nextOffset <= offset) throw Error("图片传输未完成，请重新读取。");
+          offset = page.nextOffset;
+        }
+      },
+      send: async (text, attachments, options) => {
+        await request("send_message", {
+          text,
+          sourceMessageId: options?.editMessageId || options?.retryMessageId,
+          retry: !!options?.retryMessageId,
+          edit: !!options?.editMessageId,
+          attachmentIds: attachments?.map((file) => file.id),
+          clientMessageId: crypto.randomUUID(),
+        });
+        await refresh();
+      },
+      fork: async (fromMessageId, toMessageId) => {
+        const result = await request<{ id: string; snapshot: Snapshot }>("fork_session", {
+          fromMessageId,
+          toMessageId,
+        });
+        devices.updateSnapshotFor(deviceId, result.snapshot);
+        openComputerSession(deviceId, result.id);
+      },
+      remove: async (messageId) => {
+        await request("remove_message", { messageId });
+        await refresh();
+      },
+      approve: async (message, allow, answer) => {
+        await request("respond_approval", {
+          messageId: message.id,
+          approvalId: message.approval?.id,
+          allow,
+          answer,
+        });
+        await refresh();
+      },
+    };
+  }, [deviceId, sessionId]);
+  return useMemo(
+    () =>
+      session
+        ? {
+            ...actions,
+            session: computerSessionView(deviceId, session),
+            online,
+            failed: new Set(
+              session.messages.filter((message) => message.failed).map((message) => message.id),
+            ),
+            artifacts: new Map(
+              session.messages.map((message) => [message.id, message.artifacts || []]),
+            ),
+          }
+        : undefined,
+    [actions, session, online],
+  );
+}

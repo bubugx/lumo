@@ -26,7 +26,11 @@ pub fn encrypt(secret: &str, room: &str, value: Value) -> Result<Value, String> 
         .map_err(|_| "无法加密远程消息")?;
     Ok(json!({"v":1,"nonce":STANDARD.encode(nonce),"data":STANDARD.encode(bytes)}))
 }
-pub fn decrypt(secret: &str, room: &str, packet: &Value) -> Result<Value, String> {
+#[cfg(test)]
+fn decrypt(secret: &str, room: &str, packet: &Value) -> Result<Value, String> {
+    decrypt_timed(secret, room, packet).map(|(value, _)| value)
+}
+pub fn decrypt_timed(secret: &str, room: &str, packet: &Value) -> Result<(Value, u64), String> {
     if packet["v"] != 1 {
         return Err("远程协议版本无效".into());
     }
@@ -47,13 +51,11 @@ pub fn decrypt(secret: &str, room: &str, packet: &Value) -> Result<Value, String
         )
         .map_err(|_| "无法验证远程消息")?;
     let body: Value = serde_json::from_slice(plain).map_err(|_| "远程消息格式错误")?;
-    if body["time"]
-        .as_u64()
-        .is_none_or(|t| t.abs_diff(crate::host_store::now()) > 120_000)
-    {
+    let time = body["time"].as_u64().ok_or("消息缺少有效时间")?;
+    if time.abs_diff(crate::host_store::now()) > 120_000 {
         return Err("消息已过期，请检查设备时间".into());
     }
-    Ok(body["value"].clone())
+    Ok((body["value"].clone(), time))
 }
 #[cfg(test)]
 mod tests {

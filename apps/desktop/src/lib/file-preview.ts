@@ -1,3 +1,5 @@
+import { computerReference } from "./computer-identity";
+import { openComputerSession, useComputerWorkspace } from "./computer-workspace";
 import { defaultUrlTransform } from "react-markdown";
 import { create } from "zustand";
 import { useHub } from "./store";
@@ -72,6 +74,26 @@ export function openArtifact(
   artifactMessageId?: string,
 ) {
   const hub = useHub.getState();
+  const remote = computerReference(sessionId);
+  if (remote) {
+    const active = useComputerWorkspace.getState().active;
+    const foreground =
+      source === "user" || (active?.deviceId === remote.deviceId && active.sessionId === remote.id);
+    if (foreground && (active?.deviceId !== remote.deviceId || active.sessionId !== remote.id))
+      openComputerSession(remote.deviceId, remote.id);
+    useFileRequest.setState((request) => ({
+      path,
+      sessionId,
+      revision: request.revision + 1,
+      diff,
+      diffRunId,
+      artifactMessageId,
+      foreground,
+    }));
+    if (foreground)
+      hub.update({ tool: "files", page: "workbench", pluginId: "", pluginSurface: "" });
+    return;
+  }
   if (
     source === "user" &&
     hub.page === "inbox" &&

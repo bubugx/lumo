@@ -126,9 +126,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
   return (
     <Modal title={`${agent.name} 账号实例`} onClose={onClose}>
       <div className="provider-accounts">
-        <p className="form-hint">
-          默认账号沿用本机 CLI 配置。新增账号使用独立登录目录，可分别用于会话和团队成员。
-        </p>
+        <p className="form-hint">默认账号沿用 CLI 配置，新增账号使用独立登录目录。</p>
         {!supportsInstances(agent) ? (
           <p className="form-hint">该 CLI 尚未提供已验证的独立账号接入，当前仅使用默认账号。</p>
         ) : (

@@ -7,6 +7,7 @@ import {
   Clock3,
   Folder,
   Inbox,
+  ListTodo,
   MoreHorizontal,
   Plus,
   Search,
@@ -82,7 +83,8 @@ function TaskCardContent({
   item,
   agentName,
   projectName,
-}: Pick<BoardProps, "agentName" | "projectName"> & { item: TaskInboxItem }) {
+  queueName,
+}: Pick<BoardProps, "agentName" | "projectName"> & { item: TaskInboxItem; queueName?: string }) {
   return (
     <>
       <span className="inbox-task-title">{item.title || "未命名任务"}</span>
@@ -101,6 +103,12 @@ function TaskCardContent({
           {inboxStageName(item)}
         </span>
       </span>
+      {queueName && (
+        <span className="inbox-task-queue">
+          <ListTodo size={11} aria-hidden="true" />
+          {queueName}
+        </span>
+      )}
       {item.automation?.enabled && !item.management?.archivedAt && (
         <span className="inbox-task-automation-label">
           自动执行 · 第 {item.management?.attempt || 0} 轮
@@ -247,39 +255,26 @@ export function TaskInboxBoard(props: BoardProps) {
       cancel();
     };
   }, []);
-  const columns = [
-    ...inboxStages.map((stage) => ({ ...stage, columnId: "" })),
-    ...(props.columns || []).map((column) => ({
-      id: column.stage,
-      label: column.name,
-      columnId: column.id,
-    })),
-  ];
-  const columnFor = (item: TaskInboxItem) =>
+  const queueFor = (item: TaskInboxItem) =>
     computerReference(item.id)?.deviceId !== props.workflowOwner
-      ? ""
-      : props.columns?.find(
-          (column) => column.id === item.automation?.columnId && column.stage === inboxStage(item),
-        )?.id || "";
+      ? undefined
+      : props.columns?.find((column) => column.id === item.automation?.columnId);
   return (
     <>
       <div className={`inbox-board-scroll${dragged ? " is-dragging" : ""}`} ref={board}>
         <div className={`inbox-board${props.compact ? " compact" : ""}`}>
-          {columns
+          {inboxStages
             .filter((stage) => props.visibleStages.includes(stage.id))
             .map((stage) => {
-              const items = props.items.filter(
-                (item) => inboxStage(item) === stage.id && columnFor(item) === stage.columnId,
-              );
+              const items = props.items.filter((item) => inboxStage(item) === stage.id);
               const invalid = !!dragged && !draggingValid(stage.id);
               const EmptyIcon = props.filtered ? Search : Inbox;
               return (
                 <section
-                  key={stage.columnId || stage.id}
+                  key={stage.id}
                   className={`inbox-column${invalid ? " drop-disabled" : ""}${drop?.stage === stage.id ? " drop-active" : ""}`}
                   data-stage={stage.id}
-                  data-board-column={stage.columnId ? undefined : stage.id}
-                  data-workflow-column={stage.columnId || undefined}
+                  data-board-column={stage.id}
                   aria-label={stage.label}
                   aria-disabled={invalid || undefined}
                 >
@@ -306,7 +301,7 @@ export function TaskInboxBoard(props: BoardProps) {
                     <Button
                       className="icon-button"
                       aria-label={`在${stage.label}新建任务`}
-                      disabled={props.busy || !!stage.columnId}
+                      disabled={props.busy}
                       onClick={() => props.onCreate(stage.id)}
                     >
                       <Plus size={15} />
@@ -318,7 +313,7 @@ export function TaskInboxBoard(props: BoardProps) {
                         {
                           label: "新建任务",
                           onSelect: () => props.onCreate(stage.id),
-                          disabled: props.busy || !!stage.columnId,
+                          disabled: props.busy,
                         },
                         {
                           label: "选择本列任务",
@@ -329,7 +324,7 @@ export function TaskInboxBoard(props: BoardProps) {
                         {
                           label: "隐藏此列",
                           onSelect: () => props.onHide(stage.id),
-                          disabled: props.visibleStages.length === 1 || !!stage.columnId,
+                          disabled: props.visibleStages.length === 1,
                         },
                         {
                           label: "永久删除本列任务",
@@ -408,6 +403,7 @@ export function TaskInboxBoard(props: BoardProps) {
                               item={item}
                               agentName={props.agentName}
                               projectName={props.projectName}
+                              queueName={queueFor(item)?.name}
                             />
                           </Button>
                           {!props.selecting && (
@@ -463,8 +459,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                               ...(props.columns || [])
                                                 .filter(
                                                   (column) =>
-                                                    column.stage === inboxStage(item) &&
-                                                    column.id !== columnFor(item),
+                                                    column.id !== item.automation?.columnId,
                                                 )
                                                 .map((column) => ({
                                                   label: `移入${column.name}`,
@@ -513,13 +508,7 @@ export function TaskInboxBoard(props: BoardProps) {
                           size="compact"
                           className="inbox-column-empty"
                           image={<EmptyIcon size={28} strokeWidth={1.5} />}
-                          title={
-                            props.filtered
-                              ? "没有匹配的任务"
-                              : stage.columnId
-                                ? `暂无${stage.label}任务`
-                                : emptyColumn[stage.id]
-                          }
+                          title={props.filtered ? "没有匹配的任务" : emptyColumn[stage.id]}
                         >
                           {props.filtered && (
                             <Button
@@ -557,6 +546,7 @@ export function TaskInboxBoard(props: BoardProps) {
                 item={dragged}
                 agentName={props.agentName}
                 projectName={props.projectName}
+                queueName={queueFor(dragged)?.name}
               />
             </div>
             <span className="inbox-task-menu">

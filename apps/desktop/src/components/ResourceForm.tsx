@@ -26,11 +26,13 @@ export function ResourceForm({
   resource,
   onSave,
   onCancel,
+  children,
 }: {
   kind: "skill" | "rule" | "knowledge";
   resource?: Resource;
   onSave: (name: string, content: string) => Promise<void>;
   onCancel: () => void;
+  children?: React.ReactNode;
 }) {
   const [initial] = useState(() => {
     try {
@@ -79,6 +81,7 @@ export function ResourceForm({
           .finally(() => setBusy(false));
       }}
     >
+      {children}
       <label>
         名称
         <UiInput
@@ -150,7 +153,7 @@ export function ResourceForm({
                   placeholder="多个关键词用逗号分隔"
                 />
               </label>
-              <p className="muted">匹配当前任务、目标及补充消息时自动应用，也可通过 / 主动引用。</p>
+              <p className="muted">按所选场景和关键词匹配，也可用 / 引用。</p>
             </fieldset>
           )}
         </>

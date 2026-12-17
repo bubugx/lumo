@@ -75,7 +75,11 @@ import {
   inboxStageName,
   type InboxBoardStage,
 } from "./TaskInboxBoard";
-import { TaskAutomationToolbar, TaskAutomationFields } from "./TaskAutomation";
+import {
+  TaskAutomationToolbar,
+  TaskAutomationFields,
+  defaultTaskAutomation,
+} from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
@@ -94,6 +98,7 @@ type Preferences = {
   hidden: InboxBoardStage[];
   compact: boolean;
   sidebar: boolean;
+  sidebarWidth: number;
   detailWidth: number;
 };
 const preferenceKey = "lumo.task-board.preferences.v1";
@@ -106,12 +111,15 @@ function preferences(): Preferences {
         : [],
       compact: !!saved.compact,
       sidebar: saved.sidebar !== false,
+      sidebarWidth: Number.isFinite(saved.sidebarWidth)
+        ? Math.max(180, Math.min(420, saved.sidebarWidth))
+        : 220,
       detailWidth: Number.isFinite(saved.detailWidth)
         ? Math.max(445, Math.min(1400, saved.detailWidth))
         : 760,
     };
   } catch {
-    return { hidden: [], compact: false, sidebar: true, detailWidth: 760 };
+    return { hidden: [], compact: false, sidebar: true, sidebarWidth: 220, detailWidth: 760 };
   }
 }
 const viewNames: Record<View, string> = {
@@ -182,6 +190,20 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
   const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
+  const [queue, setQueue] = useState("");
+  const workflowOwner = ["local", "all"].includes(computerPage.scope)
+    ? undefined
+    : computerPage.scope;
+  const queueMatches = (entry: TaskInboxItem, id: string) =>
+    computerReference(entry.id)?.deviceId === workflowOwner && entry.automation?.columnId === id;
+  useEffect(() => {
+    if (
+      queue &&
+      automationSettings &&
+      !automationSettings.columns.some((column) => column.id === queue)
+    )
+      setQueue("");
+  }, [automationSettings, queue]);
   const [batchResults, setBatchResults] = useState<{ title: string; result: string }[]>();
   const [importingResources, setImportingResources] = useState(false);
   const request = useRef(0),
@@ -382,7 +404,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       computerPage.scope === "all" || computerPage.scope === "local"
         ? undefined
         : computerPage.scope;
-    setDraft(inboxDraft());
+    const next = inboxDraft();
+    if (queue)
+      next.automation = { ...defaultTaskAutomation(), ...next.automation, columnId: queue };
+    setDraft(next);
     setCreateStage(stage);
     setEvidence("");
     creationKey.current = uid();
@@ -608,6 +633,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     .filter(
       (entry) =>
         matchesView(entry, view) &&
+        (!queue || queueMatches(entry, queue)) &&
         (!project || taskInboxWorkspaceIds(entry).includes(project)) &&
         (!source || entry.source.kind === source) &&
         (!query ||
@@ -639,9 +665,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           : ""
         : taskInboxMissing({ ...draft, projectRequired: false, requiredParameters: [] }) ||
           (createStage === "running" ? taskInboxExecutionUnavailable(draft, hub) : "");
-  const chooseView = (next: View, projectId = "") => {
+  const chooseView = (next: View, projectId = "", queueId = "") => {
     setView(next);
     setProject(projectId);
+    setQueue(queueId);
     setItem(undefined);
     setChecked([]);
   };
@@ -930,15 +957,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     </Button>
                   </>
                 )}
-                {remoteComputer ===
-                  (["local", "all"].includes(computerPage.scope)
-                    ? undefined
-                    : computerPage.scope) &&
+                {remoteComputer === workflowOwner &&
                   !!automationSettings &&
-                  (!!item.automation?.columnId ||
-                    automationSettings.columns.some(
-                      (column) => column.stage === taskInboxStage(item),
-                    )) && (
+                  (!!item.automation?.columnId || !!automationSettings.columns.length) && (
                     <div className="inbox-field">
                       <span>任务队列</span>
                       <Select
@@ -950,21 +971,20 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                           { value: "", label: "默认队列" },
                           ...(item.automation?.columnId &&
                           !automationSettings.columns.some(
-                            (column) =>
-                              column.id === item.automation?.columnId &&
-                              column.stage === taskInboxStage(item),
+                            (column) => column.id === item.automation?.columnId,
                           )
                             ? [
                                 {
                                   value: item.automation.columnId,
-                                  label: "原业务队列（阶段已变化）",
+                                  label: "队列已不可用，请重新选择",
                                   disabled: true,
                                 },
                               ]
                             : []),
-                          ...automationSettings.columns
-                            .filter((column) => column.stage === taskInboxStage(item))
-                            .map((column) => ({ value: column.id, label: column.name })),
+                          ...automationSettings.columns.map((column) => ({
+                            value: column.id,
+                            label: column.name,
+                          })),
                         ]}
                       />
                     </div>
@@ -1192,114 +1212,162 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       )}
       <div
         className={`task-inbox-page task-board-page${prefs.sidebar ? "" : " sidebar-collapsed"}`}
+        style={{ "--inbox-sidebar-width": `${prefs.sidebarWidth}px` } as CSSProperties}
       >
-        <aside className="inbox-management-sidebar" aria-label="任务管理导航">
-          <div className="inbox-sidebar-title">
-            <span>任务</span>
-            <Button
-              className="icon-button"
-              aria-label="收起任务导航"
-              onClick={() => updatePrefs({ sidebar: false })}
-            >
-              <PanelLeft size={16} />
-            </Button>
-          </div>
-          <div className="inbox-sidebar-scroll">
-            <Button
-              className="secondary inbox-sidebar-new"
-              disabled={!!busy}
-              onClick={() => create()}
-            >
-              <Plus size={15} />
-              新建任务
-            </Button>
-            <div className="inbox-sidebar-label">任务视图</div>
-            <nav aria-label="任务视图">
-              {views.map(({ id, icon: Icon }) => (
-                <Button
-                  key={id}
-                  className={`inbox-sidebar-view${view === id && !project ? " active" : ""}`}
-                  onClick={() => chooseView(id)}
-                  aria-current={view === id && !project ? "page" : undefined}
-                >
-                  <Icon size={15} />
-                  <span>{viewNames[id]}</span>
-                  <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
-                </Button>
-              ))}
-            </nav>
-            {!!projects.length && (
-              <div className="inbox-project-groups">
-                <div className="inbox-sidebar-label">项目任务</div>
-                {projects.map((id) => {
-                  const entries = items.filter(
-                    (entry) =>
-                      taskInboxWorkspaceIds(entry).includes(id) &&
-                      entry.executionLinked &&
-                      entry.sessionId &&
-                      entry.runId,
-                  );
-                  const folded = collapsed.includes(id);
-                  return (
-                    <section key={id} className="inbox-project-group">
-                      <div className="inbox-project-heading">
-                        <Button
-                          className="icon-button"
-                          aria-label={`${folded ? "展开" : "收起"}项目任务：${projectName(id)}`}
-                          onClick={() =>
-                            setCollapsed((previous) =>
-                              folded ? previous.filter((value) => value !== id) : [...previous, id],
-                            )
+        <aside
+          className="inbox-management-sidebar"
+          aria-label="任务管理导航"
+          aria-hidden={!prefs.sidebar}
+        >
+          <div className="inbox-sidebar-content" inert={!prefs.sidebar}>
+            <div className="inbox-sidebar-title">
+              <span>任务</span>
+              <Button
+                className="icon-button"
+                aria-label="收起任务导航"
+                onClick={() => updatePrefs({ sidebar: false })}
+              >
+                <PanelLeft size={16} />
+              </Button>
+            </div>
+            <div className="inbox-sidebar-scroll">
+              <Button
+                className="secondary inbox-sidebar-new"
+                disabled={!!busy}
+                onClick={() => create()}
+              >
+                <Plus size={15} />
+                新建任务
+              </Button>
+              <div className="inbox-sidebar-label">任务视图</div>
+              <nav aria-label="任务视图">
+                {views.map(({ id, icon: Icon }) => (
+                  <Button
+                    key={id}
+                    className={`inbox-sidebar-view${view === id && !project && !queue ? " active" : ""}`}
+                    onClick={() => chooseView(id)}
+                    aria-current={view === id && !project && !queue ? "page" : undefined}
+                  >
+                    <Icon size={15} />
+                    <span>{viewNames[id]}</span>
+                    <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
+                  </Button>
+                ))}
+              </nav>
+              {!!automationSettings?.columns.length && (
+                <div className="inbox-queue-groups">
+                  <div className="inbox-sidebar-label">
+                    {computerPage.scope === "all" ? "本机任务队列" : "任务队列"}
+                  </div>
+                  <nav aria-label="任务队列">
+                    {automationSettings.columns.map((column) => (
+                      <Button
+                        key={column.id}
+                        className={`inbox-sidebar-view${queue === column.id ? " active" : ""}`}
+                        aria-label={`查看队列：${column.name}`}
+                        aria-current={queue === column.id ? "page" : undefined}
+                        onClick={() => chooseView("all", "", column.id)}
+                      >
+                        <ListTodo size={15} aria-hidden="true" />
+                        <span>{column.name}</span>
+                        <small>
+                          {
+                            items.filter(
+                              (entry) =>
+                                !entry.management?.archivedAt && queueMatches(entry, column.id),
+                            ).length
                           }
-                        >
-                          {folded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                        </Button>
-                        <Button
-                          className={project === id ? "active" : ""}
-                          aria-label={`筛选项目：${projectName(id)}`}
-                          onClick={() => chooseView("all", id)}
-                        >
-                          <Folder size={14} />
-                          <span>{projectName(id)}</span>
-                          <small>{entries.length}</small>
-                        </Button>
-                      </div>
-                      {!folded && (
-                        <div className="inbox-project-task-list">
-                          {entries.map((entry) => (
-                            <Button
-                              key={entry.id}
-                              className={item?.id === entry.id ? "active" : ""}
-                              onClick={() => void open(entry)}
-                              aria-label={`查看项目任务：${entry.title}`}
-                            >
-                              <span className={`inbox-project-task-dot ${taskInboxStage(entry)}`} />
-                              <span>{entry.title}</span>
-                            </Button>
-                          ))}
+                        </small>
+                      </Button>
+                    ))}
+                  </nav>
+                </div>
+              )}
+              {!!projects.length && (
+                <div className="inbox-project-groups">
+                  <div className="inbox-sidebar-label">项目任务</div>
+                  {projects.map((id) => {
+                    const entries = items.filter(
+                      (entry) =>
+                        taskInboxWorkspaceIds(entry).includes(id) &&
+                        entry.executionLinked &&
+                        entry.sessionId &&
+                        entry.runId,
+                    );
+                    const folded = collapsed.includes(id);
+                    return (
+                      <section key={id} className="inbox-project-group">
+                        <div className="inbox-project-heading">
+                          <Button
+                            className="icon-button"
+                            aria-label={`${folded ? "展开" : "收起"}项目任务：${projectName(id)}`}
+                            onClick={() =>
+                              setCollapsed((previous) =>
+                                folded
+                                  ? previous.filter((value) => value !== id)
+                                  : [...previous, id],
+                              )
+                            }
+                          >
+                            {folded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                          </Button>
+                          <Button
+                            className={project === id ? "active" : ""}
+                            aria-label={`筛选项目：${projectName(id)}`}
+                            onClick={() => chooseView("all", id)}
+                          >
+                            <Folder size={14} />
+                            <span>{projectName(id)}</span>
+                            <small>{entries.length}</small>
+                          </Button>
                         </div>
-                      )}
-                    </section>
-                  );
-                })}
-              </div>
-            )}
+                        {!folded && (
+                          <div className="inbox-project-task-list">
+                            {entries.map((entry) => (
+                              <Button
+                                key={entry.id}
+                                className={item?.id === entry.id ? "active" : ""}
+                                onClick={() => void open(entry)}
+                                aria-label={`查看项目任务：${entry.title}`}
+                              >
+                                <span
+                                  className={`inbox-project-task-dot ${taskInboxStage(entry)}`}
+                                />
+                                <span>{entry.title}</span>
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <footer className="inbox-sidebar-bottom">
+              <Button
+                onClick={() => {
+                  if (computerPage.scope !== "local" && computerPage.scope !== "all") {
+                    localHub.notify("接入配置由执行电脑管理，请在该电脑的设置中查看。");
+                    return;
+                  }
+                  setSources(true);
+                }}
+              >
+                <Cable size={16} aria-hidden="true" />
+                <span>接入与测试</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </footer>
+            <ResizeHandle
+              label="调整任务导航宽度"
+              value={prefs.sidebarWidth}
+              min={180}
+              max={420}
+              onChange={(sidebarWidth) => updatePrefs({ sidebarWidth })}
+              onCollapse={() => updatePrefs({ sidebar: false })}
+            />
           </div>
-          <footer className="inbox-sidebar-bottom">
-            <Button
-              onClick={() => {
-                if (computerPage.scope !== "local" && computerPage.scope !== "all") {
-                  localHub.notify("接入配置由执行电脑管理，请在该电脑的设置中查看。");
-                  return;
-                }
-                setSources(true);
-              }}
-            >
-              <Cable size={16} aria-hidden="true" />
-              <span>接入与测试</span>
-              <ChevronRight size={14} aria-hidden="true" />
-            </Button>
-          </footer>
         </aside>
         <main className="inbox-workbench-main">
           <header className="inbox-workbench-header">
@@ -1315,11 +1383,16 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <Select
               label="任务视图"
               value={view}
-              onValueChange={(value) => chooseView(value as View)}
+              onValueChange={(value) => chooseView(value as View, project, queue)}
               options={views.map(({ id }) => ({ value: id, label: viewNames[id] }))}
             />
             <ComputerScopePicker section="tasks" />
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
+            {queue && (
+              <span className="inbox-header-scope">
+                {automationSettings?.columns.find((column) => column.id === queue)?.name}
+              </span>
+            )}
             <span className="inbox-header-spacer" />
             <TaskAutomationToolbar
               deviceId={
@@ -1337,7 +1410,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               align="end"
               trigger={
                 <Button
-                  className={`inbox-header-button${query || source || project ? " active" : ""}`}
+                  className={`inbox-header-button${query || source || project || queue ? " active" : ""}`}
                   aria-label="任务筛选"
                 >
                   <Filter size={15} />
@@ -1384,12 +1457,27 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       .map((workspace) => ({ value: workspace.id, label: workspace.name })),
                   ]}
                 />
+                {!!automationSettings?.columns.length && (
+                  <Select
+                    label="筛选任务队列"
+                    value={queue}
+                    onValueChange={setQueue}
+                    options={[
+                      { value: "", label: "全部队列" },
+                      ...automationSettings.columns.map((column) => ({
+                        value: column.id,
+                        label: column.name,
+                      })),
+                    ]}
+                  />
+                )}
                 <Button
                   className="secondary"
                   onClick={() => {
                     setQuery("");
                     setSource("");
                     setProject("");
+                    setQueue("");
                   }}
                 >
                   清除筛选
@@ -1581,9 +1669,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               <TaskInboxBoard
                 items={visible}
                 columns={automationSettings?.columns}
-                workflowOwner={
-                  ["local", "all"].includes(computerPage.scope) ? undefined : computerPage.scope
-                }
+                workflowOwner={workflowOwner}
                 onQueue={(entry, columnId) => manage(entry, "queue", columnId || "")}
                 isReadOnly={isComputerSessionExecution}
                 selectedId={item?.id}
@@ -1592,11 +1678,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 busy={!!busy}
                 visibleStages={visibleStages}
                 compact={prefs.compact}
-                filtered={!!query || !!source || !!project}
+                filtered={!!query || !!source || !!project || !!queue}
                 onResetFilters={() => {
                   setQuery("");
                   setSource("");
                   setProject("");
+                  setQueue("");
                 }}
                 agentName={agentName}
                 projectName={projectName}
@@ -1660,6 +1747,30 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
                 />
               </div>
+              {!!automationSettings?.columns.length && (
+                <div className="inbox-field">
+                  <span>任务队列</span>
+                  <Select
+                    label="新任务所属队列"
+                    value={draft.automation?.columnId || ""}
+                    disabled={!!busy}
+                    onValueChange={(columnId) =>
+                      change("automation", {
+                        ...defaultTaskAutomation(),
+                        ...draft.automation,
+                        columnId: columnId || undefined,
+                      })
+                    }
+                    options={[
+                      { value: "", label: "默认队列" },
+                      ...automationSettings.columns.map((column) => ({
+                        value: column.id,
+                        label: column.name,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
               <TaskInboxFields
                 key={creationKey.current}
                 draft={draft}

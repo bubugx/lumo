@@ -2,8 +2,21 @@
   --motion-fast: 120ms;
   --motion-enter: 180ms;
   --motion-exit: 120ms;
+  --motion-layout: 260ms;
+  --motion-ease-layout: cubic-bezier(0.65, 0, 0.35, 1);
   --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+@keyframes lumo-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 :is(.popover-content, .menu-content, .select-content, .lumo-select-menu, .lumo-tooltip) {

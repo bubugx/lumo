@@ -1039,7 +1039,7 @@ export const Conversation = memo(function Conversation({
                       workspaceId,
                       name: session?.name || "新会话",
                     }}
-                    disabled={!workspaceId || hidden}
+                    disabled={hidden || !!session?.archivedAt}
                   />
                   {busy && <ComposerSendButton busy onClick={() => void s.stop(session?.id)} />}
                   {(!busy || hasInput) && (

@@ -255,3 +255,116 @@ test("an unchanged receipt arriving after a newer preview cannot mark stale cont
   expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
   expect(h.client.state.snapshot.sessions[0].historyVersion).toBe("epoch:9");
 });
+
+test("a restored connection cannot reuse the previous connection's rejected view promise", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a"), connectionEpoch: 10 });
+  let failOld!: (error: Error) => void;
+  let finishCurrent!: (value: any) => void;
+  const request = vi
+    .spyOn(h.client, "request")
+    .mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failOld = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCurrent = resolve;
+        }),
+    );
+  const old = h.registry.viewSession(h.id, "a");
+  const rejected = expect(old).rejects.toThrow("old socket closed");
+  failOld(Error("old socket closed"));
+  // Reconnection publishes synchronously, before the rejected view's finally
+  // microtask has removed its in-flight entry.
+  h.client.update({ status: "connected", connectionEpoch: 11 });
+  const current = h.registry.viewSession(h.id, "a");
+  expect(current).not.toBe(old);
+  expect(request).toHaveBeenCalledTimes(2);
+  await rejected;
+  expect(h.registry.viewSession(h.id, "a")).toBe(current);
+  finishCurrent({ sessionId: "a", version: "epoch:1", unchanged: true });
+  await current;
+  expect(h.client.state.snapshot.selectedSessionId).toBe("a");
+});
+
+test("a late view result cannot overwrite a snapshot from a newer connection epoch", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a"), connectionEpoch: 1 });
+  let finish!: (value: any) => void;
+  vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const old = h.registry.viewSession(h.id, "a");
+  h.client.update({ snapshot: cachedSnapshot("b"), connectionEpoch: 2 });
+  finish({ sessionId: "a", version: "epoch:1", snapshot: cachedSnapshot("a") });
+  await old;
+  expect(h.client.state.snapshot.selectedSessionId).toBe("b");
+});
+
+test.each(["resolve", "reject"])(
+  "switching computers classifies a late %s as device_switched",
+  async (outcome) => {
+    const link = pairingLink(
+      "https://relay.example.com",
+      "room".repeat(8),
+      "token".repeat(8),
+      encode64(new Uint8Array(32)),
+    );
+    const clients: DeviceChannel[] = [];
+    const registry = new DeviceRegistry(
+      {
+        readRegistry: async () =>
+          JSON.stringify({
+            devices: [
+              { id: "switch-first-0001", name: "第一台" },
+              { id: "switch-second-0002", name: "第二台" },
+            ],
+          }),
+        readLink: async () => link,
+        readLegacy: async () => null,
+        writeRegistry: async () => {},
+        writeLink: async () => {},
+        removeLink: async () => {},
+        removeLegacy: async () => {},
+      },
+      () => {
+        const client = new DeviceChannel({
+          name: "QA",
+          randomBytes: (n) => new Uint8Array(n),
+          uuid: () => crypto.randomUUID(),
+          storage: {
+            getItem: async () => null,
+            setItem: async () => {},
+            removeItem: async () => {},
+          },
+        });
+        clients.push(client);
+        return client;
+      },
+      () => "unused-id",
+    );
+    registry.setActive(false);
+    await registry.restore();
+    clients.forEach((client) => client.update({ status: "connected" }));
+    let finish!: () => void;
+    vi.spyOn(clients[0], "request").mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () => (outcome === "resolve" ? resolve("old history") : reject(Error("closed")));
+        }),
+    );
+    const old = registry.request("message_history");
+    const rejection = expect(old).rejects.toMatchObject({ code: "device_switched" });
+    await registry.switchDevice("switch-second-0002");
+    finish();
+    await rejection;
+    expect(registry.state.activeDeviceId).toBe("switch-second-0002");
+  },
+);

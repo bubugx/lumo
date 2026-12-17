@@ -26,3 +26,14 @@ it("counts real review and permission requests without counting accepted manual 
   ).toBe(true);
   expect(taskInboxNeedsAttention({ ...item, state: "dismissed", stage: "ready" })).toBe(false);
 });
+
+it("includes queue confirmation in attention even when the task allows automatic execution", () => {
+  const item = { state: "pending", stage: "ready", automation: { enabled: true } } as TaskInboxItem;
+  expect(taskInboxNeedsAttention(item)).toBe(false);
+  expect(
+    taskInboxNeedsAttention({
+      ...item,
+      management: { queueConfirmationRequired: true } as TaskInboxItem["management"],
+    }),
+  ).toBe(true);
+});

@@ -1,5 +1,4 @@
 import { VoiceSettingsPanel } from "./VoiceInput";
-import { RefreshButton } from "./RefreshButton";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
 import {
@@ -15,9 +14,8 @@ import { Avatar } from "./Avatar";
 import { version as clientVersion } from "../../package.json";
 import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
-import { McpAuthorization } from "./McpAuthorization";
 import { PluginIcon } from "./PluginIcon";
-import { memo, useState, useEffect, useMemo, useRef, lazy, Suspense } from "react";
+import { memo, useState, useEffect, useRef, lazy, Suspense } from "react";
 const RoleRecords = lazy(() => import("./RoleRecords").then((m) => ({ default: m.RoleRecords })));
 const MemorySettings = lazy(() =>
   import("./MemorySettings").then((m) => ({ default: m.MemorySettings })),
@@ -25,7 +23,6 @@ const MemorySettings = lazy(() =>
 const NotificationSettings = lazy(() =>
   import("./NotificationSettings").then((m) => ({ default: m.NotificationSettings })),
 );
-import { open } from "@tauri-apps/plugin-dialog";
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
   Check,
@@ -45,7 +42,6 @@ import {
   Puzzle,
   RefreshCw,
   Save,
-  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -54,12 +50,12 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, errorText, uid } from "../lib/bridge";
-import type { Agent, Profile, Resource, Role } from "../lib/types";
+import type { Agent, Profile, Role } from "../lib/types";
 import { Companion } from "./Companion";
 import { Select, SelectField } from "./Select";
-import { McpForm } from "./McpForm";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
-import { ResourceForm } from "./ResourceForm";
+import { RuleManagement } from "./RuleManagement";
+import { Resources } from "./ResourceManagement";
 import { AvatarPicker } from "./AvatarPicker";
 import { Appearance } from "./Appearance";
 import type { CompanionState } from "../lib/companion-motion";
@@ -171,13 +167,10 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
       <main
         className={`settings-content ${["roles", "skill", "mcp", "rule", "knowledge", "plugins", "agents", "models", "import"].includes(tab) ? "management-catalog" : ""}`}
       >
-        <div className="settings-page-body">
+        <div className="settings-page-body" key={tab}>
           {tab === "import" ? (
             <section className="agent-import-page">
-              <Heading
-                title="从 Agent 导入"
-                description="导入已有的历史会话、MCP、Skills、规则和工作指引，也可以选择来源目录。"
-              />
+              <Heading title="从 Agent 导入" description="导入历史会话与配置" />
               <AgentImport />
             </section>
           ) : tab === "updates" ? (
@@ -212,6 +205,8 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             <KnowledgeLibrary target={target} />
           ) : tab === "plugins" ? (
             <Plugins target={target} />
+          ) : tab === "rule" ? (
+            <RuleManagement target={target} />
           ) : (
             <Resources key={tab} kind={tab} target={target} />
           )}
@@ -252,7 +247,6 @@ function General() {
         <div className="setting-row">
           <div>
             <strong>本机资源目录</strong>
-            <p>MCP、Skills、规则、知识库和插件统一保存在这里。</p>
             <code className="resource-directory">{s.libraryRoot || "~/.lumo"}</code>
           </div>
           <UiButton
@@ -269,11 +263,10 @@ function General() {
         </div>
       </section>
       <section className="setting-section">
-        <h2>使用引导</h2>
+        <h2>帮助</h2>
         <div className="setting-row">
           <div>
-            <strong>重新认识 Lumo</strong>
-            <p>了解工作台、团队和资源能力，或从已有 Agent 导入配置。</p>
+            <strong>新手引导</strong>
           </div>
           <UiButton
             className="secondary"
@@ -290,7 +283,6 @@ function General() {
             <Companion status={state} />
           </div>
           <div className="pet-controls">
-            <p>Lumo 在独立的透明窗口中陪你工作。</p>
             <Select
               label="预览Lumo状态"
               value={state}
@@ -316,13 +308,12 @@ function General() {
         <div className="setting-row">
           <div>
             <strong>会话与配置</strong>
-            <p>会话、配置、API Key 和 OAuth 令牌均保存在本机应用目录。</p>
-            <p>Codex 会话与 Codex 客户端的历史记录分开保存。</p>
+            <p>会话与凭据保存在本机应用目录；Codex 历史记录独立保存。</p>
           </div>
           <Badge>本地</Badge>
         </div>
       </section>
-      <p className="version">Lumo {clientVersion} · Tauri 2</p>
+      <p className="version">Lumo {clientVersion}</p>
     </>
   );
 }
@@ -335,7 +326,7 @@ function Agents() {
   const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
   return (
     <>
-      <Heading title="Agents" description="自动发现本机安装的 Agent CLI。">
+      <Heading title="Agents">
         <UiButton className="secondary" onClick={() => setInstalling(true)}>
           <Download size={14} />
           安装管理
@@ -355,23 +346,31 @@ function Agents() {
               <article className="setting-row" key={a.id}>
                 <AgentMark agent={a} />
                 <div>
-                  <strong>{a.name}</strong>
-                  <p>{d?.version || d?.path || a.command}</p>
-                  <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
-                    <span>
-                      {
+                  <div className="agent-name-line">
+                    <strong>{a.name}</strong>
+                    <span className={`agent-readiness ${d?.readiness || "unknown"}`}>
+                      <span>
                         {
-                          ready: "已就绪",
-                          login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
-                          unknown: "状态待确认",
-                          unavailable: "需要修复",
-                        }[d?.readiness || "unknown"]
-                      }
-                    </span>{" "}
-                    {d?.readiness === "login_required" && a.protocol === "claude"
-                      ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
-                      : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
+                          {
+                            ready: "已就绪",
+                            login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
+                            unknown: "状态待确认",
+                            unavailable: "需要修复",
+                          }[d?.readiness || "unknown"]
+                        }
+                      </span>
+                    </span>
+                  </div>
+                  <p className="agent-version" title={d?.version || d?.path || a.command}>
+                    {d?.version || d?.path || a.command}
                   </p>
+                  {d?.readiness !== "ready" && (
+                    <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
+                      {d?.readiness === "login_required" && a.protocol === "claude"
+                        ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
+                        : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
+                    </p>
+                  )}
                 </div>
                 {supportsInstances(a) && (
                   <UiButton className="secondary" onClick={() => setAccounts(a)}>
@@ -433,7 +432,7 @@ function Models() {
     [results, setResults] = useState<Record<string, string>>({});
   return (
     <>
-      <Heading title="模型" description="使用 Agent 原生登录，或配置自己的模型供应商。">
+      <Heading title="模型">
         <UiButton
           className="primary"
           onClick={() =>
@@ -457,7 +456,7 @@ function Models() {
           <ShieldCheck size={22} />
           <div>
             <strong>Agent 原生配置</strong>
-            <p>使用 CLI 已有的登录和模型设置。</p>
+            <p>沿用 CLI 登录与模型</p>
           </div>
           <Badge>默认</Badge>
         </article>
@@ -500,10 +499,13 @@ function Models() {
             </UiButton>
           </article>
         ))}
-      <p className="form-hint">
-        Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按 CLI
-        支持的模型能力切换。
-      </p>
+      <details className="settings-help">
+        <summary>接口兼容性</summary>
+        <p className="form-hint">
+          Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按 CLI
+          支持的模型能力切换。
+        </p>
+      </details>
       {editing && <ModelForm profile={editing} onClose={() => setEditing(null)} />}
     </>
   );
@@ -575,7 +577,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
   });
   return (
     <>
-      <Heading title="团队角色" description="用 Agent、模型与预定义身份组成团队成员。">
+      <Heading title="团队角色">
         <UiButton
           className="primary"
           onClick={() =>
@@ -684,379 +686,6 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
     </>
   );
 });
-function serviceEntries(content: string): [string, Record<string, unknown>][] {
-  try {
-    const document = JSON.parse(content);
-    const entries = Object.entries(document?.mcpServers ?? document ?? {});
-    return entries.filter(
-      (entry): entry is [string, Record<string, unknown>] =>
-        !!entry[0].trim() && !!entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]),
-    );
-  } catch {
-    return [];
-  }
-}
-function Resources({
-  kind,
-  target,
-}: {
-  kind: "mcp" | "skill" | "rule" | "knowledge";
-  target?: SettingsTarget;
-}) {
-  const s = useHub(
-      useShallow((state) => ({
-        resources: state.resources,
-        libraryRoot: state.libraryRoot,
-        workspaces: state.workspaces,
-        update: state.update,
-        scan: state.scan,
-        notify: state.notify,
-      })),
-    ),
-    [editing, setEditing] = useState<Resource | null>(null),
-    [creating, setCreating] = useState(false),
-    [busy, setBusy] = useState("");
-  useEffect(() => {
-    const item = s.resources.find(
-      (resource) => resource.id === target?.itemId && resource.kind === kind,
-    );
-    if (item) setEditing(item);
-  }, [target, kind]);
-  const [removing, setRemoving] = useState<Resource | null>(null);
-  const [query, setQuery] = useState("");
-  const title = {
-    mcp: "MCP 工具",
-    skill: "Skills",
-    rule: "规则",
-    knowledge: "知识库",
-  }[kind];
-  const resources = useMemo(
-    () =>
-      s.resources
-        .filter((resource) => resource.kind === kind)
-        .map((resource) => {
-          const servers = kind === "mcp" ? serviceEntries(resource.content) : [];
-          const label = servers.length === 1 ? servers[0][0] : resource.name;
-          return { resource, servers, label };
-        }),
-    [s.resources, kind],
-  ).filter(({ resource, servers, label }) =>
-    matchesSearch(query, label, resource.path, ...servers.map(([name]) => name)),
-  );
-  const rootFor = (r: Resource) =>
-    [s.libraryRoot, ...s.workspaces.map((w) => w.path)]
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length)
-      .find((root) => r.path.startsWith(root + "/"));
-  const save = async (name: string, content: string) => {
-    if (editing) {
-      const cwd = rootFor(editing);
-      if (!cwd) throw Error("无法找到资源所在项目");
-      await call("write_workspace_file", { cwd, path: editing.path, content });
-    } else {
-      await call("create_resource", { kind, name, content });
-    }
-    await s.scan();
-    if (editing && kind === "mcp") {
-      const hub = useHub.getState();
-      const servers = serviceEntries(content);
-      const original = serviceEntries(editing.content);
-      hub.update({
-        resources: hub.resources.map((resource) => {
-          if (resource.id !== editing.id) return resource;
-          const filename = editing.path
-            .split(/[\\/]/)
-            .at(-1)
-            ?.replace(/\.json$/i, "");
-          const label =
-            servers.length === 1
-              ? name
-              : original.length === 1
-                ? filename || resource.name
-                : resource.name;
-          return { ...resource, content, name: label };
-        }),
-      });
-    }
-    setEditing(null);
-    setCreating(false);
-  };
-  const importFile = async () => {
-    if (busy) return;
-    setBusy("import");
-    const imported: Resource[] = [];
-    const failures: string[] = [];
-    try {
-      const selected =
-        kind === "skill"
-          ? await call<string[]>("pick_skill_sources")
-          : await open({
-              title: `导入${title}`,
-              multiple: true,
-              filters: [{ name: "Markdown 文档", extensions: ["md", "txt"] }],
-            });
-      const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
-      if (!paths.length) return;
-      for (const path of [...new Set(paths)]) {
-        try {
-          const resource = await call<Resource>("import_resource", {
-            kind,
-            path,
-          });
-          imported.push(resource);
-          const latest = useHub.getState();
-          latest.update({
-            resources: [
-              ...latest.resources.filter((r) => r.id !== resource.id),
-              { ...resource, enabled: true },
-            ],
-          });
-        } catch (e) {
-          failures.push(`${path.split("/").pop()}：${errorText(e)}`);
-        }
-      }
-      if (imported.length) {
-        await useHub.getState().scan();
-        await useHub.getState().save();
-      }
-      s.notify(
-        [imported.length ? `已导入 ${imported.length} 项` : "", ...failures]
-          .filter(Boolean)
-          .join("\n"),
-      );
-    } catch (e) {
-      s.notify(errorText(e));
-    } finally {
-      setBusy("");
-    }
-  };
-  return (
-    <>
-      <Heading
-        title={title}
-        description={
-          kind === "mcp"
-            ? "连接本地或远程 MCP 服务，自动发现 OAuth 授权。"
-            : "全局资源适用于所有会话，项目资源按关联项目加载。"
-        }
-      >
-        <RefreshButton className="secondary" title="刷新资源" onRefresh={() => s.scan()} />
-        {kind !== "mcp" && (
-          <UiButton
-            loading={busy === "import"}
-            className="secondary"
-            disabled={!!busy}
-            onClick={() => void importFile()}
-          >
-            <Download size={14} />
-            导入
-          </UiButton>
-        )}
-        <UiButton
-          className="primary"
-          onClick={() => {
-            setCreating(true);
-          }}
-        >
-          <Plus size={15} />
-          添加
-        </UiButton>
-      </Heading>
-      <div className="management-toolbar">
-        <ManagementSearch value={query} onChange={setQuery} label={`搜索${title}`} />
-        <span className="management-result-count">{resources.length} 项</span>
-      </div>
-      <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
-        {resources.map(({ resource: r, servers, label }) => (
-          <section key={r.id} className={kind === "mcp" ? "mcp-card" : "resource-item"}>
-            <article className={kind === "mcp" ? "mcp-card-header" : "setting-row"}>
-              <span className="management-resource-icon">
-                {kind === "mcp" ? (
-                  <Plug size={17} />
-                ) : kind === "skill" ? (
-                  <Sparkles size={17} />
-                ) : (
-                  <FileText size={17} />
-                )}
-              </span>
-              <div>
-                <strong title={label}>{label}</strong>
-                {kind !== "mcp" && (
-                  <p className="resource-origin" title={r.path}>
-                    {s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")
-                      ? "全局"
-                      : rootFor(r)
-                        ? "项目"
-                        : "本地"}{" "}
-                    · {rootFor(r) ? r.path.slice(rootFor(r)!.length + 1) : r.path}
-                  </p>
-                )}
-              </div>
-              <UiButton
-                className={`toggle ${r.enabled ? "on" : ""}`}
-                aria-label={`${r.enabled ? "停用" : "启用"} ${label}`}
-                aria-pressed={r.enabled}
-                onClick={() =>
-                  s.update({
-                    resources: s.resources.map((x) =>
-                      x.id === r.id ? { ...x, enabled: !x.enabled } : x,
-                    ),
-                  })
-                }
-              >
-                <span />
-              </UiButton>
-              <UiButton
-                className="secondary"
-                aria-label={`编辑 ${label}`}
-                onClick={() => {
-                  setEditing(r);
-                }}
-              >
-                编辑
-              </UiButton>
-              <UiButton
-                className="secondary"
-                aria-label={`移除 ${label}`}
-                onClick={() => setRemoving(r)}
-              >
-                移除
-              </UiButton>
-            </article>
-            {kind === "mcp" && (
-              <div
-                className="mcp-card-servers"
-                role={servers.length > 1 ? "region" : undefined}
-                aria-label={servers.length > 1 ? `${label} 的服务` : undefined}
-                tabIndex={servers.length > 1 ? 0 : undefined}
-              >
-                {servers.length ? (
-                  servers.map(([name, config]) => {
-                    const endpoint = String(config.url || config.command || "");
-                    return (
-                      <div className="mcp-server" key={name}>
-                        <div
-                          className="mcp-server-address"
-                          title={endpoint ? `${name} · ${endpoint}` : name}
-                        >
-                          {servers.length > 1 && <strong>{name}</strong>}
-                          <span>{endpoint || "尚未设置服务地址"}</span>
-                        </div>
-                        <McpAuthorization name={name} config={config} enabled={r.enabled} />
-                      </div>
-                    );
-                  })
-                ) : (
-                  <p className="mcp-unconfigured">尚未配置服务，请编辑配置</p>
-                )}
-              </div>
-            )}
-          </section>
-        ))}
-      </div>
-      {removing && (
-        <Modal
-          title={`移除 ${removing.name}`}
-          onClose={() => {
-            if (busy !== "remove") setRemoving(null);
-          }}
-        >
-          <p>
-            从管理列表及后续任务中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。
-          </p>
-          <div className="modal-actions">
-            <UiButton
-              className="secondary"
-              disabled={busy === "remove"}
-              onClick={() => setRemoving(null)}
-            >
-              取消
-            </UiButton>
-            <UiButton
-              className="primary"
-              disabled={busy === "remove"}
-              loading={busy === "remove"}
-              onClick={() => {
-                const cwd = rootFor(removing);
-                if (!cwd) {
-                  s.notify("无法找到资源所在空间");
-                  return;
-                }
-                setBusy("remove");
-                void call("remove_resource", { cwd, path: removing.path })
-                  .then(async () => {
-                    s.update({
-                      resources: useHub.getState().resources.filter((r) => r.id !== removing.id),
-                    });
-                    setRemoving(null);
-                    await s.scan();
-                  })
-                  .catch((e) => s.notify(errorText(e)))
-                  .finally(() => setBusy(""));
-              }}
-            >
-              {busy === "remove" ? "正在移除…" : "确认移除"}
-            </UiButton>
-          </div>
-        </Modal>
-      )}
-      {!resources.length && (
-        <Empty
-          image={
-            query ? (
-              <Search />
-            ) : kind === "mcp" ? (
-              <Plug />
-            ) : kind === "skill" ? (
-              <Sparkles />
-            ) : (
-              <FileText />
-            )
-          }
-          size="compact"
-          title={query ? `没有匹配的${title}` : `还没有${title}`}
-        >
-          <UiButton
-            className="secondary"
-            onClick={() => (query ? setQuery("") : setCreating(true))}
-          >
-            {query ? "清除搜索" : "添加全局资源"}
-          </UiButton>
-        </Empty>
-      )}
-      {(creating || editing) && (
-        <Modal
-          title={editing ? `编辑${title}` : `添加${title}`}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
-        >
-          {kind === "mcp" ? (
-            <McpForm
-              content={editing?.content}
-              onSave={save}
-              onCancel={() => {
-                setCreating(false);
-                setEditing(null);
-              }}
-            />
-          ) : (
-            <ResourceForm
-              kind={kind}
-              resource={editing || undefined}
-              onSave={save}
-              onCancel={() => {
-                setCreating(false);
-                setEditing(null);
-              }}
-            />
-          )}
-        </Modal>
-      )}
-    </>
-  );
-}
 function Plugins({ target }: { target?: SettingsTarget }) {
   const [permissionPlugin, setPermissionPlugin] = useState("");
   const [query, setQuery] = useState("");
@@ -1071,7 +700,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
   if (guide) return <PluginGuide onBack={() => setGuide(false)} />;
   return (
     <>
-      <Heading title="插件" description="按需安装插件，扩展左侧面板和右侧工具。">
+      <Heading title="插件">
         <div className="heading-actions">
           <UiButton className="secondary" onClick={() => setGuide(true)}>
             <BookOpen size={15} />
@@ -1297,10 +926,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
           环境变量（JSON 对象，不含密钥）
           <UiTextarea value={env} onChange={(e) => setEnv(e.target.value)} />
         </label>
-        <p className="form-hint">
-          命令和参数独立传递。Codex 的 app-server 和 Claude 的流式参数由应用补充。检测到 CLI
-          不代表已登录或协议版本兼容。
-        </p>
+        <p className="form-hint">Codex 和 Claude 的启动参数会自动补充。</p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
           {s.agents.some((a) => a.id === agent.id) && (
@@ -1409,9 +1035,7 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
               <option value="openai">OpenAI Chat Completions</option>
             </SelectField>
           </label>
-          <p className="form-hint">
-            自动识别不可用时可手动指定。接口适配由 Lumo 完成，不限制使用的 Agent。
-          </p>
+          <p className="form-hint">自动识别失败时再手动选择。</p>
         </details>
         <label>
           Base URL
@@ -1458,8 +1082,7 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
         </label>
         <p className="form-hint">
           <ShieldCheck size={13} />
-          密钥保存在本机应用目录，仅当前用户可读写，由 Lumo 连接供应商。Agent
-          使用本机临时令牌，配置元数据不包含密钥。
+          API Key 保存在本机，仅当前用户可读写。
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
@@ -1636,10 +1259,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           }
         />
         {s.agents.find((a) => a.id === form.agentId)?.protocol === "acp" && (
-          <p className="form-hint">
-            Cursor / ACP 当前仅支持账号内模型。请选择 Agent 原生配置；自定义模型接口请使用 Codex 或
-            Claude Code。
-          </p>
+          <p className="form-hint">ACP 仅支持账号内模型；自定义接口请使用 Codex 或 Claude Code。</p>
         )}
         <label>
           预定义身份与工作方式
@@ -1705,7 +1325,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           </span>
         </label>
         <p className="form-hint">
-          新一轮协作或角色对话的新执行使用新配置；当前团队保留启动时的职责、模型与资料。协作电脑范围撤销立即约束后续远端派发。
+          新协作和角色新任务使用新配置，当前团队保留原配置；撤销电脑立即限制后续派发。
         </p>
         {error && (
           <p className="form-hint" role="alert">
