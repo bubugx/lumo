@@ -187,7 +187,10 @@ pub(crate) fn cleanup(root: &str) -> Result<Option<Exclusive>, String> {
     let Some(scope) = discover(root)? else { return Ok(None::<Exclusive>); };
     let lock = platform::Lock::open(scope)?;
     if !lock.try_exclusive()? { return Err("工作区仍有活动执行或终端，现场已保留".into()); }
-    platform::clear(&lock.db()?)?;
+    {
+        let db = lock.db()?;
+        platform::clear(&db)?;
+    }
     Ok(Some(Exclusive { _lock: lock }))
 }
 /// Ref-only collection starts when idle, then permits new shared Agent/PTY
