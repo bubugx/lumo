@@ -104,6 +104,16 @@ export const styles = StyleSheet.create({
     borderRadius: 17,
     zIndex: 1,
   },
+  suggestionPanel: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
+    marginBottom: 6,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
   composerAttachment: {
     paddingHorizontal: 10,
     borderBottomWidth: 1,

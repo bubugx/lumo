@@ -91,6 +91,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           "TASK_COMPOSER_SKILL_CONTENT",
         ),
         selectedMcp: !!value.params?.config?.mcp_servers?.["task-composer-qa"],
+        sharedSkill: !!value.params?.developerInstructions?.includes("TASK_FIXES_SHARED_SKILL"),
       });
       reply({ thread: { id: thread } });
       break;

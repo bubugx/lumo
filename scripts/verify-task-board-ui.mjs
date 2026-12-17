@@ -27,7 +27,8 @@ const showcaseOnly = process.argv.includes("--showcase-only");
 const emptyOnly = process.argv.includes("--empty-only");
 const connectionsRun = process.argv.includes("--connections");
 const statusSyncRun = process.argv.includes("--status-sync");
-const editingRun = process.argv.includes("--editing");
+const taskFixesRun = process.argv.includes("--task-fixes");
+const editingRun = process.argv.includes("--editing") || taskFixesRun;
 const refinementsRun = process.argv.includes("--refinements");
 const formsRun = process.argv.includes("--forms");
 const composerRun = process.argv.includes("--composer") || refinementsRun || formsRun;
@@ -362,6 +363,14 @@ const pass = (name, details) => {
 try {
   if (!process.argv.includes("--skip-build")) {
     await rm(instance, { recursive: true, force: true });
+    if (taskFixesRun) {
+      const skill = join(instance, "skills/task-fixes-shared");
+      await mkdir(skill, { recursive: true });
+      await writeFile(
+        join(skill, "SKILL.md"),
+        "---\nname: task-fixes-shared\ndescription: Shared resource execution acceptance\n---\nTASK_FIXES_SHARED_SKILL\n",
+      );
+    }
     await writeFile(log, "");
     await build({
       root: resolve("apps/desktop"),
@@ -448,7 +457,67 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (automationRun && showcaseOnly) {
+    if (taskFixesRun) {
+      await execute(
+        "swiftc",
+        [
+          "-parse-as-library",
+          resolve("scripts/fixtures/task-window-record.swift"),
+          "-o",
+          join(output, "window-recorder"),
+        ],
+        { timeout: 60000 },
+      );
+      pass("准备可引用的共享 Skill 与待执行任务", await rpc("taskFixesPrepare"));
+      for (const scenario of ["ready-running", "unavailable-running", "missing-ready"]) {
+        const drag = await rpc("prepareNativeDrag", { scenario });
+        if (scenario === "ready-running")
+          await fetch(endpoint + "/record/start", {
+            method: "POST",
+            body: JSON.stringify({ name: "task-fixes-drag-execution" }),
+          });
+        try {
+          await execute(
+            "swift",
+            [
+              resolve("scripts/fixtures/task-board-input.swift"),
+              String(native.pid),
+              ...drag.coordinates.map(String),
+            ],
+            { timeout: 30000 },
+          );
+          pass(
+            "真实鼠标跨列拖动：" + scenario,
+            await rpc("checkNativeDrag", { ...drag, scenario }),
+          );
+        } finally {
+          if (scenario === "ready-running")
+            await fetch(endpoint + "/record/stop", { method: "POST" });
+        }
+      }
+      const entries = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert(
+        entries.some((entry) => entry.kind === "thread/start" && entry.sharedSkill),
+        "Selected shared Skill did not reach the native executor",
+      );
+      assert.equal(
+        entries.filter(
+          (entry) => entry.kind === "turn" && entry.prompt.includes("TASK_FIXES_NATIVE"),
+        ).length,
+        1,
+      );
+      pass("共享 Skill 到达真实执行子进程，拖动仅派发一次", { executions: 1 });
+      for (const scenario of [
+        { theme: "light", width: 1440 },
+        { theme: "dark", width: 1440 },
+        { theme: "light", width: 1050 },
+      ])
+        pass("接入入口透明背景、无边框与窗口布局", await rpc("taskFixesLayout", scenario));
+      pass("接入与测试四标签与草稿保留", await rpc("integration"));
+    } else if (automationRun && showcaseOnly) {
       await execute(
         "swiftc",
         [

@@ -1,7 +1,7 @@
 {
   "name": "@lumo-app/skydive",
-  "version": "0.1.2",
-  "description": "基于 Freefall 思路的原生后台电脑操作。启用即优先接管 computer 工具，支持批量执行，停用后恢复 Computer Use。",
+  "version": "0.1.3",
+  "description": "原生电脑操作，启用后优先接管 computer 工具并支持批量执行；可按需开启仅后台执行，停用后恢复 Computer Use。",
   "type": "module",
   "license": "MIT",
   "files": [
@@ -17,9 +17,9 @@
       "apiVersion": 1,
       "id": "lumo.skydive",
       "name": "Skydive 电脑操作",
-      "version": "0.1.2",
-      "minimumClientVersion": "0.1.72",
-      "description": "基于 Freefall 思路的原生后台电脑操作。启用即优先接管 computer 工具，支持批量执行，停用后恢复 Computer Use。",
+      "version": "0.1.3",
+      "minimumClientVersion": "0.1.73",
+      "description": "原生电脑操作，启用后优先接管 computer 工具并支持批量执行；可按需开启仅后台执行，停用后恢复 Computer Use。",
       "permissions": [
         "computer.control"
       ],

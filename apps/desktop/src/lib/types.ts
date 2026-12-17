@@ -430,6 +430,10 @@ export interface Plugin {
   id: string;
   path: string;
   enabled: boolean;
+  settings?: {
+    backgroundOnly?: boolean;
+    backgroundOnlyRevision?: string;
+  };
   manifest: {
     id: string;
     name: string;

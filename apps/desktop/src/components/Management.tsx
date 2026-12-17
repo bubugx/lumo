@@ -1128,7 +1128,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
                 </div>
                 <UiButton className="secondary" onClick={() => setPermissionPlugin(p.id)}>
                   <ShieldCheck size={14} />
-                  权限
+                  {p.id === "lumo.skydive" ? "权限与设置" : "权限"}
                 </UiButton>
                 {p.enabled &&
                   p.manifest.panel &&

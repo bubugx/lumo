@@ -10,11 +10,11 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
-const output = resolve("work/qa/computer-workspace");
-const captures = resolve(".impeccable/review/multi-computer");
+const output = resolve(process.env.LUMO_COMPUTER_OUTPUT || "work/qa/computer-workspace");
+const captures = resolve(process.env.LUMO_COMPUTER_CAPTURES || ".impeccable/review/multi-computer");
 await mkdir(output, { recursive: true });
 await mkdir(captures, { recursive: true });
-const temp = await mkdtemp(join(tmpdir(), "lumo-computer-ui-"));
+const temp = await mkdtemp(join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-computer-ui-"));
 let relay, vite, browser;
 const checks = [],
   errors = [];
@@ -360,6 +360,20 @@ try {
   );
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   checks.push("source-authorized artifact preview loads additional pages");
+  await page.evaluate((id) => window.__computerQA.setScope("sessions", id), ids.C);
+  await page.getByRole("textbox", { name: "发给 工作电脑 C 的消息", exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__computerQA.computers.getState().active.sessionId),
+    "",
+  );
+  assert.equal(await page.evaluate(() => window.__computerQA.hub.getState().activeSession), "");
+  await page.evaluate(() => window.__computerQA.setScope("sessions", "local"));
+  await page.locator(".computer-remote-conversation").waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.__computerQA.hub.getState().activeSession), "");
+  await page.evaluate(() => window.__computerQA.setScope("sessions", "all"));
+  checks.push(
+    "changing session computer clears the previous local/remote conversation and routes the blank composer to the selected computer",
+  );
   await page.evaluate((id) => {
     window.__computerQA.setScope("tasks", id);
     window.__computerQA.hub.getState().update({ page: "inbox" });
@@ -415,7 +429,35 @@ try {
     )),
   );
   await shot("remote-task-detail-light");
-  await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+  await page.evaluate((id) => window.__computerQA.setScope("tasks", id), ids.C);
+  await page.getByRole("button", { name: "查看任务：C 的待跟进任务", exact: true }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "任务名称", exact: true }).count(), 0);
+  await page.evaluate((id) => window.__computerQA.setScope("tasks", id), ids.B);
+  await page.getByRole("button", { name: "查看任务：B 的任务已在 A 跟进", exact: true }).waitFor();
+  await hostPages.B.evaluate(() => {
+    window.__computerQA.taskGetDelay = 700;
+  });
+  const beforeTaskReads = await hostPages.B.evaluate(
+    () => window.__computerQA.calls.filter((call) => call.command === "task_inbox_get").length,
+  );
+  await page.getByRole("button", { name: "查看任务：B 的任务已在 A 跟进", exact: true }).click();
+  await hostPages.B.waitForFunction(
+    (count) =>
+      window.__computerQA.calls.filter((call) => call.command === "task_inbox_get").length > count,
+    beforeTaskReads,
+  );
+  await page.evaluate((id) => window.__computerQA.setScope("tasks", id), ids.C);
+  await page.getByRole("button", { name: "查看任务：C 的待跟进任务", exact: true }).waitFor();
+  await page.waitForTimeout(850);
+  assert.equal(await page.getByRole("textbox", { name: "任务名称", exact: true }).count(), 0);
+  await hostPages.B.evaluate(() => {
+    window.__computerQA.taskGetDelay = 0;
+  });
+  await shot("task-computer-switch-clears-detail");
+  await page.evaluate((id) => window.__computerQA.setScope("tasks", id), ids.B);
+  checks.push(
+    "changing task computer closes the prior detail; a delayed prior computer response cannot reopen it",
+  );
   checks.push(
     "task edit from A persists on B with original revision; unlinked conversation is a read-only original-session entry",
   );

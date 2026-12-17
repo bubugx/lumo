@@ -18,6 +18,7 @@ import { call, errorText, uid } from "../lib/bridge";
 import { InstallationProgress } from "./InstallationProgress";
 import { useHub } from "../lib/store";
 import type { Plugin } from "../lib/types";
+import { preservePluginSettings } from "../lib/plugin-settings";
 import { permissionNames, pluginCompatibilityIssue } from "../lib/plugin-permissions";
 import { serviceAddress } from "../lib/service";
 type Release = {
@@ -100,7 +101,10 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
             previous.manifest.permissions.includes(permission),
           );
       s.update({
-        plugins: [...useHub.getState().plugins.filter((p) => p.id !== plugin.id), plugin],
+        plugins: [
+          ...useHub.getState().plugins.filter((p) => p.id !== plugin.id),
+          preservePluginSettings(previous, plugin),
+        ],
       });
       await useHub.getState().save();
       if (mounted.current) setInstallStatus("succeeded");

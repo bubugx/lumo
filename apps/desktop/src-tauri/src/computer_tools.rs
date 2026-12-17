@@ -2,6 +2,10 @@
 #[cfg(target_os = "macos")]
 mod acting;
 #[cfg(target_os = "macos")]
+mod background;
+#[cfg(target_os = "macos")]
+mod capture_scope;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod permissions;
@@ -162,9 +166,14 @@ pub async fn dispatch(
     if method == "computer_key" {
         validate_key_chord(args)?;
     }
+    let policy_file = app.state::<crate::Hub>().file.clone();
+    let policy = skydive::policy_at(&policy_file)?;
+    let background_front = Arc::new(Mutex::new(None));
+    policy.preflight(method, args)?;
     if method != "computer_batch" {
         authorize(&run, method, args).await?;
         let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
+        policy.recheck(&policy_file)?;
         #[cfg(target_os = "macos")]
         let _acting = if [
             "computer_activate",
@@ -180,7 +189,17 @@ pub async fn dispatch(
         };
         #[cfg(not(target_os = "macos"))]
         let _acting = None;
-        return dispatch_one(app, run, method, args, false, _acting).await;
+        return dispatch_one(
+            app,
+            run,
+            method,
+            args,
+            false,
+            _acting,
+            &policy,
+            background_front,
+        )
+        .await;
     }
     if !installed(app) {
         return Err("批量操作需要安装并启用 Skydive 插件；可继续使用单步 computer 工具".into());
@@ -198,9 +217,11 @@ pub async fn dispatch(
         if name == "computer_key" {
             validate_key_chord(&input)?;
         }
+        policy.preflight(&name, &input)?;
     }
     authorize(&run, method, args).await?;
     let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
+    policy.recheck(&policy_file)?;
     #[cfg(target_os = "macos")]
     let _acting = Some(acting::claim(&run)?);
     #[cfg(not(target_os = "macos"))]
@@ -216,6 +237,8 @@ pub async fn dispatch(
             &step_args(step),
             true,
             _acting.clone(),
+            &policy,
+            background_front.clone(),
         )
         .await
         {
@@ -235,6 +258,8 @@ pub async fn dispatch(
             &json!({"bundleId":bundle}),
             false,
             None,
+            &policy,
+            background_front,
         )
         .await
         {
@@ -245,7 +270,7 @@ pub async fn dispatch(
         Value::Null
     };
     Ok(
-        json!({"backend":"skydive","completed":completed,"ok":failure.is_none(),
+        json!({"backend":"skydive","executionMode":policy.mode(),"completed":completed,"ok":failure.is_none(),
         "failedIndex":failure.as_ref().map(|f|f.0),"error":failure.map(|f|f.1),"observation":observation,
         "next":"检查 completed 和最新界面；失败步骤及后续步骤未自动重试"}),
     )
@@ -278,7 +303,12 @@ async fn dispatch_one(
     args: &Value,
     preserve: bool,
     _operation: Option<Arc<std::fs::File>>,
+    policy: &skydive::Policy,
+    _background_front: Arc<Mutex<Option<i32>>>,
 ) -> Result<Value, String> {
+    let provider_file = app.state::<crate::Hub>().file.clone();
+    policy.recheck(&provider_file)?;
+    policy.preflight(method, args)?;
     let started = Instant::now();
     let mut fast = args["backend"] != "computer-use";
     if !cfg!(target_os = "macos") {
@@ -352,17 +382,21 @@ async fn dispatch_one(
     }
     // Read committed provider state once here; do not retain an enabled decision
     // across calls. Batch steps each recheck, including after an approval wait.
-    let enabled = installed(app);
+    let enabled = policy.enabled;
     if preserve && !enabled {
         return Err("Skydive 插件已停用".into());
     }
     fast = fast && enabled;
+    policy.route(action, fast)?;
     if *run.done.borrow() || *run.cancel.borrow() {
         return Err("任务已结束".into());
     }
     #[cfg(target_os = "macos")]
     if action == "screenshot" {
-        return screenshot::screenshot(app).await;
+        let mut image = screenshot::screenshot(app).await?;
+        policy.recheck(&provider_file)?;
+        image["executionMode"] = json!(policy.mode());
+        return Ok(image);
     }
     let mut fallback_reason: Option<String> = None;
     let mut result;
@@ -374,17 +408,21 @@ async fn dispatch_one(
             let input = request.clone();
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let executing = run.clone();
-            let provider_file = app.state::<crate::Hub>().file.clone();
+            let activation_file = app.state::<crate::Hub>().file.clone();
             let operation = _operation.clone();
+            let activation_policy = policy.clone();
             app.run_on_main_thread(move || {
                 let _operation = operation;
                 let outcome = if input["action"] == "activate" {
                     if *executing.done.borrow() || *executing.cancel.borrow() {
                         Err("任务已结束".into())
-                    } else if !skydive::enabled_at(&provider_file) {
+                    } else if !skydive::enabled_at(&activation_file) {
                         Err("Skydive 插件已停用".into())
                     } else {
-                        skydive::workspace(&input)
+                        activation_policy.recheck(&activation_file).and_then(|_| {
+                            activation_policy.preflight("activate", &input)?;
+                            skydive::workspace(&input)
+                        })
                     }
                 } else {
                     skydive::workspace(&input)
@@ -397,6 +435,8 @@ async fn dispatch_one(
                 // A refused activation has posted no AX write or keyboard event.
                 // Only this definitive pre-action failure is safe to retry.
                 Err(error) if action == "activate" && error == "应用无法切换到前台" => {
+                    policy.recheck(&provider_file)?;
+                    policy.route(action, false)?;
                     fast = false;
                     fallback_reason = Some(error);
                     script(&request).await?
@@ -404,6 +444,7 @@ async fn dispatch_one(
                 Err(error) => return Err(error),
             }
         } else {
+            policy.recheck(&provider_file)?;
             script(&request).await?
         };
     }
@@ -429,6 +470,7 @@ async fn dispatch_one(
                 let executing = run.clone();
                 let provider_file = app.state::<crate::Hub>().file.clone();
                 let operation = _operation.clone();
+                let policy = policy.clone();
                 async move {
                     app.run_on_main_thread(move || {
                         let _operation = operation;
@@ -438,7 +480,10 @@ async fn dispatch_one(
                             } else if fast && !skydive::enabled_at(&provider_file) {
                                 Err("Skydive 插件已停用".into())
                             } else {
-                                skydive::workspace(&input)
+                                policy.recheck(&provider_file).and_then(|_| {
+                                    policy.preflight("open-activate", &input)?;
+                                    skydive::workspace(&input)
+                                })
                             }
                         } else {
                             skydive::workspace(&input)
@@ -453,11 +498,12 @@ async fn dispatch_one(
                 if *run.done.borrow() || *run.cancel.borrow() {
                     Err("任务已结束".into())
                 } else {
-                    Ok(())
+                    policy.recheck(&provider_file)
                 }
             },
         )
         .await?;
+        policy.recheck(&provider_file)?;
         result["app"]["active"] = json!(true);
         if action == "activate" {
             result["activated"] = json!(true);
@@ -476,6 +522,8 @@ async fn dispatch_one(
         let provider_file = app.state::<crate::Hub>().file.clone();
         let executing = run.clone();
         let operation = _operation.clone();
+        let app = app.clone();
+        let policy = policy.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             // Keep the OS input lease if the awaiting RPC is dropped while AX
             // finishes on this blocking thread. Cancellation still stops writes.
@@ -483,15 +531,34 @@ async fn dispatch_one(
             if *executing.done.borrow() || *executing.cancel.borrow() {
                 return Err("任务已结束".into());
             }
-            macos::execute(pid, &input, || {
+            policy.recheck(&provider_file)?;
+            let guard = if policy.background_only
+                && ["click", "fill", "key"].contains(&input["action"].as_str().unwrap_or(""))
+            {
+                Some(background::Guard::start(&app, pid, &_background_front)?)
+            } else {
+                None
+            };
+            let outcome = macos::execute(pid, &input, || {
                 if *executing.done.borrow() || *executing.cancel.borrow() {
                     return Err("任务已结束".into());
                 }
                 if fast && !skydive::enabled_at(&provider_file) {
                     return Err("Skydive 插件已停用".into());
                 }
+                policy.recheck(&provider_file)?;
+                if let Some(guard) = &guard {
+                    guard.verify(&app)?;
+                }
                 Ok(())
-            })
+            });
+            if outcome.is_ok() {
+                if let Some(guard) = &guard {
+                    guard.verify(&app)?;
+                }
+                policy.recheck(&provider_file)?;
+            }
+            outcome
         })
         .await
         .map_err(|_| "应用操作任务中断".to_string())
@@ -541,6 +608,7 @@ async fn dispatch_one(
             .retain(|k, _| !k.starts_with(&format!("{key}:")));
     }
     result["backend"] = json!(if fast { "skydive" } else { "computer-use" });
+    result["executionMode"] = json!(policy.mode());
     if let Some(reason) = fallback_reason {
         result["fallbackReason"] = json!(reason);
     }

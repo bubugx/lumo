@@ -129,7 +129,8 @@ const viewNames: Record<View, string> = {
 type TaskPanel = { taskId: string; visible: boolean; onClose: () => void };
 
 export function TaskInboxPage() {
-  return <TaskInboxWorkspace />;
+  const scope = useComputerWorkspace((state) => state.scopes.tasks);
+  return <TaskInboxWorkspace key={scope} />;
 }
 
 export function TaskInboxPanel(props: TaskPanel) {
@@ -191,6 +192,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     pending = useRef(false),
     creationKey = useRef(uid());
   const itemRef = useRef(item);
+  useEffect(
+    () => () => {
+      active.current++;
+    },
+    [],
+  );
   itemRef.current = item;
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
@@ -259,12 +266,17 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   }, [hub.inboxShowSources]);
   useEffect(() => {
     if (panel || !hub.inboxTargetId) return;
+    const token = ++active.current;
     const id = hub.inboxTargetId;
     hub.update({ inboxTargetId: undefined });
     void taskInbox
       .get(id)
-      .then((entry) => open(entry))
-      .catch((error) => message(errorText(error), "error"));
+      .then((entry) => {
+        if (active.current === token) return open(entry);
+      })
+      .catch((error) => {
+        if (active.current === token) message(errorText(error), "error");
+      });
   }, [hub.inboxTargetId]);
   useEffect(() => {
     if (!panel) return;
@@ -488,7 +500,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   };
   const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
     if (isComputerSessionExecution(entry)) return;
-    if (taskInboxStage(entry) === "clarify" && ["ready", "running"].includes(stage)) {
+    if (
+      (taskInboxStage(entry) === "clarify" && stage === "ready") ||
+      (["clarify", "ready"].includes(taskInboxStage(entry)) && stage === "running")
+    ) {
       void perform("move", async () => {
         const full = await taskInbox.get(entry.id);
         const missing = taskInboxMissing(full);

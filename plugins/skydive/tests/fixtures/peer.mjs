@@ -173,6 +173,303 @@ async function verify() {
       await readFile(process.env.SKYDIVE_FIXTURE_PROOF + ".options.json", "utf8").catch(() => "{}"),
     );
     const chromeBundle = options.chromeBundle ?? process.env.SKYDIVE_QA_CHROME_BUNDLE ?? "";
+    if (options.backgroundSettings) {
+      const workspacePath = root + "/workspace.json";
+      let revision = 0;
+      const settings = async (enabled, omit = false) => {
+        const data = JSON.parse(await readFile(workspacePath, "utf8"));
+        const plugin = data.plugins.find((p) => p.id === "lumo.skydive");
+        if (omit) delete plugin.settings;
+        else
+          plugin.settings = { backgroundOnly: enabled, backgroundOnlyRevision: String(++revision) };
+        await writeFile(workspacePath, JSON.stringify(data));
+      };
+      const other = process.env.SKYDIVE_QA_OTHER_BUNDLE;
+      const proof = () =>
+        readFile(process.env.SKYDIVE_FIXTURE_PROOF, "utf8")
+          .then(JSON.parse)
+          .catch(() => ({ count: 0 }));
+      const rejected = async (tool, args, pattern = /仅后台/) => {
+        const value = await callRaw(tool, args);
+        assert(value.isError && pattern.test(value.content[0].text), JSON.stringify(value));
+        return value.content[0].text;
+      };
+      report.backgroundSettings = {
+        unrestricted: [],
+        backgroundOnly: [],
+        refusals: [],
+        sideEffect: null,
+      };
+      await settings(false, true);
+      assert.equal(
+        (await call("computer_activate", { bundleId: other })).executionMode,
+        "unrestricted",
+      );
+      assert.equal((await call("computer_apps")).frontmostBundleId, other);
+      const legacy = await call("computer_snapshot", { bundleId: bundle, backend: "computer-use" });
+      assert.equal(legacy.backend, "computer-use");
+      const monitor = spawn(
+        process.env.SKYDIVE_FIXTURE_PROOF.replace(/fixture-proof\.json$/, "background-monitor"),
+        [],
+        { stdio: ["pipe", "pipe", "inherit"] },
+      );
+      const monitorLines = createInterface({ input: monitor.stdout });
+      const monitored = [];
+      const monitorDone = new Promise((resolve, reject) => {
+        monitor.on("exit", (code) =>
+          code === 0 ? resolve() : reject(Error("Background monitor failed: " + code)),
+        );
+        monitor.on("error", reject);
+      });
+      const monitorReady = new Promise((resolve) =>
+        monitorLines.once("line", (line) => resolve(JSON.parse(line))),
+      );
+      monitorLines.on("line", (line) => monitored.push(JSON.parse(line)));
+      try {
+        assert((await monitorReady).ready);
+        for (let round = 0; round < 10; round++) {
+          await settings(true);
+          const oldCount = (await proof()).count;
+          const s = await snap();
+          assert.equal(s.executionMode, "background-only");
+          const text = "strict-background-" + round;
+          const result = await call("computer_batch", {
+            steps: [
+              { action: "fill", id: field(s, "Search query").id, text },
+              { action: "fill", id: field(s, "Note").id, text: "background-note" },
+              { action: "click", id: button(s).id },
+            ],
+            snapshotBundleId: bundle,
+          });
+          assert(result.ok && result.completed.length === 3, JSON.stringify(result));
+          assert.equal(result.executionMode, "background-only");
+          const p = await proof();
+          assert.equal(p.search, text);
+          assert.equal(p.count, oldCount + 1);
+          assert.equal((await call("computer_apps")).frontmostBundleId, other);
+          await call("computer_key", { bundleId: bundle, key: "right" });
+          report.backgroundSettings.backgroundOnly.push({
+            round,
+            success: true,
+            callbacks: 1,
+            foregroundPreserved: true,
+          });
+        }
+        report.checks.push(
+          "Opt-in strict background mode completes ten real fill/fill/click batches once and preserves foreground",
+        );
+        for (const [tool, args] of [
+          ["computer_activate", { bundleId: bundle }],
+          ["computer_activate", { bundleId: bundle, backend: "computer-use" }],
+          [
+            "computer_fill",
+            { id: field(await snap(), "Note").id, text: "MUST_NOT_WRITE", backend: "computer-use" },
+          ],
+          ["computer_key", { bundleId: bundle, key: "s", modifiers: ["command"] }],
+          ["computer_screenshot", {}],
+        ])
+          report.backgroundSettings.refusals.push({ tool, reason: await rejected(tool, args) });
+        const s = await snap();
+        const original = field(s, "Note").value;
+        await rejected("computer_batch", {
+          steps: [
+            { action: "fill", id: field(s, "Note").id, text: "MUST_NOT_WRITE" },
+            { action: "activate", bundleId: bundle },
+          ],
+        });
+        assert.equal(field(await snap(), "Note").value, original);
+        assert.equal((await call("computer_apps")).frontmostBundleId, other);
+        report.checks.push(
+          "Strict preflight blocks activation, legacy input, modified keys, desktop screenshots and mixed batches before any write",
+        );
+        await settings(false);
+        const freshLegacy = await call("computer_snapshot", {
+          bundleId: bundle,
+          backend: "computer-use",
+        });
+        const legacyNote = field(freshLegacy, "Note").value;
+        await settings(true);
+        await rejected(
+          "computer_fill",
+          { id: field(freshLegacy, "Note").id, text: "OLD_ID" },
+          /仅后台.*原生后台路径/,
+        );
+        assert.equal(field(await snap(), "Note").value, legacyNote);
+        const enabledSnapshot = await snap();
+        await toggle(false);
+        await rejected("computer_snapshot", { bundleId: bundle });
+        await rejected("computer_fill", {
+          id: field(enabledSnapshot, "Note").id,
+          text: "DISABLED",
+        });
+        await toggle(true);
+        for (let round = 0; round < 4; round++) {
+          const current = await snap();
+          const text = "strict-single-" + round;
+          await call("computer_fill", { id: field(current, "Search query").id, text });
+          const observed = await snap();
+          const count = (await proof()).count;
+          await call("computer_click", { id: button(observed).id });
+          const p = await proof();
+          assert.equal(p.search, text);
+          assert.equal(p.count, count + 1);
+          assert.equal((await call("computer_apps")).frontmostBundleId, other);
+          report.backgroundSettings.backgroundOnly.push({
+            round,
+            single: true,
+            success: true,
+            callbacks: 1,
+            foregroundPreserved: true,
+          });
+        }
+        if (chromeBundle) {
+          report.backgroundSettings.chrome = [];
+          for (let round = 0; round < 8; round++) {
+            const s = await call("computer_snapshot", { bundleId: chromeBundle });
+            const input = s.nodes.find(
+              (n) =>
+                n.role === "AXTextField" &&
+                (n.name === "Skydive web query" || n.description === "Skydive web query"),
+            );
+            const submit = s.nodes.find(
+              (n) => n.role === "AXButton" && n.name === "Submit Skydive web probe",
+            );
+            assert(input && submit, "Owned Chrome form unavailable");
+            const before = await (
+              await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/chrome-proof")
+            ).json();
+            const text = "strict-chrome-" + round;
+            const result = await call("computer_batch", {
+              steps: [
+                { action: "fill", id: input.id, text },
+                { action: "click", id: submit.id },
+              ],
+              snapshotBundleId: chromeBundle,
+            });
+            assert(result.ok && result.completed.length === 2, JSON.stringify(result));
+            const after = await (
+              await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/chrome-proof")
+            ).json();
+            assert.equal(after.query, text);
+            assert.equal(after.count, before.count + 1);
+            assert.equal((await call("computer_apps")).frontmostBundleId, other);
+            report.backgroundSettings.chrome.push({
+              round,
+              success: true,
+              callbacks: 1,
+              foregroundPreserved: true,
+            });
+          }
+          report.checks.push(
+            "Eight strict-background Chrome batches verified with independent DOM callback counts",
+          );
+        }
+      } finally {
+        monitor.stdin.end("stop\n");
+        await monitorDone;
+      }
+      const monitorResult = monitored.at(-1);
+      assert(monitorResult.samples > 0, JSON.stringify(monitored));
+      assert.deepEqual(monitorResult.changed, []);
+      assert.equal(monitorResult.activations, 0);
+      report.backgroundSettings.monitor = monitorResult;
+      report.checks.push(
+        "20 ms samples and activation notifications show no focus, cursor, clipboard-count or foreground-window changes during normal strict-background operations",
+      );
+      const beforeChange = await snap();
+      const change = beforeChange.nodes.find(
+        (n) => n.role === "AXButton" && n.name === "Change execution setting",
+      );
+      assert(change);
+      const changedSettings = await call("computer_batch", {
+        steps: [
+          { action: "click", id: change.id },
+          {
+            action: "fill",
+            id: field(beforeChange, "Note").id,
+            text: "POLICY_CHANGED_MUST_NOT_WRITE",
+          },
+        ],
+      });
+      assert(
+        !changedSettings.ok &&
+          changedSettings.failedIndex <= 1 &&
+          /设置.*变化/.test(changedSettings.error),
+        JSON.stringify(changedSettings),
+      );
+      assert.equal(field(await snap(), "Note").value, field(beforeChange, "Note").value);
+      report.backgroundSettings.policyChanged = {
+        stopped: true,
+        laterFieldUnchanged: true,
+        failedIndex: changedSettings.failedIndex,
+      };
+      report.checks.push(
+        "A user setting revision change during a real AX callback stops an in-flight batch before later input",
+      );
+      await settings(false);
+      await call("computer_activate", { bundleId: bundle });
+      await settings(true);
+      await rejected(
+        "computer_fill",
+        { id: field(await snap(), "Note").id, text: "FOREGROUND" },
+        /仅后台.*前台/,
+      );
+      await settings(false);
+      await call("computer_activate", { bundleId: other });
+      await settings(true);
+      const beforeFocus = await snap();
+      const note = field(beforeFocus, "Note").value;
+      const activate = beforeFocus.nodes.find(
+        (n) => n.role === "AXButton" && n.name === "Activate target",
+      );
+      assert(activate);
+      const changed = await callRaw("computer_batch", {
+        steps: [
+          { action: "click", id: activate.id },
+          { action: "fill", id: field(beforeFocus, "Note").id, text: "MUST_NOT_REPLAY" },
+        ],
+        snapshotBundleId: bundle,
+      });
+      assert(!changed.isError);
+      const partial = JSON.parse(changed.content[0].text);
+      assert(!partial.ok && partial.failedIndex <= 1, JSON.stringify(partial));
+      assert.equal(field(partial.observation, "Note").value, note);
+      report.backgroundSettings.sideEffect = {
+        stopped: true,
+        failedIndex: partial.failedIndex,
+        completed: partial.completed.length,
+        laterFieldUnchanged: true,
+      };
+      report.checks.push(
+        "Strict mode refuses foreground targets and stops a batch after an app callback activates itself, without replaying later writes",
+      );
+      await settings(false);
+      await call("computer_activate", { bundleId: bundle });
+      for (let round = 0; round < 6; round++) {
+        for (const backend of ["auto", "computer-use"]) {
+          const s = await call("computer_snapshot", { bundleId: bundle, backend });
+          const text = "unrestricted-" + round + "-" + backend;
+          await call("computer_fill", { id: field(s, "Search query").id, text, backend });
+          const after = await call("computer_snapshot", { bundleId: bundle, backend });
+          const count = (await proof()).count;
+          await call("computer_click", { id: button(after).id, backend });
+          const p = await proof();
+          assert.equal(p.search, text);
+          assert.equal(p.count, count + 1);
+          report.backgroundSettings.unrestricted.push({
+            round,
+            backend,
+            success: true,
+            callbacks: 1,
+          });
+        }
+      }
+      report.checks.push(
+        "Turning the setting off restores explicit activation and correct native/Computer Use foreground input, six rounds per backend",
+      );
+      report.passed = true;
+      return;
+    }
     const verifyBrowserPasswords = async () => {
       assert(chromeBundle, "Browser safety mode requires an isolated Chrome");
       report.browserPasswordScreenshots = [];
@@ -235,7 +532,7 @@ async function verify() {
       report.passed = true;
       return;
     }
-    if (!options.onlySnapshots) {
+    if (!options.onlySnapshots && !options.captureScopeOnly) {
       if (options.latestSafety) {
         const s = await snap();
         const refused = await callRaw("computer_batch", {
@@ -550,7 +847,7 @@ async function verify() {
     }
     report.snapshotBenchmarks = [];
     report.snapshotErrors = [];
-    for (const fields of options.onlyScreenshots ? [] : [0, 48, 192]) {
+    for (const fields of options.onlyScreenshots || options.captureScopeOnly ? [] : [0, 48, 192]) {
       const setup = await snap();
       const control = setup.nodes.find(
         (n) => n.role === "AXButton" && n.name === `Fixture ${fields}`,
@@ -626,12 +923,23 @@ async function verify() {
     );
     if (options.secureScreenshots) {
       report.secureScreenshots = [];
-      for (const focused of [true, false]) {
-        const s = await snap();
-        const title = focused ? "Capture focused" : "Capture unfocused";
-        await call("computer_click", {
-          id: s.nodes.find((n) => n.role === "AXButton" && n.name === title).id,
-        });
+      const prepareCapture = async (capture) => {
+        // This changes style, size and password focus in one AppKit callback.
+        // Set up the owned fixture by an acknowledged control request instead
+        // of making a slow window transition part of an AXPress round trip.
+        // Ordinary fills and button inputs are tested separately through MCP.
+        const receipt = await (
+          await fetch(
+            process.env.SKYDIVE_QA_ENDPOINT +
+              "/capture-scope-action?target=fixture&capture=" +
+              capture,
+          )
+        ).json();
+        assert(receipt.ready, "capture fixture did not acknowledge its exact request");
+      };
+      for (const sample of Array.from({ length: (options.pixelRounds || 1) * 2 }, (_, i) => i)) {
+        const focused = sample % 2 === 0;
+        await prepareCapture(focused ? "focused" : "unfocused");
         await call("computer_activate", { bundleId: bundle });
         const proof = JSON.parse(
           await readFile(process.env.SKYDIVE_FIXTURE_PROOF + ".capture.json", "utf8"),
@@ -667,6 +975,7 @@ async function verify() {
               black++;
           }
         assert(total > 0);
+        (report.secureScreenshotProbes ||= []).push({ focused, meta, proof, black, total });
         assert.equal(black, total, "password pixels were not completely black");
         assert(meta.maskedSecureFields >= 1);
         assert.equal(meta.secureScanLimited, false);
@@ -677,6 +986,7 @@ async function verify() {
         assert(picture.data[neighboring] > 100, "surrounding pixels should remain visible");
         report.secureScreenshots.push({
           focused,
+          setup: "acknowledged owned fixture control; screenshot uses production MCP",
           wallMs: toolWallMs,
           pixelVerificationMs: performance.now() - start - toolWallMs,
           width: picture.width,
@@ -687,16 +997,155 @@ async function verify() {
           scanLimited: meta.secureScanLimited,
         });
       }
-      const s = await snap();
-      await call("computer_click", {
-        id: s.nodes.find((n) => n.role === "AXButton" && n.name === "Capture restore").id,
-      });
+      await prepareCapture("restore");
       report.checks.push(
         "Production screenshot masks focused and unfocused native password fields before encoding; exact black-pixel checks, no image artifacts retained",
       );
     }
     if (options.onlySnapshots) {
       report.passed = report.snapshotErrors.length === 0;
+      return;
+    }
+    if (options.captureScope) {
+      const control = async (query = "") => {
+        const receipt = await (
+          await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/capture-scope-action?" + query)
+        ).json();
+        assert(receipt.ready, "fixture control did not acknowledge its exact request");
+        return receipt;
+      };
+      report.captureScope = {
+        ownWindow: [],
+        overlays: [],
+        panelProbes: [],
+        secureInput: [],
+        postCaptureClicks: [],
+      };
+      await call("computer_activate", { bundleId: options.hostBundle });
+      assert((await (await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/host-capture")).json()).ready);
+      for (let round = 0; round < 8; round++) {
+        const start = performance.now();
+        const receipt = await callRaw("computer_screenshot");
+        assert(!receipt.isError, JSON.stringify(receipt));
+        const meta = JSON.parse(receipt.content.find((c) => c.type === "text").text);
+        assert.equal(
+          meta.maskedSecureFields,
+          0,
+          "ordinary own window contains no password controls",
+        );
+        assert(receipt.content.some((c) => c.type === "image"));
+        assert.equal((await call("computer_apps")).frontmostBundleId, options.hostBundle);
+        report.captureScope.ownWindow.push({
+          round,
+          wallMs: performance.now() - start,
+          maskedSecureFields: meta.maskedSecureFields,
+        });
+      }
+      assert(
+        (
+          await (
+            await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/host-capture?password=true")
+          ).json()
+        ).ready,
+      );
+      const ownPassword = await callRaw("computer_screenshot");
+      if (ownPassword.isError) {
+        assert(/密码|焦点|窗口|网页/.test(ownPassword.content[0].text));
+        assert(!ownPassword.content.some((c) => c.type === "image"));
+        report.captureScope.ownPassword = { held: true, reason: ownPassword.content[0].text };
+      } else {
+        const meta = JSON.parse(ownPassword.content.find((c) => c.type === "text").text);
+        assert(meta.maskedSecureFields >= 1);
+        report.captureScope.ownPassword = {
+          held: false,
+          maskedSecureFields: meta.maskedSecureFields,
+        };
+      }
+      assert((await (await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/host-capture")).json()).ready);
+      report.checks.push(
+        "Eight ordinary self captures complete and preserve foreground; an own WebKit password field is masked or withheld without worker/main AX deadlock",
+      );
+      await call("computer_activate", { bundleId: bundle });
+      try {
+        for (const level of [3, 1000]) {
+          const proof = await control("overlay=true&level=" + level);
+          report.captureScope.panelProbes.push({ level, ...proof });
+          assert(
+            proof.overlayVisible && proof.key && proof.frontmostPid !== proof.pid,
+            "the foreign panel must take keyboard focus while another app remains foreground: " +
+              JSON.stringify(proof),
+          );
+          const front = await call("computer_apps");
+          assert.equal(front.frontmostBundleId, bundle);
+          const receipt = await callRaw("computer_screenshot");
+          assert(
+            receipt.isError && /浮层|敏感输入/.test(receipt.content[0].text),
+            "Foreign-panel screenshot must be refused without image pixels",
+          );
+          assert(!receipt.content.some((c) => c.type === "image"));
+          report.captureScope.overlays.push({
+            level,
+            refused: true,
+            reason: receipt.content[0].text,
+            frontmostUnchanged: true,
+          });
+          await control();
+          await call("computer_activate", { bundleId: bundle });
+        }
+        for (let round = 0; round < 3; round++) {
+          const proof = await control("secureInput=true");
+          assert(proof.secureInput && proof.systemSecureInput);
+          const receipt = await callRaw("computer_screenshot");
+          assert(
+            receipt.isError && /敏感输入/.test(receipt.content[0].text),
+            "Secure Input screenshot must be refused without image pixels",
+          );
+          assert(!receipt.content.some((c) => c.type === "image"));
+          await control();
+          const recovered = await callRaw("computer_screenshot");
+          assert(
+            !recovered.isError && recovered.content.some((c) => c.type === "image"),
+            "Screenshot must recover after Secure Input is disabled",
+          );
+          report.captureScope.secureInput.push({ round, refused: true, recovered: true });
+        }
+      } finally {
+        await control();
+      }
+      report.checks.push(
+        "Nonactivating foreign password panels block screenshots at normal and high levels; Secure Input blocks unknown secrets and recovers three times without restarting the run",
+      );
+      for (const backend of ["computer-use", "skydive"]) {
+        await toggle(backend === "skydive");
+        for (let round = 0; round < 4; round++) {
+          const before = await control("target=fixture");
+          const image = await callRaw("computer_screenshot");
+          assert(!image.isError, JSON.stringify(image));
+          assert(image.content.some((c) => c.type === "image"));
+          const s = await snap();
+          const start = performance.now();
+          const receipt = await callRaw("computer_click", { id: button(s).id });
+          const proof = JSON.parse(await readFile(process.env.SKYDIVE_FIXTURE_PROOF, "utf8"));
+          report.captureScope.postCaptureClicks.push({
+            backend,
+            round,
+            wallMs: performance.now() - start,
+            error: !!receipt.isError,
+            reason: receipt.isError ? receipt.content[0].text : undefined,
+            countBefore: before.count,
+            countAfter: proof.count,
+          });
+          assert(!receipt.isError, JSON.stringify(report.captureScope.postCaptureClicks.at(-1)));
+          assert.equal(proof.count, before.count + 1, "a screenshot must not replay a later click");
+        }
+      }
+      await toggle(true);
+      report.checks.push(
+        "Screenshot then click completes once without inheriting the short scan timeout, four rounds per backend with independent native callback counts",
+      );
+    }
+    if (options.captureScopeOnly) {
+      report.passed = true;
       return;
     }
     // Repeated alternating workflows, each with independently verified native app output.

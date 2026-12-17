@@ -154,7 +154,11 @@ const native = async (command: string, args: any = {}) => {
     return;
   }
   if (command === "task_inbox_list") return inboxPage();
-  if (command === "task_inbox_get") return inbox.find((item) => item.id === args.id);
+  if (command === "task_inbox_get") {
+    const delay = (globalThis as any).__computerQA?.taskGetDelay;
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    return inbox.find((item) => item.id === args.id);
+  }
   if (command === "task_inbox_update") {
     const item = inbox.find((item) => item.id === args.id);
     if (!item || item.revision !== args.revision) throw Error("任务已更新，请重新读取。");

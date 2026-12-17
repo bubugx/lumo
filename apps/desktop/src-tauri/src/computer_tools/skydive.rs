@@ -5,28 +5,131 @@ use serde_json::{json, Value};
 
 pub(crate) const PLUGIN: &str = "lumo.skydive";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Policy {
+    pub enabled: bool,
+    pub background_only: bool,
+    revision: Option<String>,
+}
+impl Policy {
+    fn from_state(state: &Value) -> Result<Self, String> {
+        let mut matches = state["plugins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["id"] == PLUGIN);
+        let Some(plugin) = matches.next() else {
+            return Ok(Self::default());
+        };
+        if matches.next().is_some() {
+            return Err("Skydive 安装记录重复，请检查插件设置".into());
+        }
+        let settings = &plugin["settings"];
+        if !settings.is_null() && !settings.is_object() {
+            return Err("Skydive 执行设置无效，请重新保存设置".into());
+        }
+        let background_only = match settings.get("backgroundOnly") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err("Skydive 后台设置必须为开关值，请重新保存设置".into()),
+        };
+        let revision = match settings.get("backgroundOnlyRevision") {
+            None => None,
+            Some(Value::String(value)) if !value.is_empty() && value.len() <= 128 => {
+                Some(value.clone())
+            }
+            _ => return Err("Skydive 执行设置版本无效，请重新保存设置".into()),
+        };
+        let enabled = plugin["enabled"] == true
+            && plugin["manifest"]["id"] == PLUGIN
+            && plugin["manifest"]["permissions"]
+                .as_array()
+                .is_some_and(|ps| {
+                    ps.iter().all(Value::is_string) && ps.iter().any(|v| v == "computer.control")
+                });
+        Ok(Self {
+            enabled,
+            background_only,
+            revision,
+        })
+    }
+    pub fn preflight(&self, method: &str, args: &Value) -> Result<(), String> {
+        if !self.background_only {
+            return Ok(());
+        }
+        let action = method.strip_prefix("computer_").unwrap_or(method);
+        if action == "activate" || action == "open-activate" {
+            return Err(
+                "已开启仅后台执行，不能把应用切换到前台；可在 Skydive 权限与设置中关闭此限制"
+                    .into(),
+            );
+        }
+        if action == "screenshot" {
+            return Err(
+                "已开启仅后台执行，不读取用户主屏幕；请用 computer_snapshot 读取目标应用界面"
+                    .into(),
+            );
+        }
+        if args["backend"] == "computer-use" {
+            return Err("已开启仅后台执行，不能使用 Computer Use 前台路径".into());
+        }
+        if action == "key"
+            && args["modifiers"]
+                .as_array()
+                .is_some_and(|values| !values.is_empty())
+        {
+            return Err(
+                "仅后台执行不发送带修饰键的快捷键；请优先使用目标控件操作，或关闭此限制".into(),
+            );
+        }
+        if action != "apps" && !self.enabled {
+            return Err(
+                "仅后台执行设置仍生效；请启用 Skydive 或关闭该设置，不会自动改用前台路径".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn route(&self, action: &str, native: bool) -> Result<(), String> {
+        if self.background_only && action != "apps" && !native {
+            return Err(
+                "仅后台执行需要原生后台路径，请重新读取 Skydive 快照；不会切换到前台执行".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn recheck(&self, file: &std::path::Path) -> Result<(), String> {
+        if *self != policy_at(file)? {
+            return Err(
+                "Skydive 执行设置或启用状态已变化，当前操作已停止；请重新观察后发起操作".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn mode(&self) -> &'static str {
+        if self.background_only {
+            "background-only"
+        } else {
+            "unrestricted"
+        }
+    }
+}
+
 // Reuse the small authorization projection, bound to the exact file generation
 // (including Unix ctime). Every call and pre-write check re-stats the file; no
 // TTL is involved, and same-size/mtime in-place revocations invalidate it too.
 pub(super) fn enabled_at(file: &std::path::Path) -> bool {
+    policy_at(file).is_ok_and(|policy| policy.enabled)
+}
+pub(super) fn policy_at(file: &std::path::Path) -> Result<Policy, String> {
     #[cfg(unix)]
-    let state = crate::plugin_authorization::read(file).ok();
+    let state = crate::plugin_authorization::read(file);
     // Skydive executes only on macOS. Keep fresh reads on platforms without
     // the Unix change-time generation used by this projection.
     #[cfg(not(unix))]
     let state = std::fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    state.is_some_and(|state| {
-        state["plugins"].as_array().into_iter().flatten().any(|p| {
-            p["id"] == PLUGIN
-                && p["enabled"] == true
-                && p["manifest"]["id"] == PLUGIN
-                && p["manifest"]["permissions"].as_array().is_some_and(|ps| {
-                    ps.iter().all(Value::is_string) && ps.iter().any(|v| v == "computer.control")
-                })
-        })
-    })
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()));
+    Policy::from_state(&state.map_err(|_| "无法读取 Skydive 执行设置，当前操作未执行".to_string())?)
 }
 
 #[cfg(target_os = "macos")]
@@ -134,6 +237,117 @@ pub(super) fn workspace(request: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn plugin() -> Value {
+        json!({"plugins":[{"id":PLUGIN,"enabled":true,"manifest":{"id":PLUGIN,"permissions":["computer.control"]}}]})
+    }
+    #[test]
+    fn background_is_opt_in_and_does_not_change_unrestricted_routes() {
+        let policy = Policy::from_state(&plugin()).unwrap();
+        assert!(policy.enabled);
+        assert!(!policy.background_only);
+        for method in ["activate", "screenshot", "fill", "key"] {
+            assert!(policy
+                .preflight(method, &json!({"backend":"computer-use"}))
+                .is_ok());
+            assert!(policy.route(method, false).is_ok());
+        }
+        assert_eq!(
+            Policy::from_state(&json!({"plugins":[]})).unwrap(),
+            Policy::default()
+        );
+    }
+    #[test]
+    fn strict_policy_refuses_foreground_routes_and_stays_active_when_disabled() {
+        let mut state = plugin();
+        state["plugins"][0]["settings"] = json!({"backgroundOnly":true});
+        let policy = Policy::from_state(&state).unwrap();
+        for action in [
+            "activate",
+            "open-activate",
+            "computer_activate",
+            "screenshot",
+        ] {
+            assert!(policy.preflight(action, &json!({})).is_err());
+        }
+        assert!(policy
+            .preflight("fill", &json!({"backend":"computer-use"}))
+            .is_err());
+        assert!(policy.route("fill", false).is_err());
+        assert!(policy.route("fill", true).is_ok());
+        assert!(policy.preflight("key", &json!({"key":"right"})).is_ok());
+        assert!(policy
+            .preflight("key", &json!({"key":"s","modifiers":["command"]}))
+            .is_err());
+        assert!(policy.preflight("snapshot", &json!({})).is_ok());
+        state["plugins"][0]["enabled"] = json!(false);
+        let disabled = Policy::from_state(&state).unwrap();
+        assert!(disabled.background_only);
+        assert!(disabled.preflight("fill", &json!({})).is_err());
+        assert!(disabled.preflight("apps", &json!({})).is_ok());
+    }
+    #[test]
+    fn invalid_settings_and_duplicate_records_do_not_reduce_restrictions() {
+        for setting in [
+            json!(true),
+            json!({"backgroundOnly":"true"}),
+            json!({"backgroundOnly":null}),
+            json!({"backgroundOnlyRevision":42}),
+        ] {
+            let mut state = plugin();
+            state["plugins"][0]["settings"] = setting;
+            assert!(Policy::from_state(&state).is_err());
+        }
+        let mut state = plugin();
+        let duplicate = state["plugins"][0].clone();
+        state["plugins"].as_array_mut().unwrap().push(duplicate);
+        assert!(Policy::from_state(&state).is_err());
+    }
+    #[test]
+    fn policy_change_and_round_trip_toggle_invalidate_a_waiting_operation() {
+        let dir = std::env::temp_dir().join(format!("lumo-policy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspace.json");
+        let mut state = plugin();
+        state["plugins"][0]["settings"] =
+            json!({"backgroundOnly":false,"backgroundOnlyRevision":"a"});
+        crate::storage::save(&file, &state).unwrap();
+        let waiting = policy_at(&file).unwrap();
+        assert!(waiting.recheck(&file).is_ok());
+        state["plugins"][0]["settings"] =
+            json!({"backgroundOnly":true,"backgroundOnlyRevision":"b"});
+        crate::storage::save(&file, &state).unwrap();
+        assert!(waiting.recheck(&file).is_err());
+        state["plugins"][0]["settings"] =
+            json!({"backgroundOnly":false,"backgroundOnlyRevision":"c"});
+        crate::storage::save(&file, &state).unwrap();
+        assert!(waiting.recheck(&file).is_err());
+        assert!(!policy_at(&file).unwrap().background_only);
+        std::fs::write(&file, "broken").unwrap();
+        assert!(policy_at(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn same_size_settings_change_with_restored_mtime_is_observed() {
+        let dir =
+            std::env::temp_dir().join(format!("lumo-policy-generation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspace.json");
+        let mut state = plugin();
+        state["plugins"][0]["settings"] = json!({"backgroundOnly":false});
+        let original = state.to_string();
+        std::fs::write(&file, &original).unwrap();
+        assert!(!policy_at(&file).unwrap().background_only);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let updated = original.replace("\"backgroundOnly\":false", "\"backgroundOnly\":true ");
+        assert_eq!(original.len(), updated.len());
+        std::fs::write(&file, updated).unwrap();
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert!(policy_at(&file).unwrap().background_only);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn provider_projection_is_fresh_and_ignores_unrelated_state() {
         let file =

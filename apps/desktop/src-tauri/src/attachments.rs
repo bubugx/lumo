@@ -84,8 +84,8 @@ pub fn content(
     items: &[Attachment],
     capabilities: Option<&Value>,
 ) -> Result<Vec<Value>, String> {
-    if items.len() > 12 || items.iter().map(|a| a.size).sum::<u64>() > 50 * 1024 * 1024 {
-        return Err("每次最多发送 12 个附件，总大小不能超过 50 MB".into());
+    if items.iter().map(|a| a.size).sum::<u64>() > 50 * 1024 * 1024 {
+        return Err("附件总大小不能超过 50 MB".into());
     }
     let mut out = vec![json!({"type":"text","text":format!("{prompt}{}",file_context(items))})];
     for a in items {
@@ -147,6 +147,12 @@ mod tests {
             .unwrap()
             .starts_with("data:image/png;base64,"));
         for protocol in ["codex", "claude", "acp", "zcode"] {
+            assert_eq!(
+                content(protocol, "task", &vec![text.clone(); 15], None)
+                    .unwrap()
+                    .len(),
+                16
+            );
             let blocks = content(
                 protocol,
                 "task",
@@ -170,6 +176,11 @@ mod tests {
             }
         }
         assert!(content("acp", "task", &[pic], Some(&json!({}))).is_err());
+        let mut oversized = text;
+        oversized.size = 51 * 1024 * 1024;
+        assert!(content("codex", "task", &[oversized], None)
+            .unwrap_err()
+            .contains("50 MB"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -172,8 +172,10 @@ struct Captured {
     png: Vec<u8>,
     masked: usize,
     limited: bool,
+    focused_secure: bool,
 }
 fn masked_encode(
+    app: &tauri::AppHandle,
     image: CFTypeRef,
     display_id: u32,
     frontmost_pid: i32,
@@ -182,7 +184,7 @@ fn masked_encode(
         return Err("macOS 未返回主屏幕图像".into());
     }
     // Inspect fresh focus before encoding any pixels. Unknown focus yields no image.
-    let scan = super::secure::regions(frontmost_pid)?;
+    let scan = super::secure::regions(app, frontmost_pid)?;
     let width = unsafe { CGImageGetWidth(image) };
     let height = unsafe { CGImageGetHeight(image) };
     let display = unsafe { CGDisplayBounds(display_id) };
@@ -196,6 +198,7 @@ fn masked_encode(
             png: encode(image)?,
             masked: 0,
             limited: scan.limited,
+            focused_secure: scan.focused_secure,
         });
     }
     let context = bitmap(width, height)?;
@@ -218,6 +221,7 @@ fn masked_encode(
             png: encode(output.as_CFTypeRef())?,
             masked: masks.len(),
             limited: scan.limited,
+            focused_secure: scan.focused_secure,
         })
     }
 }
@@ -251,7 +255,7 @@ fn encode(image: CFTypeRef) -> Result<Vec<u8>, String> {
     }
 }
 
-async fn capture(frontmost_pid: i32) -> Result<Captured, String> {
+async fn capture(app: tauri::AppHandle, frontmost_pid: i32) -> Result<Captured, String> {
     let display_id = unsafe { CGMainDisplayID() };
     let Some(manager) = screenshot_manager() else {
         return tauri::async_runtime::spawn_blocking(move || unsafe {
@@ -263,7 +267,8 @@ async fn capture(frontmost_pid: i32) -> Result<Captured, String> {
                 return Err("macOS 未返回主屏幕图像".into());
             }
             let image = CFType::wrap_under_create_rule(image);
-            let mut captured = masked_encode(image.as_CFTypeRef(), display_id, frontmost_pid)?;
+            let mut captured =
+                masked_encode(&app, image.as_CFTypeRef(), display_id, frontmost_pid)?;
             let picture = image::load_from_memory(&captured.png)
                 .map_err(|_| "无法读取截图")?
                 .thumbnail(1600, 1200);
@@ -277,12 +282,13 @@ async fn capture(frontmost_pid: i32) -> Result<Captured, String> {
         .await
         .map_err(|_| "截图处理失败")?;
     };
-    capture_with_screen_capture_kit(manager, display_id, frontmost_pid)?
+    capture_with_screen_capture_kit(app, manager, display_id, frontmost_pid)?
         .await
         .map_err(|_| "macOS 截图任务中断")?
 }
 
 fn capture_with_screen_capture_kit(
+    app: tauri::AppHandle,
     manager: &'static AnyClass,
     display_id: u32,
     frontmost_pid: i32,
@@ -338,11 +344,12 @@ fn capture_with_screen_capture_kit(
             }
         };
         let sender = Mutex::new(Some(sender));
+        let app = app.clone();
         let screenshot = RcBlock::new(move |image: *const c_void, error: *mut NSError| {
             if let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) {
                 let _ = sender.send(match native_error(error) {
                     Some(error) => Err(error),
-                    None => masked_encode(image, display_id, frontmost_pid),
+                    None => masked_encode(&app, image, display_id, frontmost_pid),
                 });
             }
         });
@@ -360,13 +367,18 @@ fn capture_with_screen_capture_kit(
 async fn frontmost_pid(app: &tauri::AppHandle) -> Result<i32, String> {
     let (sender, receiver) = oneshot::channel();
     app.run_on_main_thread(move || {
-        let result = super::skydive::workspace(&json!({"action":"frontmost"})).and_then(|value| {
-            value["frontmostPid"]
-                .as_i64()
-                .and_then(|pid| i32::try_from(pid).ok())
-                .filter(|pid| *pid > 0)
-                .ok_or_else(|| "无法确认截图焦点所属应用，未返回截图".into())
-        });
+        let result = super::skydive::workspace(&json!({"action":"frontmost"}))
+            .and_then(|value| {
+                value["frontmostPid"]
+                    .as_i64()
+                    .and_then(|pid| i32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0)
+                    .ok_or_else(|| "无法确认截图焦点所属应用，未返回截图".into())
+            })
+            .and_then(|pid| {
+                super::capture_scope::check(pid)?;
+                Ok(pid)
+            });
         let _ = sender.send(result);
     })
     .map_err(|_| "无法确认截图焦点所属应用，未返回截图")?;
@@ -384,10 +396,14 @@ fn confirm_owner(before: i32, after: i32) -> Result<(), String> {
 pub(super) async fn screenshot(app: &tauri::AppHandle) -> Result<Value, String> {
     let before = frontmost_pid(app).await?;
     // ScreenCaptureKit is authoritative; CoreGraphics preflight can remain stale after authorization.
-    let captured = tokio::time::timeout(Duration::from_secs(30), capture(before))
+    let captured = tokio::time::timeout(Duration::from_secs(30), capture(app.clone(), before))
         .await
         .map_err(|_| "屏幕截图超时")??;
     confirm_owner(before, frontmost_pid(app).await?)?;
+    super::capture_scope::check_secure_focus(
+        super::capture_scope::secure_input(),
+        captured.focused_secure,
+    )?;
     Ok(
         json!({"image":{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(captured.png)},"captured":true,"maskedSecureFields":captured.masked,"secureScanLimited":captured.limited}),
     )

@@ -399,6 +399,12 @@ pub fn execute(
                 return Err("控件已禁用，请重新读取界面".into());
             }
             before_write()?;
+            // A screenshot probe may have set this exact AX element's timeout
+            // to 80 ms. Setting only the application timeout does not override
+            // it, so restore the input budget on the actual mutation target.
+            unsafe {
+                AXUIElementSetMessagingTimeout(element.as_CFTypeRef(), 0.25);
+            }
             let result = if request["action"] == "click" {
                 unsafe {
                     AXUIElementPerformAction(

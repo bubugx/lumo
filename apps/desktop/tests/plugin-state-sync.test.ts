@@ -59,4 +59,18 @@ test("streamed messages and navigation share authorization, permission changes r
     plugins: [{ ...initial.plugins[0], enabled: false }],
   });
   expect(save).toHaveBeenCalledTimes(3);
+  await syncPluginState({
+    ...initial,
+    plugins: [
+      { ...initial.plugins[0], settings: { backgroundOnly: true, backgroundOnlyRevision: "a" } },
+    ],
+  });
+  expect(save).toHaveBeenCalledTimes(4);
+  await syncPluginState({
+    ...initial,
+    plugins: [
+      { ...initial.plugins[0], settings: { backgroundOnly: true, backgroundOnlyRevision: "b" } },
+    ],
+  });
+  expect(save).toHaveBeenCalledTimes(5);
 });

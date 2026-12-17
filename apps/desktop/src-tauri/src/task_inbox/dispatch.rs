@@ -5,6 +5,13 @@ use crate::{
 };
 use std::path::Path;
 
+fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
+    let mut snapshot = host_snapshot::load_compact(file, store)?;
+    // The UI's library root is runtime state, omitted from workspace.json.
+    snapshot["libraryRoot"] = json!(file.parent().ok_or("共享资源目录不可用")?);
+    Ok(snapshot)
+}
+
 fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), String> {
     let workspace = snapshot["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == draft.workspace_id);
     for mention in &draft.mention_ids {
@@ -57,7 +64,7 @@ pub(super) fn start(
     directory: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
-    let snapshot = host_snapshot::load_compact(file, store)?;
+    let snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     let mut item = get_on(&db, id)?;
     if item.management.archived_at.is_some() { return Err("请先恢复归档任务再执行".into()); }
@@ -289,7 +296,7 @@ fn continue_turn(
     review: Option<&super::board::Action>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
-    let snapshot = host_snapshot::load_compact(file, store)?;
+    let snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&db, request)? {

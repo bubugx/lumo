@@ -3,6 +3,7 @@ import {
   verifyMobileSearchNavigation,
 } from "./lib/verify-mobile-search.mjs";
 import { build } from "./lib/build-frontend.mjs";
+import { verifyMobileComposerInteractions } from "./lib/verify-mobile-composer-interactions.mjs";
 import { verifyMobileModelSettings } from "./lib/verify-mobile-model-settings.mjs";
 import {
   createMobileTaskModelFixture,
@@ -27,6 +28,8 @@ import { pairingLink, encode64, encryptPacket, decryptPacket } from "@lumo/proto
 // Real mobile production export + desktop dispatch/store + public encrypted relay.
 // Native file persistence and Agent execution use isolated adapters; no real Agent is invoked.
 let origin = process.env.LUMO_PUBLIC_ORIGIN || "http://127.0.0.1:4545";
+const sessionSwitchOnly =
+  process.argv.includes("--session-switch-only") || process.argv.includes("--artifacts-only");
 const temp = await mkdtemp(
   join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
 );
@@ -126,8 +129,24 @@ const { dispatch, useHub, useTaskInbox } = await import(pathToFileURL(harnessPat
 globalThis.__mobileSmoke.hub = useHub;
 if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
-if (process.argv.includes("--session-switch-only"))
+if (sessionSwitchOnly || process.argv.includes("--composer-only"))
   globalThis.__mobileSmoke.sessionSwitch = createMobileSessionSwitchFixture(useHub);
+if (process.argv.includes("--composer-only")) {
+  globalThis.__mobileSmoke.sessionSwitch.delay = 0;
+  globalThis.__mobileSmoke.mobileInput = { chunkDelay: 60 };
+  useHub.setState({
+    scan: async () => {},
+    libraryRoot: "/qa",
+    roles: useHub.getState().roles.map((role) => ({ ...role, identity: "移动端验收成员" })),
+    resources: Array.from({ length: 25 }, (_, index) => ({
+      id: `qa-skill-${index + 1}`,
+      kind: "skill",
+      name: `引用样例 ${index + 1}`,
+      path: `/qa/skills/${index + 1}/SKILL.md`,
+      content: "用于移动端建议列表滚动验收。",
+    })),
+  });
+}
 let fixtureLink;
 const server = createServer(async (req, res) => {
   try {
@@ -321,6 +340,17 @@ verification: try {
           } else {
             result = fixtures[request.method] ?? (await dispatch(request));
           }
+          const mobileInput = globalThis.__mobileSmoke.mobileInput;
+          if (mobileInput && request.method === "upload_begin" && mobileInput.legacy)
+            result = { id: result.id };
+          if (mobileInput && request.method === "upload_chunk") {
+            if (mobileInput.dropNextChunk) {
+              mobileInput.dropNextChunk = false;
+              mobileInput.waitingChunk = request.args;
+              return;
+            }
+            await new Promise((done) => setTimeout(done, mobileInput.chunkDelay));
+          }
           if (sessionSwitch) {
             sessionSwitch.responses.push({
               method: request.method,
@@ -352,7 +382,8 @@ verification: try {
   fixtureLink = pairingLink(origin, pairing.room, pairing.mobileToken, key);
   if (
     (process.argv.includes("--task-models-only") ||
-      process.argv.includes("--session-switch-only")) &&
+      sessionSwitchOnly ||
+      process.argv.includes("--composer-only")) &&
     process.argv.includes("--preview")
   ) {
     console.log(`Mobile preview: ${address}/__qa`);
@@ -377,6 +408,16 @@ verification: try {
   await context.addInitScript((link) => {
     if (window === window.top) localStorage.setItem("lumo.pairing", link);
   }, link);
+  if (process.argv.includes("--composer-only"))
+    await context.addInitScript(() => {
+      window.__qaSockets = [];
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          window.__qaSockets.push(this);
+        }
+      };
+    });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(60000);
@@ -408,7 +449,20 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
-  if (process.argv.includes("--session-switch-only")) {
+  if (process.argv.includes("--composer-only")) {
+    await verifyMobileComposerInteractions({
+      page,
+      fixture: globalThis.__mobileSmoke.sessionSwitch,
+      smoke: globalThis.__mobileSmoke,
+      useHub,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (sessionSwitchOnly) {
     await verifyMobileSessionSwitch({
       page,
       fixture: globalThis.__mobileSmoke.sessionSwitch,
@@ -416,6 +470,7 @@ verification: try {
       dispatch,
       send,
       output: screenshots,
+      artifactsOnly: process.argv.includes("--artifacts-only"),
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);

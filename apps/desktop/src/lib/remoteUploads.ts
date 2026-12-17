@@ -8,7 +8,7 @@ type Upload = {
   received: number;
   parts: string[];
   expires: number;
-  finishing?: boolean;
+  finishing?: Promise<{ id: string; name: string; size: number; mime: string }>;
 };
 
 // References are scoped to one approved connection; mobile never supplies desktop paths.
@@ -35,8 +35,7 @@ export class RemoteUploads {
       throw new Error("文件名无效");
     if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > MAX_FILE)
       throw new Error("单个附件不能超过 20 MB");
-    if (this.pending.size >= 2 || this.ready.size + this.pending.size >= 12)
-      throw new Error("每次最多选择 12 个附件");
+    if (this.pending.size >= 2) throw new Error("请等待正在上传的附件完成");
     const total =
       [...this.pending.values()].reduce((n, file) => n + file.size, 0) +
       [...this.ready.values()].reduce((n, file) => n + file.size, 0);
@@ -49,22 +48,28 @@ export class RemoteUploads {
       parts: [],
       expires: Date.now() + 10 * 60 * 1000,
     });
-    return { id };
+    return { id, chunkSize: 524288, resumable: true };
   }
   chunk(id: string, offset: unknown, data: unknown) {
     const upload = this.pending.get(id);
     if (!upload || upload.finishing || upload.expires < Date.now())
       throw new Error("文件传输已失效，请重新选择");
     if (
-      offset !== upload.received ||
+      typeof offset !== "number" ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
       typeof data !== "string" ||
       data.length === 0 ||
-      data.length > 262144 ||
+      data.length > 524288 ||
       data.length % 4 ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
     )
       throw new Error("文件分块顺序或内容无效");
     const size = atob(data).length;
+    // A lost acknowledgement may replay the last chunk after reconnecting.
+    if (offset === upload.received - size && upload.parts.at(-1) === data)
+      return { received: upload.received };
+    if (offset !== upload.received) throw new Error("文件分块顺序或内容无效");
     if (
       upload.received + size > upload.size ||
       (upload.received + size < upload.size && size % 3 !== 0)
@@ -72,26 +77,26 @@ export class RemoteUploads {
       throw new Error("文件大小与声明不一致");
     upload.parts.push(data);
     upload.received += size;
+    upload.expires = Date.now() + 10 * 60 * 1000;
     return { received: upload.received };
   }
   async finish(id: string) {
+    const ready = this.ready.get(id);
+    if (ready) return { id, name: ready.name, size: ready.size, mime: ready.mime };
     const upload = this.pending.get(id);
-    if (
-      !upload ||
-      upload.finishing ||
-      upload.received !== upload.size ||
-      upload.expires < Date.now()
-    )
+    if (!upload || upload.received !== upload.size || upload.expires < Date.now())
       throw new Error("文件尚未完整传输");
-    upload.finishing = true;
-    try {
-      const file = await this.save(upload.name, upload.parts.join(""));
-      if (this.pending.get(id) !== upload) throw new Error("连接已重置，请重新选择文件");
-      this.ready.set(id, file);
-      return { id, name: file.name, size: file.size, mime: file.mime };
-    } finally {
-      this.pending.delete(id);
-    }
+    upload.finishing ||= (async () => {
+      try {
+        const file = await this.save(upload.name, upload.parts.join(""));
+        if (this.pending.get(id) !== upload) throw new Error("连接已重置，请重新选择文件");
+        this.ready.set(id, file);
+        return { id, name: file.name, size: file.size, mime: file.mime };
+      } finally {
+        this.pending.delete(id);
+      }
+    })();
+    return upload.finishing;
   }
   remove(id: string) {
     this.pending.delete(id);
@@ -101,7 +106,6 @@ export class RemoteUploads {
   files(ids: unknown) {
     if (
       !Array.isArray(ids) ||
-      ids.length > 12 ||
       new Set(ids).size !== ids.length ||
       ids.some((id) => typeof id !== "string" || !this.ready.has(id))
     )

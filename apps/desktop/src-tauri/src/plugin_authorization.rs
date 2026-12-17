@@ -43,6 +43,15 @@ struct Plugin {
     id: Value,
     enabled: Value,
     manifest: Value,
+    #[serde(deserialize_with = "computer_settings")]
+    settings: Value,
+}
+fn computer_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+    let mut value = Value::deserialize(deserializer)?;
+    if let Value::Object(fields) = &mut value {
+        fields.retain(|key, _| key == "backgroundOnly" || key == "backgroundOnlyRevision");
+    }
+    Ok(value)
 }
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -150,7 +159,7 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
         Value::Object(out)
     };
     let selected = serde_json::json!({
-        "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest"])).collect::<Vec<_>>(),
+        "plugins":snapshot["plugins"].as_array().into_iter().flatten().map(|p|fields(p,&["id","enabled","manifest","settings"])).collect::<Vec<_>>(),
         "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","inboxId","archivedAt","workspaceId","profileId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
         "profiles":snapshot["profiles"].as_array().into_iter().flatten().map(|p|fields(p,&["id","name","protocol","model","baseUrl"])).collect::<Vec<_>>(),
         "roles":snapshot["roles"].as_array().into_iter().flatten().map(|r|fields(r,&["id","name","identity"])).collect::<Vec<_>>(),
@@ -205,8 +214,7 @@ mod tests {
             std::env::temp_dir().join(format!("lumo-auth-generation-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("workspace.json");
-        let state =
-            serde_json::json!({"plugins":[{"id":"p","enabled":true,"manifest":{}}],"sessions":[],"workspaces":[],"resources":[]});
+        let state = serde_json::json!({"plugins":[{"id":"p","enabled":true,"manifest":{}}],"sessions":[],"workspaces":[],"resources":[]});
         crate::storage::save(&file, &state).unwrap();
         let expected = stamp(&std::fs::metadata(&file).unwrap()).unwrap();
         assert!(
@@ -246,6 +254,7 @@ mod tests {
         let mut state = json!({"plugins":[{"id":"p","enabled":true,"manifest":{"permissions":["storage"]},"script":"private-js"}],"sessions":[{"id":"s","directory":"/project","messages":[{"text":"private-transcript"}],"archivedAt":42}],"workspaces":[{"path":"/project"}],"resources":[],"activeWorkspace":"w"});
         state["profiles"] = json!([{"id":"model","name":"Model","protocol":"openai","model":"configured","baseUrl":"https://example.com","apiKey":"private-key"}]);
         state["sessions"][0]["profileId"] = json!("model");
+        state["plugins"][0]["settings"] = json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision","apiKey":"private-setting"});
         crate::storage::save(&file, &state).unwrap();
         let first = read(&file).unwrap();
         assert!(!first.to_string().contains("private"));
@@ -253,6 +262,10 @@ mod tests {
         assert_eq!(first["sessions"][0]["profileId"], "model");
         assert_eq!(first["profiles"][0]["model"], "configured");
         assert_eq!(first["plugins"][0]["enabled"], true);
+        assert_eq!(
+            first["plugins"][0]["settings"],
+            json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision"})
+        );
         assert_eq!(read(&file).unwrap(), first);
         // Simulate an external/older process that cannot publish our cache.
         let old_generation = File::open(&file).unwrap();

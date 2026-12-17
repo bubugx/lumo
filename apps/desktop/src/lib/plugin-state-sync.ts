@@ -14,6 +14,7 @@ export function pluginAuthorizationKey(
       id: p.id,
       enabled: p.enabled,
       manifest: p.manifest,
+      settings: p.settings,
     })),
     sessions: state.sessions.map((s) => ({
       id: s.id,

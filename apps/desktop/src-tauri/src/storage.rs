@@ -757,9 +757,11 @@ mod installed_generation_tests {
         let root=std::env::temp_dir().join(format!("lumo-installed-generation-{}",uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let mut plugin=json!({"id":"test.generation","manifest":{"id":"test.generation","name":"Test","apiVersion":1,"version":"1.0.0","entry":"index.js","permissions":["storage"]},"script":"old code","enabled":false});
+        plugin["settings"]=json!({"backgroundOnly":true,"backgroundOnlyRevision":"user-choice"});
         persist_plugin(&root,&mut plugin).unwrap();let old=plugin.clone();plugin["manifest"]["version"]=json!("2.0.0");plugin["script"]=json!("new code");persist_plugin(&root,&mut plugin).unwrap();
         let mut snapshot=json!({"plugins":[old]});refresh_installed_plugins(&root.join("workspace.json"),&mut snapshot);
         assert_eq!(snapshot["plugins"][0]["script"],"new code");assert_eq!(snapshot["plugins"][0]["enabled"],false);
+        assert_eq!(snapshot["plugins"][0]["settings"],json!({"backgroundOnly":true,"backgroundOnlyRevision":"user-choice"}));
         plugin["manifest"]["permissions"]=json!(["storage","design.write"]);plugin["script"]=json!("expanded permissions");persist_plugin(&root,&mut plugin).unwrap();
         refresh_installed_plugins(&root.join("workspace.json"),&mut snapshot);assert_eq!(snapshot["plugins"][0]["script"],"new code");
         fs::remove_dir_all(root).unwrap();

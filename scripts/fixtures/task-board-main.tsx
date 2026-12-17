@@ -1686,7 +1686,10 @@ async function prepareNativeDrag({ scenario }: { scenario: string }) {
   await close();
   let entry: TaskInboxItem;
   if (scenario === "ready-running") entry = await item(ids.nativeDrag);
-  else if (scenario === "missing-ready")
+  else if (scenario === "unavailable-running") {
+    entry = await taskInbox.create(draft("待执行：检查执行器缺失提示", "BOARD_QUICK"), "ready");
+    useHub.getState().update({ detections: [] });
+  } else if (scenario === "missing-ready")
     entry = await taskInbox.submit(draft("真实拖动：补全必填项", "BOARD_QUICK", ""), true);
   else
     entry = await taskInbox.create(
@@ -1697,8 +1700,11 @@ async function prepareNativeDrag({ scenario }: { scenario: string }) {
       "已填写隔离项目与执行要求",
     );
   ids.nativeDrag = entry.id;
-  const target =
-    scenario === "ready-running" ? "running" : scenario === "invalid-review" ? "review" : "ready";
+  const target = ["ready-running", "unavailable-running"].includes(scenario)
+    ? "running"
+    : scenario === "invalid-review"
+      ? "review"
+      : "ready";
   const source = await until(() => card(entry.id), "native drag source card");
   const scroller = document.querySelector<HTMLElement>(".inbox-board-scroll")!;
   scroller.scrollLeft = 0;
@@ -1748,7 +1754,19 @@ async function checkNativeDrag({
     "trusted native pointer input",
   );
   check(!document.querySelector(".inbox-task-drag-preview"), "Released drag left a preview");
-  if (scenario === "invalid-review") {
+  if (scenario === "unavailable-running") {
+    await until(
+      () =>
+        named("关闭任务详情") &&
+        document.getElementById("inbox-execution-hint")?.textContent?.includes("未安装"),
+      "unavailable ready drop opens actionable configuration hint",
+    );
+    const current = await item(id);
+    check(current.stage === "ready" && !current.sessionId, "Unavailable task created an execution");
+    await capture("native-drag-unavailable-executor");
+    useHub.getState().update({ detections: [{ id: "codex", installed: true }] });
+    await close();
+  } else if (scenario === "invalid-review") {
     check((await item(id)).stage === "clarify", "Invalid drop changed task stage");
     check(!named("关闭任务详情"), "Invalid drop opened a task as a click");
     await capture("native-drag-invalid-review");
@@ -1773,6 +1791,66 @@ async function checkNativeDrag({
   }
   check(errors.length === 0, "Native pointer WebView errors: " + errors.join("\n"));
   return { id, target, scenario, trustedEvents: [...nativePointerEvents], errors };
+}
+
+async function taskFixesPrepare() {
+  await useHub.getState().scan("");
+  const resource = useHub
+    .getState()
+    .resources.find((entry) => entry.kind === "skill" && entry.name === "task-fixes-shared");
+  check(resource, "Shared resource was not scanned");
+  useHub.getState().update({
+    resources: useHub
+      .getState()
+      .resources.map((entry) => (entry.id === resource.id ? { ...entry, enabled: false } : entry)),
+  });
+  await useHub.getState().save();
+  const entry = await taskInbox.create(
+    {
+      ...draft("拖入执行中：共享资源验收", "BOARD_HOLD TASK_FIXES_NATIVE"),
+      note: `[@ id="resource:${resource.id}" label="task-fixes-shared"]`,
+      mentionIds: ["resource:" + resource.id],
+    },
+    "ready",
+  );
+  ids.nativeDrag = entry.id;
+  await until(() => card(entry.id), "ready task with a shared resource");
+  await capture("task-fixes-ready");
+  return {
+    taskId: entry.id,
+    resourcePath: resource.path,
+    sharedRoot: useHub.getState().libraryRoot,
+  };
+}
+
+async function taskFixesLayout({ theme, width }: { theme: "light" | "dark"; width: number }) {
+  await close();
+  useTheme.getState().set({ mode: theme });
+  await getCurrentWindow().setSize(new LogicalSize(width, width === 1050 ? 700 : 940));
+  await until(() => document.documentElement.dataset.theme === theme, "task fixes theme");
+  const button = named("接入与测试")!;
+  check(button, "Integration entry is missing");
+  const style = getComputedStyle(button);
+  check(
+    style.borderTopWidth === "0px" && style.backgroundColor === "rgba(0, 0, 0, 0)",
+    "Integration entry still has button chrome",
+  );
+  button.focus();
+  check(document.activeElement === button, "Integration entry cannot receive keyboard focus");
+  button.blur();
+  document
+    .querySelectorAll<HTMLButtonElement>(".lumo-message-close")
+    .forEach((close) => close.click());
+  check(document.documentElement.scrollWidth <= innerWidth + 1, "Task page overflows viewport");
+  await capture(`task-fixes-${theme}-${width}`);
+  return {
+    theme,
+    width,
+    border: style.borderTopWidth,
+    background: style.backgroundColor,
+    keyboardFocusable: true,
+    errors,
+  };
 }
 
 async function inspectEditing({
@@ -2441,6 +2519,8 @@ const jobs: Record<string, (args: any) => Promise<unknown>> = {
   prepareDragFeedback,
   inspectDragFeedback,
   editing,
+  taskFixesPrepare,
+  taskFixesLayout,
   prepareNativeDrag,
   checkNativeDrag,
   inspectEditing,

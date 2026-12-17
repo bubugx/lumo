@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 import type {
   RemoteComposerCatalog,
   RemoteComposerCommand,
@@ -127,7 +127,7 @@ export function ComposerSuggestions({
           <Text style={styles.smallMuted}>关闭</Text>
         </Pressable>
       </View>
-      <ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="always">
+      <View>
         {matches.slice(0, limit).map((item) => (
           <Pressable
             key={item.id}
@@ -182,7 +182,7 @@ export function ComposerSuggestions({
             目录暂未更新，继续使用已缓存的建议。
           </Text>
         )}
-      </ScrollView>
+      </View>
     </View>
   );
 }

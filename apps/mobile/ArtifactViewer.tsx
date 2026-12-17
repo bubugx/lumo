@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -15,6 +15,7 @@ import {
 import { connection, type MobileSession } from "./connection";
 import { colors } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
+import { listenForArtifactSwipe, useArtifactSwipe } from "./artifact-swipe";
 
 type ArtifactPage = { data: string; bytes: number; revision?: string; nextOffset: number | null };
 type CachedArtifact = {
@@ -135,18 +136,38 @@ export function ArtifactScope({
         group.files.push({ ...file, messageId: row.id, time: row.time });
     }
   }
-  const allFiles = groups.flatMap((g) => g.files);
+  const orderedGroups = [...groups].reverse();
+  // A local link can be opened before it appears in the host's artifact catalog.
+  if (
+    selected &&
+    !groups.some((group) =>
+      group.files.some(
+        (file) => file.path === selected.path && file.messageId === selected.messageId,
+      ),
+    )
+  )
+    orderedGroups.unshift({ round: 0, title: "当前文件", files: [selected] });
+  const allFiles = orderedGroups.flatMap((g) => g.files);
   const selectedIndex = allFiles.findIndex(
     (f) => f.path === selected?.path && f.messageId === selected.messageId,
   );
   const selectFile = (file: NonNullable<typeof selected>) => {
+    setShowFiles(false);
+    setSearch("");
+    if (file.path === selected?.path && file.messageId === selected.messageId) return;
+    ++generation.current;
     setOffset(0);
     setDisplayReady(false);
     setError("");
     setBusy(true);
     setSelected(file);
-    setShowFiles(false);
   };
+  const switchFile = (direction: -1 | 1) => {
+    if (selectedIndex < 0) return;
+    const file = allFiles[selectedIndex + direction];
+    if (file) selectFile(file);
+  };
+  const swipe = useArtifactSwipe(!!selected && !showFiles && allFiles.length > 1, switchFile);
   const [data, setData] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -158,6 +179,12 @@ export function ArtifactScope({
   const [previewUri, setPreviewUri] = useState("");
   const [plain, setPlain] = useState(false);
   const [reload, setReload] = useState(0);
+  const closePreview = () => {
+    ++generation.current;
+    setSelected(undefined);
+    setShowFiles(false);
+    setSearch("");
+  };
   const paged = !!connection.state.snapshot.capabilities?.includes("artifact_pages");
   const textPreview = !!selected && knownText.test(selected.extension);
   const pairing = connection.state.pairing;
@@ -171,6 +198,8 @@ export function ArtifactScope({
   ]);
   useEffect(() => {
     setSelected(undefined);
+    setShowFiles(false);
+    setSearch("");
     return () => {
       ++generation.current;
     };
@@ -295,12 +324,7 @@ export function ArtifactScope({
   const open = (href: string) => {
     const path = pathOf(href);
     if (!path) return;
-    setOffset(0);
-    setDisplayReady(false);
-    setError("");
-    setBusy(true);
-    setShowFiles(false);
-    setSelected(
+    selectFile(
       allFiles.find((a) => a.path === path && a.messageId === message.id) || {
         path,
         name: path.split("/").pop() || path,
@@ -408,8 +432,8 @@ export function ArtifactScope({
         </View>
       )}
       {!!selected && (
-        <Modal visible animationType="slide" onRequestClose={() => setSelected(undefined)}>
-          <View style={s.modal}>
+        <Modal visible animationType="slide" onRequestClose={closePreview}>
+          <View {...swipe} testID="mobile-artifact-preview" style={s.modal}>
             <View style={s.header}>
               <Text numberOfLines={1} style={[s.text, { flex: 1 }]}>
                 {selected.name}
@@ -442,7 +466,7 @@ export function ArtifactScope({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="关闭产物预览"
-                onPress={() => setSelected(undefined)}
+                onPress={closePreview}
                 style={s.action}
               >
                 <Ionicons name="close" size={24} color={colors.text} />
@@ -454,7 +478,7 @@ export function ArtifactScope({
                 accessibilityLabel="查看全部会话产物"
                 accessibilityState={{ expanded: showFiles }}
                 onPress={() => setShowFiles((v) => !v)}
-                style={[s.action, { flexDirection: "row", gap: 6, flex: 1 }]}
+                style={[s.action, s.fileTrigger]}
               >
                 <Ionicons name="documents-outline" size={18} color={colors.text} />
                 <Text style={s.text}>会话产物 · {allFiles.length}</Text>
@@ -468,7 +492,7 @@ export function ArtifactScope({
                 accessibilityRole="button"
                 accessibilityLabel="上一个产物"
                 disabled={selectedIndex <= 0}
-                onPress={() => selectFile(allFiles[selectedIndex - 1])}
+                onPress={() => switchFile(-1)}
                 style={[s.action, selectedIndex <= 0 && { opacity: 0.35 }]}
               >
                 <Ionicons name="chevron-back" size={20} color={colors.text} />
@@ -480,7 +504,7 @@ export function ArtifactScope({
                 accessibilityRole="button"
                 accessibilityLabel="下一个产物"
                 disabled={selectedIndex < 0 || selectedIndex >= allFiles.length - 1}
-                onPress={() => selectFile(allFiles[selectedIndex + 1])}
+                onPress={() => switchFile(1)}
                 style={[
                   s.action,
                   (selectedIndex < 0 || selectedIndex >= allFiles.length - 1) && { opacity: 0.35 },
@@ -513,8 +537,7 @@ export function ArtifactScope({
                     },
                   ]}
                 />
-                {[...groups]
-                  .reverse()
+                {orderedGroups
                   .map((group) => ({
                     ...group,
                     files: group.files.filter((file) =>
@@ -527,7 +550,8 @@ export function ArtifactScope({
                   .map((group) => (
                     <View key={group.round} style={{ gap: 8 }}>
                       <Text style={s.text}>
-                        第 {group.round} 轮 · {group.files.length} 个产物
+                        {group.round ? `第 ${group.round} 轮` : group.title} · {group.files.length}{" "}
+                        个产物
                       </Text>
                       <Text numberOfLines={1} ellipsizeMode="tail" style={s.muted}>
                         {group.title}
@@ -565,7 +589,7 @@ export function ArtifactScope({
                       ))}
                     </View>
                   ))}
-                {!groups.some((group) =>
+                {!orderedGroups.some((group) =>
                   group.files.some((file) =>
                     `${file.name} ${file.path} ${group.title}`
                       .toLocaleLowerCase()
@@ -575,20 +599,25 @@ export function ArtifactScope({
               </ScrollView>
             ) : (
               <>
-                {busy && <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />}{" "}
-                {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
-                {displayReady && (
-                  <ArtifactBody
-                    key={offset}
-                    data={data}
-                    uri={previewUri}
-                    file={selected}
-                    plain={plain}
-                  />
-                )}
-                {downloadBusy && (
-                  <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
-                )}
+                <View testID="mobile-artifact-content" style={{ flex: 1 }}>
+                  {busy && (
+                    <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />
+                  )}
+                  {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
+                  {displayReady && (
+                    <ArtifactBody
+                      key={`${selected.messageId}:${selected.path}:${offset}`}
+                      data={data}
+                      uri={previewUri}
+                      file={selected}
+                      plain={plain}
+                      onSwipe={allFiles.length > 1 ? switchFile : undefined}
+                    />
+                  )}
+                  {downloadBusy && (
+                    <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
+                  )}
+                </View>
                 {displayReady && (offset > 0 || nextOffset !== null) && (
                   <View style={s.header}>
                     {offset > 0 && (
@@ -624,12 +653,52 @@ function ArtifactBody({
   uri,
   file,
   plain,
+  onSwipe,
 }: {
   data: string;
   uri: string;
   file: Artifact;
   plain: boolean;
+  onSwipe?: (direction: -1 | 1) => void;
 }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const swipeId = useId();
+  const relayTouch = (event: React.TouchEvent<HTMLIFrameElement>) => {
+    if (!onSwipe || (window.visualViewport?.scale || 1) > 1.05) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const points = (touches: React.TouchList) =>
+      Array.from(touches, ({ identifier, clientX, clientY }) => ({
+        identifier,
+        clientX: clientX - bounds.left,
+        clientY: clientY - bounds.top,
+      }));
+    // Some browsers target the frame element; classify those touches inside the frame too.
+    frame.current?.contentWindow?.postMessage(
+      {
+        type: "lumo-artifact-touch",
+        id: swipeId,
+        phase: event.type,
+        touches: points(event.touches),
+        changedTouches: points(event.changedTouches),
+      },
+      "*",
+    );
+  };
+  useEffect(() => {
+    if (Platform.OS !== "web" || !onSwipe) return;
+    const receiveSwipe = (event: MessageEvent) => {
+      if (
+        event.source === frame.current?.contentWindow &&
+        event.data?.type === "lumo-artifact-swipe" &&
+        event.data.id === swipeId &&
+        (event.data.direction === -1 || event.data.direction === 1) &&
+        (window.visualViewport?.scale || 1) <= 1.05
+      )
+        onSwipe(event.data.direction);
+    };
+    window.addEventListener("message", receiveSwipe);
+    return () => window.removeEventListener("message", receiveSwipe);
+  }, [onSwipe, swipeId]);
   const type = mime(file.extension),
     url = uri || `data:${type};base64,${data}`;
   const loaded = !!(uri || data);
@@ -650,14 +719,24 @@ function ArtifactBody({
     );
   if (data && (file.extension === "HTML" || file.extension === "HTM")) {
     const text = new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
-    if (Platform.OS === "web")
+    if (Platform.OS === "web") {
+      // Touch events stay inside sandboxed frames, so relay only this frame's gestures.
+      const swipeScript = onSwipe
+        ? `<script>(${listenForArtifactSwipe.toString()})(document,direction=>parent.postMessage({type:"lumo-artifact-swipe",id:${JSON.stringify(swipeId)},direction},"*"),${JSON.stringify(swipeId)})</script>`
+        : "";
       return React.createElement("iframe", {
+        ref: frame,
+        onTouchStart: relayTouch,
+        onTouchMove: relayTouch,
+        onTouchEnd: relayTouch,
+        onTouchCancel: relayTouch,
         title: file.name,
         sandbox: "allow-scripts",
         referrerPolicy: "no-referrer",
-        srcDoc: `<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: data: blob: 'unsafe-inline' 'unsafe-eval';style-src https: data: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;media-src https: data: blob:;connect-src https: data:;"><script>for(const name of ["localStorage","sessionStorage"]){const data=new Map;Object.defineProperty(window,name,{value:{get length(){return data.size},key:i=>[...data.keys()][i]??null,getItem:k=>data.get(String(k))??null,setItem:(k,v)=>data.set(String(k),String(v)),removeItem:k=>data.delete(String(k)),clear:()=>data.clear()}})}</script>${text}`,
+        srcDoc: `<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: data: blob: 'unsafe-inline' 'unsafe-eval';style-src https: data: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;media-src https: data: blob:;connect-src https: data:;"><script>for(const name of ["localStorage","sessionStorage"]){const data=new Map;Object.defineProperty(window,name,{value:{get length(){return data.size},key:i=>[...data.keys()][i]??null,getItem:k=>data.get(String(k))??null,setItem:(k,v)=>data.set(String(k),String(v)),removeItem:k=>data.delete(String(k)),clear:()=>data.clear()}})}</script>${swipeScript}${text}`,
         style: { flex: 1, width: "100%", border: 0, background: "white" },
       });
+    }
   }
   if (loaded && Platform.OS === "web" && type === "application/pdf")
     return React.createElement("iframe", {
@@ -721,6 +800,12 @@ const s = StyleSheet.create({
     minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
+  },
+  fileTrigger: {
+    flex: 1,
+    flexDirection: "row",
+    justifyContent: "flex-start",
+    gap: 6,
   },
   text: { color: colors.text, fontSize: 14 },
   muted: { color: colors.muted, fontSize: 12 },

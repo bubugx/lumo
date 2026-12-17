@@ -126,12 +126,7 @@ export function TaskInboxBoard(props: BoardProps) {
   const preview = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
   const canMove = (item: TaskInboxItem, stage: InboxBoardStage) =>
-    !props.isReadOnly?.(item) &&
-    canMoveInboxTask(item, stage) &&
-    (stage !== "running" ||
-      inboxStage(item) === "running" ||
-      inboxStage(item) === "clarify" ||
-      props.canExecute(item));
+    !props.isReadOnly?.(item) && canMoveInboxTask(item, stage);
   const draggingValid = (stage: InboxBoardStage) =>
     !props.busy && !!dragged && canMove(dragged, stage);
   const clear = () => {

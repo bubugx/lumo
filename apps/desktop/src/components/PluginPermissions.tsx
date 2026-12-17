@@ -3,6 +3,7 @@ import { ShieldCheck } from "lucide-react";
 import { Modal } from "./Modal";
 import type { Plugin } from "../lib/types";
 import { permissionNames, pluginCompatibilityIssue } from "../lib/plugin-permissions";
+import { SkydiveSettings } from "./SkydiveSettings";
 
 export function PluginPermissions({
   plugin,
@@ -15,7 +16,7 @@ export function PluginPermissions({
 }) {
   const compatibilityIssue = pluginCompatibilityIssue(plugin.manifest);
   return (
-    <Modal title="插件权限" onClose={onClose}>
+    <Modal title={plugin.id === "lumo.skydive" ? "插件权限与设置" : "插件权限"} onClose={onClose}>
       <p>
         <strong>{plugin.manifest.name}</strong> · {plugin.manifest.version}
       </p>
@@ -37,6 +38,7 @@ export function PluginPermissions({
         <p>此插件不申请额外权限。</p>
       )}
       {compatibilityIssue && <p>{compatibilityIssue}</p>}
+      {plugin.id === "lumo.skydive" && <SkydiveSettings pluginId={plugin.id} />}
       <div className="modal-actions">
         <Button className="secondary" onClick={onClose}>
           关闭

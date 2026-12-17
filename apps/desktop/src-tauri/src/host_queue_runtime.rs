@@ -201,6 +201,9 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
         if let Err(step) = claim_candidate(&read, session)? {
             return Ok(step);
         }
+        if !crate::task_inbox::automation::can_claim_on(&read, session)? {
+            return Ok(Step::Wait);
+        }
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
     let id = match claim_candidate(&tx, session)? {
@@ -1929,6 +1932,25 @@ mod tests {
         assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
         assert!(matches!(claim_next(&f.store, "idle").unwrap(), Step::Idle));
         writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn blocked_task_poll_does_not_wait_for_the_sqlite_writer_or_dispatch_twice() {
+        let f = Fixture::new();
+        crate::task_inbox::schema(&f.store).unwrap();
+        add(&f.store, "one", spec("one"));
+        let document = json!({"id":"task","revision":1,"state":"started","title":"Pending task","instruction":"Run once","source":{"kind":"manual","id":"manual","name":"Manual","eventId":"one"},"projectRequired":false,"requiredParameters":[],"createdAt":1,"updatedAt":1,"sessionId":"s","executionLinked":true,"management":{"archivedAt":1}});
+        let writer = f.store.connection().unwrap();
+        writer.execute("INSERT INTO task_inbox VALUES('task','manual','one','hash','started',1,?1,1,1)", [document.to_string()]).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert!(running(&f.store, Some("s")).unwrap().is_empty());
+        writer.execute("UPDATE task_inbox SET document=json_remove(document,'$.management.archivedAt') WHERE id='task'", []).unwrap();
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Launch(..)));
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        assert_eq!(running(&f.store, Some("s")).unwrap().len(), 1);
+        assert_eq!(f.store.replay(0, None, 100).unwrap().events.iter().filter(|event| event.kind == "queue.turn").count(), 1);
     }
 
     #[test]

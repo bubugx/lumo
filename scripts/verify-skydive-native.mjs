@@ -12,6 +12,11 @@ const outputArg = process.argv.indexOf("--output");
 assert(outputArg >= 0 && process.argv[outputArg + 1], "Pass --output <artifact directory>");
 const output = resolve(process.argv[outputArg + 1]);
 const profile = process.argv.includes("--release") ? "release" : "debug";
+const pixelRoundsArg = process.argv.indexOf("--pixel-rounds");
+const pixelRounds = pixelRoundsArg >= 0 ? Number(process.argv[pixelRoundsArg + 1]) : 1;
+assert(Number.isInteger(pixelRounds) && pixelRounds >= 1 && pixelRounds <= 20);
+const targetDirectory = resolve(process.env.CARGO_TARGET_DIR || "apps/desktop/src-tauri/target");
+process.env.CARGO_TARGET_DIR = targetDirectory;
 await mkdir(output, { recursive: true });
 const replayArg = process.argv.indexOf("--replay");
 const replay =
@@ -29,9 +34,15 @@ await writeFile(
       process.argv.includes("--snapshots-only") || process.argv.includes("--screenshots-only"),
     onlyScreenshots: process.argv.includes("--screenshots-only"),
     secureScreenshots: process.argv.includes("--secure-screenshots"),
+    backgroundSettings: process.argv.includes("--background-settings"),
+    pixelRounds,
     latestSafety: process.argv.includes("--latest-safety"),
     browserSafetyOnly: process.argv.includes("--browser-safety-only"),
     chromeBundle: process.env.SKYDIVE_QA_CHROME ? "studio.lumo.qa.skydive-chrome" : "",
+    captureScope:
+      process.argv.includes("--capture-scope") || process.argv.includes("--capture-scope-only"),
+    captureScopeOnly: process.argv.includes("--capture-scope-only"),
+    hostBundle: identifier,
   }),
 );
 async function run(command, args, options = {}) {
@@ -48,12 +59,52 @@ const done = new Promise((r) => {
 let chrome, chromePage;
 let rivalRequested = false,
   rivalFinish;
+let hostCaptureRequested = false,
+  hostCaptureFinish;
+const control = join(temp, "distractor-control.json");
 const server = createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (req.url === "/host-action") {
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ rival: rivalRequested }));
+    res.end(JSON.stringify({ rival: rivalRequested, capture: hostCaptureRequested }));
     rivalRequested = false;
+    hostCaptureRequested = false;
+    return;
+  }
+  if (req.url === "/host-capture" || req.url?.startsWith("/host-capture?")) {
+    hostCaptureRequested = {
+      password: new URL(req.url, "http://localhost").searchParams.get("password") === "true",
+    };
+    const result = await new Promise((resolve) => {
+      hostCaptureFinish = resolve;
+    });
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(result));
+    return;
+  }
+  if (req.url?.startsWith("/capture-scope-action")) {
+    const params = new URL(req.url, "http://localhost").searchParams;
+    const controlPath = params.get("target") === "fixture" ? proof + ".control.json" : control;
+    const nonce = String(Date.now()) + Math.random();
+    await writeFile(
+      controlPath,
+      JSON.stringify({
+        nonce,
+        overlay: params.get("overlay") === "true",
+        secureInput: params.get("secureInput") === "true",
+        capture: params.get("capture"),
+        level: Number(params.get("level") || 1000),
+      }),
+    );
+    const deadline = Date.now() + 2500;
+    let receipt;
+    while (Date.now() < deadline) {
+      receipt = JSON.parse(await readFile(controlPath + ".receipt.json", "utf8").catch(() => "{}"));
+      if (receipt.nonce === nonce) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ ...receipt, ready: receipt?.nonce === nonce }));
     return;
   }
   if (req.url === "/run-rival") {
@@ -103,6 +154,7 @@ const server = createServer(async (req, res) => {
   res.end("ok");
   if (req.url === "/result") finish(JSON.parse(body));
   if (req.url === "/rival-result") rivalFinish?.(JSON.parse(body));
+  if (req.url === "/host-capture-ready") hostCaptureFinish?.(JSON.parse(body));
 });
 await new Promise((r) =>
   server.listen(replay ? Number(new URL(replay.endpoint).port) : 0, "127.0.0.1", r),
@@ -119,11 +171,14 @@ await run("swiftc", [
   "-o",
   join(fixtureApp, "Contents/MacOS/fixture"),
 ]);
+const backgroundMonitor = join(temp, "background-monitor");
+if (process.argv.includes("--background-settings"))
+  await run("swiftc", [join(fixtureRoot, "BackgroundMonitor.swift"), "-o", backgroundMonitor]);
 const dist = join(temp, "dist");
 await mkdir(dist, { recursive: true });
 await writeFile(
   join(dist, "index.html"),
-  '<meta charset="utf-8"><h1>Skydive 原生验收</h1><p id="status">正在安装插件并验证…</p><script src="test.js"></script>',
+  '<meta charset="utf-8"><h1>Skydive 原生验收</h1><p id="status">正在安装插件并验证…</p><label>Public capture field<input id="capture-public"></label><label>Secret capture field<input type="password" value="OWNED_LUMO_SECRET"></label><script src="test.js"></script>',
 );
 const agent = {
   id: "codex",
@@ -144,7 +199,7 @@ const agent = {
     SKYDIVE_QA_ACTIVATION_ROUNDS: process.env.SKYDIVE_QA_ACTIVATION_ROUNDS || "12",
   },
 };
-const source = `(async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/skydive"))}});plugin.enabled=true;const plugins=[plugin];${process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN ? `const other=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/figma"))}});other.enabled=true;plugins.push(other);` : ""}const snapshot={version:1,resources:[],plugins,workspaces:[{id:'qa',name:'Skydive QA',path:${JSON.stringify(temp)}}],sessions:[{id:'qa',name:'Skydive QA',workspaceId:'qa',agentId:'codex',messages:[],status:'idle',permissionMode:'full',created:Date.now()}],agents:[${JSON.stringify(agent)}],roles:[],profiles:[]};snapshot.sessions.push({...snapshot.sessions[0],id:'rival',name:'Skydive rival'});await invoke('save_state',{snapshot});await invoke('run_agent',{request:{runId:'skydive-native-qa',sessionId:'qa',cwd:${JSON.stringify(temp)},prompt:'验证 Skydive 插件与 Computer Use 对照',agent:${JSON.stringify(agent)},permissionMode:'full'}});document.querySelector('#status').textContent='正在通过真实 MCP 执行对照测试…';setInterval(async()=>{const action=await(await fetch(${JSON.stringify(endpoint + "/host-action")})).json();if(action.rival){const agent=${JSON.stringify(agent)};agent.env={...agent.env,SKYDIVE_QA_RIVAL:'1'};await invoke('run_agent',{request:{runId:'skydive-rival-qa',sessionId:'rival',cwd:${JSON.stringify(temp)},prompt:'验证电脑输入互斥',agent,permissionMode:'full'}})}},100);}catch(error){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(error.stack||error)})})}})();`;
+const source = `(async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/skydive"))}});plugin.enabled=true;const plugins=[plugin];${process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN ? `const other=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/figma"))}});other.enabled=true;plugins.push(other);` : ""}const snapshot={version:1,resources:[],plugins,workspaces:[{id:'qa',name:'Skydive QA',path:${JSON.stringify(temp)}}],sessions:[{id:'qa',name:'Skydive QA',workspaceId:'qa',agentId:'codex',messages:[],status:'idle',permissionMode:'full',created:Date.now()}],agents:[${JSON.stringify(agent)}],roles:[],profiles:[]};snapshot.sessions.push({...snapshot.sessions[0],id:'rival',name:'Skydive rival'});await invoke('save_state',{snapshot});await invoke('run_agent',{request:{runId:'skydive-native-qa',sessionId:'qa',cwd:${JSON.stringify(temp)},prompt:'验证 Skydive 插件与 Computer Use 对照',agent:${JSON.stringify(agent)},permissionMode:'full'}});document.querySelector('#status').textContent='正在通过真实 MCP 执行对照测试…';setInterval(async()=>{const action=await(await fetch(${JSON.stringify(endpoint + "/host-action")})).json();if(action.capture){document.querySelector('input[type=password]').style.display=action.capture.password?'':'none';document.querySelector('#capture-public').focus();await new Promise(requestAnimationFrame);await fetch(${JSON.stringify(endpoint + "/host-capture-ready")},{method:'POST',body:JSON.stringify({ready:document.activeElement.id==='capture-public'})});}if(action.rival){const agent=${JSON.stringify(agent)};agent.env={...agent.env,SKYDIVE_QA_RIVAL:'1'};await invoke('run_agent',{request:{runId:'skydive-rival-qa',sessionId:'rival',cwd:${JSON.stringify(temp)},prompt:'验证电脑输入互斥',agent,permissionMode:'full'}})}},100);}catch(error){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(error.stack||error)})})}})();`;
 await build({
   stdin: { contents: source, resolveDir: process.cwd(), loader: "js" },
   bundle: true,
@@ -181,7 +236,17 @@ try {
       { cwd: resolve("apps/desktop") },
     );
   const binary = replay?.binary || join(output, "lumo-skydive-qa");
-  if (!replay) await copyFile(resolve(`apps/desktop/src-tauri/target/${profile}/lumo`), binary);
+  if (!replay) await copyFile(join(targetDirectory, profile, "lumo"), binary);
+  // NSWorkspace cannot reliably identify an unbundled executable as an app.
+  // Give the isolated host the same bundle identity used by this QA instance.
+  const hostApp = join(temp, "Lumo Skydive QA.app");
+  const hostBinary = join(hostApp, "Contents/MacOS/lumo");
+  await mkdir(join(hostApp, "Contents/MacOS"), { recursive: true });
+  await copyFile(binary, hostBinary);
+  await writeFile(
+    join(hostApp, "Contents/Info.plist"),
+    `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>lumo</string><key>CFBundleIdentifier</key><string>${identifier}</string><key>CFBundleName</key><string>Lumo Skydive QA</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`,
+  );
   await writeFile(
     join(output, "replay.json"),
     JSON.stringify(
@@ -190,10 +255,22 @@ try {
       2,
     ) + "\n",
   );
+  // A replay launches new fixture processes; their callback counters start at zero.
+  for (const path of [
+    proof,
+    proof + ".window.json",
+    proof + ".control.json",
+    proof + ".control.json.receipt.json",
+    control,
+    control + ".receipt.json",
+  ])
+    await rm(path, { force: true });
   fixture = spawn(join(fixtureApp, "Contents/MacOS/fixture"), [], {
     env: {
       ...process.env,
       SKYDIVE_FIXTURE_PROOF: proof,
+      SKYDIVE_QA_STATE: state,
+      SKYDIVE_FIXTURE_CONTROL: proof + ".control.json",
       SKYDIVE_QA_CANDIDATE: process.env.SKYDIVE_QA_CANDIDATE || "0",
     },
     stdio: "inherit",
@@ -212,7 +289,10 @@ try {
       otherBundle,
     ),
   );
-  distractor = spawn(join(distractorApp, "Contents/MacOS/fixture"), [], { stdio: "inherit" });
+  distractor = spawn(join(distractorApp, "Contents/MacOS/fixture"), [], {
+    stdio: "inherit",
+    env: { ...process.env, SKYDIVE_FIXTURE_CONTROL: control },
+  });
   distractor.on("exit", (code, signal) => console.error("OTHER_EXIT", code, signal));
   if (process.env.SKYDIVE_QA_CHROME) {
     chrome = await chromium.launchPersistentContext(join(temp, "chrome-profile"), {
@@ -223,7 +303,7 @@ try {
     chromePage = chrome.pages()[0];
     await chromePage.goto(endpoint + "/chrome-fixture");
   }
-  native = spawn(binary, [], { stdio: "inherit" });
+  native = spawn(hostBinary, [], { stdio: "inherit" });
   let timer;
   const result = await Promise.race([
     done,
@@ -236,7 +316,9 @@ try {
   if (
     process.env.SKYDIVE_QA_CHROME &&
     !process.argv.includes("--snapshots-only") &&
-    !process.argv.includes("--screenshots-only")
+    !process.argv.includes("--screenshots-only") &&
+    !process.argv.includes("--background-settings") &&
+    !process.argv.includes("--capture-scope-only")
   ) {
     try {
       if (!process.argv.includes("--browser-safety-only")) {

@@ -101,6 +101,7 @@ pub struct Runtime {
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
     store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_automation_settings(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_automation_notices(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,state TEXT NOT NULL,document TEXT);
+      CREATE INDEX IF NOT EXISTS task_automation_notices_task ON task_automation_notices(task_id);
       CREATE TABLE IF NOT EXISTS task_automation_answers(run_id TEXT NOT NULL,request_id TEXT NOT NULL,document TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run_id,request_id));").map_err(error)
 }
 pub(super) fn settings(store: &HostStore) -> Result<Settings, String> {
@@ -541,7 +542,12 @@ pub(crate) fn can_claim_on(db: &rusqlite::Connection, session: &str) -> Result<b
     if owner.is_none() {
         return Ok(true);
     }
-    let items = all_on(db)?;
+    // Pending proposals cannot occupy a running slot; avoid projecting the
+    // entire inbox while a queue claim holds SQLite's single writer.
+    let mut query = db.prepare("SELECT id FROM task_inbox WHERE state='started'").map_err(error)?;
+    let ids = query.query_map([], |row| row.get::<_, String>(0)).map_err(error)?
+        .collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let items = ids.iter().map(|id| get_on(db, id)).collect::<Result<Vec<_>, _>>()?;
     let Some(item) = items
         .iter()
         .find(|item| item.session_id.as_deref() == Some(session))
@@ -1098,6 +1104,21 @@ fn save_error(store: &HostStore, id: &str, revision: u64, reason: &str) -> Resul
     }
     tx.commit().map_err(error)
 }
+pub(super) fn reserve_notice(store: &HostStore, key: &str, task: &str) -> Result<bool, String> {
+    let db = store.connection()?;
+    let recorded: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_automation_notices WHERE id=?1)",
+        [key], |row| row.get(0),
+    ).map_err(error)?;
+    if recorded { return Ok(false); }
+    let tx = write_transaction(&db)?;
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO task_automation_notices VALUES(?1,?2,'pending',NULL)",
+        params![key, task],
+    ).map_err(error)?;
+    tx.commit().map_err(error)?;
+    Ok(inserted == 1)
+}
 async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
     for item in items.iter().filter(|i| i.management.archived_at.is_none()) {
@@ -1130,15 +1151,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             kind,
             item.management.error
         ]));
-        let db = hub.host.connection()?;
-        if db
-            .execute(
-                "INSERT OR IGNORE INTO task_automation_notices VALUES(?1,?2,'pending',NULL)",
-                params![key, item.id],
-            )
-            .map_err(error)?
-            == 0
-        {
+        if !reserve_notice(&hub.host, &key, &item.id)? {
             continue;
         }
         let next = app.clone();

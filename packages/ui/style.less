@@ -781,6 +781,10 @@ input.lumo-input:not(
     box-shadow var(--motion-fast) ease,
     scale var(--motion-fast) var(--motion-ease-out);
 }
+/* Switch inverse text/surface palettes together; interpolated greys lose contrast. */
+.lumo-button.secondary {
+  transition-property: border-color, box-shadow, scale;
+}
 .lumo-confirm .lumo-button:is(:focus, :focus-visible) {
   outline: none !important;
   box-shadow: none !important;

@@ -1483,6 +1483,7 @@ export function createRemote(channel: string) {
       sendReceipts.set(key, receipt);
       void receipt.then(
         () => {
+          for (const id of requested) uploads.remove(id);
           if (sendReceipts.size > 256) sendReceipts.delete(sendReceipts.keys().next().value!);
         },
         () => {

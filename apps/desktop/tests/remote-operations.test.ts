@@ -338,6 +338,23 @@ test("upload assembler bounds memory, rejects incomplete/reordered data and revo
   expect(() => files.files([id])).toThrow("失效");
 });
 
+test("accepted messages consume upload references while retrying the receipt remains safe", async () => {
+  const { id: sessionId } = await request("new_session", { agentId: "codex" });
+  const { id: uploadId } = await request("upload_begin", { name: "release.txt", size: 3 });
+  await request("upload_chunk", { uploadId, offset: 0, data: "YWJj" });
+  await request("upload_finish", { uploadId });
+  const args = {
+    sessionId,
+    clientMessageId: crypto.randomUUID(),
+    text: "",
+    attachmentIds: [uploadId],
+  };
+  await request("send_message", args);
+  await expect(request("task_inbox_import_attachment", { uploadId })).rejects.toThrow("失效");
+  await expect(request("send_message", args)).resolves.toEqual({ ok: true });
+  expect(useHub.getState().send).toHaveBeenCalledTimes(1);
+});
+
 test("failed mobile turns restore full text and persisted attachments without exposing native paths", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const text = "完整原文".repeat(1200);

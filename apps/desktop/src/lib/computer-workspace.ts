@@ -74,7 +74,18 @@ useComputerWorkspace.subscribe((state, previous) => {
 export function setComputerScope(section: ComputerSection, scope: ComputerScope) {
   const state = useComputerWorkspace.getState();
   const scopes = { ...state.scopes, [section]: validComputerScope(scope, state.computers) };
-  useComputerWorkspace.setState({ scopes });
+  if (scopes[section] === state.scopes[section]) return;
+  useComputerWorkspace.setState({
+    scopes,
+    ...(section === "sessions"
+      ? {
+          active: ["local", "all"].includes(scopes.sessions)
+            ? undefined
+            : { deviceId: scopes.sessions, sessionId: "" },
+        }
+      : {}),
+  });
+  if (section === "sessions") useHub.getState().update({ activeSession: "", activeWorkspace: "" });
   try {
     localStorage.setItem(scopeKey, JSON.stringify(scopes));
   } catch {

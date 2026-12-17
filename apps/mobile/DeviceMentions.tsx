@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import type { ConnectionState } from "./connection-types";
 import { connection } from "./connection";
 import { Pressable } from "./MobileControls";
@@ -64,7 +64,7 @@ export function DeviceMentions({
     </Pressable>
   );
   return (
-    <ScrollView keyboardShouldPersistTaps="always" style={s.list} accessibilityLabel="协作电脑建议">
+    <View style={s.list} accessibilityLabel="协作电脑建议">
       {projectDevice ? (
         <>
           {row("back", "返回电脑列表", "", () => setChoosingProject(""))}
@@ -129,14 +129,12 @@ export function DeviceMentions({
           <Text style={s.detail}>没有匹配的电脑</Text>
         </View>
       )}
-    </ScrollView>
+    </View>
   );
 }
 
 const s = StyleSheet.create({
   list: {
-    maxHeight: 142,
-    flexGrow: 0,
     marginHorizontal: 5,
     marginBottom: 3,
     borderTopWidth: StyleSheet.hairlineWidth,

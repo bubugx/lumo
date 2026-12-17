@@ -1,4 +1,4 @@
-//! Password geometry only, adapted from Freefall 2c67a77 SecureFieldMask.
+//! Password geometry only, adapted from Freefall 4ddb9ab SecureFieldMask.
 //! A focused field that cannot be classified prevents returning an image.
 use core_foundation::{
     array::CFArray,
@@ -21,6 +21,7 @@ impl Region {
 pub(super) struct Scan {
     pub regions: Vec<Region>,
     pub limited: bool,
+    pub focused_secure: bool,
 }
 #[derive(Clone, Debug)]
 enum Read<T> {
@@ -396,6 +397,7 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
     let mut out = Scan {
         regions: vec![],
         limited: false,
+        focused_secure: false,
     };
     // Query focus from the application after setting its short timeout.
     let focused = required_focus(element(read(&app, "AXFocusedUIElement")))?;
@@ -405,10 +407,15 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
             let subrole = text(read(&focused, "AXSubrole"));
             if let Some(rect) = focused_region(role, subrole, || geometry(&focused))? {
                 out.regions.push(rect);
+                out.focused_secure = true;
             }
         }
         WebFocus::Page(page) => clean_page(page)?,
     }
+    super::capture_scope::check_secure_focus(
+        super::capture_scope::secure_input(),
+        out.focused_secure,
+    )?;
     let mut pid = 0;
     if unsafe { AXUIElementGetPid(app.as_CFTypeRef(), &mut pid) } != 0 || pid != frontmost_pid {
         return Err(UNKNOWN.into());
@@ -460,7 +467,7 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
 
 // Bound a slow Accessibility probe without accumulating worker threads. A
 // timeout returns no image; the busy worker must finish before another probe.
-pub(super) fn regions(frontmost_pid: i32) -> Result<Scan, String> {
+pub(super) fn regions(app: &tauri::AppHandle, frontmost_pid: i32) -> Result<Scan, String> {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, OnceLock,
@@ -468,6 +475,38 @@ pub(super) fn regions(frontmost_pid: i32) -> Result<Scan, String> {
     type Reply = (i32, mpsc::SyncSender<Result<Scan, String>>);
     static BUSY: AtomicBool = AtomicBool::new(false);
     static WORKER: OnceLock<Option<mpsc::SyncSender<Reply>>> = OnceLock::new();
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+    if BUSY
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(UNKNOWN.into());
+    }
+    let done = Done;
+    if frontmost_pid == std::process::id() as i32 {
+        // Freefall #1280: own WebKit/AppKit children must be read on main.
+        // A worker can otherwise hold the AX lock while waiting for main.
+        if objc2::MainThreadMarker::new().is_some() {
+            return scan_regions(frontmost_pid);
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        app.run_on_main_thread(move || {
+            let _done = done;
+            if Instant::now() < deadline {
+                let _ = sender.send(scan_regions(frontmost_pid));
+            }
+        })
+        .map_err(|_| UNKNOWN.to_owned())?;
+        return receiver
+            .recv_timeout(Duration::from_millis(500))
+            .map_err(|_| UNKNOWN.to_owned())?;
+    }
     let worker = WORKER
         .get_or_init(|| {
             let (sender, receiver) = mpsc::sync_channel::<Reply>(1);
@@ -475,12 +514,6 @@ pub(super) fn regions(frontmost_pid: i32) -> Result<Scan, String> {
                 .name("lumo-secure-capture".into())
                 .spawn(move || {
                     for (pid, reply) in receiver {
-                        struct Done;
-                        impl Drop for Done {
-                            fn drop(&mut self) {
-                                BUSY.store(false, Ordering::Release);
-                            }
-                        }
                         let _done = Done;
                         let _ = reply.send(scan_regions(pid));
                     }
@@ -490,17 +523,13 @@ pub(super) fn regions(frontmost_pid: i32) -> Result<Scan, String> {
         })
         .as_ref()
         .ok_or(UNKNOWN)?;
-    if BUSY
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(UNKNOWN.into());
-    }
     let (sender, receiver) = mpsc::sync_channel(1);
     if worker.send((frontmost_pid, sender)).is_err() {
-        BUSY.store(false, Ordering::Release);
         return Err(UNKNOWN.into());
     }
+    // The worker owns the busy guard until the real AX call completes, even
+    // if this receiver times out. No further probe can accumulate behind it.
+    std::mem::forget(done);
     receiver
         .recv_timeout(Duration::from_millis(500))
         .map_err(|_| UNKNOWN.to_owned())?

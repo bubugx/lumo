@@ -2,32 +2,59 @@ import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { Platform } from "react-native";
 import { connection, type MobileAttachment } from "./connection";
+import { uploadAttachment } from "@lumo/protocol/attachment-upload";
 
 export async function pickAttachments(
   existing: MobileAttachment[],
   onFile: (file: MobileAttachment) => void,
   progress: (value: string) => void,
 ) {
+  const deviceId = connection.state.activeDeviceId;
+  if (!deviceId) throw Error("请先选择电脑");
+  const request = async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
+    if (connection.snapshotFor(deviceId)?.status !== "connected") {
+      progress("连接中断，正在恢复附件上传…");
+      await new Promise<void>((resolve, reject) => {
+        const finish = (error?: Error) => {
+          clearTimeout(timer);
+          unsubscribe();
+          if (error) reject(error);
+          else resolve();
+        };
+        const check = () => {
+          const state = connection.snapshotFor(deviceId);
+          if (!state || state.authorization === "revoked")
+            finish(Error("电脑授权已失效，请重新连接后选择文件"));
+          else if (state.status === "connected") finish();
+        };
+        const timer = setTimeout(
+          () => finish(Error("附件上传连接未恢复，请稍后重新选择文件")),
+          20000,
+        );
+        const unsubscribe = connection.subscribe(check);
+        check();
+      });
+    }
+    return connection.requestToDevice<T>(deviceId, method, args);
+  };
   const selection = await DocumentPicker.getDocumentAsync({
     multiple: true,
     copyToCacheDirectory: true,
     base64: false,
   });
   if (selection.canceled) return;
-  if (existing.length + selection.assets.length > 12) throw new Error("每次最多选择 12 个附件");
-  const sizes = selection.assets.map(
-    (asset) =>
-      asset.size ?? (Platform.OS === "web" ? asset.file?.size : new File(asset.uri).size) ?? 0,
-  );
-  if (sizes.some((size) => size > 20 * 1024 * 1024)) throw new Error("单个附件不能超过 20 MB");
-  if (
-    existing.reduce((sum, file) => sum + file.size, 0) + sizes.reduce((a, b) => a + b, 0) >
-    50 * 1024 * 1024
-  )
-    throw new Error("附件总大小不能超过 50 MB");
-  for (const [index, asset] of selection.assets.entries()) {
-    let uploadId: string | undefined;
-    try {
+  try {
+    const sizes = selection.assets.map(
+      (asset) =>
+        asset.size ?? (Platform.OS === "web" ? asset.file?.size : new File(asset.uri).size) ?? 0,
+    );
+    if (sizes.some((size) => size > 20 * 1024 * 1024)) throw new Error("单个附件不能超过 20 MB");
+    if (
+      existing.reduce((sum, file) => sum + file.size, 0) + sizes.reduce((a, b) => a + b, 0) >
+      50 * 1024 * 1024
+    )
+      throw new Error("附件总大小不能超过 50 MB");
+    for (const [index, asset] of selection.assets.entries()) {
       progress(`准备 ${asset.name}…`);
       const data =
         Platform.OS === "web"
@@ -39,31 +66,19 @@ export async function pickAttachments(
               reader.readAsDataURL(asset.file);
             })
           : await new File(asset.uri).base64();
-      uploadId = (
-        await connection.request<{ id: string }>("upload_begin", {
-          name: asset.name,
-          size: sizes[index],
-        })
-      ).id;
-      let offset = 0;
-      for (let cursor = 0; cursor < data.length; cursor += 262144) {
-        const result = await connection.request<{ received: number }>("upload_chunk", {
-          uploadId,
-          offset,
-          data: data.slice(cursor, cursor + 262144),
-        });
-        offset = result.received;
-        progress(`${asset.name} · ${Math.round((offset / Math.max(1, sizes[index])) * 100)}%`);
-      }
       onFile(
-        await connection.request<MobileAttachment>("upload_finish", {
-          uploadId,
-        }),
+        await uploadAttachment(
+          request,
+          { name: asset.name, size: sizes[index], data },
+          (received) =>
+            progress(
+              `${index + 1}/${selection.assets.length} · ${asset.name} · ${Math.round((received / Math.max(1, sizes[index])) * 100)}%`,
+            ),
+        ),
       );
-    } catch (error) {
-      if (uploadId) await connection.request("upload_remove", { uploadId }).catch(() => {});
-      throw error;
-    } finally {
+    }
+  } finally {
+    for (const asset of selection.assets) {
       if (Platform.OS === "web") URL.revokeObjectURL(asset.uri);
       else {
         try {

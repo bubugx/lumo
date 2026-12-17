@@ -1,5 +1,9 @@
 import AppKit
+import Carbon
 
+final class KeyboardPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
 final class Fixture: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     let search = NSTextField(string: "")
@@ -10,6 +14,9 @@ final class Fixture: NSObject, NSApplicationDelegate {
     var originalFrame: NSRect?
     var count = 0
     var renamed = false
+    var overlay: NSPanel?
+    var secureInput = false
+    var lastControl: String?
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 580, height: 320), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Lumo Skydive Fixture"
@@ -22,6 +29,12 @@ final class Fixture: NSObject, NSApplicationDelegate {
         let button = NSButton(title: "Search", target: self, action: #selector(submit))
         button.frame = NSRect(x: 380, y: 240, width: 120, height: 30)
         view.addSubview(button)
+        let activate = NSButton(title: "Activate target", target: self, action: #selector(activateTarget))
+        activate.frame = NSRect(x: 380, y: 65, width: 150, height: 28)
+        view.addSubview(activate)
+        let setting = NSButton(title: "Change execution setting", target: self, action: #selector(changeExecutionSetting))
+        setting.frame = NSRect(x: 350, y: 35, width: 220, height: 28)
+        view.addSubview(setting)
         let mutate = NSButton(title: "Change target", target: self, action: #selector(changeTarget))
         mutate.frame = NSRect(x: 380, y: 190, width: 150, height: 30)
         view.addSubview(mutate)
@@ -51,12 +64,69 @@ final class Fixture: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self, let path = ProcessInfo.processInfo.environment["SKYDIVE_FIXTURE_PROOF"] else { return }
+            guard let self else { return }
+            self.applyControl()
+            guard let path = ProcessInfo.processInfo.environment["SKYDIVE_FIXTURE_PROOF"] else { return }
             let state: [String: Any] = ["pid":ProcessInfo.processInfo.processIdentifier,"windows":NSApp.windows.count,"visible":self.window.isVisible,"miniaturized":self.window.isMiniaturized,"key":self.window.isKeyWindow,"active":NSApp.isActive]
             if let data = try? JSONSerialization.data(withJSONObject: state) { try? data.write(to: URL(fileURLWithPath: path + ".window.json"), options: .atomic) }
         }
     }
+    func applyControl() {
+        guard let path = ProcessInfo.processInfo.environment["SKYDIVE_FIXTURE_CONTROL"],
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let command = String(data: data, encoding: .utf8), command != lastControl,
+              let options = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+        lastControl = command
+        if let capture = options["capture"] as? String {
+            if capture == "restore" { captureRestore() }
+            else { prepareCapture(capture == "focused") }
+        }
+        overlay?.close()
+        overlay = nil
+        let enable = options["secureInput"] as? Bool ?? false
+        if enable != secureInput {
+            if enable { EnableSecureEventInput() } else { DisableSecureEventInput() }
+            secureInput = enable
+        }
+        if options["overlay"] as? Bool == true {
+            let panel = KeyboardPanel(contentRect: NSRect(x: 400, y: 400, width: 300, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = NSWindow.Level(rawValue: options["level"] as? Int ?? 1000)
+            panel.isReleasedWhenClosed = false
+            let field = NSSecureTextField(string: "OWNED_OVERLAY_SECRET")
+            field.frame = NSRect(x: 20, y: 30, width: 240, height: 30)
+            panel.contentView?.addSubview(field)
+            panel.hidesOnDeactivate = false
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            panel.makeFirstResponder(field)
+            overlay = panel
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["nonce": options["nonce"] ?? "", "overlayVisible": overlay?.isVisible ?? false, "key": overlay?.isKeyWindow ?? false, "secureInput": secureInput, "systemSecureInput": IsSecureEventInputEnabled(), "active": NSApp.isActive, "frontmostPid": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, "pid": ProcessInfo.processInfo.processIdentifier, "count": count]) {
+            try? data.write(to: URL(fileURLWithPath: path + ".receipt.json"), options: .atomic)
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        if secureInput { DisableSecureEventInput() }
+    }
     @objc func captureFocused() { prepareCapture(true) }
+    @objc func changeExecutionSetting() {
+        guard let root = ProcessInfo.processInfo.environment["SKYDIVE_QA_STATE"] else { return }
+        let file = URL(fileURLWithPath: root).appendingPathComponent("workspace.json")
+        guard let data = try? Data(contentsOf: file),
+              var state = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var plugins = state["plugins"] as? [[String: Any]],
+              let index = plugins.firstIndex(where: { $0["id"] as? String == "lumo.skydive" }) else { return }
+        var settings = plugins[index]["settings"] as? [String: Any] ?? [:]
+        settings["backgroundOnlyRevision"] = UUID().uuidString
+        plugins[index]["settings"] = settings
+        state["plugins"] = plugins
+        if let updated = try? JSONSerialization.data(withJSONObject: state) { try? updated.write(to: file, options: .atomic) }
+    }
+    @objc func activateTarget() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
     @objc func captureUnfocused() { prepareCapture(false) }
     func prepareCapture(_ focused: Bool) {
         if originalFrame == nil { originalFrame = window.frame }

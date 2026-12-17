@@ -117,7 +117,8 @@ export function registerRelay(app, { db, hash, token, router }) {
             messages = 0;
             windowStart = now();
           }
-          if (++messages > 300) {
+          // Upload chunks, receipts and live updates share each socket's budget.
+          if (++messages > 1200) {
             socket.close(1008, "rate limit");
             return;
           }

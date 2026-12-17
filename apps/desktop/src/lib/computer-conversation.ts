@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { computerObjectId } from "./computer-identity";
 import { computerRequest } from "./computer-workspace";
 import { devices } from "./devices";
+import { uploadAttachment } from "@lumo/protocol/attachment-upload";
 
 export type ComputerDraft = {
   creationId?: string;
@@ -85,29 +86,11 @@ export async function uploadComputerFile(
   file: ComposerFile,
   progress?: (received: number, total: number) => void,
 ): Promise<MobileAttachment> {
-  const upload = await computerRequest<{ id: string }>(deviceId, "upload_begin", {
-    name: file.name,
-    size: file.size,
-  });
-  try {
-    let received = 0;
-    for (let offset = 0; offset < file.data.length; offset += 196608) {
-      const data = file.data.slice(offset, offset + 196608);
-      const result = await computerRequest<{ received: number }>(deviceId, "upload_chunk", {
-        uploadId: upload.id,
-        offset: received,
-        data,
-      });
-      received = result.received;
-      progress?.(received, file.size);
-    }
-    return await computerRequest<MobileAttachment>(deviceId, "upload_finish", {
-      uploadId: upload.id,
-    });
-  } catch (error) {
-    void computerRequest(deviceId, "upload_remove", { uploadId: upload.id }).catch(() => {});
-    throw error;
-  }
+  return uploadAttachment(
+    (method, args) => computerRequest(deviceId, method, args),
+    file,
+    progress,
+  );
 }
 
 const sends = new Map<string, Promise<void>>();

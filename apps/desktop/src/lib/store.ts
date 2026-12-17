@@ -28,6 +28,7 @@ import {
 } from "./workflow-conversation";
 import { AGENTS, initial } from "./hub-defaults";
 import { permissionPreference } from "./permission-preferences";
+import { preservePluginSettings } from "./plugin-settings";
 import { validInstances } from "./provider-instances";
 import {
   createHostStream,
@@ -2461,7 +2462,13 @@ export const useHub = create<Hub>((set, get) => ({
       if (!directory) return;
       const plugin = await call<Plugin>("install_plugin", { directory });
       get().update({
-        plugins: [...get().plugins.filter((p) => p.id !== plugin.id), plugin],
+        plugins: [
+          ...get().plugins.filter((p) => p.id !== plugin.id),
+          preservePluginSettings(
+            get().plugins.find((p) => p.id === plugin.id),
+            plugin,
+          ),
+        ],
       });
       get().notify("插件已导入。检查权限后启用，即可加载界面和逻辑。");
     } catch (e) {

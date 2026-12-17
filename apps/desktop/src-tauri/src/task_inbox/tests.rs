@@ -217,6 +217,21 @@ fn task_save_waits_for_writer_without_replaying_or_overwriting_a_new_revision() 
 }
 
 #[test]
+fn repeated_notifications_do_not_take_the_writer_and_concurrent_reservations_are_unique() {
+    let (_dir, store) = store();
+    assert!(automation::reserve_notice(&store, "recorded", "task").unwrap());
+    let writer = store.connection().unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(!automation::reserve_notice(&store, "recorded", "task").unwrap());
+    writer.execute_batch("ROLLBACK").unwrap();
+    let workers = (0..8).map(|_| {
+        let store = store.clone();
+        std::thread::spawn(move || automation::reserve_notice(&store, "concurrent", "task").unwrap())
+    }).collect::<Vec<_>>();
+    assert_eq!(workers.into_iter().map(|worker| worker.join().unwrap()).filter(|reserved| *reserved).count(), 1);
+}
+
+#[test]
 fn saving_clarification_and_confirming_readiness_are_distinct_atomic_actions() {
     let (_dir, store) = store();
     let mut request = proposal("clarify-edit");
@@ -737,8 +752,12 @@ fn native_model_and_reasoning_are_preserved_in_task_admission() {
 #[test]
 fn supplementary_inputs_survive_storage_and_reach_first_continue_and_rework_turns() {
     let (dir, store) = store();
-    let file = launch_fixture(&dir);
+    let project = Directory(dir.path().join("project"));
+    std::fs::create_dir_all(project.path()).unwrap();
+    let file = launch_fixture(&project);
     let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    let file = dir.path().join("workspace.json");
+    snapshot.as_object_mut().unwrap().remove("libraryRoot");
     snapshot["resources"] = json!([
         {"id":"selected-skill","kind":"skill","name":"任务验收技能","path":dir.path().join(".lumo/skills/qa/SKILL.md"),"content":"TASK_SELECTED_SKILL_BODY","enabled":false},
         {"id":"selected-mcp","kind":"mcp","name":"任务 MCP","path":dir.path().join(".lumo/mcp/qa.json"),"content":"{\"mcpServers\":{\"task-qa\":{\"command\":\"fixture-only\"}}}","enabled":false}
@@ -785,6 +804,35 @@ fn supplementary_inputs_survive_storage_and_reach_first_continue_and_rework_turn
     assert_eq!(ready.stage.as_deref(), Some("ready"));
     let (continued, _) = dispatch::start(&store, &file, &ready.id, ready.revision, ready.draft.clone(), |_| unreachable!()).unwrap();
     assert_job(continued.run_id.as_ref().unwrap());
+}
+
+#[test]
+fn independent_tasks_use_selected_shared_resources_without_a_saved_library_root() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot.as_object_mut().unwrap().remove("libraryRoot");
+    snapshot["resources"] = json!([
+        {"id":"shared-skill","kind":"skill","name":"Shared Skill","path":dir.path().join("skills/qa/SKILL.md"),"content":"SHARED_SKILL_BODY","enabled":false},
+        {"id":"shared-rule","kind":"rule","name":"Shared Rule","path":dir.path().join("rules/qa.md"),"content":"SHARED_RULE_BODY","enabled":false},
+        {"id":"shared-mcp","kind":"mcp","name":"Shared MCP","path":dir.path().join("mcp/qa.json"),"content":"{\"mcpServers\":{\"shared-qa\":{\"command\":\"fixture-only\"}}}","enabled":false},
+        {"id":"shared-knowledge","kind":"knowledge","name":"Shared Knowledge","path":dir.path().join("knowledge/qa"),"content":"","enabled":false}
+    ]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut proposal = ready_proposal("independent-shared-inputs");
+    proposal.draft.mention_ids = ["shared-skill", "shared-rule", "shared-mcp", "shared-knowledge"]
+        .iter().map(|id| format!("resource:{id}")).collect();
+    let pending = submit(&store, proposal, source()).unwrap();
+    let (started, _) = dispatch::start(&store, &file, &pending.id, pending.revision, pending.draft.clone(), |_| Ok(dir.path().to_string_lossy().into_owned())).unwrap();
+    let raw: String = store.connection().unwrap().query_row("SELECT document FROM host_queue_jobs LIMIT 1", [], |row| row.get(0)).unwrap();
+    let job: Value = serde_json::from_str(&raw).unwrap();
+    let instructions = job["request"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("SHARED_SKILL_BODY") && instructions.contains("SHARED_RULE_BODY"));
+    assert!(job["request"]["mcpServers"].as_array().unwrap().iter().any(|server| server["name"] == "shared-qa"));
+    assert_eq!(job["request"]["knowledgePaths"], json!([dir.path().join("knowledge/qa")]));
+    assert_eq!(started.stage.as_deref(), Some("running"));
+    let snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    assert!(snapshot.get("libraryRoot").is_none());
 }
 
 #[test]

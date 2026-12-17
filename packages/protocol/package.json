@@ -18,6 +18,7 @@
     "./approval-details": "./approval-details.ts",
     "./activity": "./activity.ts",
     "./remote-types": "./remote-types.ts",
+    "./attachment-upload": "./attachment-upload.ts",
     "./device-channel": "./device-channel.ts",
     "./coordination": "./coordination.ts",
     "./device-registry": "./device-registry.ts",

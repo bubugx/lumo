@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 import { createApp } from "../src/app.ts";
+import { encryptPacket } from "@lumo/protocol";
+import { randomBytes } from "node:crypto";
 const receive = (socket, type) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -100,6 +102,50 @@ test("pairing persists across restarts, replaces stale sockets, handles heartbea
     desktop?.close();
     mobile?.close();
     replacement?.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("legitimate encrypted upload traffic exceeding 300 frames keeps its paired socket", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lumo-upload-relay-"));
+  const app = await createApp({ database: join(root, "relay.sqlite"), logger: false });
+  let desktop, mobile;
+  try {
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const pair = (await app.inject({ method: "POST", url: "/v1/pairings" })).json();
+    const key = randomBytes(32).toString("base64");
+    desktop = await connect(base, pair, "desktop");
+    mobile = await connect(base, pair, "mobile");
+    desktop.on("message", (data) => {
+      if (JSON.parse(data.toString()).type === "packet") desktop.send(data.toString());
+    });
+    for (let index = 0; index < 340; index++) {
+      const returned = receive(mobile, "packet");
+      mobile.send(
+        JSON.stringify({
+          type: "packet",
+          payload: encryptPacket(
+            key,
+            pair.room,
+            {
+              type: "request",
+              id: `upload-${index}`,
+              method: "upload_chunk",
+              args: { data: "YWJj" },
+            },
+            randomBytes,
+          ),
+        }),
+      );
+      await returned;
+    }
+    assert.equal(mobile.readyState, WebSocket.OPEN);
+    assert.equal(desktop.readyState, WebSocket.OPEN);
+  } finally {
+    desktop?.close();
+    mobile?.close();
     await app.close();
     await rm(root, { recursive: true, force: true });
   }

@@ -241,6 +241,22 @@ test("overlapping source IDs stay distinct and async requests do not follow the 
   ]);
 });
 
+test("changing computer scope clears the open conversation and keeps a blank remote composer on its source", () => {
+  useHub.setState({ activeSession: "local-chat", activeWorkspace: "local-project" });
+  useComputerWorkspace.setState({ active: { deviceId: "B", sessionId: "old-chat" } });
+  setComputerScope("sessions", "C");
+  expect(useComputerWorkspace.getState().active).toEqual({ deviceId: "C", sessionId: "" });
+  expect(useHub.getState().activeSession).toBe("");
+  expect(useHub.getState().activeWorkspace).toBe("");
+  useComputerWorkspace.setState({ active: { deviceId: "C", sessionId: "new-chat" } });
+  setComputerScope("sessions", "C");
+  expect(useComputerWorkspace.getState().active?.sessionId).toBe("new-chat");
+  setComputerScope("tasks", "B");
+  expect(useComputerWorkspace.getState().active?.sessionId).toBe("new-chat");
+  setComputerScope("sessions", "local");
+  expect(useComputerWorkspace.getState().active).toBeUndefined();
+});
+
 test("full session metadata pages exceed compact snapshots; cache is bounded and cannot reappear after revocation", async () => {
   const all = Array.from({ length: 650 }, (_, index) => summary(String(index)));
   mock.snapshots.set("B", {

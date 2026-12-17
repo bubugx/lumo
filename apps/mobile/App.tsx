@@ -95,7 +95,18 @@ function Mobile() {
   const viewport = useVisualViewport();
   const height = viewport?.height ?? windowHeight;
   const viewportTop = viewport?.top ?? 0;
-  const bottomInset = viewport && layoutHeight - height > 100 ? 0 : inset.bottom;
+  const [nativeKeyboardVisible, setNativeKeyboardVisible] = useState(false);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const show = Keyboard.addListener("keyboardDidShow", () => setNativeKeyboardVisible(true));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setNativeKeyboardVisible(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  const keyboardVisible = viewport ? layoutHeight - height > 100 : nativeKeyboardVisible;
+  const bottomInset = keyboardVisible ? 0 : inset.bottom;
   const appWidth = Math.min(width, 720);
   const drawerWidth = Math.min(appWidth - 42, 336);
   const wide = appWidth >= 600;
@@ -311,6 +322,10 @@ function Mobile() {
   const previousDevice = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (previousDevice.current && previousDevice.current !== state.activeDeviceId) {
+      for (const file of files)
+        void connection
+          .requestToDevice(previousDevice.current, "upload_remove", { uploadId: file.id })
+          .catch(() => {});
       setSessionId("");
       setDraft("");
       setFiles([]);
@@ -983,12 +998,17 @@ function Mobile() {
     void run(async () => {
       if (!requireFeature("attachments")) return;
       const target = sessionId;
+      const targetDevice = connection.state.activeDeviceId!;
       try {
         await pickAttachments(
           files,
           (file) => {
-            if (sessionRef.current === target) setFiles((previous) => [...previous, file]);
-            else void connection.request("upload_remove", { uploadId: file.id }).catch(() => {});
+            if (sessionRef.current === target && connection.state.activeDeviceId === targetDevice)
+              setFiles((previous) => [...previous, file]);
+            else
+              void connection
+                .requestToDevice(targetDevice, "upload_remove", { uploadId: file.id })
+                .catch(() => {});
           },
           setUploading,
         );
@@ -1894,13 +1914,45 @@ function Mobile() {
                 ))}
               </ScrollView>
             )}
+            {showComposer && activeSuggestion && (
+              <ScrollView
+                testID="mobile-composer-suggestions"
+                accessibilityLabel="输入建议列表"
+                keyboardShouldPersistTaps="always"
+                nestedScrollEnabled
+                style={[styles.suggestionPanel, { maxHeight: Math.min(300, height * 0.4) }]}
+              >
+                {supportsComposer && (
+                  <ComposerSuggestions
+                    token={activeSuggestion}
+                    {...catalog}
+                    onSelect={selectComposerSuggestion}
+                    onDismiss={() => setDismissedSuggestion(suggestionKey)}
+                    onRefresh={catalog.refresh}
+                  />
+                )}
+                {mentionToken &&
+                  state.devices?.some((device) =>
+                    device.name.toLowerCase().includes(mentionToken[1].toLowerCase()),
+                  ) && (
+                    <DeviceMentions
+                      devices={state.devices || []}
+                      selected={mentions}
+                      query={mentionToken[1]}
+                      projectName={workspaceName}
+                      agentId={agentId}
+                      onSelect={selectDeviceMention}
+                    />
+                  )}
+              </ScrollView>
+            )}
             {showComposer && (
               <View
                 testID="mobile-composer-dock"
                 style={[
                   styles.composerDock,
                   styles.floatingSurface,
-                  { marginTop: -composerOverlap },
+                  { marginTop: activeSuggestion ? 0 : -composerOverlap },
                 ]}
               >
                 <GlassMaterial />
@@ -1934,15 +1986,6 @@ function Mobile() {
                   />
                 )}
                 <View style={styles.chatComposer}>
-                  {supportsComposer && activeSuggestion && (
-                    <ComposerSuggestions
-                      token={activeSuggestion}
-                      {...catalog}
-                      onSelect={selectComposerSuggestion}
-                      onDismiss={() => setDismissedSuggestion(suggestionKey)}
-                      onRefresh={catalog.refresh}
-                    />
-                  )}
                   {!!references.length && (
                     <ScrollView
                       horizontal
@@ -1971,19 +2014,6 @@ function Mobile() {
                       ))}
                     </ScrollView>
                   )}
-                  {mentionToken &&
-                    state.devices?.some((device) =>
-                      device.name.toLowerCase().includes(mentionToken[1].toLowerCase()),
-                    ) && (
-                      <DeviceMentions
-                        devices={state.devices || []}
-                        selected={mentions}
-                        query={mentionToken[1]}
-                        projectName={workspaceName}
-                        agentId={agentId}
-                        onSelect={selectDeviceMention}
-                      />
-                    )}
                   {!!mentions.length && (
                     <ScrollView
                       horizontal
@@ -2294,7 +2324,9 @@ function Mobile() {
         )}
       </View>
       <View
+        testID="mobile-bottom-navigation"
         style={{
+          display: keyboardVisible ? "none" : "flex",
           flexDirection: "row",
           justifyContent: "space-around",
           borderTopWidth: StyleSheet.hairlineWidth,
