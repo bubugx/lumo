@@ -1208,7 +1208,7 @@ fn explicit_multiple_worktrees_keep_originals_and_restore_all_project_files() {
     let work = started.management.workspace.as_ref().unwrap().clone();
     let saved = crate::host_snapshot::load(&file, &store).unwrap();
     let editable = crate::file_access::write_path(&saved, started.session_id.as_deref(), "", "baseline.txt").unwrap();
-    assert_eq!(editable, std::path::Path::new(&work.path).join("baseline.txt"));
+    assert_eq!(editable, std::path::Path::new(&work.path).join("baseline.txt").canonicalize().unwrap());
     for (index, work) in std::iter::once(&work).chain(work.additional.iter()).enumerate() {
         assert_eq!(work.kind, "worktree"); assert!(!work.custom);
         std::fs::write(std::path::Path::new(&work.path).join("baseline.txt"), format!("project result {index}")).unwrap();
